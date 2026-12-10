@@ -176,19 +176,33 @@ function isDatabaseUnavailableError(error: unknown): boolean {
 // Core Functions
 // =============================================================================
 
-async function runDirectPermissionCheck(
-  c: Context<MiddlewareKeyVariables>,
-  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
-  logPrefix: 'checkPermission' | 'checkPermissionPg',
-  isRbacOnlyApikey: boolean,
-  permission: Permission,
-  scope: PermissionScope,
-  userId: string,
-  orgId: string | null,
-  appId: string | null,
-  channelId: number | null,
-  apikeyString: string | null,
-): Promise<boolean> {
+interface DirectPermissionCheckInput {
+  c: Context<MiddlewareKeyVariables>
+  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+  logPrefix: 'checkPermission' | 'checkPermissionPg'
+  isRbacOnlyApikey: boolean
+  permission: Permission
+  scope: PermissionScope
+  userId: string
+  orgId: string | null
+  appId: string | null
+  channelId: number | null
+  apikeyString: string | null
+}
+
+async function runDirectPermissionCheck({
+  c,
+  drizzleClient,
+  logPrefix,
+  isRbacOnlyApikey,
+  permission,
+  scope,
+  userId,
+  orgId,
+  appId,
+  channelId,
+  apikeyString,
+}: DirectPermissionCheckInput): Promise<boolean> {
   if (isRbacOnlyApikey && !apikeyString)
     return false
 
@@ -276,11 +290,11 @@ export async function checkPermission(
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
 
-    return await runDirectPermissionCheck(
+    return await runDirectPermissionCheck({
       c,
       drizzleClient,
-      'checkPermission',
-      auth.authType === 'apikey' && Boolean(apikey?.rbac_id),
+      logPrefix: 'checkPermission',
+      isRbacOnlyApikey: auth.authType === 'apikey' && Boolean(apikey?.rbac_id),
       permission,
       scope,
       userId,
@@ -288,7 +302,7 @@ export async function checkPermission(
       appId,
       channelId,
       apikeyString,
-    )
+    })
   }
   catch (e) {
     return handlePermissionCheckError(c, permission, scope, e, 'checkPermission', apikeyString)
@@ -360,11 +374,11 @@ export async function checkPermissionsBatchPg(
         channel_id: scope.channelId ?? null,
         apikey: apikeyString ?? null,
       }))
-      const result = await drizzleClient.execute<{ idx: number | string, allowed: boolean }>(
+      const result = await drizzleClient.execute<{ idx: number | string, allowed: boolean | null }>( // NOSONAR: sequential chunks share one pg.Client connection
         sql`SELECT idx, allowed FROM public.rbac_check_permissions(${JSON.stringify(payload)}::jsonb)`,
       )
       const allowedByIdx = new Map<number, boolean>()
-      for (const row of result.rows as Array<{ idx: number | string, allowed: boolean | null }>)
+      for (const row of result.rows)
         allowedByIdx.set(Number(row.idx), row.allowed === true)
       chunk.forEach((_check, idx) => results.push(allowedByIdx.get(idx) ?? false))
     }
@@ -443,7 +457,7 @@ export async function checkPermissionInMemberOrgs(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<{ has_restricted?: boolean }>(
+    const result = await getDrizzleClient(pgClient).execute<{ allowed?: boolean }>(
       sql`SELECT EXISTS (
         SELECT 1
         FROM public.org_users ou
@@ -458,7 +472,7 @@ export async function checkPermissionInMemberOrgs(
           )
       ) AS allowed`,
     )
-    return (result.rows[0] as any)?.allowed === true
+    return result.rows[0]?.allowed === true
   }
   catch (e) {
     return handlePermissionCheckError(c, permission, scope, e, 'checkPermissionInMemberOrgs', apikeyString)
@@ -645,19 +659,19 @@ export async function checkPermissionPg(
   })
 
   try {
-    return await runDirectPermissionCheck(
+    return await runDirectPermissionCheck({
       c,
       drizzleClient,
-      'checkPermissionPg',
-      auth?.authType === 'apikey' && Boolean(auth.apikey?.rbac_id),
+      logPrefix: 'checkPermissionPg',
+      isRbacOnlyApikey: auth?.authType === 'apikey' && Boolean(auth.apikey?.rbac_id),
       permission,
       scope,
       userId,
       orgId,
       appId,
       channelId,
-      apikeyString ?? null,
-    )
+      apikeyString: apikeyString ?? null,
+    })
   }
   catch (e) {
     return handlePermissionCheckError(c, permission, scope, e, 'checkPermissionPg', apikeyString)
