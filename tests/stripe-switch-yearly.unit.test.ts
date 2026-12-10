@@ -55,8 +55,34 @@ function createContext() {
 function createStripe() {
   return {
     customers: { retrieve: vi.fn(), update: vi.fn() },
+    invoices: { retrieve: vi.fn() },
     subscriptions: { retrieve: vi.fn(), update: vi.fn() },
     subscriptionSchedules: { retrieve: vi.fn() },
+  }
+}
+
+function createMonthlySubscription(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'sub_123',
+    status: 'active',
+    cancel_at_period_end: false,
+    cancel_at: null,
+    pause_collection: null,
+    schedule: null,
+    latest_invoice: { id: 'in_paid', status: 'paid', amount_remaining: 0 },
+    items: {
+      data: [{
+        id: 'si_solo',
+        quantity: 1,
+        current_period_end: 1_900_000_000,
+        price: {
+          id: 'price_solo_m_p50',
+          product: 'prod_solo',
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      }],
+    },
+    ...overrides,
   }
 }
 
@@ -71,28 +97,9 @@ beforeEach(() => {
 })
 
 describe('switchSubscriptionToYearly', () => {
-  it('switches an active monthly subscription to the matching yearly price (preserving PPP tier)', async () => {
+  it('switches an active monthly subscription with a paid invoice to the matching yearly price (preserving PPP tier)', async () => {
     const stripe = createStripe()
-    stripe.subscriptions.retrieve.mockResolvedValue({
-      id: 'sub_123',
-      status: 'active',
-      cancel_at_period_end: false,
-      cancel_at: null,
-      pause_collection: null,
-      schedule: null,
-      items: {
-        data: [{
-          id: 'si_solo',
-          quantity: 1,
-          current_period_end: 1_900_000_000,
-          price: {
-            id: 'price_solo_m_p50',
-            product: 'prod_solo',
-            recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
-          },
-        }],
-      },
-    })
+    stripe.subscriptions.retrieve.mockResolvedValue(createMonthlySubscription())
     mocks.findPlanByProductId.mockResolvedValue({
       data: {
         name: 'Solo',
@@ -108,6 +115,11 @@ describe('switchSubscriptionToYearly', () => {
 
     const result = await switchSubscriptionToYearly(createContext(), createBillingContext(stripe))
     expect(result.planName).toBe('Solo')
+    expect(stripe.subscriptions.retrieve).toHaveBeenCalledWith(
+      'sub_123',
+      { expand: ['latest_invoice'] },
+      expect.anything(),
+    )
     expect(stripe.subscriptions.update).toHaveBeenCalledWith(
       'sub_123',
       {
@@ -120,6 +132,65 @@ describe('switchSubscriptionToYearly', () => {
     expect(mocks.syncSubscriptionData).toHaveBeenCalledWith(expect.anything(), 'cus_123', 'sub_123')
   })
 
+  it('rejects switching when the latest invoice is open (unpaid)', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(createMonthlySubscription({
+      latest_invoice: { id: 'in_open', status: 'open', amount_remaining: 1400 },
+    }))
+
+    await expect(switchSubscriptionToYearly(createContext(), createBillingContext(stripe)))
+      .rejects
+      .toThrow('Please pay your current invoice before switching to annual billing')
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects switching when the latest invoice is still a draft (renewal finalizing)', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(createMonthlySubscription({
+      latest_invoice: { id: 'in_draft', status: 'draft', amount_remaining: 1400 },
+    }))
+
+    await expect(switchSubscriptionToYearly(createContext(), createBillingContext(stripe)))
+      .rejects
+      .toThrow('Please pay your current invoice before switching to annual billing')
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects switching when latest_invoice is a string ID that resolves to an unpaid invoice', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(createMonthlySubscription({
+      latest_invoice: 'in_unpaid_id',
+    }))
+    stripe.invoices.retrieve.mockResolvedValue({
+      id: 'in_unpaid_id',
+      status: 'open',
+      amount_remaining: 1400,
+    })
+
+    await expect(switchSubscriptionToYearly(createContext(), createBillingContext(stripe)))
+      .rejects
+      .toThrow('Please pay your current invoice before switching to annual billing')
+    expect(stripe.invoices.retrieve).toHaveBeenCalledWith('in_unpaid_id', {}, expect.anything())
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects switching when the latest invoice is missing, void, uncollectible, or has amount_remaining > 0', async () => {
+    for (const latestInvoice of [
+      null,
+      { id: 'in_void', status: 'void', amount_remaining: 0 },
+      { id: 'in_uncollectible', status: 'uncollectible', amount_remaining: 1400 },
+      { id: 'in_partial', status: 'paid', amount_remaining: 100 },
+    ]) {
+      const stripe = createStripe()
+      stripe.subscriptions.retrieve.mockResolvedValue(createMonthlySubscription({ latest_invoice: latestInvoice }))
+
+      await expect(switchSubscriptionToYearly(createContext(), createBillingContext(stripe)))
+        .rejects
+        .toThrow('Please pay your current invoice before switching to annual billing')
+      expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+    }
+  })
+
   it('rejects switching a subscription that is already yearly', async () => {
     const stripe = createStripe()
     stripe.subscriptions.retrieve.mockResolvedValue({
@@ -129,6 +200,7 @@ describe('switchSubscriptionToYearly', () => {
       cancel_at: null,
       pause_collection: null,
       schedule: null,
+      latest_invoice: { id: 'in_paid', status: 'paid', amount_remaining: 0 },
       items: {
         data: [{
           id: 'si_maker',
@@ -147,7 +219,7 @@ describe('switchSubscriptionToYearly', () => {
     expect(stripe.subscriptions.update).not.toHaveBeenCalled()
   })
 
-  it('marks active single-item monthly subscriptions as canSwitchToYearly=true and yearly/scheduled as false', async () => {
+  it('marks active single-item monthly subscriptions as canSwitchToYearly=true only when settled and false when unpaid or scheduled', async () => {
     const stripe = createStripe()
     stripe.subscriptions.retrieve.mockResolvedValueOnce({
       id: 'sub_123',
@@ -156,6 +228,7 @@ describe('switchSubscriptionToYearly', () => {
       cancel_at: null,
       pause_collection: null,
       schedule: null,
+      latest_invoice: { id: 'in_paid', status: 'paid', amount_remaining: 0 },
       items: {
         data: [{
           id: 'si_maker',
@@ -174,7 +247,28 @@ describe('switchSubscriptionToYearly', () => {
       cancel_at_period_end: false,
       cancel_at: null,
       pause_collection: null,
+      schedule: null,
+      latest_invoice: { id: 'in_open', status: 'open', amount_remaining: 1400 },
+      items: {
+        data: [{
+          id: 'si_maker',
+          quantity: 1,
+          current_period_end: 1_900_000_000,
+          price: { recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } },
+        }],
+      },
+    })
+    const unpaidSummary = await getSubscriptionSummary(createContext(), createBillingContext(stripe))
+    expect(unpaidSummary).toMatchObject({ interval: 'month', canSwitchToYearly: false })
+
+    stripe.subscriptions.retrieve.mockResolvedValueOnce({
+      id: 'sub_123',
+      status: 'active',
+      cancel_at_period_end: false,
+      cancel_at: null,
+      pause_collection: null,
       schedule: 'sub_sched_1',
+      latest_invoice: { id: 'in_paid', status: 'paid', amount_remaining: 0 },
       items: {
         data: [{
           id: 'si_maker',

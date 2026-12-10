@@ -221,18 +221,35 @@ export async function getSavedCards(c: Context, ctx: InAppBillingContext): Promi
   return { card: toCardSummary(defaultPaymentMethod), backupCard: toCardSummary(backupPaymentMethod) }
 }
 
+async function resolveLatestSubscriptionInvoice(
+  stripe: Stripe,
+  subscription: Stripe.Subscription,
+  requestOptions?: Stripe.RequestOptions,
+): Promise<Stripe.Invoice | null> {
+  const latest = subscription.latest_invoice
+  if (!latest)
+    return null
+  if (typeof latest !== 'string')
+    return latest
+  return await stripe.invoices.retrieve(latest, {}, requestOptions)
+}
+
+function isSubscriptionInvoiceSettled(invoice: Stripe.Invoice | null | undefined): boolean {
+  return !!invoice && invoice.status === 'paid' && (invoice.amount_remaining ?? 0) <= 0
+}
+
 export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContext): Promise<SubscriptionSummary | null> {
   const subscriptionId = await getActiveSubscriptionId(c, ctx.customerId)
   if (!subscriptionId)
     return null
   try {
-    const subscription = await ctx.stripe.subscriptions.retrieve(subscriptionId)
+    const subscription = await ctx.stripe.subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] })
     const periodEnd = Math.max(0, ...subscription.items.data.map(item => item.current_period_end ?? 0))
     const cancelAt = subscription.cancel_at ?? await activeScheduleCancelAt(ctx.stripe, subscription)
     const licensedItems = subscription.items.data.filter(item => item.price?.recurring?.usage_type !== 'metered')
     const rawInterval = licensedItems[0]?.price?.recurring?.interval
     const interval: 'month' | 'year' | null = rawInterval === 'month' || rawInterval === 'year' ? rawInterval : null
-    const canSwitchToYearly = subscription.status === 'active'
+    let canSwitchToYearly = subscription.status === 'active'
       && !subscription.cancel_at_period_end
       && !cancelAt
       && !subscription.pause_collection
@@ -240,6 +257,8 @@ export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContex
       && licensedItems.length === 1
       && interval === 'month'
       && licensedItems[0]?.price?.recurring?.interval_count === 1
+    if (canSwitchToYearly)
+      canSwitchToYearly = isSubscriptionInvoiceSettled(await resolveLatestSubscriptionInvoice(ctx.stripe, subscription))
     return {
       ...((subscription.cancel_at_period_end || cancelAt) && subscription.metadata?.[CURRENCY_TRANSITION_KEY] ? { pendingCurrency: subscription.metadata[CURRENCY_TRANSITION_KEY] } : {}),
       status: subscription.status,
@@ -777,7 +796,7 @@ export async function switchSubscriptionToYearly(c: Context, ctx: InAppBillingCo
   const subscriptionId = await requireActiveSubscriptionId(c, ctx)
   let planName = ''
   await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const current = await ctx.stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
+    const current = await ctx.stripe.subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] }, billingRequestOptions)
     if (current.status !== 'active' || current.cancel_at_period_end || current.cancel_at || current.pause_collection || current.schedule)
       throw simpleError('yearly_switch_unavailable', 'This subscription cannot switch to yearly billing directly')
     const licensedItems = current.items.data.filter(item => item.price.recurring?.usage_type !== 'metered')
@@ -786,6 +805,10 @@ export async function switchSubscriptionToYearly(c: Context, ctx: InAppBillingCo
     const item = licensedItems[0]!
     if (item.price.recurring?.interval !== 'month' || item.price.recurring?.interval_count !== 1)
       throw simpleError('yearly_switch_unavailable', 'Only monthly subscriptions can switch to yearly billing')
+    // Stripe credits unused time on the current period even if its invoice is unpaid; require a settled invoice first.
+    const latestInvoice = await resolveLatestSubscriptionInvoice(ctx.stripe, current, billingRequestOptions)
+    if (!isSubscriptionInvoiceSettled(latestInvoice))
+      throw simpleError('yearly_switch_invoice_unpaid', 'Please pay your current invoice before switching to annual billing')
     const currentProductId = typeof item.price.product === 'string' ? item.price.product : item.price.product?.id
     if (!currentProductId)
       throw simpleError('yearly_switch_unavailable', 'Current plan could not be identified')
