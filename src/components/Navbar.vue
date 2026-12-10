@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconChevronLeft from '~icons/lucide/chevron-left'
 import IconChevronRight from '~icons/lucide/chevron-right'
 import IconPanelLeft from '~icons/lucide/panel-left'
 import IconMenu from '~icons/material-symbols/menu-rounded'
@@ -33,9 +34,17 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  nativeShell: {
+    type: Boolean,
+    default: false,
+  },
+  showBackButton: {
+    type: Boolean,
+    default: false,
+  },
 })
 
-defineEmits(['toggleSidebar', 'toggleSidebarCollapse'])
+defineEmits(['toggleSidebar', 'toggleSidebarCollapse', 'back'])
 const displayStore = useDisplayStore()
 const main = useMainStore()
 const organizationStore = useOrganizationStore()
@@ -79,16 +88,16 @@ const mobileTitle = computed(() => {
 <template>
   <header
     class="z-40 w-full shrink-0 border-b border-slate-200/90 bg-slate-100 dark:border-slate-800 dark:bg-slate-900 lg:border-slate-700/80 lg:bg-slate-800 lg:dark:border-slate-700/80 lg:dark:bg-slate-800"
-    :class="props.stickyMobile ? 'sticky top-0 pt-safe lg:relative lg:pt-0' : 'relative'"
+    :class="props.stickyMobile ? 'sticky top-0 pt-safe lg:relative lg:pt-0' : (props.nativeShell ? 'relative pt-safe px-safe' : 'relative')"
   >
     <div
       class="px-2 sm:px-4 transition-[padding-inline] duration-500 ease-in-out motion-reduce:!transition-none"
-      :class="props.sidebarCollapsed ? 'lg:pl-0 lg:pr-3' : 'lg:px-3'"
+      :class="props.nativeShell ? 'px-2 sm:px-4' : (props.sidebarCollapsed ? 'lg:pl-0 lg:pr-3' : 'lg:px-3')"
     >
       <div class="relative flex h-14 items-center justify-between gap-2 lg:h-12">
         <!-- Header: Left side -->
         <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-          <div class="hidden shrink-0 items-center lg:flex">
+          <div v-if="!props.nativeShell" class="hidden shrink-0 items-center lg:flex">
             <router-link
               class="capgo-logo-link flex h-10 w-12 shrink-0 items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               to="/apps"
@@ -114,9 +123,20 @@ const mobileTitle = computed(() => {
               aria-hidden="true"
             />
           </div>
+          <!-- Native shell back button (below tab roots) -->
+          <button
+            v-if="props.showBackButton"
+            type="button"
+            class="d-btn d-btn-ghost d-btn-square d-btn-sm shrink-0 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white lg:text-slate-200 lg:hover:bg-slate-700/70 lg:hover:text-white"
+            data-test="navbar-back-button"
+            :aria-label="t('back')"
+            @click="$emit('back')"
+          >
+            <IconChevronLeft class="h-5 w-5" aria-hidden="true" />
+          </button>
           <!-- Hamburger button (hidden on mobile web when the floating bottom tabbar replaces the drawer) -->
           <button
-            v-if="props.showMobileMenu"
+            v-if="props.showMobileMenu && !props.nativeShell"
             type="button"
             class="shrink-0 p-1 rounded-md lg:hidden dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-500 dark:hover:text-slate-50 hover:text-slate-600"
             data-test="sidebar-mobile-toggle"
@@ -195,7 +215,7 @@ const mobileTitle = computed(() => {
 
         <!-- Right side: billing banner + app notifications bell -->
         <div class="flex shrink-0 items-center gap-1.5">
-          <div :class="segments.length > 1 ? 'hidden shrink-0 lg:flex' : 'flex shrink-0'">
+          <div v-if="!props.nativeShell" :class="segments.length > 1 ? 'hidden shrink-0 lg:flex' : 'flex shrink-0'">
             <Banner desktop dark-surface />
           </div>
           <AlertsMenu

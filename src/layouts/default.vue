@@ -127,11 +127,12 @@ watch([
 // Initialize realtime CLI activity feed (toasts for CLI actions)
 useRealtimeCLIFeed()
 
-// In the Capacitor app the native navbar/tabbar replace the web header and
-// sidebar, and the page content sits between them via the plugin CSS insets.
+// In the Capacitor app, the native floating tabbar stays native while the web
+// Navbar renders interactive breadcrumbs + alerts (replacing the old native
+// navbar and stacked horizontal segment rows).
 const nativeChrome = isNativeChromeEnabled
 const contentShell = useTemplateRef<HTMLElement>('contentShell')
-const { goBack, canGoBack, isWebTabbarActive } = useNativeChrome({ webTabbar: true })
+const { goBack, canGoBack, showBack, isWebTabbarActive } = useNativeChrome({ navbar: false, webTabbar: true })
 watch(isWebTabbarActive, (active) => {
   if (active)
     sidebarOpen.value = false
@@ -147,13 +148,19 @@ useEdgeSwipeBack(contentShell, {
   <div
     v-if="nativeChrome"
     data-test="dashboard-shell"
-    class="native-chrome-shell h-full overflow-hidden bg-slate-100 dark:bg-slate-900"
+    class="native-chrome-shell flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900"
   >
-    <div ref="contentShell" class="native-chrome-content flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900">
+    <Navbar
+      native-shell
+      :show-mobile-menu="false"
+      :show-back-button="showBack"
+      @back="goBack"
+    />
+    <div ref="contentShell" class="native-chrome-content flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
       <PastDueBanner />
       <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
       <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
-      <main class="w-full h-full overflow-hidden">
+      <main class="w-full flex-1 min-h-0 overflow-hidden">
         <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
       </main>
     </div>
