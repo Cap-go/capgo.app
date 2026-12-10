@@ -315,7 +315,7 @@ export function normalizeScannedPreviewValue(value: string) {
 
   // A capgo:// link wins over any earlier https:// URL in surrounding prose.
   // Match capacitor:// at a token boundary so an embedded query param like
-  // `?returnTo=capacitor://...` inside an HTTP URL is not mis-extracted.
+  // `?returnTo=capacitor://...` inside an HTTP URL is not extracted by mistake.
   const extracted = matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(capgo:\/\/[^\s"'<>`]+)/i)
     ?? matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(capacitor:\/\/[^\s"'<>`]+)/i)
     ?? matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(https?:\/\/[^\s"'<>`]+)/i)
