@@ -9,7 +9,7 @@ import { assertMinCliVersion } from '../src/api/min-cli-version'
 import { loadConfigTarget } from '../src/config'
 import { getUpdaterVersionToInstall } from '../src/init/command'
 import { hasMigrateAppflowApplyFailure, runMigrateAppflow } from '../src/migrate/appflow'
-import { detectAppflowProject, extractStaticCapacitorConfig } from '../src/migrate/detect'
+import { detectAppflowProject, extractStaticCapacitorConfig, stripXmlComments } from '../src/migrate/detect'
 import { parseAppflowExport } from '../src/migrate/export-parser'
 import { decodeJsStringLiteralBody, maskTsJsCommentsPreserveStrings } from '../src/migrate/ts-scanner'
 
@@ -2101,6 +2101,95 @@ describe('migrate appflow security, correctness, and edge cases', () => {
     }
   })
 
+  it('maps authorized 409 channel_exists to exists on --apply --create-channels even when follow-up channel read returns no row', async () => {
+    const e2eDir = await makeTempDir()
+    await writeFile(join(e2eDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(e2eDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.staleexists',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2))
+
+    const postBodies: Array<Record<string, unknown>> = []
+    let cliChannelReadsAfterPost = 0
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.endsWith('/private/config'))
+          return Response.json({})
+        if (url.pathname.endsWith('/private/cli/preflight'))
+          return Response.json({ user_id: 'u1', org_id: 'org-1', app_id: 'com.example.staleexists', trial_days_left: null, warnings: [] })
+        if (url.pathname.endsWith('/private/cli/channels')) {
+          if (postBodies.length > 0)
+            cliChannelReadsAfterPost += 1
+          return Response.json([])
+        }
+        if (url.pathname.endsWith('/channel') && req.method === 'GET')
+          return Response.json([])
+        if (url.pathname.endsWith('/channel') && req.method === 'POST') {
+          const body = await req.json() as Record<string, unknown>
+          postBodies.push(body)
+          return Response.json(
+            {
+              error: 'channel_exists',
+              message: 'Channel already exists',
+              moreInfo: { app_id: body.app_id, channel: body.channel, exists: true },
+            },
+            { status: 409 },
+          )
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+    try {
+      const cliDir = join(import.meta.dirname, '..')
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          'dist/index.js',
+          'migrate',
+          'appflow',
+          '--dir',
+          e2eDir,
+          '--apply',
+          '--create-channels',
+          '--json',
+          '--apikey',
+          'capg_test_key',
+          '--api-host',
+          server.url.origin,
+        ],
+        {
+          cwd: cliDir,
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' },
+        },
+      )
+      const [exitCode, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+      expect(exitCode).toBe(0)
+      expect(postBodies.length).toBe(1)
+      expect(postBodies[0].create_only).toBe(true)
+      expect(cliChannelReadsAfterPost).toBe(0)
+      const parsed = JSON.parse(stdout)
+      expect(parsed.channelResults).toEqual([
+        {
+          channel: 'production',
+          status: 'exists',
+          reason: 'already exists in Capgo (preserved existing configuration)',
+        },
+      ])
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
   it('exits nonzero in both JSON and human modes when requested --apply --create-channels fails, while keeping dry-run exit 0', async () => {
     const dir = await makeTempDir()
     await writeFile(join(dir, 'package.json'), JSON.stringify({
@@ -2251,6 +2340,48 @@ describe('migrate appflow security, correctness, and edge cases', () => {
     expect(detected.appflowAppId).toBe('cafe9999')
     expect(detected.channel).toBe('ActiveProd')
     expect(detected.updateMethod).toBe('background')
+  })
+
+  it('strips unclosed, nested, and crafted overlapping XML comments without leaving <!-- sequences behind', async () => {
+    expect(stripXmlComments('<!<!--x-->--')).not.toContain('<!--')
+    expect(stripXmlComments('<!<!--x-->--<variable name="APP_ID" value="hidden" />-->keep')).toBe('keep')
+    expect(stripXmlComments('before<!-- outer <!-- inner -->after')).toBe('beforeafter')
+    expect(stripXmlComments('before<!-- unclosed <variable name="APP_ID" value="hidden" />')).toBe('before')
+
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'config.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<widget id="com.example.crafted.widget" version="1.0.0">
+  <plugin name="cordova-plugin-ionic" spec="5.5.0">
+    <!<!--x-->--<variable name="APP_ID" value="crafted000" />-->
+    <!-- outer <!-- inner <variable name="CHANNEL_NAME" value="NestedComment" /> -->
+    <variable name="APP_ID" value="real1234" />
+    <variable name="CHANNEL_NAME" value="Production" />
+  </plugin>
+  <!-- unclosed trailing comment
+  <plugin name="cordova-plugin-ionic" spec="5.5.0">
+    <variable name="UPDATE_METHOD" value="none" />
+  </plugin>
+</widget>`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.appId).toBe('com.example.crafted.widget')
+    expect(detected.appflowAppId).toBe('real1234')
+    expect(detected.channel).toBe('Production')
+    expect(detected.updateMethod).toBeUndefined()
+
+    const unclosedDir = await makeTempDir()
+    await writeFile(join(unclosedDir, 'config.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<widget id="com.example.unclosed.widget" version="1.0.0">
+  <!-- unclosed comment before plugin
+  <plugin name="cordova-plugin-ionic" spec="5.5.0">
+    <variable name="APP_ID" value="unclosed999" />
+    <variable name="CHANNEL_NAME" value="HiddenChannel" />
+  </plugin>
+</widget>`)
+    const unclosedDetected = await detectAppflowProject(unclosedDir)
+    expect(unclosedDetected.appId).toBe('com.example.unclosed.widget')
+    expect(unclosedDetected.appflowAppId).toBeUndefined()
+    expect(unclosedDetected.channel).toBeUndefined()
   })
 
   it('never executes project JS/TS config files during dry-run or detection', async () => {

@@ -12,6 +12,7 @@ const originalFetch = globalThis.fetch
 const preflightPermissions = []
 const channelPosts = []
 const existingChannels = {}
+const hiddenExistingChannels = new Set()
 
 // A Write/Developer key: it holds app.create_channel but not app.update_settings.
 const deniedPermissions = new Set(['app.update_settings'])
@@ -40,8 +41,8 @@ globalThis.fetch = async (input, init) => {
     const body = JSON.parse(String(init?.body ?? '{}'))
     channelPosts.push(body)
     const existing = existingChannels[body.channel]
-    if (body.create_only === true && existing)
-      return json(409, { error: 'channel_exists', message: 'Channel already exists', exists: true })
+    if (body.create_only === true && (existing || hiddenExistingChannels.has(body.channel)))
+      return json(409, { error: 'channel_exists', message: 'Channel already exists', moreInfo: { app_id: body.app_id, channel: body.channel, exists: true } })
     // Match POST /channel: already-public channels skip the app.update_settings guard.
     if (body.public === true && existing?.public !== true && deniedPermissions.has('app.update_settings'))
       return json(400, { error: 'cannot_access_app', message: 'Making a channel public (the default channel) requires the app.update_settings permission on this app' })
@@ -107,6 +108,16 @@ try {
   const createOnlyExisting = await addChannelInternal('beta', appId, { ...options, createOnly: true }, true)
   assert.equal(createOnlyExisting.name, 'beta')
   assert.equal(createOnlyExisting.outcome, 'exists')
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].create_only, true)
+
+  // createOnly maps an authorized 409 channel_exists response to outcome: 'exists' even if follow-up read returns no row.
+  delete existingChannels.beta
+  hiddenExistingChannels.add('gamma')
+  channelPosts.length = 0
+  const createOnlyStaleRead = await addChannelInternal('gamma', appId, { ...options, createOnly: true }, true)
+  assert.equal(createOnlyStaleRead.name, 'gamma')
+  assert.equal(createOnlyStaleRead.outcome, 'exists')
   assert.equal(channelPosts.length, 1)
   assert.equal(channelPosts[0].create_only, true)
 

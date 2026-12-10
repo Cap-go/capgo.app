@@ -12,6 +12,7 @@ import {
   formatCapgoCliInvokeError,
   formatError,
   getAppId,
+  getCapgoCliHttpStatus,
   getConfig,
   getOrganizationId,
   readCapgoCliApiErrorPayload,
@@ -31,17 +32,32 @@ export async function isChannelReadableByCaller(
 
 export type ChannelAddDuplicateOutcome = 'duplicate_readable' | 'duplicate_inaccessible' | 'not_duplicate'
 
+function isChannelExistsPayload(error: unknown): boolean {
+  if (!error || typeof error !== 'object')
+    return false
+  const candidate = error as { error?: unknown, code?: unknown }
+  return candidate.error === 'channel_exists' || candidate.code === 'channel_exists'
+}
+
 export async function resolveChannelAddDuplicateOutcome(
   params: {
     createError: unknown
     client: CapgoClient
     appId: string
     channelName: string
+    createOnly?: boolean
+    httpStatus?: number
   },
   deps: {
     isChannelReadableByCaller?: typeof isChannelReadableByCaller
   } = {},
 ): Promise<ChannelAddDuplicateOutcome> {
+  // POST /channel verifies app.create_channel before returning HTTP 409 channel_exists
+  // for create_only requests, so treat it directly as an existing channel even if a
+  // follow-up read lags behind a write or returns no row.
+  if (params.createOnly === true && params.httpStatus === 409 && isChannelExistsPayload(params.createError))
+    return 'duplicate_readable'
+
   if (!isChannelAlreadyExistsError(params.createError))
     return 'not_duplicate'
 
@@ -135,15 +151,18 @@ export async function addChannelInternal(
   })
 
   if (res.error) {
+    const httpStatus = getCapgoCliHttpStatus(res.error)
     const errorPayload = await readCapgoCliApiErrorPayload(res.error)
     const createErrorDetail = await formatCapgoCliInvokeError(res.error)
     let duplicateOutcome: ChannelAddDuplicateOutcome
     try {
       duplicateOutcome = await resolveChannelAddDuplicateOutcome({
-        createError: errorPayload?.error === 'channel_exists' ? errorPayload : createErrorDetail,
+        createError: isChannelExistsPayload(errorPayload) ? errorPayload : createErrorDetail,
         client,
         appId,
         channelName: channelId,
+        createOnly: options.createOnly,
+        httpStatus,
       })
     }
     catch (ownershipError) {

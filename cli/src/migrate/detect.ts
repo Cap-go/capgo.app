@@ -559,9 +559,34 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
   return result
 }
 
+export function stripXmlComments(xml: string): string {
+  let current = xml
+  while (true) {
+    let cursor = 0
+    let start = current.indexOf('<!--', cursor)
+    if (start === -1)
+      return current
+
+    const parts: string[] = []
+    while (start !== -1) {
+      parts.push(current.slice(cursor, start))
+      const end = current.indexOf('-->', start + 4)
+      if (end === -1) {
+        cursor = current.length
+        break
+      }
+      cursor = end + 3
+      start = current.indexOf('<!--', cursor)
+    }
+    if (cursor < current.length)
+      parts.push(current.slice(cursor))
+    current = parts.join('')
+  }
+}
+
 function parseCordovaConfigXml(xml: string): { widgetId?: string, variables: Record<string, string> } {
   const variables: Record<string, string> = {}
-  const activeXml = xml.replace(/<!--[\s\S]*?-->/g, '')
+  const activeXml = stripXmlComments(xml)
   const widgetMatch = /<widget\b[^>]*\bid\s*=\s*["']([^"']+)["']/i.exec(activeXml)
   const widgetId = widgetMatch?.[1]?.trim()
 
