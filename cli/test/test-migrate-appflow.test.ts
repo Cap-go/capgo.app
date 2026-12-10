@@ -360,6 +360,7 @@ describe('migrate appflow dry-run, apply, and channel creation', () => {
         apikey: 'fake-test-key',
       },
       {
+        listChannels: async () => [],
         addChannel: async (channelId, appId, opts) => {
           createdCalls.push({ channel: channelId, appId, isDefault: opts.default })
           return { name: channelId }
@@ -554,6 +555,7 @@ export default config;
         apikey: 'fake-key',
       },
       {
+        listChannels: async () => [],
         addChannel: async (channelId, appId) => {
           createdCalls.push({ channel: channelId, appId })
           return { name: channelId }
@@ -856,5 +858,435 @@ export default process.env.PROD ? prodConfig : devConfig;
     expect(multiResult.configWritten).toBe(false)
     expect(multiResult.plan.configPatch.reason).toContain('multiple active plugins blocks')
     expect(await readFile(join(multiDir, 'capacitor.config.ts'), 'utf8')).toBe(multiPluginsSource)
+  })
+
+  it('preserves existing Capgo channels case-sensitively and aborts on channel list failures', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.preserve',
+      webDir: 'dist',
+    }, null, 2))
+    const exportPath = join(dir, 'channels-export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [
+        {
+          id: 'aa11bb22',
+          bundle_id: 'com.example.preserve',
+          channels: [{ name: 'production' }, { name: 'Production' }, { name: 'staging' }],
+        },
+      ],
+    }, null, 2))
+
+    // 1. Existing channel "production" is preserved (never passed to addChannel), while
+    //    case-distinct "Production" and missing "staging" are created.
+    const createdCalls: Array<{ channel: string, appId: string, isDefault?: boolean }> = []
+    const result = await runMigrateAppflow(
+      {
+        dir,
+        export: exportPath,
+        apply: true,
+        createChannels: true,
+        apikey: 'fake-key',
+      },
+      {
+        listChannels: async () => [{ name: 'production' }],
+        addChannel: async (channelId, appId, opts) => {
+          createdCalls.push({ channel: channelId, appId, isDefault: opts.default })
+          return { name: channelId }
+        },
+      },
+    )
+
+    expect(createdCalls).toEqual([
+      { channel: 'Production', appId: 'com.example.preserve', isDefault: false },
+      { channel: 'staging', appId: 'com.example.preserve', isDefault: false },
+    ])
+    expect(result.channelResults).toEqual([
+      {
+        channel: 'production',
+        status: 'exists',
+        reason: 'already exists in Capgo (preserved existing configuration)',
+      },
+      { channel: 'Production', status: 'created' },
+      { channel: 'staging', status: 'created' },
+    ])
+
+    // 2. If listing existing channels fails, never call addChannel (prevents unlinking existing bundles)
+    const createdOnError: string[] = []
+    const errorResult = await runMigrateAppflow(
+      {
+        dir,
+        export: exportPath,
+        apply: true,
+        createChannels: true,
+        apikey: 'fake-key',
+      },
+      {
+        listChannels: async () => {
+          throw new Error('Cannot list channels. Missing app.read_channels permission.')
+        },
+        addChannel: async (channelId) => {
+          createdOnError.push(channelId)
+          return { name: channelId }
+        },
+      },
+    )
+
+    expect(createdOnError).toEqual([])
+    expect(errorResult.channelResults).toHaveLength(3)
+    expect(errorResult.channelResults.every(outcome =>
+      outcome.status === 'failed' && outcome.reason?.includes('app.read_channels'),
+    )).toBe(true)
+  })
+
+  it('uses quiet credential lookup in JSON mode and keeps stdout valid JSON with CAPGO_TOKEN', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.jsonkey',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: '12345678',
+          channel: 'production',
+          autoUpdateMethod: 'background',
+        },
+      },
+    }, null, 2))
+
+    const quietArgs: Array<boolean | undefined> = []
+    const result = await runMigrateAppflow(
+      {
+        dir,
+        apply: true,
+        createChannels: true,
+        json: true,
+      },
+      {
+        findSavedKey: (quiet) => {
+          quietArgs.push(quiet)
+          return 'saved-token'
+        },
+        listChannels: async () => [{ name: 'production' }],
+        addChannel: async (channelId) => ({ name: channelId }),
+      },
+    )
+    expect(quietArgs).toEqual([true])
+    expect(result.channelResults).toEqual([
+      {
+        channel: 'production',
+        status: 'exists',
+        reason: 'already exists in Capgo (preserved existing configuration)',
+      },
+    ])
+
+    // Non-JSON mode passes quiet = false
+    const nonJsonQuietArgs: Array<boolean | undefined> = []
+    await runMigrateAppflow(
+      {
+        dir,
+        apply: true,
+        createChannels: true,
+      },
+      {
+        findSavedKey: (quiet) => {
+          nonJsonQuietArgs.push(quiet)
+          return 'saved-token'
+        },
+        listChannels: async () => [{ name: 'production' }],
+        addChannel: async (channelId) => ({ name: channelId }),
+      },
+    )
+    expect(nonJsonQuietArgs).toEqual([false])
+
+    // End-to-end CLI binary check: CAPGO_TOKEN in --json --apply --create-channels produces pure JSON
+    const e2eDir = await makeTempDir()
+    await writeFile(join(e2eDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(e2eDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.jsone2e',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: '99887766',
+          channel: 'production',
+          autoUpdateMethod: 'background',
+        },
+      },
+    }, null, 2))
+
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.endsWith('/channel') && req.method === 'GET') {
+          return Response.json([{ id: 1, name: 'production', public: true }])
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+
+    try {
+      const cliDir = join(import.meta.dirname, '..')
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          'dist/index.js',
+          'migrate',
+          'appflow',
+          '--dir',
+          e2eDir,
+          '--apply',
+          '--create-channels',
+          '--json',
+          '--api-host',
+          server.url.origin,
+        ],
+        {
+          cwd: cliDir,
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: {
+            ...process.env,
+            CAPGO_TOKEN: 'test-env-token',
+            CAPGO_DISABLE_TELEMETRY: '1',
+          },
+        },
+      )
+      const [exitCode, stdout] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+      ])
+      expect(exitCode).toBe(0)
+      expect(stdout).not.toContain('Use CAPGO_TOKEN')
+      const parsed = JSON.parse(stdout)
+      expect(parsed.mode).toBe('apply')
+      expect(parsed.configWritten).toBe(true)
+      expect(parsed.channelResults).toEqual([
+        {
+          channel: 'production',
+          status: 'exists',
+          reason: 'already exists in Capgo (preserved existing configuration)',
+        },
+      ])
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('only auto-patches plugins blocks that belong to the statically exported config object', async () => {
+    // 1. Helper object with plugins: { followed by exported config without plugins -> refuse auto-apply
+    const helperDir = await makeTempDir()
+    await writeFile(join(helperDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const helperSource = `const exampleConfig = {
+  appId: 'com.example.helper',
+  plugins: {
+    LiveUpdates: { appId: '11111111', channel: 'production' },
+  },
+};
+
+export default {
+  appId: 'com.example.real',
+  webDir: 'dist',
+};
+`
+    await writeFile(join(helperDir, 'capacitor.config.ts'), helperSource)
+
+    const helperResult = await runMigrateAppflow({ dir: helperDir, apply: true })
+    expect(helperResult.plan.configPatch.canAutoApply).toBe(false)
+    expect(helperResult.configWritten).toBe(false)
+    expect(await readFile(join(helperDir, 'capacitor.config.ts'), 'utf8')).toBe(helperSource)
+
+    // 2. Dynamic export replacing helper's plugins -> refuse auto-apply
+    const dynamicReplaceDir = await makeTempDir()
+    await writeFile(join(dynamicReplaceDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const dynamicReplaceSource = `function getPlugins() {
+  return {};
+}
+const helper = {
+  appId: 'com.example.helper',
+  plugins: {
+    LiveUpdates: { appId: '22222222', channel: 'production' },
+  },
+};
+export default {
+  ...helper,
+  plugins: getPlugins(),
+};
+`
+    await writeFile(join(dynamicReplaceDir, 'capacitor.config.ts'), dynamicReplaceSource)
+
+    const dynamicReplaceResult = await runMigrateAppflow({ dir: dynamicReplaceDir, apply: true })
+    expect(dynamicReplaceResult.plan.configPatch.canAutoApply).toBe(false)
+    expect(dynamicReplaceResult.configWritten).toBe(false)
+    expect(await readFile(join(dynamicReplaceDir, 'capacitor.config.ts'), 'utf8')).toBe(dynamicReplaceSource)
+
+    // 3. Exported variable mutated before export -> refuse auto-apply
+    const mutatedDir = await makeTempDir()
+    await writeFile(join(mutatedDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const mutatedSource = `const config = {
+  appId: 'com.example.mutated',
+  plugins: {
+    LiveUpdates: { appId: '33333333', channel: 'production' },
+  },
+};
+config.plugins = {} as any;
+export default config;
+`
+    await writeFile(join(mutatedDir, 'capacitor.config.ts'), mutatedSource)
+
+    const mutatedResult = await runMigrateAppflow({ dir: mutatedDir, apply: true })
+    expect(mutatedResult.plan.configPatch.canAutoApply).toBe(false)
+    expect(mutatedResult.configWritten).toBe(false)
+    expect(await readFile(join(mutatedDir, 'capacitor.config.ts'), 'utf8')).toBe(mutatedSource)
+
+    // 4. Nested plugins block not at top-level of exported config -> refuse auto-apply
+    const nestedDir = await makeTempDir()
+    await writeFile(join(nestedDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const nestedSource = `export default {
+  appId: 'com.example.nested',
+  webDir: 'dist',
+  custom: {
+    plugins: {
+      Other: {},
+    },
+  },
+};
+`
+    await writeFile(join(nestedDir, 'capacitor.config.ts'), nestedSource)
+
+    const nestedResult = await runMigrateAppflow({ dir: nestedDir, apply: true })
+    expect(nestedResult.plan.configPatch.canAutoApply).toBe(false)
+    expect(nestedResult.configWritten).toBe(false)
+    expect(await readFile(join(nestedDir, 'capacitor.config.ts'), 'utf8')).toBe(nestedSource)
+
+    // 5. Direct `export default { ... } satisfies CapacitorConfig` -> auto-applies cleanly
+    const directExportDir = await makeTempDir()
+    await writeFile(join(directExportDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const directExportSource = `import type { CapacitorConfig } from '@capacitor/cli';
+
+export default {
+  appId: 'com.example.direct',
+  appName: 'Direct',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: '44444444',
+      channel: 'production',
+      autoUpdateMethod: 'background',
+    },
+  },
+} satisfies CapacitorConfig;
+`
+    await writeFile(join(directExportDir, 'capacitor.config.ts'), directExportSource)
+
+    const directResult = await runMigrateAppflow({ dir: directExportDir, apply: true })
+    expect(directResult.plan.configPatch.canAutoApply).toBe(true)
+    expect(directResult.configWritten).toBe(true)
+    const directUpdated = await readFile(join(directExportDir, 'capacitor.config.ts'), 'utf8')
+    expect(directUpdated).toContain('CapacitorUpdater: {')
+
+    // 6. Helper with plugins: { PLUS exported config with its own plugins: { -> patches ONLY exported config
+    const helperAndExportDir = await makeTempDir()
+    await writeFile(join(helperAndExportDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const helperAndExportSource = `const referenceExample = {
+  appId: 'com.example.unused',
+  plugins: {
+    UnusedPlugin: { enabled: false },
+  },
+};
+
+const config = {
+  appId: 'com.example.exported',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: '55555555',
+      channel: 'production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+
+export default config;
+`
+    await writeFile(join(helperAndExportDir, 'capacitor.config.ts'), helperAndExportSource)
+
+    const helperAndExportResult = await runMigrateAppflow({ dir: helperAndExportDir, apply: true })
+    expect(helperAndExportResult.plan.configPatch.canAutoApply).toBe(true)
+    expect(helperAndExportResult.configWritten).toBe(true)
+    const helperAndExportUpdated = await readFile(join(helperAndExportDir, 'capacitor.config.ts'), 'utf8')
+    const configStart = helperAndExportUpdated.indexOf('const config = {')
+    const updaterPos = helperAndExportUpdated.indexOf('CapacitorUpdater: {')
+    expect(updaterPos).toBeGreaterThan(configStart)
+    expect(helperAndExportUpdated.slice(0, configStart)).not.toContain('CapacitorUpdater')
+
+    // Verify the patched file actually exports CapacitorUpdater at runtime
+    const verifyDir = await makeTempDir()
+    await writeFile(join(verifyDir, 'capacitor.config.ts'), helperAndExportUpdated)
+    const redetected = await detectAppflowProject(verifyDir)
+    expect(redetected.configParseMode).toBe('runtime')
+    expect(redetected.hasExistingCapgoUpdaterConfig).toBe(true)
+    expect(redetected.existingCapgoUpdaterConfig).toEqual({
+      autoUpdate: true,
+      defaultChannel: 'production',
+    })
+  })
+
+  it('preserves case-distinct channel names in Appflow export parsing and migration plan', async () => {
+    const dir = await makeTempDir()
+    // 1. Object-form channel records with case-distinct names under the same app
+    const objectExportPath = join(dir, 'case-channels-objects.json')
+    await writeFile(objectExportPath, JSON.stringify({
+      apps: [
+        { id: 'cc11dd22', name: 'Case App', bundle_id: 'com.example.caseapp' },
+      ],
+      channels: [
+        { name: 'production', app_id: 'cc11dd22' },
+        { name: 'Production', app_id: 'cc11dd22' },
+        { name: 'production', app_id: 'cc11dd22' },
+      ],
+    }, null, 2))
+
+    const parsedObjects = await parseAppflowExport(objectExportPath)
+    expect(parsedObjects.channels.map(c => c.name)).toEqual(['production', 'Production'])
+
+    // 2. String-form channel records with case-distinct names
+    const stringExportPath = join(dir, 'case-channels-strings.json')
+    await writeFile(stringExportPath, JSON.stringify({
+      id: 'cc11dd22',
+      bundle_id: 'com.example.caseapp',
+      channels: ['production', 'Production', 'staging', 'Staging', 'production'],
+    }, null, 2))
+
+    const parsedStrings = await parseAppflowExport(stringExportPath)
+    expect(parsedStrings.channels.map(c => c.name)).toEqual(['production', 'Production', 'staging', 'Staging'])
+
+    // 3. Migration plan preserves both case-distinct channels in plan.channels and createChannels commands
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.caseapp',
+      webDir: 'dist',
+    }, null, 2))
+
+    const planResult = await runMigrateAppflow({ dir, export: objectExportPath })
+    expect(planResult.plan.channels).toEqual(['production', 'Production'])
+    expect(planResult.plan.defaultChannel).toBe('production')
+    expect(planResult.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add production com.example.caseapp --default',
+      'npx @capgo/cli@latest channel add Production com.example.caseapp',
+    ])
   })
 })

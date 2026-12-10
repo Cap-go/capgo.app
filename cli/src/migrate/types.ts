@@ -151,7 +151,7 @@ export interface MigrateAppflowOptions {
 
 export interface ChannelCreationOutcome {
   channel: string
-  status: 'created' | 'skipped' | 'failed'
+  status: 'created' | 'exists' | 'skipped' | 'failed'
   reason?: string
 }
 

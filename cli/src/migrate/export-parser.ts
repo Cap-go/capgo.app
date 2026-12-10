@@ -86,7 +86,7 @@ function addChannel(acc: Accumulator, item: unknown, fallbackAppId?: string) {
     const name = item.trim()
     if (!name)
       return
-    const key = `${fallbackAppId ?? ''}:${name.toLowerCase()}`
+    const key = `${fallbackAppId ?? ''}:${name}`
     if (!acc.channelsByKey.has(key))
       acc.channelsByKey.set(key, { name, appId: fallbackAppId })
     return
@@ -98,7 +98,7 @@ function addChannel(acc: Accumulator, item: unknown, fallbackAppId?: string) {
   if (!name)
     return
   const appId = asNonEmptyString(rec.app_id) ?? asNonEmptyString(rec.appId) ?? fallbackAppId
-  const key = `${appId ?? ''}:${name.toLowerCase()}`
+  const key = `${appId ?? ''}:${name}`
   if (!acc.channelsByKey.has(key)) {
     acc.channelsByKey.set(key, {
       name,
@@ -118,7 +118,7 @@ function addEnvironment(acc: Accumulator, item: unknown, fallbackAppId?: string)
   if (!name)
     return
   const appId = asNonEmptyString(rec.app_id) ?? asNonEmptyString(rec.appId) ?? fallbackAppId
-  const key = `${appId ?? ''}:${name.toLowerCase()}`
+  const key = `${appId ?? ''}:${name}`
   // Never store secret values — capture key names only.
   const variableKeys = extractKeyNames(rec.variables ?? rec.vars ?? rec.env)
   const secretKeys = extractKeyNames(rec.secrets)
@@ -135,7 +135,7 @@ function addNativeConfig(acc: Accumulator, item: unknown, fallbackAppId?: string
   if (!name)
     return
   const appId = asNonEmptyString(rec.app_id) ?? asNonEmptyString(rec.appId) ?? fallbackAppId
-  const key = `${appId ?? ''}:${name.toLowerCase()}`
+  const key = `${appId ?? ''}:${name}`
   if (!acc.nativeConfigsByKey.has(key)) {
     acc.nativeConfigsByKey.set(key, {
       name,
@@ -154,7 +154,7 @@ function addDestination(acc: Accumulator, item: unknown, fallbackAppId?: string)
   if (!name)
     return
   const appId = asNonEmptyString(rec.app_id) ?? asNonEmptyString(rec.appId) ?? fallbackAppId
-  const key = `${appId ?? ''}:${name.toLowerCase()}`
+  const key = `${appId ?? ''}:${name}`
   if (!acc.destinationsByKey.has(key)) {
     acc.destinationsByKey.set(key, {
       name,
@@ -182,7 +182,7 @@ function ingestAppRecord(acc: Accumulator, rawApp: unknown, fallbackOrgId?: stri
     addChannel(acc, rawChannel, id)
     const chName = typeof rawChannel === 'string'
       ? rawChannel.trim()
-      : (asNonEmptyString(asRecord(rawChannel)?.name) ?? asNonEmptyString(asRecord(rawChannel)?.channel))
+      : (asNonEmptyString(asRecord(rawChannel)?.name) ?? asNonEmptyString(asRecord(rawChannel)?.channel) ?? asNonEmptyString(asRecord(rawChannel)?.channel_name))
     if (chName)
       channelNames.push(chName)
   }
