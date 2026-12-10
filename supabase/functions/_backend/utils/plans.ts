@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
 import { sql } from 'drizzle-orm'
+import { checkExpiringPaymentMethodForOrg } from './card_expiry_dunning.ts'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
 import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
 import { quickError } from './hono.ts'
@@ -688,10 +689,11 @@ export async function getOrgWithCustomerInfo(c: Context, orgId: string) {
 }
 
 // Sync subscription data with Stripe
-export async function syncOrgSubscriptionData(c: Context, org: any): Promise<void> {
+export async function syncOrgSubscriptionData(c: Context, org: any) {
   if (org.customer_id) {
-    await syncSubscriptionData(c, org.customer_id, org?.stripe_info?.subscription_id ?? null)
+    return await syncSubscriptionData(c, org.customer_id, org?.stripe_info?.subscription_id ?? null)
   }
+  return null
 }
 
 export async function calculatePlanStatusFresh(c: Context, orgId: string) {
@@ -951,9 +953,14 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   const staleOrg = await getOrgWithCustomerInfo(c, orgId)
 
   // Sync subscription data with Stripe
-  await syncOrgSubscriptionData(c, staleOrg)
+  const syncedCard = await syncOrgSubscriptionData(c, staleOrg)
   // Reload so trial and plan-entitlement checks see the freshly synced stripe_info.
   const org = await getOrgWithCustomerInfo(c, orgId)
+
+  // Daily PaymentMethod card-expiry dunning (30, 20, 10, 5, 1 days before expiry) for active paying orgs.
+  if (org.customer_id && org.stripe_info?.status === 'succeeded') {
+    await checkExpiringPaymentMethodForOrg(c, orgId, org.customer_id, syncedCard ?? null)
+  }
 
   // Fresh calculation (same as cron_stat_org) because this path persists is_good_plan.
   const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)

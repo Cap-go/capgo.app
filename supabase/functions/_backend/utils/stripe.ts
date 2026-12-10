@@ -340,6 +340,14 @@ export type SubscriptionSyncData = {
   canceledAt: string | null
   subscriptionId: string
   cancel_at_period_end: boolean
+  defaultPaymentMethodCard?: {
+    expMonth: number
+    expYear: number
+    last4?: string | null
+    brand?: string | null
+    fingerprint?: string | null
+    paymentMethodId?: string | null
+  } | null
 }
 
 // The cron sync must not treat a live bank-transfer subscription as paid.
@@ -462,6 +470,18 @@ function subscriptionDataFromStripeSubscription(c: Context, subscription: Stripe
     && latestInvoice?.billing_reason === 'subscription_create'
     && latestInvoice.status !== 'paid'
 
+  const defaultPm = subscription.default_payment_method
+  const defaultCard = defaultPm && typeof defaultPm === 'object' && 'card' in defaultPm && defaultPm.card?.exp_month && defaultPm.card?.exp_year
+    ? {
+        expMonth: defaultPm.card.exp_month,
+        expYear: defaultPm.card.exp_year,
+        last4: defaultPm.card.last4 ?? null,
+        brand: defaultPm.card.brand ?? null,
+        fingerprint: defaultPm.card.fingerprint ?? null,
+        paymentMethodId: defaultPm.id,
+      }
+    : null
+
   return {
     productId,
     extraMau: getExtraMau(subscription.items.data),
@@ -474,6 +494,7 @@ function subscriptionDataFromStripeSubscription(c: Context, subscription: Stripe
     canceledAt,
     subscriptionId: subscription.id,
     cancel_at_period_end: subscription.cancel_at_period_end,
+    defaultPaymentMethodCard: defaultCard,
   }
 }
 
@@ -499,7 +520,7 @@ export async function getSubscriptionData(c: Context, customerId: string, subscr
       return { ok: false, reason: 'stripe_not_configured' }
 
     const subscription = await callStripeWithRetry(c, () => stripeContext.stripe.subscriptions.retrieve(subscriptionId, {
-      expand: ['items.data.price', 'latest_invoice'],
+      expand: ['items.data.price', 'latest_invoice', 'default_payment_method'],
     }))
 
     cloudlog({
@@ -548,7 +569,7 @@ export async function getActiveSubscription(c: Context, customerId: string, subs
   }
 }
 
-export async function syncSubscriptionData(c: Context, customerId: string, subscriptionId: string | null): Promise<void> {
+export async function syncSubscriptionData(c: Context, customerId: string, subscriptionId: string | null): Promise<SubscriptionSyncData['defaultPaymentMethodCard'] | void> {
   const billingAccount = await getBillingAccountForCustomer(c, customerId)
   if (!isStripeConfiguredForAccount(c, billingAccount))
     return
@@ -712,6 +733,7 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
     catch (updateError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'syncSubscriptionData', error: updateError })
     }
+    return subscriptionData?.defaultPaymentMethodCard ?? null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'syncSubscriptionData', error })
