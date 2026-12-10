@@ -19,9 +19,9 @@
         "attempt": 1
       },
       "pending": {
-        "tag": "capgo-27.0.6",
-        "sha": "d9e113d65959212c5c47373142beb40cdd306ed0",
-        "runId": "48603987898",
+        "tag": "capgo-27.0.7",
+        "sha": "ba7f9a4d521db2b385559a6470bd082cff1bc916",
+        "runId": "48641085397",
         "attempt": 1
       }
     },
@@ -41,7 +41,12 @@
         "runId": "48603987898",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-27.0.7",
+        "sha": "ba7f9a4d521db2b385559a6470bd082cff1bc916",
+        "runId": "48641085397",
+        "attempt": 1
+      }
     },
     "plugins_eu": {
       "success": {
