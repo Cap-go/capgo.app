@@ -179,6 +179,20 @@ describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => 
     expect(response.status).toBe(302)
   })
 
+  it('relays a GitHub OAuth callback GET to the API auth relay, keeping the redirect', async () => {
+    const origin = stubOrigin(new Response(null, { status: 302, headers: { location: 'https://console.capgo.app/login#access_token=gh-token' } }))
+
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/auth/v1/callback?code=gh-code&state=signed-state'))
+
+    const [forwarded, init] = origin.mock.calls[0] as [Request, RequestInit]
+    expect(forwarded.url).toBe('https://api.capgo.app/private/console/auth/callback?code=gh-code&state=signed-state')
+    expect(forwarded.method).toBe('GET')
+    expect(init).toEqual({ redirect: 'manual' })
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe('https://console.capgo.app/login#access_token=gh-token')
+    expect(response.headers.get(MARKER)).toBe('legacy')
+  })
+
   it('leaves auth paths on other hosts alone', async () => {
     const origin = stubOrigin(new Response('ok'))
     const other = new Request('https://example.supabase.co/auth/v1/health')

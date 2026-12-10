@@ -65,12 +65,27 @@ describe('console auth relay', () => {
     expect(fetchMock.mock.calls[0][0].href).toBe('https://auth.example.co/auth/v1/verify?token=abc&type=signup')
   })
 
-  it('relays GitHub OAuth authorize redirects and rejects other providers or non-GET methods', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'https://github.com/login/oauth/authorize?client_id=test' } }))
+  it('relays GitHub OAuth authorize and callback round trip and rejects other providers or non-GET methods', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, {
+      status: 302,
+      headers: { location: 'https://github.com/login/oauth/authorize?client_id=test&redirect_uri=https%3A%2F%2Fsb.capgo.app%2Fauth%2Fv1%2Fcallback&state=signed-state' },
+    }))
     const ok = await app.request('https://api.example.com/private/console/auth/authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.example%2Flogin')
     expect(ok.status).toBe(302)
-    expect(ok.headers.get('location')).toBe('https://github.com/login/oauth/authorize?client_id=test')
+    expect(ok.headers.get('location')).toBe('https://github.com/login/oauth/authorize?client_id=test&redirect_uri=https%3A%2F%2Fsb.capgo.app%2Fauth%2Fv1%2Fcallback&state=signed-state')
     expect(fetchMock.mock.calls[0][0].href).toBe('https://auth.example.co/auth/v1/authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.example%2Flogin')
+    expect(fetchMock.mock.calls[0][1].redirect).toBe('manual')
+
+    fetchMock.mockResolvedValueOnce(new Response(null, {
+      status: 302,
+      headers: { location: 'https://console.example/login#access_token=gh-token&refresh_token=gh-refresh' },
+    }))
+    const callback = await app.request('https://api.example.com/private/console/auth/callback?code=gh-code&state=signed-state')
+    expect(callback.status).toBe(302)
+    expect(callback.headers.get('location')).toBe('https://console.example/login#access_token=gh-token&refresh_token=gh-refresh')
+    expect(callback.headers.get('cache-control')).toBe('no-store')
+    expect(fetchMock.mock.calls[1][0].href).toBe('https://auth.example.co/auth/v1/callback?code=gh-code&state=signed-state')
+    expect(fetchMock.mock.calls[1][1].redirect).toBe('manual')
 
     fetchMock.mockClear()
     const google = await app.request('https://api.example.com/private/console/auth/authorize?provider=google')
@@ -80,8 +95,11 @@ describe('console auth relay', () => {
     const missing = await app.request('https://api.example.com/private/console/auth/authorize')
     expect(missing.status).toBe(400)
 
-    const post = await app.request('https://api.example.com/private/console/auth/authorize?provider=github', { method: 'POST' })
-    expect(post.status).toBe(405)
+    const postAuthorize = await app.request('https://api.example.com/private/console/auth/authorize?provider=github', { method: 'POST' })
+    expect(postAuthorize.status).toBe(405)
+
+    const postCallback = await app.request('https://api.example.com/private/console/auth/callback?code=gh-code&state=signed-state', { method: 'POST' })
+    expect(postCallback.status).toBe(405)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -290,6 +308,37 @@ describe('console auth relay to our GoTrue (GOTRUE binding)', () => {
     const { response } = await relay('sso/saml/acs', { method: 'POST', body: 'SAMLResponse=x' })
     expect(response.status).toBe(303)
     expect(response.headers.get('location')).toBe('http://localhost:5173/#access_token=x')
+    expect(goTrueFetch.mock.calls[0][1].redirect).toBe('manual')
+  })
+
+  it('completes the GitHub OAuth authorize and callback round trip against self-hosted GoTrue', async () => {
+    goTrueFetch.mockResolvedValueOnce(new Response(null, {
+      status: 302,
+      headers: { location: 'https://github.com/login/oauth/authorize?client_id=prod&redirect_uri=https%3A%2F%2Fsb.capgo.app%2Fauth%2Fv1%2Fcallback&state=gotrue-state' },
+    }))
+    const authorize = await relay('authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.capgo.app%2Flogin', {
+      headers: { 'cf-connecting-ip': '203.0.113.9' },
+    })
+    expect(authorize.response.status).toBe(302)
+    expect(authorize.url).toBe('https://gotrue/authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.capgo.app%2Flogin')
+    expect(authorize.headers?.get('x-forwarded-for')).toBe('203.0.113.9')
+    expect(authorize.response.headers.get('location')).toContain('redirect_uri=https%3A%2F%2Fsb.capgo.app%2Fauth%2Fv1%2Fcallback')
+    expect(goTrueFetch.mock.calls[0][1].redirect).toBe('manual')
+
+    goTrueFetch.mockClear()
+    goTrueFetch.mockResolvedValueOnce(new Response(null, {
+      status: 302,
+      headers: { location: 'https://console.capgo.app/login#access_token=gh-jwt&refresh_token=gh-refresh' },
+    }))
+    const callback = await relay('callback?code=gh-auth-code&state=gotrue-state', {
+      headers: { 'cf-connecting-ip': '203.0.113.9' },
+    })
+    expect(callback.response.status).toBe(302)
+    expect(callback.url).toBe('https://gotrue/callback?code=gh-auth-code&state=gotrue-state')
+    expect(callback.headers?.get('x-forwarded-for')).toBe('203.0.113.9')
+    expect(callback.headers?.has('apikey')).toBe(false)
+    expect(callback.response.headers.get('location')).toBe('https://console.capgo.app/login#access_token=gh-jwt&refresh_token=gh-refresh')
+    expect(callback.response.headers.get('cache-control')).toBe('no-store')
     expect(goTrueFetch.mock.calls[0][1].redirect).toBe('manual')
   })
 })

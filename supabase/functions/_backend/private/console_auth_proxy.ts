@@ -21,6 +21,7 @@ const HOSTED_ALLOWED_PATHS = [
   /^reauthenticate$/,
   /^sso$/,
   /^authorize$/,
+  /^callback$/,
   /^factors$/,
   /^factors\/[\w-]+$/,
   /^factors\/[\w-]+\/(?:challenge|verify)$/,
@@ -223,6 +224,8 @@ app.all('/*', async (c) => {
     if ((requestSearch.get('provider') ?? '').toLowerCase() !== 'github')
       return quickError(400, 'unsupported_oauth_provider', 'Only GitHub OAuth is supported')
   }
+  if (path === 'callback' && c.req.method !== 'GET')
+    return quickError(405, 'method_not_allowed', 'Method not allowed')
   const upstream = new URL(goTrue ? `https://gotrue/${path}` : `${trimTrailingSlashes(getEnv(c, 'SUPABASE_URL'))}/auth/v1/${path}`)
   upstream.search = new URL(c.req.url).search
 

@@ -6,7 +6,11 @@ import { toast } from 'vue-sonner'
 import IconKey from '~icons/heroicons/key'
 import IconClose from '~icons/heroicons/x-mark'
 import FormField from '~/components/forms/FormField.vue'
+import VueTurnstile from '~/components/VueTurnstile.vue'
+import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
 import { useConsole } from '~/services/console'
+import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useMainStore } from '~/stores/main'
 import { rules, validateField } from '~/utils/formValidation'
 import {
@@ -25,10 +29,21 @@ const main = useMainStore()
 const expanded = ref(false)
 const dismissed = ref(false)
 const isSaving = ref(false)
+const requiresSetupEmail = ref(false)
 const password = ref('')
 const passwordConfirm = ref('')
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
+const captchaKey = ref(getRuntimeConfig().captchaKey)
+const promptCaptcha = useConsoleTurnstileCaptcha(captchaKey, { enabled: () => expanded.value })
+const {
+  turnstileToken,
+  shouldBlockForCaptcha,
+  useCaptchaFallback,
+  handleCaptchaUnavailable,
+  resetCaptchaWidget,
+  clearCaptchaInitTimeout,
+} = promptCaptcha
 
 const userEmail = computed(() => main.user?.email ?? main.auth?.email ?? '')
 const userId = computed(() => main.auth?.id ?? main.user?.id ?? '')
@@ -36,11 +51,21 @@ const userId = computed(() => main.auth?.id ?? main.user?.id ?? '')
 watch(userId, (id) => {
   dismissed.value = isPasswordSetupPromptDismissed(id)
   expanded.value = false
+  requiresSetupEmail.value = false
   password.value = ''
   passwordConfirm.value = ''
   submitted.value = false
   formErrors.value = []
 }, { immediate: true })
+
+watch(expanded, (isOpen) => {
+  if (!isOpen) {
+    requiresSetupEmail.value = false
+    turnstileToken.value = ''
+    clearCaptchaInitTimeout()
+    formErrors.value = []
+  }
+})
 
 const isHiddenRoute = computed(() =>
   route.path === '/onboarding'
@@ -76,61 +101,127 @@ function dismissPrompt() {
   dismissPasswordSetupPrompt(userId.value)
 }
 
+function applyLocalPasswordMetadata() {
+  if (!main.auth)
+    return
+  main.auth = {
+    ...main.auth,
+    user_metadata: {
+      ...main.auth.user_metadata,
+      signup_auth_method: 'password',
+      password_set_at: new Date().toISOString(),
+    },
+  }
+}
+
+function formatResetEmailError(resetError: { code?: string, message?: string }) {
+  const isCaptchaError = resetError.code === 'captcha_failed'
+    || resetError.message?.toLowerCase().includes('captcha')
+  if (isCaptchaError)
+    return t('captcha-fail')
+  return resetError.message || t('account-password-error')
+}
+
+async function sendPasswordSetupEmail(email: string) {
+  const redirectTo = `${window.location.origin}/onboarding/set_password`
+  if (useCaptchaFallback()) {
+    const { error: fallbackError } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
+    if (fallbackError) {
+      formErrors.value = [t('account-password-error')]
+      return
+    }
+    toast.success(t('passwordless-setup-link-sent'))
+    dismissPrompt()
+    return
+  }
+
+  if (shouldBlockForCaptcha())
+    return
+
+  const token = turnstileToken.value
+  let resetError: { code?: string, message?: string } | null = null
+  try {
+    const result = await capgo.auth.resetPasswordForEmail(email, {
+      redirectTo,
+      ...(token ? { captchaToken: token } : {}),
+    })
+    resetError = result.error
+  }
+  finally {
+    if (captchaKey.value)
+      resetCaptchaWidget()
+  }
+
+  if (resetError) {
+    formErrors.value = [formatResetEmailError(resetError)]
+    return
+  }
+
+  toast.success(t('passwordless-setup-link-sent'))
+  dismissPrompt()
+}
+
+async function saveNewPassword() {
+  const newPassword = password.value
+  const email = userEmail.value
+  const { data, error } = await capgo.auth.updateUser({
+    password: newPassword,
+    data: {
+      signup_auth_method: 'password',
+      password_set_at: new Date().toISOString(),
+    },
+  })
+
+  if (error) {
+    if (error.code === 'current_password_required' || error.code === 'reauthentication_needed') {
+      requiresSetupEmail.value = true
+      await sendPasswordSetupEmail(email)
+      return
+    }
+    formErrors.value = [error.message || t('account-password-error')]
+    return
+  }
+
+  await savePasswordToBrowserManager(email, newPassword)
+
+  if (data?.user)
+    main.auth = data.user
+  else
+    applyLocalPasswordMetadata()
+
+  toast.success(t('changed-password-suc'))
+  password.value = ''
+  passwordConfirm.value = ''
+  expanded.value = false
+}
+
 async function onSubmit() {
   submitted.value = true
   formErrors.value = []
-  if (passwordErrors.value.length || passwordConfirmErrors.value.length || isSaving.value)
+  if (isSaving.value)
+    return
+
+  if (requiresSetupEmail.value) {
+    isSaving.value = true
+    try {
+      await sendPasswordSetupEmail(userEmail.value)
+    }
+    catch (err) {
+      console.error('Failed to send password setup email from prompt', err)
+      formErrors.value = [t('account-password-error')]
+    }
+    finally {
+      isSaving.value = false
+    }
+    return
+  }
+
+  if (passwordErrors.value.length || passwordConfirmErrors.value.length)
     return
 
   isSaving.value = true
   try {
-    const newPassword = password.value
-    const email = userEmail.value
-    const { data, error } = await capgo.auth.updateUser({
-      password: newPassword,
-      data: {
-        signup_auth_method: 'password',
-        password_set_at: new Date().toISOString(),
-      },
-    })
-
-    if (error) {
-      if (error.code === 'current_password_required' || error.code === 'reauthentication_needed') {
-        const { error: resetError } = await capgo.auth.resetPasswordForEmail(email, {
-          redirectTo: `${window.location.origin}/onboarding/set_password`,
-        })
-        if (resetError) {
-          formErrors.value = [resetError.message || t('account-password-error')]
-          return
-        }
-        toast.success(t('passwordless-setup-link-sent'))
-        dismissPrompt()
-        return
-      }
-      formErrors.value = [error.message || t('account-password-error')]
-      return
-    }
-
-    await savePasswordToBrowserManager(email, newPassword)
-
-    if (data?.user) {
-      main.auth = data.user
-    }
-    else if (main.auth) {
-      main.auth = {
-        ...main.auth,
-        user_metadata: {
-          ...main.auth.user_metadata,
-          signup_auth_method: 'password',
-          password_set_at: new Date().toISOString(),
-        },
-      }
-    }
-
-    toast.success(t('changed-password-suc'))
-    password.value = ''
-    passwordConfirm.value = ''
-    expanded.value = false
+    await saveNewPassword()
   }
   catch (err) {
     console.error('Failed to set password from prompt', err)
@@ -250,10 +341,10 @@ async function onSubmit() {
             type="submit"
             data-test="prompt-save-password"
             class="d-btn d-btn-primary"
-            :disabled="isSaving"
+            :disabled="isSaving || (requiresSetupEmail && shouldBlockForCaptcha())"
           >
             <Spinner v-if="isSaving" size="w-4 h-4" />
-            <span v-else>{{ t('save') }}</span>
+            <span v-else>{{ requiresSetupEmail ? t('passwordless-send-setup-link') : t('save') }}</span>
           </button>
           <button
             type="button"
@@ -265,6 +356,25 @@ async function onSubmit() {
           </button>
         </div>
       </div>
+      <div v-if="captchaKey && !useCaptchaFallback()" class="mt-3 overflow-hidden">
+        <VueTurnstile
+          :ref="(el) => { promptCaptcha.captchaComponent.value = el as typeof promptCaptcha.captchaComponent.value }"
+          v-model="turnstileToken"
+          size="flexible"
+          :site-key="captchaKey"
+          @expired="resetCaptchaWidget()"
+          @error="handleCaptchaUnavailable('Turnstile error', $event)"
+          @unsupported="handleCaptchaUnavailable('Turnstile unsupported')"
+        />
+      </div>
+      <p
+        v-if="requiresSetupEmail && shouldBlockForCaptcha() && !useCaptchaFallback()"
+        role="status"
+        data-test="password-setup-captcha-verifying"
+        class="mt-2 text-xs text-slate-600 dark:text-slate-300"
+      >
+        {{ t('login-captcha-verifying') }}
+      </p>
       <ul v-if="formErrors.length" role="alert" class="mt-2">
         <li v-for="err in formErrors" :key="err" class="text-xs text-red-600 dark:text-red-400">
           {{ err }}
