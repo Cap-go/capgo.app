@@ -127,11 +127,16 @@ watch([
 // Initialize realtime CLI activity feed (toasts for CLI actions)
 useRealtimeCLIFeed()
 
-// In the Capacitor app the native navbar/tabbar replace the web header and
-// sidebar, and the page content sits between them via the plugin CSS insets.
+// In the Capacitor app, the native floating tabbar stays native while the web
+// Navbar renders interactive breadcrumbs + alerts (replacing the old native
+// navbar and stacked horizontal segment rows).
 const nativeChrome = isNativeChromeEnabled
 const contentShell = useTemplateRef<HTMLElement>('contentShell')
-const { goBack, canGoBack, isWebTabbarActive } = useNativeChrome({ webTabbar: true })
+const { goBack, canGoBack, showBack, isWebTabbarActive } = useNativeChrome({ navbar: false, webTabbar: true })
+watch(isWebTabbarActive, (active) => {
+  if (active)
+    sidebarOpen.value = false
+}, { immediate: true })
 useEdgeSwipeBack(contentShell, {
   enabled: nativeChrome && Capacitor.getPlatform() === 'ios',
   canGoBack,
@@ -143,13 +148,19 @@ useEdgeSwipeBack(contentShell, {
   <div
     v-if="nativeChrome"
     data-test="dashboard-shell"
-    class="native-chrome-shell h-full overflow-hidden bg-slate-100 dark:bg-slate-900"
+    class="native-chrome-shell flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900"
   >
-    <div ref="contentShell" class="native-chrome-content flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900">
+    <Navbar
+      native-shell
+      :show-mobile-menu="false"
+      :show-back-button="showBack"
+      @back="goBack"
+    />
+    <div ref="contentShell" class="native-chrome-content flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
       <PastDueBanner />
       <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
       <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
-      <main class="w-full h-full overflow-hidden">
+      <main class="w-full flex-1 min-h-0 overflow-hidden">
         <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
       </main>
     </div>
@@ -157,43 +168,56 @@ useEdgeSwipeBack(contentShell, {
     <TrialCardPrompt />
     <LegacyChannelSelfModal />
   </div>
-  <!-- Below lg the sidebar is an overlay drawer, so the safe areas take the content color instead of the sidebar color. -->
-  <div v-else class="flex h-full overflow-hidden bg-slate-100 dark:bg-slate-900 lg:bg-slate-800 lg:dark:bg-slate-800 pt-safe safe-areas">
-    <!-- Sidebar -->
-    <Sidebar
+  <!-- Below lg the sidebar is an overlay drawer, so the safe areas take the content color instead of the sidebar color.
+       When the mobile web floating tabbar is active, document scrolling replaces the fixed shell so iOS Safari can minimize
+       its bottom toolbar, and safe-area bottom padding is omitted here so there is no double bottom margin. -->
+  <div
+    v-else
+    class="flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900 lg:bg-slate-800 lg:dark:bg-slate-800"
+    :class="isWebTabbarActive ? 'web-tabbar-shell px-safe' : 'pt-safe safe-areas'"
+  >
+    <!-- Global full-width header -->
+    <Navbar
       :sidebar-open="sidebarOpen"
       :sidebar-collapsed="sidebarCollapsed"
-      @close-sidebar="sidebarOpen = false"
+      :show-mobile-menu="!isWebTabbarActive"
+      :sticky-mobile="isWebTabbarActive"
+      @toggle-sidebar="sidebarOpen = !sidebarOpen"
+      @toggle-sidebar-collapse="toggleSidebarCollapse"
     />
-    <!-- Content area -->
-    <div
-      data-test="dashboard-shell"
-      class="flex flex-col flex-1 h-full overflow-hidden transition-[padding-inline,padding-block] duration-500 ease-in-out motion-reduce:!transition-none"
-      :class="sidebarCollapsed ? 'lg:px-0 lg:py-0' : 'lg:px-3 lg:py-3'"
-    >
+    <!-- Below header: Sidebar + rounded Content card -->
+    <div class="flex flex-1 min-h-0 overflow-hidden" :class="{ 'web-tabbar-body': isWebTabbarActive }">
+      <!-- Sidebar (desktop only when mobile web floating tabbar is active) -->
+      <Sidebar
+        v-if="!isWebTabbarActive"
+        :sidebar-open="sidebarOpen"
+        :sidebar-collapsed="sidebarCollapsed"
+        @close-sidebar="sidebarOpen = false"
+      />
+      <!-- Content area -->
       <div
-        class="flex flex-col h-full overflow-hidden lg:border border-gray-200 dark:border-gray-700 bg-slate-100 dark:bg-slate-900 transition-[border-radius,box-shadow,border-color] duration-500 ease-in-out motion-reduce:!transition-none"
-        :class="[
-          sidebarCollapsed ? 'lg:rounded-none lg:border-transparent lg:dark:border-transparent lg:shadow-none' : 'lg:rounded-xl lg:shadow-sm',
-          { 'web-tabbar-content': isWebTabbarActive },
-        ]"
+        data-test="dashboard-shell"
+        class="flex flex-col flex-1 min-w-0 h-full overflow-hidden transition-[padding-inline,padding-block] duration-500 ease-in-out motion-reduce:!transition-none"
+        :class="sidebarCollapsed ? 'lg:pt-0 lg:pr-0 lg:pb-0' : 'lg:pt-3 lg:pr-3 lg:pb-3'"
       >
-        <!-- Site header -->
-        <Navbar
-          :sidebar-open="sidebarOpen"
-          :sidebar-collapsed="sidebarCollapsed"
-          @toggle-sidebar="sidebarOpen = !sidebarOpen"
-          @toggle-sidebar-collapse="toggleSidebarCollapse"
-        />
-        <!-- App and settings layouts are nested inside this shared dashboard shell. -->
-        <PastDueBanner />
-        <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
-        <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
-        <main class="w-full h-full overflow-hidden">
-          <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
-        </main>
+        <div
+          class="flex flex-col h-full overflow-hidden lg:border border-gray-200 dark:border-gray-700 bg-slate-100 dark:bg-slate-900 transition-[border-radius,box-shadow,border-color] duration-500 ease-in-out motion-reduce:!transition-none"
+          :class="[
+            sidebarCollapsed ? 'lg:rounded-none lg:border-transparent lg:dark:border-transparent lg:shadow-none' : 'lg:rounded-xl lg:shadow-sm',
+            { 'web-tabbar-content': isWebTabbarActive },
+          ]"
+        >
+          <!-- App and settings layouts are nested inside this shared dashboard shell. -->
+          <PastDueBanner />
+          <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
+          <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
+          <main class="w-full h-full overflow-hidden">
+            <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
+          </main>
+        </div>
       </div>
     </div>
+    <LogAsDialogField v-if="isWebTabbarActive" />
     <AssistantChat />
     <TrialCardPrompt />
     <LegacyChannelSelfModal />

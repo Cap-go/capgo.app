@@ -1,5 +1,6 @@
 import { getConsoleApiHost, useConsole } from './console'
 import { resolveConsoleApiBase } from './consoleAuth'
+import { registerImageUrlRefresher } from './imageCache'
 
 const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 7
 const SIGNED_URL_CACHE_MAX_AGE_MS = 15 * 60 * 1000
@@ -187,6 +188,13 @@ export async function createSignedImageUrl(path?: string | null, options: { forc
   const token = await getImageToken(options.forceRefresh ?? false)
   return token ? buildImageReadUrl(normalized, token) : ''
 }
+
+registerImageUrlRefresher(async (expiredUrl) => {
+  const renewed = await createSignedImageUrl(expiredUrl)
+  if (renewed && renewed !== expiredUrl)
+    return renewed
+  return await createSignedImageUrl(expiredUrl, { forceRefresh: true })
+})
 
 const IMAGE_RETRIED_ATTRIBUTE = 'data-capgo-image-retried'
 

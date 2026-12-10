@@ -8,7 +8,7 @@ const { id, app, isLoading } = useAppPage({ routeName: '/app/[app].settings' })
 
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
-    <AppSetting :app-id="id" />
+    <AppSetting :key="id" :app-id="id" />
   </AppPageFrame>
 </template>
 

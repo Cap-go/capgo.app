@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import type { Organization, OrganizationApp } from '~/stores/organization'
+import type { Organization } from '~/stores/organization'
 import { storeToRefs } from 'pinia'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconCheck from '~icons/lucide/check'
+import IconChevronDown from '~icons/lucide/chevron-down'
+import IconLayoutGrid from '~icons/lucide/layout-grid'
 import IconPlus from '~icons/lucide/plus'
-import IconSearch from '~icons/lucide/search'
 import IconSettings from '~icons/lucide/settings'
-import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
-import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import SearchInput from '~/components/forms/SearchInput.vue'
+import Spinner from '~/components/Spinner.vue'
+import { useDropdownMenu } from '~/composables/useDropdownMenu'
 import { useConsole } from '~/services/console'
+import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { resolveImagePath } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -20,10 +23,14 @@ import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/orga
 type OrganizationInvitationTarget = Pick<Organization, 'gid' | 'name' | 'role' | 'is_invite'>
 
 const props = withDefaults(defineProps<{
-  compact?: boolean
+  isLast?: boolean
 }>(), {
-  compact: false,
+  isLast: false,
 })
+
+const triggerButton = useTemplateRef<HTMLButtonElement>('triggerButton')
+const searchInput = useTemplateRef<InstanceType<typeof SearchInput>>('searchInput')
+const menuPanel = useTemplateRef<HTMLDivElement>('menuPanel')
 
 const router = useRouter()
 const route = useRoute()
@@ -33,47 +40,24 @@ const dialogStore = useDialogV2Store()
 const { t } = useI18n()
 const capgo = useConsole()
 const main = useMainStore()
-const dropdown = useTemplateRef<HTMLDetailsElement>('dropdown')
-const menu = useTemplateRef<HTMLElement>('orgSwitcherMenu')
-const menuOpen = ref(false)
-const compactMenuOpen = ref(false)
 const organizationSearch = ref('')
 const hasVisibleOrganizations = computed(() => organizationStore.organizations.length > 0)
 const currentLabel = computed(() => currentOrganization.value?.name ?? t('select-organization'))
-const currentAppId = computed(() => {
-  if (!('app' in route.params))
-    return ''
-
-  const appParam = route.params.app
-  if (Array.isArray(appParam))
-    return appParam[0] ?? ''
-
-  return typeof appParam === 'string' ? appParam : ''
-})
-const currentApp = computed(() => currentAppId.value ? organizationStore.getAppByAppId(currentAppId.value) : undefined)
-const currentAppLabel = computed(() => currentApp.value ? getAppLabel(currentApp.value) : currentAppId.value)
 const invitationCount = computed(() => organizationStore.organizations.filter(org => isPendingOrganizationInvite(org)).length)
 const triggerAriaLabel = computed(() => {
-  const baseLabel = props.compact
-    ? currentLabel.value
-    : `${currentLabel.value}, ${currentAppLabel.value || t('select-app')}`
+  const baseLabel = t('breadcrumb-switch-label', { label: currentLabel.value })
   if (invitationCount.value <= 0)
     return baseLabel
   return `${baseLabel}, ${t('org-switcher-pending-invites', invitationCount.value)}`
 })
 const canCreateOrganizationInContext = !isNativeAppStoreContext()
-const ORGANIZATION_SEARCH_THRESHOLD = 8
-const APP_PREVIEW_LIMIT = 20
-const showOrganizationSearch = computed(() => {
-  const appCount = organizationStore.organizations.reduce((total, org) => total + getOrgApps(org).length, 0)
-  return organizationStore.organizations.length + appCount > ORGANIZATION_SEARCH_THRESHOLD
-})
+const showOrganizationSearch = computed(() => organizationStore.organizations.length > 5)
 const normalizedOrganizationSearch = computed(() => organizationSearch.value.trim().toLowerCase())
 const filteredOrganizations = computed(() => {
   const query = normalizedOrganizationSearch.value
   if (!query)
     return organizationStore.organizations
-  return organizationStore.organizations.filter(org => org.name.toLowerCase().includes(query) || getOrgApps(org).some(app => appMatchesSearch(app, query)))
+  return organizationStore.organizations.filter(org => org.name.toLowerCase().includes(query))
 })
 const ORGANIZATION_LOGO_REFRESH_INTERVAL_MS = 10 * 60 * 1000
 const isRefreshingBrokenLogos = ref(false)
@@ -92,63 +76,29 @@ function refreshOnVisibilityChange() {
     void refreshOrganizationLogosIfNeeded()
 }
 
-onClickOutside(dropdown, () => closeDropdown({ restoreFocus: false }), { ignore: [menu] })
-
-let compactMenuResizeObserver: ResizeObserver | undefined
-
-function compactMenuTrigger() {
-  const trigger = dropdown.value?.querySelector('summary')
-  return trigger instanceof HTMLElement ? trigger : null
-}
-
-// Shared placement (useAnchorPlacement): beside the sidebar rail, top-aligned with
-// the trigger, kept between the native bars and keyboard with its height capped.
-const { style: compactMenuStyle, update: placeCompactMenu } = useAnchorPlacement({
-  anchor: compactMenuTrigger,
-  sideAnchor: () => {
-    const rail = compactMenuTrigger()?.closest('#sidebar')
-    return rail instanceof HTMLElement ? rail : null
+const { isOpen: menuOpen, menuStyle, close: closeMenu, toggle: toggleMenu, onMenuKeydown } = useDropdownMenu({
+  triggerRef: triggerButton,
+  panelRef: menuPanel,
+  searchRef: searchInput,
+  showSearch: () => showOrganizationSearch.value,
+  activeItemSelector: 'button[aria-current="true"]',
+  onOpen: () => {
+    organizationSearch.value = ''
   },
-  panelRef: menu,
-  active: () => compactMenuOpen.value,
-  defaultWidth: 288,
-  side: 'end',
-  margin: 8,
-  // Design cap: min(34rem, 70vh), as on the class.
-  maxHeight: () => Math.min(544, window.innerHeight * 0.7),
+  onClose: () => {
+    organizationSearch.value = ''
+  },
 })
 
-function bindCompactMenuListeners() {
-  if (compactMenuResizeObserver)
-    return
-  const rail = dropdown.value?.closest('#sidebar')
-  if (rail instanceof HTMLElement) {
-    compactMenuResizeObserver = new ResizeObserver(() => {
-      if (compactMenuOpen.value)
-        placeCompactMenu()
-    })
-    compactMenuResizeObserver.observe(rail)
+function preloadOrganizationLogos() {
+  let preloaded = 0
+  for (const org of organizationStore.organizations) {
+    if (!org.logo)
+      continue
+    preloadImage(org.logo)
+    if (++preloaded >= 20)
+      break
   }
-}
-
-function unbindCompactMenuListeners() {
-  compactMenuResizeObserver?.disconnect()
-  compactMenuResizeObserver = undefined
-}
-
-async function onDropdownToggle() {
-  const open = dropdown.value?.open ?? false
-  menuOpen.value = open
-  compactMenuOpen.value = props.compact && open
-  if (!open)
-    organizationSearch.value = ''
-  if (!compactMenuOpen.value) {
-    unbindCompactMenuListeners()
-    return
-  }
-  bindCompactMenuListeners()
-  await nextTick()
-  placeCompactMenu()
 }
 
 onMounted(async () => {
@@ -173,8 +123,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isOrganizationDropdownMounted = false
-  compactMenuOpen.value = false
-  unbindCompactMenuListeners()
   window.removeEventListener('focus', refreshOnFocus)
   document.removeEventListener('visibilitychange', refreshOnVisibilityChange)
   if (organizationLogoRefreshInterval !== null)
@@ -206,6 +154,9 @@ async function handleOrganizationInvitation(org: OrganizationInvitationTarget) {
           if (data === 'OK') {
             invitationHandled = true
             organizationStore.setCurrentOrganization(org.gid)
+            const fallbackPath = redirectPathAfterOrgSwitch(router.currentRoute.value.path)
+            if (fallbackPath)
+              void router.push(fallbackPath)
             await organizationStore.fetchOrganizations()
             toast.success(t('invite-accepted'))
           }
@@ -280,31 +231,6 @@ async function openInvitationFromRouteIfNeeded() {
     await handleOrganizationInvitation(inviteOrg)
 }
 
-function closeDropdown(options?: { restoreFocus?: boolean }) {
-  const wasOpen = menuOpen.value
-  organizationSearch.value = ''
-  menuOpen.value = false
-  compactMenuOpen.value = false
-  unbindCompactMenuListeners()
-  dropdown.value?.removeAttribute('open')
-  if (wasOpen && options?.restoreFocus !== false)
-    dropdown.value?.querySelector('summary')?.focus()
-}
-
-function onMenuClick(event: MouseEvent) {
-  // Typing in the search field must not close the menu.
-  if (event.target instanceof Element && event.target.closest('[data-org-switcher-search]'))
-    return
-  closeDropdown()
-}
-
-onKeyStroke('Escape', (event) => {
-  if (!menuOpen.value)
-    return
-  event.preventDefault()
-  closeDropdown({ restoreFocus: true })
-})
-
 function getLogoRefreshKey(org?: Organization | null) {
   if (!org)
     return ''
@@ -350,28 +276,45 @@ async function refreshOrganizationLogosIfNeeded(force = false) {
   }
 }
 
+function redirectPathAfterOrgSwitch(currentPath: string): string | null {
+  if (/^\/app\//i.test(currentPath))
+    return '/apps'
+  if (/^\/settings\/organization\/groups\/[^/]+/i.test(currentPath))
+    return '/settings/organization/groups'
+  if (/^\/settings\/organization\/apikeys\/[^/]+/i.test(currentPath))
+    return '/settings/organization/apikeys'
+  return null
+}
+
 function onOrganizationClick(org: Organization) {
-  closeDropdown()
+  closeMenu(true)
 
   // Check if the user is invited to the organization
   if (isPendingOrganizationInvite(org)) {
-    handleOrganizationInvitation(org)
+    void handleOrganizationInvitation(org)
     return
   }
 
+  const switchedOrg = !isSelected(org)
   organizationStore.setCurrentOrganization(org.gid)
-  // Org row opens the org global dashboard; settings gear opens org settings.
-  // When already on dashboard, the watch on currentOrganization in
-  // organization.ts will trigger data reload via main.updateDashboard().
-  if (router.currentRoute.value.path !== '/dashboard')
-    router.push('/dashboard')
+  if (switchedOrg) {
+    // Leave organization-owned detail routes so forms/views never edit the previous org's resource.
+    const fallbackPath = redirectPathAfterOrgSwitch(router.currentRoute.value.path)
+    if (fallbackPath)
+      void router.push(fallbackPath)
+  }
+}
+
+async function openAllOrganizations() {
+  closeMenu()
+  await router.push('/organizations')
 }
 
 async function createNewOrg() {
   if (!canCreateOrganizationInContext)
     return
 
-  closeDropdown()
+  closeMenu()
   // Same first-run flow as a user without an organization: goal, app,
   // organization, then Getting started for the new app.
   await router.push({ path: '/onboarding/app', query: { new_org: '1' } })
@@ -387,7 +330,7 @@ async function openOrganizationSettings(org: Organization, e: MouseEvent) {
   if (!isSelected(org))
     organizationStore.setCurrentOrganization(org.gid)
 
-  closeDropdown()
+  closeMenu()
   await router.push('/settings/organization')
 }
 
@@ -397,57 +340,6 @@ function isSelected(org: Organization) {
 
 function isInvitation(org: Organization) {
   return isPendingOrganizationInvite(org)
-}
-
-function getOrgApps(org: Organization) {
-  return organizationStore.getAppsByOrgId(org.gid)
-}
-
-function getAppLabel(app: Pick<OrganizationApp, 'app_id' | 'name'>) {
-  return app.name || app.app_id
-}
-
-function appMatchesSearch(app: Pick<OrganizationApp, 'app_id' | 'name'>, query: string) {
-  return getAppLabel(app).toLowerCase().includes(query) || app.app_id.toLowerCase().includes(query)
-}
-
-function getMatchingOrgApps(org: Organization) {
-  const apps = getOrgApps(org)
-  const query = normalizedOrganizationSearch.value
-  if (!query || org.name.toLowerCase().includes(query))
-    return apps
-  return apps.filter(app => appMatchesSearch(app, query))
-}
-
-function getVisibleOrgApps(org: Organization) {
-  return getMatchingOrgApps(org).slice(0, APP_PREVIEW_LIMIT)
-}
-
-async function openAllApps(org: Organization) {
-  if (!isSelected(org))
-    organizationStore.setCurrentOrganization(org.gid)
-  closeDropdown()
-  await router.push('/apps')
-}
-
-function isSelectedApp(app: OrganizationApp) {
-  return app.app_id === currentAppId.value
-}
-
-async function onAppClick(org: Organization, app: OrganizationApp, e: MouseEvent) {
-  e.preventDefault()
-  e.stopPropagation()
-
-  if (isInvitation(org))
-    return
-
-  if (!isSelected(org))
-    organizationStore.setCurrentOrganization(org.gid)
-
-  closeDropdown()
-
-  if (!isSelectedApp(app))
-    await router.push(`/app/${encodeURIComponent(app.app_id)}`)
 }
 
 function acronym(name: string) {
@@ -479,228 +371,185 @@ watch(
 </script>
 
 <template>
-  <div>
-    <details
-      v-if="hasVisibleOrganizations"
-      ref="dropdown"
-      data-test="org-switcher"
-      class="relative w-full"
-      @toggle="onDropdownToggle"
+  <button
+    v-if="hasVisibleOrganizations"
+    ref="triggerButton"
+    type="button"
+    data-test="org-switcher"
+    class="d-btn d-btn-ghost d-btn-sm h-8 min-h-8 max-w-[9.5rem] gap-1.5 rounded-md border-none px-1.5 font-normal shadow-none transition-colors hover:bg-slate-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:hover:bg-slate-800 lg:hover:bg-slate-700/70"
+    :class="props.isLast
+      ? 'font-medium text-slate-900 dark:text-white lg:text-white'
+      : 'text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white lg:text-slate-200 lg:hover:text-white'"
+    :aria-label="triggerAriaLabel"
+    :aria-expanded="menuOpen"
+    aria-haspopup="menu"
+    @click="toggleMenu"
+    @pointerenter="preloadOrganizationLogos"
+  >
+    <img
+      v-if="currentOrganization?.logo"
+      :src="getCachedImageSrc(currentOrganization.logo)"
+      :alt="`${currentOrganization.name} logo`"
+      class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10 lg:ring-white/15"
+      @error="refreshBrokenOrganizationLogo(currentOrganization)"
     >
-      <summary
-        class="relative shadow-none d-btn d-btn-sm border border-gray-700 text-white bg-[#1a1d24] hover:bg-gray-700 hover:text-white active:text-white focus-visible:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-800 h-auto min-h-11 justify-start w-full p-0"
-        :aria-label="triggerAriaLabel"
-      >
-        <div class="flex items-center min-w-0 w-full text-left">
-          <span class="relative flex w-12 h-11 shrink-0 items-center justify-center">
-            <img
-              v-if="currentOrganization?.logo"
-              :src="currentOrganization.logo"
-              :alt="`${currentOrganization.name} logo`"
-              class="object-cover rounded-sm d-mask d-mask-squircle shrink-0 size-6"
-              @error="refreshBrokenOrganizationLogo(currentOrganization)"
-            >
-            <div
-              v-else-if="currentOrganization?.logo_is_loading"
-              class="flex items-center justify-center bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
-              :aria-label="t('loading')"
-            >
-              <span class="size-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
-              <span class="sr-only">{{ t('loading') }}</span>
-            </div>
-            <div
-              v-else
-              class="flex items-center justify-center text-xs font-semibold text-gray-300 bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
-            >
-              {{ acronym(currentLabel) }}
-            </div>
-            <span
-              v-if="props.compact && invitationCount > 0"
-              class="absolute top-1.5 right-1.5 size-2 rounded-full bg-amber-300"
-              aria-hidden="true"
-            />
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-medium">{{ currentLabel }}</span>
-            <span class="block truncate text-xs font-normal text-slate-400">
-              {{ currentAppLabel || t('select-app') }}
-            </span>
-          </span>
-          <div
-            v-if="invitationCount > 0"
-            class="inline-flex items-center gap-1 px-2 py-0.5 ml-2 text-[11px] font-medium rounded-full border border-amber-400/30 bg-amber-500/10 text-amber-200 shrink-0"
-          >
-            <span class="size-1.5 rounded-full bg-amber-300" />
-            <span>{{ invitationCount }}</span>
-          </div>
-          <IconDown class="size-6 ml-1 mr-2 fill-current shrink-0 text-slate-400" />
+    <span
+      v-else-if="currentOrganization?.logo_is_loading"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700 lg:bg-slate-700"
+    >
+      <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
+    </span>
+    <span
+      v-else
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 text-[9px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200 lg:bg-slate-700 lg:text-slate-200"
+      aria-hidden="true"
+    >
+      {{ acronym(currentLabel) }}
+    </span>
+    <span class="truncate">{{ currentLabel }}</span>
+    <span
+      v-if="invitationCount > 0"
+      class="size-1.5 shrink-0 rounded-full bg-amber-500"
+      aria-hidden="true"
+    />
+    <IconChevronDown
+      class="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 dark:text-slate-500 lg:text-slate-400"
+      :class="{ 'rotate-180': menuOpen }"
+      aria-hidden="true"
+    />
+  </button>
+
+  <Teleport to="body">
+    <div
+      v-if="hasVisibleOrganizations && menuOpen"
+      ref="menuPanel"
+      role="menu"
+      data-test="org-switcher-menu"
+      :style="menuStyle"
+      class="fixed z-70 flex w-[min(calc(100vw-24px),18rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg sm:w-auto sm:min-w-[14rem] sm:max-w-[18rem] dark:border-slate-700 dark:bg-slate-800"
+      @keydown="onMenuKeydown"
+    >
+      <div v-if="showOrganizationSearch" class="shrink-0 border-b border-slate-200 p-2 dark:border-slate-700" data-org-switcher-search>
+        <SearchInput
+          ref="searchInput"
+          v-model="organizationSearch"
+          size="sm"
+          clearable
+          :placeholder="t('search-organizations')"
+          :aria-label="t('search-organizations')"
+          :clear-label="t('clear-filters')"
+          input-test-id="org-switcher-search"
+        />
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-1.5">
+        <div class="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+          <span>{{ t('organizations') }}</span>
+          <span class="tabular-nums">{{ organizationStore.organizations.length }}</span>
         </div>
-      </summary>
-      <Teleport to="body" :disabled="!props.compact">
-        <div
-          v-if="menuOpen"
-          ref="orgSwitcherMenu"
-          data-test="org-switcher-menu"
-          class="flex flex-col max-h-[min(34rem,70vh)] overflow-hidden rounded-xl border border-slate-600/70 bg-slate-800 text-slate-200 shadow-2xl shadow-black/40"
-          :class="props.compact
-            ? 'fixed z-[100] w-80'
-            : 'absolute top-full inset-x-0 mt-1.5 z-50'"
-          :style="props.compact ? compactMenuStyle : undefined"
-          @click="onMenuClick"
+        <p
+          v-if="filteredOrganizations.length === 0"
+          class="px-2.5 py-2 text-xs text-slate-500 dark:text-slate-400"
         >
-          <div class="flex items-center justify-between px-3 pt-3 pb-1.5">
-            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('organizations') }}</span>
-            <span class="text-[11px] tabular-nums text-slate-500">{{ organizationStore.organizations.length }}</span>
-          </div>
-          <div v-if="showOrganizationSearch" class="px-2 pb-2" data-org-switcher-search>
-            <label class="flex items-center gap-2 h-9 px-2.5 rounded-lg border border-slate-600 bg-slate-900/60 text-slate-400 focus-within:border-azure-500 focus-within:ring-2 focus-within:ring-azure-500/30">
-              <IconSearch class="size-4 shrink-0" aria-hidden="true" />
-              <input
-                v-model="organizationSearch"
-                type="search"
-                data-test="org-switcher-search"
-                class="w-full min-w-0 bg-transparent text-sm text-white placeholder:text-slate-500 outline-none"
-                :placeholder="t('search-organizations')"
-                :aria-label="t('search-organizations')"
-              >
-            </label>
-          </div>
-          <ul class="flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5 space-y-0.5">
-            <li
-              v-for="org in filteredOrganizations"
-              :key="org.gid"
-              class="group/org"
+          {{ t('no-matching-results') }}
+        </p>
+        <ul class="space-y-0.5">
+          <li v-for="org in filteredOrganizations" :key="org.gid">
+            <div
+              class="group/row flex items-center gap-0.5 rounded-lg transition-colors"
+              :class="isSelected(org)
+                ? 'bg-slate-100 dark:bg-slate-700/80'
+                : 'hover:bg-slate-100/80 dark:hover:bg-slate-700/50'"
             >
-              <div
-                class="flex items-center gap-1 rounded-lg transition-colors duration-150"
-                :class="isSelected(org) ? 'bg-slate-700/70' : 'hover:bg-slate-700/50'"
+              <button
+                type="button"
+                role="menuitem"
+                :aria-current="isSelected(org) ? 'true' : undefined"
+                class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-10 flex-1 min-w-0 items-center justify-between gap-2 rounded-lg border-none bg-transparent px-2.5 py-2 text-left text-sm font-normal shadow-none transition-colors hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-8 sm:py-1.5"
+                :class="isSelected(org)
+                  ? 'font-medium text-slate-900 dark:text-white'
+                  : 'text-slate-700 group-hover/row:text-slate-900 dark:text-slate-200 dark:group-hover/row:text-white'"
+                @click="onOrganizationClick(org)"
               >
-                <button
-                  type="button"
-                  class="flex flex-1 min-w-0 items-center gap-2.5 h-10 pl-2 pr-1 text-left text-sm font-medium text-white rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500"
-                  :aria-current="isSelected(org) ? 'true' : undefined"
-                  :aria-label="org.name"
-                  :title="org.name"
-                  @click="onOrganizationClick(org)"
-                >
+                <span class="flex min-w-0 items-center gap-2">
                   <img
                     v-if="org.logo"
-                    :src="org.logo"
+                    :src="getCachedImageSrc(org.logo)"
                     :alt="`${org.name} logo`"
-                    class="object-cover size-6 rounded-md shrink-0 ring-1 ring-white/10"
+                    loading="lazy"
+                    class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
                     @error="refreshBrokenOrganizationLogo(org)"
                   >
                   <span
                     v-else-if="org.logo_is_loading"
-                    class="flex items-center justify-center size-6 rounded-md bg-slate-700 shrink-0"
-                    :aria-label="t('loading')"
+                    class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 dark:bg-slate-700"
                   >
-                    <span class="size-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
-                    <span class="sr-only">{{ t('loading') }}</span>
+                    <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
                   </span>
                   <span
                     v-else
-                    class="flex items-center justify-center size-6 rounded-md bg-slate-600 text-[10px] font-semibold text-slate-100 shrink-0"
+                    class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                    aria-hidden="true"
                   >
                     {{ acronym(org.name) }}
                   </span>
-                  <span class="block truncate min-w-0 flex-1">{{ org.name }}</span>
+                  <span class="truncate">{{ org.name }}</span>
                   <span
                     v-if="isInvitation(org)"
-                    class="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded-full border border-amber-400/25 bg-amber-500/10 text-amber-200 shrink-0"
+                    class="d-badge d-badge-xs d-badge-warning shrink-0 border-0 bg-amber-100 text-[10px] font-medium text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
                   >
-                    <span class="size-1.5 rounded-full bg-amber-300" />
-                    {{ t('sso-status-pending') }}
+                    {{ t('invitation') }}
                   </span>
-                  <IconCheck v-else-if="isSelected(org) && !currentAppId" class="size-4 shrink-0 text-azure-400" aria-hidden="true" />
-                </button>
-                <button
-                  v-if="!isInvitation(org)"
-                  type="button"
-                  class="flex items-center justify-center size-8 mr-1 rounded-md text-slate-400 shrink-0 cursor-pointer transition-opacity duration-150 hover:bg-slate-600/60 hover:text-white focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
-                  :class="isSelected(org) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover/org:opacity-100'"
-                  :aria-label="`${t('settings')} ${org.name}`"
-                  :title="t('settings')"
-                  @click="openOrganizationSettings(org, $event)"
-                >
-                  <IconSettings class="size-4" />
-                </button>
-              </div>
-              <ul v-if="!isInvitation(org) && getVisibleOrgApps(org).length > 0" class="py-0.5 space-y-0.5">
-                <li v-for="app in getVisibleOrgApps(org)" :key="app.app_id">
-                  <button
-                    type="button"
-                    class="flex w-full items-center gap-2.5 min-h-10 py-1.5 pl-6 pr-2 rounded-lg text-left cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500"
-                    :class="isSelectedApp(app) ? 'bg-azure-500/15 text-white' : 'text-slate-300 hover:bg-slate-700/50 hover:text-white'"
-                    :aria-current="isSelectedApp(app) ? 'page' : undefined"
-                    :title="`${getAppLabel(app)} (${app.app_id})`"
-                    @click="onAppClick(org, app, $event)"
-                  >
-                    <img
-                      v-if="app.icon_url"
-                      :src="app.icon_url"
-                      :alt="`${getAppLabel(app)} icon`"
-                      class="object-cover size-5 rounded-md shrink-0 ring-1 ring-white/10"
-                    >
-                    <span
-                      v-else-if="app.icon_url_loading"
-                      class="flex size-5 items-center justify-center rounded-md bg-slate-700 shrink-0"
-                      :aria-label="t('loading')"
-                    >
-                      <span class="size-2.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
-                      <span class="sr-only">{{ t('loading') }}</span>
-                    </span>
-                    <span v-else class="flex size-5 items-center justify-center rounded-md bg-slate-700 text-[9px] font-semibold text-slate-300 shrink-0">
-                      {{ acronym(getAppLabel(app)) }}
-                    </span>
-                    <span class="min-w-0 flex-1 leading-tight">
-                      <span class="block truncate text-[13px] font-medium">{{ getAppLabel(app) }}</span>
-                      <span class="block truncate font-mono text-[11px]" :class="isSelectedApp(app) ? 'text-slate-400' : 'text-slate-500'">{{ app.app_id }}</span>
-                    </span>
-                    <IconCheck v-if="isSelectedApp(app)" class="size-4 shrink-0 text-azure-400" aria-hidden="true" />
-                  </button>
-                </li>
-                <li v-if="getMatchingOrgApps(org).length > APP_PREVIEW_LIMIT">
-                  <button
-                    type="button"
-                    data-test="org-switcher-view-all-apps"
-                    class="flex w-full items-center min-h-10 py-1.5 pl-6 pr-2 rounded-lg text-left text-sm font-medium text-azure-400 hover:bg-slate-700/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500"
-                    @click.stop="openAllApps(org)"
-                  >
-                    {{ t('view-all-apps') }}
-                  </button>
-                </li>
-              </ul>
-              <p v-else-if="!isInvitation(org) && isSelected(org) && !normalizedOrganizationSearch" class="py-1.5 pl-[2.625rem] pr-2 text-xs text-slate-500">
-                {{ t('no-apps') }}
-              </p>
-            </li>
-            <li v-if="filteredOrganizations.length === 0" class="px-3 py-6 text-center text-sm text-slate-400">
-              {{ t('no-results') }}
-            </li>
-          </ul>
-          <div v-if="canCreateOrganizationInContext" class="p-1.5 border-t border-slate-700">
-            <button
-              type="button"
-              class="flex w-full items-center gap-2.5 h-10 px-2 rounded-lg text-sm font-medium text-slate-300 cursor-pointer transition-colors duration-150 hover:bg-slate-700/50 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500"
-              @click="createNewOrg"
-            >
-              <span class="flex items-center justify-center size-6 rounded-md border border-dashed border-slate-500 text-slate-400 shrink-0">
-                <IconPlus class="size-3.5" />
-              </span>
-              {{ t('add-organization') }}
-            </button>
-          </div>
-        </div>
-      </Teleport>
-    </details>
-    <div v-else-if="canCreateOrganizationInContext">
-      <button type="button" class="block w-full d-btn d-btn-sm rounded-lg border-slate-600 bg-slate-800 text-white hover:bg-slate-700 hover:border-slate-500 active:bg-slate-700" @click="createNewOrg">
-        {{ t('create-new-org') }}
-      </button>
+                </span>
+                <IconCheck
+                  v-if="isSelected(org)"
+                  class="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                v-if="!isInvitation(org)"
+                type="button"
+                class="d-btn d-btn-ghost d-btn-xs mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-none p-0 text-slate-400 shadow-none transition-colors hover:bg-slate-200/80 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-400 dark:hover:bg-slate-600/80 dark:hover:text-white"
+                :aria-label="`${org.name} ${t('settings')}`"
+                :title="t('settings')"
+                @click="openOrganizationSettings(org, $event)"
+              >
+                <IconSettings class="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </li>
+        </ul>
+      </div>
+
+      <div class="shrink-0 space-y-0.5 border-t border-slate-200 p-1.5 dark:border-slate-700">
+        <button
+          type="button"
+          role="menuitem"
+          data-test="org-switcher-all"
+          class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
+          @click="openAllOrganizations"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <IconLayoutGrid class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <span class="truncate">{{ t('view-all-organizations') }}</span>
+          </span>
+          <span class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200/90 text-[10px] font-medium tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+            {{ organizationStore.organizations.length }}
+          </span>
+        </button>
+        <button
+          v-if="canCreateOrganizationInContext"
+          type="button"
+          role="menuitem"
+          data-test="org-switcher-add"
+          class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-start gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
+          @click="createNewOrg"
+        >
+          <IconPlus class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+          <span class="truncate">{{ t('add-organization') }}</span>
+        </button>
+      </div>
     </div>
-    <div v-else class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-300">
-      {{ t('select-organization') }}
-    </div>
-  </div>
+  </Teleport>
 </template>

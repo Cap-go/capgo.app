@@ -15,9 +15,12 @@ const { t } = useI18n()
 const capgo = useConsole()
 
 const unresolvedCount = ref(0)
+let loadSequence = 0
 
 async function fetchUnresolvedCount() {
-  if (!props.appId) {
+  const appId = props.appId
+  const seq = ++loadSequence
+  if (!appId) {
     unresolvedCount.value = 0
     return
   }
@@ -26,11 +29,14 @@ async function fetchUnresolvedCount() {
     // Count occurrences, not raw rows: one channel change is many per-platform
     // rows. Expected changes (the channel's update strategy keeps the bundle
     // off older store builds) are not problems, so they are not counted.
-    unresolvedCount.value = (await loadProblemOccurrences(capgo, props.appId)).length
+    const nextCount = (await loadProblemOccurrences(capgo, appId)).length
+    if (seq === loadSequence)
+      unresolvedCount.value = nextCount
   }
   catch (error) {
     console.error('[CompatibilityBanner] Error fetching unresolved count:', error)
-    unresolvedCount.value = 0
+    if (seq === loadSequence)
+      unresolvedCount.value = 0
   }
 }
 
@@ -41,6 +47,10 @@ function viewCompatibility() {
 watch(() => props.appId, () => {
   fetchUnresolvedCount()
 }, { immediate: true })
+
+defineExpose({
+  refresh: fetchUnresolvedCount,
+})
 </script>
 
 <template>

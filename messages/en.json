@@ -2965,6 +2965,7 @@
   "more-menu": "More",
   "switch-organization": "Switch organization",
   "organizations": "Organizations",
+  "organizations-help": "Switch between organizations you belong to, review pending invitations, or create a new organization.",
   "organizations-to-be-deleted": "Organizations to be deleted",
   "os-version": "OS version",
   "os-version-placeholder": "14 or 17.4",
@@ -3866,6 +3867,7 @@
   "view": "View",
   "view-adoption": "View adoption",
   "view-all-apps": "View all apps",
+  "view-all-organizations": "View all organizations",
   "view-deliveries": "View deliveries",
   "view-dependencies": "View dependencies",
   "view-members": "View members",
@@ -5062,5 +5064,10 @@
   "trial-card-prompt-title-bundle": "Your live update bundle is ready!",
   "plans-payg-fast-strip-title": "Shipping infrequently or still in development?",
   "plans-payg-fast-strip-desc": "Start with Pay-As-You-Go credits from $10 — usage-based billing across active devices, storage, builds, and terminal time, valid for 12 months.",
-  "plans-payg-fast-strip-cta": "Use Pay-As-You-Go credits"
+  "plans-payg-fast-strip-cta": "Use Pay-As-You-Go credits",
+  "nav-expand-section": "Expand {section}",
+  "nav-collapse-section": "Collapse {section}",
+  "breadcrumb-switch-label": "Switch {label}",
+  "breadcrumb-filter-placeholder": "Filter...",
+  "no-matching-results": "No matching results"
 }

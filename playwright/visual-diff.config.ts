@@ -27,12 +27,17 @@ async function prepareSecurityUpdatesNotificationsSection(page: Page, viewport: 
 async function prepareSecurityUpdatesObserveTab(page: Page, viewport: { width: number, height: number }) {
   await page.setViewportSize(viewport)
   await dismissRemindMeLater(page)
-  const mobileSubNavTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
-  if (await mobileSubNavTrigger.isVisible().catch(() => false)) {
-    await mobileSubNavTrigger.click()
+  const breadcrumbSubpageTrigger = page.locator('[data-test="breadcrumb-app-subpage"]')
+  const legacyMobileSubNavTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
+  if (viewport.width < 1024 && await breadcrumbSubpageTrigger.isVisible().catch(() => false)) {
+    await breadcrumbSubpageTrigger.click()
+    await page.locator('[data-test="breadcrumb-dropdown-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
+  }
+  else if (await legacyMobileSubNavTrigger.isVisible().catch(() => false)) {
+    await legacyMobileSubNavTrigger.click()
     await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
   }
-  const securityTab = page.getByRole('button', { name: /security updates/i })
+  const securityTab = page.getByRole('menuitem', { name: /security updates/i }).or(page.getByRole('button', { name: /security updates/i })).first()
   if (await securityTab.isVisible().catch(() => false)) {
     await securityTab.scrollIntoViewIfNeeded()
     await securityTab.click()
@@ -1563,10 +1568,10 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     prepare: async (page) => {
       await page.setViewportSize({ width: 390, height: 844 })
       if (process.env.VISUAL_DIFF_PHASE === 'after') {
-        const trigger = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-trigger"]')
+        const trigger = page.locator('[data-test="breadcrumb-settings-page"]')
         await trigger.waitFor({ state: 'visible' })
         await trigger.click()
-        await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible' })
+        await page.locator('[data-test="breadcrumb-dropdown-menu"]').waitFor({ state: 'visible' })
       }
     },
   },

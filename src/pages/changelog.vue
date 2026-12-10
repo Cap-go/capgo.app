@@ -5,12 +5,7 @@ import { refDebounced } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconLayoutDashboard from '~icons/lucide/layout-dashboard'
-import IconPackage from '~icons/lucide/package'
-import IconPuzzle from '~icons/lucide/puzzle'
-import IconRefreshCw from '~icons/lucide/refresh-cw'
 import IconSearch from '~icons/lucide/search'
-import IconTerminal from '~icons/lucide/terminal'
 import IconX from '~icons/lucide/x'
 import ChangelogDigestCard from '~/components/changelog/ChangelogDigestCard.vue'
 import ChangelogReleaseList from '~/components/changelog/ChangelogReleaseList.vue'
@@ -18,6 +13,8 @@ import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
+import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
 import {
   cleanVersion,
   fetchPlugins,
@@ -39,14 +36,7 @@ const displayStore = useDisplayStore()
 displayStore.NavTitle = t('changelog')
 displayStore.defaultBack = '/apps'
 
-const tabs = computed<Tab[]>(() => [
-  { label: 'changelog-product-console', icon: IconLayoutDashboard, key: 'console' },
-  { label: 'changelog-product-cli', icon: IconTerminal, key: 'cli' },
-  { label: 'changelog-product-updater', icon: IconRefreshCw, key: 'updater' },
-  { label: 'changelog-product-plugins', icon: IconPuzzle, key: 'plugin' },
-  { label: 'changelog-product-dependency', icon: IconPackage, key: 'dependency' },
-  { label: 'changelog-product-capacitor', icon: IconPackage, key: 'capacitor' },
-])
+const tabs = computed<Tab[]>(() => changelogTabs)
 
 function queryString(key: string) {
   const value = route.query[key]
@@ -107,7 +97,7 @@ function selectProduct(key: string) {
   if (!isChangelogProduct(key) || key === product.value)
     return
   // A version belongs to one product: never carry "since" across tabs.
-  setQuery({ product: key, repo: null, since: null, to: null, features: null, platforms: null })
+  void router.replace({ query: buildChangelogProductQuery(route.query, key) })
 }
 
 function selectPlugin(plugin: ChangelogPlugin) {
@@ -259,7 +249,7 @@ function clearFilters() {
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <Tabs :tabs="tabs" :active-tab="product" no-wrap @update:active-tab="selectProduct" />
+    <Tabs v-if="!isNativeChromeEnabled" :tabs="tabs" :active-tab="product" no-wrap @update:active-tab="selectProduct" />
     <main class="relative flex flex-1 w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <div data-native-scroll class="flex-1 w-full min-h-0 px-4 pt-4 pb-12 overflow-y-auto sm:px-6 lg:px-8">
         <div

@@ -137,6 +137,7 @@ interface NativeChromeApi {
   useNativeChrome: (options?: { navbar?: boolean, enabled?: { value: boolean }, darkSurface?: boolean, webTabbar?: boolean }) => {
     goBack: () => Promise<void>
     canGoBack: () => boolean
+    showBack: { value: boolean }
     isWebTabbarActive: { value: boolean }
   }
 }
@@ -179,6 +180,7 @@ describe('useNativeChrome web tabbar integration', () => {
     await flushPromises()
 
     expect(activeRef?.value).toBe(false)
+    expect(document.documentElement.classList.contains('cap-web-tabbar')).toBe(false)
     expect(mocks.configure).not.toHaveBeenCalled()
     expect(mocks.setTabbar).not.toHaveBeenCalled()
 
@@ -187,6 +189,7 @@ describe('useNativeChrome web tabbar integration', () => {
     await flushPromises()
 
     expect(activeRef?.value).toBe(true)
+    expect(document.documentElement.classList.contains('cap-web-tabbar')).toBe(true)
     expect(mocks.configure).toHaveBeenCalledWith({
       enabled: true,
       contentInsetMode: 'css',
@@ -198,6 +201,8 @@ describe('useNativeChrome web tabbar integration', () => {
     expect(mocks.setTabbar).toHaveBeenCalledWith(expect.objectContaining({
       selectedId: '/apps',
       labelVisibilityMode: 'labeled',
+      style: { shape: 'floating', height: 60, bottomGap: 16 },
+      minimizeBehavior: 'onScrollDown',
       tabs: expect.arrayContaining([
         expect.objectContaining({ id: '/apps', title: 'apps' }),
         expect.objectContaining({ id: '/dashboard', title: 'dashboard' }),
@@ -225,9 +230,65 @@ describe('useNativeChrome web tabbar integration', () => {
     await flushPromises()
 
     expect(activeRef?.value).toBe(false)
+    expect(document.documentElement.classList.contains('cap-web-tabbar')).toBe(false)
     expect(mocks.setTabbar).toHaveBeenLastCalledWith({ hidden: true })
     expect(mocks.configure).toHaveBeenLastCalledWith({ enabled: false, webChrome: false })
     expect(mocks.removeListener).toHaveBeenCalledWith('tabSelect')
+  })
+
+  it('removes the cap-web-tabbar root class on unmount', async () => {
+    const { useNativeChrome } = await import(/* @vite-ignore */ nativeChromeModule) as NativeChromeApi
+    mobileRef.value = true
+
+    const Host = defineComponent({
+      setup() {
+        useNativeChrome({ webTabbar: true })
+        return () => null
+      },
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mountedApp = createApp(Host)
+    mountedApp.mount(container)
+    await flushPromises()
+
+    expect(document.documentElement.classList.contains('cap-web-tabbar')).toBe(true)
+
+    mountedApp.unmount()
+    mountedApp = undefined
+    await flushPromises()
+
+    expect(document.documentElement.classList.contains('cap-web-tabbar')).toBe(false)
+  })
+
+  it('tracks reactive showBack below root tabs', async () => {
+    const { useNativeChrome } = await import(/* @vite-ignore */ nativeChromeModule) as NativeChromeApi
+    let showBackRef: { value: boolean } | undefined
+
+    const Host = defineComponent({
+      setup() {
+        const chrome = useNativeChrome({ navbar: false, webTabbar: true })
+        showBackRef = chrome.showBack
+        return () => null
+      },
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mountedApp = createApp(Host)
+    mountedApp.mount(container)
+    await flushPromises()
+
+    expect(showBackRef?.value).toBe(false)
+
+    reactiveRoute.path = '/app/com.example.app'
+    await flushPromises()
+    expect(showBackRef?.value).toBe(true)
+
+    reactiveRoute.path = '/more'
+    await flushPromises()
+    expect(showBackRef?.value).toBe(false)
   })
 
   it('stays disabled on web when webTabbar is not opted in', async () => {
@@ -247,6 +308,7 @@ describe('useNativeChrome web tabbar integration', () => {
     mountedApp.mount(container)
     await flushPromises()
 
+    expect(document.documentElement.classList.contains('cap-web-tabbar')).toBe(false)
     expect(mocks.configure).not.toHaveBeenCalled()
     expect(mocks.setTabbar).not.toHaveBeenCalled()
   })

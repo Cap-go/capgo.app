@@ -465,6 +465,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/organizations': RouteRecordInfo<
+      '/organizations',
+      '/organizations',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/preview/builder': RouteRecordInfo<
       '/preview/builder',
       '/preview/builder',
@@ -1178,6 +1185,14 @@ declare module 'vue-router/auto-routes' {
     'src/pages/onboarding/set_password.vue': {
       routes:
         | '/onboarding/set_password'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/pages/organizations.vue': {
+      routes:
+        | '/organizations'
       views:
         | never
       pathParamNames:
