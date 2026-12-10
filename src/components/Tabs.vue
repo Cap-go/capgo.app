@@ -15,6 +15,8 @@ const props = defineProps<{
   inline?: boolean
   /** Accessible name for the inline group. */
   label?: string
+  /** Disables switching tabs (e.g. while an async action is in flight). */
+  disabled?: boolean
 }>()
 
 const emit = defineEmits(['update:activeTab', 'update:secondaryActiveTab'])
@@ -41,6 +43,8 @@ if (!props.inline) {
       { id: 'secondary', style: 'scroll' as const, items: segmentItems(props.secondaryTabs), selectedId: props.secondaryActiveTab },
     ].filter(group => group.items.length > 0),
     select: (groupId, id) => {
+      if (props.disabled)
+        return
       if (groupId === 'primary')
         emit('update:activeTab', id)
       else
@@ -110,6 +114,7 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
 <template>
   <fieldset
     v-if="inline"
+    :disabled="disabled"
     class="flex gap-1 p-1 min-w-0 max-w-full overflow-x-auto no-scrollbar bg-gray-200 rounded-lg sm:shrink-0 dark:bg-gray-800"
     data-test="inline-tabs"
   >
@@ -120,13 +125,14 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
       v-for="tab in tabs"
       :key="tab.key"
       type="button"
+      :disabled="disabled"
       :aria-pressed="activeTab === tab.key"
       :data-tab="tab.key"
-      class="d-btn d-btn-sm h-auto min-h-9 shrink-0 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none first-letter:uppercase"
+      class="d-btn d-btn-sm h-auto min-h-9 shrink-0 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none first-letter:uppercase disabled:cursor-not-allowed disabled:opacity-60"
       :class="activeTab === tab.key
         ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
         : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
-      @click="activeTab !== tab.key && emit('update:activeTab', tab.key)"
+      @click="!disabled && activeTab !== tab.key && emit('update:activeTab', tab.key)"
     >
       <component :is="tab.icon" v-if="tab.icon" class="w-4 h-4 shrink-0" aria-hidden="true" />
       <span class="whitespace-nowrap">{{ t(tab.label) }}</span>
@@ -139,11 +145,12 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
           <span v-if="startsNewGroup(tabs, i)" class="self-center w-px h-4 mr-1 md:mr-2 bg-slate-300 dark:bg-slate-700" aria-hidden="true" />
           <button
             type="button"
+            :disabled="disabled"
             :aria-current="activeTab === tab.key ? 'page' : undefined"
             :aria-label="t(tab.label)"
             :title="tabTitle(tab)"
             :class="[buttonPrimaryClass, activeTabColor(tab.key)]"
-            @click="emit('update:activeTab', tab.key)"
+            @click="!disabled && emit('update:activeTab', tab.key)"
           >
             <component :is="tab.icon" :class="iconClass" />
             <span :class="primaryLabelClass">{{ t(tab.label) }}</span>
@@ -163,13 +170,14 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
       <li v-for="subTab in secondaryTabs" :key="subTab.key" class="shrink-0">
         <button
           type="button"
+          :disabled="disabled"
           :aria-current="secondaryActiveTab === subTab.key ? 'page' : undefined"
           :aria-label="t(subTab.label)"
           class="d-btn d-btn-ghost d-btn-xs h-7 min-h-7 gap-1.5 rounded-md border-none px-2.5 font-medium shadow-none first-letter:uppercase"
           :class="secondaryActiveTab === subTab.key
             ? 'bg-blue-100 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-300 dark:hover:bg-blue-500/20'
             : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700/60 dark:hover:text-white'"
-          @click="emit('update:secondaryActiveTab', subTab.key)"
+          @click="!disabled && emit('update:secondaryActiveTab', subTab.key)"
         >
           <component :is="subTab.icon" v-if="subTab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span class="whitespace-nowrap">{{ t(subTab.label) }}</span>

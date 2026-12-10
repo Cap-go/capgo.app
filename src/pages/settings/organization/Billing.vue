@@ -18,6 +18,7 @@ import TrialPlanOfferModal from '~/components/billing/TrialPlanOfferModal.vue'
 import TrialPlanStartNowModal from '~/components/billing/TrialPlanStartNowModal.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
+import Spinner from '~/components/Spinner.vue'
 import { formatLocalDate } from '~/services/date'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
@@ -521,7 +522,7 @@ onMounted(async () => {
                 data-test="billing-switch-yearly-cta"
                 @click="switchToYearly"
               >
-                <span v-if="isSwitchingToYearly" class="d-loading d-loading-spinner d-loading-xs" />
+                <Spinner v-if="isSwitchingToYearly" size="h-3.5 w-3.5" color="fill-white text-white/30" />
                 {{ t('billing-switch-yearly-cta') }}
               </button>
             </div>

@@ -6,6 +6,7 @@
  * there is no plan to offer (paying org, trial over, plan already scheduled).
  */
 
+import type { Tab } from '~/components/comp_def'
 import type { TrialPlan, TrialPlanOption } from '~/services/stripe'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -13,6 +14,7 @@ import { toast } from 'vue-sonner'
 import IconCalendar from '~icons/heroicons/calendar-days'
 import BillingModal from '~/components/billing/BillingModal.vue'
 import TrialPlanPicker from '~/components/billing/TrialPlanPicker.vue'
+import Tabs from '~/components/Tabs.vue'
 import { getLocalConfig } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { pushEvent } from '~/services/posthog'
@@ -57,6 +59,15 @@ const price = computed(() => {
 })
 const date = computed(() => plan.value ? formatLocalDate(plan.value.startsAt) : '')
 const showPicker = computed(() => plans.value.length > 1)
+const intervalTabs: Tab[] = [
+  { key: 'year', label: 'trial-plan-interval-yearly' },
+  { key: 'month', label: 'trial-plan-interval-monthly' },
+]
+
+function selectInterval(value: string) {
+  if (value === 'year' || value === 'month')
+    selectedInterval.value = value
+}
 
 function track(event: string) {
   pushEvent(event, config.apiHost, {
@@ -144,31 +155,16 @@ async function accept() {
         </p>
       </div>
     </div>
-    <div v-if="hasYearlyOption" class="mt-4 inline-flex items-center rounded-lg bg-slate-100 p-1 dark:bg-slate-800" data-test="trial-plan-interval-toggle">
-      <button
-        type="button"
-        class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
-        :class="effectiveInterval === 'year'
-          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'"
+    <div v-if="hasYearlyOption" class="mt-4 flex">
+      <Tabs
+        inline
+        :label="t('billing-cycle')"
+        :tabs="intervalTabs"
+        :active-tab="effectiveInterval"
         :disabled="isScheduling"
-        data-test="trial-plan-interval-year"
-        @click="selectedInterval = 'year'"
-      >
-        {{ t('trial-plan-interval-yearly') }}
-      </button>
-      <button
-        type="button"
-        class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
-        :class="effectiveInterval === 'month'
-          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'"
-        :disabled="isScheduling"
-        data-test="trial-plan-interval-month"
-        @click="selectedInterval = 'month'"
-      >
-        {{ t('trial-plan-interval-monthly') }}
-      </button>
+        data-test="trial-plan-interval-toggle"
+        @update:active-tab="selectInterval"
+      />
     </div>
     <TrialPlanPicker
       v-if="showPicker"

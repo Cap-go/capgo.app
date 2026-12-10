@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
 
@@ -17,6 +17,11 @@ vi.mock('vue-sonner', () => ({
     success: mocks.toastSuccess,
     error: mocks.toastError,
   },
+}))
+
+vi.mock('~/composables/useNativeChrome', () => ({
+  nativeNavbarSegmentsSupported: ref(false),
+  useNativeNavbarSegments: vi.fn(),
 }))
 
 vi.mock('~/services/console', () => ({
@@ -93,6 +98,10 @@ describe('TrialPlanOfferModal yearly default and interval toggle', () => {
   it('defaults to yearly (2 months free) and schedules yearly interval', async () => {
     const { onScheduled } = mountOfferModal()
     await vi.waitFor(() => expect(document.body.querySelector('[data-test="trial-plan-interval-toggle"]')).toBeTruthy())
+    const yearBtn = document.body.querySelector('[data-test="trial-plan-interval-toggle"] [data-tab="year"]') as HTMLButtonElement
+    const monthBtn = document.body.querySelector('[data-test="trial-plan-interval-toggle"] [data-tab="month"]') as HTMLButtonElement
+    expect(yearBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(monthBtn.getAttribute('aria-pressed')).toBe('false')
     expect(document.body.textContent).toContain('USD 390.00')
 
     ;(document.body.querySelector('[data-test="trial-plan-offer-accept"]') as HTMLButtonElement).click()
@@ -102,13 +111,49 @@ describe('TrialPlanOfferModal yearly default and interval toggle', () => {
 
   it('allows switching to monthly before scheduling', async () => {
     const { onScheduled } = mountOfferModal()
-    await vi.waitFor(() => expect(document.body.querySelector('[data-test="trial-plan-interval-month"]')).toBeTruthy())
-    ;(document.body.querySelector('[data-test="trial-plan-interval-month"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(document.body.querySelector('[data-test="trial-plan-interval-toggle"] [data-tab="month"]')).toBeTruthy())
+    const monthBtn = document.body.querySelector('[data-test="trial-plan-interval-toggle"] [data-tab="month"]') as HTMLButtonElement
+    monthBtn.click()
     await nextTick()
+    expect(monthBtn.getAttribute('aria-pressed')).toBe('true')
     expect(document.body.textContent).toContain('USD 39.00')
 
     ;(document.body.querySelector('[data-test="trial-plan-offer-accept"]') as HTMLButtonElement).click()
     await vi.waitFor(() => expect(onScheduled).toHaveBeenCalledOnce())
     expect(mocks.scheduleTrialPlan).toHaveBeenCalledWith('org_test', 'prod_maker', 'month')
+  })
+
+  it('disables the inline interval Tabs while scheduling is in flight', async () => {
+    let resolveSchedule!: (value: unknown) => void
+    mocks.scheduleTrialPlan.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveSchedule = resolve
+    }))
+
+    const { onScheduled } = mountOfferModal()
+    await vi.waitFor(() => expect(document.body.querySelector('[data-test="trial-plan-interval-toggle"]')).toBeTruthy())
+
+    ;(document.body.querySelector('[data-test="trial-plan-offer-accept"]') as HTMLButtonElement).click()
+    await nextTick()
+
+    const fieldset = document.body.querySelector('[data-test="trial-plan-interval-toggle"]') as HTMLFieldSetElement
+    const monthBtn = fieldset.querySelector('[data-tab="month"]') as HTMLButtonElement
+    expect(fieldset.disabled).toBe(true)
+    expect(monthBtn.disabled).toBe(true)
+    monthBtn.click()
+    await nextTick()
+    expect(monthBtn.getAttribute('aria-pressed')).toBe('false')
+
+    resolveSchedule({
+      plan: {
+        planName: 'Maker',
+        productId: 'prod_maker',
+        amount: 39000,
+        currency: 'usd',
+        interval: 'year',
+        startsAt: '2026-12-31T00:00:00.000Z',
+        scheduled: true,
+      },
+    })
+    await vi.waitFor(() => expect(onScheduled).toHaveBeenCalledOnce())
   })
 })
