@@ -16,6 +16,7 @@ import {
 } from '../supabase/functions/_backend/public/build/apple_connect.ts'
 import { parseBranch, parseRepository, verifyGithubAccess } from '../supabase/functions/_backend/public/build/code_sync.ts'
 import { buildInstallManifest, formatIosDistribution } from '../supabase/functions/_backend/public/build/install.ts'
+import { buildConfigWithIosDistribution } from '../supabase/functions/_backend/public/build/request.ts'
 import { buildRegistrationMobileconfig, parseDeviceAttributes } from '../supabase/functions/_backend/public/build/ios_devices.ts'
 import { appMonogram, formatPhoneTimestamp, formatTimeRemaining, isSafeExternalIconUrl, PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse, renderPhonePage, resolveAppIconUrl } from '../supabase/functions/_backend/public/build/phone_page.ts'
 import { isSecretBodyRoute, redactSensitiveUrl } from '../supabase/functions/_backend/utils/sensitive_url.ts'
@@ -98,6 +99,22 @@ describe('install page', () => {
     expect(formatIosDistribution(null)).toBeNull()
     expect(formatIosDistribution(undefined)).toBeNull()
     expect(formatIosDistribution('unknown')).toBeNull()
+  })
+
+  it('persists resolved build_options.iosDistribution onto build_config for iOS builds', () => {
+    expect(buildConfigWithIosDistribution({}, 'ios', { iosDistribution: 'unsigned' })).toEqual({
+      iosDistribution: 'unsigned',
+    })
+    expect(buildConfigWithIosDistribution({ scheme: 'App' }, 'ios', { iosDistribution: 'ad_hoc' })).toEqual({
+      scheme: 'App',
+      iosDistribution: 'ad_hoc',
+    })
+    expect(buildConfigWithIosDistribution({ flavor: 'prod' }, 'android', { iosDistribution: 'unsigned' })).toEqual({
+      flavor: 'prod',
+    })
+    expect(buildConfigWithIosDistribution({ scheme: 'App' }, 'ios', {})).toEqual({
+      scheme: 'App',
+    })
   })
 
   it('escapes page content across app header, details, actions, and steps', () => {
