@@ -9,6 +9,7 @@ import IconBell from '~icons/lucide/bell'
 import CompatibilityBanner from '~/components/dashboard/CompatibilityBanner.vue'
 import DeploymentBanner from '~/components/dashboard/DeploymentBanner.vue'
 import ReleaseBanner from '~/components/dashboard/ReleaseBanner.vue'
+import EmptyState from '~/components/EmptyState.vue'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
 import { loadOrgProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
@@ -387,16 +388,13 @@ onKeyStroke('Escape', (event) => {
         </div>
 
         <!-- Empty state when there are no active notifications -->
-        <div
+        <EmptyState
           v-else-if="alertCount === 0"
-          class="flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center"
+          compact
+          :icon="IconBell"
+          :title="t('no-notifications')"
           data-testid="alerts-menu-empty"
-        >
-          <IconBell class="size-5 text-slate-300 dark:text-slate-600" aria-hidden="true" />
-          <p class="text-sm text-slate-500 dark:text-slate-400">
-            {{ t('no-notifications') }}
-          </p>
-        </div>
+        />
       </div>
     </Teleport>
   </div>
