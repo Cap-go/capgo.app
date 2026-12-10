@@ -66,6 +66,7 @@ import { finishActiveCliReplay } from './init/replay'
 import { createKey, deleteOldKey, saveKeyCommand } from './key'
 import { login } from './login'
 import { startMcpServer } from './mcp/server'
+import { migrateAppflowCommand } from './migrate/appflow'
 import { setupNotifications } from './notifications/setup'
 import { observeCommand } from './observe/command'
 import { startOnboardingChecks } from './onboarding/background'
@@ -2131,6 +2132,34 @@ simulator
   .option('--json', 'Print the session JSON')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
+
+const migrate = program
+  .command('migrate')
+  .description(`🚀 Migrate an existing mobile app project to Capgo.`)
+
+migrate
+  .command('appflow')
+  .description(`Inspect an Ionic Appflow project or export archive and generate a Capgo migration plan.
+
+Detects Appflow packages (cordova-plugin-ionic, @capacitor/live-updates, @ionic/appflow, @ionic-enterprise/*), extracts Live Updates settings from capacitor.config.* and ionic.config.json, and optionally parses an Appflow export (.zip or .json).
+Runs in safe dry-run mode by default. Pass --apply to write safe CapacitorUpdater config updates and --create-channels to create discovered channels in Capgo.
+
+Examples:
+  npx @capgo/cli@latest migrate appflow
+  npx @capgo/cli@latest migrate appflow --dir ./apps/mobile --export ./appflow-export.zip
+  npx @capgo/cli@latest migrate appflow --apply --create-channels`)
+  .option('--dir <path>', 'Project directory to inspect (defaults to current working directory)')
+  .option('--export <path>', 'Path to an Ionic Appflow organization/app export (.zip or .json)')
+  .option('--dry-run', 'Preview detected changes without modifying files or creating channels (default)')
+  .option('--apply', 'Apply safe CapacitorUpdater config updates to capacitor.config.*')
+  .option('--create-channels', 'Create discovered channels in Capgo when logged in (requires --apply)')
+  .option('--app-id <appId>', 'Override the Capgo app ID (e.g. com.example.app)')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+  .option('--json', 'Output the migration report as JSON')
+  .action(async (options) => {
+    await migrateAppflowCommand(options)
+  })
 
 program.exitOverride()
 program.configureOutput({

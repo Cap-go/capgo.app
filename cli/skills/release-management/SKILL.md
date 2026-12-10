@@ -325,3 +325,23 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Use `--base-version` for the first release or a different baseline; otherwise the latest Capgo release is the baseline.
 - `--json` emits JSON; `--changelog` adds a Markdown draft. Review the output. The command does not modify files, upload, tag, or publish, and does not reserve the suggested name.
 - History is bounded and truncation is disclosed. AI/provider errors are surfaced, never silently converted to a version.
+
+## Migrating from Ionic Appflow
+
+### `migrate appflow`
+
+- Example (dry-run preview): `npx @capgo/cli@latest migrate appflow`
+- Example (with Appflow export archive): `npx @capgo/cli@latest migrate appflow --dir ./apps/mobile --export ./appflow-export.zip`
+- Example (apply config + create channels): `npx @capgo/cli@latest migrate appflow --apply --create-channels`
+- Detects Appflow packages (`cordova-plugin-ionic`, `@capacitor/live-updates`, `@ionic/appflow`, `@ionic-enterprise/*`), reads `capacitor.config.{ts,js,json}`, `ionic.config.json`, and `config.xml`, and optionally parses an Appflow `.zip` or `.json` export archive in memory.
+- Runs in safe dry-run mode by default. `--apply` writes `@capgo/capacitor-updater` config safely (and prints an exact snippet without mangling dynamic TypeScript configs).
+- Key options:
+  - `--dir <path>`
+  - `--export <path>`
+  - `--dry-run`
+  - `--apply`
+  - `--create-channels`
+  - `--app-id <appId>`
+  - `-a, --apikey <apikey>`
+  - `--api-host <apiHost>`
+  - `--json`
