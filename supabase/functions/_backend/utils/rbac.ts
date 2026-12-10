@@ -243,7 +243,7 @@ export async function checkPermission(
       if (!apikeyString)
         return false
 
-      const rbacOnlyResult = await drizzleClient.execute(
+      const rbacOnlyResult = await drizzleClient.execute<{ allowed?: boolean }>(
         sql`SELECT public.rbac_check_permission_direct(
           ${permission},
           ${userId}::uuid,
@@ -266,7 +266,7 @@ export async function checkPermission(
     }
 
     // Use the unified SQL function for JWT checks and non-key fallbacks.
-    const result = await drizzleClient.execute(
+    const result = await drizzleClient.execute<{ allowed?: boolean }>(
       sql`SELECT public.rbac_check_permission_direct(
         ${permission},
         ${userId}::uuid,
@@ -359,7 +359,7 @@ export async function checkPermissionsBatchPg(
         channel_id: scope.channelId ?? null,
         apikey: apikeyString ?? null,
       }))
-      const result = await drizzleClient.execute(
+      const result = await drizzleClient.execute<{ idx: number | string, allowed: boolean }>(
         sql`SELECT idx, allowed FROM public.rbac_check_permissions(${JSON.stringify(payload)}::jsonb)`,
       )
       const allowedByIdx = new Map<number, boolean>()
@@ -442,7 +442,7 @@ export async function checkPermissionInMemberOrgs(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute(
+    const result = await getDrizzleClient(pgClient).execute<{ has_restricted?: boolean }>(
       sql`SELECT EXISTS (
         SELECT 1
         FROM public.org_users ou
@@ -501,7 +501,7 @@ export async function getDeniedChannelIdsForPermission(
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(
+    const result = await drizzleClient.execute<{ id: number | string }>(
       sql`SELECT ch.id
         FROM (
           SELECT
@@ -648,7 +648,7 @@ export async function checkPermissionPg(
       if (!apikeyString)
         return false
 
-      const rbacOnlyResult = await drizzleClient.execute(
+      const rbacOnlyResult = await drizzleClient.execute<{ allowed?: boolean }>(
         sql`SELECT public.rbac_check_permission_direct(
           ${permission},
           ${userId}::uuid,
@@ -671,7 +671,7 @@ export async function checkPermissionPg(
     }
 
     // Use the unified SQL function for JWT checks and non-key fallbacks.
-    const result = await drizzleClient.execute(
+    const result = await drizzleClient.execute<{ allowed?: boolean }>(
       sql`SELECT public.rbac_check_permission_direct(
         ${permission},
         ${userId}::uuid,
@@ -862,7 +862,7 @@ export async function callerHoldsAllRolePermissions(
 ): Promise<boolean> {
   const { orgId, publicAppId = null, channelId = null } = scope
 
-  const result = await drizzleClient.execute(
+  const result = await drizzleClient.execute<Record<string, unknown>>(
     sql`
       SELECT EXISTS (
         SELECT 1

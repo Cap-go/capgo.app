@@ -75,14 +75,14 @@ async function appExists(c: Context, appId: string): Promise<boolean> {
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(
+    const result = await drizzleClient.execute<{ exists?: boolean }>(
       sql`SELECT EXISTS (
         SELECT 1
         FROM public.apps
         WHERE app_id = ${appId}
       ) AS exists`,
     )
-    return (result.rows[0] as any)?.exists === true
+    return result.rows[0]?.exists === true
   }
   catch (err) {
     cloudlogErr({
@@ -106,10 +106,10 @@ async function hasCurrentWriteCapableOrgBinding(c: Context, apikey: Database['pu
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(
+    const result = await drizzleClient.execute<{ allowed?: boolean }>(
       sql`SELECT public.apikey_has_current_org_create_capability(${apikey.rbac_id}::uuid) AS allowed`,
     )
-    return (result.rows[0] as any)?.allowed === true
+    return result.rows[0]?.allowed === true
   }
   catch (err) {
     cloudlogErr({
