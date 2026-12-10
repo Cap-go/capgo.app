@@ -3,7 +3,9 @@ import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { BillingAccount } from '../../utils/stripe_billing.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { z } from 'zod'
+import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../../utils/bento.ts'
 import { resolveNewOrgTrialEnd } from '../../utils/direct_offer.ts'
+import { classifyEmailDomain, DISPOSABLE_EMAIL_DOMAINS, extractEmailDomain, PERSONAL_EMAIL_DOMAINS } from '../../utils/emailClassification.ts'
 import { gotrueAdmin } from '../../utils/gotrue_admin.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
@@ -12,12 +14,70 @@ import { parseOrgOnboardingDevelopmentEnvironment, parseOrgOnboardingIntent } fr
 import type { PgClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, setRequestApikeyHeader, withRlsContext } from '../../utils/pg_rls.ts'
+import { trackPosthogEvent } from '../../utils/posthog.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { getPlanProductId } from '../../utils/stripe.ts'
 import { canChooseUsBillingAccount, resolveNewOrgBillingAccount } from '../../utils/stripe_billing.ts'
+import { backgroundTask } from '../../utils/utils.ts'
 import { normalizeWebsiteUrl } from './website.ts'
 
 const MAX_ESTIMATED_MAU = 1_000_000
+// Cap unverified self-serve trial plan assignment at Maker (10k MAU) so selecting 1M+
+// during onboarding cannot grant an unverified Enterprise trial with 20k build minutes.
+export const MAX_TRIAL_ESTIMATED_MAU = 10_000
+
+// Matches OnboardingProfile.vue free domains plus personal/disposable domains.
+export const FREE_EMAIL_DOMAINS = new Set<string>([
+  ...PERSONAL_EMAIL_DOMAINS,
+  ...DISPOSABLE_EMAIL_DOMAINS,
+  'qq.com',
+  '163.com',
+  '126.com',
+])
+
+export interface PqlEventPayload {
+  org_id: string
+  estimated_mau: number
+  email_domain: string
+  intent: string
+  plan_assigned: string
+}
+
+export function getTrialCappedEstimatedMau(estimatedMau: number): number {
+  if (!Number.isFinite(estimatedMau) || estimatedMau <= 0)
+    return 0
+  return Math.min(Math.trunc(estimatedMau), MAX_TRIAL_ESTIMATED_MAU)
+}
+
+export function isCorporateEmailDomain(domain: string | null | undefined): boolean {
+  if (!domain)
+    return false
+  const normalized = domain.trim().toLowerCase()
+  if (!normalized || FREE_EMAIL_DOMAINS.has(normalized))
+    return false
+  return classifyEmailDomain(normalized) === 'professional'
+}
+
+export function detectCorporatePql(input: {
+  email: string | null | undefined
+  estimatedMau: number
+  orgId: string
+  intent: string
+  planAssigned: string
+}): PqlEventPayload | null {
+  if (!Number.isFinite(input.estimatedMau) || input.estimatedMau <= MAX_TRIAL_ESTIMATED_MAU)
+    return null
+  const emailDomain = extractEmailDomain(input.email)
+  if (!emailDomain || !isCorporateEmailDomain(emailDomain))
+    return null
+  return {
+    org_id: input.orgId,
+    estimated_mau: input.estimatedMau,
+    email_domain: emailDomain,
+    intent: input.intent,
+    plan_assigned: input.planAssigned,
+  }
+}
 
 const estimatedMauSchema = z.number().int().min(0).refine(
   value => value <= MAX_ESTIMATED_MAU,
@@ -40,13 +100,14 @@ interface PgTransactionClient {
 }
 
 async function getInitialPlanForMau(pg: PgClient, estimatedMau: number) {
+  const trialEstimatedMau = getTrialCappedEstimatedMau(estimatedMau)
   let plan: { name: string, stripe_id: string, stripe_id_us: string | null, mau: number } | null = null
   let error: unknown = null
   try {
     plan = await queryJsonOne(
       pg,
       'SELECT name, stripe_id, stripe_id_us, mau FROM public.plans WHERE mau >= $1 ORDER BY mau ASC LIMIT 1',
-      [estimatedMau],
+      [trialEstimatedMau],
     )
   }
   catch (planError) {
@@ -54,7 +115,7 @@ async function getInitialPlanForMau(pg: PgClient, estimatedMau: number) {
   }
 
   if (error || !plan) {
-    throw simpleError('cannot_get_plan', 'Cannot get plan', { error: (error as Error | null)?.message, estimatedMau })
+    throw simpleError('cannot_get_plan', 'Cannot get plan', { error: (error as Error | null)?.message, estimatedMau: trialEstimatedMau })
   }
 
   return plan
@@ -98,7 +159,7 @@ async function createPendingStripeInfo(c: Context<MiddlewareKeyVariables>, pg: P
     throw simpleError('cannot_create_org_plan', 'Cannot create org plan', { error: (error as Error).message, estimatedMau, plan: plan.name })
   }
 
-  return pendingCustomerId
+  return { pendingCustomerId, planName: plan.name }
 }
 
 async function getOwnerEmail(c: Context<MiddlewareKeyVariables>, auth: AuthInfo) {
@@ -311,7 +372,7 @@ export async function post(
   const billingAccount = resolveNewOrgBillingAccount(c, body.billingAccount)
   const pg = await getPgClient(c)
   try {
-    const pendingCustomerId = await createPendingStripeInfo(c, pg, orgId, auth.userId, estimatedMau, billingAccount, body.billingAccount === 'us')
+    const { pendingCustomerId, planName } = await createPendingStripeInfo(c, pg, orgId, auth.userId, estimatedMau, billingAccount, body.billingAccount === 'us')
     const onboarding = {
       intent: parseOrgOnboardingIntent({ intent: body.intent }),
       starting_out: body.startingOut ?? false,
@@ -319,11 +380,12 @@ export async function post(
         development_environment: body.developmentEnvironment,
       }),
     }
+    const managementEmail = body.email ?? ownerEmail
     const newOrg = {
       id: orgId,
       name: body.name,
       created_by: auth.userId,
-      management_email: body.email ?? ownerEmail,
+      management_email: managementEmail,
       customer_id: pendingCustomerId,
       website,
       onboarding,
@@ -357,6 +419,35 @@ export async function post(
       })
 
       throw error
+    }
+
+    const pql = detectCorporatePql({
+      email: managementEmail,
+      estimatedMau,
+      orgId,
+      intent: onboarding.intent,
+      planAssigned: planName,
+    })
+    if (pql) {
+      await backgroundTask(c, trackPosthogEvent(c, {
+        event: 'pql_detected',
+        channel: 'growth',
+        user_id: auth.userId,
+        groups: { organization: orgId },
+        tags: { ...pql },
+      }).catch((error: unknown) => {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'pql_detected PostHog tracking failed', orgId, error })
+      }))
+
+      if (isBentoConfigured(c)) {
+        const normalizedEmail = managementEmail.trim().toLowerCase()
+        await backgroundTask(c, Promise.all([
+          syncBentoSubscriberTags(c, { email: normalizedEmail, segments: ['pql'], deleteSegments: [] }),
+          trackBentoEvent(c, normalizedEmail, { ...pql }, 'org:pql_detected'),
+        ]).catch((error: unknown) => {
+          cloudlogErr({ requestId: c.get('requestId'), message: 'pql_detected Bento tracking failed', orgId, error })
+        }))
+      }
     }
 
     return c.json({ id: orgId })
