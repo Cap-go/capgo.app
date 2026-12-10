@@ -72,6 +72,12 @@ const trialDaysLeft = computed(() => currentOrganization.value?.trial_left ?? 0)
 const openInvoiceAmount = computed(() => openInvoice.value ? formatStripeAmount(openInvoice.value.amountDue, openInvoice.value.currency) : '')
 const openInvoiceProcessing = computed(() => !!openInvoice.value?.paymentProcessing)
 
+const subscriptionPausedUntil = computed(() => subscription.value?.pausedUntil ? formatLocalDate(subscription.value.pausedUntil) : '')
+const isSubscriptionPaused = computed(() => !!subscription.value?.pausedUntil)
+const isSubscriptionCanceling = computed(() => !!(subscription.value && (subscription.value.cancelAtPeriodEnd || subscription.value.cancelAt)))
+const canResumeSubscription = computed(() => !!(subscription.value && (isSubscriptionCanceling.value || isSubscriptionPaused.value)))
+const resumeButtonLabel = computed(() => (isSubscriptionPaused.value && !isSubscriptionCanceling.value ? t('billing-resume-paused') : t('billing-resume')))
+
 const subscriptionLine = computed(() => {
   const sub = subscription.value
   if (!sub)
@@ -81,6 +87,10 @@ const subscriptionLine = computed(() => {
     return t('billing-currency-renews-in', { currency: sub.pendingCurrency.toUpperCase(), date: endDate })
   if (sub.cancelAtPeriodEnd || sub.cancelAt)
     return t('billing-subscription-ends', { date: endDate })
+  if (sub.pausedUntil)
+    return subscriptionPausedUntil.value
+      ? t('billing-subscription-paused-until', { date: subscriptionPausedUntil.value })
+      : t('billing-subscription-paused')
   if ((sub.status === 'past_due' || sub.status === 'unpaid') && !openInvoiceProcessing.value)
     return t('billing-subscription-past-due')
   return endDate ? t('billing-subscription-renews', { date: endDate }) : t('billing-subscription-active')
@@ -232,6 +242,7 @@ async function resume() {
   const id = orgId.value
   if (!id || isResuming.value)
     return
+  const wasPausedOnly = isSubscriptionPaused.value && !isSubscriptionCanceling.value
   isResuming.value = true
   try {
     if (!await requireUpdateBilling(id) || orgId.value !== id)
@@ -239,7 +250,7 @@ async function resume() {
     await resumeSubscription(id)
     if (orgId.value !== id)
       return
-    toast.success(t('billing-resume-success'))
+    toast.success(t(wasPausedOnly ? 'billing-resume-paused-success' : 'billing-resume-success'))
     await Promise.all([loadOverview(), refreshOrganization()])
   }
   catch (error) {
@@ -456,10 +467,19 @@ onMounted(async () => {
 
         <div class="grid gap-6 md:grid-cols-2">
           <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-800/60" data-test="billing-subscription">
-            <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {{ t('billing-subscription-heading') }}
-            </h2>
-            <p class="mt-3 text-base font-medium text-slate-900 dark:text-white">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {{ t('billing-subscription-heading') }}
+              </h2>
+              <span
+                v-if="isSubscriptionPaused"
+                class="d-badge d-badge-warning d-badge-sm font-medium"
+                data-test="billing-subscription-paused-badge"
+              >
+                {{ t('billing-subscription-paused-badge') }}
+              </span>
+            </div>
+            <p class="mt-3 text-base font-medium text-slate-900 dark:text-white" data-test="billing-subscription-status">
               {{ subscriptionLine }}
             </p>
             <BillingSubscriptionDiscounts v-if="subscription" :key="`${orgId}:${discountRevision}`" :org-id="orgId" />
@@ -510,7 +530,7 @@ onMounted(async () => {
                 {{ t('trial-plan-cancel') }}
               </button>
               <button
-                v-if="subscription && (subscription.cancelAtPeriodEnd || subscription.cancelAt)"
+                v-if="canResumeSubscription"
                 type="button"
                 class="d-btn d-btn-sm d-btn-outline"
                 :disabled="isResuming"
@@ -518,10 +538,10 @@ onMounted(async () => {
                 @click="resume"
               >
                 <span v-if="isResuming" class="d-loading d-loading-spinner d-loading-xs" />
-                {{ t('billing-resume') }}
+                {{ resumeButtonLabel }}
               </button>
               <button
-                v-else-if="subscription"
+                v-if="subscription && !isSubscriptionCanceling"
                 type="button"
                 class="d-btn d-btn-sm d-btn-ghost text-slate-600 hover:text-red-600 dark:text-slate-300 dark:hover:text-red-400"
                 data-test="billing-cancel"

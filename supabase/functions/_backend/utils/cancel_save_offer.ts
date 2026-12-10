@@ -471,6 +471,14 @@ function discountFor(subscription: Stripe.Subscription) {
   return null
 }
 
+function isMonthlySubscriptionForPause(subscription: Pick<Stripe.Subscription, 'items'>): boolean {
+  const licensedItems = subscription.items.data.filter(item => item.price?.recurring?.usage_type !== 'metered')
+  return licensedItems.length > 0
+    && subscription.items.data.every(
+      item => item.price?.recurring?.interval === 'month' && (item.price.recurring.interval_count ?? 1) === 1,
+    )
+}
+
 /** Pause and plan-downgrade alternatives shown in the cancel flow alongside any discount/credits offer. */
 export async function getCancelSaveAlternatives(c: Context, ctx: InAppBillingContext): Promise<CancelSaveAlternatives> {
   const subscriptionId = await getActiveSubscriptionId(c, ctx.customerId)
@@ -480,7 +488,7 @@ export async function getCancelSaveAlternatives(c: Context, ctx: InAppBillingCon
   if (subscription.status !== 'active' || subscription.cancel_at_period_end || subscription.cancel_at || subscription.pause_collection)
     return { pauseAvailable: false, downgradeOption: null }
 
-  const pauseAvailable = !subscription.schedule
+  const pauseAvailable = !subscription.schedule && isMonthlySubscriptionForPause(subscription)
   const licensedItems = subscription.items.data.filter(item => item.price.recurring?.usage_type !== 'metered')
   if (licensedItems.length !== 1 || subscription.schedule)
     return { pauseAvailable, downgradeOption: null }

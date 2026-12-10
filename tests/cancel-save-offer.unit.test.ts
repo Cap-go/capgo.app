@@ -1,13 +1,37 @@
 import type Stripe from 'stripe'
-import { describe, expect, it } from 'vitest'
-import {
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  getActiveSubscriptionId: vi.fn(),
+  pgQuery: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
+  return {
+    ...actual,
+    getActiveSubscriptionId: mocks.getActiveSubscriptionId,
+  }
+})
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+  return {
+    ...actual,
+    getPgClient: vi.fn(async () => ({ query: mocks.pgQuery })),
+    closeClient: vi.fn(async () => undefined),
+  }
+})
+
+const {
   actualMonthlyUsdForSubscription,
   creditsForPlanPrice,
+  getCancelSaveAlternatives,
   getSaveableMonthlyAmount,
   hasSufficientUsageCredits,
   offerTypeFor,
   planProductIds,
-} from '../supabase/functions/_backend/utils/cancel_save_offer.ts'
+} = await import('../supabase/functions/_backend/utils/cancel_save_offer.ts')
 
 function item(unitAmount: number, interval: 'month' | 'year' = 'month', options: { id?: string, quantity?: number, usageType?: 'licensed' | 'metered', intervalCount?: number, metadata?: Record<string, string> } = {}) {
   return {
@@ -117,5 +141,51 @@ describe('offer by cancel reason', () => {
     Object.assign(usage.price, { product: 'prod_usage' })
     const sub = subscription({}, [plan, usage])
     expect(planProductIds(sub)).toEqual(['prod_plan'])
+  })
+})
+
+describe('getCancelSaveAlternatives', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getActiveSubscriptionId.mockResolvedValue('sub_123')
+    mocks.pgQuery.mockResolvedValue({ rows: [] })
+  })
+
+  function billingContext(sub: Stripe.Subscription) {
+    return {
+      customerId: 'cus_123',
+      billingAccount: 'ee' as const,
+      publishableKey: 'pk_test',
+      stripe: {
+        subscriptions: { retrieve: vi.fn().mockResolvedValue(sub) },
+        prices: { retrieve: vi.fn() },
+      } as any,
+    }
+  }
+
+  const fakeContext = { get: () => 'req_test' } as any
+
+  it('enables pause for active monthly subscriptions', async () => {
+    const plan = item(3900, 'month')
+    Object.assign(plan.price, { product: 'prod_solo' })
+    const result = await getCancelSaveAlternatives(fakeContext, billingContext(subscription({}, [plan])))
+    expect(result.pauseAvailable).toBe(true)
+  })
+
+  it('disables pause for yearly subscriptions', async () => {
+    const plan = item(39000, 'year')
+    Object.assign(plan.price, { product: 'prod_solo' })
+    const result = await getCancelSaveAlternatives(fakeContext, billingContext(subscription({}, [plan])))
+    expect(result.pauseAvailable).toBe(false)
+  })
+
+  it('disables pause for multi-month and scheduled monthly subscriptions', async () => {
+    const quarterly = item(8700, 'month', { intervalCount: 3 })
+    Object.assign(quarterly.price, { product: 'prod_solo' })
+    expect((await getCancelSaveAlternatives(fakeContext, billingContext(subscription({}, [quarterly])))).pauseAvailable).toBe(false)
+
+    const scheduledMonthly = item(3900, 'month')
+    Object.assign(scheduledMonthly.price, { product: 'prod_solo' })
+    expect((await getCancelSaveAlternatives(fakeContext, billingContext(subscription({ schedule: 'sub_sched_1' }, [scheduledMonthly])))).pauseAvailable).toBe(false)
   })
 })

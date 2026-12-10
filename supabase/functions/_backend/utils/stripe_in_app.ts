@@ -773,7 +773,16 @@ export function computePauseResumeUnix(months: 1 | 2 | 3, now = new Date()): num
   return Math.floor(resume.getTime() / 1000)
 }
 
-/** Pauses billing collection on the active subscription for 1-3 months via Stripe pause_collection. */
+/** True when every subscription item bills monthly (interval='month', interval_count=1) with at least one licensed item. */
+export function isMonthlySubscription(subscription: Pick<Stripe.Subscription, 'items'>): boolean {
+  const licensedItems = subscription.items.data.filter(item => item.price?.recurring?.usage_type !== 'metered')
+  return licensedItems.length > 0
+    && subscription.items.data.every(
+      item => item.price?.recurring?.interval === 'month' && (item.price.recurring.interval_count ?? 1) === 1,
+    )
+}
+
+/** Pauses billing collection on the active monthly subscription for 1-3 months via Stripe pause_collection. */
 export async function pauseSubscription(c: Context, ctx: InAppBillingContext, months: 1 | 2 | 3) {
   const subscriptionId = await requireActiveSubscriptionId(c, ctx)
   const resumesAt = computePauseResumeUnix(months)
@@ -783,6 +792,8 @@ export async function pauseSubscription(c: Context, ctx: InAppBillingContext, mo
       throw simpleError('subscription_not_pausable', 'This subscription cannot be paused right now')
     if (current.schedule)
       throw simpleError('subscription_not_pausable', 'Scheduled subscriptions cannot be paused directly')
+    if (!isMonthlySubscription(current))
+      throw simpleError('pause_monthly_only', 'Subscription pause is only available for monthly plans')
     await assertHeld()
     await ctx.stripe.subscriptions.update(subscriptionId, {
       pause_collection: { behavior: 'void', resumes_at: resumesAt },

@@ -97,7 +97,11 @@ describe('pauseSubscription & resumeSubscription', () => {
         cancel_at_period_end: false,
         cancel_at: null,
         schedule: null,
-        items: { data: [] },
+        items: {
+          data: [{
+            price: { recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } },
+          }],
+        },
       })
       .mockResolvedValueOnce({
         id: 'sub_123',
@@ -116,6 +120,66 @@ describe('pauseSubscription & resumeSubscription', () => {
     )
     expect(mocks.syncSubscriptionData).toHaveBeenCalledWith(expect.anything(), 'cus_123', 'sub_123')
     expect(summary?.pausedUntil).toBe(new Date(1_900_000_000 * 1000).toISOString())
+  })
+
+  it('rejects pausing annual subscriptions so pause_collection void never voids an annual renewal', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValueOnce({
+      id: 'sub_annual',
+      status: 'active',
+      cancel_at_period_end: false,
+      cancel_at: null,
+      schedule: null,
+      items: {
+        data: [{
+          price: { recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' } },
+        }],
+      },
+    })
+
+    await expect(pauseSubscription(createContext(), createBillingContext(stripe), 1))
+      .rejects.toMatchObject({
+        status: 400,
+        cause: expect.objectContaining({ error: 'pause_monthly_only' }),
+      })
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+    expect(mocks.syncSubscriptionData).not.toHaveBeenCalled()
+  })
+
+  it('rejects pausing multi-month or mixed annual/metered subscriptions', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve
+      .mockResolvedValueOnce({
+        id: 'sub_quarterly',
+        status: 'active',
+        cancel_at_period_end: false,
+        cancel_at: null,
+        schedule: null,
+        items: {
+          data: [{
+            price: { recurring: { interval: 'month', interval_count: 3, usage_type: 'licensed' } },
+          }],
+        },
+      })
+      .mockResolvedValueOnce({
+        id: 'sub_mixed',
+        status: 'active',
+        cancel_at_period_end: false,
+        cancel_at: null,
+        schedule: null,
+        items: {
+          data: [
+            { price: { recurring: { interval: 'month', interval_count: 1, usage_type: 'metered' } } },
+            { price: { recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' } } },
+          ],
+        },
+      })
+
+    await expect(pauseSubscription(createContext(), createBillingContext(stripe), 1))
+      .rejects.toMatchObject({ status: 400, cause: expect.objectContaining({ error: 'pause_monthly_only' }) })
+    await expect(pauseSubscription(createContext(), createBillingContext(stripe), 1))
+      .rejects.toMatchObject({ status: 400, cause: expect.objectContaining({ error: 'pause_monthly_only' }) })
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
   })
 
   it('clears pause_collection when resuming a paused subscription', async () => {
