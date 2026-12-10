@@ -15,6 +15,13 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'do',
 ])
 
+const FOR_OF_NON_LHS_KEYWORDS = new Set([
+  'let',
+  'const',
+  'var',
+  ...REGEX_PRECEDING_KEYWORDS,
+])
+
 function isLineTerminator(ch: string): boolean {
   return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029'
 }
@@ -50,6 +57,13 @@ interface MaskTsJsOptions {
   maskStrings: boolean
 }
 
+interface ParenContext {
+  kind: 'for-head' | 'for-body' | 'other'
+  braceDepth: number
+  bracketDepth: number
+  templateDepth: number
+}
+
 /**
  * Scans TS/JS source and replaces line (`//`) and block (`/* ... *\/`) comments
  * with spaces while preserving exact character and newline offsets (`\r`, `\n`).
@@ -63,12 +77,26 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
   const { maskStrings } = options
   const out: string[] = []
   const templateExprBraceStack: number[] = []
-  const parenContextStack: Array<'for-head' | 'for-body' | 'other'> = []
+  const parenContextStack: ParenContext[] = []
   let prevKeyword = ''
   let prevNonWsChar = ''
+  let prevTokenKind: 'lhs-end' | 'other' = 'other'
   let inTemplateText = false
   let canStartRegex = true
   let i = 0
+
+  const getTopLevelForHead = (): ParenContext | undefined => {
+    const top = parenContextStack[parenContextStack.length - 1]
+    if (
+      top?.kind === 'for-head'
+      && top.braceDepth === 0
+      && top.bracketDepth === 0
+      && templateExprBraceStack.length === top.templateDepth
+    ) {
+      return top
+    }
+    return undefined
+  }
 
   const pushMasked = (ch: string) => {
     out.push(isLineTerminator(ch) ? ch : ' ')
@@ -102,6 +130,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         canStartRegex = true
         prevKeyword = ''
         prevNonWsChar = '{'
+        prevTokenKind = 'other'
         continue
       }
       if (ch === '`') {
@@ -111,6 +140,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         canStartRegex = false
         prevKeyword = ''
         prevNonWsChar = '`'
+        prevTokenKind = 'other'
         continue
       }
       pushLiteral(ch)
@@ -172,6 +202,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       canStartRegex = false
       prevKeyword = ''
       prevNonWsChar = quote
+      prevTokenKind = 'other'
       continue
     }
 
@@ -181,6 +212,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       i += 1
       inTemplateText = true
       prevKeyword = ''
+      prevTokenKind = 'other'
       continue
     }
 
@@ -226,6 +258,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         canStartRegex = false
         prevKeyword = ''
         prevNonWsChar = '/'
+        prevTokenKind = 'other'
         continue
       }
     }
@@ -242,6 +275,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
           pushLiteral(ch)
           i += 1
           inTemplateText = true
+          prevTokenKind = 'other'
           continue
         }
       }
@@ -259,13 +293,20 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       if (isPropertyName) {
         canStartRegex = false
         prevKeyword = ''
+        prevTokenKind = 'lhs-end'
       }
       else {
-        if (word === 'of') {
-          canStartRegex = parenContextStack[parenContextStack.length - 1] === 'for-head'
+        const topForHead = getTopLevelForHead()
+        if (word === 'of' && topForHead && prevTokenKind === 'lhs-end') {
+          canStartRegex = true
+          topForHead.kind = 'for-body'
+          prevTokenKind = 'other'
         }
         else {
           canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+          if (word === 'in' && topForHead)
+            topForHead.kind = 'for-body'
+          prevTokenKind = FOR_OF_NON_LHS_KEYWORDS.has(word) ? 'other' : 'lhs-end'
         }
         if (word === 'for')
           prevKeyword = 'for'
@@ -287,19 +328,53 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       canStartRegex = false
       prevKeyword = ''
       prevNonWsChar = source[i - 1]
+      prevTokenKind = 'other'
       continue
     }
 
     out.push(ch)
     if (!/\s/.test(ch)) {
+      const topParen = parenContextStack[parenContextStack.length - 1]
+      const inCurrentForHead = topParen?.kind === 'for-head'
+        && templateExprBraceStack.length === topParen.templateDepth
       if (ch === '(') {
-        parenContextStack.push(prevKeyword === 'for' ? 'for-head' : 'other')
+        parenContextStack.push({
+          kind: prevKeyword === 'for' ? 'for-head' : 'other',
+          braceDepth: 0,
+          bracketDepth: 0,
+          templateDepth: templateExprBraceStack.length,
+        })
+        prevTokenKind = 'other'
       }
       else if (ch === ')') {
         parenContextStack.pop()
+        prevTokenKind = 'lhs-end'
       }
-      else if (ch === ';' && parenContextStack[parenContextStack.length - 1] === 'for-head') {
-        parenContextStack[parenContextStack.length - 1] = 'for-body'
+      else if (ch === '[') {
+        if (inCurrentForHead)
+          topParen.bracketDepth += 1
+        prevTokenKind = 'other'
+      }
+      else if (ch === ']') {
+        if (inCurrentForHead && topParen.bracketDepth > 0)
+          topParen.bracketDepth -= 1
+        prevTokenKind = 'lhs-end'
+      }
+      else if (ch === '{') {
+        if (inCurrentForHead)
+          topParen.braceDepth += 1
+        prevTokenKind = 'other'
+      }
+      else if (ch === '}') {
+        if (inCurrentForHead && topParen.braceDepth > 0)
+          topParen.braceDepth -= 1
+        prevTokenKind = 'lhs-end'
+      }
+      else {
+        const topForHead = getTopLevelForHead()
+        if ((ch === ';' || ch === '=' || ch === ',') && topForHead)
+          topForHead.kind = 'for-body'
+        prevTokenKind = 'other'
       }
       prevKeyword = ''
       if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {

@@ -2585,6 +2585,43 @@ export default { appId: 'com.example.forof' };
 `)
     expect(forOfRegex.appId).toBe('com.example.forof')
 
+    // Traditional `for` initializer and condition using identifier `of` with division must NOT start a regex literal
+    const forInitOfDiv = extractStaticCapacitorConfig(
+      `const of = 8; for (let i = of / 2; i < 4; i++) {} export default { appId: 'com.example.app', n: 4 / 2 };`,
+    )
+    expect(forInitOfDiv.appId).toBe('com.example.app')
+
+    const forCondOfDiv = extractStaticCapacitorConfig(
+      `const of = 8; for (let i = 0; i < of / 2; i++) {} export default { appId: 'com.example.app', n: 4 / 2 };`,
+    )
+    expect(forCondOfDiv.appId).toBe('com.example.app')
+
+    // `for...of` with regex literal on RHS (including destructuring default `=` and variable named `of`)
+    const forOfExecRegex = extractStaticCapacitorConfig(
+      `for (const x of /export default { appId: 'fake' }/.exec(s) ?? []) {} export default { appId: 'com.example.app' };`,
+    )
+    expect(forOfExecRegex.appId).toBe('com.example.app')
+
+    const forOfDestructDefaultRegex = extractStaticCapacitorConfig(
+      `for (const { a = 1 } of /export default { appId: 'fake' }/.exec(s) ?? []) {} export default { appId: 'com.example.app' };`,
+    )
+    expect(forOfDestructDefaultRegex.appId).toBe('com.example.app')
+
+    const forOfArrayDestructDefaultRegex = extractStaticCapacitorConfig(
+      `for (const [a = 1] of /export default { appId: 'fake' }/.exec(s) ?? []) {} export default { appId: 'com.example.app' };`,
+    )
+    expect(forOfArrayDestructDefaultRegex.appId).toBe('com.example.app')
+
+    const forOfIdentOfRegex = extractStaticCapacitorConfig(
+      `for (of of /export default { appId: 'fake' }/.exec(s) ?? []) {} export default { appId: 'com.example.app' };`,
+    )
+    expect(forOfIdentOfRegex.appId).toBe('com.example.app')
+
+    const forOfRhsOfDiv = extractStaticCapacitorConfig(
+      `const of = 8; for (const x of of / 2) {} export default { appId: 'com.example.app', n: 4 / 2 };`,
+    )
+    expect(forOfRhsOfDiv.appId).toBe('com.example.app')
+
     // 3. Conditional CommonJS exports must NOT be auto-patched
     const conditionalCases = [
       `if (false) module.exports = {\n  appId: 'com.example.cond1',\n  plugins: {\n    LiveUpdates: { channel: 'prod' },\n  },\n};\n`,
