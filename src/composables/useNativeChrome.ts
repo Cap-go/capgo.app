@@ -230,6 +230,12 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       selectedId: selectedTabId.value,
       labelVisibilityMode: 'labeled',
       colors: { ...colors, tint: BRAND_TINT },
+      ...(!isNativeChromeEnabled
+        ? {
+            style: { shape: 'floating', height: 60, bottomGap: 16 },
+            minimizeBehavior: 'onScrollDown' as const,
+          }
+        : {}),
       tabs: [
         ...tabbarTabs.value.map(tab => ({ id: tab.key, title: tabLabel(tab), icon: TAB_ICONS[tab.key as TabbarKey] })),
         { id: MORE_ID, title: t('more-menu'), icon: TAB_ICONS[MORE_ID] },
@@ -470,8 +476,16 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     void renderStatusBar()
   })
 
+  if (options.webTabbar && typeof document !== 'undefined') {
+    watch(isWebTabbarActive, (webActive) => {
+      document.documentElement.classList.toggle('cap-web-tabbar', webActive)
+    }, { immediate: true })
+  }
+
   onBeforeUnmount(() => {
     mounted = false
+    if (options.webTabbar && typeof document !== 'undefined')
+      document.documentElement.classList.remove('cap-web-tabbar')
     void stop()
   })
 

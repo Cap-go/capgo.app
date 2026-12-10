@@ -93,7 +93,7 @@ test.describe('Desktop sidebar collapse', () => {
     await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 0px')
   })
 
-  test('keeps the mobile overlay sidebar when the viewport is small', async ({ page }) => {
+  test('uses the floating bottom tabbar instead of a mobile hamburger drawer', async ({ page }) => {
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
     await expect(page.locator('#sidebar')).toBeVisible()
 
@@ -101,15 +101,20 @@ test.describe('Desktop sidebar collapse', () => {
     await dismissSupportPrompt(page)
 
     await expect(page.locator('[data-test="sidebar-collapse-toggle"]')).toBeHidden()
-    await expect(page.locator('[data-test="sidebar-mobile-toggle"]')).toBeVisible()
-    await expect(page.locator('#sidebar')).not.toBeInViewport()
+    await expect(page.locator('[data-test="sidebar-mobile-toggle"]')).toHaveCount(0)
+    await expect(page.locator('#sidebar')).toHaveCount(0)
 
-    await page.locator('[data-test="sidebar-mobile-toggle"]').click()
-    await expect(page.locator('#sidebar')).toBeInViewport()
-    await expect(page.locator('#sidebar [data-test="sidebar-nav"]')).toBeVisible()
-    await page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true }).click()
+    const tabbar = page.locator('#cap-native-navigation-tabbar')
+    await expect(tabbar).toBeVisible()
+    await expect(page.locator('html')).toHaveClass(/cap-web-tabbar/)
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).toBe('visible')
+
+    await tabbar.getByRole('tab', { name: 'More' }).click()
+    await expect(page).toHaveURL(/\/more\/?$/)
+    await expect(page.locator('[data-test="more-page"]')).toBeVisible()
+
+    await page.locator('[data-test="more-item-settings-organization"]').click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
-    await expect(page.locator('#sidebar')).not.toBeInViewport()
 
     // Mobile settings uses the interactive breadcrumb dropdown instead of an overflowing tab strip.
     await expect(page.locator('[data-test="org-switcher"]')).toBeVisible()
@@ -174,29 +179,28 @@ test.describe('Desktop sidebar collapse', () => {
     await expect(page.locator('[data-test="sidebar-account-menu"]').getByRole('menuitem', { name: /refer & earn/i })).toBeVisible()
   })
 
-  test('keeps every account menu item reachable on a short landscape phone', async ({ page }) => {
+  test('keeps every More destination reachable on a short landscape phone', async ({ page }) => {
     await page.setViewportSize({ width: 667, height: 375 })
     await dismissSupportPrompt(page)
-    await page.locator('[data-test="sidebar-mobile-toggle"]').click()
-    await expect(page.locator('#sidebar')).toBeInViewport()
+    await expect(page.locator('[data-test="sidebar-mobile-toggle"]')).toHaveCount(0)
 
-    await page.locator('[data-test="sidebar-account"]').click()
-    const menu = page.locator('[data-test="sidebar-account-menu"]')
-    await expect(menu).toBeVisible()
-    const menuBox = await menu.boundingBox()
-    expect(menuBox).toBeTruthy()
-    expect(menuBox!.y).toBeGreaterThanOrEqual(0)
-    expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(375)
+    const tabbar = page.locator('#cap-native-navigation-tabbar')
+    await expect(tabbar).toBeVisible()
+    await tabbar.getByRole('tab', { name: 'More' }).click()
+    await expect(page).toHaveURL(/\/more\/?$/)
 
-    // The menu scrolls inside itself, so its first and last items can both be reached.
-    for (const item of [menu.locator('[data-test="sidebar-account-settings"]'), menu.locator('[data-test="sidebar-sign-out"]')]) {
+    const more = page.locator('[data-test="more-page"]')
+    await expect(more).toBeVisible()
+
+    // Natural document scrolling keeps both the first account row and the bottom sign-out button reachable.
+    for (const item of [more.locator('[data-test="more-account"]'), more.locator('[data-test="more-sign-out"]')]) {
       await item.scrollIntoViewIfNeeded()
       await expect(item).toBeInViewport()
     }
 
-    // The menu is teleported out of the drawer; clicking it must not count as an outside click.
-    await menu.getByRole('menuitem', { name: /what's new/i }).click()
+    const changelog = more.locator('[data-test="more-item-changelog"]')
+    await changelog.scrollIntoViewIfNeeded()
+    await changelog.click()
     await expect(page).toHaveURL(/\/changelog\/?$/)
-    await expect(page.locator('#sidebar')).not.toBeInViewport()
   })
 })

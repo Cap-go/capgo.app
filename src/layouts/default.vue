@@ -132,6 +132,10 @@ useRealtimeCLIFeed()
 const nativeChrome = isNativeChromeEnabled
 const contentShell = useTemplateRef<HTMLElement>('contentShell')
 const { goBack, canGoBack, isWebTabbarActive } = useNativeChrome({ webTabbar: true })
+watch(isWebTabbarActive, (active) => {
+  if (active)
+    sidebarOpen.value = false
+}, { immediate: true })
 useEdgeSwipeBack(contentShell, {
   enabled: nativeChrome && Capacitor.getPlatform() === 'ios',
   canGoBack,
@@ -157,19 +161,28 @@ useEdgeSwipeBack(contentShell, {
     <TrialCardPrompt />
     <LegacyChannelSelfModal />
   </div>
-  <!-- Below lg the sidebar is an overlay drawer, so the safe areas take the content color instead of the sidebar color. -->
-  <div v-else class="flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900 lg:bg-slate-800 lg:dark:bg-slate-800 pt-safe safe-areas">
+  <!-- Below lg the sidebar is an overlay drawer, so the safe areas take the content color instead of the sidebar color.
+       When the mobile web floating tabbar is active, document scrolling replaces the fixed shell so iOS Safari can minimize
+       its bottom toolbar, and safe-area bottom padding is omitted here so there is no double bottom margin. -->
+  <div
+    v-else
+    class="flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900 lg:bg-slate-800 lg:dark:bg-slate-800"
+    :class="isWebTabbarActive ? 'web-tabbar-shell px-safe' : 'pt-safe safe-areas'"
+  >
     <!-- Global full-width header -->
     <Navbar
       :sidebar-open="sidebarOpen"
       :sidebar-collapsed="sidebarCollapsed"
+      :show-mobile-menu="!isWebTabbarActive"
+      :sticky-mobile="isWebTabbarActive"
       @toggle-sidebar="sidebarOpen = !sidebarOpen"
       @toggle-sidebar-collapse="toggleSidebarCollapse"
     />
     <!-- Below header: Sidebar + rounded Content card -->
-    <div class="flex flex-1 min-h-0 overflow-hidden">
-      <!-- Sidebar -->
+    <div class="flex flex-1 min-h-0 overflow-hidden" :class="{ 'web-tabbar-body': isWebTabbarActive }">
+      <!-- Sidebar (desktop only when mobile web floating tabbar is active) -->
       <Sidebar
+        v-if="!isWebTabbarActive"
         :sidebar-open="sidebarOpen"
         :sidebar-collapsed="sidebarCollapsed"
         @close-sidebar="sidebarOpen = false"
@@ -197,6 +210,7 @@ useEdgeSwipeBack(contentShell, {
         </div>
       </div>
     </div>
+    <LogAsDialogField v-if="isWebTabbarActive" />
     <AssistantChat />
     <TrialCardPrompt />
     <LegacyChannelSelfModal />

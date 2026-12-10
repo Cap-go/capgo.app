@@ -65,6 +65,11 @@ dialog:modal {
   padding-top: max(var(--safe-area-top), 0px);
 }
 
+.px-safe {
+  padding-right: max(var(--safe-area-right), 0px);
+  padding-left: max(var(--safe-area-left), 0px);
+}
+
 /* Inter swaps in after first paint (font-display: swap). A local fallback
    with Inter's metrics (computed with @capsizecss/metrics) keeps text from
    reflowing when it does. */
@@ -127,6 +132,50 @@ img {
 /* Sonner adds a hover spacer above expanded toasts; it reads as a broken top margin on this single status toast. */
 [data-sonner-toast].replication-toast[data-front='true'][data-expanded='true']::after {
   content: none;
+}
+
+/* Place Sonner's close button inside the top-right corner with a generous touch
+   target instead of hanging a 20px badge off the top-left corner (unreachable
+   near the status bar / notch on mobile). Higher specificity than vue-sonner/style.css
+   so lazy-loading Toast.vue never overrides it. */
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-close-button] {
+  left: auto;
+  right: 8px;
+  top: 8px;
+  transform: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  opacity: 1;
+  touch-action: manipulation;
+}
+
+/* Ensure tapping the × icon hits the <button> target directly so vue-sonner's
+   onPointerDown (which only skips swipe-capture when target.tagName === 'BUTTON')
+   never hijacks a mobile tap as a swipe gesture. */
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-close-button] svg {
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-title],
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-content] > :first-child {
+  padding-right: 36px;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-close-button] {
+    width: 36px;
+    height: 36px;
+    right: 8px;
+    top: 8px;
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-title],
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-content] > :first-child {
+    padding-right: 42px;
+  }
 }
 
 @plugin "daisyui/index.js" {
@@ -525,6 +574,54 @@ html {
    leaves the spacer to the inner one, so the outer area does not scroll on its own. */
 :is(.native-chrome-content, .web-tabbar-content) [data-native-scroll]:has([data-native-scroll])::after {
   display: none;
+}
+
+/* Mobile web with floating tabbar: let the document (window) scroll naturally
+   so iOS Safari collapses its bottom URL toolbar on scroll down and the
+   @capgo/capacitor-native-navigation web tabbar minimizes on window scroll.
+   One single bottom clearance replaces outer safe-area padding + inner spacers
+   so there is never a double bottom margin. */
+@media (max-width: 1023px) {
+  html.cap-web-tabbar,
+  html.cap-web-tabbar body {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+    overscroll-behavior-y: auto;
+  }
+
+  html.cap-web-tabbar #app {
+    position: static;
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  html.cap-web-tabbar .app-shell,
+  html.cap-web-tabbar .web-tabbar-shell,
+  html.cap-web-tabbar .web-tabbar-body,
+  html.cap-web-tabbar [data-test='dashboard-shell'],
+  html.cap-web-tabbar .web-tabbar-content,
+  html.cap-web-tabbar .web-tabbar-content main,
+  html.cap-web-tabbar .web-tabbar-content .native-route-scroll,
+  html.cap-web-tabbar .web-tabbar-content [data-native-scroll] {
+    height: auto;
+    overflow: visible;
+  }
+
+  html.cap-web-tabbar .web-tabbar-content {
+    min-height: calc(100dvh - 3.5rem);
+    padding-bottom: calc(var(--cap-native-navigation-bottom, 76px) + 1rem);
+  }
+
+  html.cap-web-tabbar .web-tabbar-content:has(.native-bottom-offset) {
+    padding-bottom: calc(var(--cap-native-navigation-bottom, 76px) + 5rem);
+  }
+
+  html.cap-web-tabbar .web-tabbar-content [data-native-scroll]::after,
+  html.cap-web-tabbar .web-tabbar-content .native-route-scroll:not(:has([data-native-scroll]))::after {
+    display: none;
+  }
 }
 
 /* Mobile table pagination bars are fixed to the viewport bottom. When a
