@@ -7,12 +7,15 @@ import messages from '../messages/en.json'
 
 const routerPush = vi.hoisted(() => vi.fn(async (_to: unknown) => {}))
 const qrEncodedUrls = vi.hoisted(() => [] as string[])
-const runtimeConfig = vi.hoisted(() => ({ appUrl: 'https://console.capgo.app' as string | undefined }))
+const runtimeConfig = vi.hoisted(() => ({
+  appUrl: 'https://console.capgo.app' as string | undefined,
+  isNativePlatform: true,
+}))
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
-    isNativePlatform: () => true,
-    getPlatform: () => 'ios',
+    isNativePlatform: () => runtimeConfig.isNativePlatform,
+    getPlatform: () => (runtimeConfig.isNativePlatform ? 'ios' : 'web'),
   },
 }))
 vi.mock('vue-router', () => ({
@@ -64,6 +67,7 @@ describe('BundlePreviewFrame on Capacitor native', () => {
     vi.clearAllMocks()
     qrEncodedUrls.length = 0
     runtimeConfig.appUrl = 'https://console.capgo.app'
+    runtimeConfig.isNativePlatform = true
   })
 
   afterEach(() => {
@@ -160,5 +164,19 @@ describe('BundlePreviewFrame on Capacitor native', () => {
       path: '/scan',
       query: { preview: expectedUrl },
     })
+  })
+
+  it('disables QR generation on self-hosted web while preserving browser preview', async () => {
+    runtimeConfig.isNativePlatform = false
+    runtimeConfig.appUrl = 'https://console.selfhost.example'
+    setLocationOrigin('https://console.selfhost.example')
+    const el = await mountFrame({
+      appId: 'com.example.app',
+      versionId: 12345,
+    })
+
+    expect(qrEncodedUrls).toEqual([])
+    const startButton = el.querySelector<HTMLButtonElement>('button')
+    expect(startButton?.disabled).toBe(false)
   })
 })

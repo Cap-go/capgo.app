@@ -168,7 +168,11 @@ const previewUrl = computed<string | null>(() => {
 })
 
 const qrCodeUrl = computed<string | null>(() => {
-  if (!previewUrl.value)
+  // Without a trusted previewLinkOrigin (e.g. self-hosted web or native builds),
+  // emitting an instance-less `capgo://preview/...` link would make `/scan` fall
+  // back to production `capgo.app`, so disable QR generation while preserving
+  // browser preview on self-hosted web.
+  if (!previewUrl.value || !previewLinkOrigin.value)
     return null
 
   if (typeof props.channelId === 'number' && props.channelName) {
