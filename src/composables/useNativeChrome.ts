@@ -412,7 +412,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
         if (tab)
           void openRoot(tab.key, tab)
       })),
-      ...(isNativeChromeEnabled
+      ...(showNavbar
         ? [
             register(NativeNavigation.addListener('navbarBack', () => {
               void goBack()
@@ -466,9 +466,11 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       void stop()
   })
 
-  watch([title, showBack, organizationLabel, isDark, segments, nativeNavbarSegmentsSupported], () => {
-    void renderNavbar()
-  })
+  if (showNavbar) {
+    watch([title, showBack, organizationLabel, isDark, segments, nativeNavbarSegmentsSupported], () => {
+      void renderNavbar()
+    })
+  }
   watch([selectedTabId, tabbarTabs, isDark, () => t('more-menu')], () => {
     void renderTabbar()
   })
@@ -489,5 +491,5 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     void stop()
   })
 
-  return { goBack, canGoBack: () => showBack.value, isWebTabbarActive }
+  return { goBack, canGoBack: () => showBack.value, showBack, isWebTabbarActive }
 }

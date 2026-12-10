@@ -543,13 +543,12 @@ html {
   }
 }
 
-/* Capacitor dashboard shell. The top inset reserves the native navbar. The
-   bottom is not padded on the shell: content scrolls under the floating native
-   tabbar, and a spacer at the end of the scroll container lets the last rows
-   scroll clear of it. Scroll containers are the nested layouts' marked
-   [data-native-scroll] element, or the route root for pages without one. */
+/* Capacitor dashboard shell. Navbar sits above .native-chrome-content with
+   pt-safe (native navbar is hidden), so only horizontal safe areas are padded
+   here. The bottom is not padded on the shell: content scrolls under the
+   floating native tabbar, and a spacer at the end of the scroll container lets
+   the last rows scroll clear of it. */
 .native-chrome-content {
-  padding-top: var(--cap-native-navigation-top, var(--safe-area-top));
   padding-right: var(--cap-native-navigation-right, var(--safe-area-right));
   padding-left: var(--cap-native-navigation-left, var(--safe-area-left));
 }
