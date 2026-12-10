@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
 
 const MAX_BYTES = 32 * 1024
 const root = resolve(import.meta.dir, '../..')
@@ -19,8 +20,20 @@ const sourcePath = resolve(root, 'cloudflare_workers/snippet/index.js')
 const outPath = resolve(root, 'cloudflare_workers/snippet/index.min.js')
 const check = process.argv.includes('--check')
 
-const source = readFileSync(sourcePath, 'utf8')
-const sourceHash = createHash('sha256').update(source).digest('hex').slice(0, 12)
+const sourceInputs = [
+  sourcePath,
+  resolve(root, 'supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'),
+  resolve(root, 'supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'),
+  resolve(root, 'supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'),
+]
+const hash = createHash('sha256')
+for (const file of sourceInputs) {
+  hash.update(file.slice(root.length))
+  hash.update('\0')
+  hash.update(readFileSync(file))
+  hash.update('\0')
+}
+const sourceHash = hash.digest('hex').slice(0, 12)
 const { version } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 
 const result = await Bun.build({
@@ -28,6 +41,10 @@ const result = await Bun.build({
   minify: true,
   target: 'browser',
   format: 'esm',
+  drop: ['console'],
+  define: {
+    __CAPGO_SNIPPET_SERVING_EPOCH__: JSON.stringify(servingRegionReaderEpoch),
+  },
 })
 if (!result.success) {
   for (const log of result.logs)

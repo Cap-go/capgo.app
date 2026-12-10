@@ -1,3 +1,4 @@
+/* global __CAPGO_SNIPPET_SERVING_EPOCH__ */
 import { trustedIngressRegion } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'
 import { parseServingRegions } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
@@ -127,55 +128,62 @@ const SEMVER_PRERELEASE_ID_RE = /^(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*)$/
 const SEMVER_BUILD_ID_RE = /^[\da-zA-Z-]+$/
 const MAX_SEMVER_LENGTH = 256
 const DEVICE_PLATFORMS = new Set(['ios', 'android', 'electron'])
+const CT = 'Content-Type'
+const JSON_CT = 'application/json'
+const CC = 'Cache-Control'
+const RA = 'Retry-After'
+const RLR = 'X-RateLimit-Reset'
+const CTAG = 'Cache-Tag'
+const isStr = value => typeof value === 'string'
+const isNum = value => typeof value === 'number'
+const isBool = value => typeof value === 'boolean'
+
 // Nearest-hub routing fallback for unknown/new Cloudflare colos (unrestricted
 // routing only — serving_regions enforcement still fails closed via
 // trustedIngressRegion). Uses free request.cf coordinates (0 subrequests).
 // Hub coordinates match the 9 GCP placement regions in cloudflare_workers/plugin/wrangler.jsonc.
 const WORKER_HUBS = [
-  ['EU', 45.46, 9.19], // gcp:europe-west8 (Milan)
-  ['NA', 39.96, -83], // gcp:us-east5 (Columbus)
-  ['SA', -23.55, -46.63], // gcp:southamerica-east1 (Sao Paulo)
-  ['OC', -33.87, 151.21], // gcp:australia-southeast1 (Sydney)
-  ['AS', 19.08, 72.88], // gcp:asia-south1 (Mumbai)
-  ['JP', 35.68, 139.65], // gcp:asia-northeast1 (Tokyo)
-  ['HK', 22.32, 114.17], // gcp:asia-east2 (Hong Kong)
-  ['AF', -26.2, 28.05], // gcp:africa-south1 (Johannesburg)
-  ['ME', 25.29, 51.53], // gcp:me-central1 (Doha)
+  'eu', 45.46, 9.19, // gcp:europe-west8 (Milan)
+  'na', 39.96, -83, // gcp:us-east5 (Columbus)
+  'sa', -23.55, -46.63, // gcp:southamerica-east1 (Sao Paulo)
+  'oc', -33.87, 151.21, // gcp:australia-southeast1 (Sydney)
+  'as', 19.08, 72.88, // gcp:asia-south1 (Mumbai)
+  'jp', 35.68, 139.65, // gcp:asia-northeast1 (Tokyo)
+  'hk', 22.32, 114.17, // gcp:asia-east2 (Hong Kong)
+  'af', -26.2, 28.05, // gcp:africa-south1 (Johannesburg)
+  'me', 25.29, 51.53, // gcp:me-central1 (Doha)
 ]
-const CONTINENT_FALLBACK_ZONE = {
-  EU: 'EU', NA: 'NA', SA: 'SA', OC: 'OC', AF: 'AF', AS: 'AS',
-}
+const REGION_TO_CODE = { EU: 'eu', NA: 'na', SA: 'sa', OC: 'oc', AS_INDIA: 'as', AS_JAPAN: 'jp', HK: 'hk', AF: 'af', ME: 'me' }
+const FALLBACK_CODES = { hk: 'hkjpas', jp: 'jphkas', as: 'ashkeu', af: 'afaseu', me: 'measeu', eu: 'euna', na: 'naeu', sa: 'sanaeu', oc: 'ochkas' }
+const CONTINENT_CODES = { EU: 'eu', NA: 'na', SA: 'sa', OC: 'oc', AF: 'af', AS: 'as' }
+const workerUrlFor = code => `https://plugin.${code}.capgo.app`
 
 function parseCfCoord(value, maxAbs) {
-  if (typeof value !== 'number' && typeof value !== 'string')
+  if (!isNum(value) && !(isStr(value) && value.trim() !== ''))
     return null
-  const trimmed = typeof value === 'string' ? value.trim() : value
-  if (trimmed === '')
-    return null
-  const num = Number(trimmed)
+  const num = Number(value)
   return Number.isFinite(num) && Math.abs(num) <= maxAbs ? num : null
 }
 
-function fallbackRoutingZone(cf) {
+function fallbackRoutingCode(cf) {
   const lat = parseCfCoord(cf?.latitude, 90)
   const lon = parseCfCoord(cf?.longitude, 180)
-  if (lat !== null && lon !== null && !(lat === 0 && lon === 0)) {
+  if (lat !== null && lon !== null && (lat || lon)) {
     const rad = Math.PI / 180
     const sLat = Math.sin(lat * rad)
     const cLat = Math.cos(lat * rad)
-    let bestZone = 'EU'
+    let best = 'eu'
     let bestCos = -2
-    for (const [zone, hLat, hLon] of WORKER_HUBS) {
-      const cos = sLat * Math.sin(hLat * rad) + cLat * Math.cos(hLat * rad) * Math.cos((lon - hLon) * rad)
+    for (let i = 0; i < WORKER_HUBS.length; i += 3) {
+      const cos = sLat * Math.sin(WORKER_HUBS[i + 1] * rad) + cLat * Math.cos(WORKER_HUBS[i + 1] * rad) * Math.cos((lon - WORKER_HUBS[i + 2]) * rad)
       if (cos > bestCos) {
         bestCos = cos
-        bestZone = zone
+        best = WORKER_HUBS[i]
       }
     }
-    return bestZone
+    return best
   }
-  const continent = typeof cf?.continent === 'string' ? cf.continent.toUpperCase() : ''
-  return CONTINENT_FALLBACK_ZONE[continent] ?? 'EU'
+  return (isStr(cf?.continent) && CONTINENT_CODES[cf.continent.toUpperCase()]) || 'eu'
 }
 
 // v7 fills: the worker's auto-update strategy blocks (SNIPPET_EDGE_BLOCKED_ACTIONS).
@@ -255,9 +263,9 @@ function kvEdgeCacheKey(edgeKey) {
 function getEdgeVariant(endpoint, method, body) {
   if (endpoint !== 'updates' || method !== 'POST' || !isPlainObject(body))
     return ''
-  const channel = typeof body.defaultChannel === 'string' ? body.defaultChannel : ''
-  const platform = typeof body.platform === 'string' ? body.platform : ''
-  if (channel.length > MAX_EDGE_CHANNEL_LENGTH || [channel, platform].some(part => part === '.' || part === '..'))
+  const channel = isStr(body.defaultChannel) ? body.defaultChannel : ''
+  const platform = isStr(body.platform) ? body.platform : ''
+  if (channel.length > MAX_EDGE_CHANNEL_LENGTH || channel === '.' || channel === '..' || platform === '.' || platform === '..')
     return null
   return `${encodeURIComponent(platform)}/${encodeURIComponent(channel)}`
 }
@@ -283,9 +291,9 @@ function isOnPremBatchResponse(status, responseBody) {
  */
 function onPremBatchAnswer(cached, events) {
   const headers = new Headers(cached.headers)
-  for (const name of ['Retry-After', 'X-RateLimit-Reset', 'Cache-Control', 'Content-Length'])
+  for (const name of [RA, RLR, CC, 'Content-Length'])
     headers.delete(name)
-  headers.set('Content-Type', 'application/json')
+  headers.set(CT, JSON_CT)
   const results = events.map((_, index) => ({ status: 'error', error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, index }))
   return new Response(JSON.stringify({ status: 'ok', results }), { status: 200, headers })
 }
@@ -296,8 +304,8 @@ const ONPREM_CACHEABLE_ENDPOINTS = ['/updates', '/stats', '/channel_self']
 async function markUnhealthy(budget, hostname, colo, workerUrl) {
   const response = new Response(JSON.stringify({ unhealthyAt: Date.now() }), {
     headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': `max-age=${Math.floor(CIRCUIT_RESET_MS / 1000)}`,
+      [CT]: JSON_CT,
+      [CC]: `max-age=${Math.floor(CIRCUIT_RESET_MS / 1000)}`,
     },
   })
   if (await cachePut(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl), response))
@@ -328,17 +336,15 @@ function matchesEndpoint(pathname, endpoint) {
 
 function policyEndpointPath(pathname) {
   // Activated releases gate deprecated aliases before any learned answer or retry.
-  return servingRegionReaderEpoch ? pathname.replace(/^\/plugin(?=\/)/, '') : pathname
+  return (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) ? pathname.replace(/^\/plugin(?=\/)/, '') : pathname
 }
 
 function getEndpointName(pathname) {
   pathname = policyEndpointPath(pathname)
-  if (matchesEndpoint(pathname, '/updates'))
-    return 'updates'
-  if (matchesEndpoint(pathname, '/stats'))
-    return 'stats'
-  if (matchesEndpoint(pathname, '/channel_self'))
-    return 'channel_self'
+  for (const ep of ONPREM_CACHEABLE_ENDPOINTS) {
+    if (matchesEndpoint(pathname, ep))
+      return ep.slice(1)
+  }
   return 'unknown'
 }
 
@@ -346,58 +352,40 @@ function isCacheableEndpoint(pathname) {
   return ONPREM_CACHEABLE_ENDPOINTS.some(ep => matchesEndpoint(policyEndpointPath(pathname), ep))
 }
 
+function nonNegFloor(value) {
+  return isNum(value) && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
+}
+
 function getRetryAfterSeconds(headers, responseBody) {
-  const header = headers.get('Retry-After') || headers.get('retry-after')
+  const header = headers.get(RA)
   if (header) {
-    const seconds = Number.parseFloat(header.trim())
-    if (Number.isFinite(seconds) && seconds >= 0)
-      return Math.floor(seconds)
+    const seconds = nonNegFloor(Number.parseFloat(header.trim()))
+    if (seconds !== null)
+      return seconds
   }
-
-  const moreInfo = responseBody && typeof responseBody === 'object' ? responseBody.moreInfo : null
-  const fromMoreInfo = moreInfo && typeof moreInfo.retryAfterSeconds === 'number'
-    ? moreInfo.retryAfterSeconds
-    : null
-  if (typeof fromMoreInfo === 'number' && Number.isFinite(fromMoreInfo) && fromMoreInfo >= 0)
-    return Math.floor(fromMoreInfo)
-
-  if (responseBody && typeof responseBody.retryAfterSeconds === 'number'
-    && Number.isFinite(responseBody.retryAfterSeconds) && responseBody.retryAfterSeconds >= 0) {
-    return Math.floor(responseBody.retryAfterSeconds)
-  }
-
-  return null
+  return nonNegFloor(responseBody?.moreInfo?.retryAfterSeconds) ?? nonNegFloor(responseBody?.retryAfterSeconds)
 }
 
 function getCacheTtlSeconds(headers, responseBody) {
-  const cacheControl = headers.get('Cache-Control') || headers.get('cache-control')
+  const cacheControl = headers.get(CC)
   if (cacheControl) {
     const directives = cacheControl.split(',').map(part => part.trim().toLowerCase())
     if (directives.includes('no-store'))
       return null
-
-    const sMaxAge = directives.find(part => part.startsWith('s-maxage='))
-    if (sMaxAge) {
-      const seconds = Number.parseInt(sMaxAge.split('=')[1] || '', 10)
-      if (Number.isFinite(seconds) && seconds > 0)
-        return seconds
-    }
-
-    const maxAge = directives.find(part => part.startsWith('max-age='))
-    if (maxAge) {
-      const seconds = Number.parseInt(maxAge.split('=')[1] || '', 10)
-      if (Number.isFinite(seconds) && seconds > 0)
-        return seconds
+    for (const prefix of ['s-maxage=', 'max-age=']) {
+      const entry = directives.find(part => part.startsWith(prefix))
+      if (entry) {
+        const seconds = Number.parseInt(entry.slice(prefix.length), 10)
+        if (Number.isFinite(seconds) && seconds > 0)
+          return seconds
+      }
     }
   }
 
   // Fall back to Retry-After so on_premise / plan-upgrade responses still edge-cache
   // and skip the worker for the client backoff window.
   const retryAfter = getRetryAfterSeconds(headers, responseBody)
-  if (typeof retryAfter === 'number' && retryAfter > 0)
-    return retryAfter
-
-  return null
+  return isNum(retryAfter) && retryAfter > 0 ? retryAfter : null
 }
 
 /**
@@ -412,18 +400,15 @@ async function withFreshRateLimitHeaders(cachedResponse) {
   let remaining = null
   let resetAtSec = null
 
-  const resetHeader = headers.get('X-RateLimit-Reset') || headers.get('x-ratelimit-reset')
+  const resetHeader = headers.get(RLR)
   if (resetHeader) {
     const parsed = Number.parseInt(resetHeader, 10)
     if (Number.isFinite(parsed)) {
       resetAtSec = parsed
       remaining = Math.max(0, parsed - nowSec)
-      headers.set('Retry-After', String(remaining))
-      headers.set('X-RateLimit-Reset', String(parsed))
-      if (remaining <= 0)
-        headers.set('Cache-Control', 'private, no-store')
-      else
-        headers.set('Cache-Control', `public, max-age=${remaining}`)
+      headers.set(RA, String(remaining))
+      headers.set(RLR, String(parsed))
+      headers.set(CC, remaining <= 0 ? 'private, no-store' : `public, max-age=${remaining}`)
     }
   }
 
@@ -431,9 +416,9 @@ async function withFreshRateLimitHeaders(cachedResponse) {
   try {
     const text = await cachedResponse.clone().text()
     const json = JSON.parse(text)
-    if (json && typeof json === 'object' && json.moreInfo && typeof json.moreInfo === 'object' && typeof remaining === 'number') {
+    if (json?.moreInfo && typeof json.moreInfo === 'object' && isNum(remaining)) {
       json.moreInfo.retryAfterSeconds = remaining
-      if (typeof resetAtSec === 'number')
+      if (isNum(resetAtSec))
         json.moreInfo.rateLimitResetAt = resetAtSec * 1000
       headers.delete('Content-Length')
       body = JSON.stringify(json)
@@ -487,8 +472,9 @@ function parseServingRegionsHeader(value) {
 
 /** A stored restricted policy (`sp`: regions and generation), or null: no stored policy reads as unrestricted. */
 function storedServingPolicy(document) {
-  if (!servingRegionReaderEpoch || !isPlainObject(document) || !isPlainObject(document.sp) || document.sp.e !== servingRegionReaderEpoch
-    || typeof document.sp.g !== 'string' || !GENERATION_RE.test(document.sp.g))
+  const epoch = typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch
+  if (!epoch || !isPlainObject(document) || !isPlainObject(document.sp) || document.sp.e !== epoch
+    || !isStr(document.sp.g) || !GENERATION_RE.test(document.sp.g))
     return null
   try {
     return { regions: parseServingRegions(document.sp.r), generation: document.sp.g }
@@ -503,22 +489,13 @@ function isNewerGeneration(generation, stored) {
   return !stored || BigInt(generation) > BigInt(stored.generation)
 }
 
-/**
- * Stores the restricted policy as the entry's only content (one subrequest).
- * Restricted apps never get fills, so nothing learned is overwritten.
- * The write is not ordered against concurrent writers: two requests that both
- * read an empty entry can store in either order. The publication's re-purge
- * ladder (+3s/+10s/+60s/+180s) is the mitigation, not a proven bound: a stale
- * write that lands after the last re-purge (for example a worker still
- * serving a stale copy whose cleanup failed) stays until the next purge or
- * the 24h TTL. A compare-and-set would cost a subrequest per learn.
- */
 async function storeServingPolicy(budget, edgeKey, appId, regions, generation) {
-  const response = new Response(JSON.stringify({ sp: { e: servingRegionReaderEpoch, r: regions, g: generation } }), {
+  const epoch = typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch
+  const response = new Response(JSON.stringify({ sp: { e: epoch, r: regions, g: generation } }), {
     headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': `public, max-age=${SERVING_POLICY_TTL_SECONDS}`,
-      'Cache-Tag': updatesAppCacheTag(appId),
+      [CT]: JSON_CT,
+      [CC]: `public, max-age=${SERVING_POLICY_TTL_SECONDS}`,
+      [CTAG]: updatesAppCacheTag(appId),
       [EDGE_KIND_HEADER]: 'answers',
     },
   })
@@ -536,25 +513,25 @@ function withoutHeader(response, name) {
 
 /** Persist absolute reset + Cache-Control so Cache API TTL and client countdown stay correct. */
 function applyEdgeRateLimitCacheHeaders(headers, responseBody, cacheTtl) {
-  headers.set('Cache-Control', `public, max-age=${cacheTtl}`)
+  headers.set(CC, `public, max-age=${cacheTtl}`)
 
   const nowSec = Math.floor(Date.now() / 1000)
   const retryAfter = getRetryAfterSeconds(headers, responseBody)
-  const fromBodyReset = typeof responseBody?.moreInfo?.rateLimitResetAt === 'number'
+  const fromBodyReset = isNum(responseBody?.moreInfo?.rateLimitResetAt)
     ? Math.ceil(responseBody.moreInfo.rateLimitResetAt / 1000)
     : null
 
-  if (typeof fromBodyReset === 'number' && Number.isFinite(fromBodyReset)) {
-    headers.set('X-RateLimit-Reset', String(fromBodyReset))
-    headers.set('Retry-After', String(Math.max(0, fromBodyReset - nowSec)))
+  if (isNum(fromBodyReset) && Number.isFinite(fromBodyReset)) {
+    headers.set(RLR, String(fromBodyReset))
+    headers.set(RA, String(Math.max(0, fromBodyReset - nowSec)))
     return
   }
 
-  if (typeof retryAfter === 'number') {
-    if (!headers.has('Retry-After'))
-      headers.set('Retry-After', String(retryAfter))
-    if (!headers.has('X-RateLimit-Reset'))
-      headers.set('X-RateLimit-Reset', String(nowSec + retryAfter))
+  if (isNum(retryAfter)) {
+    if (!headers.has(RA))
+      headers.set(RA, String(retryAfter))
+    if (!headers.has(RLR))
+      headers.set(RLR, String(nowSec + retryAfter))
   }
 }
 
@@ -579,7 +556,7 @@ function cacheTagFor(tag, appId, responseHeaders) {
     : tag
   // On-prem / plan answers sit at the policy's edge key and are served before
   // any region check: a policy publication (app main tag) must evict them too.
-  return servingRegionReaderEpoch ? `${tags},${updatesAppCacheTag(appId)}` : tags
+  return (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) ? `${tags},${updatesAppCacheTag(appId)}` : tags
 }
 
 async function setEdgeRateLimitCache(budget, edgeKey, config, { appId, endpoint, method, responseBody, status, responseHeaders }) {
@@ -594,8 +571,8 @@ async function setEdgeRateLimitCache(budget, edgeKey, config, { appId, endpoint,
   }
 
   const headers = new Headers(responseHeaders)
-  headers.set('Content-Type', 'application/json')
-  headers.set('Cache-Tag', cacheTagFor(`${config.tagPrefix}:${appId}`, appId, responseHeaders))
+  headers.set(CT, JSON_CT)
+  headers.set(CTAG, cacheTagFor(`${config.tagPrefix}:${appId}`, appId, responseHeaders))
   headers.set(`${config.headerPrefix}-Cached`, 'true')
   headers.set(`${config.headerPrefix}-App-Id`, appId)
   headers.set(`${config.headerPrefix}-Ttl`, String(cacheTtl))
@@ -611,29 +588,19 @@ const ONPREM_CACHE_CONFIG = { label: 'On-prem', tagPrefix: 'app-onprem-v2', head
 const PLAN_UPGRADE_CACHE_CONFIG = { label: 'Plan-upgrade', tagPrefix: 'app-plan-v2', headerPrefix: 'X-Plan-Upgrade', kind: 'plan' }
 
 function isOnPremResponse(status, responseBody) {
-  // Check for 429 with on_premise_app error (from /updates)
-  if (status === 429 && responseBody?.error === 'on_premise_app')
-    return true
-  // Check for isOnprem: true (from /stats)
-  if (responseBody?.isOnprem === true)
-    return true
-  return false
+  return (status === 429 && responseBody?.error === ON_PREMISE_ERROR) || responseBody?.isOnprem === true
 }
 
 function isPlanUpgradeResponse(status, responseBody) {
   return status === 429 && responseBody?.error === 'need_plan_upgrade'
 }
 
-function buildOnPremResponse(appId, responseBody, status, responseHeaders) {
+function buildRateLimitResponse(headerPrefix, appId, responseBody, status, responseHeaders) {
   const newHeaders = new Headers(responseHeaders)
-  newHeaders.set('Content-Type', 'application/json')
-  newHeaders.set('X-Onprem-Cached', 'false')
-  newHeaders.set('X-Onprem-App-Id', appId)
-
-  return new Response(JSON.stringify(responseBody), {
-    status,
-    headers: newHeaders,
-  })
+  newHeaders.set(CT, JSON_CT)
+  newHeaders.set(`${headerPrefix}-Cached`, 'false')
+  newHeaders.set(`${headerPrefix}-App-Id`, appId)
+  return new Response(JSON.stringify(responseBody), { status, headers: newHeaders })
 }
 
 function parseJsonBody(requestBody) {
@@ -651,13 +618,9 @@ function extractAppIdFromBody(body) {
   if (Array.isArray(body)) {
     // /stats batch: first event app_id (handler enforces one app_id per batch)
     const first = body[0]
-    if (first && typeof first === 'object' && typeof first.app_id === 'string' && first.app_id)
-      return first.app_id
-    return null
+    return first && typeof first === 'object' && isStr(first.app_id) && first.app_id ? first.app_id : null
   }
-  if (body && typeof body === 'object')
-    return body.app_id ?? null
-  return null
+  return body && typeof body === 'object' ? (body.app_id ?? null) : null
 }
 
 function extractAppIdFromRequest(request, url, body) {
@@ -676,32 +639,32 @@ function extractAppIdFromRequest(request, url, body) {
 
 // --- Edge answers ---------------------------------------------------------
 
-/** Same FNV-1a bucket as the worker's UPDATES_EDGE_CACHE sampling. */
-function edgeBucket(appId, deviceId) {
+/** Shared 32-bit FNV-1a hash used by edge sampling, KV cohorting, and device hashes. */
+function fnv1a(input) {
   let hash = 0x811C9DC5
-  for (const char of `${appId}:${deviceId}`) {
+  for (const char of input) {
     hash ^= char.codePointAt(0) ?? 0
     hash = Math.imul(hash, 0x01000193)
   }
-  return (hash >>> 0) % 10000
+  return hash >>> 0
+}
+
+/** Same FNV-1a bucket as the worker's UPDATES_EDGE_CACHE sampling. */
+function edgeBucket(appId, deviceId) {
+  return fnv1a(`${appId}:${deviceId}`) % 10000
 }
 
 /** Same FNV-1a bucket as the worker's pluginStateBucket (KV canary cohort). */
 function pluginStateBucket(appId, deviceId) {
-  let hash = 0x811C9DC5
-  for (const char of `plugin-state:${appId}:${deviceId}`) {
-    hash ^= char.codePointAt(0) ?? 0
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0) % 10000
+  return fnv1a(`plugin-state:${appId}:${deviceId}`) % 10000
 }
 
 /** The worker serves this device from KV (fill.ks: its KV share). */
 function isKvCohort(fill, appId, deviceId) {
-  const share = typeof fill?.ks === 'number' ? fill.ks : 0
+  const share = isNum(fill?.ks) ? fill.ks : 0
   if (share >= 10000)
     return true
-  return share > 0 && typeof deviceId === 'string' && deviceId !== '' && pluginStateBucket(appId, deviceId.toLowerCase()) < share
+  return share > 0 && isStr(deviceId) && deviceId !== '' && pluginStateBucket(appId, deviceId.toLowerCase()) < share
 }
 
 /**
@@ -721,16 +684,12 @@ function isPlainObject(value) {
 }
 
 function isOptionalString(value, maxLength = Infinity) {
-  return value === undefined || (typeof value === 'string' && value.length <= maxLength)
+  return value === undefined || (isStr(value) && value.length <= maxLength)
 }
 
 function fixSemver(version) {
   const dots = (version.match(/\./g) ?? []).length
-  if (dots === 0)
-    return `${version}.0.0`
-  if (dots === 1)
-    return `${version}.0`
-  return version
+  return dots === 0 ? `${version}.0.0` : dots === 1 ? `${version}.0` : version
 }
 
 /**
@@ -739,63 +698,42 @@ function fixSemver(version) {
  * channel_self store bound (fill.cs) none of the plugins that use it.
  */
 function isAnswerablePluginVersion(pluginVersion, legacyChannelSelfStore) {
-  const match = typeof pluginVersion === 'string' ? PLAIN_SEMVER_RE.exec(pluginVersion) : null
+  const match = isStr(pluginVersion) ? PLAIN_SEMVER_RE.exec(pluginVersion) : null
   if (!match)
     return false
   const major = Number(match[1])
-  const minor = Number(match[2])
-  if (major >= 8)
-    return true
-  if (major < 5)
-    return false
-  return minor >= (legacyChannelSelfStore ? 34 : major === 5 ? 10 : 25)
+  return major >= 8 || (major >= 5 && Number(match[2]) >= (legacyChannelSelfStore ? 34 : major === 5 ? 10 : 25))
 }
 
 /** snippetDeviceHash (snippetEdgeAnswer.ts): FNV-1a of app and lowercased device id, 8 hex digits. */
 function deviceHash(appId, deviceId) {
-  let hash = 0x811C9DC5
-  for (const char of `${appId}:${deviceId.toLowerCase()}`) {
-    hash ^= char.codePointAt(0) ?? 0
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
+  return fnv1a(`${appId}:${deviceId.toLowerCase()}`).toString(16).padStart(8, '0')
 }
 
 /** v6: the app has a few device overrides, listed so the worker answers those devices. */
 function isExcludedDevice(fill, appId, deviceId) {
-  return Array.isArray(fill.xd) && (typeof deviceId !== 'string' || fill.xd.includes(deviceHash(appId, deviceId)))
+  return Array.isArray(fill.xd) && (!isStr(deviceId) || fill.xd.includes(deviceHash(appId, deviceId)))
 }
 
 const CANONICAL_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([\da-z.-]+))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i
 
-/**
- * A version_build plugin_parser keeps as is: x.y.z with an optional
- * pre-release and build metadata, no `v` prefix, and numbers small enough to
- * survive @std/semver parse and format.
- */
 function isCanonicalSemver(value) {
-  const match = typeof value === 'string' && value.length <= MAX_SEMVER_LENGTH ? CANONICAL_SEMVER_RE.exec(value) : null
+  const match = isStr(value) && value.length <= MAX_SEMVER_LENGTH ? CANONICAL_SEMVER_RE.exec(value) : null
   return match !== null
     && [match[1], match[2], match[3]].every(number => SEMVER_CORE_NUMBER_RE.test(number))
     && (match[4] === undefined || match[4].split('.').every(id => SEMVER_PRERELEASE_ID_RE.test(id) && (!/^\d+$/.test(id) || SEMVER_CORE_NUMBER_RE.test(id))))
 }
 
 function isBuiltinRule(rule) {
-  return isPlainObject(rule) && ['prod', 'dev', 'device', 'emulator'].every(key => typeof rule[key] === 'boolean')
+  return isPlainObject(rule) && ['prod', 'dev', 'device', 'emulator'].every(key => isBool(rule[key]))
 }
 
-/**
- * The worker's `already_on_builtin` (updateWithPG, v5 fill): plugin 6.2.0 or
- * later, the store binary (plugin_parser turns version_name `builtin` into
- * version_build; a plain version_build is never reformatted first), and a
- * device the channel switches let through.
- */
 function isBuiltinDevice(body, rule) {
-  const plugin = typeof body.plugin_version === 'string' ? PLAIN_SEMVER_RE.exec(body.plugin_version) : null
+  const plugin = isStr(body.plugin_version) ? PLAIN_SEMVER_RE.exec(body.plugin_version) : null
   return isPlainObject(rule)
     && plugin !== null && (Number(plugin[1]) > 6 || (Number(plugin[1]) === 6 && Number(plugin[2]) >= 2))
     && isCanonicalSemver(body.version_build)
-    && (body.version_name === 'builtin' || body.version_name === body.version_build)
+    && isStoreBinary(body)
     && (body.is_prod === true ? rule.prod === true : rule.dev === true)
     && (body.is_emulator === true ? rule.emulator === true : rule.device === true)
 }
@@ -805,21 +743,13 @@ function isStoreBinary(body) {
   return body.version_name === 'builtin' || body.version_name === body.version_build
 }
 
-/**
- * A request that may have a v7 (auto-update blocked) answer: its native
- * version, plugin version and store-binary state key that answer.
- */
 function isBlockedCandidate(body) {
   return isPlainObject(body)
-    && typeof body.version_name === 'string' && body.version_name !== ''
+    && isStr(body.version_name) && body.version_name !== ''
     && isCanonicalSemver(body.version_build)
-    && typeof body.plugin_version === 'string' && PLAIN_SEMVER_RE.test(body.plugin_version)
+    && isStr(body.plugin_version) && PLAIN_SEMVER_RE.test(body.plugin_version)
 }
 
-/**
- * The entry of a v7 answer: per native version, plugin version and store
- * binary, under the app's /updates key. null when the request has none.
- */
 function blockedEdgeCacheKey(edgeKey, body) {
   if (!isBlockedCandidate(body))
     return null
@@ -830,15 +760,10 @@ function isBlockedRule(rule) {
   return isPlainObject(rule)
     && BLOCKED_ACTIONS.has(rule.a)
     && isCanonicalSemver(rule.vb)
-    && typeof rule.pv === 'string' && PLAIN_SEMVER_RE.test(rule.pv)
-    && typeof rule.ob === 'boolean'
+    && isStr(rule.pv) && PLAIN_SEMVER_RE.test(rule.pv)
+    && isBool(rule.ob)
 }
 
-/**
- * The worker's auto-update strategy block (v7 fill): a device off the
- * channel's bundle with the exact native version, plugin version and store
- * binary state the worker answered. The snippet never compares versions.
- */
 function isBlockedDevice(body, fill) {
   return isBlockedCandidate(body)
     && isBlockedRule(fill.bl)
@@ -848,19 +773,11 @@ function isBlockedDevice(body, fill) {
     && (body.version_name === 'builtin' ? body.version_build : body.version_name) !== fill.n
 }
 
-/**
- * A device the up-to-date answer stored at the app's /updates key does not
- * cover, on a channel with an auto-update strategy (fill.sb), that a v7
- * answer could serve: worth reading its v7 entry. The read costs the circuit
- * breaker read of two-worker zones, so only devices the edge answers
- * (sampled, outside provider networks and overrides, answerable plugin and
- * key) spend it; the app's other fills share these values.
- */
 function isBlockedLookup(request, appId, mainFill, body) {
   return isPlainObject(mainFill)
     && mainFill.sb === true
     && mainFill.e === 'updates' && mainFill.kv !== true && mainFill.b === undefined
-    && typeof mainFill.n === 'string' && mainFill.n !== 'builtin'
+    && isStr(mainFill.n) && mainFill.n !== 'builtin'
     && isBlockedCandidate(body)
     && (body.version_name === 'builtin' ? body.version_build : body.version_name) !== mainFill.n
     && isLiveEdgeFill(mainFill, appId, body.device_id)
@@ -870,43 +787,37 @@ function isBlockedLookup(request, appId, mainFill, body) {
     && (!body.key_id || !mainFill.k || body.key_id === mainFill.k)
 }
 
-/** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
-function isAnswerableUpdatesBody(body, appId, fill) {
+function isCommonBody(body, appId) {
   return isPlainObject(body)
     && body.app_id === appId
-    && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
-    && DEVICE_PLATFORMS.has(body.platform)
-    && typeof body.version_name === 'string' && body.version_name !== ''
-    && (fill.bl !== undefined ? isBlockedDevice(body, fill) : fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
-    && typeof body.version_build === 'string' && body.version_build !== 'unknown'
-    && (fill.b || fill.bl !== undefined ? isCanonicalSemver(body.version_build) : isParsableVersionBuild(body.version_build))
-    && !isExcludedDevice(fill, appId, body.device_id)
-    && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
-    && isAnswerablePluginVersion(body.plugin_version, fill.cs)
-    && isOptionalString(body.defaultChannel, MAX_EDGE_CHANNEL_LENGTH)
+    && isStr(body.device_id) && DEVICE_ID_RE.test(body.device_id)
+    && isBool(body.is_emulator) && isBool(body.is_prod)
     && isOptionalString(body.install_source, 64)
     && isOptionalString(body.key_id, 20)
+}
+
+/** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
+function isAnswerableUpdatesBody(body, appId, fill) {
+  return isCommonBody(body, appId)
+    && DEVICE_PLATFORMS.has(body.platform)
+    && isStr(body.version_name) && body.version_name !== ''
+    && (fill.bl !== undefined ? isBlockedDevice(body, fill) : fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
+    && isStr(body.version_build) && body.version_build !== 'unknown'
+    && (fill.b || fill.bl !== undefined ? isCanonicalSemver(body.version_build) : isParsableVersionBuild(body.version_build))
+    && !isExcludedDevice(fill, appId, body.device_id)
+    && isAnswerablePluginVersion(body.plugin_version, fill.cs)
+    && isOptionalString(body.defaultChannel, MAX_EDGE_CHANNEL_LENGTH)
     // A key mismatch is answered by the worker (key_id_mismatch for current plugins).
     && (!body.key_id || !fill.k || body.key_id === fill.k)
 }
 
-/**
- * The worker's PUT /channel_self of a plugin keeping its override locally
- * (x.34.0+): channelSelfRequestSchema, a version_build the parser keeps, and
- * an answer that only echoes the body.
- */
 function isAnswerableChannelSelfBody(body, appId) {
-  return isPlainObject(body)
-    && body.app_id === appId
-    && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
+  return isCommonBody(body, appId)
     && DEVICE_PLATFORMS.has(body.platform)
-    && typeof body.version_name === 'string'
-    && typeof body.version_build === 'string' && isAnswerableStatsVersionBuild(body.version_build)
-    && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
+    && isStr(body.version_name)
+    && isStr(body.version_build) && isAnswerableStatsVersionBuild(body.version_build)
     && isAnswerablePluginVersion(body.plugin_version, true)
     && ['defaultChannel', 'channel', 'custom_id', 'version_os'].every(key => isOptionalString(body[key]))
-    && isOptionalString(body.install_source, 64)
-    && isOptionalString(body.key_id, 20)
 }
 
 function isValidStatsMetadata(metadata) {
@@ -915,16 +826,11 @@ function isValidStatsMetadata(metadata) {
   if (!isPlainObject(metadata))
     return false
   const entries = Object.entries(metadata)
-  return entries.length <= 30 && entries.every(([key, value]) => key.length <= 64 && typeof value === 'string' && value.length <= 2048)
+  return entries.length <= 30 && entries.every(([key, value]) => key.length <= 64 && isStr(value) && value.length <= 2048)
 }
 
-/**
- * parsePluginBody rejects a native version @std/semver cannot parse after
- * fixSemver; prerelease and build tags (1.2.3-native.4+ota.5) are valid.
- * Stricter than the worker on purpose (numbers, spaces): only for answers.
- */
 function isParsableVersionBuild(versionBuild) {
-  if (typeof versionBuild !== 'string')
+  if (!isStr(versionBuild))
     return false
   const version = fixSemver(versionBuild)
   return version.length <= MAX_SEMVER_LENGTH && isSemver(version)
@@ -934,20 +840,12 @@ function isAnswerableStatsVersionBuild(versionBuild) {
   return versionBuild === undefined || versionBuild === '' || isParsableVersionBuild(versionBuild)
 }
 
-/**
- * /updates with a native version the parser may refuse: the edge key variant
- * of the worker's semver_error answer for that version, else null. Only that
- * 400 is ever stored there, so a version the worker accepts still reaches it.
- * The `:` prefix never starts a platform/channel variant (always encoded),
- * and the `v` keeps `.` / `..` versions from being URL dot segments.
- * Browser callers (Origin) keep the worker's CORS answer.
- */
 function invalidVersionVariant(request, url, body) {
   if (!EDGE_ANSWERS_ENABLED || request.method !== 'POST' || url.pathname !== '/updates' || request.headers.has('Origin')
-    || !isPlainObject(body) || typeof body.device_id !== 'string' || !body.device_id)
+    || !isPlainObject(body) || !isStr(body.device_id) || !body.device_id)
     return null
   const version = body.version_build
-  if (typeof version !== 'string' || !version || version.length > MAX_SEMVER_LENGTH || isParsableVersionBuild(version))
+  if (!isStr(version) || !version || version.length > MAX_SEMVER_LENGTH || isParsableVersionBuild(version))
     return null
   try {
     return `:invalid/v${encodeURIComponent(version)}`
@@ -969,64 +867,45 @@ function isSemver(version) {
     && (!build || build.split('.').every(id => SEMVER_BUILD_ID_RE.test(id)))
 }
 
-/**
- * The stats request schema and an answerable action, never an install or a
- * bundle-level failure: the replay rejects any action it does not know.
- * File-level failures (`version_name` containing `:` after index 0, such as
- * `1.2.3:main.js`) never count toward `version_usage` or rollout auto-pause
- * (`stats.ts`), so they can be answered at the edge and replayed.
- */
 function isAnswerableStatsAction(action, versionName) {
-  if (typeof action !== 'string' || action === 'set')
+  if (!isStr(action) || action === 'set')
     return false
-  if (action.endsWith('_fail') && !(typeof versionName === 'string' && versionName.indexOf(':') > 0))
+  if (action.endsWith('_fail') && !(isStr(versionName) && versionName.indexOf(':') > 0))
     return false
   return STATS_ACTION_RE.test(action)
 }
 
 function isAnswerableStatsEvent(event, appId) {
-  return isPlainObject(event)
-    && event.app_id === appId
-    && typeof event.device_id === 'string' && DEVICE_ID_RE.test(event.device_id)
-    && typeof event.platform === 'string'
-    && typeof event.version_name === 'string'
-    && typeof event.version_os === 'string'
-    && typeof event.is_emulator === 'boolean' && typeof event.is_prod === 'boolean'
+  return isCommonBody(event, appId)
+    && isStr(event.platform)
+    && isStr(event.version_name)
+    && isStr(event.version_os)
     && isAnswerableStatsAction(event.action, event.version_name)
     && ['defaultChannel', 'channel', 'old_version_name', 'version_code', 'plugin_version'].every(key => isOptionalString(event[key]))
     && isAnswerableStatsVersionBuild(event.version_build)
-    && isOptionalString(event.install_source, 64)
     && isOptionalString(event.custom_id, 36)
-    && isOptionalString(event.key_id, 20)
     && isValidStatsMetadata(event.metadata)
 }
 
-/**
- * The app blocks provider infrastructure (fill.pa): the worker looks the IP
- * up, the snippet can't. Requests from those networks, or of unknown network,
- * go to the worker.
- */
 function isProviderNetwork(request, fill) {
   const asn = request.cf?.asn
   if (!isPlainObject(fill))
-    return typeof asn !== 'number' || PROVIDER_ASNS.has(asn)
+    return !isNum(asn) || PROVIDER_ASNS.has(asn)
   if (fill.pa === undefined)
     return false
-  return typeof asn !== 'number' || !Array.isArray(fill.pa) || fill.pa.includes(asn)
+  return !isNum(asn) || !Array.isArray(fill.pa) || fill.pa.includes(asn)
 }
 
 /** The devices of this minute whose /stats teach the worker's answers. */
 function isStatsLearnSample(appId, body) {
   const deviceId = (Array.isArray(body) ? body[0] : body)?.device_id
-  if (typeof deviceId !== 'string')
-    return true
-  return edgeBucket(appId, `${deviceId.toLowerCase()}:${Math.floor(Date.now() / 60_000)}`) < STATS_LEARN_BPS
+  return !isStr(deviceId) || edgeBucket(appId, `${deviceId.toLowerCase()}:${Math.floor(Date.now() / 60_000)}`) < STATS_LEARN_BPS
 }
 
 function isLiveEdgeFill(fill, appId, deviceId) {
   return isPlainObject(fill)
-    && typeof fill.exp === 'number' && fill.exp > Date.now()
-    && typeof deviceId === 'string'
+    && isNum(fill.exp) && fill.exp > Date.now()
+    && isStr(deviceId)
     && edgeBucket(appId, deviceId.toLowerCase()) < fill.bps
 }
 
@@ -1047,11 +926,7 @@ function edgeStatHeader(stat) {
 function edgeAnswerResponse(body, statHeader) {
   return new Response(body, {
     status: 200,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Capgo-Edge': 'answer',
-      [EDGE_STAT_HEADER]: statHeader,
-    },
+    headers: { [CT]: JSON_CT, 'X-Capgo-Edge': 'answer', [EDGE_STAT_HEADER]: statHeader },
   })
 }
 
@@ -1062,20 +937,14 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     return null
   const events = Array.isArray(body) ? body : [body]
   const fill = edgeFillFor(doc, appId, events[0]?.device_id)
-  // /stats and /channel_self never block provider networks (only /updates
-  // blocks store reviewers from getting OTA updates), so they answer on every network.
   if (endpoint === 'updates' && isProviderNetwork(request, fill ?? doc.fill ?? doc.kvFill))
     return null
 
   if (endpoint === 'updates') {
-    if (!isLiveEdgeFill(fill, appId, body?.device_id) || typeof fill.r !== 'string' || !isAnswerableUpdatesBody(body, appId, fill))
+    if (!isLiveEdgeFill(fill, appId, body?.device_id) || !isStr(fill.r) || !isAnswerableUpdatesBody(body, appId, fill))
       return null
-    // An up-to-date answer confirms the bundle name: never give it to an IP
-    // the worker's update enumeration guard limited.
     const ip = request.headers.get('cf-connecting-ip')
-    // v7: the replay writes the worker's blocked stat instead of noNew.
     const statHeader = edgeStatHeader(fill.bl !== undefined ? { e: 'updates', b: rawBody, n: fill.n, a: fill.bl.a } : { e: 'updates', b: rawBody, n: fill.n })
-    // Keep the worker fetch (and its fill when room is left) for an IP the guard limited.
     if (!ip || !statHeader || !canSpend(budget, 1, doc.kvRead ? 1 : 2))
       return null
     if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
@@ -1084,9 +953,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
   }
 
   if (endpoint === 'stats') {
-    if (events.length === 0)
-      return null
-    if (!events.every(event => isAnswerableStatsEvent(event, appId)))
+    if (events.length === 0 || !events.every(event => isAnswerableStatsEvent(event, appId)))
       return null
     const statHeader = edgeStatHeader({ e: 'stats', b: rawBody })
     if (!statHeader)
@@ -1103,7 +970,6 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     const statHeader = edgeStatHeader({ e: 'channel_self', b: rawBody })
     if (!statHeader)
       return null
-    // The worker's answer, key order included.
     const answer = body.channel
       ? { channel: body.channel, status: 'override', allowSet: true }
       : { channel: body.defaultChannel || 'production', status: 'default' }
@@ -1115,48 +981,32 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
 
 function parseEdgeFill(value, endpoint) {
   try {
-    const fill = JSON.parse(decodeURIComponent(value))
-    // v3 carries the provider networks (pa) the snippet must leave to the worker.
-    // v4: KV canary answer (kv: true), stored apart from the database one.
-    // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
-    // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
-    // v7: /updates auto-update strategy block (bl), pa and xd optional, never kv or b.
-    // v8: PUT /channel_self answer, never kv, b, xd or bl.
-    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6, 7, 8].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    const f = JSON.parse(decodeURIComponent(value))
+    if (!isPlainObject(f) || !Number.isInteger(f.v) || f.v < 2 || f.v > 8 || f.e !== endpoint || !isStr(f.tags))
       return null
-    if ((fill.v === 2 && fill.pa !== undefined) || (fill.v === 3 && fill.pa === undefined))
+    if ((f.v === 2 && f.pa !== undefined) || (f.v === 3 && f.pa === undefined) || ((f.v === 4) !== (f.kv === true)))
       return null
-    if ((fill.v === 4) !== (fill.kv === true))
+    if (f.b === undefined ? f.v === 5 : (f.v !== 5 && f.v !== 6) || endpoint !== 'updates' || f.n !== 'builtin' || !isBuiltinRule(f.b))
       return null
-    if (fill.b === undefined ? fill.v === 5 : fill.v !== 5 && fill.v !== 6)
+    if (f.xd === undefined ? f.v === 6 : (f.v !== 6 && f.v !== 7) || endpoint !== 'updates' || !Array.isArray(f.xd) || f.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !f.xd.every(h => isStr(h) && DEVICE_HASH_RE.test(h)))
       return null
-    if (fill.b !== undefined && (endpoint !== 'updates' || fill.n !== 'builtin' || !isBuiltinRule(fill.b)))
+    if ((f.v === 7) !== (f.bl !== undefined) || (f.v === 8) !== (endpoint === 'channel_self'))
       return null
-    if (fill.xd === undefined ? fill.v === 6 : fill.v !== 6 && fill.v !== 7)
+    if (f.bl !== undefined && (endpoint !== 'updates' || f.n === 'builtin' || !isBlockedRule(f.bl)))
       return null
-    if (fill.xd !== undefined && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
+    if (f.sb !== undefined && (f.sb !== true || endpoint !== 'updates' || f.bl !== undefined || f.b !== undefined))
       return null
-    if ((fill.v === 7) !== (fill.bl !== undefined))
+    if (f.ks !== undefined && (!isNum(f.ks) || f.ks < 0 || f.ks > 10000))
       return null
-    if ((fill.v === 8) !== (endpoint === 'channel_self'))
+    if (f.pa !== undefined && (!Array.isArray(f.pa) || f.pa.length > MAX_EDGE_PROVIDER_ASNS || !f.pa.every(Number.isInteger)))
       return null
-    if (fill.bl !== undefined && (endpoint !== 'updates' || fill.n === 'builtin' || !isBlockedRule(fill.bl)))
+    if (!isNum(f.bps) || f.bps <= 0 || f.bps > 10000 || !isNum(f.ttl) || f.ttl < 1 || f.ttl > 3600)
       return null
-    // sb: the channel has an auto-update strategy (up-to-date answers only);
-    // older snippets ignore it.
-    if (fill.sb !== undefined && (fill.sb !== true || endpoint !== 'updates' || fill.bl !== undefined || fill.b !== undefined))
+    if (endpoint === 'updates' && (!isStr(f.n) || !isBool(f.cs) || (f.k !== null && !isStr(f.k))))
       return null
-    if (fill.ks !== undefined && (typeof fill.ks !== 'number' || fill.ks < 0 || fill.ks > 10000))
+    if (endpoint === 'stats' && (!Array.isArray(f.actions) || f.actions.length > MAX_EDGE_ACTIONS || !f.actions.every(isStr)))
       return null
-    if (fill.pa !== undefined && (!Array.isArray(fill.pa) || fill.pa.length > MAX_EDGE_PROVIDER_ASNS || !fill.pa.every(asn => Number.isInteger(asn))))
-      return null
-    if (typeof fill.bps !== 'number' || fill.bps <= 0 || fill.bps > 10000 || typeof fill.ttl !== 'number' || fill.ttl < 1 || fill.ttl > 3600)
-      return null
-    if (endpoint === 'updates' && (typeof fill.n !== 'string' || typeof fill.cs !== 'boolean' || (fill.k !== null && typeof fill.k !== 'string')))
-      return null
-    if (endpoint === 'stats' && (!Array.isArray(fill.actions) || fill.actions.length > MAX_EDGE_ACTIONS || !fill.actions.every(action => typeof action === 'string')))
-      return null
-    return fill
+    return f
   }
   catch {
     return null
@@ -1168,17 +1018,9 @@ async function storeEdgeFill(budget, edgeKey, appId, endpoint, fill, responseTex
   const entry = { ...fill, exp: Date.now() + fill.ttl * 1000 }
   if (endpoint === 'updates')
     entry.r = responseText
-  // Each cohort has its own key: no merge, so a purge of one never comes back.
   const key = fill.kv === true ? kvEdgeCacheKey(edgeKey) : edgeKey
-  const doc = { fill: entry }
-  const tags = fill.tags
-  const response = new Response(JSON.stringify(doc), {
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': `public, max-age=${fill.ttl}`,
-      'Cache-Tag': tags,
-      [EDGE_KIND_HEADER]: 'answers',
-    },
+  const response = new Response(JSON.stringify({ fill: entry }), {
+    headers: { [CT]: JSON_CT, [CC]: `public, max-age=${fill.ttl}`, [CTAG]: fill.tags, [EDGE_KIND_HEADER]: 'answers' },
   })
   if (await cachePut(budget, key, response))
     console.log(`Edge answer SET for ${appId}/${endpoint}`)
@@ -1189,7 +1031,7 @@ async function storeIpLimit(budget, hostname, ip, resetAtSec) {
   if (!ip || !Number.isFinite(ttl) || ttl <= 0)
     return
   await cachePut(budget, getIpLimitCacheKey(hostname, ip), new Response('1', {
-    headers: { 'Cache-Control': `public, max-age=${ttl}` },
+    headers: { [CC]: `public, max-age=${ttl}` },
   }))
 }
 
@@ -1197,49 +1039,26 @@ async function storeIpLimit(budget, hostname, ip, resetAtSec) {
 function parseInvalidHint(value) {
   try {
     const hint = JSON.parse(decodeURIComponent(value))
-    return isPlainObject(hint) && hint.v === 1 && Number.isInteger(hint.ttl) && hint.ttl >= 1 && hint.ttl <= 3600 && typeof hint.tags === 'string' ? hint : null
+    return isPlainObject(hint) && hint.v === 1 && Number.isInteger(hint.ttl) && hint.ttl >= 1 && hint.ttl <= 3600 && isStr(hint.tags) ? hint : null
   }
   catch {
     return null
   }
 }
 
-/**
- * True when the existing cached fill already matches the incoming fill and has
- * more than half its TTL remaining, so rewriting the Cache API entry would be
- * redundant (stops ~150M/mo wasted PUTs on hot apps whose `set`/`*_fail` stats
- * hit the worker while a live `/stats` fill is already cached).
- */
 function sameOptionalList(a, b) {
   if (a === undefined && b === undefined)
     return true
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
-    return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i])
-      return false
-  }
-  return true
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i])
 }
 
 function isRedundantEdgeFillWrite(existing, fill, endpoint) {
-  if (!isPlainObject(existing) || typeof existing.exp !== 'number')
-    return false
-  if (existing.exp - Date.now() <= fill.ttl * 500)
-    return false
-  return existing.v === fill.v
+  return isPlainObject(existing) && isNum(existing.exp) && existing.exp - Date.now() > fill.ttl * 500
     && existing.e === endpoint
-    && existing.bps === fill.bps
-    && existing.ks === fill.ks
-    && existing.kv === fill.kv
-    && existing.tags === fill.tags
-    && existing.n === fill.n
-    && existing.k === fill.k
-    && existing.cs === fill.cs
-    && existing.sb === fill.sb
+    && ['v', 'bps', 'ks', 'kv', 'tags', 'n', 'k', 'cs', 'sb'].every(k => existing[k] === fill[k])
     && sameOptionalList(existing.pa, fill.pa)
     && sameOptionalList(existing.xd, fill.xd)
-    && (endpoint !== 'updates' || typeof existing.r === 'string')
+    && (endpoint !== 'updates' || isStr(existing.r))
     && (endpoint !== 'stats' || sameOptionalList(existing.actions, fill.actions))
     && JSON.stringify(existing.b) === JSON.stringify(fill.b)
     && JSON.stringify(existing.bl) === JSON.stringify(fill.bl)
@@ -1253,8 +1072,8 @@ async function maybeStoreInvalidHint(budget, response, headers, invalidHeader, c
     return null
   const text = await response.text()
   const stored = new Headers(headers)
-  stored.set('Cache-Control', `public, max-age=${hint.ttl}`)
-  stored.set('Cache-Tag', hint.tags)
+  stored.set(CC, `public, max-age=${hint.ttl}`)
+  stored.set(CTAG, hint.tags)
   stored.set(EDGE_KIND_HEADER, 'invalid')
   if (await cachePut(budget, ctx.edgeKey, new Response(text, { status: 400, headers: stored })))
     console.log(`Invalid version answer SET for ${ctx.appId}`)
@@ -1367,14 +1186,14 @@ export default {
       if (edgeKey) {
         // null: the lookup failed, which must not read as nothing learned.
         const entry = await readEdgeCache(budget, edgeKey)
-        storedPolicy = storedServingPolicy(entry.document)
-        servingRegions = storedPolicy?.regions ?? null
-        if (servingRegions) {
-          // Restricted app: deny a deselected or unattested ingress here, and
-          // never answer it from the edge (the worker answers allowed ones).
-          const ingress = trustedIngressRegion(request.cf?.colo)
-          if (!ingress || !servingRegions.includes(ingress))
-            return Response.json({ error: 'serving_region_blocked', message: 'Requests from this region are blocked' }, { status: 403 })
+        if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
+          storedPolicy = storedServingPolicy(entry.document)
+          servingRegions = storedPolicy?.regions ?? null
+          if (servingRegions) {
+            const ingress = trustedIngressRegion(request.cf?.colo)
+            if (!ingress || !servingRegions.includes(ingress))
+              return Response.json({ error: 'serving_region_blocked', message: 'Requests from this region are blocked' }, { status: 403 })
+          }
         }
         // The KV cohort's answer only for its devices, as the database
         // answer's share (ks) says: other devices spend no subrequest. Without
@@ -1426,70 +1245,18 @@ export default {
       }
     }
 
-    // Regional worker URLs - each worker is co-located with its database replica
-    const WORKER_URL = {
-      ASIA: 'https://plugin.as.capgo.app', // AS_INDIA DB (Mumbai)
-      EUROPE: 'https://plugin.eu.capgo.app', // EU DB
-      NORTH_AMERICA: 'https://plugin.na.capgo.app', // NA DB
-      SOUTH_AMERICA: 'https://plugin.sa.capgo.app', // SA DB
-      OCEANIA: 'https://plugin.oc.capgo.app', // OC DB
-      AFRICA: 'https://plugin.af.capgo.app', // Google AF DB (africa-south1)
-      MIDDLE_EAST: 'https://plugin.me.capgo.app', // Google ME DB (me-central1)
-      HONG_KONG: 'https://plugin.hk.capgo.app', // Google HK DB (asia-east2)
-      JAPAN: 'https://plugin.jp.capgo.app', // AS_JAPAN DB (Tokyo)
-    }
-
-    // Zone codes used for routing decisions
-    const ZONE = {
-      ASIA: 'AS',
-      EUROPE: 'EU',
-      NORTH_AMERICA: 'NA',
-      SOUTH_AMERICA: 'SA',
-      OCEANIA: 'OC',
-      AFRICA: 'AF',
-      MIDDLE_EAST: 'ME',
-      HONG_KONG: 'HK',
-      JAPAN: 'JP',
-    }
-
-
-    // Fallback order for each zone
-    const zoneFallbackUrls = {
-      [ZONE.HONG_KONG]: [WORKER_URL.HONG_KONG, WORKER_URL.JAPAN, WORKER_URL.ASIA],
-      [ZONE.JAPAN]: [WORKER_URL.JAPAN, WORKER_URL.HONG_KONG, WORKER_URL.ASIA],
-      [ZONE.ASIA]: [WORKER_URL.ASIA, WORKER_URL.HONG_KONG, WORKER_URL.EUROPE],
-      [ZONE.AFRICA]: [WORKER_URL.AFRICA, WORKER_URL.ASIA, WORKER_URL.EUROPE],
-      [ZONE.MIDDLE_EAST]: [WORKER_URL.MIDDLE_EAST, WORKER_URL.ASIA, WORKER_URL.EUROPE],
-      [ZONE.EUROPE]: [WORKER_URL.EUROPE, WORKER_URL.NORTH_AMERICA],
-      [ZONE.NORTH_AMERICA]: [WORKER_URL.NORTH_AMERICA, WORKER_URL.EUROPE],
-      [ZONE.SOUTH_AMERICA]: [WORKER_URL.SOUTH_AMERICA, WORKER_URL.NORTH_AMERICA, WORKER_URL.EUROPE],
-      [ZONE.OCEANIA]: [WORKER_URL.OCEANIA, WORKER_URL.HONG_KONG, WORKER_URL.ASIA],
-    }
-
-    // Use the cf object to obtain the colo of the request
-    // colo: The three-letter IATA airport code of the data center that the request hit, for example, "DFW".
-    // more on the cf object: https://developers.cloudflare.com/workers/runtime-apis/request#incomingrequestcfproperties
     const colo = request.cf?.colo
-    const regionToZone = {
-      EU: ZONE.EUROPE, NA: ZONE.NORTH_AMERICA, SA: ZONE.SOUTH_AMERICA, OC: ZONE.OCEANIA,
-      AS_INDIA: ZONE.ASIA, AS_JAPAN: ZONE.JAPAN, HK: ZONE.HONG_KONG, AF: ZONE.AFRICA, ME: ZONE.MIDDLE_EAST,
-    }
-    const zone = regionToZone[trustedIngressRegion(colo)] ?? fallbackRoutingZone(request.cf)
+    const code = REGION_TO_CODE[trustedIngressRegion(colo)] ?? fallbackRoutingCode(request.cf)
     const pathWithQuery = url.pathname + url.search
 
-    const regionByUrl = {
-      [WORKER_URL.EUROPE]: 'EU', [WORKER_URL.NORTH_AMERICA]: 'NA', [WORKER_URL.SOUTH_AMERICA]: 'SA',
-      [WORKER_URL.OCEANIA]: 'OC', [WORKER_URL.ASIA]: 'AS_INDIA', [WORKER_URL.JAPAN]: 'AS_JAPAN',
-      [WORKER_URL.HONG_KONG]: 'HK', [WORKER_URL.AFRICA]: 'AF', [WORKER_URL.MIDDLE_EAST]: 'ME',
-    }
-    const zoneUrls = zoneFallbackUrls[zone] || [WORKER_URL.EUROPE]
-    // A direct call to a regional worker host keeps that worker first.
-    const ownWorker = Object.values(WORKER_URL).find(target => target === `https://${url.hostname}`)
-    const preferred = ownWorker ? [ownWorker, ...zoneUrls.filter(target => target !== ownWorker)].slice(0, 3) : zoneUrls
-    // A known restricted app only reaches workers of its allowed regions.
-    const fallbackUrls = servingRegions
-      ? [...new Set([...preferred, ...Object.values(WORKER_URL)])].filter(target => servingRegions.includes(regionByUrl[target])).slice(0, 3)
-      : preferred
+    const allCodes = Object.values(REGION_TO_CODE)
+    const zoneCodes = (FALLBACK_CODES[code] || 'euna').match(/../g)
+    const ownCode = allCodes.find(c => `plugin.${c}.capgo.app` === url.hostname)
+    const preferredCodes = ownCode ? [ownCode, ...zoneCodes.filter(c => c !== ownCode)].slice(0, 3) : zoneCodes
+    const targetCodes = (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) && servingRegions
+      ? [...new Set([...preferredCodes, ...allCodes])].filter(c => servingRegions.some(r => REGION_TO_CODE[r] === c)).slice(0, 3)
+      : preferredCodes
+    const fallbackUrls = targetCodes.map(workerUrlFor)
     // Set once a worker is skipped or fails; an on-prem answer seen after that is served but not cached.
     let fallbackFailure = false
     // Budget order: a fetch for every worker left, then the /updates IP limit
@@ -1529,18 +1296,15 @@ export default {
 
         clearTimeout(timeoutId)
 
-        // The worker could not read its policy store: an outage of that one
-        // store, not of this worker. Answer it without opening the circuit.
-        if (servingRegionReaderEpoch && response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
-          return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
-
-        // Learn a restricted app's policy once per entry, so this data center
-        // denies its deselected devices without a worker request.
-        const learnedRegions = servingRegionReaderEpoch && appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
-        const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
-        if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
-          && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, hintReserve))
-          await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
+        if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
+          if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
+            return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
+          const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
+          const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
+          if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
+            && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, hintReserve))
+            await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
+        }
 
         // Check for server errors (5xx) - infrastructure problem
         if (response.status >= 500) {
@@ -1576,7 +1340,7 @@ export default {
               console.log(`On-prem detected by ${workerUrl} for ${appId}${fallbackFailure ? ' (after fallback failure, not caching)' : ''}`)
               if (!fallbackFailure && edgeKey && canCacheWorkerAnswer)
                 await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-              return buildOnPremResponse(appId, responseBody, response.status, response.headers)
+              return buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers)
             }
 
             // Batch /stats of an on-prem app: stored as the single event 429.
@@ -1588,19 +1352,9 @@ export default {
             }
 
             if (isPlanUpgradeResponse(response.status, responseBody)) {
-              // Cache plan-upgrade responses for a short TTL to reduce burst traffic
               if (edgeKey && canCacheWorkerAnswer)
                 await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-
-              const newHeaders = new Headers(response.headers)
-              newHeaders.set('Content-Type', 'application/json')
-              newHeaders.set('X-Plan-Upgrade-Cached', 'false')
-              newHeaders.set('X-Plan-Upgrade-App-Id', appId)
-
-              return new Response(JSON.stringify(responseBody), {
-                status: response.status,
-                headers: newHeaders,
-              })
+              return buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers)
             }
           }
           catch {
@@ -1640,7 +1394,7 @@ export default {
       console.log('Subrequest budget exhausted, no worker answered')
       return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
         status: 503,
-        headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
+        headers: { [CT]: JSON_CT, [RA]: '30' },
       })
     }
 
