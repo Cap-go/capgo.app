@@ -522,7 +522,11 @@ async function openCreatedApp() {
                 </button>
               </div>
               <div v-if="editingAppId" class="mt-2">
+                <label for="onboarding-mobile-vibe-custom-appid" class="sr-only">
+                  {{ t('onboarding-mobile-vibe-derived-appid') }}
+                </label>
                 <input
+                  id="onboarding-mobile-vibe-custom-appid"
                   v-model="customAppIdInput"
                   type="text"
                   autocomplete="off"

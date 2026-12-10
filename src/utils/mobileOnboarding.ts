@@ -31,8 +31,18 @@ export interface DerivedMobileApp {
 const GITHUB_SEGMENT_RE = /^[\w.-]+$/
 const REVERSE_DOMAIN_SEGMENT_RE = /^[a-z0-9][a-z0-9-]*$/i
 
-function asObject(value: Json | unknown): Record<string, unknown> {
+function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function trimEdgeChar(value: string, char: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value[start] === char)
+    start++
+  while (end > start && value[end - 1] === char)
+    end--
+  return value.slice(start, end)
 }
 
 function readString(obj: Record<string, unknown>, key: string): string | null {
@@ -48,8 +58,9 @@ export function parseGithubRepository(raw: string): ParsedGithubRepository | nul
   value = value
     .replace(/^git@github\.com:/i, '')
     .replace(/^https?:\/\/(?:www\.)?github\.com\//i, '')
-    .replace(/\/+$/g, '')
-    .replace(/\.git$/i, '')
+  while (value.endsWith('/'))
+    value = value.slice(0, -1)
+  value = value.replace(/\.git$/i, '')
 
   const parts = value.split('/').filter(Boolean)
   if (parts.length !== 2)
@@ -65,11 +76,13 @@ export function parseGithubRepository(raw: string): ParsedGithubRepository | nul
 }
 
 function toAppIdSegment(value: string, fallback: string): string {
-  const cleaned = slugifyOnboardingSegment(value, fallback)
-    .replace(/\./g, '')
-    .replace(/[^a-z0-9-]/gi, '')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase()
+  const cleaned = trimEdgeChar(
+    slugifyOnboardingSegment(value, fallback)
+      .replace(/\./g, '')
+      .replace(/[^a-z0-9-]/gi, '')
+      .toLowerCase(),
+    '-',
+  )
 
   if (!cleaned || !REVERSE_DOMAIN_SEGMENT_RE.test(cleaned))
     return fallback
@@ -120,7 +133,7 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
   }
 }
 
-export function readMobileOnboardingState(onboarding: Json | unknown): MobileOnboardingState {
+export function readMobileOnboardingState(onboarding: unknown): MobileOnboardingState {
   const obj = asObject(onboarding)
   const rawPath = obj.mobile_path
   const path = (MOBILE_ONBOARDING_PATHS as readonly unknown[]).includes(rawPath)
@@ -169,7 +182,7 @@ export function withMobileOnboardingState(
  * across tab reloads (for example when switching to GitHub to generate a token), until they
  * explicitly open their app or finish the mobile onboarding flow.
  */
-export function shouldKeepMobileVibeOnboardingOnAppPage(onboarding: Json | unknown, path: string): boolean {
+export function shouldKeepMobileVibeOnboardingOnAppPage(onboarding: unknown, path: string): boolean {
   if (path !== '/onboarding/app')
     return false
   const state = readMobileOnboardingState(onboarding)
