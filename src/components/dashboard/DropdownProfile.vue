@@ -220,7 +220,7 @@ async function logOut() {
             type="button"
             role="menuitem"
             :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
-            :aria-label="tabLabel(tab)"
+            :aria-label="tab.key === '/changelog' && appVersionLabel ? `${tabLabel(tab)} (${appVersionLabel})` : tabLabel(tab)"
             class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
             @click="openMenuTab(tab)"
           >

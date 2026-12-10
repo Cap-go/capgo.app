@@ -113,7 +113,7 @@ async function signOut() {
             <span
               v-if="tab.key === '/changelog' && appVersionLabel"
               data-test="more-version"
-              class="shrink-0 font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500"
+              class="shrink-0 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400"
             >
               {{ appVersionLabel }}
             </span>

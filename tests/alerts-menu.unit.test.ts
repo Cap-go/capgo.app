@@ -127,6 +127,9 @@ async function mountAlertsMenu(props: Record<string, unknown> = {}) {
       en: {
         'notifications': 'Notifications',
         'no-notifications': 'No notifications',
+        'loading': 'Loading',
+        'retry': 'Retry',
+        'error-loading-data': 'Error loading data',
         'compatibility-unresolved-banner': 'You have {count} unresolved compatibility event(s).',
         'compatibility-view-details': 'View details',
       },
@@ -238,5 +241,65 @@ describe('AlertsMenu refresh behavior', () => {
 
     const empty = document.body.querySelector('[data-testid="alerts-menu-empty"]')
     expect(empty?.textContent).toContain('No notifications')
+  })
+
+  it('shows loading state while pending and separates lookup errors with retry from empty results', async () => {
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    let resolvePending: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
+      resolvePending = resolve
+    }))
+
+    await mountAlertsMenu({
+      appId: '',
+      appName: '',
+      organizationName: 'Acme Studio',
+      organizationApps: [{ app_id: 'com.example.alpha', name: 'Alpha Wallet', icon_url: null }],
+    })
+    await nextTick()
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+    // Opening while initial load is in flight shows loading state, not "No notifications".
+    mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
+      resolvePending = resolve
+    }))
+    toggle.click()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-loading"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
+
+    // Resolve with one alert.
+    resolvePending([{ appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z' }])
+    await Promise.resolve()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
+
+    // Close and reopen when lookup fails: preserves existing alerts and shows retry error state.
+    toggle.click()
+    await nextTick()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.loadOrgProblemOccurrences.mockRejectedValueOnce(new Error('network error'))
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
+
+    // Clicking retry clears the error and reloads.
+    mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([])
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-retry"]')!.click()
+    await Promise.resolve()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
+    errorSpy.mockRestore()
   })
 })

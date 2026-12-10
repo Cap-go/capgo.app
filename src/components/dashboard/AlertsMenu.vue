@@ -57,6 +57,8 @@ const capgo = useConsole()
 const open = ref(false)
 const appAlertCount = ref(0)
 const orgAlerts = ref<OrgCompatibilityAlert[]>([])
+const orgLoading = ref(false)
+const orgLoadError = ref(false)
 const panelId = useId()
 const toggle = useTemplateRef<HTMLButtonElement>('toggle')
 const panel = useTemplateRef<HTMLElement>('panel')
@@ -118,22 +120,33 @@ async function refreshOrgAlerts() {
   const seq = ++orgLoadSequence
   if (isAppScope.value) {
     orgAlerts.value = []
+    orgLoading.value = false
+    orgLoadError.value = false
     return
   }
   const appIds = props.organizationApps.map(app => app.app_id)
   if (appIds.length === 0) {
     orgAlerts.value = []
+    orgLoading.value = false
+    orgLoadError.value = false
     return
   }
+  orgLoading.value = true
   try {
     const nextAlerts = await loadOrgProblemOccurrences(capgo, appIds)
-    if (seq === orgLoadSequence && !isAppScope.value)
+    if (seq === orgLoadSequence && !isAppScope.value) {
       orgAlerts.value = nextAlerts
+      orgLoadError.value = false
+    }
   }
   catch (error) {
     console.error('[AlertsMenu] Error loading organization alerts:', error)
+    if (seq === orgLoadSequence && !isAppScope.value)
+      orgLoadError.value = true
+  }
+  finally {
     if (seq === orgLoadSequence)
-      orgAlerts.value = []
+      orgLoading.value = false
   }
 }
 
@@ -200,15 +213,28 @@ watch(() => [route.path, props.appId] as const, ([nextPath, nextAppId], [prevPat
 
 watch([isAppScope, orgAppIdsKey], async () => {
   if (isAppScope.value) {
+    orgLoadSequence++
     orgAlerts.value = []
+    orgLoading.value = false
+    orgLoadError.value = false
     await nextTick()
     countAppAlerts()
   }
   else {
     appAlertCount.value = 0
+    orgAlerts.value = []
+    orgLoadError.value = false
     void refreshOrgAlerts()
   }
 }, { immediate: true })
+
+watch(() => props.appId, async (nextAppId, prevAppId) => {
+  if (nextAppId && prevAppId && nextAppId !== prevAppId) {
+    appAlertCount.value = 0
+    await nextTick()
+    countAppAlerts()
+  }
+})
 
 useMutationObserver(stack, countAppAlerts, { childList: true })
 onMounted(countAppAlerts)
@@ -308,9 +334,9 @@ onKeyStroke('Escape', (event) => {
           class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!"
         >
           <template v-if="isAppScope">
-            <CompatibilityBanner ref="compatibilityBanner" :app-id="props.appId" @navigate="close(false)" />
-            <DeploymentBanner ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(true)" @deployed="emit('deployed')" />
-            <ReleaseBanner :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
+            <CompatibilityBanner :key="`compat:${props.appId}`" ref="compatibilityBanner" :app-id="props.appId" @navigate="close(false)" />
+            <DeploymentBanner :key="`deploy:${props.appId}`" ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(true)" @deployed="emit('deployed')" />
+            <ReleaseBanner :key="`release:${props.appId}`" :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
           </template>
         </div>
 
@@ -332,9 +358,37 @@ onKeyStroke('Escape', (event) => {
           />
         </div>
 
+        <!-- Lookup error state with retry (preserves any previously loaded org alerts above) -->
+        <div
+          v-if="!isAppScope && orgLoadError"
+          class="flex items-center justify-between gap-3 px-4 py-3 text-sm text-amber-800 dark:text-amber-200"
+          data-testid="alerts-menu-error"
+          role="alert"
+        >
+          <span>{{ t('error-loading-data') }}</span>
+          <button
+            type="button"
+            class="d-btn d-btn-xs d-btn-outline shrink-0"
+            data-testid="alerts-menu-retry"
+            @click="refreshOrgAlerts"
+          >
+            {{ t('retry') }}
+          </button>
+        </div>
+
+        <!-- Loading state while initial org-wide lookup is pending -->
+        <div
+          v-else-if="!isAppScope && orgLoading && orgAlertsWithMeta.length === 0"
+          class="flex items-center justify-center gap-2 px-4 py-6 text-center text-sm text-slate-500 dark:text-slate-400"
+          data-testid="alerts-menu-loading"
+        >
+          <span class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+          <span>{{ t('loading') }}</span>
+        </div>
+
         <!-- Empty state when there are no active notifications -->
         <div
-          v-if="alertCount === 0"
+          v-else-if="alertCount === 0"
           class="flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center"
           data-testid="alerts-menu-empty"
         >
