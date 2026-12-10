@@ -86,8 +86,13 @@ export function initialProfileOnboardingProgressSteps(onboarding: unknown): Arra
   ]
 }
 
-// Phones get their own onboarding path: the CLI setup needs a computer. Tablets keep the
-// normal flow. A narrow touch screen also counts, for browsers that hide the device.
+// Phones get their own onboarding path: the CLI setup needs a computer. Tablets (including
+// split-screen iPads) keep the normal flow. A narrow touch screen also counts for phone
+// browsers that mask their device string.
 export function isPhoneOnboarding(userAgent: string, narrowTouchScreen: boolean): boolean {
+  if (/iPad|Tablet|PlayBook|Silk/i.test(userAgent))
+    return false
+  if (/Android/i.test(userAgent) && !/Mobile/i.test(userAgent))
+    return false
   return /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(userAgent) || narrowTouchScreen
 }

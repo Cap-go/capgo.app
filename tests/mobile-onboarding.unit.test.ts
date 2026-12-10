@@ -1,0 +1,330 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick, reactive } from 'vue'
+import {
+  buildMobileVibePrompt,
+  deriveAppFromGithubOrName,
+  parseGithubRepository,
+  readMobileOnboardingState,
+  shouldKeepMobileVibeOnboardingOnAppPage,
+  withMobileOnboardingState,
+} from '../src/utils/mobileOnboarding'
+
+const mocks = vi.hoisted(() => ({
+  invokeCapgoApi: vi.fn(),
+  createOnboardingAppWithFallbackIds: vi.fn(),
+  requestConsoleCaptchaFallbackEmail: vi.fn(),
+  sendOnboardingEvent: vi.fn(),
+  replaceUserOnboardingWithRetry: vi.fn(),
+  fetchOrganizations: vi.fn(),
+  setCurrentOrganization: vi.fn(),
+  routerPush: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+}))
+
+const mainState = reactive({
+  user: {
+    id: 'user-1',
+    email: 'dev@example.com',
+    first_name: 'Alex',
+    onboarding: {} as Record<string, unknown>,
+  },
+  auth: {
+    id: 'user-1',
+    email: 'dev@example.com',
+  },
+})
+
+const orgState = reactive({
+  organizations: [] as Array<{ gid: string, name: string }>,
+  currentOrganization: null as { gid: string, name: string } | null,
+  fetchOrganizations: mocks.fetchOrganizations,
+  setCurrentOrganization: mocks.setCurrentOrganization,
+})
+
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key }),
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: mocks.routerPush }),
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+  },
+}))
+
+vi.mock('~/services/capgoApi', () => ({
+  invokeCapgoApi: mocks.invokeCapgoApi,
+  getCapgoApiErrorCode: vi.fn(async () => null),
+}))
+
+vi.mock('~/services/console', () => ({
+  PROD_API_URL: 'https://api.capgo.app',
+  useConsole: () => ({}),
+}))
+
+vi.mock('~/services/consoleApiHost', () => ({
+  CHINA_API_HOST: 'https://api.capgo.cn',
+  getConsoleApiHost: () => 'https://api.capgo.app',
+  isChinaCapgoConsoleHostname: () => false,
+}))
+
+vi.mock('~/services/tracking', () => ({
+  sendEvent: vi.fn(async () => {}),
+}))
+
+vi.mock('~/services/consoleCaptchaFallback', () => ({
+  requestConsoleCaptchaFallbackEmail: mocks.requestConsoleCaptchaFallbackEmail,
+}))
+
+vi.mock('~/services/onboardingTracking', () => ({
+  sendOnboardingEvent: mocks.sendOnboardingEvent,
+}))
+
+vi.mock('~/services/userOnboardingWriteQueue', () => ({
+  serializeUserOnboardingWrite: (_userId: string, fn: () => Promise<unknown>) => fn(),
+  replaceUserOnboardingWithRetry: mocks.replaceUserOnboardingWithRetry,
+}))
+
+vi.mock('~/stores/main', () => ({
+  useMainStore: () => mainState,
+}))
+
+vi.mock('~/stores/organization', () => ({
+  useOrganizationStore: () => orgState,
+  isPendingOrganizationInvite: () => false,
+}))
+
+vi.mock('~/utils/onboardingAppCreateHelpers', () => ({
+  createOnboardingAppWithFallbackIds: mocks.createOnboardingAppWithFallbackIds,
+}))
+
+import OnboardingMobilePathChoice from '../src/components/dashboard/OnboardingMobilePathChoice.vue'
+
+describe('mobileOnboarding helpers', () => {
+  it('parses GitHub repository slugs, HTTPS URLs, and SSH URLs', () => {
+    expect(parseGithubRepository('acme/my-app')).toEqual({ owner: 'acme', repo: 'my-app', fullName: 'acme/my-app' })
+    expect(parseGithubRepository('https://github.com/acme/my-app.git')).toEqual({ owner: 'acme', repo: 'my-app', fullName: 'acme/my-app' })
+    expect(parseGithubRepository('git@github.com:acme/my_app.git')).toEqual({ owner: 'acme', repo: 'my_app', fullName: 'acme/my_app' })
+    expect(parseGithubRepository('https://github.com/acme/my-app/')).toEqual({ owner: 'acme', repo: 'my-app', fullName: 'acme/my-app' })
+    expect(parseGithubRepository('just-an-app-name')).toBeNull()
+    expect(parseGithubRepository('owner/repo/extra')).toBeNull()
+    expect(parseGithubRepository('../evil')).toBeNull()
+  })
+
+  it('derives display name and reverse-domain app ID from GitHub repo or plain app name', () => {
+    expect(deriveAppFromGithubOrName('acme/habit-tracker')).toEqual({
+      appName: 'Habit Tracker',
+      appId: 'com.acme.habittracker',
+      repository: 'acme/habit-tracker',
+    })
+    expect(deriveAppFromGithubOrName('https://github.com/my-org/cool_app')).toEqual({
+      appName: 'Cool App',
+      appId: 'com.myorg.coolapp',
+      repository: 'my-org/cool_app',
+    })
+    expect(deriveAppFromGithubOrName('Pocket Notes', 'Acme Studio')).toEqual({
+      appName: 'Pocket Notes',
+      appId: 'com.acmestudio.pocketnotes',
+      repository: null,
+    })
+    expect(deriveAppFromGithubOrName('   ')).toBeNull()
+  })
+
+  it('persists and reads mobile onboarding state and keeps mid-flow reloads on /onboarding/app', () => {
+    const saved = withMobileOnboardingState({ existing: true }, {
+      path: 'vibe_coded',
+      orgId: 'org-1',
+      appId: 'com.acme.habit',
+      appName: 'Habit',
+      repository: 'acme/habit',
+      completedAt: null,
+    })
+    expect(readMobileOnboardingState(saved)).toEqual({
+      path: 'vibe_coded',
+      orgId: 'org-1',
+      appId: 'com.acme.habit',
+      appName: 'Habit',
+      repository: 'acme/habit',
+      completedAt: null,
+    })
+    expect(shouldKeepMobileVibeOnboardingOnAppPage(saved, '/onboarding/app')).toBe(true)
+    expect(shouldKeepMobileVibeOnboardingOnAppPage(saved, '/dashboard')).toBe(false)
+
+    const completed = withMobileOnboardingState(saved, { completedAt: '2026-12-10T15:00:00.000Z' })
+    expect(shouldKeepMobileVibeOnboardingOnAppPage(completed, '/onboarding/app')).toBe(false)
+  })
+
+  it('builds a tailored cloud-terminal prompt referencing the app and connected repository', () => {
+    const connected = buildMobileVibePrompt({
+      appId: 'com.acme.habit',
+      appName: 'Habit',
+      organizationName: 'Acme',
+      repository: 'acme/habit',
+      branch: 'main',
+      githubConnected: true,
+    })
+    expect(connected).toContain('acme/habit')
+    expect(connected).toContain('branch main')
+    expect(connected).toContain('com.acme.habit')
+    expect(connected).toContain('capgo_start_terminal')
+    expect(connected).toContain('capgo_terminal_git_pull')
+    expect(connected).toContain('capgo_get_build_install_link')
+
+    const skipped = buildMobileVibePrompt({
+      appId: 'com.acme.habit',
+      appName: 'Habit',
+      githubConnected: false,
+    })
+    expect(skipped).toContain('com.acme.habit')
+    expect(skipped).toContain('capgo_start_terminal')
+    expect(skipped).toContain('connect my GitHub repository')
+  })
+})
+
+describe('OnboardingMobilePathChoice component', () => {
+  let host: HTMLDivElement | null = null
+  let app: ReturnType<typeof createApp> | null = null
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mainState.user.onboarding = {}
+    orgState.organizations = []
+    orgState.currentOrganization = null
+    mocks.replaceUserOnboardingWithRetry.mockImplementation(async (_uid, current, update) => ({
+      status: 'persisted',
+      onboarding: update(current),
+    }))
+    mocks.fetchOrganizations.mockImplementation(async () => {
+      orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    })
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    host?.remove()
+    app = null
+    host = null
+  })
+
+  function mountComponent() {
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    app = createApp(OnboardingMobilePathChoice)
+    app.mount(host)
+    return host
+  }
+
+  async function flush() {
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+  }
+
+  it('provisions org and app, connects GitHub code sync, and shows tailored MCP prompt', async () => {
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'organization' && opts?.method === 'POST')
+        return { data: { id: 'org-123' }, error: null }
+      if (path.startsWith('build/code-sync?app_id=') && opts?.method === 'GET')
+        return { data: { configured: false, repository: null, repository_url: null, branch: null, account_login: null }, error: null }
+      if (path === 'build/code-sync/session' && opts?.method === 'PUT')
+        return { data: { configured: true, repository: 'acme/pocket-app', repository_url: 'https://github.com/acme/pocket-app', branch: 'main', account_login: 'acme' }, error: null }
+      return { data: null, error: null }
+    })
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true,
+      app: { app_id: 'com.acme.pocketapp' },
+      usedAppId: 'com.acme.pocketapp',
+      originalAppId: 'com.acme.pocketapp',
+      wasRetried: false,
+    })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-workspace"]')).not.toBeNull()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'acme/pocket-app'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledWith('organization', expect.objectContaining({
+      method: 'POST',
+      body: expect.objectContaining({
+        intent: 'builder',
+        developmentEnvironment: 'hosted_builder',
+        startingOut: true,
+      }),
+    }))
+    expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ownerOrgId: 'org-123',
+        baseAppId: 'com.acme.pocketapp',
+        appName: 'Pocket App',
+      }),
+      expect.anything(),
+    )
+
+    // Step 2: embedded CodeSyncSettings
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).not.toBeNull()
+    const tokenInput = container.querySelector<HTMLInputElement>('input[name="token"]')!
+    tokenInput.value = 'github_pat_test123'
+    container.querySelector<HTMLFormElement>('[data-test="code-sync"] form')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    // Step 3: MCP step with tailored prompt referencing app_id and repo
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
+    const promptText = container.querySelector('[data-test="onboarding-mobile-vibe-prompt-text"]')?.textContent ?? ''
+    expect(promptText).toContain('acme/pocket-app')
+    expect(promptText).toContain('com.acme.pocketapp')
+    expect(promptText).toContain('capgo_start_terminal')
+  })
+
+  it('allows skipping GitHub and resumes directly on GitHub step after reload', async () => {
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mainState.user.onboarding = withMobileOnboardingState({}, {
+      path: 'vibe_coded',
+      orgId: 'org-123',
+      appId: 'com.acme.pocketapp',
+      appName: 'Pocket App',
+      repository: 'acme/pocket-app',
+      completedAt: null,
+    }) as Record<string, unknown>
+
+    mocks.invokeCapgoApi.mockResolvedValue({
+      data: { configured: false, repository: null, repository_url: null, branch: null, account_login: null },
+      error: null,
+    })
+
+    const container = mountComponent()
+    await flush()
+
+    // Reloaded right on Step 2 (GitHub)
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).not.toBeNull()
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-skip-github"]')?.click()
+    await flush()
+
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-connect-github-pill"]')).not.toBeNull()
+    expect(mocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_mobile_vibe_github_skipped', {
+      org_id: 'org-123',
+      app_id: 'com.acme.pocketapp',
+    })
+  })
+})

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
+import { GITHUB_FINE_GRAINED_TOKEN_URL } from '~/utils/mobileOnboarding'
 
-interface CodeSyncStatus {
+export interface CodeSyncStatus {
   configured: boolean
   repository: string | null
   repository_url: string | null
@@ -12,7 +13,25 @@ interface CodeSyncStatus {
   account_login: string | null
 }
 
-const props = defineProps<{ appId: string }>()
+const props = withDefaults(defineProps<{
+  appId: string
+  embedded?: boolean
+  hideHeader?: boolean
+  initialRepository?: string
+  submitLabel?: string
+}>(), {
+  embedded: false,
+  hideHeader: false,
+  initialRepository: '',
+  submitLabel: '',
+})
+
+const emit = defineEmits<{
+  loaded: [status: CodeSyncStatus | null]
+  saved: [status: CodeSyncStatus]
+  removed: []
+}>()
+
 const { t } = useI18n()
 const status = ref<CodeSyncStatus | null>(null)
 const loading = ref(true)
@@ -20,6 +39,9 @@ const busy = ref(false)
 const feedback = ref('')
 const feedbackIsError = ref(false)
 const errorDetail = ref('')
+let loadGeneration = 0
+let unmounted = false
+const repositoryValue = computed(() => status.value?.repository ?? props.initialRepository ?? '')
 
 function formText(values: FormData, name: string): string {
   const value = values.get(name)
@@ -76,6 +98,8 @@ async function save(event: SubmitEvent) {
       createInput.checked = false
     feedbackIsError.value = false
     feedback.value = 'code-sync-saved'
+    if (data)
+      emit('saved', data)
   }
   catch (error) {
     feedbackIsError.value = true
@@ -110,6 +134,7 @@ async function remove() {
     await load()
     feedbackIsError.value = false
     feedback.value = 'code-sync-removed'
+    emit('removed')
   }
   catch (error) {
     feedbackIsError.value = true
@@ -121,28 +146,59 @@ async function remove() {
   }
 }
 
-onMounted(() => {
-  void load()
-    .catch(async (error) => {
+async function refresh() {
+  const token = ++loadGeneration
+  loading.value = true
+  feedback.value = ''
+  feedbackIsError.value = false
+  errorDetail.value = ''
+  try {
+    await load()
+    if (!unmounted && token === loadGeneration)
+      emit('loaded', status.value)
+  }
+  catch (error) {
+    if (!unmounted && token === loadGeneration) {
       feedbackIsError.value = true
       feedback.value = 'code-sync-load-failed'
       errorDetail.value = await apiErrorDetail(error)
-    })
-    .finally(() => {
+    }
+  }
+  finally {
+    if (!unmounted && token === loadGeneration)
       loading.value = false
-    })
+  }
+}
+
+onMounted(() => {
+  void refresh()
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+})
+
+watch(() => props.appId, (nextAppId, prevAppId) => {
+  if (nextAppId && nextAppId !== prevAppId)
+    void refresh()
 })
 </script>
 
 <template>
-  <section id="code-sync" data-test="code-sync" class="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60">
-    <h2 class="text-lg font-semibold">
-      {{ t('code-sync') }}
-      <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-    </h2>
-    <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
-      {{ t('code-sync-intro') }}
-    </p>
+  <section
+    id="code-sync"
+    data-test="code-sync"
+    :class="props.embedded ? '' : 'mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60'"
+  >
+    <template v-if="!props.hideHeader">
+      <h2 class="text-lg font-semibold">
+        {{ t('code-sync') }}
+        <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+      </h2>
+      <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
+        {{ t('code-sync-intro') }}
+      </p>
+    </template>
     <p v-if="status?.configured" class="mt-3 text-sm" data-test="code-sync-status">
       {{ t('code-sync-connected') }}
       <a :href="status.repository_url ?? undefined" target="_blank" rel="noopener noreferrer" class="font-medium underline">{{ status.repository }}</a>
@@ -152,7 +208,7 @@ onMounted(() => {
       <fieldset :disabled="busy || loading" class="grid gap-3 py-4">
         <label class="grid gap-1">
           {{ t('code-sync-repository') }}
-          <input name="repository" type="text" required :placeholder="status?.repository ?? 'owner/my-app'" :value="status?.repository ?? ''" class="d-input d-input-bordered">
+          <input name="repository" type="text" required :placeholder="repositoryValue || 'owner/my-app'" :value="repositoryValue" class="d-input d-input-bordered">
         </label>
         <label class="grid gap-1">
           {{ t('code-sync-branch') }}
@@ -161,16 +217,26 @@ onMounted(() => {
         <label class="grid gap-1">
           {{ t('code-sync-token') }}
           <input name="token" type="password" :required="!status?.configured" class="d-input d-input-bordered">
-          <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('code-sync-token-hint') }}</span>
+          <span class="text-xs text-gray-500 dark:text-gray-400">
+            {{ t('code-sync-token-hint') }}
+            <a
+              :href="GITHUB_FINE_GRAINED_TOKEN_URL"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="ml-1 font-medium text-primary-500 underline underline-offset-2 dark:text-primary-400"
+            >
+              {{ t('code-sync-create-token-link') }}
+            </a>
+          </span>
         </label>
         <label class="flex items-center gap-2">
           <input name="create" type="checkbox" class="d-checkbox">
           {{ t('code-sync-create') }}
         </label>
         <div class="flex flex-wrap gap-2">
-          <button type="submit" class="d-btn d-btn-primary" :aria-busy="busy ? 'true' : 'false'">
+          <button type="submit" class="d-btn d-btn-primary" :class="{ 'w-full min-h-12': props.embedded }" :aria-busy="busy ? 'true' : 'false'" data-test="code-sync-submit">
             <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
-            {{ t('save') }}
+            {{ props.submitLabel || t('save') }}
           </button>
           <button v-if="status?.configured" type="button" class="d-btn d-btn-outline" @click="remove">
             {{ t('code-sync-remove') }}
