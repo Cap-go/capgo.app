@@ -141,10 +141,6 @@ async function cancelResponseBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => {})
 }
 
-async function isGithubReleaseRateLimited(useAuth: boolean, response: Response): Promise<boolean> {
-  return useAuth ? await isGithubRateLimited(response) : response.status === 429
-}
-
 async function handleGithubRateLimitError(
   c: Context,
   source: ChangelogSource,
@@ -183,7 +179,8 @@ async function handleGithubReleasesError(
     await cancelResponseBody(response)
     throw quickError(404, 'changelog_repo_not_found', 'No releases found for this product', { repo: source.repo })
   }
-  if (await isGithubReleaseRateLimited(useAuth, response))
+  const rateLimited = useAuth ? await isGithubRateLimited(response) : status === 429
+  if (rateLimited)
     return handleGithubRateLimitError(c, source, page, useAuth, response, raw)
   if (source.owner && status === 403) {
     await cancelResponseBody(response)
