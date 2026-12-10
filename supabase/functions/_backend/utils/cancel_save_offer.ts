@@ -311,7 +311,7 @@ async function withPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Promise
 }
 
 async function retrieveSubscription(ctx: InAppBillingContext, subscriptionId: string) {
-  return await ctx.stripe.subscriptions.retrieve(subscriptionId, { expand: ['discounts'] })
+  return await ctx.stripe.subscriptions.retrieve(subscriptionId, { expand: ['discounts', 'latest_invoice'] })
 }
 
 /** The offer to show before canceling, or null when this customer is not eligible. */
@@ -490,7 +490,15 @@ export async function getCancelSaveAlternatives(c: Context, ctx: InAppBillingCon
 
   const pauseAvailable = !subscription.schedule && isMonthlySubscriptionForPause(subscription)
   const licensedItems = subscription.items.data.filter(item => item.price.recurring?.usage_type !== 'metered')
-  if (licensedItems.length !== 1 || subscription.schedule)
+  const latestInvoice = subscription.latest_invoice && typeof subscription.latest_invoice === 'object'
+    ? subscription.latest_invoice
+    : (typeof subscription.latest_invoice === 'string' && ctx.stripe.invoices?.retrieve
+        ? await ctx.stripe.invoices.retrieve(subscription.latest_invoice)
+        : null)
+  const latestInvoicePaid = !!latestInvoice
+    && latestInvoice.status === 'paid'
+    && !(typeof latestInvoice.amount_remaining === 'number' && latestInvoice.amount_remaining > 0)
+  if (licensedItems.length !== 1 || subscription.schedule || !latestInvoicePaid)
     return { pauseAvailable, downgradeOption: null }
 
   const item = licensedItems[0]!

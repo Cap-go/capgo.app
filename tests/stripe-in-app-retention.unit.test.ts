@@ -47,6 +47,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', (
 const {
   computePauseResumeUnix,
   downgradeSubscription,
+  isSubscriptionInvoicePaid,
   parsePauseMonths,
   pauseSubscription,
   resumeSubscription,
@@ -59,6 +60,7 @@ function createContext() {
 function createStripe() {
   return {
     customers: { retrieve: vi.fn(), update: vi.fn() },
+    invoices: { retrieve: vi.fn(), list: vi.fn().mockResolvedValue({ data: [] }) },
     subscriptions: { retrieve: vi.fn(), update: vi.fn() },
     subscriptionSchedules: { retrieve: vi.fn() },
   }
@@ -204,14 +206,15 @@ describe('pauseSubscription & resumeSubscription', () => {
 })
 
 describe('downgradeSubscription', () => {
-  it('downgrades Team -> Maker keeping the current billing interval', async () => {
-    const stripe = createStripe()
-    stripe.subscriptions.retrieve.mockResolvedValue({
+  function activeTeamSubscription(overrides: Record<string, unknown> = {}) {
+    return {
       id: 'sub_123',
       status: 'active',
       cancel_at_period_end: false,
       cancel_at: null,
       schedule: null,
+      pause_collection: null,
+      latest_invoice: { id: 'in_paid', status: 'paid', amount_remaining: 0 },
       items: {
         data: [{
           id: 'si_team',
@@ -224,7 +227,11 @@ describe('downgradeSubscription', () => {
           },
         }],
       },
-    })
+      ...overrides,
+    }
+  }
+
+  function mockTeamAndMakerPlans() {
     mocks.findPlanByProductId.mockImplementation(async (_c: unknown, id: string) => {
       if (id === 'prod_team')
         return { data: { name: 'Team', stripe_id: 'prod_team', price_m: 99, price_m_id: 'price_team_m', price_y_id: 'price_team_y', regional_price_ids: null } }
@@ -232,9 +239,30 @@ describe('downgradeSubscription', () => {
         return { data: { name: 'Maker', stripe_id: 'prod_maker', price_m: 39, price_m_id: 'price_maker_m', price_y_id: 'price_maker_y', regional_price_ids: null } }
       return { data: null }
     })
+  }
+
+  it('classifies settled vs unpaid invoices accurately', () => {
+    expect(isSubscriptionInvoicePaid({ status: 'paid', amount_remaining: 0 })).toBe(true)
+    expect(isSubscriptionInvoicePaid({ status: 'paid', amount_remaining: 100 })).toBe(false)
+    expect(isSubscriptionInvoicePaid({ status: 'open', amount_remaining: 9900 })).toBe(false)
+    expect(isSubscriptionInvoicePaid({ status: 'draft', amount_remaining: 9900 })).toBe(false)
+    expect(isSubscriptionInvoicePaid({ status: 'uncollectible', amount_remaining: 9900 })).toBe(false)
+    expect(isSubscriptionInvoicePaid({ status: 'void', amount_remaining: 0 })).toBe(false)
+    expect(isSubscriptionInvoicePaid(null)).toBe(false)
+  })
+
+  it('downgrades Team -> Maker keeping the current billing interval when latest invoice is paid', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(activeTeamSubscription())
+    mockTeamAndMakerPlans()
 
     const result = await downgradeSubscription(createContext(), createBillingContext(stripe), 'prod_maker')
     expect(result.planName).toBe('Maker')
+    expect(stripe.subscriptions.retrieve).toHaveBeenCalledWith(
+      'sub_123',
+      { expand: ['latest_invoice'] },
+      expect.anything(),
+    )
     expect(stripe.subscriptions.update).toHaveBeenCalledWith(
       'sub_123',
       {
@@ -246,6 +274,85 @@ describe('downgradeSubscription', () => {
     expect(mocks.syncSubscriptionData).toHaveBeenCalledWith(expect.anything(), 'cus_123', 'sub_123')
   })
 
+  it('downgrades when latest_invoice is a string ID that resolves to a $0 paid invoice', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(activeTeamSubscription({ latest_invoice: 'in_zero_paid' }))
+    stripe.invoices.retrieve.mockResolvedValue({ id: 'in_zero_paid', status: 'paid', amount_due: 0, amount_remaining: 0 })
+    mockTeamAndMakerPlans()
+
+    const result = await downgradeSubscription(createContext(), createBillingContext(stripe), 'prod_maker')
+    expect(result.planName).toBe('Maker')
+    expect(stripe.invoices.retrieve).toHaveBeenCalledWith('in_zero_paid', {}, expect.anything())
+    expect(stripe.subscriptions.update).toHaveBeenCalledOnce()
+  })
+
+  it('rejects downgrading an active bank-transfer subscription with an open latest invoice', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(activeTeamSubscription({
+      collection_method: 'send_invoice',
+      latest_invoice: { id: 'in_bt_open', status: 'open', amount_remaining: 99000 },
+    }))
+    mockTeamAndMakerPlans()
+
+    await expect(downgradeSubscription(createContext(), createBillingContext(stripe), 'prod_maker'))
+      .rejects.toMatchObject({
+        status: 400,
+        cause: expect.objectContaining({ error: 'subscription_unpaid_invoice' }),
+      })
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+    expect(mocks.syncSubscriptionData).not.toHaveBeenCalled()
+  })
+
+  it.each(['draft', 'open', 'uncollectible', 'void'] as const)(
+    'rejects downgrading when string latest_invoice resolves to status %s',
+    async (status) => {
+      const stripe = createStripe()
+      stripe.subscriptions.retrieve.mockResolvedValue(activeTeamSubscription({ latest_invoice: `in_${status}` }))
+      stripe.invoices.retrieve.mockResolvedValue({ id: `in_${status}`, status, amount_remaining: status === 'void' ? 0 : 9900 })
+      mockTeamAndMakerPlans()
+
+      await expect(downgradeSubscription(createContext(), createBillingContext(stripe), 'prod_maker'))
+        .rejects.toMatchObject({
+          status: 400,
+          cause: expect.objectContaining({ error: 'subscription_unpaid_invoice' }),
+        })
+      expect(stripe.invoices.retrieve).toHaveBeenCalledWith(`in_${status}`, {}, expect.anything())
+      expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rejects downgrading when latest_invoice has remaining balance or is missing', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve
+      .mockResolvedValueOnce(activeTeamSubscription({ latest_invoice: { id: 'in_partial', status: 'paid', amount_remaining: 500 } }))
+      .mockResolvedValueOnce(activeTeamSubscription({ latest_invoice: null }))
+    mockTeamAndMakerPlans()
+
+    await expect(downgradeSubscription(createContext(), createBillingContext(stripe), 'prod_maker'))
+      .rejects.toMatchObject({ status: 400, cause: expect.objectContaining({ error: 'subscription_unpaid_invoice' }) })
+    await expect(downgradeSubscription(createContext(), createBillingContext(stripe), 'prod_maker'))
+      .rejects.toMatchObject({ status: 400, cause: expect.objectContaining({ error: 'subscription_unpaid_invoice' }) })
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects downgrading when another open invoice exists on the subscription', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(activeTeamSubscription())
+    stripe.invoices.list.mockResolvedValue({ data: [{ id: 'in_bt_open', status: 'open', amount_remaining: 99000 }] })
+    mockTeamAndMakerPlans()
+
+    await expect(downgradeSubscription(createContext(), createBillingContext(stripe), 'prod_maker'))
+      .rejects.toMatchObject({
+        status: 400,
+        cause: expect.objectContaining({ error: 'subscription_unpaid_invoice' }),
+      })
+    expect(stripe.invoices.list).toHaveBeenCalledWith(
+      { subscription: 'sub_123', status: 'open', limit: 1 },
+      expect.anything(),
+    )
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+  })
+
   it('rejects upgrading through the downgrade endpoint', async () => {
     const stripe = createStripe()
     stripe.subscriptions.retrieve.mockResolvedValue({
@@ -254,6 +361,7 @@ describe('downgradeSubscription', () => {
       cancel_at_period_end: false,
       cancel_at: null,
       schedule: null,
+      latest_invoice: { id: 'in_paid', status: 'paid', amount_remaining: 0 },
       items: {
         data: [{
           id: 'si_solo',

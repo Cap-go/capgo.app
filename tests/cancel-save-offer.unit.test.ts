@@ -188,4 +188,40 @@ describe('getCancelSaveAlternatives', () => {
     Object.assign(scheduledMonthly.price, { product: 'prod_solo' })
     expect((await getCancelSaveAlternatives(fakeContext, billingContext(subscription({ schedule: 'sub_sched_1' }, [scheduledMonthly])))).pauseAvailable).toBe(false)
   })
+
+  it('hides downgrade option when the latest invoice is unpaid and shows it when paid', async () => {
+    const plan = item(99000, 'year')
+    Object.assign(plan.price, { product: 'prod_team' })
+    mocks.pgQuery
+      .mockResolvedValueOnce({ rows: [{ name: 'Team' }] })
+      .mockResolvedValueOnce({
+        rows: [{
+          name: 'Maker',
+          stripe_id: 'prod_maker',
+          price_m_id: 'price_maker_m',
+          price_y_id: 'price_maker_y',
+          stripe_id_us: null,
+          price_m_id_us: null,
+          price_y_id_us: null,
+          regional_price_ids: null,
+        }],
+      })
+
+    const unpaid = await getCancelSaveAlternatives(
+      fakeContext,
+      billingContext(subscription({ latest_invoice: { id: 'in_bt_open', status: 'open', amount_remaining: 99000 } }, [plan])),
+    )
+    expect(unpaid.downgradeOption).toBeNull()
+
+    const paidCtx = billingContext(subscription({ latest_invoice: { id: 'in_bt_paid', status: 'paid', amount_remaining: 0 } }, [plan]))
+    paidCtx.stripe.prices.retrieve.mockResolvedValue({ id: 'price_maker_y', currency: 'usd', unit_amount: 39000 })
+    const paid = await getCancelSaveAlternatives(fakeContext, paidCtx)
+    expect(paid.downgradeOption).toEqual({
+      planName: 'Maker',
+      productId: 'prod_maker',
+      amount: 39000,
+      currency: 'usd',
+      interval: 'year',
+    })
+  })
 })

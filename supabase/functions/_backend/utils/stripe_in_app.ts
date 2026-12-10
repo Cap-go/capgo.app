@@ -9,7 +9,7 @@ import type { BillingAccount } from './stripe_billing.ts'
 import { FULL_PRICE_TIER } from './country_price_tier.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { findLatestOpenSubscriptionInvoice, getActiveSubscriptionId, getStripe, getSubscriptionInvoicePaymentIntent, isSubscriptionInvoicePaymentProcessing, lookupActiveSubscriptionId, syncSubscriptionData } from './stripe.ts'
+import { findLatestOpenSubscriptionInvoice, getActiveSubscriptionId, getStripe, getSubscriptionInvoicePaymentIntent, invoiceAwaitingPayment, isSubscriptionInvoicePaymentProcessing, lookupActiveSubscriptionId, syncSubscriptionData } from './stripe.ts'
 import { findPlanByProductId, getBillingAccountForCustomer, getPlanPriceId, getPlanProductId, getRegionalPlanPriceId, getStripePublishableKey, isStripeConfiguredForAccount } from './stripe_billing.ts'
 import { getTrialPriceTier, releaseTrialPlanSchedule } from './stripe_trial_plan.ts'
 
@@ -804,6 +804,36 @@ export async function pauseSubscription(c: Context, ctx: InAppBillingContext, mo
   return await getSubscriptionSummary(c, ctx)
 }
 
+/** True when a subscription invoice is settled and safe to prorate on plan changes. */
+export function isSubscriptionInvoicePaid(
+  invoice: Pick<Stripe.Invoice, 'status' | 'amount_remaining'> | null | undefined,
+): boolean {
+  if (!invoice)
+    return false
+  if (invoiceAwaitingPayment(invoice.status))
+    return false
+  if (typeof invoice.amount_remaining === 'number' && invoice.amount_remaining > 0)
+    return false
+  return invoice.status === 'paid'
+}
+
+async function resolveLatestSubscriptionInvoice(stripe: Stripe, subscription: Stripe.Subscription): Promise<Stripe.Invoice | null> {
+  const latest = subscription.latest_invoice
+  if (!latest)
+    return null
+  if (typeof latest !== 'string')
+    return latest
+  return await stripe.invoices.retrieve(latest, {}, billingRequestOptions)
+}
+
+async function hasUnpaidSubscriptionPeriod(stripe: Stripe, subscription: Stripe.Subscription): Promise<boolean> {
+  const latestInvoice = await resolveLatestSubscriptionInvoice(stripe, subscription)
+  if (!isSubscriptionInvoicePaid(latestInvoice))
+    return true
+  const openInvoices = await stripe.invoices.list({ subscription: subscription.id, status: 'open', limit: 1 }, billingRequestOptions)
+  return openInvoices.data.length > 0
+}
+
 /** Downgrades an active single-item subscription to a lower-priced plan on the same billing interval. */
 export async function downgradeSubscription(c: Context, ctx: InAppBillingContext, targetProductId: string) {
   if (!targetProductId || typeof targetProductId !== 'string')
@@ -811,9 +841,13 @@ export async function downgradeSubscription(c: Context, ctx: InAppBillingContext
   const subscriptionId = await requireActiveSubscriptionId(c, ctx)
   let targetPlanName = ''
   await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const current = await ctx.stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
-    if (current.status !== 'active' || current.cancel_at_period_end || current.cancel_at || current.schedule)
+    const current = await ctx.stripe.subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] }, billingRequestOptions)
+    if (current.status !== 'active' || current.cancel_at_period_end || current.cancel_at || current.schedule || current.pause_collection)
       throw simpleError('subscription_not_downgradable', 'This subscription cannot be downgraded directly')
+    // Never prorate an unpaid subscription period (e.g., an active bank-transfer subscription
+    // awaiting payment), or Stripe will credit unused time the customer has not paid for.
+    if (await hasUnpaidSubscriptionPeriod(ctx.stripe, current))
+      throw simpleError('subscription_unpaid_invoice', 'Please settle your pending invoice before downgrading your plan')
     const licensedItems = current.items.data.filter(item => item.price.recurring?.usage_type !== 'metered')
     if (licensedItems.length !== 1)
       throw simpleError('subscription_not_downgradable', 'This subscription cannot be downgraded directly')
