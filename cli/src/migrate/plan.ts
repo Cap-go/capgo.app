@@ -52,6 +52,8 @@ export function createSimpleUnifiedDiff(fileLabel: string, original: string, upd
 function formatTsUpdaterEntries(config: CapgoUpdaterSuggestedConfig, indent: string): string {
   const inner = `${indent}  `
   const lines: string[] = [`${indent}CapacitorUpdater: {`]
+  if (config.appId)
+    lines.push(`${inner}appId: '${config.appId.replace(/\\/g, '\\\\').replace(/'/g, '\\\'')}',`)
   lines.push(`${inner}autoUpdate: ${String(config.autoUpdate)},`)
   if (config.defaultChannel)
     lines.push(`${inner}defaultChannel: '${config.defaultChannel.replace(/\\/g, '\\\\').replace(/'/g, '\\\'')}',`)
@@ -246,6 +248,260 @@ function resolveExportAppScope(
   }
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'default',
+  'delete',
+  'void',
+  'typeof',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+  'yield',
+  'await',
+  'else',
+  'do',
+])
+
+const REGEX_PRECEDING_PUNCTUATION = new Set([
+  '(',
+  '[',
+  '{',
+  ',',
+  ';',
+  ':',
+  '=',
+  '?',
+  '!',
+  '&',
+  '|',
+  '^',
+  '~',
+  '+',
+  '-',
+  '*',
+  '%',
+  '<',
+  '>',
+])
+
+function isIdentifierPart(ch: string): boolean {
+  return /[\w$]/.test(ch)
+}
+
+/**
+ * Masks TS/JS comments, string/template literals, and regex literals with spaces
+ * while preserving exact string length and newline offsets (`\r`, `\n`).
+ */
+export function maskTsJsCommentsAndStrings(source: string): string {
+  const out: string[] = []
+  const templateExprBraceStack: number[] = []
+  let inTemplateText = false
+  let canStartRegex = true
+  let i = 0
+
+  const pushMasked = (ch: string) => {
+    out.push(ch === '\n' || ch === '\r' ? ch : ' ')
+  }
+
+  while (i < source.length) {
+    if (inTemplateText) {
+      const ch = source[i]
+      if (ch === '\\') {
+        pushMasked(ch)
+        i += 1
+        if (i < source.length) {
+          pushMasked(source[i])
+          i += 1
+        }
+        continue
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        pushMasked('$')
+        pushMasked('{')
+        i += 2
+        inTemplateText = false
+        templateExprBraceStack.push(1)
+        canStartRegex = true
+        continue
+      }
+      if (ch === '`') {
+        pushMasked(ch)
+        i += 1
+        inTemplateText = false
+        canStartRegex = false
+        continue
+      }
+      pushMasked(ch)
+      i += 1
+      continue
+    }
+
+    const ch = source[i]
+    const next = source[i + 1]
+
+    // Single-line comment: // ...
+    if (ch === '/' && next === '/') {
+      while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
+        pushMasked(source[i])
+        i += 1
+      }
+      continue
+    }
+
+    // Multi-line block comment: /* ... */
+    if (ch === '/' && next === '*') {
+      pushMasked(ch)
+      pushMasked(next)
+      i += 2
+      while (i < source.length) {
+        if (source[i] === '*' && source[i + 1] === '/') {
+          pushMasked('*')
+          pushMasked('/')
+          i += 2
+          break
+        }
+        pushMasked(source[i])
+        i += 1
+      }
+      continue
+    }
+
+    // Single-quoted or double-quoted string literal
+    if (ch === '\'' || ch === '"') {
+      const quote = ch
+      pushMasked(ch)
+      i += 1
+      while (i < source.length) {
+        const cur = source[i]
+        if (cur === '\\') {
+          pushMasked(cur)
+          i += 1
+          if (i < source.length) {
+            pushMasked(source[i])
+            i += 1
+          }
+          continue
+        }
+        pushMasked(cur)
+        i += 1
+        if (cur === quote)
+          break
+      }
+      canStartRegex = false
+      continue
+    }
+
+    // Template literal start
+    if (ch === '`') {
+      pushMasked(ch)
+      i += 1
+      inTemplateText = true
+      continue
+    }
+
+    // Regex literal: /pattern/flags
+    if (ch === '/' && canStartRegex) {
+      let j = i + 1
+      let inCharClass = false
+      let closed = false
+      while (j < source.length) {
+        const cur = source[j]
+        if (cur === '\n' || cur === '\r')
+          break
+        if (cur === '\\') {
+          if (j + 1 >= source.length || source[j + 1] === '\n' || source[j + 1] === '\r')
+            break
+          j += 2
+          continue
+        }
+        if (cur === '[') {
+          inCharClass = true
+          j += 1
+          continue
+        }
+        if (cur === ']' && inCharClass) {
+          inCharClass = false
+          j += 1
+          continue
+        }
+        if (cur === '/' && !inCharClass) {
+          closed = true
+          j += 1
+          while (j < source.length && /[a-z]/i.test(source[j]))
+            j += 1
+          break
+        }
+        j += 1
+      }
+      if (closed) {
+        while (i < j) {
+          pushMasked(source[i])
+          i += 1
+        }
+        canStartRegex = false
+        continue
+      }
+    }
+
+    // Track brace depth inside template literal `${ ... }` expressions
+    if (templateExprBraceStack.length > 0) {
+      if (ch === '{') {
+        templateExprBraceStack[templateExprBraceStack.length - 1] += 1
+      }
+      else if (ch === '}') {
+        templateExprBraceStack[templateExprBraceStack.length - 1] -= 1
+        if (templateExprBraceStack[templateExprBraceStack.length - 1] === 0) {
+          templateExprBraceStack.pop()
+          pushMasked(ch)
+          i += 1
+          inTemplateText = true
+          continue
+        }
+      }
+    }
+
+    // Identifier / keyword token
+    if (/[a-z_$]/i.test(ch)) {
+      const start = i
+      while (i < source.length && isIdentifierPart(source[i])) {
+        out.push(source[i])
+        i += 1
+      }
+      const word = source.slice(start, i)
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+      continue
+    }
+
+    // Numeric literal
+    if (/\d/.test(ch)) {
+      while (i < source.length && /[\w.]/.test(source[i])) {
+        out.push(source[i])
+        i += 1
+      }
+      canStartRegex = false
+      continue
+    }
+
+    out.push(ch)
+    if (!/\s/.test(ch)) {
+      if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+        out.push(next)
+        i += 2
+        canStartRegex = false
+        continue
+      }
+      canStartRegex = REGEX_PRECEDING_PUNCTUATION.has(ch) || ch === '/'
+    }
+    i += 1
+  }
+
+  return out.join('')
+}
+
 export async function buildConfigPatchPlan(
   detected: DetectedAppflowProject,
   suggested: CapgoUpdaterSuggestedConfig,
@@ -317,8 +573,10 @@ export async function buildConfigPatchPlan(
     }
   }
 
+  const maskedContent = maskTsJsCommentsAndStrings(originalContent)
+
   // TypeScript / JavaScript configs: never mangle user code, imports, or dynamic expressions.
-  if (detected.hasExistingCapgoUpdaterConfig || /\bCapacitorUpdater\s*:/.test(originalContent)) {
+  if (detected.hasExistingCapgoUpdaterConfig || /\bCapacitorUpdater\s*:/.test(maskedContent)) {
     const conflicts = describeUpdaterConflicts(detected.existingCapgoUpdaterConfig, suggested)
     const conflictDetail = conflicts.length > 0
       ? ` Conflicting settings: ${conflicts.join('; ')}.`
@@ -333,21 +591,44 @@ export async function buildConfigPatchPlan(
     }
   }
 
-  // Safe surgical insertion when an explicit `plugins: {` block exists.
-  const pluginsMatch = /^([ \t]*)plugins\s*:\s*\{[ \t]*$/m.exec(originalContent)
-  if (pluginsMatch && pluginsMatch.index !== undefined) {
-    const baseIndent = pluginsMatch[1]
-    const entryIndent = `${baseIndent}  `
-    const insertPos = pluginsMatch.index + pluginsMatch[0].length
-    const block = `\n${formatTsUpdaterEntries(suggested, entryIndent)}`
-    const updatedContent = `${originalContent.slice(0, insertPos)}${block}${originalContent.slice(insertPos)}`
+  // Safe surgical insertion when exactly one active `plugins: {` block exists
+  // outside comments/strings and sits on a plain multi-line `plugins: {` line.
+  const allActivePluginsMatches = [...maskedContent.matchAll(/\bplugins\s*:\s*\{/g)]
+  if (allActivePluginsMatches.length > 1) {
     return {
       targetPath: filePath,
       kind,
-      canAutoApply: true,
+      canAutoApply: false,
+      reason: `${fileLabel} contains multiple active plugins blocks. Apply this snippet manually so the intended config object is updated.`,
       originalContent,
-      updatedContent,
-      diff: createSimpleUnifiedDiff(fileLabel, originalContent, updatedContent),
+      diff: buildConfigSnippetPreview(suggested),
+    }
+  }
+
+  const pluginsMatches = [...maskedContent.matchAll(/^[ \t]*plugins\s*:\s*\{[ \t]*(?=\r?$)/gm)]
+  if (allActivePluginsMatches.length === 1 && pluginsMatches.length === 1 && pluginsMatches[0].index !== undefined) {
+    const pluginsMatch = pluginsMatches[0]
+    const matchStart = pluginsMatch.index
+    const matchEnd = matchStart + pluginsMatch[0].length
+    const originalLine = originalContent.slice(matchStart, matchEnd)
+    const originalLineMatch = /^([ \t]*)plugins\s*:\s*\{[ \t]*(?:\/\/[^\r\n]*)?$/.exec(originalLine)
+    if (originalLineMatch) {
+      const baseIndent = originalLineMatch[1]
+      const entryIndent = `${baseIndent}  `
+      const eol = originalContent[matchEnd] === '\r' && originalContent[matchEnd + 1] === '\n' ? '\r\n' : '\n'
+      const formattedEntries = formatTsUpdaterEntries(suggested, entryIndent)
+      const block = eol === '\r\n'
+        ? `\r\n${formattedEntries.replace(/\n/g, '\r\n')}`
+        : `\n${formattedEntries}`
+      const updatedContent = `${originalContent.slice(0, matchEnd)}${block}${originalContent.slice(matchEnd)}`
+      return {
+        targetPath: filePath,
+        kind,
+        canAutoApply: true,
+        originalContent,
+        updatedContent,
+        diff: createSimpleUnifiedDiff(fileLabel, originalContent, updatedContent),
+      }
     }
   }
 
@@ -475,7 +756,16 @@ export async function buildAppflowMigrationPlan(params: {
   // Map Appflow update method -> @capgo/capacitor-updater config
   const rawMethod = detected.updateMethod?.trim().toLowerCase()
   const suggestedUpdaterConfig: CapgoUpdaterSuggestedConfig = {
+    ...(capgoAppId && capgoAppId !== detected.appId ? { appId: capgoAppId } : {}),
     autoUpdate: true,
+  }
+
+  if (suggestedUpdaterConfig.appId) {
+    mappingNotes.push(
+      detected.appId
+        ? `Set CapacitorUpdater.appId = "${suggestedUpdaterConfig.appId}" to override project appId "${detected.appId}".`
+        : `Set CapacitorUpdater.appId = "${suggestedUpdaterConfig.appId}" because no appId was detected in capacitor.config.`,
+    )
   }
 
   if (rawMethod === 'none') {

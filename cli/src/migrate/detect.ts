@@ -193,6 +193,9 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
     const updaterBlock = extractBalancedBlock(pluginsBlock, /['"]?CapacitorUpdater['"]?\s*:\s*\{/)
     if (updaterBlock) {
       const updater: Record<string, unknown> = {}
+      const appId = extractStringProp(updaterBlock, 'appId')
+      if (appId !== undefined)
+        updater.appId = appId
       const autoUpdateBool = extractBooleanProp(updaterBlock, 'autoUpdate')
       const autoUpdateStr = extractStringProp(updaterBlock, 'autoUpdate')
       if (autoUpdateBool !== undefined)

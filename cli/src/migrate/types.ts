@@ -85,6 +85,7 @@ export interface ParsedAppflowExport {
 }
 
 export interface CapgoUpdaterSuggestedConfig {
+  appId?: string
   autoUpdate: boolean
   defaultChannel?: string
   directUpdate?: 'atInstall' | 'always' | 'onLaunch' | boolean

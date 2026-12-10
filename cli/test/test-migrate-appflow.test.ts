@@ -672,4 +672,189 @@ export default config;
       'npx @capgo/cli@latest channel add production com.example.order --default',
     ])
   })
+
+  it('persists overridden --app-id in CapacitorUpdater config for JSON and TS configs', async () => {
+    const jsonDir = await makeTempDir()
+    await writeFile(join(jsonDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(jsonDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.original.app',
+      appName: 'OriginalApp',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: 'abcd1234',
+          channel: 'production',
+          autoUpdateMethod: 'background',
+        },
+      },
+    }, null, 2))
+
+    const jsonResult = await runMigrateAppflow({
+      dir: jsonDir,
+      appId: 'com.override.app',
+      apply: true,
+    })
+    expect(jsonResult.configWritten).toBe(true)
+    expect(jsonResult.plan.capgoAppId).toBe('com.override.app')
+    expect(jsonResult.plan.suggestedUpdaterConfig).toEqual({
+      appId: 'com.override.app',
+      autoUpdate: true,
+      defaultChannel: 'production',
+    })
+    const writtenJson = JSON.parse(await readFile(join(jsonDir, 'capacitor.config.json'), 'utf8'))
+    expect(writtenJson.appId).toBe('com.original.app')
+    expect(writtenJson.plugins.CapacitorUpdater).toEqual({
+      appId: 'com.override.app',
+      autoUpdate: true,
+      defaultChannel: 'production',
+    })
+
+    // Also verify TS formatting persists appId when overridden
+    const tsDir = await makeTempDir()
+    await writeFile(join(tsDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(tsDir, 'capacitor.config.ts'), `const config = {
+  appId: 'com.original.tsapp',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'abcd1234',
+      channel: 'production',
+    },
+  },
+};
+
+export default config;
+`)
+
+    const tsResult = await runMigrateAppflow({
+      dir: tsDir,
+      appId: 'com.override.tsapp',
+      apply: true,
+    })
+    expect(tsResult.configWritten).toBe(true)
+    const writtenTs = await readFile(join(tsDir, 'capacitor.config.ts'), 'utf8')
+    expect(writtenTs).toContain(`appId: 'com.override.tsapp',`)
+    expect(writtenTs).toContain('CapacitorUpdater: {')
+  })
+
+  it('ignores commented and stringified plugins blocks when patching capacitor.config.ts', async () => {
+    // 1. Block comment, line comment, and template literal before the real plugins block
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const tsWithCommentedPlugins = `/*
+Example legacy config:
+const example = {
+  plugins: {
+    LiveUpdates: {
+      appId: '00000000',
+    },
+  },
+};
+*/
+// Reference snippet:
+//   plugins: {
+const docSample = \`
+  plugins: {
+    LiveUpdates: {}
+  }
+\`;
+const regexCheck = /don't break \\/* lexer/;
+
+const config = {
+  appId: 'com.example.commented',
+  appName: 'Commented',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'cafe1234',
+      channel: 'production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+
+export default config;
+`
+    await writeFile(join(dir, 'capacitor.config.ts'), tsWithCommentedPlugins)
+
+    const result = await runMigrateAppflow({ dir, apply: true })
+    expect(result.plan.configPatch.canAutoApply).toBe(true)
+    expect(result.configWritten).toBe(true)
+
+    const updated = await readFile(join(dir, 'capacitor.config.ts'), 'utf8')
+    const commentEnd = updated.indexOf('*/')
+    const updaterPos = updated.indexOf('CapacitorUpdater: {')
+    const realConfigPos = updated.indexOf('const config = {')
+    expect(commentEnd).toBeGreaterThan(-1)
+    expect(realConfigPos).toBeGreaterThan(commentEnd)
+    expect(updaterPos).toBeGreaterThan(realConfigPos)
+    expect(updated.slice(0, commentEnd)).not.toContain('CapacitorUpdater')
+
+    // Loading the patched TS config from a fresh path verifies executable TS with CapacitorUpdater populated
+    const verifyDir = await makeTempDir()
+    await writeFile(join(verifyDir, 'capacitor.config.ts'), updated)
+    const redetected = await detectAppflowProject(verifyDir)
+    expect(redetected.configParseMode).toBe('runtime')
+    expect(redetected.hasExistingCapgoUpdaterConfig).toBe(true)
+    expect(redetected.existingCapgoUpdaterConfig).toEqual({
+      autoUpdate: true,
+      defaultChannel: 'production',
+    })
+
+    // 2. Only a commented plugins block (no real active plugins block) must refuse auto-apply
+    const commentOnlyDir = await makeTempDir()
+    await writeFile(join(commentOnlyDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const commentOnlySource = `/*
+  plugins: {
+    LiveUpdates: { appId: '00000000' }
+  }
+*/
+const config = {
+  appId: 'com.example.commentonly',
+  webDir: 'dist',
+};
+export default config;
+`
+    await writeFile(join(commentOnlyDir, 'capacitor.config.ts'), commentOnlySource)
+
+    const commentOnlyResult = await runMigrateAppflow({ dir: commentOnlyDir, apply: true })
+    expect(commentOnlyResult.plan.configPatch.canAutoApply).toBe(false)
+    expect(commentOnlyResult.configWritten).toBe(false)
+    expect(await readFile(join(commentOnlyDir, 'capacitor.config.ts'), 'utf8')).toBe(commentOnlySource)
+
+    // 3. Multiple active plugins blocks must refuse auto-apply as ambiguous
+    const multiDir = await makeTempDir()
+    await writeFile(join(multiDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const multiPluginsSource = `const devConfig = {
+  appId: 'com.example.dev',
+  plugins: {
+    LiveUpdates: { appId: '11111111', channel: 'dev' },
+  },
+};
+const prodConfig = {
+  appId: 'com.example.prod',
+  plugins: {
+    LiveUpdates: { appId: '22222222', channel: 'production' },
+  },
+};
+export default process.env.PROD ? prodConfig : devConfig;
+`
+    await writeFile(join(multiDir, 'capacitor.config.ts'), multiPluginsSource)
+
+    const multiResult = await runMigrateAppflow({ dir: multiDir, apply: true })
+    expect(multiResult.plan.configPatch.canAutoApply).toBe(false)
+    expect(multiResult.configWritten).toBe(false)
+    expect(multiResult.plan.configPatch.reason).toContain('multiple active plugins blocks')
+    expect(await readFile(join(multiDir, 'capacitor.config.ts'), 'utf8')).toBe(multiPluginsSource)
+  })
 })
