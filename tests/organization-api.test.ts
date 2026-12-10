@@ -1385,11 +1385,14 @@ describe('[POST] /organization', () => {
   })
 
   it.each([
-    [100000, 'Team'],
     [2000, 'Solo'],
     [2001, 'Maker'],
   ])('create organization with %i estimated active users starts on %s', async (estimatedMau, planName) => {
     await expectCreatedOrganizationPlan(estimatedMau, planName)
+  })
+
+  it('caps unverified trial creation with 100000 estimated active users at Maker', async () => {
+    await expectCreatedOrganizationPlan(100000, 'Maker')
   })
 })
 
