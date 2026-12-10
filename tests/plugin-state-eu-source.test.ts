@@ -74,13 +74,13 @@ describe('EU source commit barrier and primary progress', () => {
       app.get('/', async (c) => {
         const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)
         const doc = await source.read(async (db) => {
-          const version = await db.execute(sql`SELECT deleted FROM public.app_versions WHERE id = 1`)
+          const version = await db.execute<{ deleted: boolean }>(sql`SELECT deleted FROM public.app_versions WHERE id = 1`)
           // Another connection commits deletion, manifest edits and a newer marker
           // AFTER the reader has acquired its repeatable-read snapshot.
           await replica.query(`BEGIN; UPDATE public.app_versions SET deleted = true;
             UPDATE public.delta_files SET file_size = 256;
             UPDATE public.read_replica_commit_marker SET committed_at = '2026-11-18 13:00'; COMMIT;`)
-          const files = await db.execute(sql`SELECT file_size::text AS size FROM public.delta_files WHERE id = 1`)
+          const files = await db.execute<{ size: string }>(sql`SELECT file_size::text AS size FROM public.delta_files WHERE id = 1`)
           return { deleted: version.rows[0].deleted, size: files.rows[0].size }
         })
         return c.json(doc)

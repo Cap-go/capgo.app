@@ -265,7 +265,7 @@ async function getNotificationProviderConfigs(c: Context<MiddlewareKeyVariables>
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       SELECT provider, status, config, secret_ref, secret_ciphertext
       FROM public.notification_provider_configs
       WHERE app_id = ${appId}
@@ -291,8 +291,8 @@ async function getAppOwnerOrg(c: Context<MiddlewareKeyVariables>, appId: string)
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`SELECT owner_org::text AS owner_org FROM public.apps WHERE app_id = ${appId} LIMIT 1`)
-    const ownerOrg = (result.rows[0] as OwnerOrgRow | undefined)?.owner_org
+    const result = await drizzleClient.execute<OwnerOrgRow>(sql`SELECT owner_org::text AS owner_org FROM public.apps WHERE app_id = ${appId} LIMIT 1`)
+    const ownerOrg = result.rows[0]?.owner_org
     if (!ownerOrg)
       throw quickError(404, 'app_not_found', 'App not found', { app_id: appId })
     return String(ownerOrg)
@@ -372,7 +372,7 @@ async function getExistingProviderSecretCiphertext(c: Context<MiddlewareKeyVaria
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       SELECT secret_ciphertext
       FROM public.notification_provider_configs
       WHERE app_id = ${appId}
@@ -529,7 +529,7 @@ async function getNotificationSettings(c: Context<MiddlewareKeyVariables>, appId
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       SELECT app_id, push_update_enabled, push_update_install_mode, push_update_channel
       FROM public.notification_app_settings
       WHERE app_id = ${appId}
@@ -555,7 +555,7 @@ async function upsertNotificationSettings(c: Context<MiddlewareKeyVariables>, bo
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       INSERT INTO public.notification_app_settings (owner_org, app_id, push_update_enabled, push_update_install_mode, push_update_channel, created_by)
       VALUES (${ownerOrg}::uuid, ${appId}, ${pushUpdateEnabled}, ${pushUpdateInstallMode}, ${pushUpdateChannel}, ${auth?.userId ?? null}::uuid)
       ON CONFLICT (app_id)
@@ -586,7 +586,7 @@ async function createCampaignRecord(c: Context<MiddlewareKeyVariables>, body: Ca
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       INSERT INTO public.notification_campaigns (owner_org, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, created_by)
       VALUES (${ownerOrg}::uuid, ${appId}, ${name}, ${kind}, ${status}, ${JSON.stringify(audience)}::jsonb, ${JSON.stringify(payload)}::jsonb, ${scheduledAt}::timestamptz, CASE WHEN ${status} = 'queued' THEN now() ELSE NULL END, ${auth?.userId ?? null}::uuid)
       RETURNING id, created_at, updated_at, owner_org::text, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, completed_at, counters
@@ -891,7 +891,7 @@ app.get('/campaigns', middlewareAuth(), async (c) => {
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       SELECT id, created_at, updated_at, owner_org::text, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, completed_at, counters
       FROM public.notification_campaigns
       WHERE app_id = ${appId}
@@ -927,7 +927,7 @@ app.get('/providers', middlewareAuth(), async (c) => {
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       SELECT id, created_at, updated_at, owner_org::text, app_id, provider, status, config, secret_ref, secret_ciphertext
       FROM public.notification_provider_configs
       WHERE app_id = ${appId}
@@ -965,7 +965,7 @@ app.put('/providers', middlewareAuth(), async (c) => {
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(sql`
+    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
       INSERT INTO public.notification_provider_configs (owner_org, app_id, provider, status, config, secret_ref, secret_ciphertext, created_by)
       VALUES (${ownerOrg}::uuid, ${appId}, ${provider}, ${status}, ${JSON.stringify(config)}::jsonb, ${secretRef}, ${secretCiphertext}, ${auth?.userId ?? null}::uuid)
       ON CONFLICT (app_id, provider)
