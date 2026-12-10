@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
@@ -227,6 +227,52 @@ describe('migrate appflow export parser', () => {
     expect(parsed.environments[0].secretKeys).toEqual(['SIGNING_PASS'])
     expect(parsed.nativeConfigs[0].platform).toBe('android')
     expect(parsed.destinations[0].name).toBe('Google Play Production')
+  })
+
+  it('classifies array-form export documents by filename rather than parent directory path', async () => {
+    const dir = await makeTempDir()
+    const envDir = join(dir, 'env')
+    await mkdir(envDir, { recursive: true })
+    const appsPath = join(envDir, 'apps.json')
+    await writeFile(appsPath, JSON.stringify([
+      {
+        id: 'ee11ff22',
+        name: 'Env Parent App',
+        bundle_id: 'com.example.envparent',
+        channels: [{ name: 'production' }, { name: 'staging' }],
+      },
+    ]))
+
+    const parsedJson = await parseAppflowExport(appsPath)
+    expect(parsedJson.apps).toHaveLength(1)
+    expect(parsedJson.apps[0]).toEqual({
+      id: 'ee11ff22',
+      name: 'Env Parent App',
+      bundleId: 'com.example.envparent',
+      orgId: undefined,
+      channels: ['production', 'staging'],
+    })
+    expect(parsedJson.channels.map(c => c.name)).toEqual(['production', 'staging'])
+    expect(parsedJson.environments).toHaveLength(0)
+
+    const zipPath = join(dir, 'nested-env-dir.zip')
+    const zip = new AdmZip()
+    zip.addFile('env/apps.json', Buffer.from(JSON.stringify([
+      {
+        id: 'ee33ff44',
+        name: 'Zip Subdir App',
+        bundle_id: 'com.example.zipsubdir',
+        channels: [{ name: 'production' }],
+      },
+    ])))
+    zip.writeZip(zipPath)
+
+    const parsedZip = await parseAppflowExport(zipPath)
+    expect(parsedZip.apps).toHaveLength(1)
+    expect(parsedZip.apps[0].id).toBe('ee33ff44')
+    expect(parsedZip.apps[0].bundleId).toBe('com.example.zipsubdir')
+    expect(parsedZip.channels.map(c => c.name)).toEqual(['production'])
+    expect(parsedZip.environments).toHaveLength(0)
   })
 
   it('rejects path traversal entries in ZIP archives', async () => {
@@ -598,5 +644,32 @@ export default config;
     expect(result.plan.warnings.some(w => w.includes('already contains a CapacitorUpdater block'))).toBe(true)
     expect(result.plan.configPatch.diff).toContain('"CapacitorUpdater"')
     expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(originalConfig)
+  })
+
+  it('marks the selected default channel with --default in createChannels regardless of export order', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.order',
+      webDir: 'dist',
+    }, null, 2))
+    const exportPath = join(dir, 'ordered-export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [
+        {
+          id: 'cc11dd22',
+          name: 'Ordered App',
+          bundle_id: 'com.example.order',
+          channels: [{ name: 'staging' }, { name: 'production' }],
+        },
+      ],
+    }, null, 2))
+
+    const result = await runMigrateAppflow({ dir, export: exportPath })
+    expect(result.plan.channels).toEqual(['staging', 'production'])
+    expect(result.plan.defaultChannel).toBe('production')
+    expect(result.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add staging com.example.order',
+      'npx @capgo/cli@latest channel add production com.example.order --default',
+    ])
   })
 })

@@ -218,7 +218,7 @@ function ingestAppRecord(acc: Accumulator, rawApp: unknown, fallbackOrgId?: stri
 }
 
 function ingestDocument(acc: Accumulator, payload: unknown, hintPath = '') {
-  const lowerHint = hintPath.toLowerCase()
+  const lowerHint = posix.basename(hintPath.replace(/\\/g, '/')).toLowerCase()
 
   if (Array.isArray(payload)) {
     if (lowerHint.includes('channel')) {

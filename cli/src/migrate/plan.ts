@@ -540,8 +540,8 @@ export async function buildAppflowMigrationPlan(params: {
     buildIos: `npx @capgo/cli@latest build request ${appIdArg} --platform ios`,
     buildAndroid: `npx @capgo/cli@latest build request ${appIdArg} --platform android`,
     importCredentials: 'npx @capgo/cli@latest build init',
-    createChannels: channels.map((ch, index) =>
-      `npx @capgo/cli@latest channel add ${ch} ${appIdArg}${index === 0 && ch === defaultChannel ? ' --default' : ''}`,
+    createChannels: channels.map(ch =>
+      `npx @capgo/cli@latest channel add ${ch} ${appIdArg}${ch === defaultChannel ? ' --default' : ''}`,
     ),
   }
 
