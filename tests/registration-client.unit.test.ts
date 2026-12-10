@@ -31,6 +31,18 @@ describe('console registration API client', () => {
     expect(invokeMock.mock.calls[0][1].body).not.toHaveProperty('captcha_token')
   })
 
+  it('supports passwordless-first registration by omitting password and flagging passwordless', async () => {
+    const result = { user: { id: 'fake-user' }, session: { access_token: 'fake-access', refresh_token: 'fake-refresh' }, passwordless: true }
+    invokeMock.mockResolvedValue({ data: result, error: null })
+    expect(await registerAccount('signup@example.com', undefined, 'captcha')).toEqual(result)
+    expect(invokeMock).toHaveBeenCalledWith('auth/register', {
+      method: 'POST',
+      allowAnonymous: true,
+      body: { email: 'signup@example.com', passwordless: true, captcha_token: 'captcha', opt_for_newsletters: false },
+    })
+    expect(invokeMock.mock.calls[0][1].body).not.toHaveProperty('password')
+  })
+
   it('propagates API failures so the form stays available for retry', async () => {
     const error = new Error('API unavailable')
     invokeMock.mockResolvedValue({ data: null, error })

@@ -23,6 +23,12 @@ export interface Factor {
   updated_at: string
 }
 
+export interface UserIdentity {
+  id?: string
+  provider?: string
+  [key: string]: unknown
+}
+
 export interface User {
   id: string
   aud: string
@@ -33,6 +39,7 @@ export interface User {
   email_confirmed_at?: string
   app_metadata: { provider?: string, providers?: string[], [key: string]: unknown }
   user_metadata: { first_name?: string, last_name?: string, [key: string]: unknown }
+  identities?: UserIdentity[]
   factors?: Factor[]
 }
 

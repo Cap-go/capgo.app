@@ -65,6 +65,26 @@ describe('console auth relay', () => {
     expect(fetchMock.mock.calls[0][0].href).toBe('https://auth.example.co/auth/v1/verify?token=abc&type=signup')
   })
 
+  it('relays GitHub OAuth authorize redirects and rejects other providers or non-GET methods', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'https://github.com/login/oauth/authorize?client_id=test' } }))
+    const ok = await app.request('https://api.example.com/private/console/auth/authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.example%2Flogin')
+    expect(ok.status).toBe(302)
+    expect(ok.headers.get('location')).toBe('https://github.com/login/oauth/authorize?client_id=test')
+    expect(fetchMock.mock.calls[0][0].href).toBe('https://auth.example.co/auth/v1/authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.example%2Flogin')
+
+    fetchMock.mockClear()
+    const google = await app.request('https://api.example.com/private/console/auth/authorize?provider=google')
+    expect(google.status).toBe(400)
+    expect(await google.json()).toEqual({ error: 'unsupported_oauth_provider' })
+
+    const missing = await app.request('https://api.example.com/private/console/auth/authorize')
+    expect(missing.status).toBe(400)
+
+    const post = await app.request('https://api.example.com/private/console/auth/authorize?provider=github', { method: 'POST' })
+    expect(post.status).toBe(405)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('never relays admin or unknown endpoints', async () => {
     for (const path of ['admin/users', 'admin/generate_link', 'invite', '../rest/v1/users', 'factors/x/y/z', '']) {
       const response = await app.request(`https://api.example.com/private/console/auth/${path}`, { method: 'POST' })

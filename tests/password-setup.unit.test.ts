@@ -1,0 +1,102 @@
+import type { User } from '../src/services/consoleClient'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  dismissPasswordSetupPrompt,
+  isPasswordSetupPromptDismissed,
+  needsPasswordSetup,
+  PASSWORD_RULES_ATTR,
+  savePasswordToBrowserManager,
+} from '../src/utils/passwordSetup'
+
+function makeUser(overrides: Partial<User> = {}): User {
+  return {
+    id: 'user-1',
+    aud: 'authenticated',
+    email: 'dev@example.com',
+    created_at: '2026-01-01T00:00:00Z',
+    app_metadata: {},
+    user_metadata: {},
+    ...overrides,
+  }
+}
+
+describe('passwordSetup helpers', () => {
+  const storageMap = new Map<string, string>()
+
+  beforeEach(() => {
+    storageMap.clear()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => { storageMap.set(key, value) },
+      removeItem: (key: string) => { storageMap.delete(key) },
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('detects passwordless and GitHub OAuth accounts that have not yet set a password', () => {
+    expect(needsPasswordSetup(null)).toBe(false)
+    expect(needsPasswordSetup(undefined)).toBe(false)
+    expect(needsPasswordSetup(makeUser({ app_metadata: { provider: 'email', providers: ['email'] } }))).toBe(false)
+
+    // Passwordless signup
+    expect(needsPasswordSetup(makeUser({ user_metadata: { signup_auth_method: 'passwordless' } }))).toBe(true)
+
+    // GitHub OAuth via app_metadata.provider
+    expect(needsPasswordSetup(makeUser({ app_metadata: { provider: 'github', providers: ['github'] } }))).toBe(true)
+
+    // GitHub OAuth via identities without email identity
+    expect(needsPasswordSetup(makeUser({ identities: [{ provider: 'github' }] }))).toBe(true)
+
+    // Once password_set_at is recorded, never prompt again
+    expect(needsPasswordSetup(makeUser({
+      app_metadata: { provider: 'github', providers: ['github'] },
+      user_metadata: { signup_auth_method: 'passwordless', password_set_at: '2026-12-10T19:00:00Z' },
+    }))).toBe(false)
+  })
+
+  it('persists prompt dismissal per user ID in localStorage', () => {
+    expect(isPasswordSetupPromptDismissed('user-1')).toBe(false)
+    dismissPasswordSetupPrompt('user-1')
+    expect(isPasswordSetupPromptDismissed('user-1')).toBe(true)
+    expect(isPasswordSetupPromptDismissed('user-2')).toBe(false)
+  })
+
+  it('stores credentials in the browser PasswordCredential manager when available', async () => {
+    const store = vi.fn(async () => {})
+    const constructed: Array<{ id: string, password: string }> = []
+    class FakePasswordCredential {
+      id: string
+      password: string
+      constructor(data: { id: string, password: string }) {
+        this.id = data.id
+        this.password = data.password
+        constructed.push(data)
+      }
+    }
+    vi.stubGlobal('PasswordCredential', FakePasswordCredential)
+    vi.stubGlobal('navigator', { credentials: { store } })
+
+    const saved = await savePasswordToBrowserManager('  dev@example.com ', 'StrongPass123!')
+    expect(saved).toBe(true)
+    expect(constructed).toEqual([{ id: 'dev@example.com', password: 'StrongPass123!' }])
+    expect(store).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails safely without throwing when Credential Management API is unavailable or rejects', async () => {
+    vi.stubGlobal('PasswordCredential', undefined)
+    expect(await savePasswordToBrowserManager('dev@example.com', 'StrongPass123!')).toBe(false)
+
+    class ThrowingCredential {
+      constructor() {
+        throw new Error('blocked')
+      }
+    }
+    vi.stubGlobal('PasswordCredential', ThrowingCredential)
+    vi.stubGlobal('navigator', { credentials: { store: vi.fn() } })
+    expect(await savePasswordToBrowserManager('dev@example.com', 'StrongPass123!')).toBe(false)
+    expect(PASSWORD_RULES_ATTR).toContain('minlength: 6')
+  })
+})

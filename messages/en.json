@@ -5064,5 +5064,18 @@
   "nav-collapse-section": "Collapse {section}",
   "breadcrumb-switch-label": "Switch {label}",
   "breadcrumb-filter-placeholder": "Filter...",
-  "no-matching-results": "No matching results"
+  "no-matching-results": "No matching results",
+  "register-passwordless-hint": "No password needed — sign in anytime with a 1-click email link, or set a password later in Settings.",
+  "register-use-password": "Sign up with a password instead",
+  "register-use-passwordless": "Sign up without a password (faster)",
+  "login-or": "or",
+  "passwordless-account-notice": "You created this account without a password. Set one below anytime, or send yourself a password setup link by email.",
+  "passwordless-send-setup-link": "Email me a password setup link",
+  "passwordless-setup-link-sent": "We sent a password setup link to your email.",
+  "passwordless-set-password-heading": "Set a password",
+  "continue-with-github": "Continue with GitHub",
+  "password-setup-prompt-title": "Set a password for your account",
+  "password-setup-prompt-description": "Set a password so you can always log in with email and password, and save it in your password manager.",
+  "password-setup-open-page": "Open setup page",
+  "dismiss": "Dismiss"
 }

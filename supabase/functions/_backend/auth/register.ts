@@ -20,9 +20,51 @@ const DEFAULT_PASSWORD_POLICY = {
   require_special: true,
 }
 
+const PASSWORDLESS_LOWER = 'abcdefghijklmnopqrstuvwxyz'
+const PASSWORDLESS_UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+const PASSWORDLESS_DIGITS = '0123456789'
+const PASSWORDLESS_SPECIAL = '!@#$%^&*-_=+?'
+const PASSWORDLESS_ALL = PASSWORDLESS_LOWER + PASSWORDLESS_UPPER + PASSWORDLESS_DIGITS + PASSWORDLESS_SPECIAL
+const PASSWORDLESS_LENGTH = 32
+
+function randomCharFrom(alphabet: string): string {
+  const limit = 256 - (256 % alphabet.length)
+  const buf = new Uint8Array(1)
+  while (true) {
+    crypto.getRandomValues(buf)
+    if (buf[0] < limit)
+      return alphabet[buf[0] % alphabet.length]
+  }
+}
+
+/**
+ * Generates a high-entropy internal password for passwordless signups so the
+ * auth provider creates an immediate session while the user signs in via email
+ * magic links (or sets their own password later in Account Settings).
+ */
+export function generatePasswordlessInternalPassword(): string {
+  const chars: string[] = [
+    randomCharFrom(PASSWORDLESS_LOWER),
+    randomCharFrom(PASSWORDLESS_UPPER),
+    randomCharFrom(PASSWORDLESS_DIGITS),
+    randomCharFrom(PASSWORDLESS_SPECIAL),
+  ]
+  while (chars.length < PASSWORDLESS_LENGTH) {
+    chars.push(randomCharFrom(PASSWORDLESS_ALL))
+  }
+  const rand = new Uint32Array(chars.length)
+  crypto.getRandomValues(rand)
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = rand[i] % (i + 1)
+    ;[chars[i], chars[j]] = [chars[j], chars[i]]
+  }
+  return chars.join('')
+}
+
 const registerSchema = z.object({
   email: z.string().trim().pipe(z.email().max(320)),
-  password: z.string(),
+  password: z.string().optional(),
+  passwordless: z.boolean().optional(),
   first_name: z.string().trim().min(1).optional(),
   last_name: z.string().trim().min(1).optional(),
   ref: z.string().trim().min(1).optional(),
@@ -110,13 +152,18 @@ app.post('/', async (c) => {
     return simpleErrorWithStatus(c, 422, 'captcha_failed', 'Captcha verification failed')
   }
 
-  const passwordPolicyErrors = getPasswordPolicyValidationErrors(body.password, DEFAULT_PASSWORD_POLICY)
-  if (passwordPolicyErrors.length > 0 || !/[a-z]/.test(body.password)) {
-    return simpleErrorWithStatus(c, 400, 'invalid_request', 'Invalid registration request', {
-      errors: passwordPolicyErrors.length > 0
-        ? passwordPolicyErrors
-        : ['Password must contain at least one lowercase letter'],
-    })
+  const isPasswordless = body.password === undefined
+  const effectivePassword = isPasswordless ? generatePasswordlessInternalPassword() : body.password!
+
+  if (!isPasswordless) {
+    const passwordPolicyErrors = getPasswordPolicyValidationErrors(effectivePassword, DEFAULT_PASSWORD_POLICY)
+    if (passwordPolicyErrors.length > 0 || !/[a-z]/.test(effectivePassword)) {
+      return simpleErrorWithStatus(c, 400, 'invalid_request', 'Invalid registration request', {
+        errors: passwordPolicyErrors.length > 0
+          ? passwordPolicyErrors
+          : ['Password must contain at least one lowercase letter'],
+      })
+    }
   }
 
   const { data: notDeleted, error: deletedCheckError } = await checkRegistrationEmail(c, normalizedEmail)
@@ -151,10 +198,12 @@ app.post('/', async (c) => {
     userMetadata.registration_os = body.registration_os
   if (body.registration_browser)
     userMetadata.registration_browser = body.registration_browser
+  if (isPasswordless)
+    userMetadata.signup_auth_method = 'passwordless'
 
   const { data: signupData, error: signupError } = await gotrueAuth(c, { forwardClientIp: true }).signUp({
     email: normalizedEmail,
-    password: body.password,
+    password: effectivePassword,
     options: {
       ...(captchaSecret.length > 0 && body.captcha_token
         ? { captchaToken: body.captcha_token }
@@ -258,5 +307,6 @@ app.post('/', async (c) => {
       access_token: accessToken,
       refresh_token: refreshToken,
     },
+    ...(isPasswordless ? { passwordless: true } : {}),
   })
 })

@@ -15,11 +15,14 @@ import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
+import { needsPasswordSetup, PASSWORD_RULES_ATTR, savePasswordToBrowserManager } from '~/utils/passwordSetup'
 import { safeResetTurnstile } from '~/utils/turnstile'
 // tabs handled by settings layout
 
 const isLoading = ref(false)
 const isVerifying = ref(false)
+const isSendingSetupLink = ref(false)
+const setupLinkSent = ref(false)
 const dialogStore = useDialogV2Store()
 const displayStore = useDisplayStore()
 const capgo = useConsole()
@@ -37,6 +40,9 @@ function resetCaptcha() {
   turnstileToken.value = ''
 }
 displayStore.NavTitle = t('password')
+
+// Check if user signed up passwordless or via GitHub OAuth (no user-chosen password yet)
+const isPasswordlessAccount = computed(() => needsPasswordSetup(mainStore.auth))
 
 // Check if user needs to verify password for current org
 const needsPasswordVerification = computed(() => {
@@ -91,7 +97,9 @@ const currentPasswordInput = ref('')
 const newPassword = ref('')
 const passwordConfirm = ref('')
 const changeFormErrors = ref<string[]>([])
-const currentPasswordErrors = computed(() => validateField(currentPasswordInput.value, [rules.required(t('current-password'))]))
+const currentPasswordErrors = computed(() => (isPasswordlessAccount.value
+  ? []
+  : validateField(currentPasswordInput.value, [rules.required(t('current-password'))])))
 const newPasswordErrors = computed(() => validateField(newPassword.value, passwordRules.value))
 const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value, [
   rules.required(t('password-confirmatio')),
@@ -298,11 +306,48 @@ function reportPasswordUpdateError(message: string) {
   toast.error(message)
 }
 
-async function updatePasswordWithCurrent(password: string, currentPassword: string) {
+async function updatePasswordWithCurrent(password: string, currentPassword?: string) {
+  const passwordSetAt = new Date().toISOString()
+  if (isPasswordlessAccount.value && !currentPassword) {
+    return capgo.auth.updateUser({
+      password,
+      data: {
+        signup_auth_method: 'password',
+        password_set_at: passwordSetAt,
+      },
+    })
+  }
   return capgo.auth.updateUser({
     password,
     current_password: currentPassword,
+    data: {
+      password_set_at: passwordSetAt,
+    },
   })
+}
+
+async function sendPasswordSetupEmail() {
+  const email = mainStore.user?.email ?? mainStore.auth?.email
+  if (!email || isSendingSetupLink.value)
+    return
+  isSendingSetupLink.value = true
+  setupLinkSent.value = false
+  try {
+    const { error } = await capgo.auth.resetPasswordForEmail(email, {
+      redirectTo: `${window.location.origin}/forgot_password?step=2`,
+      ...(turnstileToken.value ? { captchaToken: turnstileToken.value } : {}),
+    })
+    resetCaptcha()
+    if (error) {
+      reportPasswordUpdateError(error.message || t('account-password-error'))
+      return
+    }
+    setupLinkSent.value = true
+    toast.success(t('passwordless-setup-link-sent'))
+  }
+  finally {
+    isSendingSetupLink.value = false
+  }
 }
 
 async function onChangeSubmit() {
@@ -325,17 +370,22 @@ async function submit(form: { current_password: string, password: string, passwo
       return
 
     // Auth may require current_password and/or a fresh session (reauthentication).
-    let { error: updateError } = await updatePasswordWithCurrent(form.password, form.current_password)
+    let { data: updatedData, error: updateError } = await updatePasswordWithCurrent(form.password, form.current_password)
 
-    if (updateError?.code === 'reauthentication_needed' || updateError?.code === 'reauthentication_not_valid') {
+    if (!isPasswordlessAccount.value && (updateError?.code === 'reauthentication_needed' || updateError?.code === 'reauthentication_not_valid')) {
       const refreshed = await refreshSessionWithCurrentPassword(form.current_password)
       if (!refreshed)
         return
       const retry = await updatePasswordWithCurrent(form.password, form.current_password)
+      updatedData = retry.data
       updateError = retry.error
     }
 
     if (updateError) {
+      if (isPasswordlessAccount.value && (updateError.code === 'current_password_required' || updateError.code === 'reauthentication_needed')) {
+        await sendPasswordSetupEmail()
+        return
+      }
       // Auth error codes from GoTrue user update (do not match on message text —
       // current_password_mismatch reuses the same message as current_password_required).
       if (updateError.code === 'current_password_required') {
@@ -352,6 +402,11 @@ async function submit(form: { current_password: string, password: string, passwo
       reportPasswordUpdateError(updateError.message || t('account-password-error'))
       return
     }
+
+    const email = mainStore.user?.email ?? mainStore.auth?.email ?? ''
+    await savePasswordToBrowserManager(email, form.password)
+    if (updatedData?.user)
+      mainStore.auth = updatedData.user
 
     resetCaptcha()
 
@@ -469,10 +524,32 @@ async function submit(form: { current_password: string, password: string, passwo
       </div>
 
       <!-- Change Password Section -->
-      <form id="change-pass" novalidate @submit.prevent="onChangeSubmit">
+      <form id="change-pass" method="post" autocomplete="on" novalidate @submit.prevent="onChangeSubmit">
         <!-- Panel body -->
         <div class="px-4 py-4 space-y-6 sm:px-0" :class="needsPasswordVerification ? 'md:pt-6' : 'md:py-0'">
-          <PageHeader :title="t('account-password-heading')" />
+          <PageHeader :title="isPasswordlessAccount ? t('passwordless-set-password-heading') : t('account-password-heading')" />
+          <div
+            v-if="isPasswordlessAccount"
+            data-test="passwordless-set-password-notice"
+            class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200 space-y-3"
+          >
+            <p>{{ t('passwordless-account-notice') }}</p>
+            <div class="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                data-test="passwordless-send-setup-link"
+                class="d-btn d-btn-outline d-btn-sm"
+                :disabled="isSendingSetupLink"
+                @click="sendPasswordSetupEmail"
+              >
+                <Spinner v-if="isSendingSetupLink" size="w-4 h-4" />
+                <span v-else>{{ t('passwordless-send-setup-link') }}</span>
+              </button>
+              <span v-if="setupLinkSent" role="status" class="text-xs text-emerald-600 dark:text-emerald-400">
+                {{ t('passwordless-setup-link-sent') }}
+              </span>
+            </div>
+          </div>
           <!-- Personal Info -->
           <section>
             <div class="mt-5 flex flex-col gap-4 sm:flex-row sm:flex-wrap">
@@ -485,9 +562,11 @@ async function submit(form: { current_password: string, password: string, passwo
                 :value="mainStore.user?.email ?? mainStore.auth?.email ?? ''"
                 readonly
                 tabindex="-1"
+                aria-hidden="true"
                 class="sr-only"
               >
               <FormField
+                v-if="!isPasswordlessAccount"
                 v-model="currentPasswordInput"
                 type="password"
                 name="current_password"
@@ -504,6 +583,7 @@ async function submit(form: { current_password: string, password: string, passwo
                 name="password"
                 :prefix-icon="IconPassword"
                 autocomplete="new-password"
+                :passwordrules="PASSWORD_RULES_ATTR"
                 outer-class="sm:w-1/2"
                 :label="t('password')"
                 :help="helpText"

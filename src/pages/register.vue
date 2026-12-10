@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconEmail from '~icons/oui/email'
 import IconPassword from '~icons/ph/key'
-import { authGhostButtonClass, authInlineLinkClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
+import { authGhostButtonClass, authInlineLinkClass, authPanelClass, authPrimaryButtonClass, authSecondaryButtonClass } from '~/components/auth/pageStyles'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
@@ -30,18 +30,21 @@ const {
 const isLoading = ref(false)
 const email = ref('')
 const password = ref('')
+const usePassword = ref(false)
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
 const emailErrors = computed(() => validateField(email.value, [rules.required(t('email'), { trim: true }), rules.email()]))
-const passwordErrors = computed(() => validateField(password.value, [
-  rules.required(t('password')),
-  rules.length(t('password'), 6),
-  rules.containsAlpha(t('password')),
-  rules.containsUppercase(t('password')),
-  rules.containsLowercase(t('password')),
-  rules.containsNumeric(t('password')),
-  rules.containsSymbol(t('password')),
-]))
+const passwordErrors = computed(() => (usePassword.value
+  ? validateField(password.value, [
+      rules.required(t('password')),
+      rules.length(t('password'), 6),
+      rules.containsAlpha(t('password')),
+      rules.containsUppercase(t('password')),
+      rules.containsLowercase(t('password')),
+      rules.containsNumeric(t('password')),
+      rules.containsSymbol(t('password')),
+    ])
+  : []))
 
 if (window.location.host === 'console.capgo.app') {
   // do not allow to register on webapp on production
@@ -66,7 +69,7 @@ async function registerErrorMessage(error: unknown): Promise<string> {
   return t((code && REGISTER_ERROR_KEYS[code]) || 'register-failed')
 }
 
-async function submit(form: { password: string, email: string }) {
+async function submit(form: { password?: string, email: string }) {
   if (isLoading.value)
     return
   if (shouldBlockForCaptcha()) {
@@ -105,12 +108,35 @@ async function submit(form: { password: string, email: string }) {
   }
 }
 
+function signInWithGitHub() {
+  if (isLoading.value)
+    return
+  isLoading.value = true
+  const redirectUrl = new URL('/login', globalThis.location.origin)
+  redirectUrl.searchParams.set('to', '/dashboard')
+  void capgo.auth.signInWithOAuth({
+    provider: 'github',
+    options: { redirectTo: redirectUrl.toString() },
+  })
+}
+
+function togglePasswordMode() {
+  usePassword.value = !usePassword.value
+  submitted.value = false
+  formErrors.value = []
+  if (!usePassword.value)
+    password.value = ''
+}
+
 function onSubmit() {
   submitted.value = true
   formErrors.value = []
   if (emailErrors.value.length || passwordErrors.value.length)
     return
-  return submit({ email: email.value.trim(), password: password.value })
+  return submit({
+    email: email.value.trim(),
+    ...(usePassword.value ? { password: password.value } : {}),
+  })
 }
 </script>
 
@@ -148,7 +174,7 @@ function onSubmit() {
           />
         </div>
 
-        <div class="md:col-span-2">
+        <div v-if="usePassword" class="md:col-span-2">
           <FormField
             v-model="password"
             type="password"
@@ -162,6 +188,21 @@ function onSubmit() {
             :submitted="submitted"
             outer-class="mb-0!"
           />
+        </div>
+
+        <div class="md:col-span-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <p v-if="!usePassword" data-test="register-passwordless-hint">
+            {{ t('register-passwordless-hint') }}
+          </p>
+          <button
+            type="button"
+            data-test="toggle-password-signup"
+            :class="authInlineLinkClass"
+            class="text-xs!"
+            @click="togglePasswordMode"
+          >
+            {{ usePassword ? t('register-use-passwordless') : t('register-use-password') }}
+          </button>
         </div>
 
         <p v-if="shouldBlockForCaptcha()" role="status" class="md:col-span-2 text-sm text-slate-600 dark:text-slate-300" data-test="register-captcha-verifying">
@@ -188,6 +229,32 @@ function onSubmit() {
           >
             <span v-if="!isLoading">{{ t('register-next') }}</span>
             <Spinner v-else size="w-5 h-5" color="fill-gray-100 text-white/70" />
+          </button>
+        </div>
+
+        <div class="md:col-span-2 flex items-center gap-3 text-xs text-slate-400 dark:text-slate-500">
+          <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+          <span>{{ t('login-or') }}</span>
+          <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+        </div>
+
+        <div class="md:col-span-2">
+          <button
+            type="button"
+            data-test="register-github"
+            :disabled="isLoading"
+            :class="authSecondaryButtonClass"
+            class="gap-2"
+            @click="signInWithGitHub"
+          >
+            <svg class="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                fill-rule="evenodd"
+                clip-rule="evenodd"
+                d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
+              />
+            </svg>
+            <span>{{ t('continue-with-github') }}</span>
           </button>
         </div>
 

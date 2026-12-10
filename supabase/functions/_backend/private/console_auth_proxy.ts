@@ -20,6 +20,7 @@ const HOSTED_ALLOWED_PATHS = [
   /^recover$/,
   /^reauthenticate$/,
   /^sso$/,
+  /^authorize$/,
   /^factors$/,
   /^factors\/[\w-]+$/,
   /^factors\/[\w-]+\/(?:challenge|verify)$/,
@@ -214,6 +215,14 @@ app.all('/*', async (c) => {
   const path = consoleAuthPath(c.req.path, !!goTrue)
   if (!path)
     return quickError(404, 'unsupported_auth_endpoint', 'Unsupported auth endpoint')
+  const requestSearch = new URL(c.req.url).searchParams
+  // Only GitHub OAuth is enabled for social sign-in/sign-up.
+  if (path === 'authorize') {
+    if (c.req.method !== 'GET')
+      return quickError(405, 'method_not_allowed', 'Method not allowed')
+    if ((requestSearch.get('provider') ?? '').toLowerCase() !== 'github')
+      return quickError(400, 'unsupported_oauth_provider', 'Only GitHub OAuth is supported')
+  }
   const upstream = new URL(goTrue ? `https://gotrue/${path}` : `${trimTrailingSlashes(getEnv(c, 'SUPABASE_URL'))}/auth/v1/${path}`)
   upstream.search = new URL(c.req.url).search
 

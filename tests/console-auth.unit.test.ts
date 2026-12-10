@@ -227,6 +227,13 @@ describe('console auth client', () => {
     const sso = await auth.signInWithSSO({ domain: 'example.com', options: { redirectTo: 'https://console.example/sso-callback', skipBrowserRedirect: true } })
     expect(sso.data?.url).toBe('https://idp.example/saml')
     expect(lastCall().body).toEqual({ domain: 'example.com', redirect_to: 'https://console.example/sso-callback', skip_http_redirect: true })
+
+    const oauth = await auth.signInWithOAuth({ provider: 'github', options: { redirectTo: 'https://console.example/login?to=/dashboard', skipBrowserRedirect: true } })
+    expect(oauth.error).toBeNull()
+    expect(oauth.data).toEqual({
+      provider: 'github',
+      url: `${BASE}/private/console/auth/authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.example%2Flogin%3Fto%3D%2Fdashboard`,
+    })
     auth.dispose()
   })
 })

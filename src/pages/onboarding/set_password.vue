@@ -8,10 +8,13 @@ import { authGhostButtonClass, authPanelClass, authPrimaryButtonClass } from '~/
 import FormField from '~/components/forms/FormField.vue'
 import { useConsole } from '~/services/console'
 import { openSupport } from '~/services/support'
+import { useMainStore } from '~/stores/main'
 import { rules, validateField } from '~/utils/formValidation'
+import { PASSWORD_RULES_ATTR, savePasswordToBrowserManager } from '~/utils/passwordSetup'
 
 const isLoading = ref(false)
 const capgo = useConsole()
+const main = useMainStore()
 
 const { t } = useI18n()
 
@@ -20,8 +23,10 @@ const route = useRoute('/onboarding/set_password')
 
 const password = ref('')
 const passwordConfirm = ref('')
+const sessionEmail = ref('')
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
+const userEmail = computed(() => sessionEmail.value || main.user?.email || main.auth?.email || '')
 // The previous `contain_*` rule names were never recognized by the validator, so only length is enforced.
 const passwordErrors = computed(() => validateField(password.value, [rules.required(t('password')), rules.length(t('password'), 6)]))
 const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value, [
@@ -30,24 +35,37 @@ const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value
 ]))
 
 async function signInUser() {
-  if (!route.hash) {
-    router.push('/login')
+  const hash = route.hash || ''
+  if (hash) {
+    const queryString = hash.replace('#', '')
+    const urlParams = new URLSearchParams(queryString)
+    const refresh_token = urlParams.get('refresh_token')
+    if (refresh_token) {
+      const { data: refreshed, error: refreshError } = await capgo.auth.refreshSession({
+        refresh_token,
+      })
+      if (refreshError) {
+        console.error('Failed to refresh password reset session', refreshError)
+        formErrors.value = [refreshError.message || t('account-password-error')]
+        return
+      }
+      if (refreshed.user) {
+        main.auth = refreshed.user
+        sessionEmail.value = refreshed.user.email ?? ''
+      }
+      return
+    }
+  }
+
+  // Also support already-signed-in users (e.g. passwordless or GitHub OAuth signups setting a password).
+  const { data: sessionData } = await capgo.auth.getSession()
+  if (sessionData?.session?.user) {
+    main.auth = sessionData.session.user
+    sessionEmail.value = sessionData.session.user.email ?? ''
     return
   }
-  const queryString = route.hash.replace('#', '')
-  const urlParams = new URLSearchParams(queryString)
-  const refresh_token = urlParams.get('refresh_token')
-  if (!refresh_token) {
-    router.push('/login')
-    return
-  }
-  const { error: refreshError } = await capgo.auth.refreshSession({
-    refresh_token: refresh_token ?? '',
-  })
-  if (refreshError) {
-    console.error('Failed to refresh password reset session', refreshError)
-    formErrors.value = [refreshError.message || t('account-password-error')]
-  }
+
+  router.push('/login')
 }
 
 async function submit(form: { password: string }) {
@@ -55,10 +73,33 @@ async function submit(form: { password: string }) {
     return
   isLoading.value = true
   try {
-    const { error: updateError } = await capgo.auth.updateUser({ password: form.password })
+    const passwordSetAt = new Date().toISOString()
+    const { data, error: updateError } = await capgo.auth.updateUser({
+      password: form.password,
+      data: {
+        signup_auth_method: 'password',
+        password_set_at: passwordSetAt,
+      },
+    })
     if (updateError) {
       formErrors.value = [updateError.message || t('account-password-error')]
       return
+    }
+
+    await savePasswordToBrowserManager(userEmail.value, form.password)
+
+    if (data?.user) {
+      main.auth = data.user
+    }
+    else if (main.auth) {
+      main.auth = {
+        ...main.auth,
+        user_metadata: {
+          ...main.auth.user_metadata,
+          signup_auth_method: 'password',
+          password_set_at: passwordSetAt,
+        },
+      }
     }
 
     // Best-effort: password already changed; do not block the redirect if revoking other sessions fails.
@@ -101,8 +142,18 @@ watchEffect(async () => {
     :card-title="t('password-heading')"
     :card-description="t('enter-your-new-passw')"
   >
-    <form id="set-password" novalidate @submit.prevent="onSubmit">
+    <form id="set-password" method="post" autocomplete="on" novalidate @submit.prevent="onSubmit">
       <div class="space-y-5 text-slate-500 dark:text-slate-300">
+        <input
+          type="email"
+          name="username"
+          autocomplete="username"
+          :value="userEmail"
+          readonly
+          class="sr-only"
+          tabindex="-1"
+          aria-hidden="true"
+        >
         <ul v-if="formErrors.length" role="alert" class="mb-1.5">
           <li v-for="error in formErrors" :key="error" class="text-xs text-red-600 dark:text-red-400">
             {{ error }}
@@ -114,6 +165,7 @@ watchEffect(async () => {
           name="password"
           :prefix-icon="IconPassword"
           autocomplete="new-password"
+          :passwordrules="PASSWORD_RULES_ATTR"
           enterkeyhint="send"
           :disabled="isLoading"
           :label="t('password')"
