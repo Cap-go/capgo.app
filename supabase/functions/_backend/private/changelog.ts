@@ -135,6 +135,35 @@ function partialReleases(raw: unknown[], source: ChangelogSource): ReleasesFetch
   }
 }
 
+const UNAVAILABLE_GITHUB_STATUSES = new Set([404, 410, 451])
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => {})
+}
+
+async function isGithubReleaseRateLimited(useAuth: boolean, response: Response): Promise<boolean> {
+  return useAuth ? await isGithubRateLimited(response) : response.status === 429
+}
+
+async function handleGithubRateLimitError(
+  c: Context,
+  source: ChangelogSource,
+  page: number,
+  useAuth: boolean,
+  response: Response,
+  raw: unknown[],
+): Promise<ReleasesFetchResult> {
+  if (useAuth)
+    logGithubReleaseFailure(c, source, page, true, response)
+  const retryAfterSeconds = useAuth
+    ? githubRetryAfterSeconds(response)
+    : (Number(response.headers.get('retry-after')) || 60)
+  await cancelResponseBody(response)
+  if (raw.length)
+    return partialReleases(raw, source)
+  throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds })
+}
+
 async function handleGithubReleasesError(
   c: Context,
   source: ChangelogSource,
@@ -150,28 +179,18 @@ async function handleGithubReleasesError(
     throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
   }
   const status = response.status
-  if (status === 404 || status === 410 || status === 451) {
-    await response.body?.cancel().catch(() => {})
+  if (UNAVAILABLE_GITHUB_STATUSES.has(status)) {
+    await cancelResponseBody(response)
     throw quickError(404, 'changelog_repo_not_found', 'No releases found for this product', { repo: source.repo })
   }
-  const rateLimited = (!useAuth && status === 429) || (useAuth && await isGithubRateLimited(response))
-  if (rateLimited) {
-    if (useAuth)
-      logGithubReleaseFailure(c, source, page, true, response)
-    const retryAfterSeconds = useAuth
-      ? githubRetryAfterSeconds(response)
-      : (Number(response.headers.get('retry-after')) || 60)
-    await response.body?.cancel().catch(() => {})
-    if (raw.length)
-      return partialReleases(raw, source)
-    throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds })
-  }
+  if (await isGithubReleaseRateLimited(useAuth, response))
+    return handleGithubRateLimitError(c, source, page, useAuth, response, raw)
   if (source.owner && status === 403) {
-    await response.body?.cancel().catch(() => {})
+    await cancelResponseBody(response)
     throw quickError(404, 'changelog_repo_not_found', 'No releases found for this product', { repo: source.repo })
   }
   logGithubReleaseFailure(c, source, page, useAuth, response)
-  await response.body?.cancel().catch(() => {})
+  await cancelResponseBody(response)
   if (raw.length)
     return partialReleases(raw, source)
   throw quickError(
