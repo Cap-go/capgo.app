@@ -88,7 +88,7 @@ const mobileTitle = computed(() => {
 <template>
   <header
     class="z-40 w-full shrink-0 border-b border-slate-200/90 bg-slate-100 dark:border-slate-800 dark:bg-slate-900 lg:border-slate-700/80 lg:bg-slate-800 lg:dark:border-slate-700/80 lg:dark:bg-slate-800"
-    :class="props.stickyMobile ? 'sticky top-0 pt-safe lg:relative lg:pt-0' : (props.nativeShell ? 'relative pt-safe' : 'relative')"
+    :class="props.stickyMobile ? 'sticky top-0 pt-safe lg:relative lg:pt-0' : (props.nativeShell ? 'relative pt-safe px-safe' : 'relative')"
   >
     <div
       class="px-2 sm:px-4 transition-[padding-inline] duration-500 ease-in-out motion-reduce:!transition-none"
