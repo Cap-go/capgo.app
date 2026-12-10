@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CodeSyncStatus } from '~/components/dashboard/CodeSyncSettings.vue'
 import type { Json } from '~/types/database.types'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -21,6 +21,7 @@ import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
+import { checkPermissions } from '~/services/permissions'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
@@ -50,34 +51,87 @@ const organizationStore = useOrganizationStore()
 const savedState = readMobileOnboardingState(main.user?.onboarding)
 const selectableOrganizations = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)))
 
-const initialOrgId = savedState.orgId && selectableOrganizations.value.some(org => org.gid === savedState.orgId)
-  ? savedState.orgId
-  : (selectableOrganizations.value[0]?.gid ?? null)
-const initialAppId = savedState.appId && initialOrgId ? savedState.appId : null
+const hasSavedApp = Boolean(
+  savedState.appId
+  && savedState.orgId
+  && selectableOrganizations.value.some(org => org.gid === savedState.orgId),
+)
 
 const screen = ref<MobileScreen>(savedState.path === 'vibe_coded' && !savedState.completedAt ? 'vibe_coded' : 'choice')
-const vibeStep = ref<VibeStep>(initialAppId ? 'github' : 'workspace')
+const vibeStep = ref<VibeStep>(hasSavedApp ? 'github' : 'workspace')
 const scrollSection = ref<HTMLElement | null>(null)
-
-watch([screen, vibeStep], async () => {
-  await nextTick()
-  scrollSection.value?.scrollTo({ top: 0 })
-})
 const isSending = ref(false)
 const isProvisioning = ref(false)
 const isOpeningApp = ref(false)
-const provisioningError = ref('')
+const isCheckingOrgs = ref(false)
 const repoOrAppInput = ref(savedState.repository ?? savedState.appName ?? '')
 const customAppIdInput = ref('')
 const editingAppId = ref(false)
 const hasEditedOrgName = ref(false)
 const orgNameInput = ref('')
-const vibeOrgId = ref<string | null>(initialOrgId)
-const vibeAppId = ref<string | null>(initialAppId)
+const vibeOrgId = ref<string | null>(hasSavedApp ? savedState.orgId : null)
+const vibeAppId = ref<string | null>(hasSavedApp ? savedState.appId : null)
 const vibeAppName = ref<string | null>(savedState.appName)
 const vibeRepository = ref<string>(savedState.repository ?? '')
 const codeSyncStatus = ref<CodeSyncStatus | null>(null)
 const hasVisitedMcp = ref(false)
+let orgCheckGeneration = 0
+let unmounted = false
+
+async function findEligibleOrganization(): Promise<string | null> {
+  const candidates = selectableOrganizations.value
+  if (candidates.length === 0)
+    return null
+  const ordered = savedState.orgId
+    ? [
+        ...candidates.filter(org => org.gid === savedState.orgId),
+        ...candidates.filter(org => org.gid !== savedState.orgId),
+      ]
+    : candidates
+  const checks = await Promise.all(
+    ordered.map(async org => ({
+      gid: org.gid,
+      allowed: await checkPermissions('org.create_app', { orgId: org.gid }).catch(() => false),
+    })),
+  )
+  return checks.find(entry => entry.allowed)?.gid ?? null
+}
+
+async function resolveReusableOrganization() {
+  if (vibeAppId.value)
+    return
+  const token = ++orgCheckGeneration
+  isCheckingOrgs.value = true
+  try {
+    const eligible = await findEligibleOrganization()
+    if (!unmounted && token === orgCheckGeneration && !vibeAppId.value)
+      vibeOrgId.value = eligible
+  }
+  finally {
+    if (!unmounted && token === orgCheckGeneration)
+      isCheckingOrgs.value = false
+  }
+}
+
+onMounted(() => {
+  void resolveReusableOrganization()
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+})
+
+watch(
+  () => selectableOrganizations.value.map(org => org.gid).join(','),
+  () => {
+    void resolveReusableOrganization()
+  },
+)
+
+watch([screen, vibeStep], async () => {
+  await nextTick()
+  scrollSection.value?.scrollTo({ top: 0 })
+})
 
 const email = computed(() => main.user?.email ?? main.auth?.email ?? '')
 const profileCompanyName = computed(() => readOnboardingCompanyName(main.user?.onboarding))
@@ -107,6 +161,7 @@ const effectiveAppId = computed(() => (editingAppId.value ? customAppIdInput.val
 const isEffectiveAppIdValid = computed(() => isValidAppId(effectiveAppId.value))
 const canCreateWorkspace = computed(() =>
   !isProvisioning.value
+  && !isCheckingOrgs.value
   && Boolean(derivedApp.value)
   && isEffectiveAppIdValid.value
   && (Boolean(vibeOrgId.value) || orgName.value.trim().length >= 3),
@@ -215,16 +270,19 @@ function toggleCustomAppId() {
 }
 
 async function ensureOrganizationForMobileVibe(): Promise<string | null> {
-  if (vibeOrgId.value)
-    return vibeOrgId.value
-  const existing = selectableOrganizations.value[0]
-  if (existing) {
-    vibeOrgId.value = existing.gid
-    organizationStore.setCurrentOrganization(existing.gid)
-    return existing.gid
+  const existingOrgId = vibeOrgId.value ?? await findEligibleOrganization()
+  if (existingOrgId && await checkPermissions('org.create_app', { orgId: existingOrgId }).catch(() => false)) {
+    vibeOrgId.value = existingOrgId
+    organizationStore.setCurrentOrganization(existingOrgId)
+    return existingOrgId
   }
+  vibeOrgId.value = null
 
   const name = orgName.value.trim()
+  if (name.length < 3) {
+    toast.error(t('cannot-create-org'))
+    return null
+  }
   const { data, error } = await invokeCapgoApi<{ id: string }>('organization', {
     method: 'POST',
     body: {
@@ -238,7 +296,7 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
   })
   if (error || !data?.id) {
     const code = await getCapgoApiErrorCode(error)
-    provisioningError.value = code === '23505' ? t('org-with-this-name-exists') : t('cannot-create-org')
+    toast.error(code === '23505' ? t('org-with-this-name-exists') : t('cannot-create-org'))
     return null
   }
 
@@ -287,10 +345,10 @@ async function createAppForMobileVibe(ownerOrgId: string) {
     if (result.reason === 'conflict') {
       editingAppId.value = true
       customAppIdInput.value = result.suggestions[0] ?? baseAppId
-      provisioningError.value = t('onboarding-mobile-vibe-appid-taken')
+      toast.error(t('onboarding-mobile-vibe-appid-taken'))
     }
     else {
-      provisioningError.value = result.message || t('onboarding-mobile-vibe-create-failed')
+      toast.error(result.message || t('onboarding-mobile-vibe-create-failed'))
     }
     return null
   }
@@ -302,7 +360,6 @@ async function setupWorkspaceAndApp() {
   if (!canCreateWorkspace.value)
     return
   isProvisioning.value = true
-  provisioningError.value = ''
   try {
     const ownerOrgId = await ensureOrganizationForMobileVibe()
     if (!ownerOrgId)
@@ -556,10 +613,6 @@ async function openCreatedApp() {
                 {{ t('onboarding-mobile-vibe-org-hint') }}
               </span>
             </label>
-
-            <output v-if="provisioningError" role="alert" class="block rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
-              {{ provisioningError }}
-            </output>
           </div>
 
           <div class="onboarding-details-actions flex flex-col gap-3 border-t border-slate-200 pt-4 max-sm:bg-white dark:border-white/15 max-sm:dark:bg-slate-900">

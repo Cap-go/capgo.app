@@ -12,6 +12,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   invokeCapgoApi: vi.fn(),
+  checkPermissions: vi.fn(),
   createOnboardingAppWithFallbackIds: vi.fn(),
   requestConsoleCaptchaFallbackEmail: vi.fn(),
   sendOnboardingEvent: vi.fn(),
@@ -84,6 +85,10 @@ vi.mock('~/services/consoleCaptchaFallback', () => ({
 
 vi.mock('~/services/onboardingTracking', () => ({
   sendOnboardingEvent: mocks.sendOnboardingEvent,
+}))
+
+vi.mock('~/services/permissions', () => ({
+  checkPermissions: mocks.checkPermissions,
 }))
 
 vi.mock('~/services/userOnboardingWriteQueue', () => ({
@@ -196,6 +201,7 @@ describe('OnboardingMobilePathChoice component', () => {
     mainState.user.onboarding = {}
     orgState.organizations = []
     orgState.currentOrganization = null
+    mocks.checkPermissions.mockResolvedValue(true)
     mocks.replaceUserOnboardingWithRetry.mockImplementation(async (_uid, current, update) => ({
       status: 'persisted',
       onboarding: update(current),
@@ -326,5 +332,38 @@ describe('OnboardingMobilePathChoice component', () => {
       org_id: 'org-123',
       app_id: 'com.acme.pocketapp',
     })
+  })
+
+  it('does not reuse an existing org without org.create_app and reports failures via toast', async () => {
+    orgState.organizations = [{ gid: 'org-member-only', name: 'Readonly Team' }]
+    mocks.checkPermissions.mockResolvedValue(false)
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'organization' && opts?.method === 'POST')
+        return { data: null, error: new Error('boom') }
+      return { data: null, error: null }
+    })
+
+    const container = mountComponent()
+    await flush()
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    // Workspace input stays visible because the existing org lacks org.create_app.
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-input"]')).not.toBeNull()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'acme/pocket-app'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    expect(mocks.checkPermissions).toHaveBeenCalledWith('org.create_app', { orgId: 'org-member-only' })
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledWith('organization', expect.objectContaining({ method: 'POST' }))
+    expect(mocks.toastError).toHaveBeenCalledWith('cannot-create-org')
   })
 })
