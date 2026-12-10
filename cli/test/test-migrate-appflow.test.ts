@@ -7,6 +7,7 @@ import AdmZip from 'adm-zip'
 import { runMigrateAppflow } from '../src/migrate/appflow'
 import { detectAppflowProject } from '../src/migrate/detect'
 import { parseAppflowExport } from '../src/migrate/export-parser'
+import { maskTsJsCommentsPreserveStrings } from '../src/migrate/ts-scanner'
 
 const tempDirs: string[] = []
 
@@ -112,6 +113,97 @@ export default config;
     expect(detected.channel).toBe('staging')
     expect(detected.updateMethod).toBe('auto')
     expect(detected.maxVersions).toBe(2)
+  })
+
+  it('ignores line and block comments while preserving string URLs during static fallback detection', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'commented-ts-app',
+      dependencies: {
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }))
+    await writeFile(join(dir, 'capacitor.config.ts'), `
+import type { CapacitorConfig } from '@capacitor/cli';
+import { customHelper } from 'non-existent-local-helper-pkg';
+
+const apiBase = 'https://example.com/api'; // appId: 'com.example.inline-comment'
+const templateUrl = \`https://cdn.example.com/\${/* appId: 'com.example.tpl-comment' */ 'v1'} // keep-in-template\`;
+const docHint = "appId: 'com.example.in-string'";
+const _unused = customHelper(apiBase, templateUrl, docHint);
+
+// plugins: {
+//   LiveUpdates: {
+//     appId: 'commented-plugins-app',
+//     channel: 'commented-plugins-channel',
+//   },
+// },
+const config: CapacitorConfig = {
+  // appId: 'com.example.old',
+  /* appId: 'com.example.older', */
+  server: {
+    url: 'https://app.example.com/live',
+  },
+  appId: 'com.example.actual',
+  appName: 'Actual // App',
+  webDir: 'dist',
+  plugins: {
+    // CapacitorUpdater: {
+    //   appId: 'com.example.old',
+    // },
+    // LiveUpdates: {
+    //   appId: 'commented-live-app',
+    //   channel: 'commented-channel',
+    // },
+    LiveUpdates: {
+      /* appId: 'block-commented-live-app', */
+      // channel: 'line-commented-channel',
+      appId: 'actual-live-app',
+      channel: 'production',
+      autoUpdateMethod: 'background',
+      key: 'https://keys.example.com/live_update.pem',
+    },
+  },
+};
+
+export default config;
+`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.configFileKind).toBe('ts')
+    expect(detected.configParseMode).toBe('static')
+    expect(detected.appId).toBe('com.example.actual')
+    expect(detected.appName).toBe('Actual // App')
+    expect(detected.webDir).toBe('dist')
+    expect(detected.appflowAppId).toBe('actual-live-app')
+    expect(detected.channel).toBe('production')
+    expect(detected.updateMethod).toBe('background')
+    expect(detected.signingKeyPath).toBe('https://keys.example.com/live_update.pem')
+    expect(detected.hasExistingCapgoUpdaterConfig).toBe(false)
+
+    // Planner must target com.example.actual (not com.example.old) across generated commands
+    const migration = await runMigrateAppflow({ dir })
+    expect(migration.plan.capgoAppId).toBe('com.example.actual')
+    expect(migration.plan.suggestedUpdaterConfig.appId).toBeUndefined()
+    expect(migration.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add production com.example.actual --default',
+    ])
+    expect(migration.plan.ciCommands.bundleUpload).toContain('com.example.actual')
+    expect(migration.plan.ciCommands.bundleUpload).not.toContain('com.example.old')
+
+    // Verify scanner preserves strings/URLs/escapes/template expressions while masking comments
+    const scanned = maskTsJsCommentsPreserveStrings([
+      `const url = 'https://capgo.app/docs' // appId: 'com.example.old'`,
+      `const esc = 'it\\'s // still a string' /* appId: 'com.example.older' */`,
+      'const tpl = `https://a.test/${/* secret */ "ok"} // inside template`',
+    ].join('\n'))
+    expect(scanned).toContain(`'https://capgo.app/docs'`)
+    expect(scanned).toContain(`'it\\'s // still a string'`)
+    expect(scanned).toContain('`https://a.test/${')
+    expect(scanned).toContain('// inside template`')
+    expect(scanned).not.toContain('com.example.old')
+    expect(scanned).not.toContain('com.example.older')
+    expect(scanned).not.toContain('secret')
   })
 
   it('detects legacy cordova-plugin-ionic variables from package.json and config.xml', async () => {

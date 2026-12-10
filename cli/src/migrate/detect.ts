@@ -1,12 +1,13 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { loadConfigTarget } from '../config'
 import type {
   CapacitorConfigKind,
   DetectedAppflowProject,
   PackageDependencySection,
 } from './types'
+import { loadConfigTarget } from '../config'
+import { maskTsJsCommentsAndStrings, maskTsJsCommentsPreserveStrings } from './ts-scanner'
 
 const REMOVABLE_APPFLOW_PACKAGES = new Set([
   'cordova-plugin-ionic',
@@ -89,64 +90,88 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function extractBalancedBlock(source: string, keyPattern: RegExp): string | undefined {
-  const match = keyPattern.exec(source)
-  if (!match || match.index === undefined)
-    return undefined
-  const openIndex = source.indexOf('{', match.index + match[0].length - 1)
-  if (openIndex < 0)
-    return undefined
+interface BalancedBlockMatch {
+  openIndex: number
+  closeIndex: number
+  source: string
+  masked: string
+}
 
-  let depth = 0
-  let quote: string | null = null
-  let escaped = false
-  for (let i = openIndex; i < source.length; i++) {
-    const ch = source[i]
-    if (quote) {
-      if (escaped) {
-        escaped = false
+function extractBalancedBlock(
+  withoutComments: string,
+  masked: string,
+  keyPattern: RegExp,
+): BalancedBlockMatch | undefined {
+  const flags = keyPattern.flags.includes('g') ? keyPattern.flags : `${keyPattern.flags}g`
+  const pattern = new RegExp(keyPattern.source, flags)
+  let match = pattern.exec(withoutComments)
+  while (match) {
+    const openIndex = withoutComments.indexOf('{', match.index + match[0].length - 1)
+    if (openIndex >= 0 && masked[openIndex] === '{') {
+      let depth = 0
+      for (let i = openIndex; i < masked.length; i++) {
+        if (masked[i] === '{') {
+          depth += 1
+        }
+        else if (masked[i] === '}') {
+          depth -= 1
+          if (depth === 0) {
+            return {
+              openIndex,
+              closeIndex: i,
+              source: withoutComments.slice(openIndex, i + 1),
+              masked: masked.slice(openIndex, i + 1),
+            }
+          }
+        }
       }
-      else if (ch === '\\') {
-        escaped = true
-      }
-      else if (ch === quote) {
-        quote = null
-      }
-      continue
+      return undefined
     }
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      quote = ch
-      continue
-    }
-    if (ch === '{')
-      depth += 1
-    else if (ch === '}') {
-      depth -= 1
-      if (depth === 0)
-        return source.slice(openIndex, i + 1)
-    }
+    match = pattern.exec(withoutComments)
   }
   return undefined
 }
 
-function extractStringProp(source: string, propName: string): string | undefined {
-  const pattern = new RegExp(`(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(['"])([^'"\\n\\r]+)\\1`)
-  const match = pattern.exec(source)
-  return match?.[2]?.trim() || undefined
+function extractStringProp(withoutComments: string, masked: string, propName: string): string | undefined {
+  const pattern = new RegExp(
+    `(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(?:'((?:\\\\.|[^'\\\\\\n\\r])+)'|"((?:\\\\.|[^"\\\\\\n\\r])+)")`,
+    'g',
+  )
+  let match = pattern.exec(withoutComments)
+  while (match) {
+    const colonOffset = match.index + match[0].indexOf(':')
+    if (masked[colonOffset] === ':') {
+      const value = (match[1] ?? match[2])?.trim()
+      if (value)
+        return value
+    }
+    match = pattern.exec(withoutComments)
+  }
+  return undefined
 }
 
-function extractNumberProp(source: string, propName: string): number | undefined {
-  const pattern = new RegExp(`(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(\\d+(?:\\.\\d+)?)`)
-  const match = pattern.exec(source)
-  return match ? parseOptionalNumber(match[1]) : undefined
+function extractNumberProp(withoutComments: string, masked: string, propName: string): number | undefined {
+  const pattern = new RegExp(`(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(\\d+(?:\\.\\d+)?)`, 'g')
+  let match = pattern.exec(withoutComments)
+  while (match) {
+    const colonOffset = match.index + match[0].indexOf(':')
+    if (masked[colonOffset] === ':')
+      return parseOptionalNumber(match[1])
+    match = pattern.exec(withoutComments)
+  }
+  return undefined
 }
 
-function extractBooleanProp(source: string, propName: string): boolean | undefined {
-  const pattern = new RegExp(`(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(true|false)\\b`)
-  const match = pattern.exec(source)
-  if (!match)
-    return undefined
-  return match[1] === 'true'
+function extractBooleanProp(withoutComments: string, masked: string, propName: string): boolean | undefined {
+  const pattern = new RegExp(`(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(true|false)\\b`, 'g')
+  let match = pattern.exec(withoutComments)
+  while (match) {
+    const colonOffset = match.index + match[0].indexOf(':')
+    if (masked[colonOffset] === ':')
+      return match[1] === 'true'
+    match = pattern.exec(withoutComments)
+  }
+  return undefined
 }
 
 export interface StaticCapacitorConfigExtract {
@@ -158,51 +183,73 @@ export interface StaticCapacitorConfigExtract {
 }
 
 export function extractStaticCapacitorConfig(source: string): StaticCapacitorConfigExtract {
-  // Strip single-line and multi-line comments while preserving string literals roughly.
-  const withoutBlockComments = source.replace(/\/\*[\s\S]*?\*\//g, '')
-  const pluginsBlock = extractBalancedBlock(withoutBlockComments, /\bplugins\s*:\s*\{/)
-  const topLevelSource = pluginsBlock ? withoutBlockComments.replace(pluginsBlock, 'plugins: {}') : withoutBlockComments
+  // Mask single-line (`//`) and block (`/* ... */`) comments with spaces while
+  // preserving string/template literals (such as `https://...`) and exact offsets.
+  const withoutComments = maskTsJsCommentsPreserveStrings(source)
+  const masked = maskTsJsCommentsAndStrings(source)
+  const pluginsBlock = extractBalancedBlock(
+    withoutComments,
+    masked,
+    /(?:^|[\s,{])['"]?plugins['"]?\s*:\s*\{/,
+  )
+  const blankPluginsBody = pluginsBlock
+    ? `{${' '.repeat(Math.max(0, pluginsBlock.closeIndex - pluginsBlock.openIndex - 1))}}`
+    : ''
+  const topLevelSource = pluginsBlock
+    ? `${withoutComments.slice(0, pluginsBlock.openIndex)}${blankPluginsBody}${withoutComments.slice(pluginsBlock.closeIndex + 1)}`
+    : withoutComments
+  const topLevelMasked = pluginsBlock
+    ? `${masked.slice(0, pluginsBlock.openIndex)}${blankPluginsBody}${masked.slice(pluginsBlock.closeIndex + 1)}`
+    : masked
 
   const result: StaticCapacitorConfigExtract = {
-    appId: extractStringProp(topLevelSource, 'appId'),
-    appName: extractStringProp(topLevelSource, 'appName'),
-    webDir: extractStringProp(topLevelSource, 'webDir'),
+    appId: extractStringProp(topLevelSource, topLevelMasked, 'appId'),
+    appName: extractStringProp(topLevelSource, topLevelMasked, 'appName'),
+    webDir: extractStringProp(topLevelSource, topLevelMasked, 'webDir'),
   }
 
   if (pluginsBlock) {
-    const liveUpdatesBlock = extractBalancedBlock(pluginsBlock, /(?:['"]?LiveUpdates['"]?|['"]?IonicDeploy['"]?|['"]?Deploy['"]?)\s*:\s*\{/)
+    const liveUpdatesBlock = extractBalancedBlock(
+      pluginsBlock.source,
+      pluginsBlock.masked,
+      /(?:^|[\s,{])(?:['"]?LiveUpdates['"]?|['"]?IonicDeploy['"]?|['"]?Deploy['"]?)\s*:\s*\{/,
+    )
     if (liveUpdatesBlock) {
       const liveUpdates: Record<string, unknown> = {}
       for (const key of ['appId', 'channel', 'autoUpdateMethod', 'updateMethod', 'strategy', 'key']) {
-        const val = extractStringProp(liveUpdatesBlock, key)
+        const val = extractStringProp(liveUpdatesBlock.source, liveUpdatesBlock.masked, key)
         if (val !== undefined)
           liveUpdates[key] = val
       }
       for (const key of ['maxVersions', 'minBackgroundDuration']) {
-        const val = extractNumberProp(liveUpdatesBlock, key)
+        const val = extractNumberProp(liveUpdatesBlock.source, liveUpdatesBlock.masked, key)
         if (val !== undefined)
           liveUpdates[key] = val
       }
-      const enabled = extractBooleanProp(liveUpdatesBlock, 'enabled')
+      const enabled = extractBooleanProp(liveUpdatesBlock.source, liveUpdatesBlock.masked, 'enabled')
       if (enabled !== undefined)
         liveUpdates.enabled = enabled
       if (Object.keys(liveUpdates).length > 0)
         result.liveUpdates = liveUpdates
     }
 
-    const updaterBlock = extractBalancedBlock(pluginsBlock, /['"]?CapacitorUpdater['"]?\s*:\s*\{/)
+    const updaterBlock = extractBalancedBlock(
+      pluginsBlock.source,
+      pluginsBlock.masked,
+      /(?:^|[\s,{])['"]?CapacitorUpdater['"]?\s*:\s*\{/,
+    )
     if (updaterBlock) {
       const updater: Record<string, unknown> = {}
-      const appId = extractStringProp(updaterBlock, 'appId')
+      const appId = extractStringProp(updaterBlock.source, updaterBlock.masked, 'appId')
       if (appId !== undefined)
         updater.appId = appId
-      const autoUpdateBool = extractBooleanProp(updaterBlock, 'autoUpdate')
-      const autoUpdateStr = extractStringProp(updaterBlock, 'autoUpdate')
+      const autoUpdateBool = extractBooleanProp(updaterBlock.source, updaterBlock.masked, 'autoUpdate')
+      const autoUpdateStr = extractStringProp(updaterBlock.source, updaterBlock.masked, 'autoUpdate')
       if (autoUpdateBool !== undefined)
         updater.autoUpdate = autoUpdateBool
       else if (autoUpdateStr !== undefined)
         updater.autoUpdate = autoUpdateStr
-      const defaultChannel = extractStringProp(updaterBlock, 'defaultChannel')
+      const defaultChannel = extractStringProp(updaterBlock.source, updaterBlock.masked, 'defaultChannel')
       if (defaultChannel !== undefined)
         updater.defaultChannel = defaultChannel
       result.capacitorUpdater = updater
