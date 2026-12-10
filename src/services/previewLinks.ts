@@ -4,6 +4,7 @@ export interface ChannelPreviewLink {
   channelId?: number
   channelName: string
   payloadUrl?: string
+  previewBaseDomain?: string
 }
 
 export interface BundlePreviewLink {
@@ -11,6 +12,7 @@ export interface BundlePreviewLink {
   appId?: string
   versionId?: number
   payloadUrl?: string
+  previewBaseDomain?: string
 }
 
 export type PreviewDeepLink = ChannelPreviewLink | BundlePreviewLink
@@ -32,11 +34,26 @@ function parseUrl(value: string): URL | null {
   }
 }
 
+const PREVIEW_ENV_HOST_RE = /^console\.(dev|development|preprod|staging)\.capgo\.app$/i
+
 function isPublicCapgoPreviewHost(hostname: string) {
   const normalizedHostname = hostname.toLowerCase()
   return normalizedHostname === 'web.capgo.app'
     || normalizedHostname === 'console.capgo.app'
-    || /^console\.(?:dev|development|preprod|staging)\.capgo\.app$/.test(normalizedHostname)
+    || PREVIEW_ENV_HOST_RE.test(normalizedHostname)
+}
+
+function resolvePreviewBaseDomain(originOrHost?: string): string {
+  if (!originOrHost)
+    return 'capgo.app'
+
+  const parsed = parseUrl(originOrHost)
+  const hostname = (parsed ? parsed.hostname : originOrHost).toLowerCase()
+  const match = hostname.match(PREVIEW_ENV_HOST_RE)
+  if (match)
+    return `${match[1]}.capgo.app`
+
+  return 'capgo.app'
 }
 
 function isAllowedWebPreviewHost(hostname: string) {
@@ -228,6 +245,8 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
     return null
 
   const payloadUrl = getHttpUrlParam(url, 'url', 'payloadUrl')
+  const resolvedBaseDomain = url.protocol === 'https:' ? resolvePreviewBaseDomain(url.hostname) : 'capgo.app'
+  const previewBaseDomain = resolvedBaseDomain !== 'capgo.app' ? resolvedBaseDomain : undefined
   if (previewPath === BUNDLE_PREVIEW_PATH) {
     const parsedVersionId = parseSafeIntegerParam(url, ['versionId', 'bundleId'], { min: 0 })
     const appId = getTrimmedParam(url, 'appId', 'app')
@@ -238,6 +257,7 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
       type: 'bundle',
       appId,
       payloadUrl,
+      ...(previewBaseDomain ? { previewBaseDomain } : {}),
       versionId: parsedVersionId,
     }
   }
@@ -255,7 +275,29 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
     channelId,
     channelName,
     payloadUrl,
+    ...(previewBaseDomain ? { previewBaseDomain } : {}),
   }
+}
+
+const BARE_HOST_URL_RE = /^(?:localhost|[a-z\d-]+(?:\.[a-z\d-]+)+)(?::\d+)?(?:[/?#][^\s"'<>`]*)?$/i
+
+function isStandaloneSupportedUrl(value: string) {
+  if (!value || /\s/.test(value))
+    return false
+
+  const parsed = parseUrl(value)
+  if (parsed && (parsed.protocol === 'capgo:' || parsed.protocol === 'capacitor:' || parsed.protocol === 'https:' || parsed.protocol === 'http:'))
+    return true
+
+  if (BARE_HOST_URL_RE.test(value))
+    return parseUrl(`https://${value}`) !== null
+
+  return false
+}
+
+function matchBoundedUrl(value: string, pattern: RegExp) {
+  const match = value.match(pattern)
+  return match ? match[1] : null
 }
 
 /**
@@ -265,20 +307,28 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
  */
 export function normalizeScannedPreviewValue(value: string) {
   const trimmed = value.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
-  // A capgo:// link wins over any earlier https:// URL in the surrounding text.
-  // Match capacitor:// before https?:// so an embedded url=https://... query
-  // param inside a capacitor://localhost/preview/... link is not extracted instead.
-  const match = trimmed.match(/capgo:\/\/[^\s"'<>`]+/i)
-    ?? trimmed.match(/capacitor:\/\/[^\s"'<>`]+/i)
-    ?? trimmed.match(/https?:\/\/[^\s"'<>`]+/i)
-  if (!match)
+  // Keep complete standalone URLs (including scheme-less bare-host URLs and
+  // HTTP(S) URLs containing embedded query parameters) verbatim before
+  // attempting to extract a link from surrounding prose.
+  if (isStandaloneSupportedUrl(trimmed))
+    return trimmed
+
+  // A capgo:// link wins over any earlier https:// URL in surrounding prose.
+  // Match capacitor:// at a token boundary so an embedded query param like
+  // `?returnTo=capacitor://...` inside an HTTP URL is not mis-extracted.
+  const extracted = matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(capgo:\/\/[^\s"'<>`]+)/i)
+    ?? matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(capacitor:\/\/[^\s"'<>`]+)/i)
+    ?? matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(https?:\/\/[^\s"'<>`]+)/i)
+    ?? trimmed.match(/capgo:\/\/[^\s"'<>`]+/i)?.[0]
+    ?? trimmed.match(/https?:\/\/[^\s"'<>`]+/i)?.[0]
+  if (!extracted)
     return trimmed
   // A clean payload is kept verbatim: channel names may legitimately end in "."
-  if (match[0] === trimmed)
+  if (extracted === trimmed)
     return trimmed
 
   // Wrapped in text: drop sentence punctuation and closers that are not part of the URL.
-  let url = match[0]
+  let url = extracted
   for (;;) {
     const last = url[url.length - 1]
     if (last && '.,;:!?'.includes(last)) {

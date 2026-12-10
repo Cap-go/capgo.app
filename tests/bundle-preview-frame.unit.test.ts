@@ -144,4 +144,24 @@ describe('BundlePreviewFrame on Capacitor native', () => {
       query: { preview: expectedUrl },
     })
   })
+
+  it('uses the preprod preview origin on iOS preprod builds', async () => {
+    runtimeConfig.appUrl = 'https://console.preprod.capgo.app'
+    setLocationOrigin('capacitor://localhost')
+    const el = await mountFrame({
+      appId: 'com.example.app',
+      versionId: 12345,
+    })
+
+    const expectedUrl = 'https://console.preprod.capgo.app/preview/bundle?appId=com.example.app&versionId=12345'
+    expect(qrEncodedUrls).toContain(expectedUrl)
+
+    el.querySelector<HTMLButtonElement>('button')?.click()
+    await nextTick()
+
+    expect(routerPush).toHaveBeenCalledWith({
+      path: '/scan',
+      query: { preview: expectedUrl },
+    })
+  })
 })

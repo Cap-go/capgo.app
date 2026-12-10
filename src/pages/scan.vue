@@ -242,7 +242,8 @@ function previewPayloadUrlFromChannelLink(previewLink: Extract<PreviewDeepLink, 
 
   try {
     const subdomain = buildChannelPreviewSubdomain(previewLink.appId, previewLink.channelId)
-    return `https://${subdomain}.preview.capgo.app${PREVIEW_PAYLOAD_PATH}`
+    const baseDomain = previewLink.previewBaseDomain ?? 'capgo.app'
+    return `https://${subdomain}.preview.${baseDomain}${PREVIEW_PAYLOAD_PATH}`
   }
   catch {
     return ''
@@ -255,7 +256,8 @@ function previewPayloadUrlFromBundleLink(previewLink: Extract<PreviewDeepLink, {
 
   try {
     const subdomain = buildPreviewSubdomain(previewLink.appId, previewLink.versionId)
-    return `https://${subdomain}.preview.capgo.app${PREVIEW_PAYLOAD_PATH}`
+    const baseDomain = previewLink.previewBaseDomain ?? 'capgo.app'
+    return `https://${subdomain}.preview.${baseDomain}${PREVIEW_PAYLOAD_PATH}`
   }
   catch {
     return ''
