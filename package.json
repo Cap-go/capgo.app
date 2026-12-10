@@ -1,7 +1,7 @@
 {
   "name": "capgo-app",
   "type": "module",
-  "version": "27.0.1",
+  "version": "27.0.7",
   "private": true,
   "workspaces": [
     "cli",
@@ -376,7 +376,7 @@
     "cron-schedule": "^6.0.0",
     "dayjs": "1.11.21",
     "dompurify": "^3.4.12",
-    "drizzle-orm": "1.0.0-rc.4",
+    "drizzle-orm": "1.0.0-rc.6",
     "file-saver": "2.0.5",
     "gsap": "^3.15.0",
     "hono": "5.0.0",

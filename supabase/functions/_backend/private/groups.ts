@@ -63,7 +63,7 @@ async function canManageGroupRank(
   if (!principal)
     return false
 
-  const result = await drizzle.execute(sql`
+  const result = await drizzle.execute<{ allowed?: boolean }>(sql`
     SELECT public.principal_can_manage_group_rank(
       ${principal.principalType}::text,
       ${principal.principalId}::uuid,
@@ -71,7 +71,7 @@ async function canManageGroupRank(
     ) AS allowed
   `)
 
-  return (result.rows[0] as { allowed?: boolean } | undefined)?.allowed === true
+  return result.rows[0]?.allowed === true
 }
 
 async function canManageGroupRoles(

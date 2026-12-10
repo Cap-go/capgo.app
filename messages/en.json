@@ -2531,6 +2531,7 @@
   "contact-support": "Contact support",
   "not-logged-in": "Not logged in",
   "not-set": "Not set",
+  "no-notifications": "No notifications",
   "notifications": "Notifications",
   "notification-action-error": "Notification action failed",
   "notification-api-sends": "API sends",

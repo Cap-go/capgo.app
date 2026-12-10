@@ -440,7 +440,7 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     expect(APP_LOG_ACTION_SAMPLE_RATES.NoChannelOrOverride).toBe(APP_LOG_TELEMETRY_SAMPLE_RATE)
     expect(APP_LOG_ACTION_SAMPLE_RATES.webview_unhandled_rejection).toBe(APP_LOG_VOLUME_SAMPLE_RATE)
 
-    for (const action of ['get', 'set', 'set_next', 'reset', 'uninstall', 'download_0', 'download_complete', 'download_manifest_start', 'download_manifest_complete', 'download_zip_start', 'download_zip_complete', 'download_fail', 'set_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout', 'app_initialization_failure', 'customIdBlocked'])
+    for (const action of ['get', 'set', 'reset', 'download_complete', 'download_manifest_complete', 'download_zip_complete', 'download_fail', 'set_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout', 'app_initialization_failure', 'customIdBlocked'])
       expect((APP_LOG_ACTION_SAMPLE_RATES as Record<string, number>)[action]).toBeUndefined()
 
     for (let i = 0; i < 500; i++) {

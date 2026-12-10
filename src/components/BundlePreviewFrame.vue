@@ -8,9 +8,10 @@ import IconExternalLink from '~icons/lucide/external-link'
 import IconInfo from '~icons/lucide/info'
 import IconPlay from '~icons/lucide/play'
 import IconSmartphone from '~icons/lucide/smartphone'
-import { buildBundlePreviewDeepLink, buildChannelPreviewDeepLink } from '~/services/previewLinks'
+import { buildBundlePreviewDeepLink, buildChannelPreviewDeepLink, resolvePreviewLinkOrigin } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 import { buildPreviewQrCodeDataUrl } from '~/services/previewQrCode'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain } from '../../shared/preview-subdomain.ts'
 
 const props = withDefaults(defineProps<{
@@ -106,9 +107,27 @@ const browserPreviewHelp = computed(() => {
   return null
 })
 
+const configuredAppUrl = computed(() => getRuntimeConfig().appUrl)
+const previewLinkOrigin = computed(() => resolvePreviewLinkOrigin({
+  configuredAppUrl: configuredAppUrl.value,
+  isNativePlatform,
+  locationOrigin: globalThis.location.origin,
+}))
+
+// Self-hosted native builds have no hosted preview origin and cannot safely
+// infer a preview domain from arbitrary multi-part hostnames (e.g. *.co.uk),
+// so disable native preview & QR generation rather than targeting capgo.app
+// or an incorrectly derived domain.
+const isUnsupportedSelfHostedNative = computed(() => (
+  isNativePlatform && !previewLinkOrigin.value && !!configuredAppUrl.value
+))
+
 // Build the preview URL using a reversible preview subdomain format.
 const previewUrl = computed<string | null>(() => {
   try {
+    if (isUnsupportedSelfHostedNative.value)
+      return null
+
     const hasVersionId = typeof props.versionId === 'number'
     const hasChannelId = typeof props.channelId === 'number'
 
@@ -120,16 +139,25 @@ const previewUrl = computed<string | null>(() => {
     const subdomain = hasChannelId
       ? buildChannelPreviewSubdomain(props.appId, props.channelId as number)
       : buildPreviewSubdomain(props.appId, props.versionId as number)
-    // Extract base domain from current host, default to capgo.app for localhost
-    // Preserve environment segments (e.g., 'dev' in console.dev.capgo.app)
-    const hostname = globalThis.location.hostname
+    // Extract base domain from canonical preview origin or current host, default to capgo.app for localhost
+    // Preserve environment segments (e.g., 'dev' or 'preprod' in console.preprod.capgo.app)
+    let hostname = globalThis.location.hostname
+    if (previewLinkOrigin.value) {
+      try {
+        hostname = new URL(previewLinkOrigin.value).hostname
+      }
+      catch {
+        // Fall back to location.hostname when previewLinkOrigin is not a valid URL
+      }
+    }
     let baseDomain = 'capgo.app'
     if (hostname.includes('.') && hostname !== '127.0.0.1') {
       const hostParts = hostname.split('.')
-      // Check if hostname contains an env segment (dev, preprod, staging, etc.)
-      const envSegments = ['dev', 'preprod', 'staging']
+      // Check if hostname contains an env segment (dev, development, preprod, staging)
+      const envSegments = ['dev', 'development', 'preprod', 'staging']
       const hasEnvSegment = hostParts.length > 2 && envSegments.some(env => hostParts.includes(env))
-      baseDomain = hasEnvSegment ? hostParts.slice(-3).join('.') : hostParts.slice(-2).join('.')
+      const rawBaseDomain = hasEnvSegment ? hostParts.slice(-3).join('.') : hostParts.slice(-2).join('.')
+      baseDomain = rawBaseDomain === 'development.capgo.app' ? 'dev.capgo.app' : rawBaseDomain
     }
     return `https://${subdomain}.preview.${baseDomain}/`
   }
@@ -140,7 +168,11 @@ const previewUrl = computed<string | null>(() => {
 })
 
 const qrCodeUrl = computed<string | null>(() => {
-  if (!previewUrl.value)
+  // Without a trusted previewLinkOrigin (e.g. self-hosted web or native builds),
+  // emitting an instance-less `capgo://preview/...` link would make `/scan` fall
+  // back to production `capgo.app`, so disable QR generation while preserving
+  // browser preview on self-hosted web.
+  if (!previewUrl.value || !previewLinkOrigin.value)
     return null
 
   if (typeof props.channelId === 'number' && props.channelName) {
@@ -148,14 +180,14 @@ const qrCodeUrl = computed<string | null>(() => {
       appId: props.appId,
       channelId: props.channelId,
       channelName: props.channelName,
-      origin: globalThis.location.origin,
+      origin: previewLinkOrigin.value,
     })
   }
 
   if (typeof props.versionId === 'number') {
     return buildBundlePreviewDeepLink({
       appId: props.appId,
-      origin: globalThis.location.origin,
+      origin: previewLinkOrigin.value,
       versionId: props.versionId,
     })
   }

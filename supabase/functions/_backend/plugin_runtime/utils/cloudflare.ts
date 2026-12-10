@@ -5,9 +5,11 @@ import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice
 import type { SnippetEdgeStatsEnv } from './snippetEdgeReplay.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
-import { allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
+import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
+import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import {
   buildStatsInsightsCFQueries,
+  isAppLogDownloadStartAction,
   keepAppLogVolumeSample,
   mergeStatsInsightsDeviceCounts,
   resolveAppLogSampleRate,
@@ -243,6 +245,7 @@ export interface AppLogDimensions {
   plugin_version?: string | null
   channel?: VersionUsageChannel | null
   uncounted_failure?: boolean
+  force_unsampled?: boolean
 }
 
 function normalizeAppLogDimension(value: string | null | undefined, maxLength: number) {
@@ -275,6 +278,7 @@ export {
   APP_LOG_DROPPED_ACTIONS,
   APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   APP_LOG_TELEMETRY_SAMPLE_RATE,
+  APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLED_ACTIONS,
   appLogDeviceKept,
@@ -285,16 +289,42 @@ export {
   VERSION_USAGE_GET_SAMPLE_RATE,
 } from './appLogSampling.ts'
 
-export function trackLogsCF(c: Context, app_id: string, device_id: string, action: string, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
+function isAppLogSuppressed(action: string, appId: string, deviceId: string, versionName: string, attemptId?: string): boolean {
+  if (!keepAppLogVolumeSample(action, deviceId))
+    return true
+  if (action === 'download_manifest_file_fail')
+    return !allowManifestFileFailLog(appId, deviceId, versionName)
+  if (action === 'get')
+    return !allowAppLogGet(appId, deviceId, versionName)
+  if (isAppLogDownloadStartAction(action))
+    return !allowAppLogDownloadStart(appId, deviceId, versionName, attemptId)
+  return false
+}
+
+export async function trackLogsCF(
+  c: Context,
+  app_id: string,
+  device_id: string,
+  action: string,
+  version_name: string,
+  metadata?: StatsMetadata,
+  dimensions?: AppLogDimensions,
+) {
   if (!c.env.APP_LOG)
-    return Promise.resolve()
-  if (!keepAppLogVolumeSample(action, device_id))
-    return Promise.resolve()
-  if (action === 'download_manifest_file_fail' && !allowManifestFileFailLog(app_id, device_id, version_name))
-    return Promise.resolve()
+    return
+
+  let bypassedForDebug = Boolean(dimensions?.force_unsampled)
+  if (isAppLogSuppressed(action, app_id, device_id, version_name, metadata?.attempt_id)) {
+    if (!bypassedForDebug && !(await isAppLogDebugDevice(c, app_id, device_id)))
+      return
+    bypassedForDebug = true
+  }
 
   const durationMs = parseStatsDurationMs(metadata)
-  const sampleRate = resolveAppLogSampleRate(action)
+  // Only drop double2 scaling for rows that were bypassed by a debug lease:
+  // in-cohort devices keep their Horvitz-Thompson weight so APP_LOG_DEVICE_WEIGHT_SQL
+  // (min(double2) per device) does not undercount the cohort across the query window.
+  const sampleRate = bypassedForDebug ? 0 : resolveAppLogSampleRate(action)
   let doubles: number[] | null = null
   if (sampleRate > 0)
     doubles = [durationMs ?? 0, sampleRate]
@@ -305,8 +335,6 @@ export function trackLogsCF(c: Context, app_id: string, device_id: string, actio
     ...(doubles ? { doubles } : {}),
     indexes: [app_id],
   })
-
-  return Promise.resolve()
 }
 
 // app_log_external only feeds the global on-prem update total, so it is sampled

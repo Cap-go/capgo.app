@@ -76,39 +76,46 @@ describe('analytics engine write volume', () => {
     expect(writeDataPoint.mock.calls.every(([point]) => JSON.parse(point.blobs[3]).attempt_id === '1469')).toBe(true)
   })
 
-  it.each(['download_0', 'download_complete', 'download_fail', 'get', 'set'])('keeps %s in APP_LOG', async (action) => {
+  it.each(['download_complete', 'download_fail', 'get', 'set'])('keeps %s in APP_LOG', async (action) => {
     const { createStatsLogs } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
     const writeDataPoint = vi.fn()
     await createStatsLogs(createContext({ APP_LOG: { writeDataPoint } }), 'com.example.app', 'device-1', action as any, '1.0.0')
     expect(writeDataPoint).toHaveBeenCalledTimes(1)
   })
 
-  it('drops heartbeat logs and keeps nested device cohorts for 1-in-5, 1-in-10, and 1-in-20 sampled actions', async () => {
+  it('drops heartbeat logs and keeps nested device cohorts for 1-in-5, 1-in-10, 1-in-20, and 1-in-50 sampled actions', async () => {
     const {
       APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
       APP_LOG_TELEMETRY_SAMPLE_RATE,
+      APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
       APP_LOG_VOLUME_SAMPLE_RATE,
       appLogDeviceKept,
       trackLogsCF,
     } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG: { writeDataPoint } })
-    let kept20 = ''
+    let kept50 = ''
+    let kept20Only = ''
     let kept10Only = ''
     let kept5Only = ''
     let skipped = ''
-    for (let i = 0; i < 800 && (!kept20 || !kept10Only || !kept5Only || !skipped); i++) {
+    for (let i = 0; i < 1200 && (!kept50 || !kept20Only || !kept10Only || !kept5Only || !skipped); i++) {
       const id = `device-${i}`
       const in5 = appLogDeviceKept(id, APP_LOG_VOLUME_SAMPLE_RATE)
       const in10 = appLogDeviceKept(id, APP_LOG_TELEMETRY_SAMPLE_RATE)
       const in20 = appLogDeviceKept(id, APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
-      // Nested cohort invariant: 1-in-20 ⊂ 1-in-10 ⊂ 1-in-5.
+      const in50 = appLogDeviceKept(id, APP_LOG_ULTRA_VOLUME_SAMPLE_RATE)
+      // Nested cohort invariant: 1-in-50 ⊂ 1-in-20 ⊂ 1-in-10 ⊂ 1-in-5.
+      if (in50)
+        expect(in20).toBe(true)
       if (in20)
         expect(in10).toBe(true)
       if (in10)
         expect(in5).toBe(true)
-      if (in20)
-        kept20 = kept20 || id
+      if (in50)
+        kept50 = kept50 || id
+      else if (in20)
+        kept20Only = kept20Only || id
       else if (in10)
         kept10Only = kept10Only || id
       else if (in5)
@@ -116,41 +123,44 @@ describe('analytics engine write volume', () => {
       else
         skipped = skipped || id
     }
-    expect(kept20).not.toBe('')
+    expect(kept50).not.toBe('')
+    expect(kept20Only).not.toBe('')
     expect(kept10Only).not.toBe('')
     expect(kept5Only).not.toBe('')
     expect(skipped).not.toBe('')
 
-    for (const action of ['noNew', 'app_moved_to_foreground', 'getChannel'] as const)
-      await trackLogsCF(c, 'com.example.app', kept20, action, '1.0.0')
+    for (const action of ['noNew', 'app_moved_to_foreground', 'getChannel', 'uninstall'] as const)
+      await trackLogsCF(c, 'com.example.app', kept50, action, '1.0.0')
     expect(writeDataPoint).not.toHaveBeenCalled()
 
-    // Skipped device drops 1-in-5, 1-in-10, and 1-in-20 sampled actions.
-    for (const action of ['app_launch_ready', 'webview_unclean_restart', 'webview_resource_error', 'app_killed_low_memory', 'delete', 'setChannel', 'webview_page_loaded', 'disableAutoUpdateMetadata'] as const)
+    // Skipped device drops 1-in-5, 1-in-10, 1-in-20, and 1-in-50 sampled actions.
+    for (const action of ['app_launch_ready', 'webview_unclean_restart', 'webview_resource_error', 'app_killed_low_memory', 'delete', 'set_next', 'setChannel', 'webview_page_loaded', 'disableAutoUpdateMetadata'] as const)
       await trackLogsCF(c, 'com.example.app', skipped, action, '1.0.0', { duration_ms: '15' })
     expect(writeDataPoint).not.toHaveBeenCalled()
 
-    // 1-in-5-only device keeps 1-in-5 actions (double2 = 5) and drops 1-in-10 / 1-in-20 actions.
+    // 1-in-5-only device keeps 1-in-5 actions (double2 = 5) and drops 1-in-10 / 1-in-20 / 1-in-50 actions.
     await trackLogsCF(c, 'com.example.app', kept5Only, 'app_killed_low_memory', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'webview_javascript_error', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'delete', '1.0.0')
+    await trackLogsCF(c, 'com.example.app', kept5Only, 'set_next', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'setChannel', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'app_launch_ready', '1.0.0', { duration_ms: '250' })
     await trackLogsCF(c, 'com.example.app', kept5Only, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
     await trackLogsCF(c, 'com.example.app', kept5Only, 'disableAutoUpdateMetadata', '1.0.0')
-    expect(writeDataPoint).toHaveBeenCalledTimes(3)
+    expect(writeDataPoint).toHaveBeenCalledTimes(4)
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
       blobs: expect.arrayContaining([kept5Only, 'app_killed_low_memory']),
       doubles: [0, APP_LOG_VOLUME_SAMPLE_RATE],
     }))
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
-      blobs: expect.arrayContaining([kept5Only, 'webview_javascript_error']),
+      blobs: expect.arrayContaining([kept5Only, 'set_next']),
       doubles: [0, APP_LOG_VOLUME_SAMPLE_RATE],
     }))
 
-    // 1-in-10-only device keeps 1-in-10 actions (double2 = 10) and drops 1-in-20 actions.
+    // 1-in-10-only device keeps 1-in-10 actions (double2 = 10) and drops 1-in-20 / 1-in-50 actions.
     writeDataPoint.mockClear()
     await trackLogsCF(c, 'com.example.app', kept10Only, 'setChannel', '1.0.0')
+    await trackLogsCF(c, 'com.example.app', kept10Only, 'disableAutoUpdateMetadata', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept10Only, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
     expect(writeDataPoint).toHaveBeenCalledTimes(1)
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
@@ -158,22 +168,32 @@ describe('analytics engine write volume', () => {
       doubles: [0, APP_LOG_TELEMETRY_SAMPLE_RATE],
     }))
 
-    // 1-in-20 device keeps 1-in-20 high-volume actions with double2 = 20.
+    // 1-in-20-only device keeps 1-in-20 actions (double2 = 20) and drops 1-in-50 actions.
     writeDataPoint.mockClear()
-    await trackLogsCF(c, 'com.example.app', kept20, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
-    await trackLogsCF(c, 'com.example.app', kept20, 'disableAutoUpdateMetadata', '1.0.0')
-    await trackLogsCF(c, 'com.example.app', kept20, 'app_launch_ready', '1.0.0', { duration_ms: '250' })
+    await trackLogsCF(c, 'com.example.app', kept20Only, 'disableAutoUpdateMetadata', '1.0.0')
+    await trackLogsCF(c, 'com.example.app', kept20Only, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
+    expect(writeDataPoint).toHaveBeenCalledTimes(1)
+    expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
+      blobs: expect.arrayContaining([kept20Only, 'disableAutoUpdateMetadata']),
+      doubles: [0, APP_LOG_HIGH_VOLUME_SAMPLE_RATE],
+    }))
+
+    // 1-in-50 device keeps 1-in-50 ultra-volume actions with double2 = 50.
+    writeDataPoint.mockClear()
+    await trackLogsCF(c, 'com.example.app', kept50, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
+    await trackLogsCF(c, 'com.example.app', kept50, 'disableAutoUpdateMetadata', '1.0.0')
+    await trackLogsCF(c, 'com.example.app', kept50, 'app_launch_ready', '1.0.0', { duration_ms: '250' })
     expect(writeDataPoint).toHaveBeenCalledTimes(3)
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
-      doubles: [15, APP_LOG_HIGH_VOLUME_SAMPLE_RATE],
+      doubles: [15, APP_LOG_ULTRA_VOLUME_SAMPLE_RATE],
     }))
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
-      blobs: expect.arrayContaining([kept20, 'disableAutoUpdateMetadata']),
+      blobs: expect.arrayContaining([kept50, 'disableAutoUpdateMetadata']),
       doubles: [0, APP_LOG_HIGH_VOLUME_SAMPLE_RATE],
     }))
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
-      blobs: expect.arrayContaining([kept20, 'app_launch_ready']),
-      doubles: [250, APP_LOG_HIGH_VOLUME_SAMPLE_RATE],
+      blobs: expect.arrayContaining([kept50, 'app_launch_ready']),
+      doubles: [250, APP_LOG_ULTRA_VOLUME_SAMPLE_RATE],
     }))
   })
 
@@ -188,7 +208,7 @@ describe('analytics engine write volume', () => {
         break
       }
     }
-    const unsampledActions = ['set', 'get', 'download_0', 'download_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout'] as const
+    const unsampledActions = ['set', 'get', 'download_0', 'download_complete', 'download_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout'] as const
     for (const action of unsampledActions)
       await trackLogsCF(c, 'com.example.app', skipped, action, '1.0.0')
     expect(writeDataPoint).toHaveBeenCalledTimes(unsampledActions.length)
@@ -221,6 +241,8 @@ describe('analytics engine write volume', () => {
     const { resetAnalyticsWriteDedupForTests } = await import('../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
     expect(plugin.APP_LOG_VOLUME_SAMPLE_RATE).toBe(api.APP_LOG_VOLUME_SAMPLE_RATE)
     expect(plugin.APP_LOG_TELEMETRY_SAMPLE_RATE).toBe(api.APP_LOG_TELEMETRY_SAMPLE_RATE)
+    expect(plugin.APP_LOG_HIGH_VOLUME_SAMPLE_RATE).toBe(api.APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
+    expect(plugin.APP_LOG_ULTRA_VOLUME_SAMPLE_RATE).toBe(api.APP_LOG_ULTRA_VOLUME_SAMPLE_RATE)
     expect(plugin.APP_LOG_ACTION_SAMPLE_RATES).toEqual(api.APP_LOG_ACTION_SAMPLE_RATES)
     expect([...plugin.APP_LOG_DROPPED_ACTIONS]).toEqual([...api.APP_LOG_DROPPED_ACTIONS])
     expect([...plugin.APP_LOG_VOLUME_SAMPLED_ACTIONS]).toEqual([...api.APP_LOG_VOLUME_SAMPLED_ACTIONS])

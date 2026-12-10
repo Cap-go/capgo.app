@@ -324,8 +324,9 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     await navigated
   }
 
-  // Closes the topmost open modal the way a user would: its backdrop, or Escape
-  // (DialogV2 listens for it and keeps dialogs that must not close by accident).
+  // Closes the topmost open modal or navigation menu the way a user would: its
+  // backdrop, or Escape (DialogV2, dropdown menus, and AlertsMenu all listen
+  // for Escape on window while preserving dialogs that must not close lightly).
   function dismissOpenModal() {
     if (dialogStore.showDialog) {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
@@ -335,29 +336,36 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       .filter(modal => modal.getClientRects().length > 0)
     // Index access instead of .at(): older native WebViews lack Array.prototype.at.
     const top = modals[modals.length - 1]
-    if (!top)
-      return false
-    const backdrop = top.querySelector<HTMLElement>('.d-modal-backdrop')
-    if (backdrop) {
-      // Some backdrops are a <form> wrapping the button that owns the close handler.
-      const action = backdrop.matches('button, a') ? backdrop : backdrop.querySelector<HTMLElement>('button, a') ?? backdrop
-      action.click()
+    if (top) {
+      const backdrop = top.querySelector<HTMLElement>('.d-modal-backdrop')
+      if (backdrop) {
+        // Some backdrops are a <form> wrapping the button that owns the close handler.
+        const action = backdrop.matches('button, a') ? backdrop : backdrop.querySelector<HTMLElement>('button, a') ?? backdrop
+        action.click()
+        return true
+      }
+      // Send Escape from inside the modal so handlers bound on the dialog
+      // element (webhook form, delivery log) see it; it still bubbles to window.
+      const focused = document.activeElement
+      const target = focused instanceof HTMLElement && top.contains(focused) ? focused : top
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      target.dispatchEvent(escape)
+      // A synthetic Escape does not trigger native <dialog> cancellation, so
+      // mirror it: fire `cancel` (dialogs guard it with @cancel.prevent) and close
+      // only when nothing handled either event.
+      if (!escape.defaultPrevented && top instanceof HTMLDialogElement && top.open) {
+        const cancel = new Event('cancel', { cancelable: true })
+        if (top.dispatchEvent(cancel))
+          top.close()
+      }
       return true
     }
-    // Send Escape from inside the modal so handlers bound on the dialog
-    // element (webhook form, delivery log) see it; it still bubbles to window.
-    const focused = document.activeElement
-    const target = focused instanceof HTMLElement && top.contains(focused) ? focused : top
-    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    target.dispatchEvent(escape)
-    // A synthetic Escape does not trigger native <dialog> cancellation, so
-    // mirror it: fire `cancel` (dialogs guard it with @cancel.prevent) and close
-    // only when nothing handled either event.
-    if (!escape.defaultPrevented && top instanceof HTMLDialogElement && top.open) {
-      const cancel = new Event('cancel', { cancelable: true })
-      if (top.dispatchEvent(cancel))
-        top.close()
-    }
+    const menus = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"], [data-testid="alerts-menu-panel"]'))
+      .filter(menu => menu.getClientRects().length > 0)
+    const topMenu = menus[menus.length - 1]
+    if (!topMenu)
+      return false
+    topMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     return true
   }
 
@@ -412,7 +420,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
         if (tab)
           void openRoot(tab.key, tab)
       })),
-      ...(isNativeChromeEnabled
+      ...(showNavbar
         ? [
             register(NativeNavigation.addListener('navbarBack', () => {
               void goBack()
@@ -466,9 +474,11 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       void stop()
   })
 
-  watch([title, showBack, organizationLabel, isDark, segments, nativeNavbarSegmentsSupported], () => {
-    void renderNavbar()
-  })
+  if (showNavbar) {
+    watch([title, showBack, organizationLabel, isDark, segments, nativeNavbarSegmentsSupported], () => {
+      void renderNavbar()
+    })
+  }
   watch([selectedTabId, tabbarTabs, isDark, () => t('more-menu')], () => {
     void renderTabbar()
   })
@@ -489,5 +499,5 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     void stop()
   })
 
-  return { goBack, canGoBack: () => showBack.value, isWebTabbarActive }
+  return { goBack, canGoBack: () => showBack.value, showBack, isWebTabbarActive }
 }

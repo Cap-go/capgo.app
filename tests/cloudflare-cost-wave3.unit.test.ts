@@ -5,6 +5,7 @@ import {
   APP_LOG_ACTION_SAMPLE_RATES,
   APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   APP_LOG_TELEMETRY_SAMPLE_RATE,
+  APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLE_RATE,
   appLogDeviceKept,
   VERSION_USAGE_GET_COUNT_SQL,
@@ -174,14 +175,14 @@ describe('wave 3 Cloudflare cost optimizations', () => {
 
   describe('analytics Engine wave 3 sampling', () => {
     it('keeps higher-rate app_log cohorts as strict subsets of lower-rate cohorts and preserves critical actions unsampled', () => {
-      expect(APP_LOG_ACTION_SAMPLE_RATES.app_launch_ready).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
+      expect(APP_LOG_ACTION_SAMPLE_RATES.app_launch_ready).toBe(APP_LOG_ULTRA_VOLUME_SAMPLE_RATE)
       expect(APP_LOG_ACTION_SAMPLE_RATES.native_app_version_changed).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
-      expect(APP_LOG_ACTION_SAMPLE_RATES.disableAutoUpdateUnderNative).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
+      expect(APP_LOG_ACTION_SAMPLE_RATES.disableAutoUpdateUnderNative).toBe(APP_LOG_ULTRA_VOLUME_SAMPLE_RATE)
       expect(APP_LOG_ACTION_SAMPLE_RATES.setChannel).toBe(APP_LOG_TELEMETRY_SAMPLE_RATE)
       expect(APP_LOG_ACTION_SAMPLE_RATES.webview_javascript_error).toBe(APP_LOG_VOLUME_SAMPLE_RATE)
 
       // Critical actions for public live update metrics, delivery stats, and failure insights remain 100% unsampled.
-      for (const action of ['get', 'set', 'set_next', 'reset', 'uninstall', 'app_crash', 'download_0', 'download_complete', 'download_manifest_start', 'download_zip_start', 'download_fail', 'set_fail', 'download_manifest_complete', 'download_zip_complete'])
+      for (const action of ['get', 'set', 'reset', 'app_crash', 'download_complete', 'download_fail', 'set_fail', 'download_manifest_complete', 'download_zip_complete'])
         expect((APP_LOG_ACTION_SAMPLE_RATES as Record<string, number>)[action]).toBeUndefined()
 
       // Verify nested cohort subset invariant: 1-in-20 ⊂ 1-in-10 ⊂ 1-in-5.

@@ -137,6 +137,7 @@ interface NativeChromeApi {
   useNativeChrome: (options?: { navbar?: boolean, enabled?: { value: boolean }, darkSurface?: boolean, webTabbar?: boolean }) => {
     goBack: () => Promise<void>
     canGoBack: () => boolean
+    showBack: { value: boolean }
     isWebTabbarActive: { value: boolean }
   }
 }
@@ -259,6 +260,35 @@ describe('useNativeChrome web tabbar integration', () => {
     await flushPromises()
 
     expect(document.documentElement.classList.contains('cap-web-tabbar')).toBe(false)
+  })
+
+  it('tracks reactive showBack below root tabs', async () => {
+    const { useNativeChrome } = await import(/* @vite-ignore */ nativeChromeModule) as NativeChromeApi
+    let showBackRef: { value: boolean } | undefined
+
+    const Host = defineComponent({
+      setup() {
+        const chrome = useNativeChrome({ navbar: false, webTabbar: true })
+        showBackRef = chrome.showBack
+        return () => null
+      },
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    mountedApp = createApp(Host)
+    mountedApp.mount(container)
+    await flushPromises()
+
+    expect(showBackRef?.value).toBe(false)
+
+    reactiveRoute.path = '/app/com.example.app'
+    await flushPromises()
+    expect(showBackRef?.value).toBe(true)
+
+    reactiveRoute.path = '/more'
+    await flushPromises()
+    expect(showBackRef?.value).toBe(false)
   })
 
   it('stays disabled on web when webTabbar is not opted in', async () => {

@@ -3276,6 +3276,7 @@
   "notification-update-push-success": "Used in Capgo web console areas: components/dashboard, pages/app. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "notification-view-stats": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "notifications": "Used in Capgo web console areas: components/dashboard, composables, constants, pages, pages/settings/account. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "no-notifications": "Used in Capgo web console areas: components/dashboard. Role: short empty-state message inside the top-bar notifications popover when there are no active notifications.",
   "notifications-activity": "Used in Capgo web console areas: components/dashboard, pages, pages/settings/account. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "notifications-billing-period-stats": "Used in Capgo web console areas: components/dashboard, pages, pages/settings/account. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "notifications-billing-period-stats-desc": "Used in Capgo web console areas: pages, pages/settings/account. Role: helper or description text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

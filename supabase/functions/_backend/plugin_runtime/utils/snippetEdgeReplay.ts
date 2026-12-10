@@ -1,6 +1,7 @@
 import type { Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
 import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 import { isRunningVersionAction } from '../plugins/stats_actions.ts'
+import { getActiveAppLogDebugDeviceKeys } from './appLogDebugLease.ts'
 import { APP_LOG_DROPPED_ACTIONS } from './appLogSampling.ts'
 import { cloudlog } from './logging.ts'
 import { channelSelfRequestSchema, updateRequestSchema } from './plugin_validation.ts'
@@ -309,6 +310,7 @@ function estimateBatchEventPoints(
   seenMau: Set<string>,
   lastDeviceState: Map<string, string>,
   country?: string,
+  isDebugDeviceKey?: (deviceKey: string) => boolean,
 ): number {
   if (!item || typeof item !== 'object' || Array.isArray(item))
     return POINTS_PER_EVENT
@@ -334,26 +336,27 @@ function estimateBatchEventPoints(
   else if (event.action.endsWith('_fail')) {
     points += 1 // bundle-level failures can write VERSION_USAGE
   }
-  if (!DROPPED_APP_LOG_ACTIONS.has(event.action))
+  if (!DROPPED_APP_LOG_ACTIONS.has(event.action) || isDebugDeviceKey?.(deviceKey))
     points += 1
   if (stringField(event, 'custom_id').trim() !== '')
     points += 1
   return points
 }
 
-function estimateStatsEventPoints(event: unknown): number {
+function estimateStatsEventPoints(event: unknown, isDebugDeviceKey?: (deviceKey: string) => boolean): number {
   if (!event || typeof event !== 'object' || Array.isArray(event))
     return POINTS_PER_EVENT
   const record = event as Record<string, unknown>
   if (typeof record.action !== 'string' || typeof record.device_id !== 'string' || typeof record.app_id !== 'string')
     return POINTS_PER_EVENT
-  const appLogPoints = DROPPED_APP_LOG_ACTIONS.has(record.action) ? 0 : 1
+  const deviceKey = `${record.app_id}\0${record.device_id.toLowerCase()}`
+  const appLogPoints = DROPPED_APP_LOG_ACTIONS.has(record.action) && !isDebugDeviceKey?.(deviceKey) ? 0 : 1
   const customIdPoints = stringField(record, 'custom_id').trim() !== '' ? 1 : 0
   // DEVICE_USAGE (1) + DEVICE_INFO (1) + APP_LOG (0 or 1) + customIdBlocked (0 or 1)
   return 2 + appLogPoints + customIdPoints
 }
 
-function estimateStatsBatchPoints(events: unknown[], country?: string): number {
+function estimateStatsBatchPoints(events: unknown[], country?: string, isDebugDeviceKey?: (deviceKey: string) => boolean): number {
   if (events.length === 0)
     return 1
   const seenMau = new Set<string>()
@@ -363,7 +366,7 @@ function estimateStatsBatchPoints(events: unknown[], country?: string): number {
   for (const item of events) {
     if (item && typeof item === 'object' && !Array.isArray(item) && stringField(item as Record<string, unknown>, 'custom_id').trim() !== '')
       hasCustomId = true
-    points += estimateBatchEventPoints(item, seenMau, lastDeviceState, country)
+    points += estimateBatchEventPoints(item, seenMau, lastDeviceState, country, isDebugDeviceKey)
   }
   // All events in a batch share one app_id (plugins/stats.ts:447-449) and
   // processStatsEvents returns immediately on the first `need_plan_upgrade`
@@ -373,24 +376,34 @@ function estimateStatsBatchPoints(events: unknown[], country?: string): number {
   return Math.max(planRejectionFloor, points)
 }
 
+function recordMatchesDebugDevice(record: SnippetEdgeStatRecord, isDebugDeviceKey: (deviceKey: string) => boolean): boolean {
+  const parsed = parseJsonSafe(record.b)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    return false
+  const id = recordDeviceIdentity(parsed as Record<string, unknown>)
+  return Boolean(id && isDebugDeviceKey(id.deviceKey))
+}
+
 /**
  * Tight worst-case upper bound on Analytics Engine `writeDataPoint` calls a
  * replayed record can emit, so chunks pack safely under Cloudflare's 250-point
  * per-invocation limit without under-packing `noNew` / `channel_self` / batches.
  */
-export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord): number {
+export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord, isDebugDeviceKey?: (deviceKey: string) => boolean): number {
   if (record.e === 'channel_self')
-    return 1 // getChannel is dropped from APP_LOG and writes DEVICE_INFO only
+    return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 2 : 1
   if (record.e === 'updates') {
     if (record.n === 'builtin')
       return 1 // already_on_builtin writes DEVICE_USAGE only
-    return record.a ? 3 : 2 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO; noNew: DEVICE_USAGE + DEVICE_INFO
+    if (record.a)
+      return 3 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO
+    return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 3 : 2
   }
   try {
     const parsed = JSON.parse(record.b) as unknown
     if (Array.isArray(parsed))
-      return estimateStatsBatchPoints(parsed, record.country)
-    return estimateStatsEventPoints(parsed)
+      return estimateStatsBatchPoints(parsed, record.country, isDebugDeviceKey)
+    return estimateStatsEventPoints(parsed, isDebugDeviceKey)
   }
   catch {
     return POINTS_PER_EVENT
@@ -529,6 +542,41 @@ function isRedundantCoalescableRecord(
     && seenDeviceMau.has(id.mauKey)
 }
 
+function allowManifestFailRecord(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  manifestFailCounts: Map<string, number>,
+): boolean {
+  const failKey = manifestFileFailBudgetKey(record, body)
+  if (failKey === null)
+    return true
+  const count = manifestFailCounts.get(failKey) ?? 0
+  if (count >= MAX_MANIFEST_FILE_FAIL_PER_FILE)
+    return false
+  manifestFailCounts.set(failKey, count + 1)
+  return true
+}
+
+function shouldKeepCoalescableRecord(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  id: { deviceKey: string, mauKey: string } | null,
+  lastDeviceState: Map<string, TrackedDeviceState>,
+  seenDeviceMau: Set<string>,
+  nowMs: number,
+): boolean {
+  if (!id || !isValidCoalescableBody(record, body)) {
+    if (id)
+      lastDeviceState.delete(id.deviceKey)
+    return true
+  }
+  const stateSig = persistedDeviceStateSignature(body, record.country)
+  if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
+    return false
+  trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+  return true
+}
+
 /**
  * Stateful deterministic per-file filter used while chunking Logpush records:
  * - Coalesces validated duplicate `channel_self` and unblocked `updates`
@@ -540,7 +588,10 @@ function isRedundantCoalescableRecord(
  * - Caps `download_manifest_file_fail` bursts to 3 files per
  *   `(app_id, device_id, bundleVersion)` per pass.
  */
-function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdgeStatRecord) => boolean {
+function createSnippetEdgeRecordFilter(
+  nowMs = Date.now(),
+  isDebugDeviceKey?: (deviceKey: string) => boolean,
+): (record: SnippetEdgeStatRecord) => boolean {
   const lastDeviceState = new Map<string, TrackedDeviceState>()
   const seenDeviceMau = new Set<string>()
   const manifestFailCounts = new Map<string, number>()
@@ -554,25 +605,14 @@ function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdge
       return true
     const body = parsed as Record<string, unknown>
     const id = recordDeviceIdentity(body)
-    if (isCoalescableRecord(record)) {
-      if (!id || !isValidCoalescableBody(record, body)) {
-        if (id)
-          lastDeviceState.delete(id.deviceKey)
-        return true
-      }
-      const stateSig = persistedDeviceStateSignature(body, record.country)
-      if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
-        return false
-      trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+    if (id && isDebugDeviceKey?.(id.deviceKey)) {
+      lastDeviceState.delete(id.deviceKey)
       return true
     }
-    const failKey = manifestFileFailBudgetKey(record, body)
-    if (failKey !== null) {
-      const count = manifestFailCounts.get(failKey) ?? 0
-      if (count >= MAX_MANIFEST_FILE_FAIL_PER_FILE)
-        return false
-      manifestFailCounts.set(failKey, count + 1)
-    }
+    if (isCoalescableRecord(record))
+      return shouldKeepCoalescableRecord(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+    if (!allowManifestFailRecord(record, body, manifestFailCounts))
+      return false
     // Non-coalescable records (/stats, blocked /updates) never populate
     // suppression state (they may fail validation, skip DEVICE_INFO, or take
     // cancelled/on-prem paths) and invalidate cached DEVICE_INFO state.
@@ -582,8 +622,12 @@ function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdge
   }
 }
 
-export function coalesceSnippetEdgeLogpushRecords(records: SnippetEdgeStatRecord[], nowMs = Date.now()): SnippetEdgeStatRecord[] {
-  const keep = createSnippetEdgeRecordFilter(nowMs)
+export function coalesceSnippetEdgeLogpushRecords(
+  records: SnippetEdgeStatRecord[],
+  nowMs = Date.now(),
+  isDebugDeviceKey?: (deviceKey: string) => boolean,
+): SnippetEdgeStatRecord[] {
+  const keep = createSnippetEdgeRecordFilter(nowMs, isDebugDeviceKey)
   return records.filter(keep)
 }
 
@@ -861,6 +905,7 @@ export async function replaySnippetEdgeRecords(records: SnippetEdgeStatRecord[],
 export interface SnippetEdgeStatsEnv {
   SNIPPET_EDGE_STATS_LOGS?: R2Bucket
   SNIPPET_EDGE_STATS_REPLAY?: Queue
+  PLUGIN_STATE_POINTERS?: R2Bucket
   /** Service binding to this same worker: its fetch handler runs placed (relaySnippetEdgeStatsMessage). */
   PLACED_SELF?: Fetcher
   API_SECRET?: string
@@ -994,7 +1039,16 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   const requested = resume.fromRecord ?? recordIndexOfLegacyGroup(records, resume.fromGroup ?? 0)
   const progress = await readSnippetEdgeFileProgress(env, key, records)
   const startRecord = Math.max(requested, progress.record)
-  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records.slice(startRecord), MAX_RAW_BYTES_PER_PACKED_CHUNK, createSnippetEdgeRecordFilter())
+  const activeDebugDevices = await getActiveAppLogDebugDeviceKeys(env)
+  const isDebugDeviceKey = activeDebugDevices.size > 0
+    ? (deviceKey: string) => activeDebugDevices.has(deviceKey)
+    : undefined
+  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(
+    records.slice(startRecord),
+    MAX_RAW_BYTES_PER_PACKED_CHUNK,
+    createSnippetEdgeRecordFilter(Date.now(), isDebugDeviceKey),
+    isDebugDeviceKey ? record => estimateSnippetEdgeRecordPoints(record, isDebugDeviceKey) : estimateSnippetEdgeRecordPoints,
+  )
   const packed = await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk)))
   const groups = groupPackedForSendBatch(groupPackedChunks(packed))
   let sentChunks = 0

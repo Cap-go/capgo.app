@@ -5,9 +5,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconPlay from '~icons/lucide/play'
 import IconSmartphone from '~icons/lucide/smartphone'
-import { buildDeferredPreviewInstallReferrerUrl } from '~/services/previewLinks'
+import { buildDeferredPreviewInstallReferrerUrl, canonicalizePreviewLink } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 import { buildPreviewQrCodeDataUrl } from '~/services/previewQrCode'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 
 const APP_STORE_URL = 'https://apps.apple.com/pt/app/capgo/id1602316563'
 const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=ee.forgr.capacitor_go'
@@ -56,7 +57,11 @@ async function openPreview() {
 }
 
 onMounted(() => {
-  const currentPreviewUrl = globalThis.location.href
+  const currentPreviewUrl = canonicalizePreviewLink(globalThis.location.href, {
+    configuredAppUrl: getRuntimeConfig().appUrl,
+    isNativePlatform,
+    locationOrigin: globalThis.location.origin,
+  })
   previewUrl.value = currentPreviewUrl
   androidStoreUrl.value = buildAndroidStoreUrl(currentPreviewUrl)
   mobileAppDownloadUrl.value = buildMobileAppDownloadUrl(currentPreviewUrl)

@@ -261,9 +261,9 @@ export const group_members = pgTable(
     added_by: uuid('added_by'),
     added_at: timestamp('added_at').notNull().defaultNow(),
   },
-  t => ({
-    pk: primaryKey({ columns: [t.group_id, t.user_id] }),
-  }),
+  t => [
+    primaryKey({ columns: [t.group_id, t.user_id] }),
+  ],
 )
 
 export const role_bindings = pgTable('role_bindings', {
