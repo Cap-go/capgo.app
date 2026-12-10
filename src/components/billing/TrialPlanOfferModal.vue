@@ -33,6 +33,7 @@ const config = getLocalConfig()
 const plan = ref<TrialPlan | null>(null)
 const plans = ref<TrialPlanOption[]>([])
 const selectedProductId = ref('')
+const selectedInterval = ref<'month' | 'year'>('year')
 // The offer belongs to the org it was loaded for; an org change closes it.
 const offerOrgId = props.orgId
 const isScheduling = ref(false)
@@ -42,10 +43,16 @@ const selectedOption = computed(() => {
     ?? plans.value.find(option => option.planName === plan.value?.planName)
     ?? null
 })
+const hasYearlyOption = computed(() => !!selectedOption.value?.yearlyAmount)
+const effectiveInterval = computed<'month' | 'year'>(() => (selectedInterval.value === 'year' && hasYearlyOption.value) ? 'year' : 'month')
 const selectedPlanName = computed(() => selectedOption.value?.planName ?? plan.value?.planName ?? '')
 const price = computed(() => {
-  if (selectedOption.value)
-    return formatStripeAmount(selectedOption.value.amount, selectedOption.value.currency)
+  if (selectedOption.value) {
+    const amount = effectiveInterval.value === 'year' && selectedOption.value.yearlyAmount
+      ? selectedOption.value.yearlyAmount
+      : selectedOption.value.amount
+    return formatStripeAmount(amount, selectedOption.value.currency)
+  }
   return plan.value ? formatStripeAmount(plan.value.amount, plan.value.currency) : ''
 })
 const date = computed(() => plan.value ? formatLocalDate(plan.value.startsAt) : '')
@@ -99,7 +106,7 @@ async function accept() {
     return
   isScheduling.value = true
   try {
-    const result = await scheduleTrialPlan(offerOrgId, selectedProductId.value || undefined)
+    const result = await scheduleTrialPlan(offerOrgId, selectedProductId.value || undefined, effectiveInterval.value)
     track('trial_plan_offer_accepted')
     // The schedule is right for the original org; only skip the toast once the user moved on.
     if (props.orgId === offerOrgId)
@@ -128,17 +135,46 @@ async function accept() {
       <IconCalendar class="mt-0.5 h-6 w-6 shrink-0 text-blue-500" aria-hidden="true" />
       <div class="space-y-2 text-sm leading-6 text-slate-700 dark:text-slate-200">
         <p class="font-medium">
-          {{ t('trial-card-prompt-plan', { plan: selectedPlanName, price, date }) }}
+          {{ effectiveInterval === 'year'
+            ? t('trial-card-prompt-plan-yearly', { plan: selectedPlanName, price, date })
+            : t('trial-card-prompt-plan', { plan: selectedPlanName, price, date }) }}
         </p>
         <p class="text-slate-600 dark:text-slate-300">
           {{ t('trial-plan-offer-no-charge') }}
         </p>
       </div>
     </div>
+    <div v-if="hasYearlyOption" class="mt-4 inline-flex items-center rounded-lg bg-slate-100 p-1 dark:bg-slate-800" data-test="trial-plan-interval-toggle">
+      <button
+        type="button"
+        class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+        :class="effectiveInterval === 'year'
+          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'"
+        :disabled="isScheduling"
+        data-test="trial-plan-interval-year"
+        @click="selectedInterval = 'year'"
+      >
+        {{ t('trial-plan-interval-yearly') }}
+      </button>
+      <button
+        type="button"
+        class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+        :class="effectiveInterval === 'month'
+          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'"
+        :disabled="isScheduling"
+        data-test="trial-plan-interval-month"
+        @click="selectedInterval = 'month'"
+      >
+        {{ t('trial-plan-interval-monthly') }}
+      </button>
+    </div>
     <TrialPlanPicker
       v-if="showPicker"
       v-model="selectedProductId"
       :options="plans"
+      :interval="effectiveInterval"
       :disabled="isScheduling"
     />
     <div class="mt-6 flex flex-wrap justify-end gap-2">

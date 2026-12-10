@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getBillingOverview: vi.fn(),
   payOpenInvoice: vi.fn(),
   resumeSubscription: vi.fn(),
+  switchSubscriptionToYearly: vi.fn(),
   scheduleTrialPlan: vi.fn(),
   cancelTrialPlan: vi.fn(),
   removeBackupCard: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock('~/services/stripe', () => ({
   payOpenInvoice: mocks.payOpenInvoice,
   removeBackupCard: mocks.removeBackupCard,
   resumeSubscription: mocks.resumeSubscription,
+  switchSubscriptionToYearly: mocks.switchSubscriptionToYearly,
   scheduleTrialPlan: mocks.scheduleTrialPlan,
 }))
 
@@ -143,6 +145,7 @@ describe('billing page race guards and error recovery', () => {
     mocks.getBillingOverview.mockResolvedValue(makeOverview())
     mocks.payOpenInvoice.mockResolvedValue({ status: 'paid' })
     mocks.resumeSubscription.mockResolvedValue(undefined)
+    mocks.switchSubscriptionToYearly.mockResolvedValue({ subscription: { status: 'active', interval: 'year' }, planName: 'Maker' })
     mocks.scheduleTrialPlan.mockResolvedValue({ plan: { planName: 'Solo', startsAt: '2026-12-31T00:00:00.000Z' } })
     mocks.cancelTrialPlan.mockResolvedValue(undefined)
     mocks.fetchOrganizations.mockResolvedValue(undefined)
@@ -314,5 +317,45 @@ describe('billing page race guards and error recovery', () => {
     resolveCancel()
     await settle()
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('shows the Switch to Yearly (2 months free) banner for active monthly subscribers and switches in 1 click', async () => {
+    mocks.getBillingOverview.mockResolvedValue(makeOverview({
+      subscription: {
+        status: 'active',
+        cancelAtPeriodEnd: false,
+        cancelAt: null,
+        currentPeriodEnd: '2026-12-31T00:00:00.000Z',
+        interval: 'month',
+        canSwitchToYearly: true,
+      },
+    }))
+
+    await mountBilling()
+    const banner = document.querySelector('[data-test="billing-switch-yearly-banner"]')
+    expect(banner).toBeTruthy()
+    const cta = document.querySelector<HTMLButtonElement>('[data-test="billing-switch-yearly-cta"]')!
+    cta.click()
+    await settle()
+
+    expect(mocks.switchSubscriptionToYearly).toHaveBeenCalledTimes(1)
+    expect(mocks.switchSubscriptionToYearly).toHaveBeenCalledWith('org-a')
+    expect(mocks.toastSuccess).toHaveBeenCalled()
+  })
+
+  it('hides the Switch to Yearly banner when canSwitchToYearly is false', async () => {
+    mocks.getBillingOverview.mockResolvedValue(makeOverview({
+      subscription: {
+        status: 'active',
+        cancelAtPeriodEnd: false,
+        cancelAt: null,
+        currentPeriodEnd: '2026-12-31T00:00:00.000Z',
+        interval: 'month',
+        canSwitchToYearly: false,
+      },
+    }))
+
+    await mountBilling()
+    expect(document.querySelector('[data-test="billing-switch-yearly-banner"]')).toBeNull()
   })
 })

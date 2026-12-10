@@ -57,7 +57,7 @@ watch(() => props.orgId, (id) => {
 })
 
 // Billing reloaded and no longer offers the plan (or it changed): do not confirm an old charge.
-watch(() => [props.plan.productId, props.plan.amount, props.card.id] as const, (next, previous) => {
+watch(() => [props.plan.productId, props.plan.amount, props.plan.interval, props.card.id] as const, (next, previous) => {
   if (next.some((value, index) => value !== previous[index]))
     emit('close')
 })
@@ -77,7 +77,7 @@ async function startNow() {
   isStarting.value = true
   track('trial_plan_start_now_confirmed')
   try {
-    const result = await startTrialPlanNow(startOrgId, props.plan.productId || undefined)
+    const result = await startTrialPlanNow(startOrgId, props.plan.productId || undefined, props.plan.interval)
     track('trial_plan_started_now')
     if (props.orgId === startOrgId)
       toast.success(t('trial-plan-started-now', { plan: result.plan.planName }))
@@ -119,7 +119,7 @@ async function startNow() {
       <IconBolt class="mt-0.5 h-6 w-6 shrink-0 text-blue-500" aria-hidden="true" />
       <ul class="list-disc space-y-2 pl-4 text-sm leading-6 text-slate-700 dark:text-slate-200">
         <li class="font-medium">
-          {{ t('trial-plan-start-now-charge', { plan: plan.planName, price, card: cardLabel }) }}
+          {{ t(plan.interval === 'year' ? 'trial-plan-start-now-charge-yearly' : 'trial-plan-start-now-charge', { plan: plan.planName, price, card: cardLabel }) }}
         </li>
         <li>{{ t('trial-plan-start-now-usage-reset') }}</li>
         <li>{{ t('trial-plan-start-now-trial-ends', { days: trialDaysLeft }, trialDaysLeft) }}</li>

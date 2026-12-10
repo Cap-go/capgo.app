@@ -29,11 +29,12 @@ import {
   resumeSubscription,
   savePaymentMethodFromIntent,
   scheduleSubscriptionCancel,
+  switchSubscriptionToYearly,
 } from '../utils/stripe_in_app.ts'
 import { addBillingTaxId, getBillingProfile, removeBillingTaxId, updateBillingDetails } from '../utils/stripe_billing_profile.ts'
 import { getBillingDiscounts } from '../utils/stripe_billing_discounts.ts'
 import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
-import { cancelTrialPlan, getTrialPlanSummary, listSchedulableTrialPlans, scheduleTrialPlan, startTrialPlanNow } from '../utils/stripe_trial_plan.ts'
+import { cancelTrialPlan, getTrialPlanSummary, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow } from '../utils/stripe_trial_plan.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
 // In-app billing: replaces the Stripe billing portal and hosted invoice page.
@@ -57,6 +58,8 @@ interface TrialPlanBody extends OrgBody {
   datafastSessionId?: unknown
   // Optional Stripe product id; when set, updates the onboarding plan before scheduling.
   productId?: unknown
+  // Optional billing interval ('year' or 'month'); defaults to 'month' when omitted.
+  interval?: unknown
 }
 
 interface CancelBody extends OrgBody {
@@ -182,12 +185,13 @@ function optionalString(value: unknown) {
 app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const interval = parseTrialPlanInterval(body.interval)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   const plan = await scheduleTrialPlan(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId))
+  }, optionalString(body.productId), interval)
   return c.json({ plan })
 })
 
@@ -195,12 +199,13 @@ app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
 app.post('/trial-plan/start-now', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const interval = parseTrialPlanInterval(body.interval)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialPlanNow(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId)))
+  }, optionalString(body.productId), interval))
 })
 
 app.post('/trial-plan/cancel', middlewareAuth, async (c) => {
@@ -293,6 +298,12 @@ app.post('/resume', middlewareAuth, async (c) => {
   const body = await parseBody<OrgBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
   return c.json({ subscription: await resumeSubscription(c, ctx) })
+})
+
+app.post('/switch-to-yearly', middlewareAuth, async (c) => {
+  const body = await parseBody<OrgBody>(c)
+  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  return c.json(await switchSubscriptionToYearly(c, ctx))
 })
 
 app.post('/pay-invoice', middlewareAuth, async (c) => {

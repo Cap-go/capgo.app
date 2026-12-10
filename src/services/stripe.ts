@@ -256,6 +256,8 @@ export interface BillingSubscription {
   cancelAtPeriodEnd: boolean
   cancelAt: string | null
   currentPeriodEnd: string | null
+  interval?: 'month' | 'year' | null
+  canSwitchToYearly?: boolean
 }
 
 export interface BillingInvoice {
@@ -274,7 +276,7 @@ export interface TrialPlan {
   productId: string
   amount: number
   currency: string
-  interval: 'month'
+  interval: 'month' | 'year'
   startsAt: string
   scheduled: boolean
 }
@@ -284,9 +286,11 @@ export interface TrialPlanOption {
   productId: string
   planName: string
   amount: number
+  yearlyAmount?: number
   currency: string
   // Full price when a regional discount applies (it needs a card and billing address from that region).
   regularAmount?: number
+  regularYearlyAmount?: number
 }
 
 export interface BillingOverview {
@@ -347,12 +351,13 @@ export function getTrialPlan(orgId: string) {
   return callBilling<{ card: BillingCard | null, plan: TrialPlan | null, plans: TrialPlanOption[] }>('trial-plan', { orgId })
 }
 
-export async function scheduleTrialPlan(orgId: string, productId?: string) {
+export async function scheduleTrialPlan(orgId: string, productId?: string, interval?: 'month' | 'year') {
   const datafastAttribution = await getDatafastAttribution()
   const affonsoReferral = await getAffonsoReferral()
   return callBilling<{ plan: TrialPlan }>('trial-plan/schedule', {
     orgId,
     ...(productId ? { productId } : {}),
+    ...(interval ? { interval } : {}),
     affonsoReferral,
     datafastVisitorId: datafastAttribution.visitorId,
     datafastSessionId: datafastAttribution.sessionId,
@@ -360,12 +365,13 @@ export async function scheduleTrialPlan(orgId: string, productId?: string) {
 }
 
 // Starts the trial plan today: charges the saved card now and restarts the billing cycle.
-export async function startTrialPlanNow(orgId: string, productId?: string) {
+export async function startTrialPlanNow(orgId: string, productId?: string, interval?: 'month' | 'year') {
   const datafastAttribution = await getDatafastAttribution()
   const affonsoReferral = await getAffonsoReferral()
   return callBilling<{ plan: TrialPlan, subscriptionId: string }>('trial-plan/start-now', {
     orgId,
     ...(productId ? { productId } : {}),
+    ...(interval ? { interval } : {}),
     affonsoReferral,
     datafastVisitorId: datafastAttribution.visitorId,
     datafastSessionId: datafastAttribution.sessionId,
@@ -441,6 +447,10 @@ export function cancelSubscriptionWithReason(orgId: string, reason: CancelReason
 
 export function resumeSubscription(orgId: string) {
   return callBilling<{ subscription: BillingSubscription | null }>('resume', { orgId })
+}
+
+export function switchSubscriptionToYearly(orgId: string) {
+  return callBilling<{ subscription: BillingSubscription | null, planName: string }>('switch-to-yearly', { orgId })
 }
 
 // Pays the open renewal invoice with the saved card and finishes 3DS in place when asked.

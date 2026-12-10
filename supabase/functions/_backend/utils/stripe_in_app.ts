@@ -9,7 +9,7 @@ import type { BillingAccount } from './stripe_billing.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { findLatestOpenSubscriptionInvoice, getActiveSubscriptionId, getStripe, getSubscriptionInvoicePaymentIntent, isSubscriptionInvoicePaymentProcessing, lookupActiveSubscriptionId, syncSubscriptionData } from './stripe.ts'
-import { getBillingAccountForCustomer, getStripePublishableKey, isStripeConfiguredForAccount } from './stripe_billing.ts'
+import { findPlanByProductId, getBillingAccountForCustomer, getPlanPriceId, getRegionalPlanPriceId, getRegionalPriceTier, getStripePublishableKey, isStripeConfiguredForAccount } from './stripe_billing.ts'
 import { releaseTrialPlanSchedule } from './stripe_trial_plan.ts'
 
 // In-app replacements for the Stripe billing portal and hosted invoice page.
@@ -51,6 +51,8 @@ export interface SubscriptionSummary {
   cancelAtPeriodEnd: boolean
   cancelAt: string | null
   currentPeriodEnd: string | null
+  interval?: 'month' | 'year' | null
+  canSwitchToYearly?: boolean
 }
 
 export interface InvoiceListItem {
@@ -227,12 +229,25 @@ export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContex
     const subscription = await ctx.stripe.subscriptions.retrieve(subscriptionId)
     const periodEnd = Math.max(0, ...subscription.items.data.map(item => item.current_period_end ?? 0))
     const cancelAt = subscription.cancel_at ?? await activeScheduleCancelAt(ctx.stripe, subscription)
+    const licensedItems = subscription.items.data.filter(item => item.price?.recurring?.usage_type !== 'metered')
+    const rawInterval = licensedItems[0]?.price?.recurring?.interval
+    const interval: 'month' | 'year' | null = rawInterval === 'month' || rawInterval === 'year' ? rawInterval : null
+    const canSwitchToYearly = subscription.status === 'active'
+      && !subscription.cancel_at_period_end
+      && !cancelAt
+      && !subscription.pause_collection
+      && !subscription.schedule
+      && licensedItems.length === 1
+      && interval === 'month'
+      && licensedItems[0]?.price?.recurring?.interval_count === 1
     return {
       ...((subscription.cancel_at_period_end || cancelAt) && subscription.metadata?.[CURRENCY_TRANSITION_KEY] ? { pendingCurrency: subscription.metadata[CURRENCY_TRANSITION_KEY] } : {}),
       status: subscription.status,
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
       cancelAt: toIso(cancelAt),
       currentPeriodEnd: toIso(periodEnd),
+      ...(interval ? { interval } : {}),
+      canSwitchToYearly,
     }
   }
   catch (error) {
@@ -755,6 +770,53 @@ export async function scheduleSubscriptionCancel(c: Context, ctx: InAppBillingCo
   cloudlog({ requestId: c.get('requestId'), message: 'in-app subscription cancel scheduled', customerId: ctx.customerId, subscriptionId, feedback })
   await syncSubscriptionData(c, ctx.customerId, subscriptionId)
   return await getSubscriptionSummary(c, ctx)
+}
+
+/** Switches an active monthly single-item subscription to the annual (2 months free) price of the same plan. */
+export async function switchSubscriptionToYearly(c: Context, ctx: InAppBillingContext) {
+  const subscriptionId = await requireActiveSubscriptionId(c, ctx)
+  let planName = ''
+  await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
+    const current = await ctx.stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
+    if (current.status !== 'active' || current.cancel_at_period_end || current.cancel_at || current.pause_collection || current.schedule)
+      throw simpleError('yearly_switch_unavailable', 'This subscription cannot switch to yearly billing directly')
+    const licensedItems = current.items.data.filter(item => item.price.recurring?.usage_type !== 'metered')
+    if (licensedItems.length !== 1)
+      throw simpleError('yearly_switch_unavailable', 'This subscription cannot switch to yearly billing directly')
+    const item = licensedItems[0]!
+    if (item.price.recurring?.interval !== 'month' || item.price.recurring?.interval_count !== 1)
+      throw simpleError('yearly_switch_unavailable', 'Only monthly subscriptions can switch to yearly billing')
+    const currentProductId = typeof item.price.product === 'string' ? item.price.product : item.price.product?.id
+    if (!currentProductId)
+      throw simpleError('yearly_switch_unavailable', 'Current plan could not be identified')
+    const { data: plan } = await findPlanByProductId(c, currentProductId)
+    if (!plan)
+      throw simpleError('yearly_switch_unavailable', 'Current plan could not be identified')
+
+    // Preserve any existing regional PPP tier the customer already pays on this plan.
+    const existingTier = getRegionalPriceTier(plan.regional_price_ids, item.price.id)
+    let yearlyPriceId: string
+    try {
+      yearlyPriceId = (existingTier ? getRegionalPlanPriceId(plan.regional_price_ids, existingTier, ctx.billingAccount, 'year') : null)
+        ?? getPlanPriceId(plan, ctx.billingAccount, 'year')
+    }
+    catch {
+      throw simpleError('yearly_switch_unavailable', 'Yearly billing is not available for this plan')
+    }
+    if (!yearlyPriceId)
+      throw simpleError('yearly_switch_unavailable', 'Yearly billing is not available for this plan')
+    planName = plan.name ?? ''
+
+    await assertHeld()
+    await ctx.stripe.subscriptions.update(subscriptionId, {
+      items: [{ id: item.id, price: yearlyPriceId, quantity: item.quantity ?? 1 }],
+      proration_behavior: 'create_prorations',
+      payment_behavior: 'error_if_incomplete',
+    }, billingRequestOptions)
+  })
+  cloudlog({ requestId: c.get('requestId'), message: 'in-app subscription switched to yearly', customerId: ctx.customerId, subscriptionId, planName })
+  await syncSubscriptionData(c, ctx.customerId, subscriptionId)
+  return { subscription: await getSubscriptionSummary(c, ctx), planName }
 }
 
 export async function resumeSubscription(c: Context, ctx: InAppBillingContext) {
