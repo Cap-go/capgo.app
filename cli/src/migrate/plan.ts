@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { isRemovableAppflowPackageName } from './detect'
 import type {
+  AppflowExportApp,
   AppflowMigrationPlan,
   CapgoUpdaterSuggestedConfig,
   ConfigPatchPlan,
@@ -75,6 +77,175 @@ function buildConfigSnippetPreview(config: CapgoUpdaterSuggestedConfig): string 
   ].join('\n')
 }
 
+function buildJsonConfigSnippetPreview(config: CapgoUpdaterSuggestedConfig): string {
+  return JSON.stringify({
+    plugins: {
+      CapacitorUpdater: config,
+    },
+  }, null, 2)
+}
+
+function describeUpdaterConflicts(
+  existing: Record<string, unknown> | undefined,
+  suggested: CapgoUpdaterSuggestedConfig,
+): string[] {
+  if (!existing)
+    return []
+  const conflicts: string[] = []
+  for (const [key, suggestedVal] of Object.entries(suggested)) {
+    if (suggestedVal !== undefined && Object.hasOwn(existing, key) && existing[key] !== suggestedVal) {
+      conflicts.push(`${key} (existing: ${JSON.stringify(existing[key])}, suggested: ${JSON.stringify(suggestedVal)})`)
+    }
+  }
+  return conflicts
+}
+
+interface ResolvedExportScope {
+  matchedApp?: AppflowExportApp
+  matchedChannelAppId?: string
+  ambiguous: boolean
+  warning?: string
+}
+
+function getExportAppBundleIds(exportData: ParsedAppflowExport, app: AppflowExportApp): Set<string> {
+  const ids = new Set<string>()
+  if (app.bundleId)
+    ids.add(app.bundleId.toLowerCase())
+  const lowerId = app.id.toLowerCase()
+  for (const cfg of exportData.nativeConfigs) {
+    if (cfg.appId && cfg.appId.toLowerCase() === lowerId && cfg.bundleId)
+      ids.add(cfg.bundleId.toLowerCase())
+  }
+  return ids
+}
+
+function formatExportAppsSummary(apps: AppflowExportApp[]): string {
+  return apps
+    .map(app => `${app.id}${app.bundleId ? ` (${app.bundleId})` : app.name ? ` (${app.name})` : ''}`)
+    .join(', ')
+}
+
+function resolveExportAppScope(
+  exportData: ParsedAppflowExport | undefined,
+  detected: DetectedAppflowProject,
+  overrideAppId?: string,
+): ResolvedExportScope {
+  if (!exportData)
+    return { ambiguous: false }
+
+  if (exportData.apps.length === 1) {
+    const onlyApp = exportData.apps[0]
+    return {
+      matchedApp: onlyApp,
+      matchedChannelAppId: onlyApp.id,
+      ambiguous: false,
+    }
+  }
+
+  if (exportData.apps.length > 1) {
+    const overrideTrimmed = overrideAppId?.trim()
+    if (overrideTrimmed) {
+      const needle = overrideTrimmed.toLowerCase()
+      const matches = exportData.apps.filter(
+        app => app.id.toLowerCase() === needle || getExportAppBundleIds(exportData, app).has(needle),
+      )
+      if (matches.length === 1) {
+        return {
+          matchedApp: matches[0],
+          matchedChannelAppId: matches[0].id,
+          ambiguous: false,
+        }
+      }
+      if (matches.length > 1) {
+        return {
+          ambiguous: true,
+          warning: `Multiple exported Appflow apps matched --app-id "${overrideTrimmed}" (${formatExportAppsSummary(matches)}). Exported channels were skipped to avoid merging unrelated apps; pass a unique Appflow app ID with --app-id.`,
+        }
+      }
+    }
+
+    const detectedAppflowId = detected.appflowAppId?.trim()
+    if (detectedAppflowId) {
+      const needle = detectedAppflowId.toLowerCase()
+      const matches = exportData.apps.filter(app => app.id.toLowerCase() === needle)
+      if (matches.length === 1) {
+        return {
+          matchedApp: matches[0],
+          matchedChannelAppId: matches[0].id,
+          ambiguous: false,
+        }
+      }
+    }
+
+    const detectedBundleId = detected.appId?.trim()
+    if (detectedBundleId) {
+      const needle = detectedBundleId.toLowerCase()
+      const matches = exportData.apps.filter(app => getExportAppBundleIds(exportData, app).has(needle))
+      if (matches.length === 1) {
+        return {
+          matchedApp: matches[0],
+          matchedChannelAppId: matches[0].id,
+          ambiguous: false,
+        }
+      }
+      if (matches.length > 1) {
+        return {
+          ambiguous: true,
+          warning: `Multiple exported Appflow apps matched bundle ID "${detectedBundleId}" (${formatExportAppsSummary(matches)}). Exported channels were skipped to avoid merging unrelated apps; re-run with --app-id <appflow-app-id> to select the target app.`,
+        }
+      }
+    }
+
+    return {
+      ambiguous: true,
+      warning: `Appflow export contains ${exportData.apps.length} apps (${formatExportAppsSummary(exportData.apps)}) and none matched this project unambiguously. Exported channels were skipped to avoid merging unrelated apps; re-run with --app-id <bundle-id-or-appflow-id> to select the target app.`,
+    }
+  }
+
+  // Export has no `apps` records: inspect distinct appIds present on channels.
+  const distinctChannelAppIds = new Map<string, string>()
+  for (const ch of exportData.channels) {
+    if (ch.appId) {
+      const lower = ch.appId.toLowerCase()
+      if (!distinctChannelAppIds.has(lower))
+        distinctChannelAppIds.set(lower, ch.appId)
+    }
+  }
+
+  if (distinctChannelAppIds.size <= 1) {
+    const onlyId = distinctChannelAppIds.size === 1 ? [...distinctChannelAppIds.values()][0] : undefined
+    return { matchedChannelAppId: onlyId, ambiguous: false }
+  }
+
+  const findAppIdByNativeBundleId = (bundleId: string): string[] => {
+    const needle = bundleId.toLowerCase()
+    const matched = new Set<string>()
+    for (const cfg of exportData.nativeConfigs) {
+      if (cfg.bundleId && cfg.bundleId.toLowerCase() === needle && cfg.appId) {
+        const canonical = distinctChannelAppIds.get(cfg.appId.toLowerCase())
+        if (canonical)
+          matched.add(canonical)
+      }
+    }
+    return [...matched]
+  }
+
+  const candidateSelectors = [overrideAppId?.trim(), detected.appflowAppId?.trim(), detected.appId?.trim()].filter(Boolean) as string[]
+  for (const selector of candidateSelectors) {
+    const direct = distinctChannelAppIds.get(selector.toLowerCase())
+    if (direct)
+      return { matchedChannelAppId: direct, ambiguous: false }
+    const byBundle = findAppIdByNativeBundleId(selector)
+    if (byBundle.length === 1)
+      return { matchedChannelAppId: byBundle[0], ambiguous: false }
+  }
+
+  return {
+    ambiguous: true,
+    warning: `Appflow export contains channels for multiple apps (${[...distinctChannelAppIds.values()].join(', ')}) and none matched this project unambiguously. Exported channels were skipped to avoid merging unrelated apps; re-run with --app-id <bundle-id-or-appflow-id> to select the target app.`,
+  }
+}
+
 export async function buildConfigPatchPlan(
   detected: DetectedAppflowProject,
   suggested: CapgoUpdaterSuggestedConfig,
@@ -98,11 +269,26 @@ export async function buildConfigPatchPlan(
       const existingPlugins = parsed.plugins && typeof parsed.plugins === 'object' && !Array.isArray(parsed.plugins)
         ? { ...(parsed.plugins as Record<string, unknown>) }
         : {}
-      const existingUpdater = existingPlugins.CapacitorUpdater && typeof existingPlugins.CapacitorUpdater === 'object' && !Array.isArray(existingPlugins.CapacitorUpdater)
-        ? { ...(existingPlugins.CapacitorUpdater as Record<string, unknown>) }
-        : {}
+      const hasExistingUpdater = detected.hasExistingCapgoUpdaterConfig
+        || Object.hasOwn(existingPlugins, 'CapacitorUpdater')
+      if (hasExistingUpdater) {
+        const existingUpdater = existingPlugins.CapacitorUpdater && typeof existingPlugins.CapacitorUpdater === 'object' && !Array.isArray(existingPlugins.CapacitorUpdater)
+          ? existingPlugins.CapacitorUpdater as Record<string, unknown>
+          : undefined
+        const conflicts = describeUpdaterConflicts(existingUpdater, suggested)
+        const conflictDetail = conflicts.length > 0
+          ? ` Conflicting settings: ${conflicts.join('; ')}.`
+          : ''
+        return {
+          targetPath: filePath,
+          kind,
+          canAutoApply: false,
+          reason: `${fileLabel} already contains a CapacitorUpdater block.${conflictDetail} Review and merge the suggested config manually to avoid overwriting existing settings.`,
+          originalContent,
+          diff: buildJsonConfigSnippetPreview(suggested),
+        }
+      }
       existingPlugins.CapacitorUpdater = {
-        ...existingUpdater,
         ...suggested,
       }
       const updatedObj = {
@@ -126,18 +312,22 @@ export async function buildConfigPatchPlan(
         canAutoApply: false,
         reason: `Could not parse ${fileLabel} as JSON: ${error instanceof Error ? error.message : String(error)}`,
         originalContent,
-        diff: buildConfigSnippetPreview(suggested),
+        diff: buildJsonConfigSnippetPreview(suggested),
       }
     }
   }
 
   // TypeScript / JavaScript configs: never mangle user code, imports, or dynamic expressions.
   if (detected.hasExistingCapgoUpdaterConfig || /\bCapacitorUpdater\s*:/.test(originalContent)) {
+    const conflicts = describeUpdaterConflicts(detected.existingCapgoUpdaterConfig, suggested)
+    const conflictDetail = conflicts.length > 0
+      ? ` Conflicting settings: ${conflicts.join('; ')}.`
+      : ''
     return {
       targetPath: filePath,
       kind,
       canAutoApply: false,
-      reason: `${fileLabel} already contains a CapacitorUpdater block. Review and merge the suggested config manually to avoid overwriting existing settings.`,
+      reason: `${fileLabel} already contains a CapacitorUpdater block.${conflictDetail} Review and merge the suggested config manually to avoid overwriting existing settings.`,
       originalContent,
       diff: buildConfigSnippetPreview(suggested),
     }
@@ -181,18 +371,51 @@ export async function buildAppflowMigrationPlan(params: {
   const mappingNotes: string[] = []
   const warnings: string[] = [...detected.warnings, ...(exportData?.warnings ?? [])]
 
+  // Scope multi-app exports to the single matching app before resolving IDs and channels.
+  const exportScope = resolveExportAppScope(exportData, detected, overrideAppId)
+  if (exportScope.warning)
+    warnings.push(exportScope.warning)
+
   // Resolve Capgo bundle appId (reverse-DNS) vs legacy Appflow hex IDs
   const appflowAppIds = new Set<string>()
   if (detected.appflowAppId)
     appflowAppIds.add(detected.appflowAppId)
-  for (const app of exportData?.apps ?? []) {
-    if (app.id)
-      appflowAppIds.add(app.id)
+  if (exportScope.matchedApp?.id)
+    appflowAppIds.add(exportScope.matchedApp.id)
+  else if (exportScope.matchedChannelAppId)
+    appflowAppIds.add(exportScope.matchedChannelAppId)
+
+  let exportBundleId: string | undefined
+  if (exportData && !exportScope.ambiguous) {
+    if (exportScope.matchedApp) {
+      const matchedLower = exportScope.matchedApp.id.toLowerCase()
+      exportBundleId = exportScope.matchedApp.bundleId
+        ?? exportData.nativeConfigs.find(cfg => cfg.appId?.toLowerCase() === matchedLower && cfg.bundleId)?.bundleId
+    }
+    else if (exportData.apps.length === 0) {
+      if (exportScope.matchedChannelAppId) {
+        const matchedLower = exportScope.matchedChannelAppId.toLowerCase()
+        exportBundleId = exportData.nativeConfigs.find(cfg => cfg.appId?.toLowerCase() === matchedLower && cfg.bundleId)?.bundleId
+      }
+      else {
+        const distinctBundleIds = [...new Set(exportData.nativeConfigs.map(cfg => cfg.bundleId).filter(Boolean))]
+        if (distinctBundleIds.length === 1)
+          exportBundleId = distinctBundleIds[0]
+      }
+    }
   }
 
-  const exportBundleId = exportData?.apps.find(app => app.bundleId)?.bundleId
-    ?? exportData?.nativeConfigs.find(cfg => cfg.bundleId)?.bundleId
-  const capgoAppId = overrideAppId?.trim() || detected.appId || exportBundleId
+  const overrideTrimmed = overrideAppId?.trim()
+  const overrideSelectedExportByAppflowIdOnly = Boolean(
+    overrideTrimmed
+    && exportScope.matchedApp
+    && exportScope.matchedApp.id.toLowerCase() === overrideTrimmed.toLowerCase()
+    && exportBundleId
+    && exportBundleId.toLowerCase() !== overrideTrimmed.toLowerCase(),
+  )
+  const capgoAppId = (overrideSelectedExportByAppflowIdOnly ? undefined : overrideTrimmed)
+    || detected.appId
+    || exportBundleId
 
   if (appflowAppIds.size > 0 && capgoAppId) {
     mappingNotes.push(
@@ -203,18 +426,45 @@ export async function buildAppflowMigrationPlan(params: {
     warnings.push('Could not determine a Capacitor bundle appId (e.g. com.example.app). Pass --app-id <id> or set appId in capacitor.config.*.')
   }
 
-  // Collect deduplicated channels (preserving order)
+  // Collect deduplicated channels (preserving order), scoped to the matched exported app
   const channelSet = new Set<string>()
   if (detected.channel)
     channelSet.add(detected.channel)
-  for (const ch of exportData?.channels ?? []) {
-    if (ch.name)
-      channelSet.add(ch.name)
-  }
-  for (const app of exportData?.apps ?? []) {
-    for (const ch of app.channels) {
-      if (ch)
-        channelSet.add(ch)
+  if (exportData && !exportScope.ambiguous) {
+    if (exportScope.matchedApp) {
+      const matchedLower = exportScope.matchedApp.id.toLowerCase()
+      for (const ch of exportData.channels) {
+        if (!ch.name)
+          continue
+        if (ch.appId) {
+          if (ch.appId.toLowerCase() === matchedLower)
+            channelSet.add(ch.name)
+        }
+        else if (exportData.apps.length === 1) {
+          channelSet.add(ch.name)
+        }
+      }
+      for (const ch of exportScope.matchedApp.channels) {
+        if (ch)
+          channelSet.add(ch)
+      }
+    }
+    else if (exportData.apps.length === 0) {
+      const matchedLower = exportScope.matchedChannelAppId?.toLowerCase()
+      const hasMultipleChannelApps = new Set(
+        exportData.channels.map(ch => ch.appId?.toLowerCase()).filter(Boolean),
+      ).size > 1
+      for (const ch of exportData.channels) {
+        if (!ch.name)
+          continue
+        if (matchedLower) {
+          if (ch.appId ? ch.appId.toLowerCase() === matchedLower : !hasMultipleChannelApps)
+            channelSet.add(ch.name)
+        }
+        else {
+          channelSet.add(ch.name)
+        }
+      }
     }
   }
   const channels = [...channelSet]
@@ -266,10 +516,23 @@ export async function buildAppflowMigrationPlan(params: {
   }
 
   const configPatch = await buildConfigPatchPlan(detected, suggestedUpdaterConfig)
+  if (!configPatch.canAutoApply && detected.hasExistingCapgoUpdaterConfig && configPatch.reason) {
+    warnings.push(configPatch.reason)
+  }
 
   const appIdArg = capgoAppId ?? '<your-app-id>'
   const channelArg = defaultChannel ?? 'production'
-  const uninstallNames = detected.detectedPackages.map(pkg => pkg.name)
+  const removablePackages = detected.detectedPackages.filter(pkg => isRemovableAppflowPackageName(pkg.name))
+  const retainedEnterprisePackages = detected.detectedPackages.filter(pkg => !isRemovableAppflowPackageName(pkg.name))
+  const uninstallNames = [...new Set(removablePackages.map(pkg => pkg.name))]
+  const retainedEnterpriseNames = [...new Set(retainedEnterprisePackages.map(pkg => pkg.name))]
+
+  if (retainedEnterpriseNames.length > 0) {
+    mappingNotes.push(
+      `Detected non-OTA Ionic Enterprise package(s) (${retainedEnterpriseNames.join(', ')}) — excluded from uninstall commands because @capgo/capacitor-updater only replaces Appflow Live Updates packages.`,
+    )
+  }
+
   const ciCommands = {
     installUpdater: 'npm install @capgo/capacitor-updater && npx cap sync',
     ...(uninstallNames.length > 0 ? { uninstallAppflow: `npm uninstall ${uninstallNames.join(' ')}` } : {}),
@@ -345,7 +608,7 @@ export async function buildAppflowMigrationPlan(params: {
     details: 'Swapping from Appflow Live Updates to @capgo/capacitor-updater changes native code, so users need one store update before receiving Capgo OTA bundles.',
   })
 
-  const hasAppflowSignals = detected.detectedPackages.length > 0
+  const hasAppflowSignals = removablePackages.length > 0
     || Boolean(detected.appflowAppId)
     || Boolean(detected.channel)
     || Boolean(detected.updateMethod)
@@ -355,6 +618,7 @@ export async function buildAppflowMigrationPlan(params: {
   return {
     detected,
     exportData,
+    matchedExportAppId: exportScope.matchedApp?.id ?? exportScope.matchedChannelAppId,
     hasAppflowSignals,
     capgoAppId,
     appflowAppIds: [...appflowAppIds],

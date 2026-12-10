@@ -3,7 +3,7 @@ import { cwd } from 'node:process'
 import { intro, log, outro } from '@clack/prompts'
 import { addChannelInternal } from '../channel/add'
 import { findSavedKey, formatError } from '../utils'
-import { detectAppflowProject } from './detect'
+import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
 import { parseAppflowExport } from './export-parser'
 import { buildAppflowMigrationPlan } from './plan'
 import type {
@@ -128,8 +128,12 @@ export async function migrateAppflowCommand(options: MigrateAppflowOptions = {})
       summaryLines.push(`Capgo App ID: ${plan.capgoAppId}`)
     if (plan.appflowAppIds.length > 0)
       summaryLines.push(`Appflow App ID(s): ${plan.appflowAppIds.join(', ')}`)
-    if (plan.detected.detectedPackages.length > 0)
-      summaryLines.push(`Detected Appflow packages: ${plan.detected.detectedPackages.map(p => `${p.name}@${p.version}`).join(', ')}`)
+    const removablePackages = plan.detected.detectedPackages.filter(p => isRemovableAppflowPackageName(p.name))
+    const retainedEnterprisePackages = plan.detected.detectedPackages.filter(p => !isRemovableAppflowPackageName(p.name))
+    if (removablePackages.length > 0)
+      summaryLines.push(`Detected Appflow packages: ${removablePackages.map(p => `${p.name}@${p.version}`).join(', ')}`)
+    if (retainedEnterprisePackages.length > 0)
+      summaryLines.push(`Detected Ionic Enterprise packages (kept): ${retainedEnterprisePackages.map(p => `${p.name}@${p.version}`).join(', ')}`)
     if (plan.detected.configFilePath)
       summaryLines.push(`Capacitor config: ${plan.detected.configFilePath}`)
     if (plan.channels.length > 0)
@@ -179,7 +183,7 @@ export async function migrateAppflowCommand(options: MigrateAppflowOptions = {})
     log.message(plan.configPatch.diff)
   }
 
-  if (result.mode === 'apply' && !result.configWritten && plan.configPatch.reason) {
+  if (result.mode === 'apply' && !result.configWritten && plan.configPatch.reason && !plan.warnings.includes(plan.configPatch.reason)) {
     log.warn(plan.configPatch.reason)
   }
 

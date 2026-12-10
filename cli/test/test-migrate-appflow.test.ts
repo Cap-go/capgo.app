@@ -414,4 +414,189 @@ export default config;
     expect(parsed.plan.capgoAppId).toBe('com.example.smoke')
     expect(parsed.plan.channels).toEqual(['production'])
   })
+
+  it('excludes non-OTA @ionic-enterprise/* packages from uninstall commands while keeping informational notes', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'enterprise-app',
+      dependencies: {
+        '@capacitor/live-updates': '^0.4.0',
+        '@ionic-enterprise/auth': '^4.2.0',
+        '@ionic-enterprise/identity-vault': '^5.11.0',
+      },
+      devDependencies: {
+        '@ionic/appflow': '^1.0.0',
+      },
+    }, null, 2))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.enterprise',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: 'abcd9876',
+          channel: 'production',
+          autoUpdateMethod: 'background',
+        },
+      },
+    }, null, 2))
+
+    const result = await runMigrateAppflow({ dir })
+    expect(result.plan.ciCommands.uninstallAppflow).toBe('npm uninstall @capacitor/live-updates @ionic/appflow')
+    expect(result.plan.ciCommands.uninstallAppflow).not.toContain('@ionic-enterprise/auth')
+    expect(result.plan.ciCommands.uninstallAppflow).not.toContain('@ionic-enterprise/identity-vault')
+
+    const swapStep = result.plan.checklist.find(step => step.id === 'swap-packages')
+    expect(swapStep?.command).toContain('npm uninstall @capacitor/live-updates @ionic/appflow')
+    expect(swapStep?.command).not.toContain('@ionic-enterprise/auth')
+    expect(swapStep?.command).not.toContain('@ionic-enterprise/identity-vault')
+    expect(result.plan.mappingNotes.some(note => note.includes('@ionic-enterprise/auth') && note.includes('@ionic-enterprise/identity-vault'))).toBe(true)
+
+    // When only non-OTA @ionic-enterprise/* packages exist, never emit an uninstall command
+    const onlyEnterpriseDir = await makeTempDir()
+    await writeFile(join(onlyEnterpriseDir, 'package.json'), JSON.stringify({
+      name: 'auth-only-app',
+      dependencies: {
+        '@ionic-enterprise/auth': '^4.2.0',
+      },
+    }, null, 2))
+    await writeFile(join(onlyEnterpriseDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.authonly',
+      webDir: 'dist',
+    }, null, 2))
+
+    const onlyEnterpriseResult = await runMigrateAppflow({ dir: onlyEnterpriseDir })
+    expect(onlyEnterpriseResult.plan.ciCommands.uninstallAppflow).toBeUndefined()
+    expect(onlyEnterpriseResult.plan.checklist.find(step => step.id === 'swap-packages')).toBeUndefined()
+    expect(onlyEnterpriseResult.plan.mappingNotes.some(note => note.includes('@ionic-enterprise/auth'))).toBe(true)
+  })
+
+  it('scopes channels in multi-app exports to the matching app and warns on ambiguity', async () => {
+    const dir = await makeTempDir()
+    const exportPath = join(dir, 'org-export.json')
+    await writeFile(exportPath, JSON.stringify({
+      organization: { id: 'org_multi', name: 'Multi App Org' },
+      apps: [
+        {
+          id: 'aaaa1111',
+          name: 'Alpha App',
+          bundle_id: 'com.acme.alpha',
+          channels: [{ name: 'alpha-prod' }, { name: 'alpha-qa' }],
+        },
+        {
+          id: 'bbbb2222',
+          name: 'Beta App',
+          bundle_id: 'com.acme.beta',
+          channels: [{ name: 'beta-prod' }, { name: 'beta-staging' }],
+        },
+      ],
+    }, null, 2))
+
+    // 1. Matches Beta App via local capacitor.config.json bundle ID
+    const betaDir = await makeTempDir()
+    await writeFile(join(betaDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.acme.beta',
+      webDir: 'dist',
+    }, null, 2))
+
+    const createdCalls: Array<{ channel: string, appId: string }> = []
+    const betaResult = await runMigrateAppflow(
+      {
+        dir: betaDir,
+        export: exportPath,
+        apply: true,
+        createChannels: true,
+        apikey: 'fake-key',
+      },
+      {
+        addChannel: async (channelId, appId) => {
+          createdCalls.push({ channel: channelId, appId })
+          return { name: channelId }
+        },
+      },
+    )
+
+    expect(betaResult.plan.matchedExportAppId).toBe('bbbb2222')
+    expect(betaResult.plan.appflowAppIds).toEqual(['bbbb2222'])
+    expect(betaResult.plan.channels).toEqual(['beta-prod', 'beta-staging'])
+    expect(betaResult.plan.defaultChannel).toBe('beta-prod')
+    expect(createdCalls).toEqual([
+      { channel: 'beta-prod', appId: 'com.acme.beta' },
+      { channel: 'beta-staging', appId: 'com.acme.beta' },
+    ])
+
+    // 2. Unmatched multi-app export refuses to merge unrelated apps' channels and warns
+    const unmatchedDir = await makeTempDir()
+    await writeFile(join(unmatchedDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.acme.unmatched',
+      webDir: 'dist',
+    }, null, 2))
+
+    const unmatchedCreated: string[] = []
+    const ambiguousResult = await runMigrateAppflow(
+      {
+        dir: unmatchedDir,
+        export: exportPath,
+        apply: true,
+        createChannels: true,
+        apikey: 'fake-key',
+      },
+      {
+        addChannel: async (channelId) => {
+          unmatchedCreated.push(channelId)
+          return { name: channelId }
+        },
+      },
+    )
+
+    expect(ambiguousResult.plan.matchedExportAppId).toBeUndefined()
+    expect(ambiguousResult.plan.channels).toEqual([])
+    expect(ambiguousResult.plan.defaultChannel).toBeUndefined()
+    expect(ambiguousResult.plan.warnings.some(w => w.includes('--app-id') && w.includes('aaaa1111') && w.includes('bbbb2222'))).toBe(true)
+    expect(unmatchedCreated).toEqual([])
+
+    // 3. Explicit --app-id disambiguates multi-app export cleanly
+    const disambiguatedResult = await runMigrateAppflow({
+      dir: unmatchedDir,
+      export: exportPath,
+      appId: 'com.acme.alpha',
+    })
+    expect(disambiguatedResult.plan.matchedExportAppId).toBe('aaaa1111')
+    expect(disambiguatedResult.plan.capgoAppId).toBe('com.acme.alpha')
+    expect(disambiguatedResult.plan.channels).toEqual(['alpha-prod', 'alpha-qa'])
+    expect(disambiguatedResult.plan.defaultChannel).toBe('alpha-prod')
+  })
+
+  it('preserves existing CapacitorUpdater settings in capacitor.config.json and reports conflicts', async () => {
+    const dir = await makeTempDir()
+    const originalConfig = JSON.stringify({
+      appId: 'com.example.existingjson',
+      appName: 'ExistingJson',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: 'beef1234',
+          channel: 'production',
+        },
+        CapacitorUpdater: {
+          autoUpdate: false,
+          defaultChannel: 'custom-existing',
+          statsUrl: 'https://stats.example.com',
+        },
+      },
+    }, null, 2)
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), originalConfig)
+
+    const result = await runMigrateAppflow({ dir, apply: true })
+    expect(result.configWritten).toBe(false)
+    expect(result.plan.configPatch.canAutoApply).toBe(false)
+    expect(result.plan.configPatch.reason).toContain('already contains a CapacitorUpdater block')
+    expect(result.plan.configPatch.reason).toContain('autoUpdate')
+    expect(result.plan.configPatch.reason).toContain('defaultChannel')
+    expect(result.plan.warnings.some(w => w.includes('already contains a CapacitorUpdater block'))).toBe(true)
+    expect(result.plan.configPatch.diff).toContain('"CapacitorUpdater"')
+    expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(originalConfig)
+  })
 })

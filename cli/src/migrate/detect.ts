@@ -8,15 +8,16 @@ import type {
   PackageDependencySection,
 } from './types'
 
-const EXACT_APPFLOW_PACKAGES = new Set([
+const REMOVABLE_APPFLOW_PACKAGES = new Set([
   'cordova-plugin-ionic',
   '@capacitor/live-updates',
   '@ionic/appflow',
   '@ionic/cloud-cli',
   '@ionic/deploy',
+  '@ionic-enterprise/live-updates',
 ])
 
-const APPFLOW_PACKAGE_PREFIXES = [
+const IONIC_ENTERPRISE_PREFIXES = [
   '@ionic-enterprise/',
 ]
 
@@ -55,10 +56,16 @@ function readSafeExistingFile(root: string, filePath: string): string | undefine
   }
 }
 
+export function isRemovableAppflowPackageName(name: string): boolean {
+  return REMOVABLE_APPFLOW_PACKAGES.has(name)
+}
+
+export function isIonicEnterprisePackageName(name: string): boolean {
+  return IONIC_ENTERPRISE_PREFIXES.some(prefix => name.startsWith(prefix)) && !REMOVABLE_APPFLOW_PACKAGES.has(name)
+}
+
 export function isAppflowPackageName(name: string): boolean {
-  if (EXACT_APPFLOW_PACKAGES.has(name))
-    return true
-  return APPFLOW_PACKAGE_PREFIXES.some(prefix => name.startsWith(prefix))
+  return isRemovableAppflowPackageName(name) || isIonicEnterprisePackageName(name)
 }
 
 function parseOptionalNumber(value: unknown): number | undefined {
@@ -263,7 +270,12 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
           if (name === '@capgo/capacitor-updater')
             detected.hasCapgoUpdaterPackage = true
           if (isAppflowPackageName(name)) {
-            detected.detectedPackages.push({ name, version, section })
+            detected.detectedPackages.push({
+              name,
+              version,
+              section,
+              replaceable: isRemovableAppflowPackageName(name),
+            })
           }
         }
       }

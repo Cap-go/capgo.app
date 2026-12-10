@@ -4,6 +4,7 @@ export interface AppflowPackageMatch {
   name: string
   version: string
   section: PackageDependencySection
+  replaceable: boolean
 }
 
 export type CapacitorConfigKind = 'json' | 'ts' | 'js'
@@ -121,6 +122,7 @@ export interface AppflowMigrationCiCommands {
 export interface AppflowMigrationPlan {
   detected: DetectedAppflowProject
   exportData?: ParsedAppflowExport
+  matchedExportAppId?: string
   hasAppflowSignals: boolean
   capgoAppId?: string
   appflowAppIds: string[]
