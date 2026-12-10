@@ -14,10 +14,14 @@ import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useMainStore } from '~/stores/main'
 import { rules, validateField } from '~/utils/formValidation'
 import {
+  applyPasswordSetMetadataToUser,
+  buildPasswordSetMetadata,
   dismissPasswordSetupPrompt,
+  isPasswordResetCaptchaError,
   isPasswordSetupPromptDismissed,
   needsPasswordSetup,
   PASSWORD_RULES_ATTR,
+  requiresRecoveryForPasswordSetup,
   savePasswordToBrowserManager,
 } from '~/utils/passwordSetup'
 
@@ -101,23 +105,8 @@ function dismissPrompt() {
   dismissPasswordSetupPrompt(userId.value)
 }
 
-function applyLocalPasswordMetadata() {
-  if (!main.auth)
-    return
-  main.auth = {
-    ...main.auth,
-    user_metadata: {
-      ...main.auth.user_metadata,
-      signup_auth_method: 'password',
-      password_set_at: new Date().toISOString(),
-    },
-  }
-}
-
 function formatResetEmailError(resetError: { code?: string, message?: string }) {
-  const isCaptchaError = resetError.code === 'captcha_failed'
-    || resetError.message?.toLowerCase().includes('captcha')
-  if (isCaptchaError)
+  if (isPasswordResetCaptchaError(resetError))
     return t('captcha-fail')
   return resetError.message || t('account-password-error')
 }
@@ -164,16 +153,14 @@ async function sendPasswordSetupEmail(email: string) {
 async function saveNewPassword() {
   const newPassword = password.value
   const email = userEmail.value
+  const passwordSetMetadata = buildPasswordSetMetadata()
   const { data, error } = await capgo.auth.updateUser({
     password: newPassword,
-    data: {
-      signup_auth_method: 'password',
-      password_set_at: new Date().toISOString(),
-    },
+    data: passwordSetMetadata,
   })
 
   if (error) {
-    if (error.code === 'current_password_required' || error.code === 'reauthentication_needed') {
+    if (requiresRecoveryForPasswordSetup(error)) {
       requiresSetupEmail.value = true
       await sendPasswordSetupEmail(email)
       return
@@ -186,8 +173,8 @@ async function saveNewPassword() {
 
   if (data?.user)
     main.auth = data.user
-  else
-    applyLocalPasswordMetadata()
+  else if (main.auth)
+    main.auth = applyPasswordSetMetadataToUser(main.auth, passwordSetMetadata) ?? main.auth
 
   toast.success(t('changed-password-suc'))
   password.value = ''

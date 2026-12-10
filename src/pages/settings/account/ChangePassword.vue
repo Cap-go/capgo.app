@@ -6,8 +6,11 @@ import IconPassword from '~icons/heroicons/key'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { getConsoleWebOrigin } from '~/services/consoleApiHost'
+import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -15,29 +18,41 @@ import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
-import { needsPasswordSetup, PASSWORD_RULES_ATTR, savePasswordToBrowserManager } from '~/utils/passwordSetup'
-import { safeResetTurnstile } from '~/utils/turnstile'
+import {
+  buildPasswordSetMetadata,
+  isPasswordResetCaptchaError,
+  needsPasswordSetup,
+  PASSWORD_RULES_ATTR,
+  requiresRecoveryForPasswordSetup,
+  savePasswordToBrowserManager,
+} from '~/utils/passwordSetup'
 // tabs handled by settings layout
 
 const isLoading = ref(false)
 const isVerifying = ref(false)
 const isSendingSetupLink = ref(false)
 const setupLinkSent = ref(false)
+const requiresSetupEmail = ref(false)
 const dialogStore = useDialogV2Store()
 const displayStore = useDisplayStore()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
 const mainStore = useMainStore()
 const mfaCode = ref('')
-const turnstileToken = ref('')
 const captchaKey = ref(getRuntimeConfig().captchaKey)
-const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
+const changeCaptcha = useConsoleTurnstileCaptcha(captchaKey)
+const {
+  turnstileToken,
+  shouldBlockForCaptcha,
+  useCaptchaFallback,
+  handleCaptchaUnavailable,
+  resetCaptchaWidget,
+} = changeCaptcha
 const { t } = useI18n()
 const AUTH_MAX_PASSWORD_LENGTH = 72
 
 function resetCaptcha() {
-  safeResetTurnstile(captchaComponent.value)
-  turnstileToken.value = ''
+  resetCaptchaWidget()
 }
 displayStore.NavTitle = t('password')
 
@@ -307,41 +322,32 @@ function reportPasswordUpdateError(message: string) {
 }
 
 async function updatePasswordWithCurrent(password: string, currentPassword?: string) {
-  const passwordSetAt = new Date().toISOString()
+  const passwordSetMetadata = buildPasswordSetMetadata()
   if (isPasswordlessAccount.value && !currentPassword) {
     return capgo.auth.updateUser({
       password,
-      data: {
-        signup_auth_method: 'password',
-        password_set_at: passwordSetAt,
-      },
+      data: passwordSetMetadata,
     })
   }
   return capgo.auth.updateUser({
     password,
     current_password: currentPassword,
     data: {
-      password_set_at: passwordSetAt,
+      password_set_at: passwordSetMetadata.password_set_at,
     },
   })
 }
 
-async function sendPasswordSetupEmail() {
-  const email = mainStore.user?.email ?? mainStore.auth?.email
-  if (!email || isSendingSetupLink.value)
-    return
+async function sendSetupEmailWithCaptchaFallback(email: string, redirectTo: string) {
   isSendingSetupLink.value = true
   setupLinkSent.value = false
   try {
-    const { error } = await capgo.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/forgot_password?step=2`,
-      ...(turnstileToken.value ? { captchaToken: turnstileToken.value } : {}),
-    })
-    resetCaptcha()
+    const { error } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
     if (error) {
-      reportPasswordUpdateError(error.message || t('account-password-error'))
+      reportPasswordUpdateError(t('account-password-error'))
       return
     }
+    requiresSetupEmail.value = false
     setupLinkSent.value = true
     toast.success(t('passwordless-setup-link-sent'))
   }
@@ -350,17 +356,68 @@ async function sendPasswordSetupEmail() {
   }
 }
 
-async function onChangeSubmit() {
-  if (currentPasswordErrors.value.length || newPasswordErrors.value.length || passwordConfirmErrors.value.length)
+async function sendPasswordSetupEmail() {
+  const email = mainStore.user?.email ?? mainStore.auth?.email
+  if (!email || isSendingSetupLink.value)
     return
-  if (isLoading.value)
+  const redirectTo = `${getConsoleWebOrigin()}/forgot_password?step=2`
+  if (useCaptchaFallback()) {
+    await sendSetupEmailWithCaptchaFallback(email, redirectTo)
+    return
+  }
+
+  if (shouldBlockForCaptcha()) {
+    requiresSetupEmail.value = true
+    return
+  }
+
+  isSendingSetupLink.value = true
+  setupLinkSent.value = false
+  const token = turnstileToken.value
+  let resetError: { code?: string, message?: string } | null = null
+  try {
+    const result = await capgo.auth.resetPasswordForEmail(email, {
+      redirectTo,
+      ...(token ? { captchaToken: token } : {}),
+    })
+    resetError = result.error
+  }
+  finally {
+    if (captchaKey.value)
+      resetCaptchaWidget()
+    isSendingSetupLink.value = false
+  }
+
+  if (resetError) {
+    reportPasswordUpdateError(
+      isPasswordResetCaptchaError(resetError)
+        ? t('captcha-fail')
+        : (resetError.message || t('account-password-error')),
+    )
+    return
+  }
+  requiresSetupEmail.value = false
+  setupLinkSent.value = true
+  toast.success(t('passwordless-setup-link-sent'))
+}
+
+async function onChangeSubmit() {
+  if (isLoading.value || isSendingSetupLink.value)
+    return
+  if (requiresSetupEmail.value) {
+    changeFormErrors.value = []
+    await sendPasswordSetupEmail()
+    return
+  }
+  if (currentPasswordErrors.value.length || newPasswordErrors.value.length || passwordConfirmErrors.value.length)
     return
   changeFormErrors.value = []
   await submit({ current_password: currentPasswordInput.value, password: newPassword.value, password_confirm: passwordConfirm.value })
 }
 
 async function handlePasswordUpdateError(updateError: { code?: string, message?: string }) {
-  if (isPasswordlessAccount.value && (updateError.code === 'current_password_required' || updateError.code === 'reauthentication_needed')) {
+  if (isPasswordlessAccount.value && requiresRecoveryForPasswordSetup(updateError)) {
+    requiresSetupEmail.value = true
     await sendPasswordSetupEmail()
     return
   }
@@ -540,7 +597,7 @@ async function submit(form: { current_password: string, password: string, passwo
                 type="button"
                 data-test="passwordless-send-setup-link"
                 class="d-btn d-btn-outline d-btn-sm"
-                :disabled="isSendingSetupLink"
+                :disabled="isSendingSetupLink || shouldBlockForCaptcha()"
                 @click="sendPasswordSetupEmail"
               >
                 <Spinner v-if="isSendingSetupLink" size="w-4 h-4" />
@@ -550,6 +607,14 @@ async function submit(form: { current_password: string, password: string, passwo
                 {{ t('passwordless-setup-link-sent') }}
               </output>
             </div>
+            <p
+              v-if="shouldBlockForCaptcha() && !useCaptchaFallback()"
+              role="status"
+              data-test="password-setup-captcha-verifying"
+              class="text-xs text-slate-600 dark:text-slate-300"
+            >
+              {{ t('login-captcha-verifying') }}
+            </p>
           </div>
           <!-- Personal Info -->
           <section>
@@ -611,17 +676,30 @@ async function submit(form: { current_password: string, password: string, passwo
           </section>
           <!-- Panel footer -->
           <footer>
-            <button class="d-btn d-btn-primary min-w-20" type="submit" :disabled="isLoading">
-              <Spinner v-if="isLoading" size="w-4 h-4" color="fill-gray-100 text-gray-200 dark:text-gray-600" />
-              <span v-else>{{ t('save') }}</span>
+            <button
+              class="d-btn d-btn-primary min-w-20"
+              type="submit"
+              data-test="change-password-submit"
+              :disabled="isLoading || isSendingSetupLink || (requiresSetupEmail && shouldBlockForCaptcha())"
+            >
+              <Spinner v-if="isLoading || isSendingSetupLink" size="w-4 h-4" color="fill-gray-100 text-gray-200 dark:text-gray-600" />
+              <span v-else>{{ requiresSetupEmail ? t('passwordless-send-setup-link') : t('save') }}</span>
             </button>
           </footer>
         </div>
       </form>
     </div>
 
-    <div v-if="!!captchaKey" class="mt-4">
-      <VueTurnstile ref="captchaComponent" v-model="turnstileToken" size="flexible" :site-key="captchaKey" />
+    <div v-if="captchaKey && !useCaptchaFallback()" class="mt-4">
+      <VueTurnstile
+        :ref="(el) => { changeCaptcha.captchaComponent.value = el as typeof changeCaptcha.captchaComponent.value }"
+        v-model="turnstileToken"
+        size="flexible"
+        :site-key="captchaKey"
+        @expired="resetCaptchaWidget()"
+        @error="handleCaptchaUnavailable('Turnstile error', $event)"
+        @unsupported="handleCaptchaUnavailable('Turnstile unsupported')"
+      />
     </div>
 
     <!-- Teleport Content for 2FA Input -->

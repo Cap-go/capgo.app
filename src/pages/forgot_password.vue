@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { User } from '~/services/consoleClient'
+import type { PasswordSetMetadata } from '~/utils/passwordSetup'
 import { Capacitor } from '@capacitor/core'
 import { computed, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -16,14 +18,21 @@ import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFal
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useDialogV2Store } from '~/stores/dialogv2'
+import { useMainStore } from '~/stores/main'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
 import { rules, validateField } from '~/utils/formValidation'
+import {
+  applyPasswordSetMetadataToUser,
+  buildPasswordSetMetadata,
+  savePasswordToBrowserManager,
+} from '~/utils/passwordSetup'
 
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute('/forgot_password')
 const capgo = useConsole()
 const dialogStore = useDialogV2Store()
+const mainStore = useMainStore()
 
 function passwordRecoveryRedirectOrigin() {
   if (Capacitor.isNativePlatform()) {
@@ -153,6 +162,15 @@ async function step1(form: { email: string }) {
   isLoading.value = false
 }
 
+function syncRecoveredUser(updatedUser: User | null | undefined, metadata: PasswordSetMetadata) {
+  if (updatedUser) {
+    mainStore.auth = updatedUser
+    return
+  }
+  if (mainStore.auth)
+    mainStore.auth = applyPasswordSetMetadataToUser(mainStore.auth, metadata) ?? mainStore.auth
+}
+
 async function step2(form: { password: string, password_confirm: string }) {
   const { accessToken, refreshToken, code, error, errorDescription } = getRecoveryParams()
   if (error) {
@@ -222,12 +240,19 @@ async function step2(form: { password: string, password_confirm: string }) {
     })
     await dialogStore.onDialogDismiss()
   }
-  const { error: updateError } = await capgo.auth.updateUser({ password: form.password })
+  const passwordSetMetadata = buildPasswordSetMetadata()
+  const { data: updatedData, error: updateError } = await capgo.auth.updateUser({
+    password: form.password,
+    data: passwordSetMetadata,
+  })
   isLoading.value = false
   if (updateError) {
     formErrors.value = [updateError.message]
     return
   }
+  syncRecoveredUser(updatedData?.user, passwordSetMetadata)
+  const accountEmail = updatedData?.user?.email ?? mainStore.user?.email ?? mainStore.auth?.email ?? email.value
+  await savePasswordToBrowserManager(accountEmail, form.password)
   form.password = ''
   form.password_confirm = ''
   const { error: signOutError } = await capgo.auth.signOut({ scope: 'others' })

@@ -4,6 +4,41 @@ export const PASSWORD_RULES_ATTR = 'minlength: 6; required: lower; required: upp
 
 const DISMISS_STORAGE_PREFIX = 'capgo.password-setup-dismissed.'
 
+export interface PasswordSetMetadata extends Record<string, unknown> {
+  signup_auth_method: 'password'
+  password_set_at: string
+}
+
+export function buildPasswordSetMetadata(timestamp = new Date().toISOString()): PasswordSetMetadata {
+  return {
+    signup_auth_method: 'password',
+    password_set_at: timestamp,
+  }
+}
+
+export function applyPasswordSetMetadataToUser(
+  user: User | null | undefined,
+  metadata: PasswordSetMetadata,
+): User | null | undefined {
+  if (!user)
+    return user
+  return {
+    ...user,
+    user_metadata: {
+      ...user.user_metadata,
+      ...metadata,
+    },
+  }
+}
+
+export function requiresRecoveryForPasswordSetup(error: { code?: string } | null | undefined): boolean {
+  return error?.code === 'current_password_required' || error?.code === 'reauthentication_needed'
+}
+
+export function isPasswordResetCaptchaError(error: { code?: string, message?: string } | null | undefined): boolean {
+  return error?.code === 'captcha_failed' || Boolean(error?.message?.toLowerCase().includes('captcha'))
+}
+
 /**
  * Returns true when a signed-in account was created via passwordless signup or
  * GitHub OAuth and does not yet have a user-chosen password saved.

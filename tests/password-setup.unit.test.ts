@@ -1,10 +1,14 @@
 import type { User } from '../src/services/consoleClient'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  applyPasswordSetMetadataToUser,
+  buildPasswordSetMetadata,
   dismissPasswordSetupPrompt,
+  isPasswordResetCaptchaError,
   isPasswordSetupPromptDismissed,
   needsPasswordSetup,
   PASSWORD_RULES_ATTR,
+  requiresRecoveryForPasswordSetup,
   savePasswordToBrowserManager,
 } from '../src/utils/passwordSetup'
 
@@ -98,5 +102,36 @@ describe('passwordSetup helpers', () => {
     vi.stubGlobal('navigator', { credentials: { store: vi.fn() } })
     expect(await savePasswordToBrowserManager('dev@example.com', 'StrongPass123!')).toBe(false)
     expect(PASSWORD_RULES_ATTR).toContain('minlength: 6')
+  })
+
+  it('builds and applies password-set metadata so needsPasswordSetup becomes false', () => {
+    const metadata = buildPasswordSetMetadata('2026-12-10T21:30:00.000Z')
+    expect(metadata).toEqual({
+      signup_auth_method: 'password',
+      password_set_at: '2026-12-10T21:30:00.000Z',
+    })
+
+    const passwordlessUser = makeUser({ user_metadata: { signup_auth_method: 'passwordless', existing: true } })
+    expect(needsPasswordSetup(passwordlessUser)).toBe(true)
+
+    const updatedUser = applyPasswordSetMetadataToUser(passwordlessUser, metadata)
+    expect(updatedUser?.user_metadata).toEqual({
+      existing: true,
+      signup_auth_method: 'password',
+      password_set_at: '2026-12-10T21:30:00.000Z',
+    })
+    expect(needsPasswordSetup(updatedUser)).toBe(false)
+    expect(applyPasswordSetMetadataToUser(null, metadata)).toBeNull()
+  })
+
+  it('detects recovery-required and captcha-failure password update errors', () => {
+    expect(requiresRecoveryForPasswordSetup({ code: 'current_password_required' })).toBe(true)
+    expect(requiresRecoveryForPasswordSetup({ code: 'reauthentication_needed' })).toBe(true)
+    expect(requiresRecoveryForPasswordSetup({ code: 'current_password_mismatch' })).toBe(false)
+    expect(requiresRecoveryForPasswordSetup(null)).toBe(false)
+
+    expect(isPasswordResetCaptchaError({ code: 'captcha_failed' })).toBe(true)
+    expect(isPasswordResetCaptchaError({ message: 'Captcha protection: request disallowed' })).toBe(true)
+    expect(isPasswordResetCaptchaError({ code: 'rate_limit', message: 'Too many requests' })).toBe(false)
   })
 })
