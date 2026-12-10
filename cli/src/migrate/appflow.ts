@@ -1,12 +1,12 @@
 import { writeFile } from 'node:fs/promises'
-import { cwd } from 'node:process'
+import process, { cwd } from 'node:process'
 import { intro, log, outro } from '@clack/prompts'
 import { getActiveChannels } from '../api/channels'
 import { addChannelInternal } from '../channel/add'
-import { findSavedKey, findSavedKeySilent, formatError } from '../utils'
+import { findSavedKey, findSavedKeySilent, formatError, getRemoteConfig, withCapgoHosts } from '../utils'
 import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
 import { parseAppflowExport } from './export-parser'
-import { buildAppflowMigrationPlan } from './plan'
+import { buildAppflowMigrationPlan, redactSensitiveConfigText, redactSensitiveObject } from './plan'
 import type {
   ChannelCreationOutcome,
   MigrateAppflowOptions,
@@ -17,12 +17,48 @@ export interface MigrateAppflowDeps {
   addChannel?: typeof addChannelInternal
   listChannels?: (appId: string, options: { apikey: string, apiHost?: string }) => Promise<Array<{ name: string }>>
   findSavedKey?: (quiet?: boolean) => string | undefined
+  checkRemoteConfig?: (options: { silent: boolean, apikey?: string, apiHost?: string }) => Promise<unknown>
 }
 
 function defaultLookupSavedKey(quiet = false): string | undefined {
   if (quiet)
     return findSavedKeySilent()
   return findSavedKeySilent() ? findSavedKey(false) : undefined
+}
+
+async function defaultCheckRemoteConfig(options: { silent: boolean, apikey?: string, apiHost?: string }): Promise<void> {
+  if (options.apiHost) {
+    await withCapgoHosts({ apiHost: options.apiHost }, () => getRemoteConfig(options.silent, undefined, options.apikey))
+    return
+  }
+  await getRemoteConfig(options.silent, undefined, options.apikey)
+}
+
+export function hasMigrateAppflowApplyFailure(result: MigrateAppflowResult): boolean {
+  if (result.mode !== 'apply')
+    return false
+  return result.channelResults.some(outcome => outcome.status === 'failed' || outcome.status === 'skipped')
+}
+
+function sanitizeResultForReport(result: MigrateAppflowResult): MigrateAppflowResult {
+  const { originalContent: _orig, updatedContent: _upd, ...restPatch } = result.plan.configPatch
+  const sanitizedExistingUpdater = result.plan.detected.existingCapgoUpdaterConfig
+    ? redactSensitiveObject(result.plan.detected.existingCapgoUpdaterConfig) as Record<string, unknown>
+    : undefined
+  return {
+    ...result,
+    plan: {
+      ...result.plan,
+      detected: {
+        ...result.plan.detected,
+        ...(sanitizedExistingUpdater ? { existingCapgoUpdaterConfig: sanitizedExistingUpdater } : {}),
+      },
+      configPatch: {
+        ...restPatch,
+        diff: redactSensitiveConfigText(restPatch.diff),
+      },
+    },
+  }
 }
 
 export async function runMigrateAppflow(
@@ -32,6 +68,16 @@ export async function runMigrateAppflow(
   const projectDir = options.dir ? options.dir : cwd()
   const isApply = Boolean(options.apply) && !options.dryRun
   const mode: 'dry-run' | 'apply' = isApply ? 'apply' : 'dry-run'
+
+  // Enforce API-published minCliVersion before any --apply side effects
+  // (including local config writes when --create-channels is not passed).
+  if (mode === 'apply') {
+    await (deps.checkRemoteConfig ?? defaultCheckRemoteConfig)({
+      silent: Boolean(options.json),
+      apikey: options.apikey,
+      apiHost: options.apiHost,
+    })
+  }
 
   const detected = await detectAppflowProject(projectDir)
   const exportData = options.export ? await parseAppflowExport(options.export) : undefined
@@ -123,13 +169,23 @@ export async function runMigrateAppflow(
               continue
             }
             try {
-              await createChannelFn(channel, plan.capgoAppId, {
+              const created = await createChannelFn(channel, plan.capgoAppId, {
                 apikey,
                 apiHost: options.apiHost,
                 default: channel === plan.defaultChannel,
+                createOnly: true,
               }, true)
               existingChannelNames.add(channel)
-              channelResults.push({ channel, status: 'created' })
+              if (created && typeof created === 'object' && 'outcome' in created && created.outcome === 'exists') {
+                channelResults.push({
+                  channel,
+                  status: 'exists',
+                  reason: 'already exists in Capgo (preserved existing configuration)',
+                })
+              }
+              else {
+                channelResults.push({ channel, status: 'created' })
+              }
             }
             catch (error) {
               channelResults.push({
@@ -144,24 +200,30 @@ export async function runMigrateAppflow(
     }
   }
 
-  return {
+  return sanitizeResultForReport({
     mode,
     plan,
     configWritten,
     configWrittenPath,
     channelResults,
-  }
+  })
 }
 
-export async function migrateAppflowCommand(options: MigrateAppflowOptions = {}): Promise<MigrateAppflowResult> {
-  const result = await runMigrateAppflow(options)
+export async function migrateAppflowCommand(
+  options: MigrateAppflowOptions = {},
+  deps: MigrateAppflowDeps = {},
+): Promise<MigrateAppflowResult> {
+  const result = await runMigrateAppflow(options, deps)
+  const sanitized = sanitizeResultForReport(result)
 
   if (options.json) {
-    console.log(JSON.stringify(result, null, 2))
-    return result
+    console.log(JSON.stringify(sanitized, null, 2))
+    if (hasMigrateAppflowApplyFailure(sanitized))
+      process.exitCode = 1
+    return sanitized
   }
 
-  const { plan } = result
+  const { plan } = sanitized
   intro(`Ionic Appflow -> Capgo migration (${result.mode})`)
 
   if (!plan.hasAppflowSignals) {
@@ -227,17 +289,17 @@ export async function migrateAppflowCommand(options: MigrateAppflowOptions = {})
   }
 
   if (plan.configPatch.diff) {
-    log.step(result.configWritten ? `Updated ${plan.configPatch.targetPath}` : 'Proposed CapacitorUpdater config diff')
-    log.message(plan.configPatch.diff)
+    log.step(sanitized.configWritten ? `Updated ${plan.configPatch.targetPath}` : 'Proposed CapacitorUpdater config diff')
+    log.message(redactSensitiveConfigText(plan.configPatch.diff))
   }
 
-  if (result.mode === 'apply' && !result.configWritten && plan.configPatch.reason && !plan.warnings.includes(plan.configPatch.reason)) {
+  if (sanitized.mode === 'apply' && !sanitized.configWritten && plan.configPatch.reason && !plan.warnings.includes(plan.configPatch.reason)) {
     log.warn(plan.configPatch.reason)
   }
 
-  if (result.channelResults.length > 0) {
+  if (sanitized.channelResults.length > 0) {
     log.step('Capgo channels')
-    for (const outcome of result.channelResults) {
+    for (const outcome of sanitized.channelResults) {
       if (outcome.status === 'created')
         log.success(`Channel "${outcome.channel}" created in Capgo`)
       else if (outcome.status === 'exists')
@@ -251,7 +313,9 @@ export async function migrateAppflowCommand(options: MigrateAppflowOptions = {})
 
   log.step('Replacement CI/CD commands')
   log.message([
-    `Live updates:       ${plan.ciCommands.bundleUpload}`,
+    ...(plan.ciCommands.bundleUpload
+      ? [`Live updates:       ${plan.ciCommands.bundleUpload}`]
+      : ['Live updates:       (withheld — channel name contains a comma; rename channel or use bundle upload + channel set)']),
     `iOS cloud build:    ${plan.ciCommands.buildIos}`,
     `Android build:      ${plan.ciCommands.buildAndroid}`,
     `Import signing:     ${plan.ciCommands.importCredentials}`,
@@ -268,11 +332,17 @@ export async function migrateAppflowCommand(options: MigrateAppflowOptions = {})
       log.warn(warning)
   }
 
+  const hasApplyFailure = hasMigrateAppflowApplyFailure(sanitized)
+  if (hasApplyFailure)
+    process.exitCode = 1
+
   outro(
-    result.mode === 'dry-run'
+    sanitized.mode === 'dry-run'
       ? 'Dry run complete. Re-run with --apply to write safe config changes.'
-      : 'Migration step complete. Review the checklist above to finish switching to Capgo.',
+      : hasApplyFailure
+        ? 'Migration apply finished with errors. Review the warnings and channel outcomes above.'
+        : 'Migration step complete. Review the checklist above to finish switching to Capgo.',
   )
 
-  return result
+  return sanitized
 }

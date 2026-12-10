@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { extname, posix, resolve } from 'node:path'
+import { basename, extname, posix, resolve } from 'node:path'
 import AdmZip from 'adm-zip'
 import type {
   AppflowExportApp,
@@ -14,6 +14,7 @@ import type {
 const MAX_ZIP_ENTRIES = 500
 const MAX_SINGLE_ENTRY_BYTES = 10 * 1024 * 1024 // 10 MiB
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 25 * 1024 * 1024 // 25 MiB
+const MAX_ZIP_FILE_BYTES = 25 * 1024 * 1024 // 25 MiB
 const MAX_JSON_FILE_BYTES = 25 * 1024 * 1024 // 25 MiB
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -74,11 +75,24 @@ function extractKeyNames(container: unknown): string[] {
 interface Accumulator {
   orgName?: string
   appsById: Map<string, AppflowExportApp>
+  appChannelsByLowerId: Map<string, Set<string>>
   channelsByKey: Map<string, AppflowExportChannel>
   environmentsByKey: Map<string, AppflowExportEnvironment>
   nativeConfigsByKey: Map<string, AppflowExportNativeConfig>
   destinationsByKey: Map<string, AppflowExportDestination>
   warnings: string[]
+}
+
+function recordAppChannel(acc: Accumulator, appId: string | undefined, name: string) {
+  if (!appId)
+    return
+  const lowerId = appId.toLowerCase()
+  let set = acc.appChannelsByLowerId.get(lowerId)
+  if (!set) {
+    set = new Set<string>()
+    acc.appChannelsByLowerId.set(lowerId, set)
+  }
+  set.add(name)
 }
 
 function addChannel(acc: Accumulator, item: unknown, fallbackAppId?: string) {
@@ -89,6 +103,7 @@ function addChannel(acc: Accumulator, item: unknown, fallbackAppId?: string) {
     const key = `${fallbackAppId ?? ''}:${name}`
     if (!acc.channelsByKey.has(key))
       acc.channelsByKey.set(key, { name, appId: fallbackAppId })
+    recordAppChannel(acc, fallbackAppId, name)
     return
   }
   const rec = asRecord(item)
@@ -108,6 +123,7 @@ function addChannel(acc: Accumulator, item: unknown, fallbackAppId?: string) {
       automation: asNonEmptyString(rec.automation) ?? asNonEmptyString(rec.automation_name),
     })
   }
+  recordAppChannel(acc, appId, name)
 }
 
 function addEnvironment(acc: Accumulator, item: unknown, fallbackAppId?: string) {
@@ -177,15 +193,8 @@ function ingestAppRecord(acc: Accumulator, rawApp: unknown, fallbackOrgId?: stri
     ?? asNonEmptyString(rec.identifier)
   const orgId = asNonEmptyString(rec.org_id) ?? asNonEmptyString(rec.orgId) ?? fallbackOrgId
 
-  const channelNames: string[] = []
-  for (const rawChannel of asArray(rec.channels ?? rec.deploy_channels)) {
+  for (const rawChannel of asArray(rec.channels ?? rec.deploy_channels))
     addChannel(acc, rawChannel, id)
-    const chName = typeof rawChannel === 'string'
-      ? rawChannel.trim()
-      : (asNonEmptyString(asRecord(rawChannel)?.name) ?? asNonEmptyString(asRecord(rawChannel)?.channel) ?? asNonEmptyString(asRecord(rawChannel)?.channel_name))
-    if (chName)
-      channelNames.push(chName)
-  }
 
   for (const rawEnv of asArray(rec.environments))
     addEnvironment(acc, rawEnv, id)
@@ -200,10 +209,6 @@ function ingestAppRecord(acc: Accumulator, rawApp: unknown, fallbackOrgId?: stri
       existing.name = existing.name ?? name
       existing.bundleId = existing.bundleId ?? bundleId
       existing.orgId = existing.orgId ?? orgId
-      for (const ch of channelNames) {
-        if (!existing.channels.includes(ch))
-          existing.channels.push(ch)
-      }
     }
     else {
       acc.appsById.set(id, {
@@ -211,7 +216,7 @@ function ingestAppRecord(acc: Accumulator, rawApp: unknown, fallbackOrgId?: stri
         name,
         bundleId,
         orgId,
-        channels: [...new Set(channelNames)],
+        channels: [],
       })
     }
   }
@@ -296,11 +301,15 @@ function ingestDocument(acc: Accumulator, payload: unknown, hintPath = '') {
 }
 
 function finalizeAccumulator(acc: Accumulator, sourcePath: string, sourceType: 'json' | 'zip'): ParsedAppflowExport {
+  const apps: AppflowExportApp[] = [...acc.appsById.values()].map(app => ({
+    ...app,
+    channels: [...(acc.appChannelsByLowerId.get(app.id.toLowerCase()) ?? [])],
+  }))
   return {
     sourcePath,
     sourceType,
     orgName: acc.orgName,
-    apps: [...acc.appsById.values()],
+    apps,
     channels: [...acc.channelsByKey.values()],
     environments: [...acc.environmentsByKey.values()],
     nativeConfigs: [...acc.nativeConfigsByKey.values()],
@@ -317,6 +326,7 @@ export async function parseAppflowExport(exportPathInput: string): Promise<Parse
 
   const acc: Accumulator = {
     appsById: new Map(),
+    appChannelsByLowerId: new Map(),
     channelsByKey: new Map(),
     environmentsByKey: new Map(),
     nativeConfigsByKey: new Map(),
@@ -330,12 +340,21 @@ export async function parseAppflowExport(exportPathInput: string): Promise<Parse
     if (size > MAX_JSON_FILE_BYTES)
       throw new Error(`Appflow export JSON exceeds maximum supported size (${MAX_JSON_FILE_BYTES} bytes)`)
     const raw = await readFile(sourcePath, 'utf8')
-    const parsed = JSON.parse(raw) as unknown
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw) as unknown
+    }
+    catch {
+      throw new Error(`Invalid JSON in Appflow export file "${basename(sourcePath)}".`)
+    }
     ingestDocument(acc, parsed, sourcePath)
     return finalizeAccumulator(acc, sourcePath, 'json')
   }
 
   if (ext === '.zip') {
+    const size = statSync(sourcePath).size
+    if (size > MAX_ZIP_FILE_BYTES)
+      throw new Error(`Appflow export archive exceeds maximum supported size (${MAX_ZIP_FILE_BYTES} bytes)`)
     const zip = new AdmZip(sourcePath)
     const entries = zip.getEntries()
     if (entries.length > MAX_ZIP_ENTRIES) {
@@ -368,8 +387,8 @@ export async function parseAppflowExport(exportPathInput: string): Promise<Parse
         const parsed = JSON.parse(content.toString('utf8')) as unknown
         ingestDocument(acc, parsed, entry.entryName)
       }
-      catch (error) {
-        acc.warnings.push(`Skipped invalid JSON entry ${entry.entryName}: ${error instanceof Error ? error.message : String(error)}`)
+      catch {
+        acc.warnings.push(`Skipped malformed JSON entry "${entry.entryName}" in export archive.`)
       }
     }
 

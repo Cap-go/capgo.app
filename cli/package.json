@@ -254,7 +254,7 @@
     "test:appflow-tail": "bun test/test-appflow-tail.mjs",
     "test:appflow-fetch": "bun test/test-appflow-fetch.mjs",
     "test:appflow-sa-decode": "bun test/test-appflow-sa-decode.mjs",
-    "test:migrate-appflow": "bun test test/test-migrate-appflow.test.ts",
+    "test:migrate-appflow": "bun run build && bun test test/test-migrate-appflow.test.ts",
     "test:app-permission-helper": "bun test/test-app-permission-helper.mjs",
     "test:2fa-compliance-network": "bun test/test-2fa-compliance-network.mjs",
     "test:retryable-capgo-api-error": "bun test/test-retryable-capgo-api-error.mjs",

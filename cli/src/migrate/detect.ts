@@ -7,7 +7,6 @@ import type {
   DetectedAppflowProject,
   PackageDependencySection,
 } from './types'
-import { loadConfigTarget } from '../config'
 import {
   findMatchingClose,
   locateExportedConfigObject,
@@ -485,7 +484,7 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
   // Scope static extraction strictly to the statically resolved exported config object.
   // If the export cannot be statically established, return empty instead of scraping
   // unrelated helper objects elsewhere in the file.
-  const exportedObj = locateExportedConfigObject(masked)
+  const exportedObj = locateExportedConfigObject(masked, withoutComments)
   if (!exportedObj)
     return {}
 
@@ -540,6 +539,18 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
         const defaultChannel = getStaticString(updaterProps, 'defaultChannel')
         if (defaultChannel !== undefined)
           updater.defaultChannel = defaultChannel
+        const directUpdateBool = getStaticBoolean(updaterProps, 'directUpdate')
+        const directUpdateStr = getStaticString(updaterProps, 'directUpdate')
+        if (directUpdateBool !== undefined)
+          updater.directUpdate = directUpdateBool
+        else if (directUpdateStr !== undefined)
+          updater.directUpdate = directUpdateStr
+        const autoDeleteFailed = getStaticBoolean(updaterProps, 'autoDeleteFailed')
+        if (autoDeleteFailed !== undefined)
+          updater.autoDeleteFailed = autoDeleteFailed
+        const autoDeletePrevious = getStaticBoolean(updaterProps, 'autoDeletePrevious')
+        if (autoDeletePrevious !== undefined)
+          updater.autoDeletePrevious = autoDeletePrevious
       }
       result.capacitorUpdater = updater
     }
@@ -550,10 +561,11 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
 
 function parseCordovaConfigXml(xml: string): { widgetId?: string, variables: Record<string, string> } {
   const variables: Record<string, string> = {}
-  const widgetMatch = /<widget\b[^>]*\bid\s*=\s*["']([^"']+)["']/i.exec(xml)
+  const activeXml = xml.replace(/<!--[\s\S]*?-->/g, '')
+  const widgetMatch = /<widget\b[^>]*\bid\s*=\s*["']([^"']+)["']/i.exec(activeXml)
   const widgetId = widgetMatch?.[1]?.trim()
 
-  const pluginMatch = /<plugin\b[^>]*\bname\s*=\s*["']cordova-plugin-ionic["'][^>]*>([\s\S]*?)<\/plugin>/i.exec(xml)
+  const pluginMatch = /<plugin\b[^>]*\bname\s*=\s*["']cordova-plugin-ionic["'][^>]*>([\s\S]*?)<\/plugin>/i.exec(activeXml)
   if (pluginMatch) {
     const block = pluginMatch[1]
     const varRegex = /<variable\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*\bvalue\s*=\s*["']([^"']*)["'][^>]*\/?>/gi
@@ -653,17 +665,18 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
     detected.configFileKind = candidate.kind
 
     let loadedConfig: Record<string, unknown> | undefined
+    detected.configParseMode = 'static'
     try {
-      loadedConfig = await loadConfigTarget(configPath) as Record<string, unknown>
-      detected.configParseMode = 'runtime'
-    }
-    catch (error) {
-      detected.configParseMode = 'static'
-      detected.warnings.push(
-        `Loaded ${candidate.filename} using static fallback (${error instanceof Error ? error.message : String(error)})`,
-      )
-      try {
-        const rawSource = await readFile(configPath, 'utf8')
+      const rawSource = await readFile(configPath, 'utf8')
+      if (candidate.kind === 'json') {
+        const parsed = JSON.parse(rawSource) as unknown
+        loadedConfig = asRecord(parsed)
+        if (!loadedConfig) {
+          detected.warnings.push(`Expected a JSON object in ${candidate.filename}.`)
+        }
+      }
+      else {
+        // Inspect JS/TS configs strictly statically to avoid executing untrusted project code.
         const staticExtract = extractStaticCapacitorConfig(rawSource)
         loadedConfig = {
           ...(staticExtract.appId ? { appId: staticExtract.appId } : {}),
@@ -675,9 +688,9 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
           },
         }
       }
-      catch (readError) {
-        detected.warnings.push(`Could not read ${candidate.filename}: ${readError instanceof Error ? readError.message : String(readError)}`)
-      }
+    }
+    catch {
+      detected.warnings.push(`Could not parse ${candidate.filename}.`)
     }
 
     if (loadedConfig) {

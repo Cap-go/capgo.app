@@ -113,9 +113,9 @@ export interface MigrationChecklistStep {
 }
 
 export interface AppflowMigrationCiCommands {
-  installUpdater: string
+  installUpdater?: string
   uninstallAppflow?: string
-  bundleUpload: string
+  bundleUpload?: string
   buildIos: string
   buildAndroid: string
   importCredentials: string

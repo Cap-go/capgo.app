@@ -9,12 +9,15 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'in',
   'instanceof',
   'new',
-  'of',
   'yield',
   'await',
   'else',
   'do',
 ])
+
+function isLineTerminator(ch: string): boolean {
+  return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029'
+}
 
 const REGEX_PRECEDING_PUNCTUATION = new Set([
   '(',
@@ -60,12 +63,15 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
   const { maskStrings } = options
   const out: string[] = []
   const templateExprBraceStack: number[] = []
+  const parenContextStack: Array<'for-head' | 'for-body' | 'other'> = []
+  let prevKeyword = ''
+  let prevNonWsChar = ''
   let inTemplateText = false
   let canStartRegex = true
   let i = 0
 
   const pushMasked = (ch: string) => {
-    out.push(ch === '\n' || ch === '\r' ? ch : ' ')
+    out.push(isLineTerminator(ch) ? ch : ' ')
   }
 
   const pushLiteral = (ch: string) => {
@@ -94,6 +100,8 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         inTemplateText = false
         templateExprBraceStack.push(1)
         canStartRegex = true
+        prevKeyword = ''
+        prevNonWsChar = '{'
         continue
       }
       if (ch === '`') {
@@ -101,6 +109,8 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         i += 1
         inTemplateText = false
         canStartRegex = false
+        prevKeyword = ''
+        prevNonWsChar = '`'
         continue
       }
       pushLiteral(ch)
@@ -113,7 +123,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
 
     // Single-line comment: // ...
     if (ch === '/' && next === '/') {
-      while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
+      while (i < source.length && !isLineTerminator(source[i])) {
         pushMasked(source[i])
         i += 1
       }
@@ -160,6 +170,8 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
           break
       }
       canStartRegex = false
+      prevKeyword = ''
+      prevNonWsChar = quote
       continue
     }
 
@@ -168,6 +180,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       pushLiteral(ch)
       i += 1
       inTemplateText = true
+      prevKeyword = ''
       continue
     }
 
@@ -178,10 +191,10 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       let closed = false
       while (j < source.length) {
         const cur = source[j]
-        if (cur === '\n' || cur === '\r')
+        if (isLineTerminator(cur))
           break
         if (cur === '\\') {
-          if (j + 1 >= source.length || source[j + 1] === '\n' || source[j + 1] === '\r')
+          if (j + 1 >= source.length || isLineTerminator(source[j + 1]))
             break
           j += 2
           continue
@@ -211,6 +224,8 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
           i += 1
         }
         canStartRegex = false
+        prevKeyword = ''
+        prevNonWsChar = '/'
         continue
       }
     }
@@ -240,7 +255,26 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         i += 1
       }
       const word = source.slice(start, i)
-      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+      const isPropertyName = prevNonWsChar === '.'
+      if (isPropertyName) {
+        canStartRegex = false
+        prevKeyword = ''
+      }
+      else {
+        if (word === 'of') {
+          canStartRegex = parenContextStack[parenContextStack.length - 1] === 'for-head'
+        }
+        else {
+          canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+        }
+        if (word === 'for')
+          prevKeyword = 'for'
+        else if (word === 'await' && prevKeyword === 'for')
+          prevKeyword = 'for'
+        else
+          prevKeyword = ''
+      }
+      prevNonWsChar = source[i - 1]
       continue
     }
 
@@ -251,18 +285,32 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         i += 1
       }
       canStartRegex = false
+      prevKeyword = ''
+      prevNonWsChar = source[i - 1]
       continue
     }
 
     out.push(ch)
     if (!/\s/.test(ch)) {
+      if (ch === '(') {
+        parenContextStack.push(prevKeyword === 'for' ? 'for-head' : 'other')
+      }
+      else if (ch === ')') {
+        parenContextStack.pop()
+      }
+      else if (ch === ';' && parenContextStack[parenContextStack.length - 1] === 'for-head') {
+        parenContextStack[parenContextStack.length - 1] = 'for-body'
+      }
+      prevKeyword = ''
       if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
         out.push(next)
         i += 2
         canStartRegex = false
+        prevNonWsChar = next
         continue
       }
       canStartRegex = REGEX_PRECEDING_PUNCTUATION.has(ch) || ch === '/'
+      prevNonWsChar = ch
     }
     i += 1
   }
@@ -769,7 +817,7 @@ function isExpressionTerminated(src: string, pos: number): boolean {
   const afterSpaces = skipHorizontalWhitespace(src, pos)
   if (afterSpaces >= src.length || src[afterSpaces] === ';')
     return true
-  if (src[afterSpaces] === '\r' || src[afterSpaces] === '\n') {
+  if (isLineTerminator(src[afterSpaces])) {
     const next = skipWhitespace(src, afterSpaces)
     if (next >= src.length)
       return true
@@ -780,6 +828,117 @@ function isExpressionTerminated(src: string, pos: number): boolean {
       return false
     return true
   }
+  return false
+}
+
+const CONTROL_FLOW_PAREN_KEYWORDS = new Set(['if', 'for', 'while', 'with'])
+const NON_STATEMENT_BOUNDARY_KEYWORDS = new Set([
+  'else',
+  'do',
+  'return',
+  'throw',
+  'yield',
+  'await',
+  'case',
+  'default',
+  'export',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'instanceof',
+  'new',
+])
+
+function findMatchingOpenBackward(src: string, closePos: number, openChar: string, closeChar: string): number {
+  let depth = 0
+  for (let i = closePos; i >= 0; i--) {
+    const ch = src[i]
+    if (ch === closeChar) {
+      depth += 1
+    }
+    else if (ch === openChar) {
+      depth -= 1
+      if (depth === 0)
+        return i
+    }
+  }
+  return -1
+}
+
+function readIdentEndingAt(src: string, endInclusive: number): { name: string, start: number, end: number } | null {
+  if (endInclusive < 0 || !isIdentifierPart(src[endInclusive]))
+    return null
+  let start = endInclusive
+  while (start > 0 && isIdentifierPart(src[start - 1]))
+    start -= 1
+  if (!/[a-z_$]/i.test(src[start]))
+    return null
+  return { name: src.slice(start, endInclusive + 1), start, end: endInclusive + 1 }
+}
+
+function prevNonWhitespaceIndex(src: string, pos: number): number {
+  let i = pos - 1
+  while (i >= 0 && /\s/.test(src[i]))
+    i -= 1
+  return i
+}
+
+/**
+ * Verifies that a top-level CommonJS export assignment (`module.exports = ...`
+ * or `exports.default = ...`) begins an unconditional statement rather than
+ * being the body of an unbraced control-flow statement (`if (...)`, `else`,
+ * `while (...)`, `for (...)`, `with (...)`, `do`) or part of a larger expression.
+ */
+function isUnconditionalTopLevelStatement(masked: string, withoutComments: string, stmtStart: number): boolean {
+  const prevIdx = prevNonWhitespaceIndex(withoutComments, stmtStart)
+  if (prevIdx < 0)
+    return true
+
+  const prevChar = withoutComments[prevIdx]
+  if (prevChar === ';' || prevChar === '}')
+    return true
+
+  let hasLineBreak = false
+  for (let k = prevIdx + 1; k < stmtStart; k++) {
+    if (isLineTerminator(withoutComments[k])) {
+      hasLineBreak = true
+      break
+    }
+  }
+
+  if (prevChar === ')') {
+    const openPos = findMatchingOpenBackward(masked, prevIdx, '(', ')')
+    if (openPos < 0)
+      return false
+    const beforeOpenIdx = prevNonWhitespaceIndex(masked, openPos)
+    const beforeIdent = readIdentEndingAt(masked, beforeOpenIdx)
+    if (beforeIdent) {
+      if (CONTROL_FLOW_PAREN_KEYWORDS.has(beforeIdent.name))
+        return false
+      if (beforeIdent.name === 'await') {
+        const beforeAwaitIdx = prevNonWhitespaceIndex(masked, beforeIdent.start)
+        const beforeAwaitIdent = readIdentEndingAt(masked, beforeAwaitIdx)
+        if (beforeAwaitIdent?.name === 'for')
+          return false
+      }
+    }
+    return hasLineBreak
+  }
+
+  if (isIdentifierPart(prevChar)) {
+    const prevIdent = readIdentEndingAt(masked, prevIdx)
+    if (prevIdent && NON_STATEMENT_BOUNDARY_KEYWORDS.has(prevIdent.name))
+      return false
+    return hasLineBreak
+  }
+
+  if (prevChar === '\'' || prevChar === '"' || prevChar === '`' || prevChar === ']' || /\d/.test(prevChar))
+    return hasLineBreak
+
+  if (prevChar === '/')
+    return hasLineBreak && masked[prevIdx] === ' '
+
   return false
 }
 
@@ -828,7 +987,7 @@ function parseStaticObjectOrIdentExpr(src: string, startPos: number): ExportExpr
   return parsed
 }
 
-function findExportSites(src: string): ExportExpression[] {
+function findExportSites(src: string, withoutComments: string = src): ExportExpression[] {
   const sites: ExportExpression[] = []
   let braceDepth = 0
   let parenDepth = 0
@@ -928,7 +1087,13 @@ function findExportSites(src: string): ExportExpression[] {
         const prop = readIdentAt(src, skipWhitespace(src, dotPos + 1))
         if (prop?.name === 'exports') {
           const afterProp = skipWhitespace(src, prop.end)
-          if (depth === 0 && src[afterProp] === '=' && src[afterProp + 1] !== '=' && src[afterProp + 1] !== '>') {
+          if (
+            depth === 0
+            && isUnconditionalTopLevelStatement(src, withoutComments, ident.start)
+            && src[afterProp] === '='
+            && src[afterProp + 1] !== '='
+            && src[afterProp + 1] !== '>'
+          ) {
             sites.push(parseStaticObjectOrIdentExpr(src, afterProp + 1))
           }
           else {
@@ -947,7 +1112,13 @@ function findExportSites(src: string): ExportExpression[] {
           const prop = readIdentAt(src, skipWhitespace(src, nextPos + 1))
           if (prop?.name === 'default') {
             const afterProp = skipWhitespace(src, prop.end)
-            if (depth === 0 && src[afterProp] === '=' && src[afterProp + 1] !== '=' && src[afterProp + 1] !== '>') {
+            if (
+              depth === 0
+              && isUnconditionalTopLevelStatement(src, withoutComments, ident.start)
+              && src[afterProp] === '='
+              && src[afterProp + 1] !== '='
+              && src[afterProp + 1] !== '>'
+            ) {
               sites.push(parseStaticObjectOrIdentExpr(src, afterProp + 1))
               i = prop.end
               continue
@@ -1100,8 +1271,11 @@ function findTopLevelVarObjectLiteral(
  * Returns `null` if the export cannot be statically verified (e.g., dynamic
  * expression, mutated binding, or multiple export sites).
  */
-export function locateExportedConfigObject(maskedContent: string): { openBrace: number, closeBrace: number } | null {
-  const sites = findExportSites(maskedContent)
+export function locateExportedConfigObject(
+  maskedContent: string,
+  withoutComments: string = maskedContent,
+): { openBrace: number, closeBrace: number } | null {
+  const sites = findExportSites(maskedContent, withoutComments)
   if (sites.length !== 1)
     return null
   const site = sites[0]

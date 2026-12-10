@@ -19,6 +19,21 @@ functionsHttpError.context = new Response(JSON.stringify({
 const formattedFunctionsHttpError = await formatCapgoCliInvokeError(functionsHttpError)
 assert.equal(isChannelAlreadyExistsError(formattedFunctionsHttpError), true)
 assert.equal(isChannelAlreadyExistsError(functionsHttpError), false)
+assert.equal(isChannelAlreadyExistsError({ error: 'channel_exists', message: 'Channel already exists', exists: true }), true)
+assert.equal(isChannelAlreadyExistsError('Channel already exists | channel_exists | HTTP 409'), true)
+
+const createOnlyReadableOutcome = await resolveChannelAddDuplicateOutcome(
+  {
+    createError: { error: 'channel_exists', message: 'Channel already exists', exists: true },
+    supabase,
+    appId: 'com.example.app',
+    channelName: 'production',
+  },
+  {
+    isChannelReadableByCaller: async () => true,
+  },
+)
+assert.equal(createOnlyReadableOutcome, 'duplicate_readable')
 
 const readableOutcome = await resolveChannelAddDuplicateOutcome(
   {

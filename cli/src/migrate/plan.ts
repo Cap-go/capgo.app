@@ -10,6 +10,7 @@ import type {
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { CAPGO_UPDATER_PACKAGE, getUpdaterVersionForCapacitorMajor, LATEST_CAPACITOR_MAJOR } from '../init/updater'
+import { redactSecrets } from '../support/redact'
 import { isRemovableAppflowPackageName } from './detect'
 import {
   findMatchingClose,
@@ -23,6 +24,77 @@ import {
 } from './ts-scanner'
 
 const SAFE_SHELL_ARG_RE = /^[\w./@:+-]+$/
+const SENSITIVE_CONFIG_KEY_RE = /(?:^|[\s,{;+-])((?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|[A-Z_$][\w$-]*)\s*:\s*)(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/gi
+const SENSITIVE_KEY_NAME_RE = /(?:token|secret|password|passwd|pwd|apikey|api[_-]?key|private[_-]?key|auth(?:orization)?|proxy[-_]?authorization|cookie|set[-_]?cookie|credential|x[-_]?api[-_]?key)/i
+const AUTH_SCHEME_RE = /\b(Bearer|Basic|Digest)\s+[A-Z0-9._~+/=-]{4,}/gi
+
+export function redactSensitiveConfigText(text: string): string {
+  if (!text)
+    return text
+  let redacted = redactSecrets(text)
+  redacted = redacted.replace(
+    SENSITIVE_CONFIG_KEY_RE,
+    (fullMatch, prefix: string, dblVal?: string, sglVal?: string, tplVal?: string) => {
+      const colonIdx = prefix.lastIndexOf(':')
+      const rawKey = prefix.slice(0, colonIdx).trim().replace(/^["'`]|["'`]$/g, '')
+      if (!SENSITIVE_KEY_NAME_RE.test(rawKey))
+        return fullMatch
+      const leading = fullMatch.slice(0, fullMatch.indexOf(prefix))
+      if (dblVal !== undefined)
+        return `${leading}${prefix}"[REDACTED]"`
+      if (sglVal !== undefined)
+        return `${leading}${prefix}'[REDACTED]'`
+      if (tplVal !== undefined)
+        return `${leading}${prefix}\`[REDACTED]\``
+      return fullMatch
+    },
+  )
+  redacted = redacted.replace(AUTH_SCHEME_RE, '$1 [REDACTED]')
+  return redacted
+}
+
+export function redactSensitiveObject(value: unknown): unknown {
+  if (Array.isArray(value))
+    return value.map(redactSensitiveObject)
+  if (!value || typeof value !== 'object')
+    return typeof value === 'string' ? redactSensitiveConfigText(value) : value
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = SENSITIVE_KEY_NAME_RE.test(key) ? '[REDACTED]' : redactSensitiveObject(entry)
+  }
+  return out
+}
+
+function serializeTsStringLiteral(value: string): string {
+  let escaped = ''
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]
+    const code = value.charCodeAt(i)
+    if (ch === '\\')
+      escaped += '\\\\'
+    else if (ch === '\'')
+      escaped += '\\\''
+    else if (ch === '\n')
+      escaped += '\\n'
+    else if (ch === '\r')
+      escaped += '\\r'
+    else if (ch === '\t')
+      escaped += '\\t'
+    else if (ch === '\b')
+      escaped += '\\b'
+    else if (ch === '\f')
+      escaped += '\\f'
+    else if (code === 0x2028)
+      escaped += '\\u2028'
+    else if (code === 0x2029)
+      escaped += '\\u2029'
+    else if (code < 0x20 || code === 0x7F)
+      escaped += `\\u${code.toString(16).padStart(4, '0')}`
+    else
+      escaped += ch
+  }
+  return `'${escaped}'`
+}
 
 function shellQuoteArg(value: string): string {
   if (value.length > 0 && SAFE_SHELL_ARG_RE.test(value))
@@ -72,13 +144,13 @@ function formatTsUpdaterEntries(config: CapgoUpdaterSuggestedConfig, indent: str
   const inner = `${indent}  `
   const lines: string[] = [`${indent}CapacitorUpdater: {`]
   if (config.appId)
-    lines.push(`${inner}appId: '${config.appId.replace(/\\/g, '\\\\').replace(/'/g, '\\\'')}',`)
+    lines.push(`${inner}appId: ${serializeTsStringLiteral(config.appId)},`)
   lines.push(`${inner}autoUpdate: ${String(config.autoUpdate)},`)
   if (config.defaultChannel)
-    lines.push(`${inner}defaultChannel: '${config.defaultChannel.replace(/\\/g, '\\\\').replace(/'/g, '\\\'')}',`)
+    lines.push(`${inner}defaultChannel: ${serializeTsStringLiteral(config.defaultChannel)},`)
   if (config.directUpdate !== undefined) {
     const rendered = typeof config.directUpdate === 'string'
-      ? `'${config.directUpdate}'`
+      ? serializeTsStringLiteral(config.directUpdate)
       : String(config.directUpdate)
     lines.push(`${inner}directUpdate: ${rendered},`)
   }
@@ -272,7 +344,7 @@ function findExportedPluginsInsertionLine(
   withoutComments: string,
   maskedContent: string,
 ): { matchStart: number, matchEnd: number, baseIndent: string } | null {
-  const exportedObj = locateExportedConfigObject(maskedContent)
+  const exportedObj = locateExportedConfigObject(maskedContent, withoutComments)
   if (!exportedObj)
     return null
 
@@ -362,12 +434,45 @@ function findExportedPluginsInsertionLine(
   if (spreadPositions.some(pos => pos > target.keyStart))
     return null
 
-  // A spread inside `plugins: { ... }` could overwrite or already supply `CapacitorUpdater`.
+  // Reject spreads, computed keys, undecodable quoted keys, unicode-escaped
+  // identifiers, or any existing CapacitorUpdater entry inside `plugins: { ... }`
+  // so `--apply` never inserts a duplicate CapacitorUpdater key.
   const pluginEntries = splitTopLevelObjectEntries(maskedContent, target.openBrace, target.closeBrace)
   for (const pluginEntry of pluginEntries) {
+    const rawStart = skipWhitespace(withoutComments, pluginEntry.start)
     const entryStart = skipWhitespace(maskedContent, pluginEntry.start)
-    if (maskedContent.slice(entryStart, entryStart + 3) === '...')
+    if (rawStart >= pluginEntry.end)
+      continue
+    if (
+      maskedContent.slice(entryStart, entryStart + 3) === '...'
+      || maskedContent[entryStart] === '['
+      || maskedContent[entryStart] === '\\'
+    ) {
       return null
+    }
+    if ((withoutComments[rawStart] === '\'' || withoutComments[rawStart] === '"') && maskedContent[rawStart] === ' ') {
+      const keyLit = parseJsStringLiteralAt(withoutComments, rawStart)
+      if (!keyLit || keyLit.value === 'CapacitorUpdater')
+        return null
+      continue
+    }
+    const key = readIdentAt(maskedContent, entryStart)
+    if (!key || maskedContent[key.end] === '\\' || key.name === 'CapacitorUpdater')
+      return null
+    if (key.name === 'get' || key.name === 'set' || key.name === 'async') {
+      const nextRawStart = skipWhitespace(withoutComments, key.end)
+      if (maskedContent[nextRawStart] === '[' || maskedContent[nextRawStart] === '\\')
+        return null
+      if ((withoutComments[nextRawStart] === '\'' || withoutComments[nextRawStart] === '"') && maskedContent[nextRawStart] === ' ') {
+        const nextLit = parseJsStringLiteralAt(withoutComments, nextRawStart)
+        if (!nextLit || nextLit.value === 'CapacitorUpdater')
+          return null
+        continue
+      }
+      const nextIdent = readIdentAt(maskedContent, nextRawStart)
+      if (nextIdent && (nextIdent.name === 'CapacitorUpdater' || maskedContent[nextIdent.end] === '\\'))
+        return null
+    }
   }
 
   let lineStart = target.keyStart
@@ -452,15 +557,15 @@ export async function buildConfigPatchPlan(
         canAutoApply: true,
         originalContent,
         updatedContent,
-        diff: createSimpleUnifiedDiff(fileLabel, originalContent, updatedContent),
+        diff: redactSensitiveConfigText(createSimpleUnifiedDiff(fileLabel, originalContent, updatedContent)),
       }
     }
-    catch (error) {
+    catch {
       return {
         targetPath: filePath,
         kind,
         canAutoApply: false,
-        reason: `Could not parse ${fileLabel} as JSON: ${error instanceof Error ? error.message : String(error)}`,
+        reason: `Could not parse ${fileLabel} as valid JSON.`,
         originalContent,
         diff: buildJsonConfigSnippetPreview(suggested),
       }
@@ -504,7 +609,7 @@ export async function buildConfigPatchPlan(
       canAutoApply: true,
       originalContent,
       updatedContent,
-      diff: createSimpleUnifiedDiff(fileLabel, originalContent, updatedContent),
+      diff: redactSensitiveConfigText(createSimpleUnifiedDiff(fileLabel, originalContent, updatedContent)),
     }
   }
 
@@ -574,17 +679,35 @@ export async function buildAppflowMigrationPlan(params: {
     }
   }
 
+  const existingUpdaterAppId = typeof detected.existingCapgoUpdaterConfig?.appId === 'string'
+    && detected.existingCapgoUpdaterConfig.appId.trim()
+    ? detected.existingCapgoUpdaterConfig.appId.trim()
+    : undefined
+  const localCapgoAppId = existingUpdaterAppId || detected.appId
+
   const overrideTrimmed = overrideAppId?.trim()
+  const matchedExportId = exportScope.matchedApp?.id ?? exportScope.matchedChannelAppId
   const overrideSelectedExportByAppflowIdOnly = Boolean(
     overrideTrimmed
-    && exportScope.matchedApp
-    && exportScope.matchedApp.id.toLowerCase() === overrideTrimmed.toLowerCase()
+    && matchedExportId
+    && matchedExportId.toLowerCase() === overrideTrimmed.toLowerCase()
     && exportBundleId
     && exportBundleId.toLowerCase() !== overrideTrimmed.toLowerCase(),
   )
-  const capgoAppId = (overrideSelectedExportByAppflowIdOnly ? undefined : overrideTrimmed)
-    || detected.appId
-    || exportBundleId
+  const capgoAppId = overrideSelectedExportByAppflowIdOnly
+    ? exportBundleId
+    : (overrideTrimmed || localCapgoAppId || exportBundleId)
+
+  if (
+    overrideSelectedExportByAppflowIdOnly
+    && localCapgoAppId
+    && exportBundleId
+    && localCapgoAppId.toLowerCase() !== exportBundleId.toLowerCase()
+  ) {
+    warnings.push(
+      `--app-id "${overrideTrimmed}" selected exported Appflow app "${matchedExportId}" (${exportBundleId}), which differs from local project appId "${localCapgoAppId}". Targeting "${exportBundleId}" to keep channels aligned with the selected Appflow app.`,
+    )
+  }
 
   if (appflowAppIds.size > 0 && capgoAppId) {
     mappingNotes.push(
@@ -693,15 +816,44 @@ export async function buildAppflowMigrationPlan(params: {
     mappingNotes.push(`Appflow signing key (${detected.signingKeyPath}) detected -> Capgo supports end-to-end bundle encryption via "npx @capgo/cli@latest key create" if required.`)
   }
 
-  const configPatch = await buildConfigPatchPlan(detected, suggestedUpdaterConfig)
+  const removablePackages = detected.detectedPackages.filter(pkg => isRemovableAppflowPackageName(pkg.name))
+  const retainedEnterprisePackages = detected.detectedPackages.filter(pkg => !isRemovableAppflowPackageName(pkg.name))
+  const hasAppflowSignals = removablePackages.length > 0
+    || Boolean(detected.appflowAppId)
+    || Boolean(detected.channel)
+    || Boolean(detected.updateMethod)
+    || Object.keys(detected.cordovaPluginVariables).length > 0
+    || Boolean(exportData && (
+      exportData.apps.length > 0
+      || exportData.channels.length > 0
+      || exportData.nativeConfigs.length > 0
+      || exportData.destinations.length > 0
+      || exportData.environments.length > 0
+    ))
+
+  const configPatch: ConfigPatchPlan = hasAppflowSignals
+    ? await buildConfigPatchPlan(detected, suggestedUpdaterConfig)
+    : {
+        targetPath: detected.configFilePath,
+        kind: detected.configFileKind,
+        canAutoApply: false,
+        reason: 'No Ionic Appflow packages, Live Updates configuration, or Appflow export data were detected. No config changes were prepared.',
+        diff: '',
+      }
   if (!configPatch.canAutoApply && detected.hasExistingCapgoUpdaterConfig && configPatch.reason) {
     warnings.push(configPatch.reason)
   }
 
   const appIdArg = capgoAppId ? shellQuoteArg(capgoAppId) : '<your-app-id>'
-  const channelArg = shellQuoteArg(defaultChannel ?? 'production')
-  const removablePackages = detected.detectedPackages.filter(pkg => isRemovableAppflowPackageName(pkg.name))
-  const retainedEnterprisePackages = detected.detectedPackages.filter(pkg => !isRemovableAppflowPackageName(pkg.name))
+  const uploadChannel = defaultChannel ?? 'production'
+  const commaChannels = channels.filter(ch => ch.includes(','))
+  const uploadChannelHasComma = uploadChannel.includes(',')
+  if (commaChannels.length > 0) {
+    warnings.push(
+      `Discovered channel name(s) containing a comma (${commaChannels.map(ch => JSON.stringify(ch)).join(', ')}). \`bundle upload --channel\` splits comma-separated names into multiple channels, so rename these channel(s) or upload without \`--channel\` and assign via \`npx @capgo/cli@latest channel set\`.`,
+    )
+  }
+  const channelArg = shellQuoteArg(uploadChannel)
   const uninstallNames = [...new Set(removablePackages.map(pkg => pkg.name))]
   const retainedEnterpriseNames = [...new Set(retainedEnterprisePackages.map(pkg => pkg.name))]
 
@@ -711,13 +863,14 @@ export async function buildAppflowMigrationPlan(params: {
     )
   }
 
+  const isUnsupportedCapacitor = detected.capacitorMajor !== undefined && detected.capacitorMajor < 5
   const updaterVersion = getUpdaterVersionForCapacitorMajor(detected.capacitorMajor)
   const updaterPackageSpec = `${CAPGO_UPDATER_PACKAGE}@${updaterVersion}`
   if (detected.capacitorMajor !== undefined) {
     const versionSuffix = detected.capacitorVersion ? ` (${detected.capacitorVersion})` : ''
-    if (detected.capacitorMajor < 5) {
+    if (isUnsupportedCapacitor) {
       warnings.push(
-        `Detected Capacitor v${detected.capacitorMajor}${versionSuffix}. Capgo requires Capacitor v5 or newer (https://capacitorjs.com/docs/updating/5-0). Upgrade Capacitor before or alongside migrating to ${CAPGO_UPDATER_PACKAGE}.`,
+        `Detected Capacitor v${detected.capacitorMajor}${versionSuffix}. Capgo requires Capacitor v5 or newer (https://capacitorjs.com/docs/updating/5-0). Upgrade Capacitor first before removing Appflow packages or installing ${CAPGO_UPDATER_PACKAGE}.`,
       )
     }
     else if (detected.capacitorMajor < LATEST_CAPACITOR_MAJOR) {
@@ -738,9 +891,9 @@ export async function buildAppflowMigrationPlan(params: {
   }
 
   const ciCommands = {
-    installUpdater: `npm install ${updaterPackageSpec} && npx cap sync`,
-    ...(uninstallNames.length > 0 ? { uninstallAppflow: `npm uninstall ${uninstallNames.map(shellQuoteArg).join(' ')}` } : {}),
-    bundleUpload: `npx @capgo/cli@latest bundle upload ${appIdArg} --channel ${channelArg}`,
+    ...(!isUnsupportedCapacitor ? { installUpdater: `npm install ${updaterPackageSpec} && npx cap sync` } : {}),
+    ...(!isUnsupportedCapacitor && uninstallNames.length > 0 ? { uninstallAppflow: `npm uninstall ${uninstallNames.map(shellQuoteArg).join(' ')}` } : {}),
+    ...(!uploadChannelHasComma ? { bundleUpload: `npx @capgo/cli@latest bundle upload ${appIdArg} --channel ${channelArg}` } : {}),
     buildIos: `npx @capgo/cli@latest build request ${appIdArg} --platform ios`,
     buildAndroid: `npx @capgo/cli@latest build request ${appIdArg} --platform android`,
     importCredentials: 'npx @capgo/cli@latest build init',
@@ -750,7 +903,14 @@ export async function buildAppflowMigrationPlan(params: {
   }
 
   const checklist: MigrationChecklistStep[] = []
-  if (ciCommands.uninstallAppflow) {
+  if (isUnsupportedCapacitor) {
+    checklist.push({
+      id: 'upgrade-capacitor',
+      title: `Upgrade Capacitor from v${detected.capacitorMajor} to v5 or newer`,
+      details: `Detected Capacitor v${detected.capacitorMajor}${detected.capacitorVersion ? ` (${detected.capacitorVersion})` : ''}. Capgo requires Capacitor v5 or newer (https://capacitorjs.com/docs/updating/5-0). Complete the Capacitor upgrade first before removing Appflow packages or installing ${CAPGO_UPDATER_PACKAGE}.`,
+    })
+  }
+  else if (ciCommands.uninstallAppflow) {
     if (detected.hasCapgoUpdaterPackage) {
       checklist.push({
         id: 'swap-packages',
@@ -768,7 +928,7 @@ export async function buildAppflowMigrationPlan(params: {
       })
     }
   }
-  else if (!detected.hasCapgoUpdaterPackage) {
+  else if (!detected.hasCapgoUpdaterPackage && ciCommands.installUpdater) {
     checklist.push({
       id: 'install-updater',
       title: `Install ${CAPGO_UPDATER_PACKAGE}`,
@@ -812,8 +972,10 @@ export async function buildAppflowMigrationPlan(params: {
   checklist.push({
     id: 'update-cicd',
     title: 'Switch CI/CD pipelines from Ionic CLI to Capgo CLI',
-    details: 'Replace `ionic deploy` / `appflow deploy` with `npx @capgo/cli@latest bundle upload`, and `appflow build` with `npx @capgo/cli@latest build request`.',
-    command: ciCommands.bundleUpload,
+    details: uploadChannelHasComma
+      ? `Replace \`ionic deploy\` / \`appflow deploy\` with \`npx @capgo/cli@latest bundle upload\`, and \`appflow build\` with \`npx @capgo/cli@latest build request\`. The upload command was withheld because channel "${uploadChannel}" contains a comma (rename the channel or assign bundles with \`channel set\`).`
+      : 'Replace `ionic deploy` / `appflow deploy` with `npx @capgo/cli@latest bundle upload`, and `appflow build` with `npx @capgo/cli@latest build request`.',
+    ...(ciCommands.bundleUpload ? { command: ciCommands.bundleUpload } : {}),
   })
 
   checklist.push({
@@ -821,13 +983,6 @@ export async function buildAppflowMigrationPlan(params: {
     title: 'Ship a new native binary to App Store and Google Play',
     details: 'Swapping from Appflow Live Updates to @capgo/capacitor-updater changes native code, so users need one store update before receiving Capgo OTA bundles.',
   })
-
-  const hasAppflowSignals = removablePackages.length > 0
-    || Boolean(detected.appflowAppId)
-    || Boolean(detected.channel)
-    || Boolean(detected.updateMethod)
-    || Object.keys(detected.cordovaPluginVariables).length > 0
-    || Boolean(exportData && (exportData.apps.length > 0 || exportData.channels.length > 0 || exportData.nativeConfigs.length > 0 || exportData.destinations.length > 0))
 
   return {
     detected,

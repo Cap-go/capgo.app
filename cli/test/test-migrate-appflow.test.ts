@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
+import { assertMinCliVersion } from '../src/api/min-cli-version'
+import { loadConfigTarget } from '../src/config'
 import { getUpdaterVersionToInstall } from '../src/init/command'
-import { runMigrateAppflow } from '../src/migrate/appflow'
+import { hasMigrateAppflowApplyFailure, runMigrateAppflow } from '../src/migrate/appflow'
 import { detectAppflowProject, extractStaticCapacitorConfig } from '../src/migrate/detect'
 import { parseAppflowExport } from '../src/migrate/export-parser'
 import { decodeJsStringLiteralBody, maskTsJsCommentsPreserveStrings } from '../src/migrate/ts-scanner'
+
+const offlineDeps = { checkRemoteConfig: async () => {} }
 
 const tempDirs: string[] = []
 
@@ -1005,13 +1010,19 @@ export default config;
     expect(updaterPos).toBeGreaterThan(realConfigPos)
     expect(updated.slice(0, commentEnd)).not.toContain('CapacitorUpdater')
 
-    // Loading the patched TS config from a fresh path verifies executable TS with CapacitorUpdater populated
+    // Loading the patched TS config statically confirms detection, and loadConfigTarget verifies executable TS
     const verifyDir = await makeTempDir()
-    await writeFile(join(verifyDir, 'capacitor.config.ts'), updated)
+    const verifyConfigPath = join(verifyDir, 'capacitor.config.ts')
+    await writeFile(verifyConfigPath, updated)
     const redetected = await detectAppflowProject(verifyDir)
-    expect(redetected.configParseMode).toBe('runtime')
+    expect(redetected.configParseMode).toBe('static')
     expect(redetected.hasExistingCapgoUpdaterConfig).toBe(true)
     expect(redetected.existingCapgoUpdaterConfig).toEqual({
+      autoUpdate: true,
+      defaultChannel: 'production',
+    })
+    const loadedRuntime = await loadConfigTarget(verifyConfigPath) as { plugins?: { CapacitorUpdater?: Record<string, unknown> } }
+    expect(loadedRuntime.plugins?.CapacitorUpdater).toEqual({
       autoUpdate: true,
       defaultChannel: 'production',
     })
@@ -1441,13 +1452,19 @@ export default config;
     expect(updaterPos).toBeGreaterThan(configStart)
     expect(helperAndExportUpdated.slice(0, configStart)).not.toContain('CapacitorUpdater')
 
-    // Verify the patched file actually exports CapacitorUpdater at runtime
+    // Verify static detection and runtime TS export of CapacitorUpdater
     const verifyDir = await makeTempDir()
-    await writeFile(join(verifyDir, 'capacitor.config.ts'), helperAndExportUpdated)
+    const verifyConfigPath = join(verifyDir, 'capacitor.config.ts')
+    await writeFile(verifyConfigPath, helperAndExportUpdated)
     const redetected = await detectAppflowProject(verifyDir)
-    expect(redetected.configParseMode).toBe('runtime')
+    expect(redetected.configParseMode).toBe('static')
     expect(redetected.hasExistingCapgoUpdaterConfig).toBe(true)
     expect(redetected.existingCapgoUpdaterConfig).toEqual({
+      autoUpdate: true,
+      defaultChannel: 'production',
+    })
+    const loadedRuntime = await loadConfigTarget(verifyConfigPath) as { plugins?: { CapacitorUpdater?: Record<string, unknown> } }
+    expect(loadedRuntime.plugins?.CapacitorUpdater).toEqual({
       autoUpdate: true,
       defaultChannel: 'production',
     })
@@ -1645,8 +1662,12 @@ export default config;
     }, null, 2))
     const cap4Result = await runMigrateAppflow({ dir: cap4Dir })
     expect(cap4Result.plan.detected.capacitorMajor).toBe(4)
-    expect(cap4Result.plan.ciCommands.installUpdater).toBe('npm install @capgo/capacitor-updater@^4.0.0 && npx cap sync')
+    expect(cap4Result.plan.ciCommands.installUpdater).toBeUndefined()
+    expect(cap4Result.plan.ciCommands.uninstallAppflow).toBeUndefined()
     expect(cap4Result.plan.warnings.some(w => w.includes('Capacitor v5 or newer'))).toBe(true)
+    expect(cap4Result.plan.checklist[0]?.id).toBe('upgrade-capacitor')
+    expect(cap4Result.plan.checklist.some(step => step.command?.includes('npm uninstall'))).toBe(false)
+    expect(cap4Result.plan.checklist.some(step => step.command?.includes('@capgo/capacitor-updater@^4'))).toBe(false)
 
     // 8. When @capgo/capacitor-updater is already declared alongside Appflow packages, swap-packages only uninstalls + syncs
     const alreadyInstalledDir = await makeTempDir()
@@ -1898,5 +1919,709 @@ export default {
     expect(migration.plan.ciCommands.bundleUpload).toBe(
       'npx @capgo/cli@latest bundle upload com.example.app --channel Production',
     )
+  })
+})
+
+describe('migrate appflow security, correctness, and edge cases', () => {
+  it('enforces minCliVersion before --apply writes config even without --create-channels', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const originalConfig = JSON.stringify({
+      appId: 'com.example.mincli',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2)
+    await writeFile(join(dir, 'capacitor.config.json'), originalConfig)
+
+    await expect(
+      runMigrateAppflow(
+        { dir, apply: true },
+        {
+          checkRemoteConfig: async () => {
+            assertMinCliVersion({ minCliVersion: '999.0.0', minCliVersionReason: 'Critical migration protocol fix' }, '1.0.0', true)
+          },
+        },
+      ),
+    ).rejects.toThrow(/Critical migration protocol fix[\s\S]*npx @capgo\/cli@latest/)
+
+    expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(originalConfig)
+
+    // E2E binary check against local server publishing a higher minCliVersion
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.endsWith('/private/config')) {
+          return Response.json({
+            minCliVersion: '999.0.0',
+            minCliVersionReason: 'Upgrade required before apply',
+          })
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+    try {
+      const cliDir = join(import.meta.dirname, '..')
+      const proc = Bun.spawn(
+        [process.execPath, 'dist/index.js', 'migrate', 'appflow', '--dir', dir, '--apply', '--api-host', server.url.origin],
+        {
+          cwd: cliDir,
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' },
+        },
+      )
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      expect(exitCode).toBe(1)
+      expect(`${stdout}\n${stderr}`).toContain('Upgrade required before apply')
+      expect(`${stdout}\n${stderr}`).toContain('npx @capgo/cli@latest')
+      expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(originalConfig)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('passes createOnly: true and maps recovered or conflicted existing channels to exists (not created)', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.createonly',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2))
+
+    const seenCreateOnly: boolean[] = []
+    const result = await runMigrateAppflow(
+      { dir, apply: true, createChannels: true, apikey: 'fake-key' },
+      {
+        ...offlineDeps,
+        listChannels: async () => [],
+        addChannel: async (channelId, _appId, opts) => {
+          seenCreateOnly.push(Boolean(opts.createOnly))
+          return { name: channelId, outcome: 'exists' }
+        },
+      },
+    )
+    expect(seenCreateOnly).toEqual([true])
+    expect(result.channelResults).toEqual([
+      {
+        channel: 'production',
+        status: 'exists',
+        reason: 'already exists in Capgo (preserved existing configuration)',
+      },
+    ])
+
+    // E2E binary check: stale GET /channel returns [], POST /channel receives create_only: true and returns 409 channel_exists
+    const e2eDir = await makeTempDir()
+    await writeFile(join(e2eDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(e2eDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.racee2e',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2))
+
+    const postBodies: Array<Record<string, unknown>> = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.endsWith('/private/config'))
+          return Response.json({})
+        if (url.pathname.endsWith('/private/cli/preflight'))
+          return Response.json({ user_id: 'u1', org_id: 'org-1', app_id: 'com.example.racee2e', trial_days_left: null, warnings: [] })
+        if (url.pathname.endsWith('/private/cli/channels'))
+          return Response.json([{ id: 7, name: 'production', public: true }])
+        if (url.pathname.endsWith('/channel') && req.method === 'GET')
+          return Response.json([])
+        if (url.pathname.endsWith('/channel') && req.method === 'POST') {
+          const body = await req.json() as Record<string, unknown>
+          postBodies.push(body)
+          return Response.json({ error: 'channel_exists', message: 'Channel already exists', exists: true }, { status: 409 })
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+    try {
+      const cliDir = join(import.meta.dirname, '..')
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          'dist/index.js',
+          'migrate',
+          'appflow',
+          '--dir',
+          e2eDir,
+          '--apply',
+          '--create-channels',
+          '--json',
+          '--apikey',
+          'capg_test_key',
+          '--api-host',
+          server.url.origin,
+        ],
+        {
+          cwd: cliDir,
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' },
+        },
+      )
+      const [exitCode, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+      expect(exitCode).toBe(0)
+      expect(postBodies.length).toBe(1)
+      expect(postBodies[0].create_only).toBe(true)
+      const parsed = JSON.parse(stdout)
+      expect(parsed.channelResults).toEqual([
+        {
+          channel: 'production',
+          status: 'exists',
+          reason: 'already exists in Capgo (preserved existing configuration)',
+        },
+      ])
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('exits nonzero in both JSON and human modes when requested --apply --create-channels fails, while keeping dry-run exit 0', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.exitcode',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2))
+
+    // Dry-run skips are NOT failures
+    const dryRun = await runMigrateAppflow({ dir, createChannels: true })
+    expect(hasMigrateAppflowApplyFailure(dryRun)).toBe(false)
+
+    // Apply mode with failed channel list IS a failure
+    const failedApply = await runMigrateAppflow(
+      { dir, apply: true, createChannels: true, apikey: 'fake-key' },
+      {
+        ...offlineDeps,
+        listChannels: async () => {
+          throw new Error('Missing app.read_channels')
+        },
+      },
+    )
+    expect(failedApply.configWritten).toBe(true)
+    expect(failedApply.channelResults[0]?.status).toBe('failed')
+    expect(hasMigrateAppflowApplyFailure(failedApply)).toBe(true)
+
+    // E2E binary check: both --json and human output return exit code 1 on channel list 403 while printing full report
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.endsWith('/private/config'))
+          return Response.json({})
+        if (url.pathname.endsWith('/channel') && req.method === 'GET')
+          return Response.json({ error: 'cannot_access_app', message: 'Forbidden' }, { status: 403 })
+        return Response.json({ status: 'ok' })
+      },
+    })
+    try {
+      const cliDir = join(import.meta.dirname, '..')
+      const jsonDir = await makeTempDir()
+      await writeFile(join(jsonDir, 'package.json'), JSON.stringify({ dependencies: { '@capacitor/live-updates': '^0.4.0' } }))
+      await writeFile(join(jsonDir, 'capacitor.config.json'), JSON.stringify({
+        appId: 'com.example.exitjson',
+        webDir: 'dist',
+        plugins: { LiveUpdates: { appId: 'a1b2c3d4', channel: 'production', autoUpdateMethod: 'background' } },
+      }, null, 2))
+
+      const jsonProc = Bun.spawn(
+        [process.execPath, 'dist/index.js', 'migrate', 'appflow', '--dir', jsonDir, '--apply', '--create-channels', '--json', '--apikey', 'capg_test_key', '--api-host', server.url.origin],
+        { cwd: cliDir, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' } },
+      )
+      const [jsonExit, jsonStdout] = await Promise.all([jsonProc.exited, new Response(jsonProc.stdout).text()])
+      expect(jsonExit).toBe(1)
+      const parsed = JSON.parse(jsonStdout)
+      expect(parsed.configWritten).toBe(true)
+      expect(parsed.channelResults[0]?.status).toBe('failed')
+
+      const humanProc = Bun.spawn(
+        [process.execPath, 'dist/index.js', 'migrate', 'appflow', '--dir', jsonDir, '--apply', '--create-channels', '--apikey', 'capg_test_key', '--api-host', server.url.origin],
+        { cwd: cliDir, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' } },
+      )
+      const [humanExit, humanStdout] = await Promise.all([humanProc.exited, new Response(humanProc.stdout).text()])
+      expect(humanExit).toBe(1)
+      expect(humanStdout).toContain('Channel "production" failed:')
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('redacts sensitive config credentials from --json and diff output while preserving them on disk during --apply', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    // One-line JSON config ensures the diff line itself contains the sensitive headers
+    const oneLineConfig = JSON.stringify({
+      appId: 'com.example.secrets',
+      webDir: 'dist',
+      server: {
+        headers: {
+          'Authorization': 'Bearer super-secret-token-value',
+          'X-API-Key': 'sk_live_secret_987654',
+          'Cookie': 'session=top-secret-cookie',
+          'Proxy-Authorization': 'Basic c2VjcmV0OnBhc3M=',
+        },
+      },
+      plugins: {
+        LiveUpdates: {
+          appId: 'a1b2c3d4',
+          channel: 'production',
+          autoUpdateMethod: 'background',
+        },
+      },
+    })
+    await writeFile(join(dir, 'capacitor.config.json'), oneLineConfig)
+
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
+    expect(result.configWritten).toBe(true)
+
+    // Report JSON and diff must never leak secrets or raw original/updated content
+    const serialized = JSON.stringify(result)
+    expect(serialized).not.toContain('super-secret-token-value')
+    expect(serialized).not.toContain('sk_live_secret_987654')
+    expect(serialized).not.toContain('top-secret-cookie')
+    expect(serialized).not.toContain('c2VjcmV0OnBhc3M=')
+    expect(result.plan.configPatch.originalContent).toBeUndefined()
+    expect(result.plan.configPatch.updatedContent).toBeUndefined()
+    expect(result.plan.configPatch.diff).toContain('[REDACTED]')
+
+    // Disk file MUST preserve the real unredacted credentials intact
+    const onDisk = JSON.parse(await readFile(join(dir, 'capacitor.config.json'), 'utf8'))
+    expect(onDisk.server.headers.Authorization).toBe('Bearer super-secret-token-value')
+    expect(onDisk.server.headers['X-API-Key']).toBe('sk_live_secret_987654')
+    expect(onDisk.server.headers.Cookie).toBe('session=top-secret-cookie')
+    expect(onDisk.server.headers['Proxy-Authorization']).toBe('Basic c2VjcmV0OnBhc3M=')
+    expect(onDisk.plugins.CapacitorUpdater.defaultChannel).toBe('production')
+  })
+
+  it('ignores commented-out cordova-plugin-ionic blocks and variables in config.xml', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'config.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<!-- <widget id="com.example.commented.widget"> -->
+<widget id="com.example.active.widget" version="1.0.0">
+  <!--
+  <plugin name="cordova-plugin-ionic" spec="5.4.7">
+    <variable name="APP_ID" value="dead0000" />
+    <variable name="CHANNEL_NAME" value="LegacyCommented" />
+    <variable name="UPDATE_METHOD" value="none" />
+  </plugin>
+  -->
+  <plugin name="cordova-plugin-ionic" spec="5.5.0">
+    <!-- <variable name="CHANNEL_NAME" value="CommentedInner" /> -->
+    <variable name="APP_ID" value="cafe9999" />
+    <variable name="CHANNEL_NAME" value="ActiveProd" />
+    <variable name="UPDATE_METHOD" value="background" />
+  </plugin>
+</widget>`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.appId).toBe('com.example.active.widget')
+    expect(detected.appflowAppId).toBe('cafe9999')
+    expect(detected.channel).toBe('ActiveProd')
+    expect(detected.updateMethod).toBe('background')
+  })
+
+  it('never executes project JS/TS config files during dry-run or detection', async () => {
+    const dir = await makeTempDir()
+    const markerPath = join(dir, 'side-effect-marker.txt')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.js'), `
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED');
+throw new Error('must not execute untrusted project config');
+module.exports = {
+  appId: 'com.example.untrusted',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: '11223344',
+      channel: 'production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(existsSync(markerPath)).toBe(false)
+    expect(detected.configParseMode).toBe('static')
+    expect(detected.appId).toBe('com.example.untrusted')
+    expect(detected.channel).toBe('production')
+
+    const dryRun = await runMigrateAppflow({ dir })
+    expect(existsSync(markerPath)).toBe(false)
+    expect(dryRun.mode).toBe('dry-run')
+    expect(dryRun.plan.capgoAppId).toBe('com.example.untrusted')
+  })
+
+  it('keeps channel ownership consistent across export.channels and app.channels and deduplicates in O(n)', async () => {
+    const dir = await makeTempDir()
+    const exportPath = join(dir, 'ownership-export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [
+        {
+          id: 'app-a',
+          bundle_id: 'com.acme.alpha',
+          channels: [
+            { name: 'AlphaProd' },
+            { name: 'BetaOwned', app_id: 'app-b' },
+          ],
+        },
+        {
+          id: 'app-b',
+          bundle_id: 'com.acme.beta',
+          channels: [
+            { name: 'BetaProd' },
+          ],
+        },
+        // Repeated app-a record with overlapping and case-distinct channels
+        {
+          id: 'app-a',
+          channels: ['AlphaProd', 'alphaProd', 'AlphaStaging'],
+        },
+      ],
+    }))
+
+    const parsed = await parseAppflowExport(exportPath)
+    const appA = parsed.apps.find(a => a.id === 'app-a')
+    const appB = parsed.apps.find(a => a.id === 'app-b')
+    expect(appA?.channels).toEqual(['AlphaProd', 'alphaProd', 'AlphaStaging'])
+    expect(appB?.channels).toEqual(['BetaOwned', 'BetaProd'])
+
+    // Planning for App A must NOT include BetaOwned
+    const alphaDir = await makeTempDir()
+    await writeFile(join(alphaDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.acme.alpha',
+      webDir: 'dist',
+    }))
+    const alphaPlan = await runMigrateAppflow({ dir: alphaDir, export: exportPath })
+    expect(alphaPlan.plan.channels).toEqual(['AlphaProd', 'alphaProd', 'AlphaStaging'])
+    expect(alphaPlan.plan.channels).not.toContain('BetaOwned')
+  })
+
+  it('rejects oversized ZIP export archives before constructing AdmZip and keeps malformed JSON secrets out of warnings', async () => {
+    const dir = await makeTempDir()
+
+    // 1. Oversized sparse ZIP (> 25 MiB)
+    const hugeZipPath = join(dir, 'oversized.zip')
+    await writeFile(hugeZipPath, '')
+    await truncate(hugeZipPath, 25 * 1024 * 1024 + 1)
+    await expect(parseAppflowExport(hugeZipPath)).rejects.toThrow(/exceeds maximum supported size/i)
+
+    // 2. Malformed JSON entry containing an unquoted secret must not leak the secret value in warnings
+    const badZipPath = join(dir, 'malformed-secret.zip')
+    const zip = new AdmZip()
+    zip.addFile('secrets.json', Buffer.from('{ "secrets": { "TOKEN": UNQUOTED_SUPER_SECRET_12345 } }', 'utf8'))
+    zip.addFile('channels.json', Buffer.from(JSON.stringify([{ name: 'production' }]), 'utf8'))
+    zip.writeZip(badZipPath)
+
+    const parsed = await parseAppflowExport(badZipPath)
+    expect(parsed.channels.map(c => c.name)).toEqual(['production'])
+    expect(parsed.warnings.length).toBe(1)
+    expect(parsed.warnings[0]).toContain('secrets.json')
+    expect(parsed.warnings[0]).not.toContain('UNQUOTED_SUPER_SECRET_12345')
+  })
+
+  it('serializes TS/JS string literals safely for defaultChannel and appId containing newlines, quotes, and backslashes', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.ts'), `
+export default {
+  appId: 'com.example.orig',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'a1b2c3d4',
+      channel: 'prod\\nline2\\'\\\\\\u2028end',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const result = await runMigrateAppflow(
+      { dir, apply: true, appId: 'com.example.next\n\'\\id' },
+      offlineDeps,
+    )
+    expect(result.configWritten).toBe(true)
+
+    const updatedPath = join(dir, 'capacitor.config.ts')
+    const loaded = await loadConfigTarget(updatedPath) as {
+      plugins?: { CapacitorUpdater?: { appId?: string, defaultChannel?: string } }
+    }
+    expect(loaded.plugins?.CapacitorUpdater?.appId).toBe('com.example.next\n\'\\id')
+    expect(loaded.plugins?.CapacitorUpdater?.defaultChannel).toBe('prod\nline2\'\\\u2028end')
+  })
+
+  it('rejects computed, unicode-escaped, and quoted CapacitorUpdater keys inside plugins block during auto-apply', async () => {
+    const cases = [
+      {
+        name: 'computed key',
+        source: `
+const UPDATER_KEY = 'CapacitorUpdater';
+export default {
+  appId: 'com.example.computed',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: { appId: 'a1b2c3d4', channel: 'production' },
+    [UPDATER_KEY]: { autoUpdate: false },
+  },
+};
+`,
+      },
+      {
+        name: 'unicode-escaped identifier key',
+        source: `
+export default {
+  appId: 'com.example.unicode',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: { appId: 'a1b2c3d4', channel: 'production' },
+    Capacitor\\u0055pdater: { autoUpdate: false },
+  },
+};
+`,
+      },
+      {
+        name: 'quoted escaped CapacitorUpdater key',
+        source: `
+export default {
+  appId: 'com.example.quoted',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: { appId: 'a1b2c3d4', channel: 'production' },
+    'Capacitor\\u0055pdater': { autoUpdate: false },
+  },
+};
+`,
+      },
+    ]
+
+    for (const tc of cases) {
+      const dir = await makeTempDir()
+      await writeFile(join(dir, 'package.json'), JSON.stringify({
+        dependencies: { '@capacitor/live-updates': '^0.4.0' },
+      }))
+      await writeFile(join(dir, 'capacitor.config.ts'), tc.source)
+
+      const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
+      expect(result.plan.configPatch.canAutoApply, tc.name).toBe(false)
+      expect(result.configWritten, tc.name).toBe(false)
+      expect(await readFile(join(dir, 'capacitor.config.ts'), 'utf8'), tc.name).toBe(tc.source)
+    }
+  })
+
+  it('prefers existing CapacitorUpdater.appId over native appId when --app-id is not provided', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.native',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'production' },
+        CapacitorUpdater: { appId: 'com.example.ota', autoUpdate: true },
+      },
+    }, null, 2))
+
+    const result = await runMigrateAppflow({ dir })
+    expect(result.plan.capgoAppId).toBe('com.example.ota')
+    expect(result.plan.ciCommands.bundleUpload).toBe('npx @capgo/cli@latest bundle upload com.example.ota --channel production')
+    expect(result.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add production com.example.ota --default',
+    ])
+  })
+
+  it('aligns Capgo destination appId with explicitly selected Appflow export app when bundle IDs disagree', async () => {
+    const dir = await makeTempDir()
+    const exportPath = join(dir, 'multi.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [
+        { id: 'aaaa1111', name: 'Alpha', bundle_id: 'com.acme.alpha', channels: [{ name: 'alpha-prod' }] },
+        { id: 'bbbb2222', name: 'Beta', bundle_id: 'com.acme.beta', channels: [{ name: 'beta-prod' }] },
+      ],
+    }))
+    const alphaDir = await makeTempDir()
+    await writeFile(join(alphaDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.acme.alpha',
+      webDir: 'dist',
+    }))
+
+    const createdCalls: Array<{ channel: string, appId: string }> = []
+    const result = await runMigrateAppflow(
+      { dir: alphaDir, export: exportPath, appId: 'bbbb2222', apply: true, createChannels: true, apikey: 'fake-key' },
+      {
+        ...offlineDeps,
+        listChannels: async () => [],
+        addChannel: async (channelId, appId) => {
+          createdCalls.push({ channel: channelId, appId })
+          return { name: channelId, outcome: 'created' }
+        },
+      },
+    )
+
+    expect(result.plan.matchedExportAppId).toBe('bbbb2222')
+    expect(result.plan.capgoAppId).toBe('com.acme.beta')
+    expect(result.plan.warnings.some(w => w.includes('com.acme.beta') && w.includes('com.acme.alpha'))).toBe(true)
+    expect(createdCalls).toEqual([{ channel: 'beta-prod', appId: 'com.acme.beta' }])
+  })
+
+  it('leaves non-Appflow projects unchanged on --apply while allowing valid exports to supply migration evidence', async () => {
+    const dir = await makeTempDir()
+    const plainConfig = JSON.stringify({
+      appId: 'com.example.plain',
+      webDir: 'dist',
+    }, null, 2)
+    await writeFile(join(dir, 'capacitor.config.json'), plainConfig)
+
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
+    expect(result.plan.hasAppflowSignals).toBe(false)
+    expect(result.plan.configPatch.canAutoApply).toBe(false)
+    expect(result.configWritten).toBe(false)
+    expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(plainConfig)
+
+    // Providing a valid Appflow export supplies migration evidence and permits auto-apply
+    const exportPath = join(dir, 'export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [{ id: 'a1b2c3d4', bundle_id: 'com.example.plain', channels: [{ name: 'production' }] }],
+    }))
+    const withExport = await runMigrateAppflow({ dir, export: exportPath, apply: true }, offlineDeps)
+    expect(withExport.plan.hasAppflowSignals).toBe(true)
+    expect(withExport.plan.configPatch.canAutoApply).toBe(true)
+    expect(withExport.configWritten).toBe(true)
+  })
+
+  it('warns and withholds bundle upload command when a discovered default channel contains a comma', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.comma',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'qa,west', autoUpdateMethod: 'background' },
+      },
+    }, null, 2))
+
+    const result = await runMigrateAppflow({ dir })
+    expect(result.plan.defaultChannel).toBe('qa,west')
+    expect(result.plan.ciCommands.bundleUpload).toBeUndefined()
+    expect(result.plan.warnings.some(w => w.includes('qa,west') && w.includes('comma'))).toBe(true)
+    const cicdStep = result.plan.checklist.find(step => step.id === 'update-cicd')
+    expect(cicdStep?.command).toBeUndefined()
+  })
+
+  it('handles U+2028/U+2029 line comment terminators, identifier `of` division, and conditional CommonJS exports in ts-scanner', async () => {
+    // 1. Line comment terminated by U+2028 / U+2029
+    const lsExtract = extractStaticCapacitorConfig(
+      `// leading comment\u2028export default { appId: 'com.example.ls', plugins: { LiveUpdates: { channel: 'prod-ls' } } };`,
+    )
+    expect(lsExtract.appId).toBe('com.example.ls')
+    expect(lsExtract.liveUpdates?.channel).toBe('prod-ls')
+
+    const psExtract = extractStaticCapacitorConfig(
+      `// leading comment\u2029export default { appId: 'com.example.ps', plugins: { LiveUpdates: { channel: 'prod-ps' } } };`,
+    )
+    expect(psExtract.appId).toBe('com.example.ps')
+    expect(psExtract.liveUpdates?.channel).toBe('prod-ps')
+
+    // 2. Identifier `of` followed by division must NOT start a regex literal
+    const ofDivision = extractStaticCapacitorConfig(`
+const of = 8;
+const n = of / 2;
+export default {
+  appId: 'com.example.ofdiv',
+  n: 4 / 2,
+  plugins: {
+    LiveUpdates: { channel: 'prod' },
+  },
+};
+`)
+    expect(ofDivision.appId).toBe('com.example.ofdiv')
+    expect(ofDivision.liveUpdates?.channel).toBe('prod')
+
+    // Inside `for (... of /regex/)`, `/` after `of` still starts a regex literal
+    const forOfRegex = extractStaticCapacitorConfig(`
+for (const x of /export default { appId: 'fake' }/) {}
+export default { appId: 'com.example.forof' };
+`)
+    expect(forOfRegex.appId).toBe('com.example.forof')
+
+    // 3. Conditional CommonJS exports must NOT be auto-patched
+    const conditionalCases = [
+      `if (false) module.exports = {\n  appId: 'com.example.cond1',\n  plugins: {\n    LiveUpdates: { channel: 'prod' },\n  },\n};\n`,
+      `if (false)\n  module.exports = {\n  appId: 'com.example.cond2',\n  plugins: {\n    LiveUpdates: { channel: 'prod' },\n  },\n};\n`,
+      `if (true) {} else module.exports = {\n  appId: 'com.example.cond3',\n  plugins: {\n    LiveUpdates: { channel: 'prod' },\n  },\n};\n`,
+      `while (false) module.exports = {\n  appId: 'com.example.cond4',\n  plugins: {\n    LiveUpdates: { channel: 'prod' },\n  },\n};\n`,
+      `if (false) exports.default = {\n  appId: 'com.example.cond5',\n  plugins: {\n    LiveUpdates: { channel: 'prod' },\n  },\n};\n`,
+    ]
+    for (const src of conditionalCases) {
+      expect(extractStaticCapacitorConfig(src).appId).toBeUndefined()
+      const condDir = await makeTempDir()
+      await writeFile(join(condDir, 'package.json'), JSON.stringify({
+        dependencies: { '@capacitor/live-updates': '^0.4.0' },
+      }))
+      await writeFile(join(condDir, 'capacitor.config.js'), src)
+      const res = await runMigrateAppflow({ dir: condDir, apply: true }, offlineDeps)
+      expect(res.plan.configPatch.canAutoApply).toBe(false)
+      expect(res.configWritten).toBe(false)
+    }
+
+    // Ordinary unconditional top-level CommonJS export (even after ASI string literal) stays eligible
+    const normalCjsDir = await makeTempDir()
+    await writeFile(join(normalCjsDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(normalCjsDir, 'capacitor.config.js'), `'use strict'
+const label = 'My App'
+module.exports = {
+  appId: 'com.example.normalcjs',
+  appName: label,
+  plugins: {
+    LiveUpdates: { channel: 'production' },
+  },
+}
+`)
+    const normalCjsRes = await runMigrateAppflow({ dir: normalCjsDir, apply: true }, offlineDeps)
+    expect(normalCjsRes.plan.configPatch.canAutoApply).toBe(true)
+    expect(normalCjsRes.configWritten).toBe(true)
   })
 })

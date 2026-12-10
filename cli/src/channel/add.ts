@@ -1,5 +1,5 @@
 import type { CapgoClient } from '../utils'
-import type { ChannelAddOptions } from '../schemas/channel'
+import type { ChannelAddInternalOptions, ChannelAddOptions } from '../schemas/channel'
 import { intro, log, outro } from '@clack/prompts'
 import { trackEvent } from '../analytics/track'
 import { checkAppExistsAndHasPermissionOrgErr } from '../api/app'
@@ -14,6 +14,7 @@ import {
   getAppId,
   getConfig,
   getOrganizationId,
+  readCapgoCliApiErrorPayload,
   sendEvent,
 } from '../utils'
 
@@ -58,7 +59,14 @@ export async function resolveChannelAddDuplicateOutcome(
   throw new Error('Cannot verify channel access for this API key. Grant app.read_channels or channel.read, then retry.')
 }
 
-export async function addChannelInternal(channelId: string, appId: string, options: ChannelAddOptions, silent = false) {
+export type ChannelAddOutcome = 'created' | 'exists'
+
+export async function addChannelInternal(
+  channelId: string,
+  appId: string,
+  options: ChannelAddInternalOptions,
+  silent = false,
+): Promise<Record<string, unknown> & { name: string, outcome: ChannelAddOutcome }> {
   if (!silent)
     intro('Create channel')
 
@@ -93,8 +101,11 @@ export async function addChannelInternal(channelId: string, appId: string, optio
   // backend name the permission.
   if (options.default) {
     const existing = await findChannel(client, appId, channelId)
-    const alreadyPublic = !existing.error && existing.data?.public === true
-    if (!existing.error && !alreadyPublic) {
+    const skipDefaultPreflight = !existing.error && (
+      existing.data?.public === true
+      || (options.createOnly === true && Boolean(existing.data))
+    )
+    if (!existing.error && !skipDefaultPreflight) {
       try {
         await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'app.update_settings', silent, true)
       }
@@ -120,14 +131,16 @@ export async function addChannelInternal(channelId: string, appId: string, optio
     version: null,
     allow_device_self_set: options.selfAssign ?? false,
     public: options.default ?? false,
+    ...(options.createOnly ? { create_only: true } : {}),
   })
 
   if (res.error) {
+    const errorPayload = await readCapgoCliApiErrorPayload(res.error)
     const createErrorDetail = await formatCapgoCliInvokeError(res.error)
     let duplicateOutcome: ChannelAddDuplicateOutcome
     try {
       duplicateOutcome = await resolveChannelAddDuplicateOutcome({
-        createError: createErrorDetail,
+        createError: errorPayload?.error === 'channel_exists' ? errorPayload : createErrorDetail,
         client,
         appId,
         channelName: channelId,
@@ -155,7 +168,7 @@ export async function addChannelInternal(channelId: string, appId: string, optio
         outro('Done ✅')
       }
 
-      return { name: channelId }
+      return { name: channelId, outcome: 'exists' }
     }
 
     if (duplicateOutcome === 'duplicate_inaccessible') {
@@ -188,9 +201,9 @@ export async function addChannelInternal(channelId: string, appId: string, optio
   }
 
   // POST /channel returns { status: 'ok' } when creating without a bundle promote;
-  // add the channel name so callers can read it.
+  // add the channel name and outcome so callers can distinguish created vs existing.
   const data = res.data && typeof res.data === 'object' ? res.data as Record<string, unknown> : {}
-  return { ...data, name: channelId }
+  return { ...data, name: channelId, outcome: 'created' }
 }
 
 export async function addChannel(channelId: string, appId: string, options: ChannelAddOptions) {

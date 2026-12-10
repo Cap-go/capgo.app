@@ -40,6 +40,8 @@ globalThis.fetch = async (input, init) => {
     const body = JSON.parse(String(init?.body ?? '{}'))
     channelPosts.push(body)
     const existing = existingChannels[body.channel]
+    if (body.create_only === true && existing)
+      return json(409, { error: 'channel_exists', message: 'Channel already exists', exists: true })
     // Match POST /channel: already-public channels skip the app.update_settings guard.
     if (body.public === true && existing?.public !== true && deniedPermissions.has('app.update_settings'))
       return json(400, { error: 'cannot_access_app', message: 'Making a channel public (the default channel) requires the app.update_settings permission on this app' })
@@ -84,10 +86,29 @@ try {
   channelPosts.length = 0
   const created2 = await addChannelInternal('prod', appId, { ...options, selfAssign: true, default: true }, true)
   assert.equal(created2.name, 'prod')
+  assert.equal(created2.outcome, 'created')
   assert.deepEqual(preflightPermissions, ['app.create_channel', 'app.update_settings'])
   assert.equal(channelPosts.length, 1)
   assert.equal(channelPosts[0].public, true)
   assert.equal(channelPosts[0].allow_device_self_set, true)
+
+  // createOnly sends create_only: true and returns outcome: 'created' for a new channel.
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  const createOnlyNew = await addChannelInternal('beta', appId, { ...options, createOnly: true }, true)
+  assert.equal(createOnlyNew.name, 'beta')
+  assert.equal(createOnlyNew.outcome, 'created')
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].create_only, true)
+
+  // createOnly maps a 409 channel_exists conflict on an existing readable channel to outcome: 'exists'.
+  existingChannels.beta = { name: 'beta', public: false }
+  channelPosts.length = 0
+  const createOnlyExisting = await addChannelInternal('beta', appId, { ...options, createOnly: true }, true)
+  assert.equal(createOnlyExisting.name, 'beta')
+  assert.equal(createOnlyExisting.outcome, 'exists')
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].create_only, true)
 
   console.log('✅ channel add --default permission tests passed')
 }

@@ -66,7 +66,7 @@ import { finishActiveCliReplay } from './init/replay'
 import { createKey, deleteOldKey, saveKeyCommand } from './key'
 import { login } from './login'
 import { startMcpServer } from './mcp/server'
-import { migrateAppflowCommand } from './migrate/appflow'
+import { hasMigrateAppflowApplyFailure, migrateAppflowCommand } from './migrate/appflow'
 import { setupNotifications } from './notifications/setup'
 import { observeCommand } from './observe/command'
 import { startOnboardingChecks } from './onboarding/background'
@@ -2158,7 +2158,9 @@ Examples:
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--json', 'Output the migration report as JSON')
   .action(async (options) => {
-    await migrateAppflowCommand(options)
+    const result = await migrateAppflowCommand(options)
+    if (hasMigrateAppflowApplyFailure(result))
+      throw new CliUserError('Migration apply completed with errors.')
   })
 
 program.exitOverride()
