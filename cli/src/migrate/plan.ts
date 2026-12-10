@@ -20,6 +20,14 @@ import {
   splitTopLevelObjectEntries,
 } from './ts-scanner'
 
+const SAFE_SHELL_ARG_RE = /^[\w./@:+-]+$/
+
+function shellQuoteArg(value: string): string {
+  if (value.length > 0 && SAFE_SHELL_ARG_RE.test(value))
+    return value
+  return `'${value.replace(/'/g, '\'\\\'\'')}'`
+}
+
 export function createSimpleUnifiedDiff(fileLabel: string, original: string, updated: string): string {
   const beforeLines = original.split('\n')
   const afterLines = updated.split('\n')
@@ -668,8 +676,8 @@ export async function buildAppflowMigrationPlan(params: {
     warnings.push(configPatch.reason)
   }
 
-  const appIdArg = capgoAppId ?? '<your-app-id>'
-  const channelArg = defaultChannel ?? 'production'
+  const appIdArg = capgoAppId ? shellQuoteArg(capgoAppId) : '<your-app-id>'
+  const channelArg = shellQuoteArg(defaultChannel ?? 'production')
   const removablePackages = detected.detectedPackages.filter(pkg => isRemovableAppflowPackageName(pkg.name))
   const retainedEnterprisePackages = detected.detectedPackages.filter(pkg => !isRemovableAppflowPackageName(pkg.name))
   const uninstallNames = [...new Set(removablePackages.map(pkg => pkg.name))]
@@ -709,13 +717,13 @@ export async function buildAppflowMigrationPlan(params: {
 
   const ciCommands = {
     installUpdater: `npm install ${updaterPackageSpec} && npx cap sync`,
-    ...(uninstallNames.length > 0 ? { uninstallAppflow: `npm uninstall ${uninstallNames.join(' ')}` } : {}),
+    ...(uninstallNames.length > 0 ? { uninstallAppflow: `npm uninstall ${uninstallNames.map(shellQuoteArg).join(' ')}` } : {}),
     bundleUpload: `npx @capgo/cli@latest bundle upload ${appIdArg} --channel ${channelArg}`,
     buildIos: `npx @capgo/cli@latest build request ${appIdArg} --platform ios`,
     buildAndroid: `npx @capgo/cli@latest build request ${appIdArg} --platform android`,
     importCredentials: 'npx @capgo/cli@latest build init',
     createChannels: channels.map(ch =>
-      `npx @capgo/cli@latest channel add ${ch} ${appIdArg}${ch === defaultChannel ? ' --default' : ''}`,
+      `npx @capgo/cli@latest channel add ${shellQuoteArg(ch)} ${appIdArg}${ch === defaultChannel ? ' --default' : ''}`,
     ),
   }
 

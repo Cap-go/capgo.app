@@ -1662,4 +1662,127 @@ export default config;
     const alreadySwapStep = alreadyInstalledResult.plan.checklist.find(step => step.id === 'swap-packages')
     expect(alreadySwapStep?.command).toBe('npm uninstall @capacitor/live-updates && npx cap sync')
   })
+
+  it('shell-quotes channel names and app IDs containing spaces or shell metacharacters in generated commands', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'quoted-channels-app',
+      dependencies: {
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.app',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: 'abcd1234',
+          channel: 'QA Testing',
+          autoUpdateMethod: 'background',
+        },
+      },
+    }, null, 2))
+    const exportPath = join(dir, 'export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [
+        {
+          id: 'abcd1234',
+          bundle_id: 'com.example.app',
+          channels: [
+            { name: 'QA Testing' },
+            { name: `Staging $1 'v2'` },
+            { name: 'Production' },
+          ],
+        },
+      ],
+    }, null, 2))
+
+    const result = await runMigrateAppflow({ dir, export: exportPath })
+    expect(result.plan.channels).toEqual(['QA Testing', `Staging $1 'v2'`, 'Production'])
+    expect(result.plan.defaultChannel).toBe('QA Testing')
+    expect(result.plan.ciCommands.createChannels).toEqual([
+      `npx @capgo/cli@latest channel add 'QA Testing' com.example.app --default`,
+      `npx @capgo/cli@latest channel add 'Staging $1 '\\''v2'\\''' com.example.app`,
+      'npx @capgo/cli@latest channel add Production com.example.app',
+    ])
+    expect(result.plan.ciCommands.bundleUpload).toBe(`npx @capgo/cli@latest bundle upload com.example.app --channel 'QA Testing'`)
+
+    const createChannelsStep = result.plan.checklist.find(step => step.id === 'create-channels')
+    const updateCicdStep = result.plan.checklist.find(step => step.id === 'update-cicd')
+    expect(createChannelsStep?.command).toBe(`npx @capgo/cli@latest channel add 'QA Testing' com.example.app --default`)
+    expect(updateCicdStep?.command).toBe(`npx @capgo/cli@latest bundle upload com.example.app --channel 'QA Testing'`)
+
+    // Verify POSIX shell parses each generated command into the exact intended literal arguments
+    const parsePosixArgs = (cmd: string): string[] => {
+      const proc = spawnSync('sh', ['-c', `set -- ${cmd}; for a in "$@"; do printf '%s\\0' "$a"; done`], {
+        encoding: 'utf8',
+      })
+      expect(proc.status).toBe(0)
+      return proc.stdout.split('\0').slice(0, -1)
+    }
+    expect(parsePosixArgs(result.plan.ciCommands.createChannels[0])).toEqual([
+      'npx',
+      '@capgo/cli@latest',
+      'channel',
+      'add',
+      'QA Testing',
+      'com.example.app',
+      '--default',
+    ])
+    expect(parsePosixArgs(result.plan.ciCommands.createChannels[1])).toEqual([
+      'npx',
+      '@capgo/cli@latest',
+      'channel',
+      'add',
+      `Staging $1 'v2'`,
+      'com.example.app',
+    ])
+    expect(parsePosixArgs(result.plan.ciCommands.bundleUpload)).toEqual([
+      'npx',
+      '@capgo/cli@latest',
+      'bundle',
+      'upload',
+      'com.example.app',
+      '--channel',
+      'QA Testing',
+    ])
+
+    // Normal channel names stay clean and unquoted
+    const cleanDir = await makeTempDir()
+    await writeFile(join(cleanDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.clean',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: 'ef012345',
+          channel: 'Production',
+        },
+      },
+    }, null, 2))
+    const cleanResult = await runMigrateAppflow({ dir: cleanDir })
+    expect(cleanResult.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add Production com.example.clean --default',
+    ])
+    expect(cleanResult.plan.ciCommands.bundleUpload).toBe(
+      'npx @capgo/cli@latest bundle upload com.example.clean --channel Production',
+    )
+
+    // App IDs containing spaces or shell metacharacters are also safely quoted across all commands
+    const spacedAppIdResult = await runMigrateAppflow({
+      dir: cleanDir,
+      appId: 'com.example.my app',
+    })
+    expect(spacedAppIdResult.plan.ciCommands.createChannels).toEqual([
+      `npx @capgo/cli@latest channel add Production 'com.example.my app' --default`,
+    ])
+    expect(spacedAppIdResult.plan.ciCommands.bundleUpload).toBe(
+      `npx @capgo/cli@latest bundle upload 'com.example.my app' --channel Production`,
+    )
+    expect(spacedAppIdResult.plan.ciCommands.buildIos).toBe(
+      `npx @capgo/cli@latest build request 'com.example.my app' --platform ios`,
+    )
+    expect(spacedAppIdResult.plan.ciCommands.buildAndroid).toBe(
+      `npx @capgo/cli@latest build request 'com.example.my app' --platform android`,
+    )
+  })
 })
