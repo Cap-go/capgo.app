@@ -176,6 +176,43 @@ function isDatabaseUnavailableError(error: unknown): boolean {
 // Core Functions
 // =============================================================================
 
+async function runDirectPermissionCheck(
+  c: Context<MiddlewareKeyVariables>,
+  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
+  logPrefix: 'checkPermission' | 'checkPermissionPg',
+  isRbacOnlyApikey: boolean,
+  permission: Permission,
+  scope: PermissionScope,
+  userId: string,
+  orgId: string | null,
+  appId: string | null,
+  channelId: number | null,
+  apikeyString: string | null,
+): Promise<boolean> {
+  if (isRbacOnlyApikey && !apikeyString)
+    return false
+
+  const result = await drizzleClient.execute<{ allowed?: boolean }>(
+    sql`SELECT public.rbac_check_permission_direct(
+      ${permission},
+      ${userId}::uuid,
+      ${orgId}::uuid,
+      ${appId},
+      ${channelId}::bigint,
+      ${apikeyString}
+    ) AS allowed`,
+  )
+  const allowed = result.rows[0]?.allowed === true
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: isRbacOnlyApikey ? `${logPrefix}: rbac-only apikey result` : `${logPrefix}: result`,
+    permission,
+    scope,
+    allowed,
+  })
+  return allowed
+}
+
 /**
  * Main permission check function.
  *
@@ -239,55 +276,19 @@ export async function checkPermission(
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
 
-    if (auth.authType === 'apikey' && apikey?.rbac_id) {
-      if (!apikeyString)
-        return false
-
-      const rbacOnlyResult = await drizzleClient.execute<{ allowed?: boolean }>(
-        sql`SELECT public.rbac_check_permission_direct(
-          ${permission},
-          ${userId}::uuid,
-          ${orgId}::uuid,
-          ${appId},
-          ${channelId}::bigint,
-          ${apikeyString}
-        ) AS allowed`,
-      )
-
-      const rbacOnlyAllowed = (rbacOnlyResult.rows[0] as any)?.allowed === true
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'checkPermission: rbac-only apikey result',
-        permission,
-        scope,
-        allowed: rbacOnlyAllowed,
-      })
-      return rbacOnlyAllowed
-    }
-
-    // Use the unified SQL function for JWT checks and non-key fallbacks.
-    const result = await drizzleClient.execute<{ allowed?: boolean }>(
-      sql`SELECT public.rbac_check_permission_direct(
-        ${permission},
-        ${userId}::uuid,
-        ${orgId}::uuid,
-        ${appId},
-        ${channelId}::bigint,
-        ${apikeyString}
-      ) as allowed`,
-    )
-
-    const allowed = (result.rows[0] as any)?.allowed === true
-
-    cloudlog({
-      requestId: c.get('requestId'),
-      message: 'checkPermission: result',
+    return await runDirectPermissionCheck(
+      c,
+      drizzleClient,
+      'checkPermission',
+      auth.authType === 'apikey' && Boolean(apikey?.rbac_id),
       permission,
       scope,
-      allowed,
-    })
-
-    return allowed
+      userId,
+      orgId,
+      appId,
+      channelId,
+      apikeyString,
+    )
   }
   catch (e) {
     return handlePermissionCheckError(c, permission, scope, e, 'checkPermission', apikeyString)
@@ -644,55 +645,19 @@ export async function checkPermissionPg(
   })
 
   try {
-    if (auth?.authType === 'apikey' && auth.apikey?.rbac_id) {
-      if (!apikeyString)
-        return false
-
-      const rbacOnlyResult = await drizzleClient.execute<{ allowed?: boolean }>(
-        sql`SELECT public.rbac_check_permission_direct(
-          ${permission},
-          ${userId}::uuid,
-          ${orgId}::uuid,
-          ${appId},
-          ${channelId}::bigint,
-          ${apikeyString}
-        ) AS allowed`,
-      )
-
-      const rbacOnlyAllowed = (rbacOnlyResult.rows[0] as any)?.allowed === true
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'checkPermissionPg: rbac-only apikey result',
-        permission,
-        scope,
-        allowed: rbacOnlyAllowed,
-      })
-      return rbacOnlyAllowed
-    }
-
-    // Use the unified SQL function for JWT checks and non-key fallbacks.
-    const result = await drizzleClient.execute<{ allowed?: boolean }>(
-      sql`SELECT public.rbac_check_permission_direct(
-        ${permission},
-        ${userId}::uuid,
-        ${orgId}::uuid,
-        ${appId},
-        ${channelId}::bigint,
-        ${apikeyString ?? null}
-      ) as allowed`,
-    )
-
-    const allowed = (result.rows[0] as any)?.allowed === true
-
-    cloudlog({
-      requestId: c.get('requestId'),
-      message: 'checkPermissionPg: result',
+    return await runDirectPermissionCheck(
+      c,
+      drizzleClient,
+      'checkPermissionPg',
+      auth?.authType === 'apikey' && Boolean(auth.apikey?.rbac_id),
       permission,
       scope,
-      allowed,
-    })
-
-    return allowed
+      userId,
+      orgId,
+      appId,
+      channelId,
+      apikeyString ?? null,
+    )
   }
   catch (e) {
     return handlePermissionCheckError(c, permission, scope, e, 'checkPermissionPg', apikeyString)
