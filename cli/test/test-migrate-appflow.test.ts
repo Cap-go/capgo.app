@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
+import { getUpdaterVersionToInstall } from '../src/init/command'
 import { runMigrateAppflow } from '../src/migrate/appflow'
 import { detectAppflowProject } from '../src/migrate/detect'
 import { parseAppflowExport } from '../src/migrate/export-parser'
@@ -1494,5 +1495,171 @@ export default config;
       'npx @capgo/cli@latest channel add production com.example.caseapp --default',
       'npx @capgo/cli@latest channel add Production com.example.caseapp',
     ])
+  })
+
+  it('selects a @capgo/capacitor-updater release compatible with the project Capacitor major', async () => {
+    // 1. Capacitor 6 project -> @capgo/capacitor-updater@^6.0.0 (matching getUpdaterVersionToInstall)
+    const cap6Dir = await makeTempDir()
+    await writeFile(join(cap6Dir, 'package.json'), JSON.stringify({
+      name: 'cap6-appflow-app',
+      dependencies: {
+        '@capacitor/core': '^6.1.2',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    await writeFile(join(cap6Dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.cap6',
+      webDir: 'dist',
+    }, null, 2))
+
+    const cap6Result = await runMigrateAppflow({ dir: cap6Dir })
+    const expectedCap6 = getUpdaterVersionToInstall('6.1.2', false).versionToInstall
+    expect(expectedCap6).toBe('^6.0.0')
+    expect(cap6Result.plan.detected.capacitorVersion).toBe('^6.1.2')
+    expect(cap6Result.plan.detected.capacitorMajor).toBe(6)
+    expect(cap6Result.plan.ciCommands.installUpdater).toBe(`npm install @capgo/capacitor-updater@${expectedCap6} && npx cap sync`)
+    const cap6SwapStep = cap6Result.plan.checklist.find(step => step.id === 'swap-packages')
+    expect(cap6SwapStep?.command).toBe('npm uninstall @capacitor/live-updates && npm install @capgo/capacitor-updater@^6.0.0 && npx cap sync')
+    expect(cap6Result.plan.mappingNotes.some(note => note.includes('@capgo/capacitor-updater@^6.0.0'))).toBe(true)
+
+    // 2. Capacitor 7 project -> @capgo/capacitor-updater@^7.0.0 (matching getUpdaterVersionToInstall)
+    const cap7Dir = await makeTempDir()
+    await writeFile(join(cap7Dir, 'package.json'), JSON.stringify({
+      name: 'cap7-appflow-app',
+      dependencies: {
+        '@capacitor/core': '~7.4.0',
+      },
+    }, null, 2))
+    await writeFile(join(cap7Dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.cap7',
+      webDir: 'dist',
+    }, null, 2))
+
+    const cap7Result = await runMigrateAppflow({ dir: cap7Dir })
+    const expectedCap7 = getUpdaterVersionToInstall('7.4.0', false).versionToInstall
+    expect(expectedCap7).toBe('^7.0.0')
+    expect(cap7Result.plan.detected.capacitorMajor).toBe(7)
+    expect(cap7Result.plan.ciCommands.installUpdater).toBe(`npm install @capgo/capacitor-updater@${expectedCap7} && npx cap sync`)
+    const cap7InstallStep = cap7Result.plan.checklist.find(step => step.id === 'install-updater')
+    expect(cap7InstallStep?.command).toBe('npm install @capgo/capacitor-updater@^7.0.0 && npx cap sync')
+
+    // 3. Capacitor 9 (latest) project -> @capgo/capacitor-updater@latest
+    const cap9Dir = await makeTempDir()
+    await writeFile(join(cap9Dir, 'package.json'), JSON.stringify({
+      name: 'cap9-appflow-app',
+      dependencies: {
+        '@capacitor/core': '^9.0.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    await writeFile(join(cap9Dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.cap9',
+      webDir: 'dist',
+    }, null, 2))
+
+    const cap9Result = await runMigrateAppflow({ dir: cap9Dir })
+    const expectedCap9 = getUpdaterVersionToInstall('9.0.0', false).versionToInstall
+    expect(expectedCap9).toBe('latest')
+    expect(cap9Result.plan.detected.capacitorMajor).toBe(9)
+    expect(cap9Result.plan.ciCommands.installUpdater).toBe('npm install @capgo/capacitor-updater@latest && npx cap sync')
+
+    // 4. Unknown / absent Capacitor version -> falls back cleanly to latest without spurious warning
+    const unknownDir = await makeTempDir()
+    await writeFile(join(unknownDir, 'package.json'), JSON.stringify({
+      name: 'no-cap-app',
+      dependencies: {
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    await writeFile(join(unknownDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.nocap',
+      webDir: 'dist',
+    }, null, 2))
+
+    const unknownResult = await runMigrateAppflow({ dir: unknownDir })
+    expect(unknownResult.plan.detected.capacitorMajor).toBeUndefined()
+    expect(unknownResult.plan.ciCommands.installUpdater).toBe('npm install @capgo/capacitor-updater@latest && npx cap sync')
+    expect(unknownResult.plan.warnings).toEqual([])
+
+    // 5. Fallback to @capacitor/cli in devDependencies with partial semver range (^6 / 6.x)
+    const cliFallbackDir = await makeTempDir()
+    await writeFile(join(cliFallbackDir, 'package.json'), JSON.stringify({
+      name: 'cli-fallback-app',
+      devDependencies: {
+        '@capacitor/cli': '6.x',
+      },
+    }, null, 2))
+    await writeFile(join(cliFallbackDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.clifallback',
+      webDir: 'dist',
+    }, null, 2))
+
+    const cliFallbackResult = await runMigrateAppflow({ dir: cliFallbackDir })
+    expect(cliFallbackResult.plan.detected.capacitorMajor).toBe(6)
+    expect(cliFallbackResult.plan.ciCommands.installUpdater).toBe('npm install @capgo/capacitor-updater@^6.0.0 && npx cap sync')
+
+    // 6. Workspace/catalog protocol resolves installed version from node_modules
+    const workspaceDir = await makeTempDir()
+    await writeFile(join(workspaceDir, 'package.json'), JSON.stringify({
+      name: 'workspace-app',
+      dependencies: {
+        '@capacitor/core': 'catalog:',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    await mkdir(join(workspaceDir, 'node_modules', '@capacitor', 'core'), { recursive: true })
+    await writeFile(join(workspaceDir, 'node_modules', '@capacitor', 'core', 'package.json'), JSON.stringify({
+      name: '@capacitor/core',
+      version: '7.2.1',
+    }, null, 2))
+    await writeFile(join(workspaceDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.workspace',
+      webDir: 'dist',
+    }, null, 2))
+
+    const workspaceResult = await runMigrateAppflow({ dir: workspaceDir })
+    expect(workspaceResult.plan.detected.capacitorVersion).toBe('7.2.1')
+    expect(workspaceResult.plan.detected.capacitorMajor).toBe(7)
+    expect(workspaceResult.plan.ciCommands.installUpdater).toBe('npm install @capgo/capacitor-updater@^7.0.0 && npx cap sync')
+
+    // 7. Ambiguous multi-major range warns and falls back to latest; pre-v5 warns about Capacitor v5 minimum
+    const ambiguousDir = await makeTempDir()
+    await writeFile(join(ambiguousDir, 'package.json'), JSON.stringify({
+      name: 'ambiguous-cap-app',
+      dependencies: {
+        '@capacitor/core': '^6.0.0 || ^7.0.0',
+      },
+    }, null, 2))
+    const ambiguousResult = await runMigrateAppflow({ dir: ambiguousDir })
+    expect(ambiguousResult.plan.detected.capacitorMajor).toBeUndefined()
+    expect(ambiguousResult.plan.ciCommands.installUpdater).toBe('npm install @capgo/capacitor-updater@latest && npx cap sync')
+    expect(ambiguousResult.plan.warnings.some(w => w.includes('Could not determine a single Capacitor major'))).toBe(true)
+
+    const cap4Dir = await makeTempDir()
+    await writeFile(join(cap4Dir, 'package.json'), JSON.stringify({
+      name: 'cap4-app',
+      dependencies: {
+        '@capacitor/core': '^4.8.0',
+        '@capacitor/live-updates': '^0.3.0',
+      },
+    }, null, 2))
+    const cap4Result = await runMigrateAppflow({ dir: cap4Dir })
+    expect(cap4Result.plan.detected.capacitorMajor).toBe(4)
+    expect(cap4Result.plan.ciCommands.installUpdater).toBe('npm install @capgo/capacitor-updater@^4.0.0 && npx cap sync')
+    expect(cap4Result.plan.warnings.some(w => w.includes('Capacitor v5 or newer'))).toBe(true)
+
+    // 8. When @capgo/capacitor-updater is already declared alongside Appflow packages, swap-packages only uninstalls + syncs
+    const alreadyInstalledDir = await makeTempDir()
+    await writeFile(join(alreadyInstalledDir, 'package.json'), JSON.stringify({
+      name: 'already-installed-app',
+      dependencies: {
+        '@capacitor/core': '^6.2.0',
+        '@capacitor/live-updates': '^0.4.0',
+        '@capgo/capacitor-updater': '^6.35.0',
+      },
+    }, null, 2))
+    const alreadyInstalledResult = await runMigrateAppflow({ dir: alreadyInstalledDir })
+    const alreadySwapStep = alreadyInstalledResult.plan.checklist.find(step => step.id === 'swap-packages')
+    expect(alreadySwapStep?.command).toBe('npm uninstall @capacitor/live-updates && npx cap sync')
   })
 })

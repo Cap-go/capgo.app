@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { tryParse, tryParseRange } from '@std/semver'
 import type {
   CapacitorConfigKind,
   DetectedAppflowProject,
@@ -36,6 +37,20 @@ const PACKAGE_SECTIONS: PackageDependencySection[] = [
   'devDependencies',
   'optionalDependencies',
   'peerDependencies',
+]
+
+const CAPACITOR_VERSION_PACKAGES = [
+  '@capacitor/core',
+  '@capacitor/cli',
+  '@capacitor/ios',
+  '@capacitor/android',
+] as const
+
+const CAPACITOR_SECTION_PRIORITY: PackageDependencySection[] = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
 ]
 
 const CAPACITOR_CONFIG_CANDIDATES: Array<{ filename: string, kind: CapacitorConfigKind }> = [
@@ -97,6 +112,166 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined
+}
+
+type SemverRangeClause = NonNullable<ReturnType<typeof tryParseRange>>[number]
+
+function extractCapacitorMajorFromClause(comparators: SemverRangeClause): number | undefined {
+  let exactMajor: number | undefined
+  let minMajor: number | undefined
+  let maxMajor: number | undefined
+
+  for (const comparator of comparators) {
+    const major = comparator.major
+    if (major === null || major === undefined)
+      continue
+    if (comparator.operator === undefined || comparator.operator === '=') {
+      if (exactMajor !== undefined && exactMajor !== major)
+        return undefined
+      exactMajor = major
+    }
+    else if (comparator.operator === '>=' || comparator.operator === '>') {
+      minMajor = minMajor === undefined ? major : Math.max(minMajor, major)
+    }
+    else if (comparator.operator === '<') {
+      const upper = comparator.minor === 0 && comparator.patch === 0 ? major - 1 : major
+      maxMajor = maxMajor === undefined ? upper : Math.min(maxMajor, upper)
+    }
+    else if (comparator.operator === '<=') {
+      maxMajor = maxMajor === undefined ? major : Math.min(maxMajor, major)
+    }
+  }
+
+  if (exactMajor !== undefined) {
+    if (minMajor !== undefined && exactMajor < minMajor)
+      return undefined
+    if (maxMajor !== undefined && exactMajor > maxMajor)
+      return undefined
+    return exactMajor >= 1 ? exactMajor : undefined
+  }
+
+  if (minMajor !== undefined && maxMajor !== undefined && minMajor === maxMajor && minMajor >= 1)
+    return minMajor
+
+  return undefined
+}
+
+function extractCapacitorMajor(rawVersion: string): number | undefined {
+  let spec = rawVersion.trim()
+  if (!spec)
+    return undefined
+
+  if (spec.startsWith('npm:')) {
+    const aliasTarget = spec.slice(4)
+    const atIdx = aliasTarget.lastIndexOf('@')
+    if (atIdx <= 0)
+      return undefined
+    spec = aliasTarget.slice(atIdx + 1).trim()
+  }
+  else if (spec.startsWith('workspace:')) {
+    spec = spec.slice('workspace:'.length).trim()
+  }
+
+  const exact = tryParse(spec)
+  if (exact)
+    return exact.major >= 1 ? exact.major : undefined
+
+  const range = tryParseRange(spec)
+  if (!range || range.length === 0)
+    return undefined
+
+  let resolvedMajor: number | undefined
+  for (const clause of range) {
+    const clauseMajor = extractCapacitorMajorFromClause(clause)
+    if (clauseMajor === undefined)
+      return undefined
+    if (resolvedMajor !== undefined && resolvedMajor !== clauseMajor)
+      return undefined
+    resolvedMajor = clauseMajor
+  }
+
+  return resolvedMajor
+}
+
+async function readInstalledCapacitorVersion(
+  projectDir: string,
+  packageName: string,
+  allowHoisted: boolean,
+): Promise<{ version: string, major: number } | undefined> {
+  let currentDir = projectDir
+  while (true) {
+    const candidate = join(currentDir, 'node_modules', packageName, 'package.json')
+    if (existsSync(candidate)) {
+      try {
+        if (statSync(candidate).isFile()) {
+          const parsed = JSON.parse(await readFile(candidate, 'utf8')) as { version?: unknown }
+          const version = asNonEmptyString(parsed.version)
+          const major = version ? extractCapacitorMajor(version) : undefined
+          if (version && major !== undefined)
+            return { version, major }
+        }
+      }
+      catch {
+        // Ignore unreadable or malformed node_modules package.json and continue fallback
+      }
+    }
+
+    if (!allowHoisted)
+      break
+    const parentDir = dirname(currentDir)
+    if (parentDir === currentDir)
+      break
+    currentDir = parentDir
+  }
+
+  return undefined
+}
+
+async function detectCapacitorVersion(
+  projectDir: string,
+  pkg?: Record<string, unknown>,
+): Promise<{ version?: string, major?: number }> {
+  let fallbackRawVersion: string | undefined
+
+  if (pkg) {
+    for (const pkgName of CAPACITOR_VERSION_PACKAGES) {
+      let declaredVersion: string | undefined
+      for (const section of CAPACITOR_SECTION_PRIORITY) {
+        const deps = asRecord(pkg[section])
+        if (!deps || !Object.hasOwn(deps, pkgName))
+          continue
+        const raw = deps[pkgName]
+        const asStr = typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim()
+        if (asStr) {
+          declaredVersion = asStr
+          break
+        }
+      }
+
+      if (!declaredVersion)
+        continue
+
+      if (!fallbackRawVersion)
+        fallbackRawVersion = declaredVersion
+
+      const declaredMajor = extractCapacitorMajor(declaredVersion)
+      if (declaredMajor !== undefined)
+        return { version: declaredVersion, major: declaredMajor }
+
+      const allowHoisted = declaredVersion.startsWith('catalog:') || declaredVersion.startsWith('workspace:')
+      const installed = await readInstalledCapacitorVersion(projectDir, pkgName, allowHoisted)
+      if (installed)
+        return installed
+    }
+  }
+
+  for (const pkgName of CAPACITOR_VERSION_PACKAGES) {
+    const installed = await readInstalledCapacitorVersion(projectDir, pkgName, false)
+    if (installed)
+      return installed
+  }
+
+  return fallbackRawVersion ? { version: fallbackRawVersion } : {}
 }
 
 type StaticPropertyValue
@@ -430,10 +605,12 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
 
   // 1. package.json
   const packageJsonPath = readSafeExistingFile(projectDir, join(projectDir, 'package.json'))
+  let parsedPackageJson: Record<string, unknown> | undefined
   if (packageJsonPath) {
     detected.packageJsonPath = packageJsonPath
     try {
       const pkg = JSON.parse(await readFile(packageJsonPath, 'utf8')) as Record<string, unknown>
+      parsedPackageJson = pkg
       for (const section of PACKAGE_SECTIONS) {
         const deps = asRecord(pkg[section])
         if (!deps)
@@ -468,6 +645,12 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
       detected.warnings.push(`Could not parse package.json: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+
+  const capacitorInfo = await detectCapacitorVersion(projectDir, parsedPackageJson)
+  if (capacitorInfo.version)
+    detected.capacitorVersion = capacitorInfo.version
+  if (capacitorInfo.major !== undefined)
+    detected.capacitorMajor = capacitorInfo.major
 
   // 2. capacitor.config.{ts,js,json}
   for (const candidate of CAPACITOR_CONFIG_CANDIDATES) {

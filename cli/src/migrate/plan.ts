@@ -9,6 +9,7 @@ import type {
 } from './types'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { CAPGO_UPDATER_PACKAGE, getUpdaterVersionForCapacitorMajor, LATEST_CAPACITOR_MAJOR } from '../init/updater'
 import { isRemovableAppflowPackageName } from './detect'
 import {
   findMatchingClose,
@@ -680,8 +681,34 @@ export async function buildAppflowMigrationPlan(params: {
     )
   }
 
+  const updaterVersion = getUpdaterVersionForCapacitorMajor(detected.capacitorMajor)
+  const updaterPackageSpec = `${CAPGO_UPDATER_PACKAGE}@${updaterVersion}`
+  if (detected.capacitorMajor !== undefined) {
+    const versionSuffix = detected.capacitorVersion ? ` (${detected.capacitorVersion})` : ''
+    if (detected.capacitorMajor < 5) {
+      warnings.push(
+        `Detected Capacitor v${detected.capacitorMajor}${versionSuffix}. Capgo requires Capacitor v5 or newer (https://capacitorjs.com/docs/updating/5-0). Upgrade Capacitor before or alongside migrating to ${CAPGO_UPDATER_PACKAGE}.`,
+      )
+    }
+    else if (detected.capacitorMajor < LATEST_CAPACITOR_MAJOR) {
+      mappingNotes.push(
+        `Detected Capacitor v${detected.capacitorMajor}${versionSuffix} -> selected compatible ${updaterPackageSpec}.`,
+      )
+    }
+    else {
+      mappingNotes.push(
+        `Detected Capacitor v${detected.capacitorMajor}${versionSuffix} -> selected ${updaterPackageSpec}.`,
+      )
+    }
+  }
+  else if (detected.capacitorVersion && detected.capacitorVersion.toLowerCase() !== 'latest') {
+    warnings.push(
+      `Could not determine a single Capacitor major from "${detected.capacitorVersion}". Verify that ${updaterPackageSpec} matches your project's Capacitor major before installing.`,
+    )
+  }
+
   const ciCommands = {
-    installUpdater: 'npm install @capgo/capacitor-updater && npx cap sync',
+    installUpdater: `npm install ${updaterPackageSpec} && npx cap sync`,
     ...(uninstallNames.length > 0 ? { uninstallAppflow: `npm uninstall ${uninstallNames.join(' ')}` } : {}),
     bundleUpload: `npx @capgo/cli@latest bundle upload ${appIdArg} --channel ${channelArg}`,
     buildIos: `npx @capgo/cli@latest build request ${appIdArg} --platform ios`,
@@ -694,18 +721,28 @@ export async function buildAppflowMigrationPlan(params: {
 
   const checklist: MigrationChecklistStep[] = []
   if (ciCommands.uninstallAppflow) {
-    checklist.push({
-      id: 'swap-packages',
-      title: 'Replace Appflow SDK packages with @capgo/capacitor-updater',
-      details: `Detected ${uninstallNames.join(', ')}. Remove legacy Appflow plugins and install @capgo/capacitor-updater.`,
-      command: `${ciCommands.uninstallAppflow} && ${ciCommands.installUpdater}`,
-    })
+    if (detected.hasCapgoUpdaterPackage) {
+      checklist.push({
+        id: 'swap-packages',
+        title: 'Remove legacy Appflow SDK packages and sync native projects',
+        details: `Detected ${uninstallNames.join(', ')}. ${CAPGO_UPDATER_PACKAGE} is already declared in package.json; remove legacy Appflow plugins and run cap sync.`,
+        command: `${ciCommands.uninstallAppflow} && npx cap sync`,
+      })
+    }
+    else {
+      checklist.push({
+        id: 'swap-packages',
+        title: `Replace Appflow SDK packages with ${CAPGO_UPDATER_PACKAGE}`,
+        details: `Detected ${uninstallNames.join(', ')}. Remove legacy Appflow plugins and install ${updaterPackageSpec}.`,
+        command: `${ciCommands.uninstallAppflow} && ${ciCommands.installUpdater}`,
+      })
+    }
   }
   else if (!detected.hasCapgoUpdaterPackage) {
     checklist.push({
       id: 'install-updater',
-      title: 'Install @capgo/capacitor-updater',
-      details: 'Install the Capgo Capacitor updater plugin and sync native projects.',
+      title: `Install ${CAPGO_UPDATER_PACKAGE}`,
+      details: `Install ${updaterPackageSpec} and sync native projects.`,
       command: ciCommands.installUpdater,
     })
   }

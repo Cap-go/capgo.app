@@ -12,6 +12,8 @@ export type CapacitorConfigKind = 'json' | 'ts' | 'js'
 export interface DetectedAppflowProject {
   projectDir: string
   packageJsonPath?: string
+  capacitorVersion?: string
+  capacitorMajor?: number
   appId?: string
   appName?: string
   webDir?: string
