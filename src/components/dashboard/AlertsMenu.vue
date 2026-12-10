@@ -134,6 +134,7 @@ async function refreshOrgAlerts() {
     return
   }
   orgLoading.value = true
+  orgLoadError.value = false
   try {
     const nextAlerts = await loadOrgProblemOccurrences(capgo, appIds)
     if (seq === orgLoadSequence && !isAppScope.value) {

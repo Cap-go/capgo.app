@@ -290,9 +290,16 @@ describe('AlertsMenu refresh behavior', () => {
     expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeTruthy()
     expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
 
-    // Clicking retry clears the error and reloads.
-    mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([])
+    // Clicking retry clears the error immediately while pending and reloads.
+    let resolveRetry: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRetry = resolve
+    }))
     document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-retry"]')!.click()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeNull()
+
+    resolveRetry([])
     await Promise.resolve()
     await nextTick()
     await Promise.resolve()
