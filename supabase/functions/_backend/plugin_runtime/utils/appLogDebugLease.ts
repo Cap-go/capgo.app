@@ -35,6 +35,7 @@ export const APP_LOG_DEBUG_POLL_INTERVAL_MS = 10 * 1000
 export const APP_LOG_DEBUG_STORAGE_KEY = 'app-log-debug/v1/active.json'
 
 const APP_LOG_DEBUG_STORE_TIMEOUT_MS = 100
+export const APP_LOG_DEBUG_FETCH_CLAIM_MS = APP_LOG_DEBUG_STORE_TIMEOUT_MS * 2 + 50
 const APP_LOG_DEBUG_MAX_ENTRIES = 500
 const APP_LOG_DEBUG_CAS_MAX_ATTEMPTS = 4
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -53,11 +54,22 @@ interface RemoteSnapshot {
   leases: Map<string, number>
 }
 
+interface RemoteFetchClaim {
+  id: number
+  startedAtMs: number
+}
+
 const localDebugDevices = new Map<string, number>()
 const lastRemoteRefreshAt = new Map<string, number>()
 let remoteSnapshot: RemoteSnapshot | null = null
-let remoteFetchInFlight: Promise<Map<string, number>> | null = null
-let remoteWriteChain: Promise<void> = Promise.resolve()
+// Never share a Promise at isolate scope across requests: Cloudflare Workers'
+// `handle_cross_request_promise_resolution` rejects a request awaiting a
+// promise created by another request that has ended. Coalesce concurrent reads
+// within the same request via WeakMap and suppress cross-request R2 read
+// stampedes with a bounded synchronous claim timestamp instead.
+const remoteFetchInFlightByRequest = new WeakMap<object, Promise<Map<string, number>>>()
+let activeRemoteFetchClaim: RemoteFetchClaim | null = null
+let remoteFetchClaimSeq = 0
 
 export function appLogDebugDeviceKey(appId: string, deviceId: string): string | null {
   const normalizedAppId = appId.trim()
@@ -208,7 +220,45 @@ async function commitRemoteLeaseUpdate(
   return false
 }
 
-async function loadRemoteLeasesCached(env: AppLogDebugLeaseEnv | undefined, nowMs: number): Promise<Map<string, number>> {
+function getRequestKey(c: Context): object {
+  return (c.req as { raw?: object } | undefined)?.raw ?? c
+}
+
+function isRemoteFetchClaimActive(nowMs: number): boolean {
+  return activeRemoteFetchClaim !== null
+    && nowMs >= activeRemoteFetchClaim.startedAtMs
+    && nowMs - activeRemoteFetchClaim.startedAtMs < APP_LOG_DEBUG_FETCH_CLAIM_MS
+}
+
+function updateRemoteSnapshot(claimId: number, nowMs: number, leases: Map<string, number>) {
+  if (!remoteSnapshot || activeRemoteFetchClaim?.id === claimId || nowMs >= remoteSnapshot.fetchedAtMs)
+    remoteSnapshot = { fetchedAtMs: nowMs, leases }
+}
+
+async function fetchRemoteLeasesSnapshot(
+  bucket: R2Bucket,
+  claimId: number,
+  nowMs: number,
+): Promise<Map<string, number>> {
+  try {
+    const { leases: fetched } = await readRemoteLeasesWithEtag(bucket, nowMs)
+    updateRemoteSnapshot(claimId, nowMs, fetched)
+    return fetched
+  }
+  catch {
+    // Preserve any previously loaded non-expired leases during transient R2
+    // errors, and still advance fetchedAtMs so errors never trigger hot-path read storms.
+    const preserved = remoteSnapshot ? pruneAndCapLeases(remoteSnapshot.leases, nowMs) : new Map<string, number>()
+    updateRemoteSnapshot(claimId, nowMs, preserved)
+    return preserved
+  }
+}
+
+async function loadRemoteLeasesCached(
+  env: AppLogDebugLeaseEnv | undefined,
+  nowMs: number,
+  requestKey?: object,
+): Promise<Map<string, number>> {
   const bucket = env?.PLUGIN_STATE_POINTERS
   if (!bucket)
     return new Map()
@@ -216,30 +266,28 @@ async function loadRemoteLeasesCached(env: AppLogDebugLeaseEnv | undefined, nowM
   if (remoteSnapshot && nowMs >= remoteSnapshot.fetchedAtMs && nowMs - remoteSnapshot.fetchedAtMs < APP_LOG_DEBUG_POLL_INTERVAL_MS)
     return remoteSnapshot.leases
 
-  if (remoteFetchInFlight)
-    return remoteFetchInFlight
+  const sameRequestFetch = requestKey ? remoteFetchInFlightByRequest.get(requestKey) : undefined
+  if (sameRequestFetch)
+    return sameRequestFetch
 
-  let fetchPromise!: Promise<Map<string, number>>
-  fetchPromise = (async () => {
-    try {
-      const { leases: fetched } = await readRemoteLeasesWithEtag(bucket, nowMs)
-      remoteSnapshot = { fetchedAtMs: nowMs, leases: fetched }
-      return fetched
-    }
-    catch {
-      // Preserve any previously loaded non-expired leases during transient R2
-      // errors, and still advance fetchedAtMs so errors never trigger hot-path read storms.
-      const preserved = remoteSnapshot ? pruneAndCapLeases(remoteSnapshot.leases, nowMs) : new Map<string, number>()
-      remoteSnapshot = { fetchedAtMs: nowMs, leases: preserved }
-      return preserved
-    }
-    finally {
-      if (remoteFetchInFlight === fetchPromise)
-        remoteFetchInFlight = null
-    }
-  })()
+  // Another request in this isolate is already refreshing from R2. Return the
+  // last cached snapshot immediately (stale-while-revalidate) instead of
+  // awaiting a promise created by a different request or triggering a stampede.
+  if (isRemoteFetchClaimActive(nowMs))
+    return remoteSnapshot?.leases ?? new Map()
 
-  remoteFetchInFlight = fetchPromise
+  const claimId = ++remoteFetchClaimSeq
+  activeRemoteFetchClaim = { id: claimId, startedAtMs: nowMs }
+
+  const fetchPromise = fetchRemoteLeasesSnapshot(bucket, claimId, nowMs).finally(() => {
+    if (activeRemoteFetchClaim?.id === claimId)
+      activeRemoteFetchClaim = null
+    if (requestKey && remoteFetchInFlightByRequest.get(requestKey) === fetchPromise)
+      remoteFetchInFlightByRequest.delete(requestKey)
+  })
+
+  if (requestKey)
+    remoteFetchInFlightByRequest.set(requestKey, fetchPromise)
   return fetchPromise
 }
 
@@ -275,21 +323,18 @@ export async function markAppLogDebugDevice(
 
   lastRemoteRefreshAt.set(key, nowMs)
 
-  const writeOp = remoteWriteChain.catch(() => undefined).then(async () => {
-    try {
-      const committed = await commitRemoteLeaseUpdate(bucket, key, nextExpiry, nowMs)
-      if (!committed && lastRemoteRefreshAt.get(key) === nowMs)
-        lastRemoteRefreshAt.delete(key)
-    }
-    catch (error) {
-      if (lastRemoteRefreshAt.get(key) === nowMs)
-        lastRemoteRefreshAt.delete(key)
-      cloudlogErr({ requestId: c.get('requestId'), message: 'app_log_debug_lease_write_failed', app_id: appId, error: serializeError(error) })
-    }
-  })
-
-  remoteWriteChain = writeOp
-  await writeOp
+  // Execute R2 CAS directly inside this request's I/O context rather than
+  // chaining onto an isolate-global Promise from an earlier request.
+  try {
+    const committed = await commitRemoteLeaseUpdate(bucket, key, nextExpiry, nowMs)
+    if (!committed && lastRemoteRefreshAt.get(key) === nowMs)
+      lastRemoteRefreshAt.delete(key)
+  }
+  catch (error) {
+    if (lastRemoteRefreshAt.get(key) === nowMs)
+      lastRemoteRefreshAt.delete(key)
+    cloudlogErr({ requestId: c.get('requestId'), message: 'app_log_debug_lease_write_failed', app_id: appId, error: serializeError(error) })
+  }
 }
 
 /**
@@ -317,7 +362,7 @@ export async function isAppLogDebugDevice(
   if (!env?.PLUGIN_STATE_POINTERS)
     return false
 
-  const remoteLeases = await loadRemoteLeasesCached(env, nowMs)
+  const remoteLeases = await loadRemoteLeasesCached(env, nowMs, getRequestKey(c))
   const remoteExp = remoteLeases.get(key)
   return remoteExp !== undefined && remoteExp > nowMs
 }
@@ -351,6 +396,6 @@ export function resetAppLogDebugLeaseForTests() {
   localDebugDevices.clear()
   lastRemoteRefreshAt.clear()
   remoteSnapshot = null
-  remoteFetchInFlight = null
-  remoteWriteChain = Promise.resolve()
+  activeRemoteFetchClaim = null
+  remoteFetchClaimSeq = 0
 }
