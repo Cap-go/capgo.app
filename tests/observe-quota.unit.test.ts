@@ -59,6 +59,62 @@ describe('observe_events quota evaluation', () => {
     expect(evaluateObserveQuota(620_000, 500_000)).toMatchObject({ usagePercent: 124, threshold: 100, overageEvents: 120_000, exceeded: true })
   })
 
+  it('does not cross thresholds early due to percentage rounding', async () => {
+    expect(evaluateObserveQuota(249_999, 500_000)).toEqual({
+      eventsUsed: 249_999,
+      planAllowance: 500_000,
+      usagePercent: 49.99,
+      threshold: null,
+      overageEvents: 0,
+      exceeded: false,
+    })
+
+    expect(evaluateObserveQuota(349_999, 500_000)).toEqual({
+      eventsUsed: 349_999,
+      planAllowance: 500_000,
+      usagePercent: 69.99,
+      threshold: 50,
+      overageEvents: 0,
+      exceeded: false,
+    })
+
+    expect(evaluateObserveQuota(449_999, 500_000)).toEqual({
+      eventsUsed: 449_999,
+      planAllowance: 500_000,
+      usagePercent: 89.99,
+      threshold: 70,
+      overageEvents: 0,
+      exceeded: false,
+    })
+
+    const justBelowCap = evaluateObserveQuota(499_999, 500_000)
+    expect(justBelowCap).toEqual({
+      eventsUsed: 499_999,
+      planAllowance: 500_000,
+      usagePercent: 99.99,
+      threshold: 90,
+      overageEvents: 0,
+      exceeded: false,
+    })
+
+    expect(await notifyObserveQuotaThreshold(makeContext(), 'org-1', justBelowCap, {} as any)).toBe(true)
+    expect(mocks.sendNotifToOrgMembers).toHaveBeenCalledWith(
+      expect.anything(),
+      OBSERVE_QUOTA_ALERT_EVENTS[90],
+      'usage_limit',
+      expect.objectContaining({
+        metric_percent: 99.99,
+        percent: '90',
+        threshold: 90,
+      }),
+      'org-1',
+      'org-1',
+      '0 0 1 * *',
+      expect.anything(),
+      'admins_and_billing',
+    )
+  })
+
   it('sends deduped monthly alerts only when a threshold is reached', async () => {
     const below = evaluateObserveQuota(100_000, 500_000)
     expect(await notifyObserveQuotaThreshold(makeContext(), 'org-1', below, {} as any)).toBe(false)

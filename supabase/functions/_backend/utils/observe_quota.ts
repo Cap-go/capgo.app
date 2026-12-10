@@ -72,16 +72,19 @@ export function evaluateObserveQuota(eventsUsed: number, planAllowance: number):
       exceeded: false,
     }
   }
-  const usagePercent = Math.round((safeUsed / safeAllowance) * 10000) / 100
-  const threshold = OBSERVE_QUOTA_THRESHOLDS.find(value => usagePercent >= value) ?? null
+  const usedCount = BigInt(safeUsed)
+  const allowanceCount = BigInt(safeAllowance)
+  const threshold = OBSERVE_QUOTA_THRESHOLDS.find(value => usedCount * 100n >= allowanceCount * BigInt(value)) ?? null
   const overageEvents = Math.max(0, safeUsed - safeAllowance)
+  const exceeded = safeUsed >= safeAllowance
+  const usagePercent = Number((usedCount * 10000n) / allowanceCount) / 100
   return {
     eventsUsed: safeUsed,
     planAllowance: safeAllowance,
     usagePercent,
     threshold,
     overageEvents,
-    exceeded: overageEvents > 0 || usagePercent >= 100,
+    exceeded,
   }
 }
 
