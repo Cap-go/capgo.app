@@ -352,12 +352,21 @@ function isChannelCreationConflict(error: unknown): boolean {
 
 /** POST /channel: creates or updates a channel, retrying once as an update when the channel turns out to exist. */
 export async function post(c: Context<MiddlewareKeyVariables>, body: ChannelSet, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
+  }
   body = normalizeChannelSet(body)
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
+  }
+  if (body.channel === undefined || body.channel === null || (typeof body.channel === 'string' && body.channel.trim() === '')) {
+    throw simpleError('missing_channel_name', 'You must provide a channel name')
+  }
+  if (typeof body.channel !== 'string' || body.channel.includes('\0')) {
+    throw simpleError('invalid_channel', 'Invalid channel')
   }
   const pg = await getPgClient(c)
   try {

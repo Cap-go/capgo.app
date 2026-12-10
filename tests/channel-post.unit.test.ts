@@ -1023,4 +1023,54 @@ describe('public channel post', () => {
     expect(logPgError).toHaveBeenCalledWith(c, 'channel_post_find_version', dbFailure)
     expect(updateOrCreateChannel).not.toHaveBeenCalled()
   })
+
+  it('rejects missing, empty, or whitespace-only channel names before touching Postgres', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    for (const channel of [undefined, null, '', '   ']) {
+      await expect(post(context(), {
+        app_id: 'com.test.missing-channel',
+        channel: channel as unknown as string,
+      }, apiKey())).rejects.toMatchObject({
+        message: 'You must provide a channel name',
+        cause: expect.objectContaining({ error: 'missing_channel_name' }),
+      })
+    }
+
+    expect(getPgClient).not.toHaveBeenCalled()
+    expect(checkPermission).not.toHaveBeenCalled()
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('rejects non-string or NUL-containing channel names, non-string app_id, and non-object bodies before touching Postgres', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    for (const channel of [123, true, {}, ['production'], 'production\0']) {
+      await expect(post(context(), {
+        app_id: 'com.test.invalid-channel',
+        channel: channel as unknown as string,
+      }, apiKey())).rejects.toMatchObject({
+        message: 'Invalid channel',
+        cause: expect.objectContaining({ error: 'invalid_channel' }),
+      })
+    }
+
+    await expect(post(context(), {
+      app_id: ['com.test.array-app-id'] as unknown as string,
+      channel: 'production',
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'invalid_app_id' }),
+    })
+
+    for (const invalidBody of [null, [], 'production']) {
+      await expect(post(context(), invalidBody as never, apiKey())).rejects.toMatchObject({
+        message: 'Invalid JSON body',
+        cause: expect.objectContaining({ error: 'invalid_json_parse_body' }),
+      })
+    }
+
+    expect(getPgClient).not.toHaveBeenCalled()
+    expect(checkPermission).not.toHaveBeenCalled()
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
 })
