@@ -98,8 +98,9 @@ app.put('/:id', middlewareAuth({ preferApiKey: true }), async (c) => {
   if (!body || Object.keys(body).length === 0) {
     throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
   }
-  if (fromQuery && typeof body.retention === 'string') {
-    const trimmedRetention = body.retention.trim()
+  const rawRetention: unknown = body.retention
+  if (fromQuery && typeof rawRetention === 'string') {
+    const trimmedRetention = rawRetention.trim()
     if (/^-?\d+(?:\.\d+)?$/.test(trimmedRetention))
       body.retention = Number(trimmedRetention)
   }
