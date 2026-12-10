@@ -8,9 +8,10 @@ import IconExternalLink from '~icons/lucide/external-link'
 import IconInfo from '~icons/lucide/info'
 import IconPlay from '~icons/lucide/play'
 import IconSmartphone from '~icons/lucide/smartphone'
-import { buildBundlePreviewDeepLink, buildChannelPreviewDeepLink } from '~/services/previewLinks'
+import { buildBundlePreviewDeepLink, buildChannelPreviewDeepLink, resolvePreviewLinkOrigin } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 import { buildPreviewQrCodeDataUrl } from '~/services/previewQrCode'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain } from '../../shared/preview-subdomain.ts'
 
 const props = withDefaults(defineProps<{
@@ -139,6 +140,12 @@ const previewUrl = computed<string | null>(() => {
   }
 })
 
+const previewLinkOrigin = computed(() => resolvePreviewLinkOrigin({
+  configuredAppUrl: getRuntimeConfig().appUrl,
+  isNativePlatform,
+  locationOrigin: globalThis.location.origin,
+}))
+
 const qrCodeUrl = computed<string | null>(() => {
   if (!previewUrl.value)
     return null
@@ -148,14 +155,14 @@ const qrCodeUrl = computed<string | null>(() => {
       appId: props.appId,
       channelId: props.channelId,
       channelName: props.channelName,
-      origin: globalThis.location.origin,
+      origin: previewLinkOrigin.value,
     })
   }
 
   if (typeof props.versionId === 'number') {
     return buildBundlePreviewDeepLink({
       appId: props.appId,
-      origin: globalThis.location.origin,
+      origin: previewLinkOrigin.value,
       versionId: props.versionId,
     })
   }

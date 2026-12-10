@@ -19,6 +19,7 @@ const CHANNEL_PREVIEW_PATH = '/preview/channel'
 const BUNDLE_PREVIEW_PATH = '/preview/bundle'
 const CHANNEL_PREVIEW_SCHEME_URL = 'capgo://preview/channel'
 const BUNDLE_PREVIEW_SCHEME_URL = 'capgo://preview/bundle'
+const DEFAULT_PUBLIC_PREVIEW_ORIGIN = 'https://console.capgo.app'
 const LOCAL_PREVIEW_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 export const NATIVE_CONFIRMED_PREVIEW_PARAM = 'nativeConfirmedPreview'
 
@@ -31,12 +32,59 @@ function parseUrl(value: string): URL | null {
   }
 }
 
+function isPublicCapgoPreviewHost(hostname: string) {
+  const normalizedHostname = hostname.toLowerCase()
+  return normalizedHostname === 'web.capgo.app'
+    || normalizedHostname === 'console.capgo.app'
+    || /^console\.(?:dev|development|preprod|staging)\.capgo\.app$/.test(normalizedHostname)
+}
+
 function isAllowedWebPreviewHost(hostname: string) {
   const normalizedHostname = hostname.toLowerCase()
   return LOCAL_PREVIEW_HOSTS.has(normalizedHostname)
-    || normalizedHostname === 'web.capgo.app'
-    || normalizedHostname === 'console.capgo.app'
-    || /^console\.(?:dev|preprod|staging)\.capgo\.app$/.test(normalizedHostname)
+    || isPublicCapgoPreviewHost(normalizedHostname)
+}
+
+function normalizeWebPreviewOrigin(origin?: string): string | undefined {
+  if (!origin)
+    return undefined
+
+  const parsed = parseUrl(origin)
+  if (!parsed)
+    return undefined
+
+  if (parsed.protocol === 'https:' && isAllowedWebPreviewHost(parsed.hostname))
+    return parsed.origin
+
+  if (parsed.protocol === 'http:' && LOCAL_PREVIEW_HOSTS.has(parsed.hostname.toLowerCase()))
+    return parsed.origin
+
+  return undefined
+}
+
+export function resolvePreviewLinkOrigin(options: {
+  isNativePlatform?: boolean
+  locationOrigin?: string
+  configuredAppUrl?: string
+} = {}): string | undefined {
+  const configuredUrl = options.configuredAppUrl ? parseUrl(options.configuredAppUrl) : null
+  const publicConfiguredOrigin = configuredUrl
+    && configuredUrl.protocol === 'https:'
+    && isPublicCapgoPreviewHost(configuredUrl.hostname)
+    ? configuredUrl.origin
+    : undefined
+
+  if (options.isNativePlatform) {
+    if (publicConfiguredOrigin)
+      return publicConfiguredOrigin
+
+    if (configuredUrl && !LOCAL_PREVIEW_HOSTS.has(configuredUrl.hostname.toLowerCase()))
+      return undefined
+
+    return DEFAULT_PUBLIC_PREVIEW_ORIGIN
+  }
+
+  return normalizeWebPreviewOrigin(options.locationOrigin) ?? publicConfiguredOrigin
 }
 
 function isPreviewLinkOriginAllowed(url: URL) {
@@ -46,7 +94,7 @@ function isPreviewLinkOriginAllowed(url: URL) {
   if (url.protocol === 'https:')
     return isAllowedWebPreviewHost(url.hostname)
 
-  if (url.protocol === 'http:')
+  if (url.protocol === 'http:' || url.protocol === 'capacitor:')
     return LOCAL_PREVIEW_HOSTS.has(url.hostname.toLowerCase())
 
   return false
@@ -98,8 +146,9 @@ export function buildChannelPreviewDeepLink(options: {
   payloadUrl?: string
   origin?: string
 }) {
-  const url = options.origin
-    ? new URL(CHANNEL_PREVIEW_PATH, options.origin)
+  const normalizedOrigin = normalizeWebPreviewOrigin(options.origin)
+  const url = normalizedOrigin
+    ? new URL(CHANNEL_PREVIEW_PATH, normalizedOrigin)
     : new URL(CHANNEL_PREVIEW_SCHEME_URL)
   url.searchParams.set('appId', options.appId)
   url.searchParams.set('channel', options.channelName)
@@ -116,8 +165,9 @@ export function buildBundlePreviewDeepLink(options: {
   payloadUrl?: string
   origin?: string
 }) {
-  const url = options.origin
-    ? new URL(BUNDLE_PREVIEW_PATH, options.origin)
+  const normalizedOrigin = normalizeWebPreviewOrigin(options.origin)
+  const url = normalizedOrigin
+    ? new URL(BUNDLE_PREVIEW_PATH, normalizedOrigin)
     : new URL(BUNDLE_PREVIEW_SCHEME_URL)
   if (options.payloadUrl)
     url.searchParams.set('url', options.payloadUrl)
@@ -126,6 +176,43 @@ export function buildBundlePreviewDeepLink(options: {
   if (typeof options.versionId === 'number')
     url.searchParams.set('versionId', String(options.versionId))
   return url.toString()
+}
+
+export function canonicalizePreviewLink(
+  value: string,
+  options: {
+    isNativePlatform?: boolean
+    locationOrigin?: string
+    configuredAppUrl?: string
+  } = {},
+) {
+  const parsed = parsePreviewDeepLink(value)
+  if (!parsed)
+    return value
+
+  const origin = resolvePreviewLinkOrigin(options)
+  const canonical = parsed.type === 'channel'
+    ? buildChannelPreviewDeepLink({
+        appId: parsed.appId,
+        channelId: parsed.channelId,
+        channelName: parsed.channelName,
+        origin,
+        payloadUrl: parsed.payloadUrl,
+      })
+    : buildBundlePreviewDeepLink({
+        appId: parsed.appId,
+        origin,
+        payloadUrl: parsed.payloadUrl,
+        versionId: parsed.versionId,
+      })
+
+  if (hasNativeConfirmedPreview(value)) {
+    const url = new URL(canonical)
+    url.searchParams.set(NATIVE_CONFIRMED_PREVIEW_PARAM, '1')
+    return url.toString()
+  }
+
+  return canonical
 }
 
 export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
@@ -179,7 +266,11 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
 export function normalizeScannedPreviewValue(value: string) {
   const trimmed = value.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
   // A capgo:// link wins over any earlier https:// URL in the surrounding text.
-  const match = trimmed.match(/capgo:\/\/[^\s"'<>`]+/i) ?? trimmed.match(/https?:\/\/[^\s"'<>`]+/i)
+  // Match capacitor:// before https?:// so an embedded url=https://... query
+  // param inside a capacitor://localhost/preview/... link is not extracted instead.
+  const match = trimmed.match(/capgo:\/\/[^\s"'<>`]+/i)
+    ?? trimmed.match(/capacitor:\/\/[^\s"'<>`]+/i)
+    ?? trimmed.match(/https?:\/\/[^\s"'<>`]+/i)
   if (!match)
     return trimmed
   // A clean payload is kept verbatim: channel names may legitimately end in "."

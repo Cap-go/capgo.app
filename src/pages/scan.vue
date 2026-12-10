@@ -263,7 +263,7 @@ function previewPayloadUrlFromBundleLink(previewLink: Extract<PreviewDeepLink, {
 }
 
 const progressPercentage = computed(() => Math.round(downloadProgress.value))
-const trimmedManualUrl = computed(() => manualUrl.value.trim())
+const trimmedManualUrl = computed(() => normalizeScannedPreviewValue(manualUrl.value))
 const manualPreviewLink = computed(() => parsePreviewDeepLink(trimmedManualUrl.value))
 const normalizedManualUrl = computed(() => {
   const value = trimmedManualUrl.value
@@ -1417,27 +1417,28 @@ async function startPreviewDownloadUrl(downloadUrl: string, version = `preview-$
 }
 
 async function downloadUpdate(updateUrl: string) {
-  debugLog('downloadUpdate called', updateUrl)
-  const previewLink = parsePreviewDeepLink(updateUrl)
+  const normalizedUpdateUrl = normalizeScannedPreviewValue(updateUrl)
+  debugLog('downloadUpdate called', normalizedUpdateUrl)
+  const previewLink = parsePreviewDeepLink(normalizedUpdateUrl)
   if (previewLink) {
     await startPreviewLink(previewLink)
     return
   }
 
-  const previewPayloadUrl = previewPayloadUrlFromUrl(updateUrl)
+  const previewPayloadUrl = previewPayloadUrlFromUrl(normalizedUpdateUrl)
   if (previewPayloadUrl) {
     await startPreviewPayload(previewPayloadUrl)
     return
   }
 
-  if (!isHttpUrl(updateUrl)) {
-    debugWarn('downloadUpdate rejected unsupported URL', updateUrl)
+  if (!isHttpUrl(normalizedUpdateUrl)) {
+    debugWarn('downloadUpdate rejected unsupported URL', normalizedUpdateUrl)
     errorMessage.value = scanMessage('scan-not-downloadable-url')
     toast.error(t('scan-unsupported-update-url'))
     return
   }
 
-  await startPreviewDownloadUrl(updateUrl, `scan-${Date.now()}`)
+  await startPreviewDownloadUrl(normalizedUpdateUrl, `scan-${Date.now()}`)
 }
 
 async function submitManualUrl() {
