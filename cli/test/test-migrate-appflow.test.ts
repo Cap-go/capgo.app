@@ -206,6 +206,120 @@ export default config;
     expect(scanned).not.toContain('secret')
   })
 
+  it('scopes static fallback extraction to the exported config object and ignores helper or nested objects', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'scoped-static-app',
+      dependencies: {
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }))
+    await writeFile(join(dir, 'capacitor.config.ts'), `
+import { missingHelper } from 'non-existent-local-helper-pkg';
+
+const example = {
+  appId: 'com.example.unused',
+  appName: 'Unused Example',
+  plugins: {
+    LiveUpdates: {
+      appId: 'deadbeef',
+      channel: 'UnusedChannel',
+    },
+  },
+};
+
+const _ignored = missingHelper(example);
+
+export default {
+  server: {
+    appId: 'com.example.nested-wrong',
+    url: 'https://app.example.com',
+  },
+  appId: 'com.example.actual',
+  appName: 'Actual',
+  webDir: 'dist',
+  plugins: {
+    OtherPlugin: {
+      appId: 'com.example.other-plugin',
+      LiveUpdates: {
+        appId: 'nested-other-live',
+        channel: 'NestedWrong',
+      },
+    },
+    LiveUpdates: {
+      nested: {
+        appId: 'nested-live-wrong',
+        channel: 'NestedChannelWrong',
+      },
+      appId: 'actual123',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.configParseMode).toBe('static')
+    expect(detected.appId).toBe('com.example.actual')
+    expect(detected.appName).toBe('Actual')
+    expect(detected.webDir).toBe('dist')
+    expect(detected.appflowAppId).toBe('actual123')
+    expect(detected.channel).toBe('Production')
+    expect(detected.updateMethod).toBe('background')
+
+    const migration = await runMigrateAppflow({ dir })
+    expect(migration.plan.capgoAppId).toBe('com.example.actual')
+    expect(migration.plan.appflowAppIds).toEqual(['actual123'])
+    expect(migration.plan.defaultChannel).toBe('Production')
+    expect(migration.plan.suggestedUpdaterConfig.appId).toBeUndefined()
+    expect(migration.plan.configPatch.canAutoApply).toBe(true)
+    expect(migration.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add Production com.example.actual --default',
+    ])
+    expect(migration.plan.ciCommands.bundleUpload).toContain('com.example.actual')
+    expect(migration.plan.ciCommands.bundleUpload).not.toContain('com.example.unused')
+  })
+
+  it('does not scrape helper objects during static fallback when the exported config cannot be resolved', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'dynamic-static-app',
+      dependencies: {
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }))
+    await writeFile(join(dir, 'capacitor.config.ts'), `
+import { buildConfig } from 'non-existent-local-helper-pkg';
+
+const example = {
+  appId: 'com.example.unused',
+  appName: 'Unused Example',
+  plugins: {
+    LiveUpdates: {
+      appId: 'deadbeef',
+      channel: 'Staging',
+    },
+  },
+};
+
+export default buildConfig(example);
+`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.configParseMode).toBe('static')
+    expect(detected.appId).toBeUndefined()
+    expect(detected.appName).toBeUndefined()
+    expect(detected.appflowAppId).toBeUndefined()
+    expect(detected.channel).toBeUndefined()
+
+    const migration = await runMigrateAppflow({ dir })
+    expect(migration.plan.capgoAppId).toBeUndefined()
+    expect(migration.plan.configPatch.canAutoApply).toBe(false)
+    expect(migration.plan.ciCommands.bundleUpload).not.toContain('com.example.unused')
+    expect(migration.plan.ciCommands.createChannels).toEqual([])
+  })
+
   it('detects legacy cordova-plugin-ionic variables from package.json and config.xml', async () => {
     const dir = await makeTempDir()
     await writeFile(join(dir, 'package.json'), JSON.stringify({

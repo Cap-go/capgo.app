@@ -7,7 +7,16 @@ import type {
   PackageDependencySection,
 } from './types'
 import { loadConfigTarget } from '../config'
-import { maskTsJsCommentsAndStrings, maskTsJsCommentsPreserveStrings } from './ts-scanner'
+import {
+  findMatchingClose,
+  locateExportedConfigObject,
+  maskTsJsCommentsAndStrings,
+  maskTsJsCommentsPreserveStrings,
+  readIdentAt,
+  skipTrailingTsTypeAssertions,
+  skipWhitespace,
+  splitTopLevelObjectEntries,
+} from './ts-scanner'
 
 const REMOVABLE_APPFLOW_PACKAGES = new Set([
   'cordova-plugin-ionic',
@@ -90,88 +99,207 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-interface BalancedBlockMatch {
-  openIndex: number
-  closeIndex: number
-  source: string
-  masked: string
+type StaticPropertyValue
+  = | { kind: 'string', value: string }
+    | { kind: 'number', value: number }
+    | { kind: 'boolean', value: boolean }
+    | { kind: 'object', openBrace: number, closeBrace: number }
+    | { kind: 'dynamic' }
+
+function trimEndWhitespace(src: string, minPos: number, endPos: number): number {
+  let end = endPos
+  while (end > minPos && /\s/.test(src[end - 1]))
+    end -= 1
+  return end
 }
 
-function extractBalancedBlock(
+function parseStringLiteralAt(src: string, start: number): { value: string, end: number } | null {
+  const quote = src[start]
+  if (quote !== '\'' && quote !== '"')
+    return null
+  let value = ''
+  let i = start + 1
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === '\n' || ch === '\r')
+      return null
+    if (ch === '\\') {
+      if (i + 1 >= src.length || src[i + 1] === '\n' || src[i + 1] === '\r')
+        return null
+      const escaped = src[i + 1]
+      if (escaped === 'n')
+        value += '\n'
+      else if (escaped === 'r')
+        value += '\r'
+      else if (escaped === 't')
+        value += '\t'
+      else
+        value += escaped
+      i += 2
+      continue
+    }
+    if (ch === quote)
+      return { value, end: i + 1 }
+    value += ch
+    i += 1
+  }
+  return null
+}
+
+function parseStaticPropertyValue(
   withoutComments: string,
   masked: string,
-  keyPattern: RegExp,
-): BalancedBlockMatch | undefined {
-  const flags = keyPattern.flags.includes('g') ? keyPattern.flags : `${keyPattern.flags}g`
-  const pattern = new RegExp(keyPattern.source, flags)
-  let match = pattern.exec(withoutComments)
-  while (match) {
-    const openIndex = withoutComments.indexOf('{', match.index + match[0].length - 1)
-    if (openIndex >= 0 && masked[openIndex] === '{') {
-      let depth = 0
-      for (let i = openIndex; i < masked.length; i++) {
-        if (masked[i] === '{') {
-          depth += 1
+  valStart: number,
+  valEnd: number,
+): StaticPropertyValue {
+  let start = skipWhitespace(withoutComments, valStart)
+  let end = trimEndWhitespace(withoutComments, start, valEnd)
+
+  while (start < end && masked[start] === '(') {
+    const closeParen = findMatchingClose(masked, start, '(', ')')
+    if (closeParen < 0 || closeParen >= end)
+      break
+    const afterParen = skipTrailingTsTypeAssertions(masked, closeParen + 1)
+    if (skipWhitespace(withoutComments, afterParen) < end)
+      break
+    start = skipWhitespace(withoutComments, start + 1)
+    end = trimEndWhitespace(withoutComments, start, closeParen)
+  }
+
+  if (start >= end)
+    return { kind: 'dynamic' }
+
+  if (masked[start] === '{') {
+    const closeBrace = findMatchingClose(masked, start, '{', '}')
+    if (closeBrace >= 0 && closeBrace < end) {
+      const after = skipTrailingTsTypeAssertions(masked, closeBrace + 1)
+      if (skipWhitespace(withoutComments, after) >= end)
+        return { kind: 'object', openBrace: start, closeBrace }
+    }
+    return { kind: 'dynamic' }
+  }
+
+  if ((withoutComments[start] === '\'' || withoutComments[start] === '"') && masked[start] === ' ') {
+    const lit = parseStringLiteralAt(withoutComments, start)
+    if (lit && lit.end <= end) {
+      const after = skipTrailingTsTypeAssertions(masked, lit.end)
+      if (skipWhitespace(withoutComments, after) >= end)
+        return { kind: 'string', value: lit.value }
+    }
+    return { kind: 'dynamic' }
+  }
+
+  const ident = readIdentAt(masked, start)
+  if (ident && ident.end <= end && (ident.name === 'true' || ident.name === 'false')) {
+    const after = skipTrailingTsTypeAssertions(masked, ident.end)
+    if (skipWhitespace(withoutComments, after) >= end)
+      return { kind: 'boolean', value: ident.name === 'true' }
+    return { kind: 'dynamic' }
+  }
+
+  const numMatch = /^\d+(?:\.\d+)?/.exec(withoutComments.slice(start, end))
+  if (numMatch && masked[start] === withoutComments[start]) {
+    const numEnd = start + numMatch[0].length
+    const after = skipTrailingTsTypeAssertions(masked, numEnd)
+    if (skipWhitespace(withoutComments, after) >= end) {
+      const parsed = Number(numMatch[0])
+      if (Number.isFinite(parsed))
+        return { kind: 'number', value: parsed }
+    }
+  }
+
+  return { kind: 'dynamic' }
+}
+
+function parseStaticObjectEntries(
+  withoutComments: string,
+  masked: string,
+  openBrace: number,
+  closeBrace: number,
+): Map<string, StaticPropertyValue> {
+  const props = new Map<string, StaticPropertyValue>()
+  const entries = splitTopLevelObjectEntries(masked, openBrace, closeBrace)
+
+  for (const entry of entries) {
+    const start = skipWhitespace(withoutComments, entry.start)
+    const end = trimEndWhitespace(withoutComments, start, entry.end)
+    if (start >= end)
+      continue
+
+    // A spread or computed key can overwrite any preceding property in this object.
+    if (masked.slice(start, start + 3) === '...' || masked[start] === '[') {
+      props.clear()
+      continue
+    }
+
+    if ((withoutComments[start] === '\'' || withoutComments[start] === '"') && masked[start] === ' ') {
+      const keyLit = parseStringLiteralAt(withoutComments, start)
+      if (!keyLit || keyLit.end > end)
+        continue
+      const afterKey = skipWhitespace(masked, keyLit.end)
+      if (afterKey < end && masked[afterKey] === ':') {
+        props.set(keyLit.value, parseStaticPropertyValue(withoutComments, masked, afterKey + 1, end))
+      }
+      else {
+        props.set(keyLit.value, { kind: 'dynamic' })
+      }
+      continue
+    }
+
+    const key = readIdentAt(masked, start)
+    if (!key || key.end > end)
+      continue
+
+    const afterKey = skipWhitespace(masked, key.end)
+    if (afterKey < end && masked[afterKey] === ':') {
+      props.set(key.name, parseStaticPropertyValue(withoutComments, masked, afterKey + 1, end))
+      continue
+    }
+
+    if (key.name === 'get' || key.name === 'set' || key.name === 'async') {
+      const nextStart = skipWhitespace(withoutComments, key.end)
+      if (nextStart < end) {
+        if (masked[nextStart] === '[') {
+          props.clear()
         }
-        else if (masked[i] === '}') {
-          depth -= 1
-          if (depth === 0) {
-            return {
-              openIndex,
-              closeIndex: i,
-              source: withoutComments.slice(openIndex, i + 1),
-              masked: masked.slice(openIndex, i + 1),
-            }
-          }
+        else if ((withoutComments[nextStart] === '\'' || withoutComments[nextStart] === '"') && masked[nextStart] === ' ') {
+          const nextLit = parseStringLiteralAt(withoutComments, nextStart)
+          if (nextLit)
+            props.set(nextLit.value, { kind: 'dynamic' })
+        }
+        else {
+          const nextIdent = readIdentAt(masked, nextStart)
+          if (nextIdent)
+            props.set(nextIdent.name, { kind: 'dynamic' })
         }
       }
-      return undefined
+      continue
     }
-    match = pattern.exec(withoutComments)
+
+    // Shorthand property or method definition — mark as dynamic so any earlier static value is invalidated.
+    props.set(key.name, { kind: 'dynamic' })
   }
+
+  return props
+}
+
+function getStaticString(props: Map<string, StaticPropertyValue>, key: string): string | undefined {
+  const entry = props.get(key)
+  return entry?.kind === 'string' ? asNonEmptyString(entry.value) : undefined
+}
+
+function getStaticNumber(props: Map<string, StaticPropertyValue>, key: string): number | undefined {
+  const entry = props.get(key)
+  if (entry?.kind === 'number')
+    return entry.value
+  if (entry?.kind === 'string')
+    return parseOptionalNumber(entry.value)
   return undefined
 }
 
-function extractStringProp(withoutComments: string, masked: string, propName: string): string | undefined {
-  const pattern = new RegExp(
-    `(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(?:'((?:\\\\.|[^'\\\\\\n\\r])+)'|"((?:\\\\.|[^"\\\\\\n\\r])+)")`,
-    'g',
-  )
-  let match = pattern.exec(withoutComments)
-  while (match) {
-    const colonOffset = match.index + match[0].indexOf(':')
-    if (masked[colonOffset] === ':') {
-      const value = (match[1] ?? match[2])?.trim()
-      if (value)
-        return value
-    }
-    match = pattern.exec(withoutComments)
-  }
-  return undefined
-}
-
-function extractNumberProp(withoutComments: string, masked: string, propName: string): number | undefined {
-  const pattern = new RegExp(`(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(\\d+(?:\\.\\d+)?)`, 'g')
-  let match = pattern.exec(withoutComments)
-  while (match) {
-    const colonOffset = match.index + match[0].indexOf(':')
-    if (masked[colonOffset] === ':')
-      return parseOptionalNumber(match[1])
-    match = pattern.exec(withoutComments)
-  }
-  return undefined
-}
-
-function extractBooleanProp(withoutComments: string, masked: string, propName: string): boolean | undefined {
-  const pattern = new RegExp(`(?:^|[\\s,{])['"]?${propName}['"]?\\s*:\\s*(true|false)\\b`, 'g')
-  let match = pattern.exec(withoutComments)
-  while (match) {
-    const colonOffset = match.index + match[0].indexOf(':')
-    if (masked[colonOffset] === ':')
-      return match[1] === 'true'
-    match = pattern.exec(withoutComments)
-  }
-  return undefined
+function getStaticBoolean(props: Map<string, StaticPropertyValue>, key: string): boolean | undefined {
+  const entry = props.get(key)
+  return entry?.kind === 'boolean' ? entry.value : undefined
 }
 
 export interface StaticCapacitorConfigExtract {
@@ -187,71 +315,66 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
   // preserving string/template literals (such as `https://...`) and exact offsets.
   const withoutComments = maskTsJsCommentsPreserveStrings(source)
   const masked = maskTsJsCommentsAndStrings(source)
-  const pluginsBlock = extractBalancedBlock(
-    withoutComments,
-    masked,
-    /(?:^|[\s,{])['"]?plugins['"]?\s*:\s*\{/,
-  )
-  const blankPluginsBody = pluginsBlock
-    ? `{${' '.repeat(Math.max(0, pluginsBlock.closeIndex - pluginsBlock.openIndex - 1))}}`
-    : ''
-  const topLevelSource = pluginsBlock
-    ? `${withoutComments.slice(0, pluginsBlock.openIndex)}${blankPluginsBody}${withoutComments.slice(pluginsBlock.closeIndex + 1)}`
-    : withoutComments
-  const topLevelMasked = pluginsBlock
-    ? `${masked.slice(0, pluginsBlock.openIndex)}${blankPluginsBody}${masked.slice(pluginsBlock.closeIndex + 1)}`
-    : masked
 
+  // Scope static extraction strictly to the statically resolved exported config object.
+  // If the export cannot be statically established, return empty instead of scraping
+  // unrelated helper objects elsewhere in the file.
+  const exportedObj = locateExportedConfigObject(masked)
+  if (!exportedObj)
+    return {}
+
+  const rootProps = parseStaticObjectEntries(withoutComments, masked, exportedObj.openBrace, exportedObj.closeBrace)
   const result: StaticCapacitorConfigExtract = {
-    appId: extractStringProp(topLevelSource, topLevelMasked, 'appId'),
-    appName: extractStringProp(topLevelSource, topLevelMasked, 'appName'),
-    webDir: extractStringProp(topLevelSource, topLevelMasked, 'webDir'),
+    appId: getStaticString(rootProps, 'appId'),
+    appName: getStaticString(rootProps, 'appName'),
+    webDir: getStaticString(rootProps, 'webDir'),
   }
 
-  if (pluginsBlock) {
-    const liveUpdatesBlock = extractBalancedBlock(
-      pluginsBlock.source,
-      pluginsBlock.masked,
-      /(?:^|[\s,{])(?:['"]?LiveUpdates['"]?|['"]?IonicDeploy['"]?|['"]?Deploy['"]?)\s*:\s*\{/,
-    )
-    if (liveUpdatesBlock) {
+  const pluginsEntry = rootProps.get('plugins')
+  if (pluginsEntry?.kind === 'object') {
+    const pluginsProps = parseStaticObjectEntries(withoutComments, masked, pluginsEntry.openBrace, pluginsEntry.closeBrace)
+
+    const liveUpdatesEntry = pluginsProps.get('LiveUpdates')
+      ?? pluginsProps.get('IonicDeploy')
+      ?? pluginsProps.get('Deploy')
+    if (liveUpdatesEntry?.kind === 'object') {
+      const liveProps = parseStaticObjectEntries(withoutComments, masked, liveUpdatesEntry.openBrace, liveUpdatesEntry.closeBrace)
       const liveUpdates: Record<string, unknown> = {}
       for (const key of ['appId', 'channel', 'autoUpdateMethod', 'updateMethod', 'strategy', 'key']) {
-        const val = extractStringProp(liveUpdatesBlock.source, liveUpdatesBlock.masked, key)
+        const val = getStaticString(liveProps, key)
         if (val !== undefined)
           liveUpdates[key] = val
       }
       for (const key of ['maxVersions', 'minBackgroundDuration']) {
-        const val = extractNumberProp(liveUpdatesBlock.source, liveUpdatesBlock.masked, key)
+        const val = getStaticNumber(liveProps, key)
         if (val !== undefined)
           liveUpdates[key] = val
       }
-      const enabled = extractBooleanProp(liveUpdatesBlock.source, liveUpdatesBlock.masked, 'enabled')
+      const enabled = getStaticBoolean(liveProps, 'enabled')
       if (enabled !== undefined)
         liveUpdates.enabled = enabled
       if (Object.keys(liveUpdates).length > 0)
         result.liveUpdates = liveUpdates
     }
 
-    const updaterBlock = extractBalancedBlock(
-      pluginsBlock.source,
-      pluginsBlock.masked,
-      /(?:^|[\s,{])['"]?CapacitorUpdater['"]?\s*:\s*\{/,
-    )
-    if (updaterBlock) {
+    const updaterEntry = pluginsProps.get('CapacitorUpdater')
+    if (updaterEntry) {
       const updater: Record<string, unknown> = {}
-      const appId = extractStringProp(updaterBlock.source, updaterBlock.masked, 'appId')
-      if (appId !== undefined)
-        updater.appId = appId
-      const autoUpdateBool = extractBooleanProp(updaterBlock.source, updaterBlock.masked, 'autoUpdate')
-      const autoUpdateStr = extractStringProp(updaterBlock.source, updaterBlock.masked, 'autoUpdate')
-      if (autoUpdateBool !== undefined)
-        updater.autoUpdate = autoUpdateBool
-      else if (autoUpdateStr !== undefined)
-        updater.autoUpdate = autoUpdateStr
-      const defaultChannel = extractStringProp(updaterBlock.source, updaterBlock.masked, 'defaultChannel')
-      if (defaultChannel !== undefined)
-        updater.defaultChannel = defaultChannel
+      if (updaterEntry.kind === 'object') {
+        const updaterProps = parseStaticObjectEntries(withoutComments, masked, updaterEntry.openBrace, updaterEntry.closeBrace)
+        const appId = getStaticString(updaterProps, 'appId')
+        if (appId !== undefined)
+          updater.appId = appId
+        const autoUpdateBool = getStaticBoolean(updaterProps, 'autoUpdate')
+        const autoUpdateStr = getStaticString(updaterProps, 'autoUpdate')
+        if (autoUpdateBool !== undefined)
+          updater.autoUpdate = autoUpdateBool
+        else if (autoUpdateStr !== undefined)
+          updater.autoUpdate = autoUpdateStr
+        const defaultChannel = getStaticString(updaterProps, 'defaultChannel')
+        if (defaultChannel !== undefined)
+          updater.defaultChannel = defaultChannel
+      }
       result.capacitorUpdater = updater
     }
   }
