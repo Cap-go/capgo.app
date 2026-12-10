@@ -10,6 +10,7 @@ import CompatibilityBanner from '~/components/dashboard/CompatibilityBanner.vue'
 import DeploymentBanner from '~/components/dashboard/DeploymentBanner.vue'
 import ReleaseBanner from '~/components/dashboard/ReleaseBanner.vue'
 import EmptyState from '~/components/EmptyState.vue'
+import Spinner from '~/components/Spinner.vue'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
 import { loadOrgProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
@@ -383,7 +384,7 @@ onKeyStroke('Escape', (event) => {
           class="flex items-center justify-center gap-2 px-4 py-6 text-center text-sm text-slate-500 dark:text-slate-400"
           data-testid="alerts-menu-loading"
         >
-          <span class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+          <Spinner size="size-4" />
           <span>{{ t('loading') }}</span>
         </div>
 
