@@ -349,10 +349,10 @@ function back(): void {
               </button>
             </div>
             <div class="rounded-2xl border border-slate-200 bg-white/70 p-2 dark:border-slate-700 dark:bg-slate-800/50">
-              <div v-if="isLoadingOrgs" role="status" class="flex items-center justify-center gap-2 px-3 py-6 text-sm text-slate-500 dark:text-slate-400">
+              <output v-if="isLoadingOrgs" class="flex items-center justify-center gap-2 px-3 py-6 text-sm text-slate-500 dark:text-slate-400">
                 <span class="h-4 w-4 animate-spin rounded-full border-2 border-azure-500 border-t-transparent" aria-hidden="true" />
                 <span>{{ t('loading') }}</span>
-              </div>
+              </output>
               <div v-else-if="orgsLoadError" role="alert" class="flex flex-col items-center gap-3 px-3 py-5 text-center">
                 <p class="text-sm font-medium text-rose-600 dark:text-rose-400">
                   {{ t('error-loading-data') }}
@@ -442,14 +442,13 @@ function back(): void {
           </div>
 
           <!-- Member: per-app picker; each ticked app gets its own permission -->
-          <div
+          <output
             v-if="role === 'member' && isLoadingApps"
-            role="status"
             class="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/70 px-4 py-8 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-400"
           >
             <span class="h-4 w-4 animate-spin rounded-full border-2 border-azure-500 border-t-transparent" aria-hidden="true" />
             <span>{{ t('loading') }}</span>
-          </div>
+          </output>
           <div
             v-else-if="role === 'member' && appsLoadError"
             role="alert"

@@ -467,7 +467,7 @@ describe('product rules round 7 frontend guards', () => {
 
         const { container } = mountComponent(ConnectPage)
         await nextTick()
-        expect(container.querySelector('[role="status"]')).not.toBeNull()
+        expect(container.querySelector('output')).not.toBeNull()
         expect(container.textContent).not.toContain(messages['connect-no-org'])
 
         orgFetch.reject(new Error('network error'))
@@ -520,13 +520,13 @@ describe('product rules round 7 frontend guards', () => {
         // Select org -> starts in-flight loadApps call 1
         orgBtn.click()
         await nextTick()
-        expect(container.querySelector('[role="status"]')).not.toBeNull()
+        expect(container.querySelector('output')).not.toBeNull()
 
         // Immediately deselect org -> orgIds becomes empty while call 1 is still pending.
         // isLoadingApps must reset to false (spinner disappears).
         orgBtn.click()
         await vi.waitFor(() => {
-          expect(container.querySelector('[role="status"]')).toBeNull()
+          expect(container.querySelector('output')).toBeNull()
         })
 
         // Select org again -> call 2 fails -> shows apps error alert, NOT connect-generate-error toast.
