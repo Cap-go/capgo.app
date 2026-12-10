@@ -550,6 +550,30 @@ describe('readDevicesSB', () => {
 
     expect(text).toContain('pg_catalog.to_json(q.*)')
   })
+
+  it('propagates Postgres query failures instead of returning an empty device list', async () => {
+    pgMocks.getPgClient.mockResolvedValueOnce({
+      query: vi.fn().mockRejectedValueOnce(new Error('postgres unavailable')),
+    })
+    await expect(readDevicesSB(createContextMock() as unknown as Context, {
+      app_id: 'com.example.app',
+      limit: 1,
+    }, false)).rejects.toThrow('postgres unavailable')
+  })
+
+  it('propagates Analytics Engine 503 failures in readDevicesCF instead of returning an empty device list', async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('Service Unavailable', { status: 503 })) as unknown as typeof fetch
+    try {
+      await expect(readDevicesCF(createContextMock() as unknown as Context, {
+        app_id: 'com.example.app',
+        limit: 1,
+      }, false)).rejects.toThrow('runQueryToCFA HTTP 503')
+    }
+    finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })
 
 describe('formatDateCF', () => {

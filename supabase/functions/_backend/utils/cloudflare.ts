@@ -1578,8 +1578,8 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device list from Analytics Engine', error: serializeError(e), query })
+    throw e
   }
-  return [] as DeviceRes[]
 }
 
 const DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK = 200

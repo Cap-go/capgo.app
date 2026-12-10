@@ -13,7 +13,7 @@ import { countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpd
 import { isDemoApp } from './demo.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
-import { simpleError } from './hono.ts'
+import { quickError, simpleError } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { authPrincipal, withRlsContext } from './pg_rls.ts'
 import {
@@ -594,10 +594,15 @@ export async function readDevices(c: Context, params: ReadDevicesParams, customI
   // Use Analytics Engine DEVICE_INFO when available in Cloudflare Workers.
   // In local Cloudflare testing these bindings are often absent, so fall back
   // to the Postgres/Supabase path.
-  if (shouldUseAnalyticsEngine(c))
-    results = await readDevicesCF(c, params, customIdMode)
-  else
-    results = await readDevicesSB(c, params, customIdMode)
+  try {
+    if (shouldUseAnalyticsEngine(c))
+      results = await readDevicesCF(c, params, customIdMode)
+    else
+      results = await readDevicesSB(c, params, customIdMode)
+  }
+  catch (error) {
+    throw quickError(503, 'cannot_load_devices', 'Cannot load devices', { app_id: params.app_id }, error)
+  }
 
   const limit = params.limit ?? DEFAULT_LIMIT
   const hasMore = results.length > limit

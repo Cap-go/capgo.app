@@ -11,7 +11,7 @@ import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 
 const deleteBodySchema = z.object({
-  orgId: z.string(),
+  orgId: z.string().uuid(),
   email: z.email(),
 })
 

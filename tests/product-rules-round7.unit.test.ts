@@ -472,10 +472,10 @@ describe('product rules round 7 frontend guards', () => {
 
         orgFetch.reject(new Error('network error'))
         await vi.waitFor(() => {
-          expect(container.querySelector('[role="alert"]')).not.toBeNull()
           expect(container.textContent).toContain(messages['error-loading-data'])
           expect(container.textContent).not.toContain(messages['connect-no-org'])
         })
+        expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-data'])
 
         // Retry recovers and lists the org.
         const retryBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes(messages.retry))
@@ -529,10 +529,10 @@ describe('product rules round 7 frontend guards', () => {
           expect(container.querySelector('output')).toBeNull()
         })
 
-        // Select org again -> call 2 fails -> shows apps error alert, NOT connect-generate-error toast.
+        // Select org again -> call 2 fails -> shows EmptyState retry + error-loading-data toast, NOT connect-generate-error.
         orgBtn.click()
         await vi.waitFor(() => {
-          expect(container.querySelector('[role="alert"]')).not.toBeNull()
+          expect(container.textContent).toContain(messages['error-loading-data'])
         })
         expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-data'])
         expect(mocks.toastError).not.toHaveBeenCalledWith(messages['connect-generate-error'])

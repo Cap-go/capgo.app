@@ -146,6 +146,14 @@ describe('product rules round 7 backend guards', () => {
   })
 
   describe('organization members DELETE', () => {
+    it('rejects malformed non-UUID orgId with 400 invalid_body before membership queries', async () => {
+      await expect(deleteMember(makeContext() as any, {
+        orgId: 'not-a-uuid',
+        email: 'member@example.com',
+      }, {} as any)).rejects.toMatchObject({ status: 400, cause: { error: 'invalid_body' } })
+      expect(mocks.pgQuery).not.toHaveBeenCalled()
+    })
+
     it('propagates transient Postgres errors on user lookup as 500 instead of 404 user_not_found', async () => {
       mocks.checkPermission.mockResolvedValueOnce(true)
       mocks.pgQuery.mockRejectedValueOnce(new Error('db timeout'))

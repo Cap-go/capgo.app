@@ -37,10 +37,24 @@ export function useDeviceSubpage(subpathSegment: '/deployments' | '/logs') {
     displayStore.NavTitle = pretty || t('device')
   }
 
+  function isCurrentRequest(appId: string, deviceId: string, loadGen: number) {
+    const params = route.params as { app?: string, device?: string }
+    const routeAppId = typeof params.app === 'string' ? params.app : ''
+    const routeDeviceId = typeof params.device === 'string' ? params.device.toLowerCase() : ''
+    return !isUnmounted
+      && loadGen === activeLoadGeneration
+      && packageId.value === appId
+      && id.value === deviceId
+      && route.path.includes('/device/')
+      && route.path.includes(subpathSegment)
+      && routeAppId === appId
+      && routeDeviceId === deviceId
+  }
+
   async function getDevice(appId = packageId.value, deviceId = id.value, loadGen = activeLoadGeneration) {
     if (!deviceId)
       return
-    const isCurrent = () => !isUnmounted && loadGen === activeLoadGeneration && packageId.value === appId && id.value === deviceId
+    const isCurrent = () => isCurrentRequest(appId, deviceId, loadGen)
 
     // Check if we already have this device in the store for the same app
     if (
@@ -104,7 +118,7 @@ export function useDeviceSubpage(subpathSegment: '/deployments' | '/logs') {
 
     try {
       await getDevice(appId, deviceId, loadGen)
-      if (isUnmounted || loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+      if (!deviceId || !isCurrentRequest(appId, deviceId, loadGen))
         return
       if (!displayStore.NavTitle)
         displayStore.NavTitle = t('device')

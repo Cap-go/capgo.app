@@ -9,7 +9,9 @@ import IconCheckCircle from '~icons/heroicons/check-circle'
 import IconClipboard from '~icons/heroicons/clipboard-document'
 import IconKey from '~icons/heroicons/key'
 import IconLock from '~icons/heroicons/lock-closed'
+import IconAlertCircle from '~icons/lucide/alert-circle'
 import ConnectAppPicker from '~/components/connect/ConnectAppPicker.vue'
+import EmptyState from '~/components/EmptyState.vue'
 import Spinner from '~/components/Spinner.vue'
 import { createAiApiKey } from '~/services/apikeys'
 import { useConsole } from '~/services/console'
@@ -113,6 +115,7 @@ async function loadOrganizations(): Promise<void> {
       return
     console.error('Failed to load organizations on /connect:', error)
     orgsLoadError.value = true
+    toast.error(t('error-loading-data'))
   }
   finally {
     if (run === orgLoadRun)
@@ -354,21 +357,24 @@ function back(): void {
                 <Spinner size="h-4 w-4" />
                 <span>{{ t('loading') }}</span>
               </div>
-              <div v-else-if="orgsLoadError" role="alert" class="flex flex-col items-center gap-3 px-3 py-5 text-center">
-                <p class="text-sm font-medium text-rose-600 dark:text-rose-400">
-                  {{ t('error-loading-data') }}
-                </p>
-                <p class="text-xs text-slate-500 dark:text-slate-400">
-                  {{ t('something-went-wrong-try-again-later') }}
-                </p>
-                <button
-                  type="button"
-                  class="d-btn d-btn-outline d-btn-sm rounded-xl"
-                  @click="loadOrganizations"
-                >
-                  {{ t('retry') }}
-                </button>
-              </div>
+              <EmptyState
+                v-else-if="orgsLoadError"
+                compact
+                :icon="IconAlertCircle"
+                icon-class="text-rose-500"
+                :title="t('error-loading-data')"
+                :description="t('something-went-wrong-try-again-later')"
+              >
+                <template #action>
+                  <button
+                    type="button"
+                    class="d-btn d-btn-outline d-btn-sm mt-3 rounded-xl"
+                    @click="loadOrganizations"
+                  >
+                    {{ t('retry') }}
+                  </button>
+                </template>
+              </EmptyState>
               <div v-else class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
                 <button
                   v-for="org in orgs"
@@ -452,22 +458,25 @@ function back(): void {
           </div>
           <div
             v-else-if="role === 'member' && appsLoadError"
-            role="alert"
-            class="flex flex-col items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 p-4 text-center dark:border-rose-900/70 dark:bg-rose-950/30"
+            class="rounded-2xl border border-slate-200 bg-white/70 dark:border-slate-700 dark:bg-slate-800/50"
           >
-            <p class="text-sm font-medium text-rose-700 dark:text-rose-200">
-              {{ t('error-loading-data') }}
-            </p>
-            <p class="text-xs text-rose-600/80 dark:text-rose-300/80">
-              {{ t('something-went-wrong-try-again-later') }}
-            </p>
-            <button
-              type="button"
-              class="d-btn d-btn-outline d-btn-sm mt-1 rounded-xl"
-              @click="loadApps(selectedOrgIds)"
+            <EmptyState
+              compact
+              :icon="IconAlertCircle"
+              icon-class="text-rose-500"
+              :title="t('error-loading-data')"
+              :description="t('something-went-wrong-try-again-later')"
             >
-              {{ t('retry') }}
-            </button>
+              <template #action>
+                <button
+                  type="button"
+                  class="d-btn d-btn-outline d-btn-sm mt-3 rounded-xl"
+                  @click="loadApps(selectedOrgIds)"
+                >
+                  {{ t('retry') }}
+                </button>
+              </template>
+            </EmptyState>
           </div>
           <ConnectAppPicker
             v-else-if="role === 'member'"
