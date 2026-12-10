@@ -48,10 +48,26 @@ vi.mock('~/components/dashboard/DeploymentBanner.vue', () => ({
 vi.mock('~/components/dashboard/CompatibilityBanner.vue', () => ({
   default: defineComponent({
     name: 'CompatibilityBanner',
-    props: { appId: { type: String, required: true } },
-    setup(_props, { expose }) {
+    props: {
+      appId: { type: String, required: true },
+      preloadedCount: { type: Number, default: undefined },
+      appName: { type: String, default: undefined },
+      appIconUrl: { type: String, default: null },
+      appAcronym: { type: String, default: undefined },
+    },
+    emits: ['navigate'],
+    setup(props, { emit, expose }) {
       expose({ refresh: mocks.refreshCompatibility })
-      return () => h('div', { 'data-test': 'stub-compatibility-banner' }, 'Compat alert')
+      return () => h('button', {
+        'type': 'button',
+        'data-test': 'stub-compatibility-banner',
+        'data-app-id': props.appId,
+        'data-preloaded-count': props.preloadedCount,
+        'onClick': () => {
+          emit('navigate')
+          mocks.routerPush(`/app/${encodeURIComponent(props.appId)}/observe/compatibility`)
+        },
+      }, props.appName ? `${props.appName} (${props.preloadedCount})` : 'Compat alert')
     },
   }),
 }))
@@ -187,12 +203,15 @@ describe('AlertsMenu refresh behavior', () => {
     await Promise.resolve()
     await nextTick()
 
-    const alertRow = document.body.querySelector<HTMLButtonElement>('[data-test="org-compatibility-alert"]')!
+    const alertRow = document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-org-list"] [data-test="stub-compatibility-banner"]')!
     expect(alertRow).toBeTruthy()
-    expect(alertRow.textContent).toContain('Alpha Wallet')
+    expect(alertRow.textContent).toContain('Alpha Wallet (2)')
+    expect(alertRow.dataset.appId).toBe('com.example.alpha')
+    expect(alertRow.dataset.preloadedCount).toBe('2')
     alertRow.click()
     await nextTick()
     expect(mocks.routerPush).toHaveBeenCalledWith('/app/com.example.alpha/observe/compatibility')
+    expect(document.body.querySelector<HTMLElement>('[data-testid="alerts-menu-panel"]')?.style.display).toBe('none')
   })
 
   it('shows empty state when there are no org-wide notifications', async () => {

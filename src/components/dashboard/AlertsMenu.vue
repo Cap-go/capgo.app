@@ -4,8 +4,7 @@ import type { OrgCompatibilityAlert } from '~/services/compatibilityEvents'
 import { onClickOutside, onKeyStroke, useMutationObserver } from '@vueuse/core'
 import { computed, nextTick, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
-import IconAlertTriangle from '~icons/lucide/alert-triangle'
+import { useRoute } from 'vue-router'
 import IconBell from '~icons/lucide/bell'
 import CompatibilityBanner from '~/components/dashboard/CompatibilityBanner.vue'
 import DeploymentBanner from '~/components/dashboard/DeploymentBanner.vue'
@@ -54,7 +53,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const route = useRoute()
-const router = useRouter()
 const capgo = useConsole()
 const open = ref(false)
 const appAlertCount = ref(0)
@@ -188,11 +186,6 @@ function countAppAlerts() {
   appAlertCount.value = stack.value?.children.length ?? 0
 }
 
-function openAppCompatibility(appId: string) {
-  close(false)
-  void router.push(`/app/${encodeURIComponent(appId)}/observe/compatibility`)
-}
-
 watch(() => route.fullPath, () => {
   close(false)
 })
@@ -315,7 +308,7 @@ onKeyStroke('Escape', (event) => {
           class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!"
         >
           <template v-if="isAppScope">
-            <CompatibilityBanner ref="compatibilityBanner" :app-id="props.appId" />
+            <CompatibilityBanner ref="compatibilityBanner" :app-id="props.appId" @navigate="close(false)" />
             <DeploymentBanner ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(true)" @deployed="emit('deployed')" />
             <ReleaseBanner :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
           </template>
@@ -324,45 +317,19 @@ onKeyStroke('Escape', (event) => {
         <!-- Org-wide alerts across apps when outside a single app -->
         <div
           v-if="!isAppScope && orgAlertsWithMeta.length > 0"
-          class="flex flex-1 flex-col gap-2 overflow-y-auto p-2"
+          class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!"
           data-testid="alerts-menu-org-list"
         >
-          <button
+          <CompatibilityBanner
             v-for="item in orgAlertsWithMeta"
             :key="item.appId"
-            type="button"
-            data-test="org-compatibility-alert"
-            class="flex items-center justify-between w-full gap-3 px-3 py-2.5 text-left transition-colors border rounded-lg cursor-pointer min-h-11 border-amber-200 bg-amber-50 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 dark:bg-amber-900/20 dark:border-amber-800 dark:hover:bg-amber-900/30"
-            @click="openAppCompatibility(item.appId)"
-          >
-            <span class="flex items-center min-w-0 gap-2.5">
-              <img
-                v-if="item.appIconUrl"
-                :src="getCachedImageSrc(item.appIconUrl)"
-                :alt="`${item.appName} icon`"
-                class="size-6 shrink-0 rounded-md object-cover ring-1 ring-amber-300/60 dark:ring-white/10"
-              >
-              <span
-                v-else
-                class="flex size-6 shrink-0 items-center justify-center rounded-md bg-amber-100 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-200"
-                aria-hidden="true"
-              >
-                {{ item.appAcronym }}
-              </span>
-              <span class="min-w-0 text-sm">
-                <span class="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-100">
-                  <IconAlertTriangle class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                  <span class="truncate">{{ item.appName }}</span>
-                </span>
-                <span class="block text-xs text-amber-700 dark:text-amber-300">
-                  {{ t('compatibility-unresolved-banner', { count: item.count }) }}
-                </span>
-              </span>
-            </span>
-            <span class="px-2.5 py-1 text-xs font-medium text-white rounded-md shrink-0 bg-amber-600">
-              {{ t('compatibility-view-details') }}
-            </span>
-          </button>
+            :app-id="item.appId"
+            :preloaded-count="item.count"
+            :app-name="item.appName"
+            :app-icon-url="item.appIconUrl"
+            :app-acronym="item.appAcronym"
+            @navigate="close(false)"
+          />
         </div>
 
         <!-- Empty state when there are no active notifications -->

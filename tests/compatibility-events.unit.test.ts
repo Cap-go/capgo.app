@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { describe, expect, it } from 'vitest'
-import { dependencyDiffPath, expectedEventIds, isEventGatedByChannelStrategy, isResolved, loadProblemOccurrences, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { dependencyDiffPath, expectedEventIds, isEventGatedByChannelStrategy, isResolved, loadOrgProblemOccurrences, loadProblemOccurrences, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -192,5 +192,86 @@ describe('loadProblemOccurrences', () => {
       app_versions: { data: [], error: null },
     })
     expect(await loadProblemOccurrences(client, 'com.demo.app')).toHaveLength(1)
+  })
+})
+
+describe('loadOrgProblemOccurrences', () => {
+  it.concurrent('paginates past expected strategy-gated events to surface older genuine problems', async () => {
+    // 200 recent unresolved events that are expected under channel 10 (`major` strategy)
+    const expectedRows = Array.from({ length: 200 }, (_, index) => makeRow({
+      id: 1000 - index,
+      app_id: 'com.demo.expected',
+      channel_id: 10,
+      current_version_id: 200,
+      current_version_name: '9.0.0',
+      previous_version_name: '8.0.54',
+      created_at: `2026-06-10T00:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}.000Z`,
+    }))
+    // Older unresolved genuine problem on channel 11 (`none` strategy)
+    const genuineProblem = makeRow({
+      id: 500,
+      app_id: 'com.demo.problem',
+      channel_id: 11,
+      current_version_id: 201,
+      current_version_name: '9.0.0',
+      previous_version_name: '8.0.54',
+      created_at: '2026-06-09T12:00:00.000Z',
+    })
+    const allRows = [...expectedRows, genuineProblem]
+
+    const client = {
+      from(table: string) {
+        let ltId: number | null = null
+        let limitCount = Number.POSITIVE_INFINITY
+        let inIds: number[] | null = null
+        const query: any = {
+          select: () => query,
+          in: (col: string, vals: any[]) => {
+            if (col === 'id')
+              inIds = vals
+            return query
+          },
+          is: () => query,
+          order: () => query,
+          lt: (_col: string, val: number) => {
+            ltId = val
+            return query
+          },
+          limit: (n: number) => {
+            limitCount = n
+            return query
+          },
+          then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
+            if (table === 'compatibility_events') {
+              const filtered = allRows
+                .filter(row => ltId === null || row.id < ltId)
+                .slice(0, limitCount)
+              return Promise.resolve({ data: filtered, error: null }).then(resolve, reject)
+            }
+            if (table === 'channels') {
+              const rows = [
+                { id: 10, disable_auto_update: 'major' },
+                { id: 11, disable_auto_update: 'none' },
+              ].filter(row => !inIds || inIds.includes(row.id))
+              return Promise.resolve({ data: rows, error: null }).then(resolve, reject)
+            }
+            if (table === 'app_versions') {
+              const rows = [
+                { id: 200, min_update_version: null },
+                { id: 201, min_update_version: null },
+              ].filter(row => !inIds || inIds.includes(row.id))
+              return Promise.resolve({ data: rows, error: null }).then(resolve, reject)
+            }
+            return Promise.resolve({ data: [], error: null }).then(resolve, reject)
+          },
+        }
+        return query
+      },
+    } as any
+
+    const alerts = await loadOrgProblemOccurrences(client, ['com.demo.expected', 'com.demo.problem'])
+    expect(alerts).toEqual([
+      { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z' },
+    ])
   })
 })
