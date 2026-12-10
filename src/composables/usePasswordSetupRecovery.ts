@@ -4,9 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
 import { useConsole } from '~/services/console'
-import { getConsoleWebOrigin } from '~/services/consoleApiHost'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
+import { buildAuthRedirectUrl } from '~/utils/authRedirect'
 import { isPasswordResetCaptchaError } from '~/utils/passwordSetup'
 
 interface UsePasswordSetupRecoveryOptions {
@@ -69,7 +69,7 @@ export function usePasswordSetupRecovery(options: UsePasswordSetupRecoveryOption
     if (isSendingSetupLink.value)
       return false
 
-    const redirectTo = `${getConsoleWebOrigin()}${options.redirectPath}`
+    const redirectTo = buildAuthRedirectUrl(options.redirectPath)
 
     if (useCaptchaFallback()) {
       isSendingSetupLink.value = true

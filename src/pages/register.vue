@@ -16,6 +16,7 @@ import { FunctionsHttpError } from '~/services/consoleClient'
 import { registerAccount } from '~/services/registration'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
+import { buildAuthRedirectUrl } from '~/utils/authRedirect'
 import { rules, validateField } from '~/utils/formValidation'
 
 const router = useRouter()
@@ -115,11 +116,9 @@ function signInWithGitHub() {
   if (isLoading.value || !isGitHubAuthEnabled.value)
     return
   isLoading.value = true
-  const redirectUrl = new URL('/login', globalThis.location.origin)
-  redirectUrl.searchParams.set('to', '/dashboard')
   void capgo.auth.signInWithOAuth({
     provider: 'github',
-    options: { redirectTo: redirectUrl.toString() },
+    options: { redirectTo: buildAuthRedirectUrl('/login', { to: '/dashboard' }) },
   })
 }
 

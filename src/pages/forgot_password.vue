@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { User } from '~/services/consoleClient'
 import type { PasswordSetMetadata } from '~/utils/passwordSetup'
-import { Capacitor } from '@capacitor/core'
 import { computed, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -13,12 +12,12 @@ import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
 import { useConsole } from '~/services/console'
-import { getConsoleWebOrigin } from '~/services/consoleApiHost'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
+import { buildAuthRedirectUrl } from '~/utils/authRedirect'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
 import { rules, validateField } from '~/utils/formValidation'
 import {
@@ -33,13 +32,6 @@ const route = useRoute('/forgot_password')
 const capgo = useConsole()
 const dialogStore = useDialogV2Store()
 const mainStore = useMainStore()
-
-function passwordRecoveryRedirectOrigin() {
-  if (Capacitor.isNativePlatform()) {
-    return (getRuntimeConfig().appUrl as string).replace(/\/$/, '')
-  }
-  return getConsoleWebOrigin()
-}
 const step = ref(1)
 const mfaCode = ref('')
 const captchaKey = ref(getRuntimeConfig().captchaKey)
@@ -99,7 +91,7 @@ function finishWithError(message: string, error?: unknown) {
 }
 
 async function sendRecoverFallback(email: string) {
-  const redirectTo = `${passwordRecoveryRedirectOrigin()}/forgot_password?step=2`
+  const redirectTo = buildAuthRedirectUrl('/forgot_password?step=2')
   recoverFallbackSending.value = true
   try {
     const { error } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
@@ -116,7 +108,7 @@ async function sendRecoverFallback(email: string) {
 }
 
 async function resetPasswordWithCaptcha(email: string) {
-  const redirectTo = `${passwordRecoveryRedirectOrigin()}/forgot_password?step=2`
+  const redirectTo = buildAuthRedirectUrl('/forgot_password?step=2')
   return await capgo.auth.resetPasswordForEmail(email, { redirectTo, captchaToken: turnstileToken.value })
 }
 

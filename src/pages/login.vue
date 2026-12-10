@@ -25,6 +25,7 @@ import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFal
 import { hideLoader } from '~/services/loader'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
+import { buildAuthRedirectUrl } from '~/utils/authRedirect'
 import { isCapgoDomainReferrer, isDirectLoginLanding } from '~/utils/capgoReferrer'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
 import { rules, validateField } from '~/utils/formValidation'
@@ -231,6 +232,14 @@ async function sendMagicLinkFallback() {
   }
 }
 
+function buildLoginRedirectUrl(path: string) {
+  return buildAuthRedirectUrl(path, {
+    to: route.query.to && typeof route.query.to === 'string'
+      ? validateRedirectPath(route.query.to)
+      : undefined,
+  })
+}
+
 async function requestMagicLinkOtp(email: string, emailRedirectTo: string) {
   const sendOnce = () => capgo.auth.signInWithOtp({
     email,
@@ -299,12 +308,7 @@ async function sendMagicLink() {
       return
     }
 
-    const redirectUrl = new URL('/login', globalThis.location.origin)
-    if (route.query.to && typeof route.query.to === 'string') {
-      redirectUrl.searchParams.set('to', validateRedirectPath(route.query.to))
-    }
-
-    const { error } = await requestMagicLinkOtp(email, redirectUrl.toString())
+    const { error } = await requestMagicLinkOtp(email, buildLoginRedirectUrl('/login'))
     resetCaptchaWidget()
     if (error) {
       reportMagicLinkError(error)
@@ -637,13 +641,9 @@ function handleGitHubLogin() {
   if (isLoading.value || isCheckingSavedSession.value || !isGitHubAuthEnabled.value)
     return
   isLoading.value = true
-  const redirectUrl = new URL('/login', globalThis.location.origin)
-  if (route.query.to && typeof route.query.to === 'string') {
-    redirectUrl.searchParams.set('to', validateRedirectPath(route.query.to))
-  }
   void capgo.auth.signInWithOAuth({
     provider: 'github',
-    options: { redirectTo: redirectUrl.toString() },
+    options: { redirectTo: buildLoginRedirectUrl('/login') },
   })
 }
 
@@ -663,15 +663,10 @@ async function handleSsoLogin() {
   const domain = emailForLogin.value.split('@')[1]
 
   try {
-    const redirectUrl = new URL('/sso-callback', globalThis.location.origin)
-    if (route.query.to && typeof route.query.to === 'string') {
-      redirectUrl.searchParams.set('to', validateRedirectPath(route.query.to))
-    }
-
     const { data, error } = await capgo.auth.signInWithSSO({
       domain,
       options: {
-        redirectTo: redirectUrl.toString(),
+        redirectTo: buildLoginRedirectUrl('/sso-callback'),
         captchaToken: turnstileToken.value,
       },
     })
@@ -768,7 +763,7 @@ async function checkAuthUser() {
 }
 
 async function checkMagicLink() {
-  const parsedUrl = new URL(route.fullPath, globalThis.location.origin)
+  const parsedUrl = new URL(route.fullPath, globalThis.location.href)
 
   const hash = parsedUrl.hash
   const params = new URLSearchParams(hash.slice(1))
@@ -877,7 +872,7 @@ async function checkLogin() {
       hideLoader()
       return
     }
-    const parsedUrl = new URL(route.fullPath, globalThis.location.origin)
+    const parsedUrl = new URL(route.fullPath, globalThis.location.href)
     const params = new URLSearchParams(parsedUrl.search)
 
     if (params.get('message') === 'sso_account_linked') {
