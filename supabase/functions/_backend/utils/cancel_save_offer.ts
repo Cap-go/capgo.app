@@ -1,11 +1,15 @@
 import type { Context } from 'hono'
 import type { CancelFeedback, InAppBillingContext } from './stripe_in_app.ts'
 import Stripe from 'stripe'
+import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
+import { FULL_PRICE_TIER, isPriceTier, tierPricePercent } from './country_price_tier.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
 import { getActiveSubscriptionId, lookupActiveSubscriptionId, syncSubscriptionData } from './stripe.ts'
+import { getPlanPriceId, getPlanProductId, getPriceAmount, getRegionalPlanPriceId, getRegionalPriceTier } from './stripe_billing.ts'
 import { scheduleSubscriptionCancel } from './stripe_in_app.ts'
+import { getTrialPriceTier } from './stripe_trial_plan.ts'
 
 // Cancel flow save offer. What a monthly customer who starts to cancel is offered
 // depends on the reason they give:
@@ -21,8 +25,11 @@ export type CancelSaveOfferType = 'discount' | 'credits'
 
 export const CANCEL_SAVE_OFFER_PERCENT_OFF = 50
 export const CANCEL_SAVE_OFFER_DURATION_MONTHS = 3
-// Same id in both Stripe accounts; created on first use.
+export const CANCEL_SAVE_YEARLY_DURATION_MONTHS = 12
+// Same ids in both Stripe accounts; created on first use.
 export const CANCEL_SAVE_COUPON_ID = `capgo_cancel_save_${CANCEL_SAVE_OFFER_PERCENT_OFF}_${CANCEL_SAVE_OFFER_DURATION_MONTHS}m`
+export const CANCEL_SAVE_YEARLY_COUPON_ID = `capgo_cancel_save_yearly_${CANCEL_SAVE_OFFER_PERCENT_OFF}_once`
+const CANCEL_SAVE_COUPON_IDS = new Set([CANCEL_SAVE_COUPON_ID, CANCEL_SAVE_YEARLY_COUPON_ID])
 // Reasons where using less, not paying less, is the problem.
 const CREDITS_REASONS: readonly CancelFeedback[] = ['unused', 'other']
 export const CANCEL_SAVE_CREDITS_EXPIRY_MONTHS = 12
@@ -32,9 +39,29 @@ const OFFER_REUSE_HOURS = 24
 // reservation (killed request): the subscription has no discount, so free it.
 const STALE_ACCEPTING_MINUTES = 15
 
+export const DOWNGRADE_PLAN_TARGET: Record<string, string> = {
+  Enterprise: 'Team',
+  Team: 'Maker',
+  Maker: 'Solo',
+}
+
+export interface DowngradePlanOption {
+  planName: string
+  productId: string
+  amount: number
+  currency: string
+  interval: 'month' | 'year'
+}
+
+export interface CancelSaveAlternatives {
+  pauseAvailable: boolean
+  downgradeOption: DowngradePlanOption | null
+}
+
 interface DiscountOffer {
   id: string
   type: 'discount'
+  interval: 'month' | 'year'
   percentOff: number
   durationMonths: number
   monthlyAmount: number
@@ -59,23 +86,26 @@ interface OfferRow {
   offer_type: CancelSaveOfferType
   monthly_amount: string | number
   currency: string
+  coupon_id: string | null
   percent_off: number | null
   duration_months: number | null
   credits: string | number | null
 }
 
-const OFFER_COLUMNS = 'id::text, subscription_id, reason, offer_type, monthly_amount, currency, percent_off, duration_months, credits'
+const OFFER_COLUMNS = 'id::text, subscription_id, reason, offer_type, monthly_amount, currency, coupon_id, percent_off, duration_months, credits'
 
 function toOffer(row: OfferRow): CancelSaveOffer {
   const monthlyAmount = Number(row.monthly_amount)
   if (row.offer_type === 'credits')
     return { id: row.id, type: 'credits', credits: Number(row.credits), monthlyAmount, currency: row.currency }
   const percentOff = row.percent_off ?? CANCEL_SAVE_OFFER_PERCENT_OFF
+  const interval: 'month' | 'year' = row.coupon_id === CANCEL_SAVE_YEARLY_COUPON_ID ? 'year' : 'month'
   return {
     id: row.id,
     type: 'discount',
+    interval,
     percentOff,
-    durationMonths: row.duration_months ?? CANCEL_SAVE_OFFER_DURATION_MONTHS,
+    durationMonths: row.duration_months ?? (interval === 'year' ? CANCEL_SAVE_YEARLY_DURATION_MONTHS : CANCEL_SAVE_OFFER_DURATION_MONTHS),
     monthlyAmount,
     discountedAmount: Math.round(monthlyAmount * (100 - percentOff) / 100),
     currency: row.currency,
@@ -83,17 +113,102 @@ function toOffer(row: OfferRow): CancelSaveOffer {
 }
 
 /**
- * Credits worth one month of the plan. One credit costs one US dollar, so this is
- * the plan's monthly list price in dollars (plans.price_m), whatever currency the
- * customer pays in. Null when the plan is unknown.
+ * Credits worth one month of what the customer actually pays. One credit costs one US dollar.
+ * When the customer's actual billed monthly USD is known (e.g. a PPP regional price), cap at
+ * the plan's monthly list price so a $7/mo PPP Solo customer gets 7 credits, never 14.
  */
-export function creditsForPlanPrice(priceM: number | string | null | undefined): number | null {
-  const credits = Math.ceil(Number(priceM))
+export function creditsForPlanPrice(priceM: number | string | null | undefined, actualBilledMonthlyUsd?: number | null): number | null {
+  const listRaw = priceM != null ? Number(priceM) : Number.NaN
+  const listPrice = Number.isFinite(listRaw) && listRaw > 0 ? listRaw : null
+  const billedRaw = actualBilledMonthlyUsd != null ? Number(actualBilledMonthlyUsd) : Number.NaN
+  const billedPrice = Number.isFinite(billedRaw) && billedRaw > 0 ? billedRaw : null
+
+  if (billedPrice !== null) {
+    const capped = listPrice !== null ? Math.min(billedPrice, listPrice) : billedPrice
+    const credits = Math.max(1, Math.round(capped))
+    return Number.isFinite(credits) && credits > 0 ? credits : null
+  }
+
+  if (listPrice === null)
+    return null
+  const credits = Math.ceil(listPrice)
   return Number.isFinite(credits) && credits > 0 ? credits : null
 }
 
+export interface PlanPricingInfo {
+  price_m?: number | string | null
+  price_amounts?: unknown
+  regional_price_ids?: unknown
+}
+
+/**
+ * Resolves the customer's actual billed monthly amount in USD across licensed subscription items.
+ * Prefers exact USD amounts from plans.price_amounts, then direct USD Stripe unit_amounts,
+ * then regional tier share of plans.price_m for non-USD currencies.
+ */
+export function actualMonthlyUsdForSubscription(subscription: Stripe.Subscription, plan?: PlanPricingInfo | null): number | null {
+  let totalMonthlyUsd = 0
+  let resolvedAny = false
+  const currency = (subscription.currency || 'usd').toLowerCase()
+  const listPriceM = plan?.price_m != null && Number.isFinite(Number(plan.price_m)) && Number(plan.price_m) > 0
+    ? Number(plan.price_m)
+    : null
+
+  for (const item of subscription.items.data) {
+    const recurring = item.price.recurring
+    if (!recurring || recurring.usage_type === 'metered')
+      continue
+    if (recurring.interval_count !== 1 || (recurring.interval !== 'month' && recurring.interval !== 'year'))
+      return null
+
+    const quantity = item.quantity ?? 1
+    const divisor = recurring.interval === 'year' ? 12 : 1
+    const priceId = item.price.id
+
+    const storedAmountUsd = priceId ? getPriceAmount(plan?.price_amounts, priceId) : null
+    if (storedAmountUsd !== null && storedAmountUsd > 0) {
+      totalMonthlyUsd += (storedAmountUsd * quantity) / divisor
+      resolvedAny = true
+      continue
+    }
+
+    if (currency === 'usd' && item.price.unit_amount && item.price.unit_amount > 0) {
+      totalMonthlyUsd += (stripeAmountToMajorUnits(item.price.unit_amount * quantity, 'usd')) / divisor
+      resolvedAny = true
+      continue
+    }
+
+    if (listPriceM !== null) {
+      const metadataTier = item.price.metadata?.capgo_tier
+      const tier = (priceId ? getRegionalPriceTier(plan?.regional_price_ids, priceId) : null)
+        ?? (isPriceTier(metadataTier) ? metadataTier : null)
+      if (tier && tier !== FULL_PRICE_TIER) {
+        totalMonthlyUsd += (listPriceM * tierPricePercent(tier) / 100) * quantity
+        resolvedAny = true
+        continue
+      }
+    }
+
+    return null
+  }
+
+  return resolvedAny && totalMonthlyUsd > 0 ? totalMonthlyUsd : null
+}
+
+/** True when leftover credits already cover at least a full month of the subscription. */
+export function hasSufficientUsageCredits(availableCredits: number | string | null | undefined, monthlyUsd: number | null): boolean {
+  const balance = Number(availableCredits ?? 0)
+  if (!Number.isFinite(balance) || balance <= 0)
+    return false
+  if (monthlyUsd === null || !Number.isFinite(monthlyUsd) || monthlyUsd <= 0)
+    return true
+  return balance >= monthlyUsd
+}
+
 /** Which offer fits the reason, falling back to the discount when credits cannot be priced. */
-export function offerTypeFor(reason: CancelFeedback, credits: number | null): CancelSaveOfferType {
+export function offerTypeFor(reason: CancelFeedback, credits: number | null, interval: 'month' | 'year' = 'month'): CancelSaveOfferType {
+  if (interval === 'year')
+    return 'discount'
   return CREDITS_REASONS.includes(reason) && credits !== null ? 'credits' : 'discount'
 }
 
@@ -105,32 +220,50 @@ export function planProductIds(subscription: Stripe.Subscription): string[] {
     .filter((id): id is string => !!id)
 }
 
+export interface SaveableSubscriptionAmount {
+  /** Monthly equivalent in minor units (annual amount / 12 for yearly subscriptions). */
+  amount: number
+  /** Full billed amount per cycle in minor units. */
+  billingAmount: number
+  currency: string
+  interval: 'month' | 'year'
+}
+
 /**
- * The monthly price the offer is based on, or null when the subscription cannot be
- * saved this way: not active, already ending, already discounted, or billed on
- * anything other than one month.
+ * The price the offer is based on, or null when the subscription cannot be saved this way:
+ * not active, already ending, already paused, already discounted, or billed on an unsupported interval.
+ * Supports both monthly (1 month) and yearly (1 year) subscriptions.
  */
-export function getSaveableMonthlyAmount(subscription: Stripe.Subscription): { amount: number, currency: string } | null {
-  if (subscription.status !== 'active' || subscription.cancel_at_period_end || subscription.cancel_at)
+export function getSaveableMonthlyAmount(subscription: Stripe.Subscription): SaveableSubscriptionAmount | null {
+  if (subscription.status !== 'active' || subscription.cancel_at_period_end || subscription.cancel_at || subscription.pause_collection)
     return null
   if ((subscription.discounts ?? []).length > 0)
     return null
-  let amount = 0
+  let billingAmount = 0
+  let interval: 'month' | 'year' | null = null
   for (const item of subscription.items.data) {
     const recurring = item.price.recurring
-    if (!recurring || recurring.interval !== 'month' || recurring.interval_count !== 1)
+    if (!recurring || recurring.interval_count !== 1)
+      return null
+    if (recurring.interval !== 'month' && recurring.interval !== 'year')
       return null
     // Metered usage is billed in arrears and does not set the plan price.
     if (recurring.usage_type === 'metered')
       continue
-    amount += (item.price.unit_amount ?? 0) * (item.quantity ?? 1)
+    if (interval && interval !== recurring.interval)
+      return null
+    interval = recurring.interval
+    billingAmount += (item.price.unit_amount ?? 0) * (item.quantity ?? 1)
   }
-  return amount > 0 ? { amount, currency: subscription.currency } : null
+  if (!interval || billingAmount <= 0)
+    return null
+  const amount = interval === 'year' ? Math.round(billingAmount / 12) : billingAmount
+  return amount > 0 ? { amount, billingAmount, currency: subscription.currency, interval } : null
 }
 
-async function ensureCoupon(c: Context, stripe: Stripe) {
+async function ensureCoupon(c: Context, stripe: Stripe, couponId: string) {
   try {
-    await stripe.coupons.retrieve(CANCEL_SAVE_COUPON_ID)
+    await stripe.coupons.retrieve(couponId)
     return
   }
   catch (error) {
@@ -138,19 +271,29 @@ async function ensureCoupon(c: Context, stripe: Stripe) {
       throw error
   }
   try {
-    await stripe.coupons.create({
-      id: CANCEL_SAVE_COUPON_ID,
-      name: `Stay with Capgo: ${CANCEL_SAVE_OFFER_PERCENT_OFF}% off for ${CANCEL_SAVE_OFFER_DURATION_MONTHS} months`,
-      percent_off: CANCEL_SAVE_OFFER_PERCENT_OFF,
-      duration: 'repeating',
-      duration_in_months: CANCEL_SAVE_OFFER_DURATION_MONTHS,
-    })
+    if (couponId === CANCEL_SAVE_YEARLY_COUPON_ID) {
+      await stripe.coupons.create({
+        id: couponId,
+        name: `Stay with Capgo: ${CANCEL_SAVE_OFFER_PERCENT_OFF}% off your next renewal`,
+        percent_off: CANCEL_SAVE_OFFER_PERCENT_OFF,
+        duration: 'once',
+      })
+    }
+    else {
+      await stripe.coupons.create({
+        id: couponId,
+        name: `Stay with Capgo: ${CANCEL_SAVE_OFFER_PERCENT_OFF}% off for ${CANCEL_SAVE_OFFER_DURATION_MONTHS} months`,
+        percent_off: CANCEL_SAVE_OFFER_PERCENT_OFF,
+        duration: 'repeating',
+        duration_in_months: CANCEL_SAVE_OFFER_DURATION_MONTHS,
+      })
+    }
   }
   catch (createError) {
     // Another request created it first.
     if (createError instanceof Stripe.errors.StripeInvalidRequestError && createError.code === 'resource_already_exists')
       return
-    cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save coupon create failed', error: createError })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save coupon create failed', couponId, error: createError })
     throw createError
   }
 }
@@ -196,24 +339,36 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
     if (unfinished[0])
       return toOffer(unfinished[0])
 
-    // Credits already cover pay-as-you-go: neither offer adds anything.
-    const { rows: org } = await pg.query<{ has_usage_credits: boolean | null }>(
-      'SELECT has_usage_credits FROM public.orgs WHERE id = $1',
+    const planRow = products.length > 0
+      ? (await pg.query<{ price_m: string | number, price_amounts: unknown, regional_price_ids: unknown }>(
+          'SELECT price_m, price_amounts, regional_price_ids FROM public.plans WHERE stripe_id = ANY($1::text[]) OR stripe_id_us = ANY($1::text[]) ORDER BY price_m DESC LIMIT 1',
+          [products],
+        )).rows[0]
+      : undefined
+
+    const actualMonthlyUsd = actualMonthlyUsdForSubscription(subscription, planRow)
+    const fallbackMonthlyUsd = planRow?.price_m != null && Number(planRow.price_m) > 0
+      ? Number(planRow.price_m)
+      : stripeAmountToMajorUnits(saveable.amount, saveable.currency)
+    const effectiveMonthlyUsd = actualMonthlyUsd ?? fallbackMonthlyUsd
+
+    // Only skip save offers when leftover credits already cover at least one full month of the plan.
+    // Orgs with small leftover balances (e.g. $1) still receive a save offer.
+    const { rows: balanceRows } = await pg.query<{ available_credits: string | number | null }>(
+      'SELECT COALESCE((SELECT available_credits FROM public.usage_credit_balances WHERE org_id = $1), 0) AS available_credits',
       [orgId],
     )
-    if (org[0]?.has_usage_credits)
+    if (hasSufficientUsageCredits(balanceRows[0]?.available_credits, effectiveMonthlyUsd))
       return null
 
     let planCredits: number | null = null
-    if (CREDITS_REASONS.includes(reason) && products.length > 0) {
-      const { rows: plan } = await pg.query<{ price_m: string | number }>(
-        'SELECT price_m FROM public.plans WHERE stripe_id = ANY($1::text[]) OR stripe_id_us = ANY($1::text[]) ORDER BY price_m DESC LIMIT 1',
-        [products],
-      )
-      planCredits = creditsForPlanPrice(plan[0]?.price_m)
+    if (saveable.interval === 'month' && CREDITS_REASONS.includes(reason) && (planRow || actualMonthlyUsd !== null)) {
+      planCredits = creditsForPlanPrice(planRow?.price_m, actualMonthlyUsd)
     }
-    const offerType = offerTypeFor(reason, planCredits)
+    const offerType = offerTypeFor(reason, planCredits, saveable.interval)
     const credits = offerType === 'credits' ? planCredits : null
+    const couponId = saveable.interval === 'year' ? CANCEL_SAVE_YEARLY_COUPON_ID : CANCEL_SAVE_COUPON_ID
+    const durationMonths = saveable.interval === 'year' ? CANCEL_SAVE_YEARLY_DURATION_MONTHS : CANCEL_SAVE_OFFER_DURATION_MONTHS
 
     // A stale reservation that never reached Stripe goes back, instead of blocking this
     // customer forever. Credits without a grant never did. A discount is read again from
@@ -267,12 +422,13 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
        WHERE id = (
          SELECT id FROM public.cancel_save_offers
          WHERE customer_id = $1 AND subscription_id = $2 AND outcome = 'offered' AND offer_type = $7
+           AND COALESCE(coupon_id, '') = COALESCE($9, '')
            AND created_at > now() - make_interval(hours => $6::int)
          ORDER BY created_at DESC LIMIT 1
        )
          AND outcome = 'offered'
        RETURNING ${OFFER_COLUMNS}`,
-      [ctx.customerId, subscriptionId, reason, saveable.amount, saveable.currency, OFFER_REUSE_HOURS, offerType, credits],
+      [ctx.customerId, subscriptionId, reason, saveable.amount, saveable.currency, OFFER_REUSE_HOURS, offerType, credits, offerType === 'discount' ? couponId : null],
     )
     if (reused[0])
       return toOffer(reused[0])
@@ -292,9 +448,9 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
         saveable.amount,
         saveable.currency,
         offerType,
-        discount ? CANCEL_SAVE_COUPON_ID : null,
+        discount ? couponId : null,
         discount ? CANCEL_SAVE_OFFER_PERCENT_OFF : null,
-        discount ? CANCEL_SAVE_OFFER_DURATION_MONTHS : null,
+        discount ? durationMonths : null,
         credits,
       ],
     )
@@ -309,10 +465,89 @@ function discountFor(subscription: Stripe.Subscription) {
       continue
     const coupon = discount.source?.coupon
     const couponId = typeof coupon === 'string' ? coupon : coupon?.id
-    if (couponId === CANCEL_SAVE_COUPON_ID)
+    if (couponId && CANCEL_SAVE_COUPON_IDS.has(couponId))
       return discount
   }
   return null
+}
+
+/** Pause and plan-downgrade alternatives shown in the cancel flow alongside any discount/credits offer. */
+export async function getCancelSaveAlternatives(c: Context, ctx: InAppBillingContext): Promise<CancelSaveAlternatives> {
+  const subscriptionId = await getActiveSubscriptionId(c, ctx.customerId)
+  if (!subscriptionId)
+    return { pauseAvailable: false, downgradeOption: null }
+  const subscription = await retrieveSubscription(ctx, subscriptionId)
+  if (subscription.status !== 'active' || subscription.cancel_at_period_end || subscription.cancel_at || subscription.pause_collection)
+    return { pauseAvailable: false, downgradeOption: null }
+
+  const pauseAvailable = !subscription.schedule
+  const licensedItems = subscription.items.data.filter(item => item.price.recurring?.usage_type !== 'metered')
+  if (licensedItems.length !== 1 || subscription.schedule)
+    return { pauseAvailable, downgradeOption: null }
+
+  const item = licensedItems[0]!
+  const interval = item.price.recurring?.interval
+  if ((interval !== 'month' && interval !== 'year') || item.price.recurring?.interval_count !== 1)
+    return { pauseAvailable, downgradeOption: null }
+
+  const currentProductId = typeof item.price.product === 'string' ? item.price.product : item.price.product?.id
+  if (!currentProductId)
+    return { pauseAvailable, downgradeOption: null }
+
+  const targetPlan = await withPg(c, async (pg) => {
+    const { rows: currentRows } = await pg.query<{ name: string }>(
+      'SELECT name FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 1',
+      [currentProductId],
+    )
+    const targetName = currentRows[0]?.name ? DOWNGRADE_PLAN_TARGET[currentRows[0].name] : undefined
+    if (!targetName)
+      return null
+    const { rows: targetRows } = await pg.query<{
+      name: string
+      stripe_id: string
+      price_m_id: string
+      price_y_id: string
+      stripe_id_us: string | null
+      price_m_id_us: string | null
+      price_y_id_us: string | null
+      regional_price_ids: unknown
+    }>(
+      'SELECT name, stripe_id, price_m_id, price_y_id, stripe_id_us, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans WHERE name = $1 LIMIT 1',
+      [targetName],
+    )
+    return targetRows[0] ?? null
+  })
+
+  if (!targetPlan)
+    return { pauseAvailable, downgradeOption: null }
+
+  try {
+    const targetProductId = getPlanProductId(targetPlan, ctx.billingAccount)
+    const tier = targetPlan.regional_price_ids ? await getTrialPriceTier(c, ctx).catch(() => FULL_PRICE_TIER) : FULL_PRICE_TIER
+    const targetPriceId = getRegionalPlanPriceId(targetPlan.regional_price_ids, tier, ctx.billingAccount, interval)
+      ?? getPlanPriceId(targetPlan, ctx.billingAccount, interval)
+    const price = await ctx.stripe.prices.retrieve(targetPriceId, { expand: ['currency_options'] })
+    const currency = subscription.currency.toLowerCase()
+    const amount = price.currency === currency
+      ? price.unit_amount
+      : price.currency_options?.[currency]?.unit_amount ?? null
+    if (!amount || amount <= 0)
+      return { pauseAvailable, downgradeOption: null }
+    return {
+      pauseAvailable,
+      downgradeOption: {
+        planName: targetPlan.name,
+        productId: targetProductId,
+        amount,
+        currency,
+        interval,
+      },
+    }
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save downgrade option failed', customerId: ctx.customerId, error })
+    return { pauseAvailable, downgradeOption: null }
+  }
 }
 
 function addMonths(seconds: number, months: number) {
@@ -390,25 +625,26 @@ async function releaseOffer(c: Context, customerId: string, offerId: string) {
   })
 }
 
-async function applyDiscount(c: Context, ctx: InAppBillingContext, subscriptionId: string, offerId: string) {
+async function applyDiscount(c: Context, ctx: InAppBillingContext, subscriptionId: string, offerId: string, couponId: string) {
   const current = await retrieveSubscription(ctx, subscriptionId)
   // A retried accept finds the discount it already applied.
   if (discountFor(current))
     return current
   if (!getSaveableMonthlyAmount(current))
     throw simpleError('cancel_offer_unavailable', 'This offer is no longer available')
-  await ensureCoupon(c, ctx.stripe)
+  await ensureCoupon(c, ctx.stripe, couponId)
   return await ctx.stripe.subscriptions.update(subscriptionId, {
-    discounts: [{ coupon: CANCEL_SAVE_COUPON_ID }],
+    discounts: [{ coupon: couponId }],
     expand: ['discounts'],
   }, { idempotencyKey: `cancel_save_offer:${offerId}` })
 }
 
 async function acceptDiscount(c: Context, ctx: InAppBillingContext, offer: AcceptRow): Promise<{ discountEnd: string }> {
   const subscriptionId = offer.subscription_id
+  const couponId = offer.coupon_id ?? CANCEL_SAVE_COUPON_ID
   let discount: Stripe.Discount | null
   try {
-    discount = discountFor(await applyDiscount(c, ctx, subscriptionId, offer.id))
+    discount = discountFor(await applyDiscount(c, ctx, subscriptionId, offer.id, couponId))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save discount failed', customerId: ctx.customerId, offerId: offer.id, error })
