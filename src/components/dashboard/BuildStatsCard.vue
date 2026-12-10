@@ -19,7 +19,7 @@ const { t } = useI18n()
 
 interface BuildStatsResult { dataBySeries: BuildSeriesData, total: number, evolution: number }
 
-const { isLoading, result } = useBuildCardStats<BuildStatsResult>(props, emit, {
+const { isLoading, result, error: loadError } = useBuildCardStats<BuildStatsResult>(props, emit, {
   empty: () => ({ dataBySeries: emptyBuildSeries(), total: 0, evolution: 0 }),
   load: async (window, { fetchBuildRequests }) => {
     const rows = await fetchBuildRequests()
@@ -47,6 +47,7 @@ const hasData = computed(() => totalBuilds.value > 0)
     :unit="t('builds')"
     :last-day-evolution="lastDayEvolution"
     :is-loading="isLoading"
+    :error-message="loadError ? t('error-loading-data') : undefined"
     :has-data="hasData"
   >
     <BuildStatsChart

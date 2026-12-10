@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ConnectApp } from '~/components/connect/ConnectAppPicker.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconArrowLeft from '~icons/heroicons/arrow-left-20-solid'
@@ -26,7 +26,10 @@ const role = ref<Role>('member')
 const apps = ref<ConnectApp[]>([])
 const selectedApps = ref<Record<string, string>>({})
 const selectedOrgIds = ref<string[]>([])
+const isLoadingOrgs = ref(organizationStore.organizations.length === 0)
+const orgsLoadError = ref(false)
 const isLoadingApps = ref(false)
+const appsLoadError = ref(false)
 const isGenerating = ref(false)
 const generatedKey = ref<string | null>(null)
 
@@ -65,9 +68,9 @@ const scopeChip = computed(() => {
 })
 
 const canGenerate = computed(() => {
-  if (selectedOrgIds.value.length === 0 || isGenerating.value || isLoadingApps.value)
+  if (selectedOrgIds.value.length === 0 || isGenerating.value || isLoadingOrgs.value || isLoadingApps.value || orgsLoadError.value)
     return false
-  if (role.value === 'member' && Object.keys(selectedApps.value).length === 0)
+  if (role.value === 'member' && (appsLoadError.value || Object.keys(selectedApps.value).length === 0))
     return false
   return true
 })
@@ -89,13 +92,40 @@ function toggleAllOrgs(): void {
   selectedOrgIds.value = allOrgsSelected.value ? [] : orgs.value.map(o => o.gid)
 }
 
+let orgLoadRun = 0
 let appLoadRun = 0
+
+async function loadOrganizations(): Promise<void> {
+  const run = ++orgLoadRun
+  if (organizationStore.organizations.length === 0)
+    isLoadingOrgs.value = true
+  orgsLoadError.value = false
+  try {
+    await organizationStore.dedupFetchOrganizations()
+    if (run !== orgLoadRun)
+      return
+    // Populate signed org logos (org.logo) from the same source the org switcher uses.
+    organizationStore.refreshOrganizationLogos().catch(() => {})
+  }
+  catch (error) {
+    if (run !== orgLoadRun)
+      return
+    console.error('Failed to load organizations on /connect:', error)
+    orgsLoadError.value = true
+  }
+  finally {
+    if (run === orgLoadRun)
+      isLoadingOrgs.value = false
+  }
+}
 
 async function loadApps(orgIds: string[]): Promise<void> {
   const run = ++appLoadRun
+  appsLoadError.value = false
   if (orgIds.length === 0) {
     apps.value = []
     selectedApps.value = {}
+    isLoadingApps.value = false
     return
   }
   isLoadingApps.value = true
@@ -130,13 +160,16 @@ async function loadApps(orgIds: string[]): Promise<void> {
       Object.entries(selectedApps.value).filter(([id]) => ids.has(id)),
     )
 
-    // App icons live in a private bucket — sign them, then patch into the rows.
+    // App icons live in a private bucket; sign them, then patch into the rows.
     void signIcons(data ?? [], run)
   }
-  catch {
+  catch (error) {
     if (run === appLoadRun) {
+      console.error('Failed to load apps on /connect:', error)
       apps.value = []
-      toast.error(t('connect-generate-error'))
+      selectedApps.value = {}
+      appsLoadError.value = true
+      toast.error(t('error-loading-data'))
     }
   }
   finally {
@@ -168,9 +201,12 @@ async function signIcons(rows: Array<{ id: string | null, icon_url?: string | nu
 }
 
 onMounted(() => {
-  organizationStore.dedupFetchOrganizations().catch(() => {})
-  // Populate signed org logos (org.logo) — same source the org switcher uses.
-  organizationStore.refreshOrganizationLogos().catch(() => {})
+  void loadOrganizations()
+})
+
+onBeforeUnmount(() => {
+  orgLoadRun += 1
+  appLoadRun += 1
 })
 
 // No org is selected by default — the user picks which orgs the key spans.
@@ -304,7 +340,7 @@ function back(): void {
                 {{ t('connect-organization') }}
               </span>
               <button
-                v-if="orgs.length > 1"
+                v-if="!isLoadingOrgs && !orgsLoadError && orgs.length > 1"
                 type="button"
                 class="text-xs font-semibold text-azure-500 hover:underline"
                 @click="toggleAllOrgs"
@@ -313,7 +349,26 @@ function back(): void {
               </button>
             </div>
             <div class="rounded-2xl border border-slate-200 bg-white/70 p-2 dark:border-slate-700 dark:bg-slate-800/50">
-              <div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+              <div v-if="isLoadingOrgs" role="status" class="flex items-center justify-center gap-2 px-3 py-6 text-sm text-slate-500 dark:text-slate-400">
+                <span class="h-4 w-4 animate-spin rounded-full border-2 border-azure-500 border-t-transparent" aria-hidden="true" />
+                <span>{{ t('loading') }}</span>
+              </div>
+              <div v-else-if="orgsLoadError" role="alert" class="flex flex-col items-center gap-3 px-3 py-5 text-center">
+                <p class="text-sm font-medium text-rose-600 dark:text-rose-400">
+                  {{ t('error-loading-data') }}
+                </p>
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                  {{ t('something-went-wrong-try-again-later') }}
+                </p>
+                <button
+                  type="button"
+                  class="d-btn d-btn-outline d-btn-sm rounded-xl"
+                  @click="loadOrganizations"
+                >
+                  {{ t('retry') }}
+                </button>
+              </div>
+              <div v-else class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
                 <button
                   v-for="org in orgs"
                   :key="org.gid"
@@ -362,7 +417,7 @@ function back(): void {
                 </p>
               </div>
             </div>
-            <p v-if="orgs.length > 0" class="mt-2 text-xs text-slate-400 dark:text-slate-500">
+            <p v-if="!isLoadingOrgs && !orgsLoadError && orgs.length > 0" class="mt-2 text-xs text-slate-400 dark:text-slate-500">
               {{ t('connect-orgs-selected', { count: selectedOrgIds.length, total: orgs.length }) }}
             </p>
           </div>
@@ -386,9 +441,36 @@ function back(): void {
             </select>
           </div>
 
-          <!-- Member: per-app picker — each ticked app gets its own permission -->
+          <!-- Member: per-app picker; each ticked app gets its own permission -->
+          <div
+            v-if="role === 'member' && isLoadingApps"
+            role="status"
+            class="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/70 px-4 py-8 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-400"
+          >
+            <span class="h-4 w-4 animate-spin rounded-full border-2 border-azure-500 border-t-transparent" aria-hidden="true" />
+            <span>{{ t('loading') }}</span>
+          </div>
+          <div
+            v-else-if="role === 'member' && appsLoadError"
+            role="alert"
+            class="flex flex-col items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 p-4 text-center dark:border-rose-900/70 dark:bg-rose-950/30"
+          >
+            <p class="text-sm font-medium text-rose-700 dark:text-rose-200">
+              {{ t('error-loading-data') }}
+            </p>
+            <p class="text-xs text-rose-600/80 dark:text-rose-300/80">
+              {{ t('something-went-wrong-try-again-later') }}
+            </p>
+            <button
+              type="button"
+              class="d-btn d-btn-outline d-btn-sm mt-1 rounded-xl"
+              @click="loadApps(selectedOrgIds)"
+            >
+              {{ t('retry') }}
+            </button>
+          </div>
           <ConnectAppPicker
-            v-if="role === 'member'"
+            v-else-if="role === 'member'"
             v-model="selectedApps"
             :apps="apps"
             :show-org="selectedOrgIds.length > 1"

@@ -1,6 +1,6 @@
 import type { Ref } from 'vue'
 import type { BuildChartWindow } from '~/services/buildCharts'
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchAllRows, getBuildChartWindow } from '~/services/buildCharts'
 import { useConsole } from '~/services/console'
 import { useOrganizationStore } from '~/stores/organization'
@@ -44,6 +44,7 @@ export function useBuildCardStats<R>(
   const capgo = useConsole()
   let latestRequestToken = 0
   const isLoading = ref(true)
+  const error = ref(false)
   const result = ref(options.empty()) as Ref<R>
 
   watch(isLoading, value => emit('update:loading', value), { immediate: true })
@@ -51,13 +52,25 @@ export function useBuildCardStats<R>(
   async function calculateStats() {
     const startTime = Date.now()
     const requestToken = ++latestRequestToken
+    error.value = false
+
+    const orgId = props.orgId?.trim() ?? ''
+    const appId = props.appId?.trim() ?? ''
+    if (!orgId && !appId) {
+      result.value = options.empty()
+      isLoading.value = false
+      return
+    }
+
     isLoading.value = true
 
     try {
       if (!organizationStore.currentOrganization)
         await organizationStore.awaitInitialLoad()
+      if (requestToken !== latestRequestToken)
+        return
 
-      const targetOrg = (props.orgId ? organizationStore.organizations.find(org => org.gid === props.orgId) : organizationStore.getOrgByAppId(props.appId))
+      const targetOrg = (orgId ? organizationStore.organizations.find(org => org.gid === orgId) : organizationStore.getOrgByAppId(appId))
         ?? organizationStore.currentOrganization
       const window = getBuildChartWindow(props.useBillingPeriod, targetOrg?.subscription_start)
       const loaded = await options.load(window, {
@@ -65,7 +78,7 @@ export function useBuildCardStats<R>(
         fetchBuildRequests: () => fetchAllRows<BuildRequestRow>((from, to) => capgo
           .from('build_requests')
           .select('created_at, platform, status')
-          .eq(props.orgId ? 'owner_org' : 'app_id', props.orgId || props.appId)
+          .eq(orgId ? 'owner_org' : 'app_id', orgId || appId)
           .gte('created_at', window.startISO)
           .lte('created_at', window.endISO)
           .order('created_at')
@@ -76,17 +89,20 @@ export function useBuildCardStats<R>(
         return
       result.value = loaded
     }
-    catch (error) {
-      console.error('Error fetching build chart data:', error)
-      if (requestToken === latestRequestToken)
+    catch (err) {
+      console.error('Error fetching build chart data:', err)
+      if (requestToken === latestRequestToken) {
+        error.value = true
         result.value = options.empty()
+      }
     }
     finally {
       if (requestToken === latestRequestToken) {
         const elapsed = Date.now() - startTime
         if (elapsed < 300)
           await new Promise(resolve => setTimeout(resolve, 300 - elapsed))
-        isLoading.value = false
+        if (requestToken === latestRequestToken)
+          isLoading.value = false
       }
     }
   }
@@ -103,6 +119,9 @@ export function useBuildCardStats<R>(
       calculateStats()
   })
   onMounted(calculateStats)
+  onBeforeUnmount(() => {
+    latestRequestToken += 1
+  })
 
-  return { isLoading, result }
+  return { isLoading, result, error }
 }

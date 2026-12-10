@@ -15,7 +15,7 @@ const { t } = useI18n()
 interface PlatformCounts { succeeded: number[], finished: number[] }
 interface BuildSuccessResult { ios: PlatformCounts, android: PlatformCounts, rate: number | null }
 
-const { isLoading, result } = useBuildCardStats<BuildSuccessResult>(props, emit, {
+const { isLoading, result, error: loadError } = useBuildCardStats<BuildSuccessResult>(props, emit, {
   empty: () => ({ ios: { succeeded: [], finished: [] }, android: { succeeded: [], finished: [] }, rate: null }),
   load: async (window, { fetchBuildRequests }) => {
     const rows = await fetchBuildRequests()
@@ -35,6 +35,7 @@ const hasData = computed(() => rate.value !== null)
     :total="rate === null ? undefined : Math.round(rate)"
     :unit="t('build-success-rate-unit')"
     :is-loading="isLoading"
+    :error-message="loadError ? t('error-loading-data') : undefined"
     :has-data="hasData"
   >
     <BuildSuccessRateChart

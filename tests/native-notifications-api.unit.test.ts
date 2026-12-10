@@ -174,4 +174,116 @@ describe('native notifications API', () => {
       limit: 1,
     })
   })
+
+  it.each([null, '', true, false, -1, 1.5, '2'])('rejects invalid badge value %j on POST /badge', async (invalidBadge) => {
+    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const response = await app.fetch(
+      new Request('http://local/badge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: 'com.demo.app',
+          badge: invalidBadge,
+          target: { broadcast: true },
+        }),
+      }),
+      { NOTIFICATION_QUEUE: { send: vi.fn() } },
+      { waitUntil: () => undefined } as any,
+    )
+
+    expect(response.status).toBe(400)
+    await expect(response.text()).resolves.toContain('Invalid badge')
+  })
+
+  it('accepts integer badge >= 0 on POST /badge and trims target keys', async () => {
+    executeMock.mockResolvedValueOnce({
+      rows: [{ provider: 'fcm', status: 'configured', config: { projectId: 'demo-project' }, secret_ref: 'FCM_SECRET' }],
+    })
+    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const queueSend = vi.fn().mockResolvedValue(undefined)
+
+    const response = await app.fetch(
+      new Request('http://local/badge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: 'com.demo.app',
+          badge: 0,
+          target: { recipientKey: '  rcpt_123  ' },
+        }),
+      }),
+      { NOTIFICATION_QUEUE: { send: queueSend } },
+      { waitUntil: () => undefined } as any,
+    )
+
+    expect(response.status).toBe(200)
+    expect(queueSend).toHaveBeenCalledOnce()
+    expect(queueSend.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'badge',
+      badge: 0,
+      target: { recipientKey: 'rcpt_123' },
+    })
+  })
+
+  it.each([
+    { externalId: '   ' },
+    { recipientKey: '   ' },
+    { deviceKey: '   ' },
+    { externalId: 123 },
+    { broadcast: 'true' },
+    { broadcast: 1 },
+    { broadcast: false },
+  ])('rejects invalid target %j on POST /send', async (invalidTarget) => {
+    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const response = await app.fetch(
+      new Request('http://local/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: 'com.demo.app',
+          target: invalidTarget,
+        }),
+      }),
+      { NOTIFICATION_QUEUE: { send: vi.fn() } },
+      { waitUntil: () => undefined } as any,
+    )
+
+    expect(response.status).toBe(400)
+  })
+
+  it('rejects invalid pushUpdateInstallMode on PUT /settings and invalid installMode on POST /update-check', async () => {
+    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+
+    const settingsRes = await app.fetch(
+      new Request('http://local/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: 'com.demo.app',
+          pushUpdateEnabled: true,
+          pushUpdateInstallMode: 'immediate',
+        }),
+      }),
+      {},
+      { waitUntil: () => undefined } as any,
+    )
+    expect(settingsRes.status).toBe(400)
+    await expect(settingsRes.text()).resolves.toContain('Invalid body')
+
+    const updateCheckRes = await app.fetch(
+      new Request('http://local/update-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: 'com.demo.app',
+          installMode: 'now',
+          target: { broadcast: true },
+        }),
+      }),
+      { NOTIFICATION_QUEUE: { send: vi.fn() } },
+      { waitUntil: () => undefined } as any,
+    )
+    expect(updateCheckRes.status).toBe(400)
+    await expect(updateCheckRes.text()).resolves.toContain('Invalid body')
+  })
 })

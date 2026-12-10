@@ -258,16 +258,34 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
     throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   }
 
-  if (body.retention && body.retention >= 63113904) {
-    throw quickError(400, 'retention_to_big', 'Retention cannot be bigger than 63113903 (2 years)', { retention: body.retention })
+  let normalizedName: string | undefined
+  if (body.name !== undefined) {
+    if (typeof body.name !== 'string' || body.name.trim() === '') {
+      throw quickError(400, 'invalid_name', 'App name must be a non-empty string', { name: body.name })
+    }
+    normalizedName = body.name.trim()
   }
-  else if (body.retention && body.retention < 0) {
-    throw quickError(400, 'retention_to_small', 'Retention cannot be smaller than 0', { retention: body.retention })
+
+  if (body.retention !== undefined) {
+    const rawRetention: unknown = body.retention
+    if (typeof rawRetention !== 'number' || !Number.isFinite(rawRetention)) {
+      throw quickError(400, 'invalid_retention', 'Retention must be a finite number', { retention: body.retention })
+    }
+    if (rawRetention >= 63113904) {
+      throw quickError(400, 'retention_to_big', 'Retention cannot be bigger than 63113903 (2 years)', { retention: body.retention })
+    }
+    if (rawRetention < 0) {
+      throw quickError(400, 'retention_to_small', 'Retention cannot be smaller than 0', { retention: body.retention })
+    }
   }
   if (body.allow_preview !== undefined && typeof body.allow_preview !== 'boolean')
     throw quickError(400, 'invalid_allow_preview', 'allow_preview must be a boolean', { allow_preview: body.allow_preview })
-  if (body.default_upload_channel !== undefined && (typeof body.default_upload_channel !== 'string' || body.default_upload_channel.trim() === ''))
-    throw quickError(400, 'invalid_default_upload_channel', 'default_upload_channel must be a channel name', { default_upload_channel: body.default_upload_channel })
+  let normalizedDefaultUploadChannel: string | undefined
+  if (body.default_upload_channel !== undefined) {
+    if (typeof body.default_upload_channel !== 'string' || body.default_upload_channel.trim() === '')
+      throw quickError(400, 'invalid_default_upload_channel', 'default_upload_channel must be a channel name', { default_upload_channel: body.default_upload_channel })
+    normalizedDefaultUploadChannel = body.default_upload_channel.trim()
+  }
   if (body.bundle_incompatible_alert !== undefined && !isBundleIncompatibleAlert(body.bundle_incompatible_alert))
     throw quickError(400, 'invalid_bundle_incompatible_alert', 'bundle_incompatible_alert must be default or all', { bundle_incompatible_alert: body.bundle_incompatible_alert })
 
@@ -382,16 +400,21 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   }
   if (body.icon !== undefined && body.icon !== '' && !normalizedIcon)
     throw simpleError('invalid_icon_path', 'Icon path must belong to this app organization')
-  if (body.default_upload_channel !== undefined) {
-    const defaultUploadChannel = body.default_upload_channel
+  if (normalizedDefaultUploadChannel !== undefined) {
     // .maybeSingle() errored on more than one row, so only exactly one match is valid
-    const uploadChannels = await withRlsContext(c, callerPrincipal, client => queryJson<{ id: number }>(
-      client,
-      'SELECT id FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-      [appId, defaultUploadChannel],
-    )).catch(() => null)
-    if (uploadChannels?.length !== 1)
-      throw quickError(400, 'channel_not_found', 'default_upload_channel must be an existing channel of this app', { app_id: appId, channel: body.default_upload_channel })
+    let uploadChannels: { id: number }[]
+    try {
+      uploadChannels = await withRlsContext(c, callerPrincipal, client => queryJson<{ id: number }>(
+        client,
+        'SELECT id FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
+        [appId, normalizedDefaultUploadChannel],
+      ))
+    }
+    catch (error) {
+      throw quickError(500, 'cannot_load_channel', 'Cannot verify default_upload_channel', { app_id: appId, channel: normalizedDefaultUploadChannel }, error)
+    }
+    if (uploadChannels.length !== 1)
+      throw quickError(400, 'channel_not_found', 'default_upload_channel must be an existing channel of this app', { app_id: appId, channel: normalizedDefaultUploadChannel })
   }
   // Validate before taking the onboarding lock so a bad payload cannot leak it.
   const deviceDataCollection = body.device_data_collection !== undefined
@@ -409,14 +432,14 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   const settingsPayload: AppSettings = {
     serving_regions: servingRegions,
     serving_region_mode: servingRegionMode,
-    name: body.name,
+    name: normalizedName,
     icon_url: normalizedIcon ?? body.icon,
     retention: body.retention,
     expose_metadata: body.expose_metadata,
     allow_device_custom_id: body.allow_device_custom_id,
     allow_preview: body.allow_preview,
     build_timeout_seconds: body.build_timeout_seconds,
-    default_upload_channel: body.default_upload_channel,
+    default_upload_channel: normalizedDefaultUploadChannel,
     bundle_incompatible_alert: body.bundle_incompatible_alert,
     need_onboarding: body.need_onboarding,
     existing_app: body.existing_app,

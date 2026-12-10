@@ -62,6 +62,7 @@ const NOTIFICATION_PLATFORMS = new Set<NativeNotificationPlatform>(['ios', 'andr
 const NOTIFICATION_PROVIDERS = new Set<NativeNotificationProvider>(['fcm', 'apns'])
 const CAMPAIGN_KINDS = new Set(['alert', 'background', 'badge', 'update_check'])
 const CAMPAIGN_STATUSES = new Set(['draft', 'scheduled', 'queued', 'sending', 'sent', 'paused', 'failed', 'cancelled'])
+const PUSH_UPDATE_INSTALL_MODES = new Set<'next' | 'set'>(['next', 'set'])
 const NOTIFICATION_MANAGE_PERMISSION: Permission = 'app.manage_notifications'
 
 interface RegisterBody {
@@ -502,24 +503,45 @@ function normalizeTargetLimit(value: unknown): number | undefined {
   return Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined
 }
 
+function parseOptionalInstallMode(value: unknown, field: string): 'next' | 'set' | undefined {
+  if (value === undefined)
+    return undefined
+  if (typeof value !== 'string' || !PUSH_UPDATE_INSTALL_MODES.has(value as 'next' | 'set'))
+    throw simpleError('invalid_body', 'Invalid body', { field })
+  return value as 'next' | 'set'
+}
+
 async function resolveTargetPlan(c: Context<MiddlewareKeyVariables>, body: SendBody | BadgeBody | UpdateCheckBody): Promise<NotificationTargetPlan> {
+  if (body.target !== undefined && (body.target === null || typeof body.target !== 'object' || Array.isArray(body.target)))
+    throw simpleError('invalid_body', 'Invalid body', { field: 'target' })
   const target = body.target ?? {}
   const limit = 'limit' in body ? normalizeTargetLimit(body.limit) : undefined
-  if (target.externalId) {
-    const recipientKey = await deriveRecipientKey(c, body.appId, target.externalId)
+
+  if (target.broadcast !== undefined && typeof target.broadcast !== 'boolean')
+    throw simpleError('invalid_body', 'Invalid body', { field: 'target.broadcast' })
+
+  if (target.externalId !== undefined) {
+    const externalId = assertString(target.externalId, 'target.externalId', 512)
+    const recipientKey = await deriveRecipientKey(c, body.appId, externalId)
     return { target: { recipientKey }, buckets: [getNotificationBucket(recipientKey)], limit }
   }
-  if (target.recipientKey)
-    return { target: { recipientKey: target.recipientKey }, buckets: [getNotificationBucket(target.recipientKey)], limit }
-  if (target.deviceKey)
-    return { target: { deviceKey: target.deviceKey }, buckets: getAllNotificationBuckets(), limit }
-  if (target.tag) {
+  if (target.recipientKey !== undefined) {
+    const recipientKey = assertString(target.recipientKey, 'target.recipientKey', 128)
+    return { target: { recipientKey }, buckets: [getNotificationBucket(recipientKey)], limit }
+  }
+  if (target.deviceKey !== undefined) {
+    const deviceKey = assertString(target.deviceKey, 'target.deviceKey', 128)
+    return { target: { deviceKey }, buckets: getAllNotificationBuckets(), limit }
+  }
+  if (target.tag !== undefined) {
+    if (typeof target.tag !== 'string')
+      throw simpleError('invalid_notification_tag', 'Invalid notification tag')
     const tag = normalizeNotificationTag(target.tag)
     if (!tag)
       throw simpleError('invalid_notification_tag', 'Invalid notification tag')
     return { target: { tag }, buckets: getAllNotificationBuckets(), limit }
   }
-  if (target.broadcast)
+  if (target.broadcast === true)
     return { target: { broadcast: true }, buckets: getAllNotificationBuckets(), limit }
   throw simpleError('missing_notification_target', 'Missing notification target')
 }
@@ -546,10 +568,10 @@ async function getNotificationSettings(c: Context<MiddlewareKeyVariables>, appId
 async function upsertNotificationSettings(c: Context<MiddlewareKeyVariables>, body: SettingsBody) {
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
-  const ownerOrg = await getAppOwnerOrg(c, appId)
   const pushUpdateEnabled = body.pushUpdateEnabled === true
-  const pushUpdateInstallMode = body.pushUpdateInstallMode === 'set' ? 'set' : 'next'
+  const pushUpdateInstallMode = parseOptionalInstallMode(body.pushUpdateInstallMode, 'pushUpdateInstallMode') ?? 'next'
   const pushUpdateChannel = body.pushUpdateChannel ? assertString(body.pushUpdateChannel, 'pushUpdateChannel', 128) : null
+  const ownerOrg = await getAppOwnerOrg(c, appId)
   const auth = c.get('auth')
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
@@ -772,9 +794,9 @@ app.post('/badge', middlewareAuth(), async (c) => {
   const body = await parseBody<BadgeBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
-  const badge = Math.max(0, Math.trunc(Number(body.badge)))
-  if (!Number.isFinite(badge))
+  if (typeof body.badge !== 'number' || !Number.isInteger(body.badge) || body.badge < 0)
     throw simpleError('invalid_badge', 'Invalid badge')
+  const badge = body.badge
   const plan = await resolveTargetPlan(c, { ...body, appId, badge })
   const providerConfigs = await getNotificationProviderConfigs(c, appId)
   if (!providerConfigs.length)
@@ -800,10 +822,11 @@ app.post('/update-check', middlewareAuth(), async (c) => {
   const body = await parseBody<UpdateCheckBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
+  const requestedInstallMode = parseOptionalInstallMode(body.installMode, 'installMode')
   const settings = await getNotificationSettings(c, appId)
   if (!settings.pushUpdateEnabled)
     throw simpleError('push_update_disabled', 'Push update is disabled for this app')
-  const installMode = body.installMode || settings.pushUpdateInstallMode
+  const installMode = requestedInstallMode ?? settings.pushUpdateInstallMode
   const channel = body.channel ?? settings.pushUpdateChannel
   const target = body.target ?? { broadcast: true }
   const plan = await resolveTargetPlan(c, { appId, target, limit: body.limit })
