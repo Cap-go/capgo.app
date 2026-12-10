@@ -117,7 +117,7 @@ const previewLinkOrigin = computed(() => resolvePreviewLinkOrigin({
 // Self-hosted native builds have no hosted preview origin and cannot safely
 // infer a preview domain from arbitrary multi-part hostnames (e.g. *.co.uk),
 // so disable native preview & QR generation rather than targeting capgo.app
-// or a mis-derived domain.
+// or an incorrectly derived domain.
 const isUnsupportedSelfHostedNative = computed(() => (
   isNativePlatform && !previewLinkOrigin.value && !!configuredAppUrl.value
 ))
