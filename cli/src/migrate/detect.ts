@@ -13,6 +13,8 @@ import {
   locateExportedConfigObject,
   maskTsJsCommentsAndStrings,
   maskTsJsCommentsPreserveStrings,
+  parseJsStringLiteralAt,
+  parseJsTemplateLiteralAt,
   readIdentAt,
   skipTrailingTsTypeAssertions,
   skipWhitespace,
@@ -288,39 +290,6 @@ function trimEndWhitespace(src: string, minPos: number, endPos: number): number 
   return end
 }
 
-function parseStringLiteralAt(src: string, start: number): { value: string, end: number } | null {
-  const quote = src[start]
-  if (quote !== '\'' && quote !== '"')
-    return null
-  let value = ''
-  let i = start + 1
-  while (i < src.length) {
-    const ch = src[i]
-    if (ch === '\n' || ch === '\r')
-      return null
-    if (ch === '\\') {
-      if (i + 1 >= src.length || src[i + 1] === '\n' || src[i + 1] === '\r')
-        return null
-      const escaped = src[i + 1]
-      if (escaped === 'n')
-        value += '\n'
-      else if (escaped === 'r')
-        value += '\r'
-      else if (escaped === 't')
-        value += '\t'
-      else
-        value += escaped
-      i += 2
-      continue
-    }
-    if (ch === quote)
-      return { value, end: i + 1 }
-    value += ch
-    i += 1
-  }
-  return null
-}
-
 function parseStaticPropertyValue(
   withoutComments: string,
   masked: string,
@@ -355,7 +324,17 @@ function parseStaticPropertyValue(
   }
 
   if ((withoutComments[start] === '\'' || withoutComments[start] === '"') && masked[start] === ' ') {
-    const lit = parseStringLiteralAt(withoutComments, start)
+    const lit = parseJsStringLiteralAt(withoutComments, start)
+    if (lit && lit.end <= end) {
+      const after = skipTrailingTsTypeAssertions(masked, lit.end)
+      if (skipWhitespace(withoutComments, after) >= end)
+        return { kind: 'string', value: lit.value }
+    }
+    return { kind: 'dynamic' }
+  }
+
+  if (withoutComments[start] === '`' && masked[start] === ' ') {
+    const lit = parseJsTemplateLiteralAt(withoutComments, start)
     if (lit && lit.end <= end) {
       const after = skipTrailingTsTypeAssertions(masked, lit.end)
       if (skipWhitespace(withoutComments, after) >= end)
@@ -401,16 +380,18 @@ function parseStaticObjectEntries(
     if (start >= end)
       continue
 
-    // A spread or computed key can overwrite any preceding property in this object.
-    if (masked.slice(start, start + 3) === '...' || masked[start] === '[') {
+    // A spread, computed key, or unicode-escaped identifier key can overwrite any preceding property in this object.
+    if (masked.slice(start, start + 3) === '...' || masked[start] === '[' || masked[start] === '\\') {
       props.clear()
       continue
     }
 
     if ((withoutComments[start] === '\'' || withoutComments[start] === '"') && masked[start] === ' ') {
-      const keyLit = parseStringLiteralAt(withoutComments, start)
-      if (!keyLit || keyLit.end > end)
+      const keyLit = parseJsStringLiteralAt(withoutComments, start)
+      if (!keyLit || keyLit.end > end) {
+        props.clear()
         continue
+      }
       const afterKey = skipWhitespace(masked, keyLit.end)
       if (afterKey < end && masked[afterKey] === ':') {
         props.set(keyLit.value, parseStaticPropertyValue(withoutComments, masked, afterKey + 1, end))
@@ -424,6 +405,10 @@ function parseStaticObjectEntries(
     const key = readIdentAt(masked, start)
     if (!key || key.end > end)
       continue
+    if (masked[key.end] === '\\') {
+      props.clear()
+      continue
+    }
 
     const afterKey = skipWhitespace(masked, key.end)
     if (afterKey < end && masked[afterKey] === ':') {
@@ -434,18 +419,24 @@ function parseStaticObjectEntries(
     if (key.name === 'get' || key.name === 'set' || key.name === 'async') {
       const nextStart = skipWhitespace(withoutComments, key.end)
       if (nextStart < end) {
-        if (masked[nextStart] === '[') {
+        if (masked[nextStart] === '[' || masked[nextStart] === '\\') {
           props.clear()
         }
         else if ((withoutComments[nextStart] === '\'' || withoutComments[nextStart] === '"') && masked[nextStart] === ' ') {
-          const nextLit = parseStringLiteralAt(withoutComments, nextStart)
+          const nextLit = parseJsStringLiteralAt(withoutComments, nextStart)
           if (nextLit)
             props.set(nextLit.value, { kind: 'dynamic' })
+          else
+            props.clear()
         }
         else {
           const nextIdent = readIdentAt(masked, nextStart)
-          if (nextIdent)
-            props.set(nextIdent.name, { kind: 'dynamic' })
+          if (nextIdent) {
+            if (masked[nextIdent.end] === '\\')
+              props.clear()
+            else
+              props.set(nextIdent.name, { kind: 'dynamic' })
+          }
         }
       }
       continue

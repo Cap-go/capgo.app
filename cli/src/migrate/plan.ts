@@ -15,6 +15,8 @@ import {
   findMatchingClose,
   locateExportedConfigObject,
   maskTsJsCommentsAndStrings,
+  maskTsJsCommentsPreserveStrings,
+  parseJsStringLiteralAt,
   readIdentAt,
   skipWhitespace,
   splitTopLevelObjectEntries,
@@ -267,6 +269,7 @@ function resolveExportAppScope(
 
 function findExportedPluginsInsertionLine(
   originalContent: string,
+  withoutComments: string,
   maskedContent: string,
 ): { matchStart: number, matchEnd: number, baseIndent: string } | null {
   const exportedObj = locateExportedConfigObject(maskedContent)
@@ -278,11 +281,12 @@ function findExportedPluginsInsertionLine(
   const spreadPositions: number[] = []
 
   for (const entry of entries) {
+    const rawStart = skipWhitespace(withoutComments, entry.start)
     const start = skipWhitespace(maskedContent, entry.start)
     let end = entry.end
     while (end > start && /\s/.test(maskedContent[end - 1]))
       end -= 1
-    if (start >= end)
+    if (rawStart >= entry.end)
       continue
 
     if (maskedContent.slice(start, start + 3) === '...') {
@@ -290,19 +294,36 @@ function findExportedPluginsInsertionLine(
       continue
     }
 
-    // Reject computed property keys or quoted 'plugins' keys we cannot verify safely.
-    if (maskedContent[start] === '[')
+    // Reject computed property keys or unicode-escaped identifiers we cannot verify safely.
+    if (maskedContent[start] === '[' || maskedContent[start] === '\\')
       return null
-    if (maskedContent[start] === ':' && /(['"])plugins\1/.test(originalContent.slice(entry.start, start)))
-      return null
+
+    // Reject quoted 'plugins' keys (including escape sequences) or undecodable quoted keys.
+    if ((withoutComments[rawStart] === '\'' || withoutComments[rawStart] === '"') && maskedContent[rawStart] === ' ') {
+      const keyLit = parseJsStringLiteralAt(withoutComments, rawStart)
+      if (!keyLit || keyLit.value === 'plugins')
+        return null
+      continue
+    }
 
     const key = readIdentAt(maskedContent, start)
     if (!key)
       continue
+    if (maskedContent[key.end] === '\\')
+      return null
 
     if (key.name === 'get' || key.name === 'set' || key.name === 'async') {
-      const nextIdent = readIdentAt(maskedContent, skipWhitespace(maskedContent, key.end))
-      if (nextIdent?.name === 'plugins')
+      const nextRawStart = skipWhitespace(withoutComments, key.end)
+      if (maskedContent[nextRawStart] === '[' || maskedContent[nextRawStart] === '\\')
+        return null
+      if ((withoutComments[nextRawStart] === '\'' || withoutComments[nextRawStart] === '"') && maskedContent[nextRawStart] === ' ') {
+        const nextLit = parseJsStringLiteralAt(withoutComments, nextRawStart)
+        if (!nextLit || nextLit.value === 'plugins')
+          return null
+        continue
+      }
+      const nextIdent = readIdentAt(maskedContent, nextRawStart)
+      if (nextIdent && (nextIdent.name === 'plugins' || maskedContent[nextIdent.end] === '\\'))
         return null
       continue
     }
@@ -446,6 +467,7 @@ export async function buildConfigPatchPlan(
     }
   }
 
+  const withoutComments = maskTsJsCommentsPreserveStrings(originalContent)
   const maskedContent = maskTsJsCommentsAndStrings(originalContent)
 
   // TypeScript / JavaScript configs: never mangle user code, imports, or dynamic expressions.
@@ -466,7 +488,7 @@ export async function buildConfigPatchPlan(
 
   // Safe surgical insertion only when a plain multi-line `plugins: {` block
   // belongs directly to the statically resolved exported Capacitor config object.
-  const insertion = findExportedPluginsInsertionLine(originalContent, maskedContent)
+  const insertion = findExportedPluginsInsertionLine(originalContent, withoutComments, maskedContent)
   if (insertion) {
     const { matchEnd, baseIndent } = insertion
     const entryIndent = `${baseIndent}  `

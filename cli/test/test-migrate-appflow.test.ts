@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import AdmZip from 'adm-zip'
 import { getUpdaterVersionToInstall } from '../src/init/command'
 import { runMigrateAppflow } from '../src/migrate/appflow'
-import { detectAppflowProject } from '../src/migrate/detect'
+import { detectAppflowProject, extractStaticCapacitorConfig } from '../src/migrate/detect'
 import { parseAppflowExport } from '../src/migrate/export-parser'
-import { maskTsJsCommentsPreserveStrings } from '../src/migrate/ts-scanner'
+import { decodeJsStringLiteralBody, maskTsJsCommentsPreserveStrings } from '../src/migrate/ts-scanner'
 
 const tempDirs: string[] = []
 
@@ -1783,6 +1783,120 @@ export default config;
     )
     expect(spacedAppIdResult.plan.ciCommands.buildAndroid).toBe(
       `npx @capgo/cli@latest build request 'com.example.my app' --platform android`,
+    )
+  })
+
+  it('decodes JS/TS string escape sequences accurately in static fallback and rejects unsupported escapes', async () => {
+    // Direct unit checks on decodeJsStringLiteralBody
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\u0061pp`)).toBe('com.example.app')
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\x61pp`)).toBe('com.example.app')
+    expect(decodeJsStringLiteralBody(String.raw`My \u{1F680} App`)).toBe('My 🚀 App')
+    expect(decodeJsStringLiteralBody(String.raw`My \u{000061}pp`)).toBe('My app')
+    expect(decodeJsStringLiteralBody(String.raw`a\\b\'c\"d\`e\nf\rg\th\bi\fj\vk`)).toBe('a\\b\'c"d`e\nf\rg\th\bi\fj\vk')
+    expect(decodeJsStringLiteralBody('a\\\nb\\\r\nc\\\rd\\\u2028e\\\u2029f')).toBe('abcdef')
+    expect(decodeJsStringLiteralBody(String.raw`null\0byte`)).toBe('null\0byte')
+    expect(decodeJsStringLiteralBody(String.raw`\/\- \$`)).toBe('/- $')
+
+    // Invalid / legacy octal / non-octal decimal escapes return undefined
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\123`)).toBeUndefined()
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\07`)).toBeUndefined()
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\08`)).toBeUndefined()
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\8`)).toBeUndefined()
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\xZZ`)).toBeUndefined()
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\u123`)).toBeUndefined()
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\u{110000}`)).toBeUndefined()
+    expect(decodeJsStringLiteralBody(String.raw`com.example.\u{}`)).toBeUndefined()
+
+    // Static extraction handles unicode, hex, code-point, line continuations, quoted escaped keys, and static templates
+    const extracted = extractStaticCapacitorConfig([
+      `export default {`,
+      `  'app\\u0049d': 'com.example.\\u0061pp',`,
+      `  appName: 'My \\u{1F680} \\'App\\' \\"v2\\" \\\\',`,
+      `  webDir: 'di\\\r\nst',`,
+      `  plugins: {`,
+      `    'Live\\x55pdates': {`,
+      `      appId: 'a1b2\\x633d4',`,
+      '      channel: `prod\\u0075ction`,',
+      `      autoUpdateMethod: 'back\\\nground',`,
+      `    },`,
+      `  },`,
+      `};`,
+    ].join('\n'))
+    expect(extracted.appId).toBe('com.example.app')
+    expect(extracted.appName).toBe(`My 🚀 'App' "v2" \\`)
+    expect(extracted.webDir).toBe('dist')
+    expect(extracted.liveUpdates).toEqual({
+      appId: 'a1b2c3d4',
+      channel: 'production',
+      autoUpdateMethod: 'background',
+    })
+
+    // Template literal CRLF/CR normalization and interpolation rejection
+    const templateExtracted = extractStaticCapacitorConfig([
+      'export default {',
+      '  appId: `com.example.\\x61pp`,',
+      '  appName: `Line1\r\nLine2\rLine3`,',
+      '  webDir: `dist/${env}`,',
+      '};',
+    ].join('\n'))
+    expect(templateExtracted.appId).toBe('com.example.app')
+    expect(templateExtracted.appName).toBe('Line1\nLine2\nLine3')
+    expect(templateExtracted.webDir).toBeUndefined()
+
+    // Legacy octal / malformed escapes in values or quoted keys are treated as dynamic (never silently corrupted)
+    const octalExtracted = extractStaticCapacitorConfig(`
+      export default {
+        appId: 'com.example.\\123',
+        appName: 'Valid Name',
+      };
+    `)
+    expect(octalExtracted.appId).toBeUndefined()
+    expect(octalExtracted.appName).toBe('Valid Name')
+
+    const octalKeyExtracted = extractStaticCapacitorConfig(`
+      export default {
+        appId: 'com.example.stale',
+        'app\\111d': 'com.example.override',
+      };
+    `)
+    expect(octalKeyExtracted.appId).toBeUndefined()
+
+    // End-to-end static fallback detection + planner uses the decoded appId
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.ts'), `
+import { missingHelper } from 'non-existent-local-helper-pkg';
+const _unused = missingHelper();
+export default {
+  appId: 'com.example.\\u0061pp',
+  appName: 'My \\u{1F680} App',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'dead\\x62eef',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.configParseMode).toBe('static')
+    expect(detected.appId).toBe('com.example.app')
+    expect(detected.appName).toBe('My 🚀 App')
+    expect(detected.appflowAppId).toBe('deadbeef')
+
+    const migration = await runMigrateAppflow({ dir })
+    expect(migration.plan.capgoAppId).toBe('com.example.app')
+    expect(migration.plan.suggestedUpdaterConfig.appId).toBeUndefined()
+    expect(migration.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add Production com.example.app --default',
+    ])
+    expect(migration.plan.ciCommands.bundleUpload).toBe(
+      'npx @capgo/cli@latest bundle upload com.example.app --channel Production',
     )
   })
 })

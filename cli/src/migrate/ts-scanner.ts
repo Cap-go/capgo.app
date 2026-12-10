@@ -364,6 +364,207 @@ export function readIdentAt(src: string, pos: number): { name: string, start: nu
   return { name: src.slice(pos, end), start: pos, end }
 }
 
+const HEX_2_RE = /^[0-9a-fA-F]{2}$/
+const HEX_4_RE = /^[0-9a-fA-F]{4}$/
+const HEX_1_PLUS_RE = /^[0-9a-fA-F]+$/
+
+/**
+ * Decodes the body of a JS/TS string or template literal according to ECMAScript
+ * escape rules. Returns `undefined` for malformed escapes or legacy octal /
+ * non-octal decimal escapes (`\1`–`\9`, `\0` followed by a decimal digit) so
+ * callers treat them as dynamic rather than producing corrupted values.
+ */
+export function decodeJsStringLiteralBody(raw: string): string | undefined {
+  let out = ''
+  let i = 0
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch !== '\\') {
+      out += ch
+      i += 1
+      continue
+    }
+
+    if (i + 1 >= raw.length)
+      return undefined
+
+    const esc = raw[i + 1]
+    // Line continuations: \<LF>, \<CR><LF>, \<CR>, \<LS>, \<PS>
+    if (esc === '\n' || esc === '\u2028' || esc === '\u2029') {
+      i += 2
+      continue
+    }
+    if (esc === '\r') {
+      i += raw[i + 2] === '\n' ? 3 : 2
+      continue
+    }
+
+    // Standard single-character escapes
+    if (esc === 'n') {
+      out += '\n'
+      i += 2
+      continue
+    }
+    if (esc === 'r') {
+      out += '\r'
+      i += 2
+      continue
+    }
+    if (esc === 't') {
+      out += '\t'
+      i += 2
+      continue
+    }
+    if (esc === 'b') {
+      out += '\b'
+      i += 2
+      continue
+    }
+    if (esc === 'f') {
+      out += '\f'
+      i += 2
+      continue
+    }
+    if (esc === 'v') {
+      out += '\v'
+      i += 2
+      continue
+    }
+    if (esc === '\\' || esc === '\'' || esc === '"' || esc === '`') {
+      out += esc
+      i += 2
+      continue
+    }
+
+    // Null escape \0 (only when NOT followed by a decimal digit;
+    // \00–\09 and \1–\9 are legacy octal / non-octal decimal escapes)
+    if (esc === '0') {
+      const next = raw[i + 2]
+      if (next !== undefined && next >= '0' && next <= '9')
+        return undefined
+      out += '\0'
+      i += 2
+      continue
+    }
+    if (esc >= '1' && esc <= '9')
+      return undefined
+
+    // Hex escape: \xHH
+    if (esc === 'x') {
+      const hex = raw.slice(i + 2, i + 4)
+      if (!HEX_2_RE.test(hex))
+        return undefined
+      out += String.fromCharCode(Number.parseInt(hex, 16))
+      i += 4
+      continue
+    }
+
+    // Unicode escape: \uHHHH or \u{H...}
+    if (esc === 'u') {
+      if (raw[i + 2] === '{') {
+        const closeBrace = raw.indexOf('}', i + 3)
+        if (closeBrace < 0)
+          return undefined
+        const hex = raw.slice(i + 3, closeBrace)
+        if (!HEX_1_PLUS_RE.test(hex))
+          return undefined
+        const trimmed = hex.replace(/^0+/, '') || '0'
+        if (trimmed.length > 6)
+          return undefined
+        const codePoint = Number.parseInt(trimmed, 16)
+        if (Number.isNaN(codePoint) || codePoint > 0x10FFFF)
+          return undefined
+        out += String.fromCodePoint(codePoint)
+        i = closeBrace + 1
+        continue
+      }
+      const hex = raw.slice(i + 2, i + 6)
+      if (!HEX_4_RE.test(hex))
+        return undefined
+      out += String.fromCharCode(Number.parseInt(hex, 16))
+      i += 6
+      continue
+    }
+
+    // ECMAScript NonEscapeCharacter: evaluates to the character itself (e.g. \/, \-, \$)
+    out += esc
+    i += 2
+  }
+
+  return out
+}
+
+/**
+ * Parses a single-quoted or double-quoted JS/TS string literal starting at `start`
+ * and decodes its escape sequences. Returns `null` if the literal is malformed,
+ * unterminated, or contains unsupported escapes (such as legacy octal escapes).
+ */
+export function parseJsStringLiteralAt(src: string, start: number): { value: string, end: number } | null {
+  const quote = src[start]
+  if (quote !== '\'' && quote !== '"')
+    return null
+  let i = start + 1
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === '\n' || ch === '\r')
+      return null
+    if (ch === '\\') {
+      if (i + 1 >= src.length)
+        return null
+      if (src[i + 1] === '\r' && src[i + 2] === '\n') {
+        i += 3
+        continue
+      }
+      i += 2
+      continue
+    }
+    if (ch === quote) {
+      const value = decodeJsStringLiteralBody(src.slice(start + 1, i))
+      if (value === undefined)
+        return null
+      return { value, end: i + 1 }
+    }
+    i += 1
+  }
+  return null
+}
+
+/**
+ * Parses a static (no-substitution) JS/TS template literal starting at `start`
+ * and decodes its escape sequences with ECMAScript line-terminator normalization
+ * (`\r\n` and `\r` -> `\n`). Returns `null` if the template contains `${...}`
+ * interpolation, is unterminated, or contains malformed/unsupported escapes.
+ */
+export function parseJsTemplateLiteralAt(src: string, start: number): { value: string, end: number } | null {
+  if (src[start] !== '`')
+    return null
+  let i = start + 1
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === '\\') {
+      if (i + 1 >= src.length)
+        return null
+      if (src[i + 1] === '\r' && src[i + 2] === '\n') {
+        i += 3
+        continue
+      }
+      i += 2
+      continue
+    }
+    if (ch === '$' && src[i + 1] === '{')
+      return null
+    if (ch === '`') {
+      const normalizedBody = src.slice(start + 1, i).replace(/\r\n?/g, '\n')
+      const value = decodeJsStringLiteralBody(normalizedBody)
+      if (value === undefined)
+        return null
+      return { value, end: i + 1 }
+    }
+    i += 1
+  }
+  return null
+}
+
 export function findMatchingClose(src: string, openPos: number, openChar: string, closeChar: string): number {
   if (src[openPos] !== openChar)
     return -1
