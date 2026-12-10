@@ -161,40 +161,56 @@ export async function notifyExpiringCard(
       dunning_day: bucket,
       days_until_expiry: daysUntilExpiry,
     },
-  }, { background: false })
+  }, { background: false, strict: true })
 
   return bucket
 }
 
+type CardExpiryCheckResult
+  = | { status: 'notified', bucket: CardExpiryDunningBucket }
+    | { status: 'skipped', bucket: null }
+    | { status: 'failed', bucket: CardExpiryDunningBucket | null, error: unknown }
+
 /**
  * Daily cron check for modern Stripe PaymentMethod card expirations (30, 20, 10, 5, 1 days).
  * Uses the card expanded on the subscription when available (zero extra Stripe API calls),
- * falling back to the customer's invoice default payment method.
+ * falling back to the customer's invoice default payment method only when the caller
+ * confirmed the subscription has no default payment method (`knownCard === null`).
  */
 export async function checkExpiringPaymentMethodForOrg(
   c: Context,
   orgId: string,
   customerId: string,
-  knownCard?: ExpiringCardInfo | null,
+  knownCard: ExpiringCardInfo | null = null,
   now = new Date(),
-): Promise<CardExpiryDunningBucket | null> {
+): Promise<CardExpiryCheckResult> {
+  let matchedBucket: CardExpiryDunningBucket | null = null
   try {
-    let card = knownCard ?? null
+    let card = knownCard
     if (!card) {
       const billingAccount = await getBillingAccountForCustomer(c, customerId)
       if (!isStripeConfiguredForAccount(c, billingAccount))
-        return null
+        return { status: 'skipped', bucket: null }
       const stripe = getStripe(c, billingAccount)
       const customer = await stripe.customers.retrieve(customerId, {
         expand: ['invoice_settings.default_payment_method'],
       })
       if (customer.deleted)
-        return null
+        return { status: 'skipped', bucket: null }
       card = extractCardFromPaymentMethod(customer.invoice_settings?.default_payment_method)
     }
     if (!card)
-      return null
-    return await notifyExpiringCard(c, orgId, card, { now })
+      return { status: 'skipped', bucket: null }
+
+    const matched = getCardExpiryDunningBucket(card.expMonth, card.expYear, now)
+    if (!matched)
+      return { status: 'skipped', bucket: null }
+    matchedBucket = matched.bucket
+
+    const bucket = await notifyExpiringCard(c, orgId, card, { now })
+    if (!bucket)
+      return { status: 'skipped', bucket: null }
+    return { status: 'notified', bucket }
   }
   catch (error) {
     cloudlogErr({
@@ -202,8 +218,9 @@ export async function checkExpiringPaymentMethodForOrg(
       message: 'checkExpiringPaymentMethodForOrg failed',
       orgId,
       customerId,
+      bucket: matchedBucket,
       error,
     })
-    return null
+    return { status: 'failed', bucket: matchedBucket, error }
   }
 }

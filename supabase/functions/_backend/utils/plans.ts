@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import type { SubscriptionSyncOutcome } from './stripe.ts'
 import type { PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
 import { sql } from 'drizzle-orm'
@@ -689,11 +690,11 @@ export async function getOrgWithCustomerInfo(c: Context, orgId: string) {
 }
 
 // Sync subscription data with Stripe
-export async function syncOrgSubscriptionData(c: Context, org: any) {
+export async function syncOrgSubscriptionData(c: Context, org: any): Promise<SubscriptionSyncOutcome> {
   if (org.customer_id) {
-    return await syncSubscriptionData(c, org.customer_id, org?.stripe_info?.subscription_id ?? null)
+    return (await syncSubscriptionData(c, org.customer_id, org?.stripe_info?.subscription_id ?? null)) ?? { ok: false }
   }
-  return null
+  return { ok: false }
 }
 
 export async function calculatePlanStatusFresh(c: Context, orgId: string) {
@@ -953,14 +954,9 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   const staleOrg = await getOrgWithCustomerInfo(c, orgId)
 
   // Sync subscription data with Stripe
-  const syncedCard = await syncOrgSubscriptionData(c, staleOrg)
+  const syncResult = await syncOrgSubscriptionData(c, staleOrg)
   // Reload so trial and plan-entitlement checks see the freshly synced stripe_info.
   const org = await getOrgWithCustomerInfo(c, orgId)
-
-  // Daily PaymentMethod card-expiry dunning (30, 20, 10, 5, 1 days before expiry) for active paying orgs.
-  if (org.customer_id && org.stripe_info?.status === 'succeeded') {
-    await checkExpiringPaymentMethodForOrg(c, orgId, org.customer_id, syncedCard ?? null)
-  }
 
   // Fresh calculation (same as cron_stat_org) because this path persists is_good_plan.
   const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)
@@ -977,6 +973,26 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   }
   // Persist the credit-adjusted eligibility too, so can_use_more does not lag until the next stats run.
   await updateFinalIsGoodPlan(org, result.finalIsGoodPlan, drizzleClient)
+
+  // Daily PaymentMethod card-expiry dunning (30, 20, 10, 5, 1 days before expiry) for active paying orgs.
+  // Run after persisting plan status so transient delivery errors never block entitlement updates,
+  // and propagate failures so pgmq retries cron_sync_sub on the same day (critical for the d1 milestone).
+  // Allow the customer invoice-default fallback only after Stripe confirmed the subscription has no default PM.
+  if (org.customer_id && org.stripe_info?.status === 'succeeded' && syncResult.ok && syncResult.subscriptionFound) {
+    if (syncResult.defaultPaymentMethodCard !== null || !syncResult.hasDefaultPaymentMethod) {
+      const expiryCheck = await checkExpiringPaymentMethodForOrg(
+        c,
+        orgId,
+        org.customer_id,
+        syncResult.defaultPaymentMethodCard,
+      )
+      if (expiryCheck.status === 'failed') {
+        throw expiryCheck.error instanceof Error
+          ? expiryCheck.error
+          : new Error('Card expiry dunning check failed', { cause: expiryCheck.error })
+      }
+    }
+  }
 }
 
 async function updateFinalIsGoodPlan(org: any, finalIsGoodPlan: boolean, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {

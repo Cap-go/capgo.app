@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  cloudlogErr: vi.fn(),
   sendEventToTracking: vi.fn(async () => undefined),
   getBillingAccountForCustomer: vi.fn(async () => 'ee' as const),
   isStripeConfiguredForAccount: vi.fn(() => true),
   customerRetrieve: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+  cloudlogErr: mocks.cloudlogErr,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
@@ -47,6 +52,7 @@ function makeContext() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.sendEventToTracking.mockResolvedValue(undefined)
   mocks.getBillingAccountForCustomer.mockResolvedValue('ee')
   mocks.isStripeConfiguredForAccount.mockReturnValue(true)
 })
@@ -98,8 +104,8 @@ describe('card expiry dunning schedule (30, 20, 10, 5, 1 days)', () => {
 })
 
 describe('checkExpiringPaymentMethodForOrg & notifyExpiringCard', () => {
-  it('sends deduped once-per-bucket org:card_expiring notification without extra Stripe calls when card is already expanded', async () => {
-    const bucket = await checkExpiringPaymentMethodForOrg(
+  it('sends deduped once-per-bucket org:card_expiring notification with strict delivery without extra Stripe calls when card is already expanded', async () => {
+    const result = await checkExpiringPaymentMethodForOrg(
       makeContext(),
       'org-test-1',
       'cus_123',
@@ -107,7 +113,7 @@ describe('checkExpiringPaymentMethodForOrg & notifyExpiringCard', () => {
       new Date('2026-06-20T04:00:00Z'),
     )
 
-    expect(bucket).toBe(10)
+    expect(result).toEqual({ status: 'notified', bucket: 10 })
     expect(mocks.customerRetrieve).not.toHaveBeenCalled()
     expect(mocks.sendEventToTracking).toHaveBeenCalledWith(
       expect.anything(),
@@ -132,11 +138,11 @@ describe('checkExpiringPaymentMethodForOrg & notifyExpiringCard', () => {
           }),
         }),
       }),
-      { background: false },
+      { background: false, strict: true },
     )
   })
 
-  it('falls back to customer invoice_settings.default_payment_method when subscription card is absent', async () => {
+  it('falls back to customer invoice_settings.default_payment_method when subscription card is confirmed absent', async () => {
     mocks.customerRetrieve.mockResolvedValue({
       id: 'cus_123',
       deleted: false,
@@ -148,7 +154,7 @@ describe('checkExpiringPaymentMethodForOrg & notifyExpiringCard', () => {
       },
     })
 
-    const bucket = await checkExpiringPaymentMethodForOrg(
+    const result = await checkExpiringPaymentMethodForOrg(
       makeContext(),
       'org-test-2',
       'cus_123',
@@ -156,7 +162,7 @@ describe('checkExpiringPaymentMethodForOrg & notifyExpiringCard', () => {
       new Date('2026-06-29T04:00:00Z'),
     )
 
-    expect(bucket).toBe(1)
+    expect(result).toEqual({ status: 'notified', bucket: 1 })
     expect(mocks.customerRetrieve).toHaveBeenCalledWith('cus_123', { expand: ['invoice_settings.default_payment_method'] })
     expect(mocks.sendEventToTracking).toHaveBeenCalledWith(
       expect.anything(),
@@ -165,8 +171,54 @@ describe('checkExpiringPaymentMethodForOrg & notifyExpiringCard', () => {
           uniqId: 'org:card_expiring:fp_mc:2026-06:d1',
         }),
       }),
-      { background: false },
+      { background: false, strict: true },
     )
+  })
+
+  it('preserves strict tracking/Bento delivery failures instead of reporting notification succeeded', async () => {
+    const bentoError = new Error('bento tracking returned false')
+    mocks.sendEventToTracking.mockRejectedValueOnce(bentoError)
+
+    await expect(notifyExpiringCard(
+      makeContext(),
+      'org-test-fail-direct',
+      { expMonth: 6, expYear: 2026, last4: '4242', brand: 'visa', fingerprint: 'fp_d1' },
+      { now: new Date('2026-06-30T12:00:00Z') },
+    )).rejects.toThrow('bento tracking returned false')
+
+    mocks.sendEventToTracking.mockRejectedValueOnce(bentoError)
+    const result = await checkExpiringPaymentMethodForOrg(
+      makeContext(),
+      'org-test-fail',
+      'cus_123',
+      { expMonth: 6, expYear: 2026, last4: '4242', brand: 'visa', fingerprint: 'fp_d1', paymentMethodId: 'pm_d1' },
+      new Date('2026-06-30T12:00:00Z'),
+    )
+
+    expect(result).toEqual({ status: 'failed', bucket: 1, error: bentoError })
+    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'checkExpiringPaymentMethodForOrg failed',
+      orgId: 'org-test-fail',
+      customerId: 'cus_123',
+      bucket: 1,
+      error: bentoError,
+    }))
+  })
+
+  it('returns failed status when customer invoice default lookup fails', async () => {
+    const stripeError = new Error('stripe timeout')
+    mocks.customerRetrieve.mockRejectedValueOnce(stripeError)
+
+    const result = await checkExpiringPaymentMethodForOrg(
+      makeContext(),
+      'org-test-stripe-fail',
+      'cus_123',
+      null,
+      new Date('2026-06-30T12:00:00Z'),
+    )
+
+    expect(result).toEqual({ status: 'failed', bucket: null, error: stripeError })
+    expect(mocks.sendEventToTracking).not.toHaveBeenCalled()
   })
 
   it('skips notifications when card expires more than 30 days out', async () => {
@@ -177,6 +229,15 @@ describe('checkExpiringPaymentMethodForOrg & notifyExpiringCard', () => {
       { now: new Date('2026-06-20T04:00:00Z') },
     )
     expect(bucket).toBeNull()
+
+    const checkResult = await checkExpiringPaymentMethodForOrg(
+      makeContext(),
+      'org-test-3',
+      'cus_123',
+      { expMonth: 12, expYear: 2028, last4: '4242', brand: 'visa', fingerprint: 'fp_far' },
+      new Date('2026-06-20T04:00:00Z'),
+    )
+    expect(checkResult).toEqual({ status: 'skipped', bucket: null })
     expect(mocks.sendEventToTracking).not.toHaveBeenCalled()
   })
 })
