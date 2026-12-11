@@ -350,12 +350,13 @@ export async function trackLogsCF(
   })
 }
 
-// app_log_external only feeds the global on-prem update total, so it is sampled
-// client-side: one write per APP_LOG_EXTERNAL_SAMPLE_RATE events, with the rate
-// stored in double2 so countUpdatesFromLogsExternalCF scales the total back up.
+// app_log_external feeds the global on-prem /updates ('get') and /stats ('stats')
+// totals and per-app OSS usage. Worker cache misses are sampled 1-in-10 via double2;
+// cached edge hits are pre-aggregated per Logpush file with double2 = count.
 export const APP_LOG_EXTERNAL_SAMPLE_RATE = 10
+export type ExternalStatsLogAction = Database['public']['Enums']['stats_action'] | 'stats'
 
-export function trackLogsCFExternal(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
+export function trackLogsCFExternal(c: Context, app_id: string, device_id: string, action: ExternalStatsLogAction, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
   if (!c.env.APP_LOG_EXTERNAL)
     return Promise.resolve()
   if (crypto.getRandomValues(new Uint32Array(1))[0] % APP_LOG_EXTERNAL_SAMPLE_RATE !== 0)
@@ -1469,8 +1470,8 @@ export async function countUpdatesFromLogsCF(c: Context, referenceDate?: Date): 
 
 export async function countUpdatesFromLogsExternalCF(c: Context, referenceDate?: Date): Promise<number> {
   const endFilter = referenceDate ? ` AND timestamp < toDateTime('${formatDateCF(referenceDate)}')` : ''
-  // double2 holds the client-side sample rate; rows written before sampling have 0.
-  const query = `SELECT SUM(_sample_interval * if(double2 > 0, double2, 1.0)) AS count FROM app_log_external WHERE blob2 = 'get'${endFilter}`
+  // double2 holds the client-side sample rate or pre-aggregated Logpush count; legacy rows have 0.
+  const query = `SELECT SUM(_sample_interval * if(double2 > 0, double2, 1.0)) AS count FROM app_log_external WHERE blob2 IN ('get', 'stats')${endFilter}`
 
   cloudlog({ requestId: c.get('requestId'), message: 'countUpdatesFromLogsExternalCF query', query })
   try {
