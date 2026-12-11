@@ -10,7 +10,7 @@ import type { ChannelDeviceOverrideIds, DeviceRes, DeviceWithoutCreatedAt, Nativ
 import { getRuntimeKey } from 'hono/adapter'
 import { isAppLogDebugDevice, markAppLogDebugDevice, resolveSingleDebugDeviceId } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import { readChannelDevicePopulationCF, readChannelDevicePopulationSB } from './channel_impact_population.ts'
-import { countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
+import { CloudflareAnalyticsHttpError, countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
 import { isDemoApp } from './demo.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
@@ -607,7 +607,16 @@ export async function readDevices(c: Context, params: ReadDevicesParams, customI
       results = await readDevicesSB(c, params, customIdMode)
   }
   catch (error) {
-    throw quickError(503, 'cannot_load_devices', 'Cannot load devices', { app_id: params.app_id }, error)
+    const retryAfterSeconds = error instanceof CloudflareAnalyticsHttpError && error.status === 429
+      ? Math.max(1, error.retryAfterSeconds ?? 1)
+      : undefined
+    throw quickError(
+      503,
+      'cannot_load_devices',
+      'Cannot load devices',
+      retryAfterSeconds !== undefined ? { app_id: params.app_id, retryAfterSeconds } : { app_id: params.app_id },
+      error,
+    )
   }
 
   const limit = params.limit ?? DEFAULT_LIMIT
