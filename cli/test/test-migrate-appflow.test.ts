@@ -4956,4 +4956,68 @@ module.exports = config;
     const cleanResult = await runMigrateAppflow({ dir: cleanDir }, offlineDeps)
     expect(cleanResult.plan.configPatch.canAutoApply).toBe(true)
   })
+
+  it('checks indexed native bundle IDs in O(1) without copying sets across case-variant app IDs', async () => {
+    const dir = await makeTempDir('capgo-migrate-case-variant-index-')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'case-variant-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.unique.target',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          channel: 'Production',
+          autoUpdateMethod: 'background',
+        },
+      },
+    }, null, 2))
+
+    // Generate 256 case-variant app IDs sharing the same normalized key ("aaaaaaaa") plus one distinct target app,
+    // alongside 1,000 native configs attached to "aaaaaaaa". Direct membership checks stay O(N + M) with zero set copies.
+    const variantApps: Array<{ id: string, name: string }> = []
+    for (let mask = 0; mask < 256; mask++) {
+      let id = ''
+      for (let bit = 0; bit < 8; bit++)
+        id += (mask & (1 << bit)) ? 'A' : 'a'
+      variantApps.push({ id, name: `Variant ${mask}` })
+    }
+    variantApps.push({ id: 'target99', name: 'Target App' })
+
+    const nativeConfigs = Array.from({ length: 1000 }, (_, i) => ({
+      id: `nc-${i}`,
+      appId: 'aaaaaaaa',
+      name: `Config ${i}`,
+      platform: i % 2 === 0 ? 'ios' : 'android',
+      bundleId: `com.example.variant.${i}`,
+    }))
+    nativeConfigs.push({
+      id: 'nc-target',
+      appId: 'target99',
+      name: 'Target Prod',
+      platform: 'ios',
+      bundleId: 'com.example.unique.target',
+    })
+
+    const exportPath = join(dir, 'appflow-export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: variantApps,
+      nativeConfigs,
+      channels: [
+        { name: 'Production', appId: 'target99' },
+        { name: 'Staging', appId: 'target99' },
+        { name: 'OtherChannel', appId: 'aaaaaaaa' },
+      ],
+    }))
+
+    const detected = await detectAppflowProject(dir)
+    const exportData = await parseAppflowExport(exportPath)
+    const startMs = performance.now()
+    const plan = await buildAppflowMigrationPlan({ detected, exportData })
+    const elapsedMs = performance.now() - startMs
+
+    expect(elapsedMs).toBeLessThan(500)
+    expect(plan.channels).toEqual(['Production', 'Staging'])
+  })
 })

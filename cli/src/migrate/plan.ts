@@ -222,14 +222,24 @@ function buildNativeBundleIdsByAppId(exportData: ParsedAppflowExport): Map<strin
   return index
 }
 
-function getExportAppBundleIds(
+function exportAppHasAnyBundleId(
   app: AppflowExportApp,
   nativeBundleIdsByAppId: Map<string, Set<string>>,
-): Set<string> {
-  const ids = new Set<string>(nativeBundleIdsByAppId.get(app.id.toLowerCase()))
+): boolean {
   if (app.bundleId)
-    ids.add(app.bundleId.toLowerCase())
-  return ids
+    return true
+  const indexed = nativeBundleIdsByAppId.get(app.id.toLowerCase())
+  return Boolean(indexed && indexed.size > 0)
+}
+
+function exportAppHasBundleId(
+  app: AppflowExportApp,
+  needleLower: string,
+  nativeBundleIdsByAppId: Map<string, Set<string>>,
+): boolean {
+  if (app.bundleId?.toLowerCase() === needleLower)
+    return true
+  return nativeBundleIdsByAppId.get(app.id.toLowerCase())?.has(needleLower) ?? false
 }
 
 function formatExportAppsSummary(apps: AppflowExportApp[]): string {
@@ -263,15 +273,14 @@ function resolveExportAppScope(
   if (exportData.apps.length === 1) {
     const onlyApp = exportData.apps[0]
     if (!overrideTrimmed) {
-      const onlyAppBundleIds = getExportAppBundleIds(onlyApp, nativeBundleIdsByAppId)
       const appflowIdConflicts = Boolean(
         detectedAppflowId
         && onlyApp.id.toLowerCase() !== detectedAppflowId.toLowerCase(),
       )
       const bundleIdConflicts = Boolean(
         localBundleIds.size > 0
-        && onlyAppBundleIds.size > 0
-        && ![...localBundleIds].some(id => onlyAppBundleIds.has(id)),
+        && exportAppHasAnyBundleId(onlyApp, nativeBundleIdsByAppId)
+        && ![...localBundleIds].some(id => exportAppHasBundleId(onlyApp, id, nativeBundleIdsByAppId)),
       )
       if (appflowIdConflicts || bundleIdConflicts) {
         const localIdentity = [detectedAppflowId, detectedBundleId].filter(Boolean).join(' / ')
@@ -293,7 +302,7 @@ function resolveExportAppScope(
     if (overrideTrimmed) {
       const needle = overrideTrimmed.toLowerCase()
       const matches = exportData.apps.filter(
-        app => app.id.toLowerCase() === needle || getExportAppBundleIds(app, nativeBundleIdsByAppId).has(needle),
+        app => app.id.toLowerCase() === needle || exportAppHasBundleId(app, needle, nativeBundleIdsByAppId),
       )
       if (matches.length === 1) {
         return {
@@ -324,7 +333,9 @@ function resolveExportAppScope(
 
     if (detectedBundleId) {
       const needle = detectedBundleId.toLowerCase()
-      const matches = exportData.apps.filter(app => getExportAppBundleIds(app, nativeBundleIdsByAppId).has(needle))
+      const matches = exportData.apps.filter(
+        app => exportAppHasBundleId(app, needle, nativeBundleIdsByAppId),
+      )
       if (matches.length === 1) {
         return {
           matchedApp: matches[0],
