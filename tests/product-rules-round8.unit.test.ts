@@ -106,9 +106,13 @@ vi.mock('~/components/VueTurnstile.vue', () => ({
     name: 'VueTurnstile',
     props: { modelValue: { type: String, default: '' } },
     emits: ['update:modelValue'],
-    setup(_props, { expose }) {
+    setup(_props, { emit, expose }) {
       expose({ reset: vi.fn() })
-      return () => h('div', { 'data-stub': 'turnstile' })
+      return () => h('button', {
+        'type': 'button',
+        'data-stub': 'turnstile',
+        'onClick': () => emit('update:modelValue', 'captcha-tok-1'),
+      })
     },
   }),
 }))
@@ -344,6 +348,116 @@ describe('product rules round 8 frontend regressions', () => {
     })
   })
 
+  it('InviteTeammateModal keeps Send disabled after failed Step 2 submit and reconciles OK invites after dismissal', async () => {
+    const onSuccess = vi.fn()
+    const currentOrgId = ref('org-1')
+    const modalRef = ref<any>(null)
+    const Host = defineComponent({
+      setup: () => () => h(InviteTeammateModal, {
+        ref: modalRef,
+        organizationId: currentOrgId.value,
+        onSuccess,
+      }),
+    })
+
+    const { pinia } = mountWithPlugins(Host)
+    const dialogStore = useDialogV2Store(pinia)
+
+    // 1) Step 2 failed submit clears CAPTCHA token and must keep Send disabled even after closeDialog cleanup
+    mocks.rpc.mockResolvedValueOnce({ data: 'NO_EMAIL', error: null })
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: null, error: new Error('server failed') })
+
+    modalRef.value.openDialog()
+    await flushUi()
+
+    const emailInput = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput.value = 'newuser@example.com'
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    await dialogStore.closeDialog(nextBtn)
+    await flushUi()
+
+    const firstNameInput = document.querySelector('#invite-first-name') as HTMLInputElement
+    const lastNameInput = document.querySelector('#invite-last-name') as HTMLInputElement
+    firstNameInput.value = 'Jane'
+    firstNameInput.dispatchEvent(new Event('input'))
+    lastNameInput.value = 'Doe'
+    lastNameInput.dispatchEvent(new Event('input'))
+    const turnstileBtn = document.querySelector('[data-stub="turnstile"]') as HTMLButtonElement
+    turnstileBtn.click()
+    await flushUi()
+
+    const sendBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-full-send')
+    expect(sendBtn?.disabled).toBe(false)
+
+    await dialogStore.closeDialog(sendBtn)
+    const sendBtnAfterError = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-full-send')
+    expect(sendBtnAfterError?.disabled).toBe(true)
+    await flushUi()
+    expect(dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-full-send')?.disabled).toBe(true)
+
+    // 2) Dismissing while Step 1 RPC is in flight still reconciles an OK completion with the parent for the same org
+    await dialogStore.closeDialog()
+    await flushUi()
+
+    const okRpcDeferred = createDeferred<{ data: string | null, error: unknown }>()
+    mocks.rpc.mockReturnValueOnce(okRpcDeferred.promise)
+
+    modalRef.value.openDialog()
+    await flushUi()
+    const emailInput2 = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput2.value = 'late-ok@example.com'
+    emailInput2.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn2 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    const submitPromise = dialogStore.closeDialog(nextBtn2)
+    await flushUi()
+
+    await dialogStore.closeDialog()
+    await flushUi()
+
+    okRpcDeferred.resolve({ data: 'OK', error: null })
+    await submitPromise
+    await flushUi()
+
+    expect(dialogStore.showDialog).toBe(false)
+    expect(onSuccess).toHaveBeenCalledWith({
+      email: 'late-ok@example.com',
+      firstName: '',
+      lastName: '',
+    })
+    expect(mocks.sendEvent).toHaveBeenCalledWith(expect.objectContaining({ org_id: 'org-1' }))
+
+    // 3) Switching org before late OK completes does not emit into the new org's list
+    onSuccess.mockClear()
+    const orgSwitchRpcDeferred = createDeferred<{ data: string | null, error: unknown }>()
+    mocks.rpc.mockReturnValueOnce(orgSwitchRpcDeferred.promise)
+
+    modalRef.value.openDialog()
+    await flushUi()
+    const emailInput3 = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput3.value = 'other-org@example.com'
+    emailInput3.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn3 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    const submitPromise2 = dialogStore.closeDialog(nextBtn3)
+    await flushUi()
+    await dialogStore.closeDialog()
+    currentOrgId.value = 'org-2'
+    await flushUi()
+
+    orgSwitchRpcDeferred.resolve({ data: 'OK', error: null })
+    await submitPromise2
+    await flushUi()
+
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(mocks.sendEvent).toHaveBeenLastCalledWith(expect.objectContaining({ org_id: 'org-1' }))
+  })
+
   it('ChannelPermissionOverridesPanel shows retryable error instead of empty state and isolates concurrent rollback per key', async () => {
     mocks.from.mockImplementation((table: string) => {
       if (table === 'channels') {
@@ -456,6 +570,23 @@ describe('product rules round 8 frontend regressions', () => {
 
     expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
     expect(dialogStore.showDialog).toBe(true)
+
+    // Reset attribute back to default 'groups', but change org_role to 'org_admin' with empty value:
+    // must still be rejected as an edited half-filled rule rather than treated as untouched placeholder.
+    mocks.toastError.mockClear()
+    attrInput.value = 'groups'
+    attrInput.dispatchEvent(new Event('input'))
+    const roleSelect = document.querySelector('#sso-rule-org-role-0') as unknown as HTMLSelectElement
+    roleSelect.value = 'org_admin'
+    roleSelect.dispatchEvent(new Event('change'))
+    await flushUi()
+
+    const saveBtn2 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+    await dialogStore.closeDialog(saveBtn2)
+    await flushUi()
+
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
+    expect(dialogStore.showDialog).toBe(true)
   })
 
   it('OrgNotificationStatsPanel clears previous org stats on org switch instead of leaking old numbers', async () => {
@@ -546,5 +677,49 @@ describe('product rules round 8 frontend regressions', () => {
     await flushUi()
 
     expect(emailInput.getAttribute('aria-invalid')).toBe('false')
+  })
+
+  it('email-preferences rejects nonempty malformed email even when UUID is present and allows UUID-only save when email is empty', async () => {
+    mocks.captchaKey = ''
+    routeState.query = { uuid: '00000000-0000-4000-8000-000000000999' }
+    mocks.invokeCapgoApi
+      .mockResolvedValueOnce({ data: { status: 'ok', email: 'alice@example.com' }, error: null })
+      .mockResolvedValueOnce({ data: { status: 'ok' }, error: null })
+
+    const { container } = mountWithPlugins(EmailPreferencesPage)
+    await flushUi()
+
+    const emailInput = container.querySelector('#email-preferences-email') as HTMLInputElement
+    const form = container.querySelector('form') as HTMLFormElement
+    const submitButton = container.querySelector('button[type="submit"]') as HTMLButtonElement
+
+    // Edit resolved email to a malformed address: must block submit and never fall back to UUID
+    emailInput.value = 'bob@example.'
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    expect(submitButton.disabled).toBe(true)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushUi()
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(messages['email-preferences-invalid-email'])
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(1)
+
+    // Clear email completely: UUID-only save remains allowed
+    emailInput.value = ''
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    expect(submitButton.disabled).toBe(false)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushUi()
+
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(2)
+    expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith('private/email_preferences', expect.objectContaining({
+      body: expect.objectContaining({
+        email: undefined,
+        uuid: '00000000-0000-4000-8000-000000000999',
+      }),
+    }))
   })
 })

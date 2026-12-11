@@ -120,6 +120,7 @@ function isUntouchedPlaceholderRule(rule: SsoRoleMapping['rules'][number]): bool
   return rules.value.length === 1
     && rule.attribute.trim() === 'groups'
     && rule.value.trim() === ''
+    && rule.org_role === 'org_member'
     && rule.apps.length === 0
     && rule.group_id === null
 }

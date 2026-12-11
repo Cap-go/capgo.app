@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import VueTurnstile from '~/components/VueTurnstile.vue'
@@ -60,6 +60,20 @@ const emailDialogDescription = computed(() => props.inviteKind === 'technical'
 const isEmailDialogOpen = ref(false)
 const isFullDetailsDialogOpen = ref(false)
 let dialogSessionId = 0
+let isUnmounted = false
+
+onUnmounted(() => {
+  isUnmounted = true
+})
+
+const INVITE_RPC_ERROR_KEYS: Record<string, string> = {
+  ALREADY_INVITED: 'user-already-invited',
+  TOO_RECENT_INVITATION_CANCELATION: 'too-recent-invitation-cancelation',
+  CAN_NOT_INVITE_OWNER: 'cannot-invite-owner',
+  RBAC_NOT_ENABLED: 'invitation-failed',
+  ROLE_NOT_FOUND: 'invitation-failed',
+  NO_RIGHTS: 'no-permission',
+}
 
 function registerDismissCleanup(sessionId: number) {
   dialogStore.onDialogDismiss().then(() => {
@@ -159,7 +173,7 @@ function updateFullDetailsButton() {
   if (!submitButton)
     return
   const captchaNotReady = shouldUseCaptcha.value && !inviteCaptchaToken.value
-  submitButton.disabled = isInviting.value || captchaNotReady
+  submitButton.disabled = isInviting.value || dialogStore.pendingDialogAction || captchaNotReady
   submitButton.text = isInviting.value
     ? t('sending-invitation')
     : t('send-invitation')
@@ -179,15 +193,9 @@ function resetInviteForm() {
   }
 }
 
-function completeInviteSuccess(payload: InviteSuccessPayload) {
-  isInviting.value = false
-  dialogSessionId += 1
-  resetInviteForm()
-  dialogStore.closeDialog()
-  isEmailDialogOpen.value = false
-  isFullDetailsDialogOpen.value = false
-  emit('success', payload)
-  const orgId = targetOrganizationId.value
+function recordCompletedInvite(payload: InviteSuccessPayload, orgId: string) {
+  if (!isUnmounted && orgId === targetOrganizationId.value)
+    emit('success', payload)
   if (orgId) {
     sendEvent({
       channel: props.analyticsChannel,
@@ -196,6 +204,18 @@ function completeInviteSuccess(payload: InviteSuccessPayload) {
       tracking_version: props.trackingVersion,
     }).catch(() => {})
   }
+}
+
+function completeInviteSuccess(payload: InviteSuccessPayload, orgId: string, sessionId: number) {
+  if (sessionId === dialogSessionId) {
+    isInviting.value = false
+    dialogSessionId += 1
+    resetInviteForm()
+    dialogStore.closeDialog()
+    isEmailDialogOpen.value = false
+    isFullDetailsDialogOpen.value = false
+  }
+  recordCompletedInvite(payload, orgId)
 }
 
 async function handleEmailSubmit() {
@@ -233,10 +253,21 @@ async function handleEmailSubmit() {
       org_id: orgId,
       role_name: existingUserInviteRole,
     })
-    if (sessionId !== dialogSessionId)
-      return
     data = result.data
     error = result.error
+
+    if (!error && data === 'OK') {
+      toast.success(t('org-invited-user'))
+      completeInviteSuccess({
+        email,
+        firstName: '',
+        lastName: '',
+      }, orgId, sessionId)
+      return
+    }
+
+    if (sessionId !== dialogSessionId)
+      return
 
     if (error) {
       console.error('Error inviting user:', error)
@@ -246,16 +277,6 @@ async function handleEmailSubmit() {
 
     if (!data) {
       toast.error(t('invitation-failed'))
-      return
-    }
-
-    if (data === 'OK') {
-      toast.success(t('org-invited-user'))
-      completeInviteSuccess({
-        email,
-        firstName: '',
-        lastName: '',
-      })
       return
     }
 
@@ -269,24 +290,8 @@ async function handleEmailSubmit() {
       return
     }
 
-    if (data === 'ALREADY_INVITED') {
-      toast.error(t('user-already-invited'))
-    }
-    else if (data === 'TOO_RECENT_INVITATION_CANCELATION') {
-      toast.error(t('too-recent-invitation-cancelation'))
-    }
-    else if (data === 'CAN_NOT_INVITE_OWNER') {
-      toast.error(t('cannot-invite-owner'))
-    }
-    else if (data === 'RBAC_NOT_ENABLED' || data === 'ROLE_NOT_FOUND') {
-      toast.error(t('invitation-failed'))
-    }
-    else if (data === 'NO_RIGHTS') {
-      toast.error(t('no-permission'))
-    }
-    else {
-      toast.error(`${t('unexpected-invitation-response')}: ${data}`)
-    }
+    const errorKey = INVITE_RPC_ERROR_KEYS[data]
+    toast.error(errorKey ? t(errorKey) : `${t('unexpected-invitation-response')}: ${data}`)
   }
   catch (err) {
     if (sessionId !== dialogSessionId)
@@ -339,10 +344,8 @@ function finalizeFullDetailsSubmit(sessionId: number) {
   if (shouldUseCaptcha.value)
     safeResetTurnstile(inviteCaptchaElement.value)
   inviteCaptchaToken.value = ''
-  queueMicrotask(() => {
-    if (sessionId === dialogSessionId && isFullDetailsDialogOpen.value)
-      updateFullDetailsButton()
-  })
+  if (isFullDetailsDialogOpen.value)
+    updateFullDetailsButton()
 }
 
 async function handleFullDetailsSubmit() {
@@ -368,25 +371,25 @@ async function handleFullDetailsSubmit() {
       },
     })
 
-    if (sessionId !== dialogSessionId)
-      return
-
-    if (error) {
-      console.error('Invite new user failed', error)
-      const errorMessage = await resolveInviteNewUserErrorMessage(error, t, {
-        cancelledFallback: 'An invitation was cancelled recently. Please wait a bit longer.',
-      })
-      if (sessionId === dialogSessionId)
-        toast.error(errorMessage ?? t('invitation-failed'))
+    if (!error) {
+      toast.success(t('org-invited-user'))
+      completeInviteSuccess({
+        email: input.email,
+        firstName: input.firstName,
+        lastName: input.lastName,
+      }, input.orgId, sessionId)
       return
     }
 
-    toast.success(t('org-invited-user'))
-    completeInviteSuccess({
-      email: input.email,
-      firstName: input.firstName,
-      lastName: input.lastName,
+    if (sessionId !== dialogSessionId)
+      return
+
+    console.error('Invite new user failed', error)
+    const errorMessage = await resolveInviteNewUserErrorMessage(error, t, {
+      cancelledFallback: 'An invitation was cancelled recently. Please wait a bit longer.',
     })
+    if (sessionId === dialogSessionId)
+      toast.error(errorMessage ?? t('invitation-failed'))
   }
   catch (err) {
     if (sessionId === dialogSessionId) {
@@ -404,6 +407,11 @@ watch([isInviting, isFullDetailsDialogOpen, inviteCaptchaToken], ([_loading, ope
     return
   updateFullDetailsButton()
 }, { immediate: true })
+
+watch(() => dialogStore.pendingDialogAction, (pending) => {
+  if (!pending && isFullDetailsDialogOpen.value && dialogStore.showDialog)
+    updateFullDetailsButton()
+}, { flush: 'sync' })
 
 defineExpose({
   openDialog,

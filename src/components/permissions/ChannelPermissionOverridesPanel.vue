@@ -9,6 +9,7 @@ import { getRbacRoleI18nKey } from '~/stores/organization'
 
 type PrincipalType = 'user' | 'group' | 'apikey'
 type ChannelPermissionKey = 'channel.read' | 'channel.read_history' | 'channel.promote_bundle'
+type ChannelPermissionOverrideChoice = 'default' | 'allow' | 'deny'
 
 interface ChannelSummary {
   id: number
@@ -143,7 +144,7 @@ function getDefaultPermission(channelId: number, permission: ChannelPermissionKe
   return inheritedAllowed || getRoleDefaultPermission(channelRoleName, permission)
 }
 
-function getSelectValue(channelId: number, permission: ChannelPermissionKey): 'default' | 'allow' | 'deny' {
+function getSelectValue(channelId: number, permission: ChannelPermissionKey): ChannelPermissionOverrideChoice {
   const override = getOverrideValue(channelId, permission)
   if (override === undefined)
     return 'default'
@@ -228,7 +229,7 @@ async function loadChannelPermissions() {
   }
 }
 
-function resolveNextOverride(value: 'default' | 'allow' | 'deny', defaultAllowed: boolean): boolean | null {
+function resolveNextOverride(value: ChannelPermissionOverrideChoice, defaultAllowed: boolean): boolean | null {
   if (value === 'default')
     return null
   const isAllowed = value === 'allow'
@@ -278,7 +279,7 @@ async function persistChannelPermissionOverride(
     throw error
 }
 
-async function updateChannelPermission(channelId: number, permission: ChannelPermissionKey, value: 'default' | 'allow' | 'deny') {
+async function updateChannelPermission(channelId: number, permission: ChannelPermissionKey, value: ChannelPermissionOverrideChoice) {
   if (!props.editable || !props.principalId)
     return
 
@@ -421,7 +422,7 @@ watch(
                 data-test="channel-permission-select"
                 :data-channel-id="channel.id"
                 :data-permission-key="perm.key"
-                @change="updateChannelPermission(channel.id, perm.key, ($event.target as HTMLSelectElement).value as 'default' | 'allow' | 'deny')"
+                @change="updateChannelPermission(channel.id, perm.key, ($event.target as HTMLSelectElement).value as ChannelPermissionOverrideChoice)"
               >
                 <option value="default">
                   {{ getDefaultLabel(channel.id, perm.key) }}

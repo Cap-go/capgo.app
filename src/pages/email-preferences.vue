@@ -118,8 +118,10 @@ const preferences = reactive<Record<PublicEmailPreferenceKey, boolean>>(
   defaultPublicEmailFormPreferences(PUBLIC_EMAIL_PREFERENCE_KEYS) as Record<PublicEmailPreferenceKey, boolean>,
 )
 
+const trimmedEmail = computed(() => email.value.trim())
+
 const emailLooksValid = computed(() => {
-  const value = email.value.trim()
+  const value = trimmedEmail.value
   const at = value.indexOf('@')
   if (at <= 0 || at !== value.lastIndexOf('@') || value.includes(' '))
     return false
@@ -128,9 +130,13 @@ const emailLooksValid = computed(() => {
   return labels.length >= 2 && labels.every(label => label.length > 0)
 })
 
+const hasInvalidEmailInput = computed(() => trimmedEmail.value.length > 0 && !emailLooksValid.value)
+
 const captchaRequired = computed(() => Boolean(captchaKey.value))
 const canSubmit = computed(() => {
   if (isSaving.value || isResolvingEmail.value)
+    return false
+  if (hasInvalidEmailInput.value)
     return false
   if (!emailLooksValid.value && !visitorUuid.value)
     return false
@@ -183,7 +189,7 @@ async function savePreferences() {
   if (isSaving.value || isResolvingEmail.value)
     return
   formError.value = null
-  if (!emailLooksValid.value && !visitorUuid.value) {
+  if (hasInvalidEmailInput.value || (!emailLooksValid.value && !visitorUuid.value)) {
     formError.value = t('email-preferences-invalid-email')
     return
   }
@@ -268,7 +274,7 @@ async function savePreferences() {
             :disabled="isResolvingEmail"
             :aria-busy="isResolvingEmail"
             class="d-input d-input-bordered w-full bg-white dark:bg-slate-950"
-            :aria-invalid="!emailLooksValid && email.length > 0"
+            :aria-invalid="hasInvalidEmailInput"
           >
         </div>
 
