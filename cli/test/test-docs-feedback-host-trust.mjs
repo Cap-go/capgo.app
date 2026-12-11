@@ -58,9 +58,20 @@ await check('saved key is sent to a self-hosted host passed explicitly with --ap
   assert.equal(feedback?.capgkey, SAVED_KEY)
 })
 
-await check('an explicit --apikey is sent to the resolved host', async () => {
+await check('an explicit --apikey is not sent to an env or project configured host', async () => {
   await postDocFeedbackApi({ ...base, apikey: EXPLICIT_KEY })
+  assert.ok(requests.every(r => r.capgkey !== EXPLICIT_KEY), `explicit key leaked: ${JSON.stringify(requests)}`)
+})
+
+await check('--apikey with --api-host probes and posts only the confirmed host', async () => {
+  const confirmedHost = 'https://confirmed.example'
+  await postDocFeedbackApi({ ...base, apikey: EXPLICIT_KEY, apiHost: confirmedHost })
+  const config = requests.find(r => r.url.endsWith('/private/config'))
+  assert.equal(config?.url, `${confirmedHost}/private/config`)
+  assert.equal(config?.capgkey, EXPLICIT_KEY)
+  assert.ok(requests.every(r => !r.url.startsWith('https://untrusted.example')), 'must not probe untrusted localApi')
   const feedback = requests.find(r => r.url.endsWith('/private/docs/feedback'))
+  assert.equal(feedback?.url, `${confirmedHost}/private/docs/feedback`)
   assert.equal(feedback?.capgkey, EXPLICIT_KEY)
 })
 

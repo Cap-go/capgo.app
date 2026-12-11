@@ -28,11 +28,12 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelS
   const timeoutSignal = AbortSignal.timeout(DOC_FEEDBACK_TIMEOUT_MS)
   const signal = cancelSignal ? AbortSignal.any([cancelSignal, timeoutSignal]) : timeoutSignal
   try {
-    const config = await getRemoteConfig(true, signal, explicitKey)
+    const config = await getRemoteConfig(true, signal, explicitKey, apiHost ? { apiHost } : undefined)
     const host = apiHost ? normalizeCapgoApiHost(apiHost) : config.hostApi
-    // Project config (`localApi`) is untrusted: the saved key only goes to Capgo cloud or to a
-    // host the user passed with --api-host. An explicit --apikey is sent to the resolved host.
-    const apikey = explicitKey || (apiHost || isCapgoCloudApiHost(host) ? findSavedKeySilent() : undefined)
+    const trustedForKeys = Boolean(apiHost) || isCapgoCloudApiHost(host)
+    // Project config (`localApi`) is untrusted: keys only go to Capgo cloud or to --api-host.
+    const apikey = (explicitKey && trustedForKeys ? explicitKey : undefined)
+      || (trustedForKeys ? findSavedKeySilent() : undefined)
     const body = { ...payload, cliVersion: payload.cliVersion ?? pack.version }
     const response = await fetch(`${host.replace(/\/+$/, '')}/private/docs/feedback`, {
       method: 'POST',

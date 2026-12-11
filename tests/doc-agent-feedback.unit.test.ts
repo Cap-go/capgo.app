@@ -11,24 +11,31 @@ const cacheStore = new Map<string, unknown>()
 const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number }> = []
 const quotaCacheUnavailable = { active: false }
 vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
+  const CACHE_QUOTA_READ_UNAVAILABLE = Symbol('cache-quota-read-unavailable')
   return {
+    CACHE_QUOTA_READ_UNAVAILABLE,
     CacheHelper: class {
-    buildRequest(path: string, params: Record<string, string>) {
-      return new Request(`https://example.com${path}?${new URLSearchParams(params)}`)
-    }
+      buildRequest(path: string, params: Record<string, string>) {
+        return new Request(`https://example.com${path}?${new URLSearchParams(params)}`)
+      }
 
-    // The real CacheHelper.matchJson returns null on a timeout, an error or a missing Cache API.
-    async matchJson(key: Request) {
-      if (quotaCacheUnavailable.active)
-        return null
-      return cacheStore.get(key.url) ?? null
-    }
+      async matchJson(key: Request) {
+        if (quotaCacheUnavailable.active)
+          return null
+        return cacheStore.get(key.url) ?? null
+      }
 
-    async putJson(key: Request, payload: unknown, ttlSeconds: number) {
-      cacheStore.set(key.url, payload)
-      cachePuts.push({ key: key.url, payload, ttlSeconds })
-    }
-  },
+      async matchJsonForQuota(key: Request) {
+        if (quotaCacheUnavailable.active)
+          return CACHE_QUOTA_READ_UNAVAILABLE
+        return cacheStore.get(key.url) ?? null
+      }
+
+      async putJson(key: Request, payload: unknown, ttlSeconds: number) {
+        cacheStore.set(key.url, payload)
+        cachePuts.push({ key: key.url, payload, ttlSeconds })
+      }
+    },
   }
 })
 
@@ -180,14 +187,32 @@ describe('doc feedback rate limit', () => {
     expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 61_000)).toBe(false)
   })
 
-  it('treats an unreadable cache as a miss and leaves admission to the Postgres backstop', async () => {
+  it('fails closed when the quota cache cannot be read and does not reset the bucket', async () => {
+    const params = { ip: 'cache-unavailable-test' }
+    const start = 9_000_000
+    await bumpDocFeedbackRateLimit(fakeContext(), '/rl/unavailable', params, { max: 30, ttlSeconds: 60 }, start)
+    const cacheKey = [...cacheStore.keys()].find(url => url.includes('cache-unavailable-test'))!
+    expect((cacheStore.get(cacheKey) as { count: number }).count).toBe(1)
+    const putsBefore = cachePuts.length
     quotaCacheUnavailable.active = true
     try {
-      expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/unavailable', { ip: 'x' }, { max: 5, ttlSeconds: 60 })).toBe(false)
+      expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/unavailable', params, { max: 30, ttlSeconds: 60 }, start + 1000)).toBe(true)
+      expect(cachePuts.length).toBe(putsBefore)
+      expect((cacheStore.get(cacheKey) as { count: number }).count).toBe(1)
     }
     finally {
       quotaCacheUnavailable.active = false
     }
+  })
+
+  it('rate limits identical repeat submissions in the edge cache counter', async () => {
+    const identity = { userId: null, orgId: null, apikeyId: null }
+    const ctx = fakeContext({ 'cf-connecting-ip': '203.0.113.9' })
+    const results: boolean[] = []
+    for (let i = 0; i < 31; i++)
+      results.push(await isDocFeedbackRateLimited(ctx, identity))
+    expect(results.slice(0, 30).every(limited => !limited)).toBe(true)
+    expect(results[30]).toBe(true)
   })
 
   it('rate limits anonymous callers with an unknown client IP in a shared bucket', async () => {

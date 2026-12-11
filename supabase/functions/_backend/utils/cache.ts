@@ -13,6 +13,9 @@ type CacheLike = Cache & { default?: Cache, open?: (cacheName: string) => Promis
 
 const TIMEOUT = Symbol('cache-timeout')
 
+/** Returned by {@link CacheHelper.matchJsonForQuota} when the cache cannot be read in time. */
+export const CACHE_QUOTA_READ_UNAVAILABLE = Symbol('cache-quota-read-unavailable')
+
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | typeof TIMEOUT> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -88,6 +91,27 @@ export class CacheHelper {
     if (result === TIMEOUT)
       return null
     return result
+  }
+
+  /**
+   * Quota counters: distinguish a miss from timeout / error / missing Cache API.
+   * Callers should fail closed (treat as over limit) when unavailable.
+   */
+  async matchJsonForQuota<T>(key: Request, options?: { timeoutMs?: number }): Promise<T | null | typeof CACHE_QUOTA_READ_UNAVAILABLE> {
+    const timeoutMs = options?.timeoutMs ?? CACHE_MATCH_TIMEOUT_MS
+    try {
+      const cache = await this.ensureCache()
+      if (!cache)
+        return CACHE_QUOTA_READ_UNAVAILABLE
+      const result = await withTimeout(this.matchJsonUnbound<T>(key), timeoutMs)
+      if (result === TIMEOUT)
+        return CACHE_QUOTA_READ_UNAVAILABLE
+      return result
+    }
+    catch (error) {
+      this.logCacheError('Error reading quota cache', error)
+      return CACHE_QUOTA_READ_UNAVAILABLE
+    }
   }
 
   private async matchJsonUnbound<T>(key: Request): Promise<T | null> {

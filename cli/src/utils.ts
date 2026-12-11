@@ -997,10 +997,16 @@ const remoteConfigInFlight = new Map<string, Promise<Partial<CapgoConfig>>>()
  * Send the caller's key, or the saved key only to Capgo cloud: a saved key must
  * never reach a self-hosted or test backend it was not issued for.
  */
-function configProbeKey(host: string, apikey?: string): string | undefined {
-  if (apikey)
-    return apikey
-  return host === defaultApiHost || host === defaultFileHost ? findSavedKeySilent() : undefined
+function configProbeKey(host: string, apikey?: string, userConfirmedHost?: string): string | undefined {
+  const normalizedHost = host.replace(/\/+$/, '')
+  if (apikey) {
+    if (userConfirmedHost && normalizeCapgoApiHost(userConfirmedHost) === normalizedHost)
+      return apikey
+    if (isCapgoCloudApiHost(normalizedHost))
+      return apikey
+    return undefined
+  }
+  return normalizedHost === defaultApiHost || normalizedHost === defaultFileHost ? findSavedKeySilent() : undefined
 }
 
 export async function getRemoteConfig(
@@ -1057,7 +1063,7 @@ export async function getRemoteConfig(
     let timer: ReturnType<typeof setTimeout> | undefined
     let activeResponse: Response | undefined
     try {
-      const key = configProbeKey(host, apikey)
+      const key = configProbeKey(host, apikey, explicitApiHost)
       const fetchAndParse = async (): Promise<Partial<CapgoConfig>> => {
         const response = await fetch(`${host}/private/config`, {
           ...(effectiveSignal ? { signal: effectiveSignal } : {}),
