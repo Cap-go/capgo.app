@@ -94,6 +94,18 @@ async function deliverAuthEmail(
   }
 }
 
+async function deliverAuthEmails(
+  c: Context<MiddlewareKeyVariables>,
+  messages: Array<{ email: string, action: string, content: ReturnType<typeof renderAuthEmail> }>,
+) {
+  const results = await Promise.allSettled(
+    messages.map(({ email, action, content }) => deliverAuthEmail(c, email, action, content)),
+  )
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+  if (failed)
+    throw failed.reason
+}
+
 app.post('/', middlewareAPISecret, async (c) => {
   const body = await parseBody<GoTrueSendEmailEvent & { invoice_delivery_id?: unknown, org_invitation_id?: unknown, org_invitation_bento_sync?: unknown }>(c)
   if (body && typeof body === 'object' && Object.hasOwn(body, 'org_invitation_bento_sync'))
@@ -135,8 +147,7 @@ app.post('/', middlewareAPISecret, async (c) => {
     return { email, action: payload.email_action_type, content }
   })
 
-  for (const { email, action, content } of messages)
-    await deliverAuthEmail(c, email, action, content)
+  await deliverAuthEmails(c, messages)
 
   return c.json(BRES)
 })
