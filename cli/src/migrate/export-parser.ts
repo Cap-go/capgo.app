@@ -147,17 +147,23 @@ function addNativeConfig(acc: Accumulator, item: unknown, fallbackAppId?: string
   const rec = asRecord(item)
   if (!rec)
     return
-  const name = asNonEmptyString(rec.name) ?? asNonEmptyString(rec.id)
+  const recordId = asNonEmptyString(rec.id)
+    ?? (typeof rec.id === 'number' && Number.isFinite(rec.id) ? String(rec.id) : undefined)
+  const name = asNonEmptyString(rec.name) ?? recordId
   if (!name)
     return
   const appId = asNonEmptyString(rec.app_id) ?? asNonEmptyString(rec.appId) ?? fallbackAppId
-  const key = `${appId ?? ''}:${name}`
+  const bundleId = asNonEmptyString(rec.bundle_id) ?? asNonEmptyString(rec.bundleId) ?? asNonEmptyString(rec.package_name)
+  const platform = asNonEmptyString(rec.platform)
+  const key = recordId
+    ? `id:${appId ?? ''}:${recordId}`
+    : `name:${appId ?? ''}:${name}:${(platform ?? '').toLowerCase()}:${(bundleId ?? '').toLowerCase()}`
   if (!acc.nativeConfigsByKey.has(key)) {
     acc.nativeConfigsByKey.set(key, {
       name,
       appId,
-      bundleId: asNonEmptyString(rec.bundle_id) ?? asNonEmptyString(rec.bundleId) ?? asNonEmptyString(rec.package_name),
-      platform: asNonEmptyString(rec.platform),
+      bundleId,
+      platform,
     })
   }
 }

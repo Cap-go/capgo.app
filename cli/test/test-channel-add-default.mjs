@@ -167,6 +167,15 @@ try {
   assert.equal(channelPosts.length, 1)
   assert.equal(channelPosts[0].create_only, true)
 
+  // SDK addChannel validates options with addChannelOptionsSchema before making network calls.
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  const sdkInvalidCreateOnly = await sdk.addChannel({ channelId: 'gamma', appId, createOnly: 'false' })
+  assert.equal(sdkInvalidCreateOnly.success, false)
+  assert.match(sdkInvalidCreateOnly.error ?? '', /boolean/i)
+  assert.equal(preflightPermissions.length, 0)
+  assert.equal(channelPosts.length, 0)
+
   console.log('✅ channel add --default permission tests passed')
 }
 finally {

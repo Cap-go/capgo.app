@@ -1,6 +1,7 @@
-import { existsSync, statSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { intro, log, outro } from '@clack/prompts'
 import { getActiveChannels } from '../api/channels'
@@ -9,7 +10,7 @@ import { addChannelInternal } from '../channel/add'
 import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import type { MigrateAppflowOptions } from '../schemas/migrate'
 import { parseSchema } from '../schemas/schema_validation'
-import { findSavedKey, findSavedKeySilent, formatError, getExplicitCapgoApiHostOverride, getRemoteConfig, resolveLocalApiHostFromValues } from '../utils'
+import { findSavedKey, findSavedKeySilent, formatError, getExplicitCapgoApiHostOverride, getRemoteConfig, isCapgoCloudApiHost, resolveLocalApiHostFromValues } from '../utils'
 import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
 import { parseAppflowExport } from './export-parser'
 import { buildAppflowMigrationPlan, redactSensitiveConfigText, redactSensitiveObject } from './plan'
@@ -20,13 +21,15 @@ import type {
 
 export interface MigrateAppflowDeps {
   addChannel?: typeof addChannelInternal
-  listChannels?: (appId: string, options: { apikey: string, apiHost?: string }) => Promise<Array<{ name: string }>>
+  listChannels?: (appId: string, options: { apikey: string, apiHost?: string, signal?: AbortSignal, timeoutMs?: number }) => Promise<Array<{ name: string }>>
   findSavedKey?: (quiet?: boolean) => string | undefined
   checkRemoteConfig?: (options: { silent: boolean, apikey?: string, apiHost?: string, timeoutMs?: number }) => Promise<unknown>
   remoteConfigTimeoutMs?: number
+  listChannelsTimeoutMs?: number
 }
 
 const DEFAULT_REMOTE_CONFIG_TIMEOUT_MS = 10_000
+const DEFAULT_LIST_CHANNELS_TIMEOUT_MS = 15_000
 
 const ALLOWED_REPORT_CORDOVA_VARIABLES = new Set([
   'APP_ID',
@@ -79,18 +82,106 @@ function sanitizeCordovaPluginVariables(variables: Record<string, string>): Reco
   return sanitized
 }
 
+function isPathInsideRoot(root: string, candidate: string): boolean {
+  const realRoot = realpathSync(root)
+  const realCandidate = realpathSync(candidate)
+  const rel = relative(realRoot, realCandidate)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+
+function readSafeProjectLocalKey(projectDir: string): string | undefined {
+  const localKeyPath = join(projectDir, '.capgo')
+  if (!existsSync(localKeyPath))
+    return undefined
+  try {
+    const lstat = lstatSync(localKeyPath)
+    if (lstat.isSymbolicLink() && !isPathInsideRoot(projectDir, localKeyPath))
+      return undefined
+    if (!statSync(localKeyPath).isFile() || !isPathInsideRoot(projectDir, localKeyPath))
+      return undefined
+    const globalKeyPath = join(homedir(), '.capgo')
+    if (existsSync(globalKeyPath) && realpathSync(localKeyPath) === realpathSync(globalKeyPath))
+      return undefined
+    const value = readFileSync(localKeyPath, 'utf8').trim()
+    return value || undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
+async function verifyConfigSnapshotUnchanged(
+  projectDir: string,
+  configFilePath: string,
+  expectedContent: string,
+): Promise<string | undefined> {
+  const fileLabel = basename(configFilePath)
+  try {
+    if (!existsSync(configFilePath))
+      return `${fileLabel} was removed while preparing the migration. Re-run migrate appflow to inspect the current project state and retry.`
+    const lstat = lstatSync(configFilePath)
+    if (lstat.isSymbolicLink() && !isPathInsideRoot(projectDir, configFilePath))
+      return `${fileLabel} changed into an unsafe symlink outside the project directory while preparing the migration. Refusing to write.`
+    if (!statSync(configFilePath).isFile() || !isPathInsideRoot(projectDir, configFilePath))
+      return `${fileLabel} is no longer a regular file inside the project directory. Refusing to write.`
+    const currentContent = await readFile(configFilePath, 'utf8')
+    if (currentContent !== expectedContent)
+      return `${fileLabel} changed on disk while preparing the migration. Re-run migrate appflow to inspect the updated file and retry.`
+    return undefined
+  }
+  catch {
+    return `Could not verify ${fileLabel} on disk before applying changes. Re-run migrate appflow and retry.`
+  }
+}
+
+async function listChannelsWithDeadline(
+  listChannelsFn: (appId: string, options: { apikey: string, apiHost?: string, signal?: AbortSignal, timeoutMs?: number }) => Promise<Array<{ name: string }>>,
+  appId: string,
+  options: { apikey: string, apiHost?: string, timeoutMs: number },
+): Promise<Array<{ name: string }>> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let rejectTimeout: ((error: Error) => void) | undefined
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    rejectTimeout = reject
+  })
+
+  timer = setTimeout(() => {
+    const timeoutError = new Error(`Timed out listing existing Capgo channels after ${options.timeoutMs}ms`)
+    controller.abort(timeoutError)
+    rejectTimeout?.(timeoutError)
+  }, options.timeoutMs)
+
+  try {
+    const requestPromise = listChannelsFn(appId, {
+      apikey: options.apikey,
+      apiHost: options.apiHost,
+      signal: controller.signal,
+      timeoutMs: options.timeoutMs,
+    })
+    // Prevent unhandled rejection if the underlying request rejects after timeout wins the race.
+    requestPromise.catch(() => {})
+    return await Promise.race([requestPromise, timeoutPromise])
+  }
+  finally {
+    if (timer)
+      clearTimeout(timer)
+  }
+}
+
 function sanitizeResultForReport(result: MigrateAppflowResult): MigrateAppflowResult {
   const { originalContent: _orig, updatedContent: _upd, ...restPatch } = result.plan.configPatch
-  const sanitizedExistingUpdater = result.plan.detected.existingCapgoUpdaterConfig
-    ? redactSensitiveObject(result.plan.detected.existingCapgoUpdaterConfig) as Record<string, unknown>
+  const { configFileContent: _configContent, ...restDetected } = result.plan.detected
+  const sanitizedExistingUpdater = restDetected.existingCapgoUpdaterConfig
+    ? redactSensitiveObject(restDetected.existingCapgoUpdaterConfig) as Record<string, unknown>
     : undefined
   return {
     ...result,
     plan: {
       ...result.plan,
       detected: {
-        ...result.plan.detected,
-        cordovaPluginVariables: sanitizeCordovaPluginVariables(result.plan.detected.cordovaPluginVariables),
+        ...restDetected,
+        cordovaPluginVariables: sanitizeCordovaPluginVariables(restDetected.cordovaPluginVariables),
         ...(sanitizedExistingUpdater ? { existingCapgoUpdaterConfig: sanitizedExistingUpdater } : {}),
       },
       configPatch: {
@@ -149,8 +240,22 @@ export async function runMigrateAppflow(
 
     let configWritten = false
     let configWrittenPath: string | undefined
+    let applyError = unresolvedApiHostError
 
-    if (mode === 'apply' && !unresolvedApiHostError && plan.configPatch.canAutoApply && plan.configPatch.targetPath && plan.configPatch.updatedContent) {
+    // Verify that the inspected capacitor.config.* snapshot has not changed on disk
+    // (e.g. while the remote-config probe was in flight) before applying any local
+    // write or creating channels derived from that snapshot.
+    if (mode === 'apply' && !applyError && detected.configFilePath && detected.configFileContent !== undefined) {
+      const snapshotError = await verifyConfigSnapshotUnchanged(
+        projectDir,
+        detected.configFilePath,
+        detected.configFileContent,
+      )
+      if (snapshotError)
+        applyError = snapshotError
+    }
+
+    if (mode === 'apply' && !applyError && plan.configPatch.canAutoApply && plan.configPatch.targetPath && plan.configPatch.updatedContent) {
       if (plan.configPatch.updatedContent !== plan.configPatch.originalContent) {
         await writeFile(plan.configPatch.targetPath, plan.configPatch.updatedContent, 'utf8')
         configWritten = true
@@ -169,12 +274,12 @@ export async function runMigrateAppflow(
           })
         }
       }
-      else if (unresolvedApiHostError) {
+      else if (applyError) {
         for (const channel of plan.channels) {
           channelResults.push({
             channel,
             status: 'failed',
-            reason: unresolvedApiHostError,
+            reason: applyError,
           })
         }
       }
@@ -190,13 +295,27 @@ export async function runMigrateAppflow(
         }
       }
       else {
-        const apikey = parsedOptions.apikey || (deps.findSavedKey ?? defaultLookupSavedKey)(Boolean(parsedOptions.json))
+        // Keep unscoped ambient credentials (~/.capgo, CAPGO_TOKEN) bound to trusted
+        // origins: allow normal saved-key lookup for Capgo Cloud or an operator-confirmed
+        // --api-host / CAPGO_API_HOST, but never send ambient credentials to a custom
+        // origin derived solely from untrusted project config (capacitor.config localApi).
+        const isCustomProjectOrigin = Boolean(
+          resolvedApiHost
+          && !explicitApiHost
+          && !isCapgoCloudApiHost(resolvedApiHost),
+        )
+        const apikey = isCustomProjectOrigin
+          ? (parsedOptions.apikey?.trim() || readSafeProjectLocalKey(projectDir))
+          : (parsedOptions.apikey?.trim() || (deps.findSavedKey ?? defaultLookupSavedKey)(Boolean(parsedOptions.json)))
         if (!apikey) {
+          const missingKeyReason = isCustomProjectOrigin
+            ? `refused to send ambient saved credentials (~/.capgo or CAPGO_TOKEN) to custom API host ${resolvedApiHost} from capacitor.config (pass --apikey, save a project-local .capgo key, or confirm the host with --api-host / CAPGO_API_HOST)`
+            : 'not logged in (run `npx @capgo/cli@latest login` or pass --apikey)'
           for (const channel of plan.channels) {
             channelResults.push({
               channel,
-              status: 'skipped',
-              reason: 'not logged in (run `npx @capgo/cli@latest login` or pass --apikey)',
+              status: isCustomProjectOrigin ? 'failed' : 'skipped',
+              reason: missingKeyReason,
             })
           }
         }
@@ -210,17 +329,25 @@ export async function runMigrateAppflow(
           }
         }
         else {
+          const listChannelsTimeoutMs = deps.listChannelsTimeoutMs ?? DEFAULT_LIST_CHANNELS_TIMEOUT_MS
           const listChannelsFn = deps.listChannels
-            ?? ((appId: string, opts: { apikey: string, apiHost?: string }) =>
-              getActiveChannels({ apikey: opts.apikey, apiHost: opts.apiHost, silent: true }, appId))
+            ?? ((appId: string, opts: { apikey: string, apiHost?: string, signal?: AbortSignal, timeoutMs?: number }) =>
+              getActiveChannels({
+                apikey: opts.apikey,
+                apiHost: opts.apiHost,
+                silent: true,
+                signal: opts.signal,
+                timeoutMs: opts.timeoutMs,
+              }, appId))
           const createChannelFn = deps.addChannel ?? addChannelInternal
 
           let existingChannelNames: Set<string> | undefined
           let listChannelsError: string | undefined
           try {
-            const existingChannels = await listChannelsFn(plan.capgoAppId, {
+            const existingChannels = await listChannelsWithDeadline(listChannelsFn, plan.capgoAppId, {
               apikey,
               apiHost: resolvedApiHost,
+              timeoutMs: listChannelsTimeoutMs,
             })
             existingChannelNames = new Set(existingChannels.map(ch => ch.name))
           }
@@ -286,7 +413,7 @@ export async function runMigrateAppflow(
       configWritten,
       configWrittenPath,
       channelResults,
-      ...(unresolvedApiHostError ? { applyError: unresolvedApiHostError } : {}),
+      ...(applyError ? { applyError } : {}),
     })
   }
 

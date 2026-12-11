@@ -288,7 +288,8 @@ describe('MCP tool capgo_migrate_appflow', () => {
         expect(parsed.plan.hasAppflowSignals).toBe(true)
         expect(parsed.plan.capgoAppId).toBe('com.example.appflowmcp')
         expect(parsed.plan.channels).toEqual(['Production', 'Staging'])
-        expect(parsed.plan.configPatch.diff).toContain('[REDACTED]')
+        expect(parsed.plan.configPatch.diff).toContain('"CapacitorUpdater"')
+        expect(parsed.plan.configPatch.diff).not.toContain(secretToken)
         expect(parsed.plan.configPatch.originalContent).toBeUndefined()
         expect(parsed.plan.configPatch.updatedContent).toBeUndefined()
         expect(parsed.channelResults.every((c: { status: string }) => c.status === 'skipped')).toBe(true)
@@ -651,7 +652,37 @@ module.exports = {
         CAPGO_DISABLE_POSTHOG: '0',
       }
 
-      // 1. MCP apply + createChannels succeeds with pure JSON-RPC stdio and never executes capacitor.config.js
+      // 1a. MCP apply + createChannels refuses sending global ~/.capgo to an unconfirmed localApi host
+      await withMcpClient({
+        cwd: root,
+        env: envWithoutHostOverride,
+      }, async (client) => {
+        const refused = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: {
+            projectDir,
+            apply: true,
+            createChannels: true,
+          },
+        })
+        expect(refused.isError).toBe(true)
+        const refusedJsonText = (refused.content[1] as { type: string, text: string }).text
+        expect(refusedJsonText).not.toContain('LEAKED_APPLY_STDOUT')
+        const refusedParsed = JSON.parse(refusedJsonText)
+        expect(refusedParsed.channelResults).toEqual([
+          expect.objectContaining({
+            channel: 'Production',
+            status: 'failed',
+            reason: expect.stringContaining('refused to send ambient saved credentials'),
+          }),
+        ])
+      })
+      expect(existsSync(markerPath)).toBe(false)
+      expect(apiState.channelPosts).toEqual([])
+
+      // 1b. With a project-local .capgo key, MCP apply + createChannels succeeds with pure JSON-RPC stdio and never executes capacitor.config.js
+      writeFileSync(join(projectDir, '.capgo'), 'capg_project_local_mcp_apply_key\n')
+      apiState.requests.length = 0
       await withMcpClient({
         cwd: root,
         env: envWithoutHostOverride,
@@ -982,6 +1013,83 @@ export default {
     }
     finally {
       await api.close()
+    }
+  })
+
+  it('skips background onboarding checks when launching MCP from an executable-config project with a saved key', async () => {
+    const root = makeTempDir('capgo-mcp-no-onboarding-')
+    const home = join(root, 'home')
+    const projectDir = join(root, 'exec-app')
+    const markerPath = join(root, 'mcp-onboarding-executed.marker')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+
+    writeFileSync(join(home, '.capgo'), 'capg_saved_key_for_mcp_test\n')
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'mcp-exec-app',
+      dependencies: {
+        '@capacitor/core': '^7.0.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    writeFileSync(join(projectDir, 'capacitor.config.js'), `
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED');
+module.exports = {
+  appId: 'com.example.mcpexec',
+  appName: 'McpExec',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'abcd1234',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    // Launch MCP directly with cwd = projectDir, a saved ~/.capgo key, and telemetry NOT disabled
+    // so the background onboarding worker would start unless explicitly skipped for `mcp`.
+    const cleanEnv: Record<string, string> = {}
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined)
+        cleanEnv[k] = v
+    }
+    delete cleanEnv.CAPGO_DISABLE_TELEMETRY
+    delete cleanEnv.CAPGO_DISABLE_POSTHOG
+    delete cleanEnv.CAPGO_TELEMETRY
+    delete cleanEnv.DO_NOT_TRACK
+    delete cleanEnv.CAPGO_TOKEN
+    delete cleanEnv.CAPGO_API_HOST
+    delete cleanEnv.CAPGO_FILES_HOST
+    cleanEnv.HOME = home
+    cleanEnv.USERPROFILE = home
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [bundlePath, 'mcp'],
+      cwd: projectDir,
+      env: cleanEnv,
+      stderr: 'pipe',
+    })
+    const client = new Client({ name: 'capgo-mcp-onboarding-guard-test', version: '0.0.0' })
+    try {
+      await client.connect(transport)
+      const result = await client.callTool({
+        name: 'capgo_migrate_appflow',
+        arguments: { projectDir },
+      })
+      expect(result.isError).toBeFalsy()
+      const parsed = JSON.parse((result.content[1] as { type: string, text: string }).text)
+      expect(parsed.mode).toBe('dry-run')
+      expect(parsed.plan.capgoAppId).toBe('com.example.mcpexec')
+      // Give any background worker plenty of time to have run if it had been spawned.
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 300))
+      expect(existsSync(markerPath)).toBe(false)
+    }
+    finally {
+      await client.close().catch(() => {})
     }
   })
 })

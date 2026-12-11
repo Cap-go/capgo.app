@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
+import { getActiveChannels } from '../src/api/channels'
 import { assertMinCliVersion } from '../src/api/min-cli-version'
 import { withCwd } from '../src/build/cwd'
 import { loadConfigTarget } from '../src/config'
@@ -14,6 +15,7 @@ import { mcpMigrateAppflowInputSchema } from '../src/mcp/tool-schemas'
 import { migrateAppflowOptionsSchema } from '../src/schemas/migrate'
 import { detectAppflowProject, extractStaticCapacitorConfig, stripXmlComments } from '../src/migrate/detect'
 import { parseAppflowExport } from '../src/migrate/export-parser'
+import { buildAppflowMigrationPlan } from '../src/migrate/plan'
 import { decodeJsStringLiteralBody, maskTsJsCommentsPreserveStrings } from '../src/migrate/ts-scanner'
 
 const offlineDeps = { checkRemoteConfig: async () => {} }
@@ -3254,10 +3256,33 @@ module.exports = {
       expect(applyParsed.plan.capgoAppId).toBe('com.example.applystatic')
       expect(requests.some(r => r.path === '/private/config')).toBe(true)
 
-      // 2. --apply --create-channels --json must also keep capacitor.config.js unexecuted
+      // 2a. --apply --create-channels --json must refuse sending ~/.capgo to an unconfirmed localApi host
+      requests.length = 0
+      const refusedProc = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+      )
+      const [refusedExit, refusedStdout] = await Promise.all([
+        refusedProc.exited,
+        new Response(refusedProc.stdout).text(),
+      ])
+      expect(refusedExit).toBe(1)
+      expect(refusedStdout).not.toContain('LEAKED_APPLY_STDOUT')
+      expect(existsSync(markerPath)).toBe(false)
+      const refusedParsed = JSON.parse(refusedStdout)
+      expect(refusedParsed.channelResults).toEqual([
+        expect.objectContaining({
+          channel: 'Production',
+          status: 'failed',
+          reason: expect.stringContaining('refused to send ambient saved credentials'),
+        }),
+      ])
+      expect(requests.some(r => r.path === '/channel')).toBe(false)
+
+      // 2b. With explicit --apikey, --apply --create-channels --json creates channels while keeping capacitor.config.js unexecuted
       requests.length = 0
       const createProc = Bun.spawn(
-        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--apikey', 'capg_explicit_apply_static_key', '--json'],
         { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
       )
       const [createExit, createStdout, createStderr] = await Promise.all([
@@ -4269,5 +4294,666 @@ export default {
     finally {
       await server.stop(true)
     }
+  })
+
+  it('builds CLI before standalone test:mcp-migrate-appflow and uses non-rebuilding variant in test:suite', async () => {
+    const pkgPath = join(import.meta.dir, '..', 'package.json')
+    const pkg = JSON.parse(await readFile(pkgPath, 'utf8')) as { scripts: Record<string, string> }
+    expect(pkg.scripts['test:mcp-migrate-appflow']).toContain('bun run build')
+    expect(pkg.scripts['test:mcp-migrate-appflow']).toContain('test/test-mcp-migrate-appflow.test.ts')
+    expect(pkg.scripts['test:mcp-migrate-appflow:run']).not.toContain('bun run build')
+    expect(pkg.scripts['test:mcp-migrate-appflow:run']).toContain('test/test-mcp-migrate-appflow.test.ts')
+    expect(pkg.scripts['test:suite']).toContain('bun run test:mcp-migrate-appflow:run')
+    expect(pkg.scripts['test:suite']).not.toMatch(/bun run test:mcp-migrate-appflow(?:\s|$)/)
+  })
+
+  it('refuses --apply write and channel creation when capacitor.config.json changes during remote-config check', async () => {
+    const dir = await makeTempDir('capgo-migrate-snapshot-')
+    const configPath = join(dir, 'capacitor.config.json')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'snapshot-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const initialConfig = JSON.stringify({
+      appId: 'com.example.snapshot',
+      appName: 'Snapshot',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'snap1234', channel: 'Production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2)
+    await writeFile(configPath, initialConfig)
+
+    const updatedExternally = JSON.stringify({
+      appId: 'com.example.snapshot',
+      appName: 'Snapshot',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'snap1234', channel: 'Staging', autoUpdateMethod: 'background' },
+      },
+    }, null, 2)
+
+    let createdCount = 0
+    const result = await runMigrateAppflow(
+      { dir, apply: true, createChannels: true, apikey: 'capg_test' },
+      {
+        checkRemoteConfig: async () => {
+          // Simulate an editor saving a different channel while the version check is pending.
+          await writeFile(configPath, updatedExternally)
+        },
+        listChannels: async () => [],
+        addChannel: (async () => {
+          createdCount += 1
+          return { name: 'Production', outcome: 'created' as const }
+        }) as never,
+      },
+    )
+
+    expect(result.configWritten).toBe(false)
+    expect(result.applyError).toContain('changed on disk')
+    expect(hasMigrateAppflowApplyFailure(result)).toBe(true)
+    expect(createdCount).toBe(0)
+    expect(result.channelResults).toEqual([
+      expect.objectContaining({ channel: 'Production', status: 'failed', reason: expect.stringContaining('changed on disk') }),
+    ])
+    // The externally saved file must remain untouched on disk.
+    expect(await readFile(configPath, 'utf8')).toBe(updatedExternally)
+    // Raw snapshot content must be stripped from the sanitized report.
+    expect((result.plan.detected as unknown as Record<string, unknown>).configFileContent).toBeUndefined()
+  })
+
+  it('never sends unscoped ambient credentials (~/.capgo or CAPGO_TOKEN) to custom project localApi origins', async () => {
+    const dir = await makeTempDir('capgo-migrate-custom-origin-')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'custom-origin-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.customorigin',
+      appName: 'CustomOrigin',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'cust1234', channel: 'Production', autoUpdateMethod: 'background' },
+        CapacitorUpdater: { localApi: 'https://custom-capgo.example.com' },
+      },
+    }, null, 2))
+
+    const prevToken = process.env.CAPGO_TOKEN
+    process.env.CAPGO_TOKEN = 'capg_ambient_cloud_token'
+    try {
+      const seenKeys: Array<{ apikey: string, apiHost?: string }> = []
+      let savedKeyLookedUp = false
+
+      // 1. Custom project localApi without --apikey, project .capgo, or --api-host must refuse ambient creds
+      const refused = await runMigrateAppflow(
+        { dir, apply: true, createChannels: true },
+        {
+          checkRemoteConfig: async () => {},
+          findSavedKey: () => {
+            savedKeyLookedUp = true
+            return 'capg_global_saved_key'
+          },
+          listChannels: async (_appId, opts) => {
+            seenKeys.push({ apikey: opts.apikey, apiHost: opts.apiHost })
+            return []
+          },
+          addChannel: (async () => ({ name: 'Production', outcome: 'created' as const })) as never,
+        },
+      )
+      expect(savedKeyLookedUp).toBe(false)
+      expect(seenKeys).toEqual([])
+      expect(refused.channelResults).toEqual([
+        expect.objectContaining({
+          channel: 'Production',
+          status: 'failed',
+          reason: expect.stringContaining('refused to send ambient saved credentials'),
+        }),
+      ])
+
+      // 2. Explicit --apikey succeeds against the custom project localApi
+      const withExplicitKey = await runMigrateAppflow(
+        { dir, apply: true, createChannels: true, apikey: 'capg_explicit_custom_key' },
+        {
+          checkRemoteConfig: async () => {},
+          findSavedKey: () => 'capg_global_saved_key',
+          listChannels: async (_appId, opts) => {
+            seenKeys.push({ apikey: opts.apikey, apiHost: opts.apiHost })
+            return []
+          },
+          addChannel: (async () => ({ name: 'Production', outcome: 'created' as const })) as never,
+        },
+      )
+      expect(seenKeys).toEqual([{ apikey: 'capg_explicit_custom_key', apiHost: 'https://custom-capgo.example.com' }])
+      expect(withExplicitKey.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'created' }),
+      ])
+
+      // 3. Project-local .capgo key inside projectDir succeeds for custom localApi
+      seenKeys.length = 0
+      await writeFile(join(dir, '.capgo'), 'capg_project_local_key\n')
+      const withLocalKey = await runMigrateAppflow(
+        { dir, apply: true, createChannels: true },
+        {
+          checkRemoteConfig: async () => {},
+          findSavedKey: () => 'capg_global_saved_key',
+          listChannels: async (_appId, opts) => {
+            seenKeys.push({ apikey: opts.apikey, apiHost: opts.apiHost })
+            return []
+          },
+          addChannel: (async () => ({ name: 'Production', outcome: 'created' as const })) as never,
+        },
+      )
+      expect(seenKeys).toEqual([{ apikey: 'capg_project_local_key', apiHost: 'https://custom-capgo.example.com' }])
+      expect(withLocalKey.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'created' }),
+      ])
+
+      // 4. Capgo Cloud preserves normal saved-key lookup
+      const cloudDir = await makeTempDir('capgo-migrate-cloud-origin-')
+      await writeFile(join(cloudDir, 'package.json'), JSON.stringify({
+        name: 'cloud-origin-app',
+        dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+      }))
+      await writeFile(join(cloudDir, 'capacitor.config.json'), JSON.stringify({
+        appId: 'com.example.cloudorigin',
+        appName: 'CloudOrigin',
+        webDir: 'dist',
+        plugins: {
+          LiveUpdates: { appId: 'cld12345', channel: 'Production', autoUpdateMethod: 'background' },
+        },
+      }, null, 2))
+      seenKeys.length = 0
+      const cloudResult = await runMigrateAppflow(
+        { dir: cloudDir, apply: true, createChannels: true },
+        {
+          checkRemoteConfig: async () => {},
+          findSavedKey: () => 'capg_global_cloud_key',
+          listChannels: async (_appId, opts) => {
+            seenKeys.push({ apikey: opts.apikey, apiHost: opts.apiHost })
+            return []
+          },
+          addChannel: (async () => ({ name: 'Production', outcome: 'created' as const })) as never,
+        },
+      )
+      expect(seenKeys).toEqual([{ apikey: 'capg_global_cloud_key', apiHost: 'https://api.capgo.app' }])
+      expect(cloudResult.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'created' }),
+      ])
+    }
+    finally {
+      if (prevToken === undefined)
+        delete process.env.CAPGO_TOKEN
+      else
+        process.env.CAPGO_TOKEN = prevToken
+    }
+  })
+
+  it('bounds channel listing with a deadline and rejects non-advancing pagination without creating channels', async () => {
+    const dir = await makeTempDir('capgo-migrate-bounded-list-')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'bounded-list-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.boundedlist',
+      appName: 'BoundedList',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'bnd12345', channel: 'Production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2))
+
+    // 1. Repeating full page (50 rows on every page) must fail immediately on page 1
+    let pageCalls = 0
+    const repeatedRows = Array.from({ length: 50 }, (_, idx) => ({
+      id: idx + 1,
+      name: `chan-${idx + 1}`,
+      public: true,
+    }))
+    const stallServer = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === '/channel' && req.method === 'GET') {
+          pageCalls += 1
+          return Response.json(repeatedRows)
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+    try {
+      await expect(
+        getActiveChannels({ apikey: 'capg_test', apiHost: stallServer.url.origin, silent: true }, 'com.example.boundedlist'),
+      ).rejects.toThrow(/pagination stalled/i)
+      expect(pageCalls).toBe(2)
+
+      let createdOnStall = 0
+      const stallResult = await runMigrateAppflow(
+        { dir, apply: true, createChannels: true, apikey: 'capg_test', apiHost: stallServer.url.origin },
+        {
+          checkRemoteConfig: async () => {},
+          addChannel: (async () => {
+            createdOnStall += 1
+            return { name: 'Production', outcome: 'created' as const }
+          }) as never,
+        },
+      )
+      expect(createdOnStall).toBe(0)
+      expect(stallResult.channelResults).toEqual([
+        expect.objectContaining({
+          channel: 'Production',
+          status: 'failed',
+          reason: expect.stringContaining('pagination stalled'),
+        }),
+      ])
+    }
+    finally {
+      await stallServer.stop(true)
+    }
+
+    // 2. Hanging listChannels must time out via listChannelsTimeoutMs and release withCwd
+    let signalAborted = false
+    let createdOnTimeout = 0
+    const timeoutResult = await runMigrateAppflow(
+      { dir, apply: true, createChannels: true, apikey: 'capg_test' },
+      {
+        checkRemoteConfig: async () => {},
+        listChannelsTimeoutMs: 80,
+        listChannels: async (_appId, opts) => new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => {
+            signalAborted = true
+            reject(opts.signal?.reason ?? new Error('aborted'))
+          })
+        }),
+        addChannel: (async () => {
+          createdOnTimeout += 1
+          return { name: 'Production', outcome: 'created' as const }
+        }) as never,
+      },
+    )
+    expect(signalAborted).toBe(true)
+    expect(createdOnTimeout).toBe(0)
+    expect(timeoutResult.channelResults).toEqual([
+      expect.objectContaining({
+        channel: 'Production',
+        status: 'failed',
+        reason: expect.stringContaining('Timed out listing existing Capgo channels'),
+      }),
+    ])
+    // Verify withCwd queue is released immediately after timeout.
+    const nextCwd = await withCwd(dir, async () => process.cwd())
+    expect(nextCwd).toBeTruthy()
+  })
+
+  it('resolves hoisted workspace @capacitor/core before falling back to @capacitor/cli', async () => {
+    const workspace = await makeTempDir('capgo-migrate-hoisted-cap-')
+    const appDir = join(workspace, 'apps', 'mobile')
+    await mkdir(join(workspace, 'node_modules', '@capacitor', 'core'), { recursive: true })
+    await mkdir(appDir, { recursive: true })
+
+    await writeFile(
+      join(workspace, 'node_modules', '@capacitor', 'core', 'package.json'),
+      JSON.stringify({ name: '@capacitor/core', version: '7.4.0' }),
+    )
+    await writeFile(join(appDir, 'package.json'), JSON.stringify({
+      name: 'monorepo-mobile',
+      dependencies: {
+        '@capacitor/core': '^7.0.0 || ^8.0.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+      devDependencies: {
+        '@capacitor/cli': '^8.0.0',
+      },
+    }))
+
+    const detected = await detectAppflowProject(appDir)
+    expect(detected.capacitorMajor).toBe(7)
+    expect(detected.capacitorVersion).toBe('7.4.0')
+
+    const plan = await buildAppflowMigrationPlan({ detected })
+    const installStep = plan.checklist.find(step => step.command?.includes('@capgo/capacitor-updater'))
+    expect(installStep?.command).toContain('@capgo/capacitor-updater@^7.0.0')
+
+    // Unrelated ancestor @capacitor/core outside declared semver range must not be selected.
+    const mismatchedRoot = await makeTempDir('capgo-migrate-hoisted-mismatch-')
+    const childDir = join(mismatchedRoot, 'packages', 'app')
+    await mkdir(join(mismatchedRoot, 'node_modules', '@capacitor', 'core'), { recursive: true })
+    await mkdir(childDir, { recursive: true })
+    await writeFile(
+      join(mismatchedRoot, 'node_modules', '@capacitor', 'core', 'package.json'),
+      JSON.stringify({ name: '@capacitor/core', version: '6.2.0' }),
+    )
+    await writeFile(join(childDir, 'package.json'), JSON.stringify({
+      name: 'mismatch-mobile',
+      dependencies: {
+        '@capacitor/core': '^7.0.0 || ^8.0.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+      devDependencies: {
+        '@capacitor/cli': '^8.0.0',
+      },
+    }))
+    const mismatchedDetected = await detectAppflowProject(childDir)
+    expect(mismatchedDetected.capacitorMajor).toBe(8)
+  })
+
+  it('falls back to IonicDeploy when LiveUpdates is statically null but not when unresolved', () => {
+    const withNullPrimary = extractStaticCapacitorConfig(`
+      export default {
+        appId: 'com.example.nullalias',
+        plugins: {
+          LiveUpdates: null,
+          IonicDeploy: {
+            appId: 'dep12345',
+            channel: 'qa',
+          },
+        },
+      };
+    `)
+    expect(withNullPrimary.liveUpdates).toEqual({
+      appId: 'dep12345',
+      channel: 'qa',
+    })
+
+    const withDynamicPrimary = extractStaticCapacitorConfig(`
+      export default {
+        appId: 'com.example.dynalias',
+        plugins: {
+          LiveUpdates: getLiveUpdatesConfig(),
+          IonicDeploy: {
+            appId: 'dep12345',
+            channel: 'qa',
+          },
+        },
+      };
+    `)
+    expect(withDynamicPrimary.liveUpdates).toBeUndefined()
+  })
+
+  it('retains same-named iOS and Android native configs with distinct bundle IDs or record IDs in export parser', async () => {
+    const dir = await makeTempDir('capgo-migrate-native-dedup-')
+    const exportPath = join(dir, 'export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [
+        { id: 'app-one', name: 'One', channels: ['OneChan'] },
+        { id: 'app-two', name: 'Two', channels: ['TwoChan'] },
+      ],
+      native_configs: [
+        { app_id: 'app-one', name: 'Production', platform: 'ios', bundle_id: 'com.example.one.ios' },
+        { app_id: 'app-one', name: 'Production', platform: 'android', bundle_id: 'com.example.one.android' },
+        // Exact duplicate collapses
+        { app_id: 'app-one', name: 'Production', platform: 'android', bundle_id: 'com.example.one.android' },
+        // Distinct stable record IDs with same name both retained
+        { id: 'nc-1', app_id: 'app-two', name: 'Production', platform: 'ios', bundle_id: 'com.example.two.ios' },
+        { id: 'nc-2', app_id: 'app-two', name: 'Production', platform: 'android', bundle_id: 'com.example.two.android' },
+        { id: 'nc-2', app_id: 'app-two', name: 'Production', platform: 'android', bundle_id: 'com.example.two.android' },
+      ],
+    }))
+
+    const parsed = await parseAppflowExport(exportPath)
+    expect(parsed.nativeConfigs).toHaveLength(4)
+    expect(parsed.nativeConfigs.map(c => c.bundleId)).toEqual([
+      'com.example.one.ios',
+      'com.example.one.android',
+      'com.example.two.ios',
+      'com.example.two.android',
+    ])
+
+    // Multi-app matching using the second (Android) retained native config finds app-one and its channel.
+    const appDir = join(dir, 'android-app')
+    await mkdir(appDir, { recursive: true })
+    await writeFile(join(appDir, 'package.json'), JSON.stringify({ name: 'android-app', dependencies: { '@capacitor/core': '^7.0.0' } }))
+    await writeFile(join(appDir, 'capacitor.config.json'), JSON.stringify({ appId: 'com.example.one.android' }))
+    const detected = await detectAppflowProject(appDir)
+    const plan = await buildAppflowMigrationPlan({ detected, exportData: parsed })
+    expect(plan.channels).toEqual(['OneChan'])
+  })
+
+  it('does not serialize raw existing values into updater conflict messages, configPatch.reason, or warnings', async () => {
+    const dir = await makeTempDir('capgo-migrate-conflict-redact-')
+    const secret = 'super_secret_nested_token_987654'
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'conflict-redact-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.redactconflict',
+      plugins: {
+        LiveUpdates: { appId: 'red12345', channel: 'Production', autoUpdateMethod: 'background' },
+        CapacitorUpdater: {
+          defaultChannel: { nestedSecret: secret, extra: 'raw-object' },
+          autoUpdate: { token: secret },
+        },
+      },
+    }, null, 2))
+
+    const result = await runMigrateAppflow({ dir }, offlineDeps)
+    expect(result.plan.configPatch.canAutoApply).toBe(false)
+    expect(result.plan.configPatch.reason).toContain('defaultChannel')
+    expect(result.plan.configPatch.reason).toContain('expected string')
+    expect(result.plan.configPatch.reason).not.toContain(secret)
+    expect(result.plan.configPatch.reason).not.toContain('nestedSecret')
+    expect(result.plan.warnings.join('\n')).not.toContain(secret)
+    expect(JSON.stringify(result)).not.toContain(secret)
+  })
+
+  it('indexes native bundle IDs once in O(N+M) for large multi-app exports and preserves ambiguity checks', async () => {
+    const dir = await makeTempDir('capgo-migrate-large-export-')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'large-app', dependencies: { '@capacitor/core': '^7.0.0' } }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({ appId: 'com.example.target2999' }))
+    const detected = await detectAppflowProject(dir)
+
+    const apps = Array.from({ length: 3000 }, (_, i) => ({
+      id: `app-${i}`,
+      name: `App ${i}`,
+      channels: [`chan-${i}`],
+    }))
+    const nativeConfigs = Array.from({ length: 3000 }, (_, i) => ({
+      name: 'Production',
+      appId: `app-${i}`,
+      platform: 'ios',
+      bundleId: `com.example.target${i}`,
+    }))
+    const exportData = {
+      sourcePath: join(dir, 'large.json'),
+      sourceType: 'json' as const,
+      apps,
+      channels: apps.map((a, i) => ({ name: `chan-${i}`, appId: a.id })),
+      environments: [],
+      nativeConfigs,
+      destinations: [],
+      warnings: [],
+    }
+
+    const plan = await buildAppflowMigrationPlan({ detected, exportData })
+    expect(plan.channels).toEqual(['chan-2999'])
+
+    // Duplicate bundle ID across two apps remains ambiguous.
+    nativeConfigs.push({
+      name: 'Production Duplicate',
+      appId: 'app-1',
+      platform: 'android',
+      bundleId: 'com.example.target2999',
+    })
+    const ambiguousPlan = await buildAppflowMigrationPlan({ detected, exportData })
+    expect(ambiguousPlan.channels).toEqual([])
+    expect(ambiguousPlan.warnings.some(w => w.includes('Multiple exported Appflow apps matched bundle ID'))).toBe(true)
+  })
+
+  it('checks local project identity before accepting a single-app export and allows explicit --app-id override', async () => {
+    const dir = await makeTempDir('capgo-migrate-single-identity-')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'alpha-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.alpha',
+      plugins: {
+        LiveUpdates: { appId: 'alpha111', channel: 'AlphaProd', autoUpdateMethod: 'background' },
+      },
+    }, null, 2))
+    const betaExportPath = join(dir, 'beta-export.json')
+    await writeFile(betaExportPath, JSON.stringify({
+      apps: [{ id: 'beta999', name: 'Beta', bundleId: 'com.example.beta', channels: ['BetaOnly'] }],
+    }))
+
+    // 1. Conflicting single-app export without --app-id skips Beta's channels
+    const conflicted = await runMigrateAppflow({ dir, export: betaExportPath }, offlineDeps)
+    expect(conflicted.plan.capgoAppId).toBe('com.example.alpha')
+    expect(conflicted.plan.channels).toEqual(['AlphaProd'])
+    expect(conflicted.plan.channels).not.toContain('BetaOnly')
+    expect(conflicted.plan.warnings.some(w => w.includes('does not match local project identity'))).toBe(true)
+
+    // 2. Explicit --app-id authorizes migrating across app IDs
+    const overridden = await runMigrateAppflow({ dir, export: betaExportPath, appId: 'beta999' }, offlineDeps)
+    expect(overridden.plan.channels).toContain('BetaOnly')
+
+    // 3. Matching single-app export is accepted (even when CapacitorUpdater.appId is already customized)
+    const alphaExportPath = join(dir, 'alpha-export.json')
+    await writeFile(alphaExportPath, JSON.stringify({
+      apps: [{ id: 'alpha111', name: 'Alpha', bundleId: 'com.example.alpha', channels: ['AlphaProd', 'AlphaQA'] }],
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.alpha',
+      plugins: {
+        LiveUpdates: { appId: 'alpha111', channel: 'AlphaProd', autoUpdateMethod: 'background' },
+        CapacitorUpdater: { appId: 'com.custom.capgo.alpha' },
+      },
+    }, null, 2))
+    const matched = await runMigrateAppflow({ dir, export: alphaExportPath }, offlineDeps)
+    expect(matched.plan.channels).toEqual(['AlphaProd', 'AlphaQA'])
+  })
+
+  it('preserves unrelated large JSON numbers byte-for-byte when inserting CapacitorUpdater into capacitor.config.json', async () => {
+    const dir = await makeTempDir('capgo-migrate-json-preserve-')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'json-preserve-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const rawJson = `{
+  "appId": "com.example.bigintjson",
+  "appName": "BigIntJson",
+  "webDir": "dist",
+  "plugins": {
+    "CustomPlugin": {
+      "snowflakeId": 9007199254740993,
+      "keepOrder": true
+    },
+    "LiveUpdates": {
+      "appId": "big12345",
+      "channel": "Production",
+      "autoUpdateMethod": "background"
+    }
+  }
+}
+`
+    const configPath = join(dir, 'capacitor.config.json')
+    await writeFile(configPath, rawJson)
+
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
+    expect(result.configWritten).toBe(true)
+    const after = await readFile(configPath, 'utf8')
+    expect(after).toContain('"snowflakeId": 9007199254740993')
+    expect(after).not.toContain('9007199254740992')
+    const parsedAfter = JSON.parse(after) as { plugins: { CapacitorUpdater: Record<string, unknown> } }
+    expect(parsedAfter.plugins.CapacitorUpdater.defaultChannel).toBe('Production')
+    expect(parsedAfter.plugins.CapacitorUpdater.autoUpdate).toBe(true)
+  })
+
+  it('recognizes regex literals after statement blocks while keeping division after object and call expressions', async () => {
+    const dir = await makeTempDir('capgo-migrate-block-regex-')
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'block-regex-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.ts'), `
+const debug = false;
+const text = '{hello}';
+if (debug) {} /[{]/.test(text);
+const ratio1 = ({ a: 1 }) / 2;
+const ratio2 = Number(4) / 2;
+
+export default {
+  appId: 'com.example.blockregex',
+  appName: 'BlockRegex',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'reg12345',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.hasUnresolvedApiHost).toBe(false)
+    expect(detected.appId).toBe('com.example.blockregex')
+    expect(detected.channel).toBe('Production')
+
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
+    expect(result.plan.configPatch.canAutoApply).toBe(true)
+    expect(result.configWritten).toBe(true)
+    const patched = await readFile(join(dir, 'capacitor.config.ts'), 'utf8')
+    expect(patched).toContain('CapacitorUpdater:')
+  })
+
+  it('refuses auto-patching when a CommonJS export is replaced via bracket assignment while keeping single dot-form eligible', async () => {
+    for (const bracketAssign of [
+      `module['exports'] = replacement;`,
+      `module["exports"] = replacement;`,
+      'module[`exports`] = replacement;',
+      `const key = 'exports'; module[key] = replacement;`,
+    ]) {
+      const dir = await makeTempDir('capgo-migrate-cjs-bracket-')
+      await writeFile(join(dir, 'package.json'), JSON.stringify({
+        name: 'cjs-bracket-app',
+        dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+      }))
+      await writeFile(join(dir, 'capacitor.config.js'), `
+const config = {
+  appId: 'com.example.cjsbracket',
+  appName: 'CjsBracket',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'cjs12345',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+const replacement = { appId: 'com.example.other' };
+module.exports = config;
+${bracketAssign}
+`)
+      const result = await runMigrateAppflow({ dir }, offlineDeps)
+      expect(result.plan.configPatch.canAutoApply, bracketAssign).toBe(false)
+    }
+
+    // Single unconditional dot-form module.exports = config remains eligible.
+    const cleanDir = await makeTempDir('capgo-migrate-cjs-clean-')
+    await writeFile(join(cleanDir, 'package.json'), JSON.stringify({
+      name: 'cjs-clean-app',
+      dependencies: { '@capacitor/core': '^7.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(cleanDir, 'capacitor.config.js'), `
+const config = {
+  appId: 'com.example.cjsclean',
+  appName: 'CjsClean',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'cjs99999',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+module.exports = config;
+`)
+    const cleanResult = await runMigrateAppflow({ dir: cleanDir }, offlineDeps)
+    expect(cleanResult.plan.configPatch.canAutoApply).toBe(true)
   })
 })

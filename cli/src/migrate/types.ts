@@ -26,6 +26,8 @@ export interface DetectedAppflowProject {
   signingKeyPath?: string
   configFilePath?: string
   configFileKind?: CapacitorConfigKind
+  /** Raw snapshot captured during detection; stripped from sanitized reports before output. */
+  configFileContent?: string
   configParseMode?: 'runtime' | 'static'
   ionicConfigPath?: string
   configXmlPath?: string

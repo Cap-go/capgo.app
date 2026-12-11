@@ -19,6 +19,50 @@ const CONTROL_HEADER_KEYWORDS = new Set([
   'if',
   'while',
   'with',
+  'switch',
+  'catch',
+])
+
+const BLOCK_PRECEDING_KEYWORDS = new Set([
+  'else',
+  'do',
+  'try',
+  'finally',
+  'catch',
+])
+
+const EXPR_PREFIX_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'yield',
+  'await',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+])
+
+const EXPR_PREFIX_PUNCTUATION = new Set([
+  '(',
+  '[',
+  ',',
+  '=',
+  '?',
+  '!',
+  '~',
+  '+',
+  '-',
+  '*',
+  '/',
+  '%',
+  '&',
+  '|',
+  '^',
+  '<',
+  '>',
 ])
 
 const FOR_OF_NON_LHS_KEYWORDS = new Set([
@@ -84,9 +128,12 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
   const out: string[] = []
   const templateExprBraceStack: number[] = []
   const parenContextStack: ParenContext[] = []
+  const braceContextStack: Array<'block' | 'object'> = []
+  const ternaryDepthStack: number[] = [0]
   let prevKeyword = ''
   let prevNonWsChar = ''
   let prevTokenKind: 'lhs-end' | 'other' = 'other'
+  let prevTokenRole: 'none' | 'stmt-end' | 'block-open' | 'control-close' | 'block-keyword' | 'arrow' | 'expr-prefix' | 'colon' | 'other' = 'none'
   let inTemplateText = false
   let canStartRegex = true
   let i = 0
@@ -133,10 +180,12 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         i += 2
         inTemplateText = false
         templateExprBraceStack.push(1)
+        ternaryDepthStack.push(0)
         canStartRegex = true
         prevKeyword = ''
         prevNonWsChar = '{'
         prevTokenKind = 'other'
+        prevTokenRole = 'expr-prefix'
         continue
       }
       if (ch === '`') {
@@ -147,6 +196,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         prevKeyword = ''
         prevNonWsChar = '`'
         prevTokenKind = 'other'
+        prevTokenRole = 'other'
         continue
       }
       pushLiteral(ch)
@@ -209,6 +259,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       prevKeyword = ''
       prevNonWsChar = quote
       prevTokenKind = 'other'
+      prevTokenRole = 'other'
       continue
     }
 
@@ -219,6 +270,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       inTemplateText = true
       prevKeyword = ''
       prevTokenKind = 'other'
+      prevTokenRole = 'other'
       continue
     }
 
@@ -265,6 +317,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         prevKeyword = ''
         prevNonWsChar = '/'
         prevTokenKind = 'other'
+        prevTokenRole = 'other'
         continue
       }
     }
@@ -278,10 +331,13 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         templateExprBraceStack[templateExprBraceStack.length - 1] -= 1
         if (templateExprBraceStack[templateExprBraceStack.length - 1] === 0) {
           templateExprBraceStack.pop()
+          if (ternaryDepthStack.length > 1)
+            ternaryDepthStack.pop()
           pushLiteral(ch)
           i += 1
           inTemplateText = true
           prevTokenKind = 'other'
+          prevTokenRole = 'other'
           continue
         }
       }
@@ -300,6 +356,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         canStartRegex = false
         prevKeyword = ''
         prevTokenKind = 'lhs-end'
+        prevTokenRole = 'other'
       }
       else {
         const topForHead = getTopLevelForHead()
@@ -307,14 +364,25 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
           canStartRegex = true
           topForHead.kind = 'for-body'
           prevTokenKind = 'other'
+          prevTokenRole = 'expr-prefix'
         }
         else {
           canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
           if (word === 'in' && topForHead)
             topForHead.kind = 'for-body'
           prevTokenKind = FOR_OF_NON_LHS_KEYWORDS.has(word) ? 'other' : 'lhs-end'
+          if (word === 'default' && prevKeyword === 'export')
+            prevTokenRole = 'expr-prefix'
+          else if (EXPR_PREFIX_KEYWORDS.has(word))
+            prevTokenRole = 'expr-prefix'
+          else if (BLOCK_PRECEDING_KEYWORDS.has(word))
+            prevTokenRole = 'block-keyword'
+          else
+            prevTokenRole = 'other'
         }
-        if (word === 'for')
+        if (word === 'export')
+          prevKeyword = 'export'
+        else if (word === 'for')
           prevKeyword = 'for'
         else if (word === 'await' && prevKeyword === 'for')
           prevKeyword = 'for'
@@ -337,6 +405,40 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       prevKeyword = ''
       prevNonWsChar = source[i - 1]
       prevTokenKind = 'other'
+      prevTokenRole = 'other'
+      continue
+    }
+
+    if (ch === '=' && next === '>') {
+      out.push(ch, next)
+      i += 2
+      canStartRegex = true
+      prevKeyword = ''
+      prevNonWsChar = '>'
+      prevTokenKind = 'other'
+      prevTokenRole = 'arrow'
+      continue
+    }
+
+    if (ch === '?' && next === '?') {
+      out.push(ch, next)
+      i += 2
+      canStartRegex = true
+      prevKeyword = ''
+      prevNonWsChar = '?'
+      prevTokenKind = 'other'
+      prevTokenRole = 'expr-prefix'
+      continue
+    }
+
+    if (ch === '?' && next === '.' && !/\d/.test(source[i + 2] ?? '')) {
+      out.push(ch, next)
+      i += 2
+      canStartRegex = false
+      prevKeyword = ''
+      prevNonWsChar = '.'
+      prevTokenKind = 'other'
+      prevTokenRole = 'other'
       continue
     }
 
@@ -346,6 +448,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       const inCurrentForHead = topParen?.kind === 'for-head'
         && templateExprBraceStack.length === topParen.templateDepth
       let closedParen: ParenContext | undefined
+      let closedBlock = false
       if (ch === '(') {
         const parenKind: ParenContext['kind'] = prevKeyword === 'for'
           ? 'for-head'
@@ -358,37 +461,81 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
           bracketDepth: 0,
           templateDepth: templateExprBraceStack.length,
         })
+        ternaryDepthStack.push(0)
         prevTokenKind = 'other'
+        prevTokenRole = 'expr-prefix'
       }
       else if (ch === ')') {
         closedParen = parenContextStack.pop()
+        if (ternaryDepthStack.length > 1)
+          ternaryDepthStack.pop()
         prevTokenKind = 'lhs-end'
+        const isControlClose = closedParen?.kind === 'control-head' || closedParen?.kind === 'for-head' || closedParen?.kind === 'for-body'
+        prevTokenRole = isControlClose ? 'control-close' : 'other'
       }
       else if (ch === '[') {
         if (inCurrentForHead)
           topParen.bracketDepth += 1
+        ternaryDepthStack.push(0)
         prevTokenKind = 'other'
+        prevTokenRole = 'expr-prefix'
       }
       else if (ch === ']') {
         if (inCurrentForHead && topParen.bracketDepth > 0)
           topParen.bracketDepth -= 1
+        if (ternaryDepthStack.length > 1)
+          ternaryDepthStack.pop()
         prevTokenKind = 'lhs-end'
+        prevTokenRole = 'other'
       }
       else if (ch === '{') {
         if (inCurrentForHead)
           topParen.braceDepth += 1
+        const topBrace = braceContextStack[braceContextStack.length - 1]
+        const isObjectLiteral: boolean = prevTokenRole === 'expr-prefix'
+          || (prevTokenRole === 'colon' && topBrace === 'object')
+        braceContextStack.push(isObjectLiteral ? 'object' : 'block')
+        ternaryDepthStack.push(0)
         prevTokenKind = 'other'
+        prevTokenRole = isObjectLiteral ? 'other' : 'block-open'
       }
       else if (ch === '}') {
         if (inCurrentForHead && topParen.braceDepth > 0)
           topParen.braceDepth -= 1
+        const closedBraceKind = braceContextStack.pop()
+        if (ternaryDepthStack.length > 1)
+          ternaryDepthStack.pop()
+        closedBlock = closedBraceKind === 'block'
         prevTokenKind = 'lhs-end'
+        prevTokenRole = closedBlock ? 'stmt-end' : 'other'
       }
       else {
         const topForHead = getTopLevelForHead()
         if ((ch === ';' || ch === '=' || ch === ',') && topForHead)
           topForHead.kind = 'for-body'
         prevTokenKind = 'other'
+        if (ch === '?') {
+          ternaryDepthStack[ternaryDepthStack.length - 1] += 1
+          prevTokenRole = 'expr-prefix'
+        }
+        else if (ch === ':') {
+          if (ternaryDepthStack[ternaryDepthStack.length - 1] > 0) {
+            ternaryDepthStack[ternaryDepthStack.length - 1] -= 1
+            prevTokenRole = 'expr-prefix'
+          }
+          else {
+            prevTokenRole = 'colon'
+          }
+        }
+        else if (ch === ';') {
+          prevTokenRole = 'stmt-end'
+        }
+        else if (EXPR_PREFIX_PUNCTUATION.has(ch)) {
+          prevTokenRole = 'expr-prefix'
+        }
+        else {
+          prevTokenRole = 'other'
+        }
       }
       prevKeyword = ''
       if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
@@ -396,11 +543,12 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         i += 2
         canStartRegex = false
         prevNonWsChar = next
+        prevTokenRole = 'other'
         continue
       }
       const closedControlHeader = ch === ')'
         && (closedParen?.kind === 'control-head' || closedParen?.kind === 'for-head' || closedParen?.kind === 'for-body')
-      canStartRegex = closedControlHeader || REGEX_PRECEDING_PUNCTUATION.has(ch) || ch === '/'
+      canStartRegex = closedControlHeader || closedBlock || REGEX_PRECEDING_PUNCTUATION.has(ch) || ch === '/'
       prevNonWsChar = ch
     }
     i += 1
@@ -1173,25 +1321,73 @@ function findExportSites(src: string, withoutComments: string = src): ExportExpr
       }
     }
     else if (ident.name === 'module' && prev !== '.') {
-      const dotPos = skipWhitespace(src, ident.end)
-      if (src[dotPos] === '.') {
-        const prop = readIdentAt(src, skipWhitespace(src, dotPos + 1))
-        if (prop?.name === 'exports') {
-          const afterProp = skipWhitespace(src, prop.end)
-          if (
-            depth === 0
-            && isUnconditionalTopLevelStatement(src, withoutComments, ident.start)
-            && src[afterProp] === '='
-            && src[afterProp + 1] !== '='
-            && src[afterProp + 1] !== '>'
-          ) {
-            sites.push(parseStaticObjectOrIdentExpr(src, afterProp + 1))
+      const nextPos = skipWhitespace(src, ident.end)
+      const isPropertyKey = (prev === '{' || prev === ',') && src[nextPos] === ':'
+      if (!isPropertyKey) {
+        if (src[nextPos] === '.') {
+          const afterDot = skipWhitespace(src, nextPos + 1)
+          if (src[afterDot] === '\\') {
+            sites.push({ kind: 'dynamic' })
+            i = afterDot + 1
+            continue
           }
-          else {
+          const prop = readIdentAt(src, afterDot)
+          if (prop && src[prop.end] === '\\') {
+            sites.push({ kind: 'dynamic' })
+            i = prop.end + 1
+            continue
+          }
+          if (prop?.name === 'exports') {
+            const afterProp = skipWhitespace(src, prop.end)
+            if (
+              depth === 0
+              && isUnconditionalTopLevelStatement(src, withoutComments, ident.start)
+              && src[afterProp] === '='
+              && src[afterProp + 1] !== '='
+              && src[afterProp + 1] !== '>'
+            ) {
+              sites.push(parseStaticObjectOrIdentExpr(src, afterProp + 1))
+            }
+            else {
+              sites.push({ kind: 'dynamic' })
+            }
+            i = prop.end
+            continue
+          }
+        }
+        else if (
+          src[nextPos] === '['
+          || (src[nextPos] === '?' && src[nextPos + 1] === '.' && src[nextPos + 2] === '[')
+        ) {
+          const bracketStart = src[nextPos] === '[' ? nextPos : nextPos + 2
+          const closeBracket = findMatchingClose(src, bracketStart, '[', ']')
+          if (closeBracket < 0) {
             sites.push({ kind: 'dynamic' })
           }
-          i = prop.end
-          continue
+          else {
+            const innerStart = skipWhitespace(withoutComments, bracketStart + 1)
+            let innerEnd = closeBracket
+            while (innerEnd > innerStart && /\s/.test(withoutComments[innerEnd - 1]))
+              innerEnd -= 1
+            let staticKey: string | undefined
+            if ((withoutComments[innerStart] === '\'' || withoutComments[innerStart] === '"') && src[innerStart] === ' ') {
+              const lit = parseJsStringLiteralAt(withoutComments, innerStart)
+              if (lit && skipWhitespace(withoutComments, lit.end) >= innerEnd)
+                staticKey = lit.value
+            }
+            else if (withoutComments[innerStart] === '`' && src[innerStart] === ' ') {
+              const lit = parseJsTemplateLiteralAt(withoutComments, innerStart)
+              if (lit && skipWhitespace(withoutComments, lit.end) >= innerEnd)
+                staticKey = lit.value
+            }
+            const afterBracket = skipWhitespace(src, closeBracket + 1)
+            const isAssignment = src[afterBracket] === '=' && src[afterBracket + 1] !== '=' && src[afterBracket + 1] !== '>'
+            // Treat bracket writes to `module['exports']`, dynamic `module[key]`,
+            // or any computed write on `module` as a dynamic export site.
+            if (staticKey === undefined || staticKey === 'exports' || isAssignment) {
+              sites.push({ kind: 'dynamic' })
+            }
+          }
         }
       }
     }

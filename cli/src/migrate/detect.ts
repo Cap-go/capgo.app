@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { tryParse, tryParseRange } from '@std/semver'
+import { satisfies, tryParse, tryParseRange } from '@std/semver'
 import { DOMParser } from '@xmldom/xmldom'
 import type {
   CapacitorConfigKind,
@@ -199,8 +199,11 @@ async function readInstalledCapacitorVersion(
   projectDir: string,
   packageName: string,
   allowHoisted: boolean,
+  declaredVersion?: string,
 ): Promise<{ version: string, major: number } | undefined> {
+  const declaredRange = declaredVersion ? tryParseRange(declaredVersion.trim()) : undefined
   let currentDir = projectDir
+  let isHoisted = false
   while (true) {
     const candidate = join(currentDir, 'node_modules', packageName, 'package.json')
     if (existsSync(candidate)) {
@@ -209,8 +212,22 @@ async function readInstalledCapacitorVersion(
           const parsed = JSON.parse(await readFile(candidate, 'utf8')) as { version?: unknown }
           const version = asNonEmptyString(parsed.version)
           const major = version ? extractCapacitorMajor(version) : undefined
-          if (version && major !== undefined)
+          if (version && major !== undefined) {
+            // For hoisted parent node_modules, verify the installed version satisfies
+            // the project's declared semver range (when a semver range was declared)
+            // so an unrelated ancestor workspace version is never mistakenly selected.
+            if (isHoisted && declaredRange) {
+              const parsedInstalled = tryParse(version)
+              if (parsedInstalled && !satisfies(parsedInstalled, declaredRange)) {
+                const parentDir = dirname(currentDir)
+                if (parentDir === currentDir)
+                  break
+                currentDir = parentDir
+                continue
+              }
+            }
             return { version, major }
+          }
         }
       }
       catch {
@@ -224,6 +241,7 @@ async function readInstalledCapacitorVersion(
     if (parentDir === currentDir)
       break
     currentDir = parentDir
+    isHoisted = true
   }
 
   return undefined
@@ -260,8 +278,9 @@ async function detectCapacitorVersion(
       if (declaredMajor !== undefined)
         return { version: declaredVersion, major: declaredMajor }
 
-      const allowHoisted = declaredVersion.startsWith('catalog:') || declaredVersion.startsWith('workspace:')
-      const installed = await readInstalledCapacitorVersion(projectDir, pkgName, allowHoisted)
+      // Walk up ancestor node_modules for declared dependencies (e.g. workspace-hoisted
+      // @capacitor/core) before falling back to secondary packages like @capacitor/cli.
+      const installed = await readInstalledCapacitorVersion(projectDir, pkgName, true, declaredVersion)
       if (installed)
         return installed
     }
@@ -280,6 +299,7 @@ type StaticPropertyValue
   = | { kind: 'string', value: string }
     | { kind: 'number', value: number }
     | { kind: 'boolean', value: boolean }
+    | { kind: 'null' }
     | { kind: 'object', openBrace: number, closeBrace: number }
     | { kind: 'dynamic' }
 
@@ -344,10 +364,13 @@ function parseStaticPropertyValue(
   }
 
   const ident = readIdentAt(masked, start)
-  if (ident && ident.end <= end && (ident.name === 'true' || ident.name === 'false')) {
+  if (ident && ident.end <= end && (ident.name === 'true' || ident.name === 'false' || ident.name === 'null')) {
     const after = skipTrailingTsTypeAssertions(masked, ident.end)
-    if (skipWhitespace(withoutComments, after) >= end)
+    if (skipWhitespace(withoutComments, after) >= end) {
+      if (ident.name === 'null')
+        return { kind: 'null' }
       return { kind: 'boolean', value: ident.name === 'true' }
+    }
     return { kind: 'dynamic' }
   }
 
@@ -541,9 +564,14 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
     const pluginsEntries = parseStaticObjectEntries(withoutComments, masked, pluginsEntry.openBrace, pluginsEntry.closeBrace)
     const pluginsProps = pluginsEntries.props
 
-    const liveUpdatesEntry = pluginsProps.get('LiveUpdates')
-      ?? pluginsProps.get('IonicDeploy')
-      ?? pluginsProps.get('Deploy')
+    let liveUpdatesEntry: StaticPropertyValue | undefined
+    for (const alias of ['LiveUpdates', 'IonicDeploy', 'Deploy']) {
+      const candidate = pluginsProps.get(alias)
+      if (candidate && candidate.kind !== 'null') {
+        liveUpdatesEntry = candidate
+        break
+      }
+    }
     if (liveUpdatesEntry?.kind === 'object') {
       const liveProps = parseStaticObjectEntries(withoutComments, masked, liveUpdatesEntry.openBrace, liveUpdatesEntry.closeBrace).props
       const liveUpdates: Record<string, unknown> = {}
@@ -866,8 +894,10 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
     detected.configParseMode = 'static'
     try {
       const rawSource = await readFile(configPath, 'utf8')
+      detected.configFileContent = rawSource
       if (candidate.kind === 'json') {
-        const parsed = JSON.parse(rawSource) as unknown
+        const parseSource = rawSource.startsWith('\uFEFF') ? rawSource.slice(1) : rawSource
+        const parsed = JSON.parse(parseSource) as unknown
         loadedConfig = asRecord(parsed)
         if (!loadedConfig) {
           const reason = `Expected a JSON object in ${candidate.filename}`

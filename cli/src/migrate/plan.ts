@@ -190,7 +190,10 @@ function describeUpdaterConflicts(
   const conflicts: string[] = []
   for (const [key, suggestedVal] of Object.entries(suggested)) {
     if (suggestedVal !== undefined && Object.hasOwn(existing, key) && existing[key] !== suggestedVal) {
-      conflicts.push(`${key} (existing: ${JSON.stringify(existing[key])}, suggested: ${JSON.stringify(suggestedVal)})`)
+      // Never serialize raw existing values here — they may be arbitrary objects
+      // containing nested credentials or tokens.
+      const expectedType = typeof suggestedVal
+      conflicts.push(`${key} (expected ${expectedType} ${JSON.stringify(suggestedVal)})`)
     }
   }
   return conflicts
@@ -203,15 +206,29 @@ interface ResolvedExportScope {
   warning?: string
 }
 
-function getExportAppBundleIds(exportData: ParsedAppflowExport, app: AppflowExportApp): Set<string> {
-  const ids = new Set<string>()
+function buildNativeBundleIdsByAppId(exportData: ParsedAppflowExport): Map<string, Set<string>> {
+  const index = new Map<string, Set<string>>()
+  for (const cfg of exportData.nativeConfigs) {
+    if (!cfg.appId || !cfg.bundleId)
+      continue
+    const lowerAppId = cfg.appId.toLowerCase()
+    let set = index.get(lowerAppId)
+    if (!set) {
+      set = new Set<string>()
+      index.set(lowerAppId, set)
+    }
+    set.add(cfg.bundleId.toLowerCase())
+  }
+  return index
+}
+
+function getExportAppBundleIds(
+  app: AppflowExportApp,
+  nativeBundleIdsByAppId: Map<string, Set<string>>,
+): Set<string> {
+  const ids = new Set<string>(nativeBundleIdsByAppId.get(app.id.toLowerCase()))
   if (app.bundleId)
     ids.add(app.bundleId.toLowerCase())
-  const lowerId = app.id.toLowerCase()
-  for (const cfg of exportData.nativeConfigs) {
-    if (cfg.appId && cfg.appId.toLowerCase() === lowerId && cfg.bundleId)
-      ids.add(cfg.bundleId.toLowerCase())
-  }
   return ids
 }
 
@@ -229,8 +246,42 @@ function resolveExportAppScope(
   if (!exportData)
     return { ambiguous: false }
 
+  const nativeBundleIdsByAppId = buildNativeBundleIdsByAppId(exportData)
+  const overrideTrimmed = overrideAppId?.trim()
+  const detectedAppflowId = detected.appflowAppId?.trim()
+  const detectedUpdaterAppId = typeof detected.existingCapgoUpdaterConfig?.appId === 'string'
+    && detected.existingCapgoUpdaterConfig.appId.trim()
+    ? detected.existingCapgoUpdaterConfig.appId.trim()
+    : undefined
+  const detectedBundleId = detected.appId?.trim() ?? detectedUpdaterAppId
+  const localBundleIds = new Set(
+    [detected.appId?.trim(), detectedUpdaterAppId]
+      .filter((value): value is string => Boolean(value))
+      .map(value => value.toLowerCase()),
+  )
+
   if (exportData.apps.length === 1) {
     const onlyApp = exportData.apps[0]
+    if (!overrideTrimmed) {
+      const onlyAppBundleIds = getExportAppBundleIds(onlyApp, nativeBundleIdsByAppId)
+      const appflowIdConflicts = Boolean(
+        detectedAppflowId
+        && onlyApp.id.toLowerCase() !== detectedAppflowId.toLowerCase(),
+      )
+      const bundleIdConflicts = Boolean(
+        localBundleIds.size > 0
+        && onlyAppBundleIds.size > 0
+        && ![...localBundleIds].some(id => onlyAppBundleIds.has(id)),
+      )
+      if (appflowIdConflicts || bundleIdConflicts) {
+        const localIdentity = [detectedAppflowId, detectedBundleId].filter(Boolean).join(' / ')
+        const exportIdentity = formatExportAppsSummary([onlyApp])
+        return {
+          ambiguous: true,
+          warning: `Appflow export app "${exportIdentity}" does not match local project identity (${localIdentity}). Exported channels were skipped to avoid merging unrelated apps; pass --app-id <bundle-id-or-appflow-id> to explicitly authorize migrating across app IDs.`,
+        }
+      }
+    }
     return {
       matchedApp: onlyApp,
       matchedChannelAppId: onlyApp.id,
@@ -239,11 +290,10 @@ function resolveExportAppScope(
   }
 
   if (exportData.apps.length > 1) {
-    const overrideTrimmed = overrideAppId?.trim()
     if (overrideTrimmed) {
       const needle = overrideTrimmed.toLowerCase()
       const matches = exportData.apps.filter(
-        app => app.id.toLowerCase() === needle || getExportAppBundleIds(exportData, app).has(needle),
+        app => app.id.toLowerCase() === needle || getExportAppBundleIds(app, nativeBundleIdsByAppId).has(needle),
       )
       if (matches.length === 1) {
         return {
@@ -260,7 +310,6 @@ function resolveExportAppScope(
       }
     }
 
-    const detectedAppflowId = detected.appflowAppId?.trim()
     if (detectedAppflowId) {
       const needle = detectedAppflowId.toLowerCase()
       const matches = exportData.apps.filter(app => app.id.toLowerCase() === needle)
@@ -273,10 +322,9 @@ function resolveExportAppScope(
       }
     }
 
-    const detectedBundleId = detected.appId?.trim()
     if (detectedBundleId) {
       const needle = detectedBundleId.toLowerCase()
-      const matches = exportData.apps.filter(app => getExportAppBundleIds(exportData, app).has(needle))
+      const matches = exportData.apps.filter(app => getExportAppBundleIds(app, nativeBundleIdsByAppId).has(needle))
       if (matches.length === 1) {
         return {
           matchedApp: matches[0],
@@ -310,6 +358,25 @@ function resolveExportAppScope(
 
   if (distinctChannelAppIds.size <= 1) {
     const onlyId = distinctChannelAppIds.size === 1 ? [...distinctChannelAppIds.values()][0] : undefined
+    if (onlyId && !overrideTrimmed) {
+      const onlyBundleIds = nativeBundleIdsByAppId.get(onlyId.toLowerCase()) ?? new Set<string>()
+      const appflowIdConflicts = Boolean(
+        detectedAppflowId
+        && onlyId.toLowerCase() !== detectedAppflowId.toLowerCase(),
+      )
+      const bundleIdConflicts = Boolean(
+        localBundleIds.size > 0
+        && onlyBundleIds.size > 0
+        && ![...localBundleIds].some(id => onlyBundleIds.has(id)),
+      )
+      if (appflowIdConflicts || bundleIdConflicts) {
+        const localIdentity = [detectedAppflowId, detectedBundleId].filter(Boolean).join(' / ')
+        return {
+          ambiguous: true,
+          warning: `Appflow export channels belong to app "${onlyId}" which does not match local project identity (${localIdentity}). Exported channels were skipped to avoid merging unrelated apps; pass --app-id <bundle-id-or-appflow-id> to explicitly authorize migrating across app IDs.`,
+        }
+      }
+    }
     return { matchedChannelAppId: onlyId, ambiguous: false }
   }
 
@@ -504,11 +571,275 @@ function findExportedPluginsInsertionLine(
   }
 }
 
+interface JsonObjectEntrySpan {
+  key: string
+  keyStart: number
+  keyEnd: number
+  valueStart: number
+  valueEnd: number
+  valueKind: 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'
+  objectEntries?: JsonObjectEntrySpan[]
+}
+
+const JSON_NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
+
+function skipJsonWs(src: string, pos: number): number {
+  let i = pos
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r')
+      i += 1
+    else
+      break
+  }
+  return i
+}
+
+function scanJsonStringEnd(src: string, start: number): number {
+  if (src[start] !== '"')
+    return -1
+  let i = start + 1
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === '"')
+      return i + 1
+    i += 1
+  }
+  return -1
+}
+
+function scanJsonValue(src: string, start: number): {
+  kind: 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'
+  start: number
+  end: number
+  objectEntries?: JsonObjectEntrySpan[]
+} | null {
+  const pos = skipJsonWs(src, start)
+  if (pos >= src.length)
+    return null
+  const ch = src[pos]
+  if (ch === '"') {
+    const end = scanJsonStringEnd(src, pos)
+    return end < 0 ? null : { kind: 'string', start: pos, end }
+  }
+  if (ch === '{') {
+    const entries: JsonObjectEntrySpan[] = []
+    let i = skipJsonWs(src, pos + 1)
+    if (src[i] === '}')
+      return { kind: 'object', start: pos, end: i + 1, objectEntries: entries }
+    while (i < src.length) {
+      const keyStart = skipJsonWs(src, i)
+      const keyEnd = scanJsonStringEnd(src, keyStart)
+      if (keyEnd < 0)
+        return null
+      let key: string
+      try {
+        key = JSON.parse(src.slice(keyStart, keyEnd)) as string
+      }
+      catch {
+        return null
+      }
+      const colonPos = skipJsonWs(src, keyEnd)
+      if (src[colonPos] !== ':')
+        return null
+      const val = scanJsonValue(src, colonPos + 1)
+      if (!val)
+        return null
+      entries.push({
+        key,
+        keyStart,
+        keyEnd,
+        valueStart: val.start,
+        valueEnd: val.end,
+        valueKind: val.kind,
+        objectEntries: val.objectEntries,
+      })
+      i = skipJsonWs(src, val.end)
+      if (src[i] === ',') {
+        i += 1
+        continue
+      }
+      if (src[i] === '}')
+        return { kind: 'object', start: pos, end: i + 1, objectEntries: entries }
+      return null
+    }
+    return null
+  }
+  if (ch === '[') {
+    let i = skipJsonWs(src, pos + 1)
+    if (src[i] === ']')
+      return { kind: 'array', start: pos, end: i + 1 }
+    while (i < src.length) {
+      const val = scanJsonValue(src, i)
+      if (!val)
+        return null
+      i = skipJsonWs(src, val.end)
+      if (src[i] === ',') {
+        i += 1
+        continue
+      }
+      if (src[i] === ']')
+        return { kind: 'array', start: pos, end: i + 1 }
+      return null
+    }
+    return null
+  }
+  if (src.startsWith('true', pos))
+    return { kind: 'boolean', start: pos, end: pos + 4 }
+  if (src.startsWith('false', pos))
+    return { kind: 'boolean', start: pos, end: pos + 5 }
+  if (src.startsWith('null', pos))
+    return { kind: 'null', start: pos, end: pos + 4 }
+  JSON_NUMBER_RE.lastIndex = pos
+  const numMatch = JSON_NUMBER_RE.exec(src)
+  if (numMatch)
+    return { kind: 'number', start: pos, end: pos + numMatch[0].length }
+  return null
+}
+
+function getLineIndentAt(src: string, pos: number): string {
+  let lineStart = pos
+  while (lineStart > 0 && src[lineStart - 1] !== '\n')
+    lineStart -= 1
+  let end = lineStart
+  while (end < src.length && (src[end] === ' ' || src[end] === '\t'))
+    end += 1
+  return src.slice(lineStart, end)
+}
+
+function formatIndentedJsonValue(value: unknown, baseIndent: string, indentUnit: string, eol: string): string {
+  return JSON.stringify(value, null, indentUnit)
+    .split('\n')
+    .map((line, idx) => (idx === 0 ? line : `${baseIndent}${line}`))
+    .join(eol)
+}
+
+/**
+ * Inserts `CapacitorUpdater` into a JSON Capacitor config using exact source spans
+ * so unrelated values (such as >53-bit integers, formatting, and key order) are
+ * preserved byte-for-byte without parse-and-re-serialize loss.
+ */
+function insertUpdaterIntoJsonSource(
+  originalContent: string,
+  suggested: CapgoUpdaterSuggestedConfig,
+): { ok: true, updatedContent: string } | { ok: false, reason: string } {
+  const startOffset = originalContent.startsWith('\uFEFF') ? 1 : 0
+  const root = scanJsonValue(originalContent, startOffset)
+  if (!root || root.kind !== 'object' || skipJsonWs(originalContent, root.end) !== originalContent.length) {
+    return { ok: false, reason: 'Could not locate top-level JSON object boundaries for source-preserving edit.' }
+  }
+
+  const rootEntries = root.objectEntries ?? []
+  const pluginsMatches = rootEntries.filter(entry => entry.key === 'plugins')
+  if (pluginsMatches.length > 1) {
+    return { ok: false, reason: 'Contains duplicate "plugins" keys; merge CapacitorUpdater manually.' }
+  }
+
+  const eol = originalContent.includes('\r\n') ? '\r\n' : '\n'
+  const rootSlice = originalContent.slice(root.start, root.end)
+  const rootIsMultiline = rootSlice.includes('\n')
+  const rootIndent = getLineIndentAt(originalContent, root.start)
+  const firstRootEntryIndent = rootEntries.length > 0
+    ? getLineIndentAt(originalContent, rootEntries[0].keyStart)
+    : `${rootIndent}  `
+  const defaultIndentUnit = firstRootEntryIndent.length > rootIndent.length && firstRootEntryIndent.startsWith(rootIndent)
+    ? firstRootEntryIndent.slice(rootIndent.length)
+    : '  '
+
+  let updatedContent: string
+  if (pluginsMatches.length === 1) {
+    const pluginsEntry = pluginsMatches[0]
+    if (pluginsEntry.valueKind !== 'object') {
+      return { ok: false, reason: 'Expected "plugins" to be a JSON object.' }
+    }
+    const pluginsEntries = pluginsEntry.objectEntries ?? []
+    if (pluginsEntries.some(entry => entry.key === 'CapacitorUpdater')) {
+      return { ok: false, reason: 'Already contains a CapacitorUpdater block.' }
+    }
+
+    const pluginsSlice = originalContent.slice(pluginsEntry.valueStart, pluginsEntry.valueEnd)
+    const pluginsIsMultiline = pluginsSlice.includes('\n')
+    const pluginsKeyIndent = getLineIndentAt(originalContent, pluginsEntry.keyStart)
+
+    if (pluginsEntries.length === 0) {
+      if (pluginsIsMultiline || rootIsMultiline) {
+        const entryIndent = `${pluginsKeyIndent}${defaultIndentUnit}`
+        const formatted = formatIndentedJsonValue(suggested, entryIndent, defaultIndentUnit, eol)
+        const replacement = `{${eol}${entryIndent}"CapacitorUpdater": ${formatted}${eol}${pluginsKeyIndent}}`
+        updatedContent = `${originalContent.slice(0, pluginsEntry.valueStart)}${replacement}${originalContent.slice(pluginsEntry.valueEnd)}`
+      }
+      else {
+        const replacement = `{"CapacitorUpdater":${JSON.stringify(suggested)}}`
+        updatedContent = `${originalContent.slice(0, pluginsEntry.valueStart)}${replacement}${originalContent.slice(pluginsEntry.valueEnd)}`
+      }
+    }
+    else {
+      const lastEntry = pluginsEntries[pluginsEntries.length - 1]
+      if (pluginsIsMultiline) {
+        const entryIndent = getLineIndentAt(originalContent, lastEntry.keyStart)
+        const indentUnit = entryIndent.length > pluginsKeyIndent.length && entryIndent.startsWith(pluginsKeyIndent)
+          ? entryIndent.slice(pluginsKeyIndent.length)
+          : defaultIndentUnit
+        const formatted = formatIndentedJsonValue(suggested, entryIndent, indentUnit, eol)
+        const insertion = `,${eol}${entryIndent}"CapacitorUpdater": ${formatted}`
+        updatedContent = `${originalContent.slice(0, lastEntry.valueEnd)}${insertion}${originalContent.slice(lastEntry.valueEnd)}`
+      }
+      else {
+        const insertion = `,"CapacitorUpdater":${JSON.stringify(suggested)}`
+        updatedContent = `${originalContent.slice(0, lastEntry.valueEnd)}${insertion}${originalContent.slice(lastEntry.valueEnd)}`
+      }
+    }
+  }
+  else {
+    if (rootEntries.length === 0) {
+      if (rootIsMultiline) {
+        const formatted = formatIndentedJsonValue({ plugins: { CapacitorUpdater: suggested } }, rootIndent, defaultIndentUnit, eol)
+        updatedContent = `${originalContent.slice(0, root.start)}${formatted}${originalContent.slice(root.end)}`
+      }
+      else {
+        const formatted = JSON.stringify({ plugins: { CapacitorUpdater: suggested } })
+        updatedContent = `${originalContent.slice(0, root.start)}${formatted}${originalContent.slice(root.end)}`
+      }
+    }
+    else {
+      const lastEntry = rootEntries[rootEntries.length - 1]
+      if (rootIsMultiline) {
+        const entryIndent = getLineIndentAt(originalContent, lastEntry.keyStart)
+        const indentUnit = entryIndent.length > rootIndent.length && entryIndent.startsWith(rootIndent)
+          ? entryIndent.slice(rootIndent.length)
+          : defaultIndentUnit
+        const formatted = formatIndentedJsonValue({ CapacitorUpdater: suggested }, entryIndent, indentUnit, eol)
+        const insertion = `,${eol}${entryIndent}"plugins": ${formatted}`
+        updatedContent = `${originalContent.slice(0, lastEntry.valueEnd)}${insertion}${originalContent.slice(lastEntry.valueEnd)}`
+      }
+      else {
+        const insertion = `,"plugins":{"CapacitorUpdater":${JSON.stringify(suggested)}}`
+        updatedContent = `${originalContent.slice(0, lastEntry.valueEnd)}${insertion}${originalContent.slice(lastEntry.valueEnd)}`
+      }
+    }
+  }
+
+  // Final safety check: ensure the source-preserving edit produced valid JSON.
+  try {
+    const verifyText = updatedContent.startsWith('\uFEFF') ? updatedContent.slice(1) : updatedContent
+    JSON.parse(verifyText)
+  }
+  catch {
+    return { ok: false, reason: 'Source-preserving JSON edit did not validate cleanly.' }
+  }
+
+  return { ok: true, updatedContent }
+}
+
 export async function buildConfigPatchPlan(
   detected: DetectedAppflowProject,
   suggested: CapgoUpdaterSuggestedConfig,
 ): Promise<ConfigPatchPlan> {
-  if (!detected.configFilePath || !detected.configFileKind || !existsSync(detected.configFilePath)) {
+  if (!detected.configFilePath || !detected.configFileKind || (detected.configFileContent === undefined && !existsSync(detected.configFilePath))) {
     return {
       canAutoApply: false,
       reason: 'No capacitor.config.{ts,js,json} found in the target directory.',
@@ -518,12 +849,13 @@ export async function buildConfigPatchPlan(
 
   const filePath = detected.configFilePath
   const kind = detected.configFileKind
-  const originalContent = await readFile(filePath, 'utf8')
+  const originalContent = detected.configFileContent ?? await readFile(filePath, 'utf8')
   const fileLabel = filePath.split('/').pop() ?? `capacitor.config.${kind}`
 
   if (kind === 'json') {
     try {
-      const parsedRaw = JSON.parse(originalContent) as unknown
+      const parseSource = originalContent.startsWith('\uFEFF') ? originalContent.slice(1) : originalContent
+      const parsedRaw = JSON.parse(parseSource) as unknown
       if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
         return {
           targetPath: filePath,
@@ -567,14 +899,18 @@ export async function buildConfigPatchPlan(
           diff: buildJsonConfigSnippetPreview(suggested),
         }
       }
-      existingPlugins.CapacitorUpdater = {
-        ...suggested,
+      const edited = insertUpdaterIntoJsonSource(originalContent, suggested)
+      if (!edited.ok) {
+        return {
+          targetPath: filePath,
+          kind,
+          canAutoApply: false,
+          reason: `Could not safely patch ${fileLabel} without altering unrelated JSON values (${edited.reason}). Apply this snippet manually.`,
+          originalContent,
+          diff: buildJsonConfigSnippetPreview(suggested),
+        }
       }
-      const updatedObj = {
-        ...parsed,
-        plugins: existingPlugins,
-      }
-      const updatedContent = `${JSON.stringify(updatedObj, null, 2)}\n`
+      const { updatedContent } = edited
       return {
         targetPath: filePath,
         kind,

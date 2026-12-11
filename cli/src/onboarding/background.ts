@@ -22,9 +22,14 @@ export interface OnboardingCheckOptions {
 }
 
 export function startOnboardingCheck(command: Command, commandPath: string, workerUrl: URL, attemptIds?: string[], ci = false): void {
-  // Migration commands inspect projects statically and must not spawn the
-  // background onboarding worker (which runtime-loads capacitor.config.*).
-  if (commandPath === 'migrate' || commandPath.startsWith('migrate '))
+  // Migration and MCP commands must not spawn the background onboarding worker
+  // (which runtime-loads capacitor.config.*).
+  if (
+    commandPath === 'migrate'
+    || commandPath.startsWith('migrate ')
+    || commandPath === 'mcp'
+    || commandPath.startsWith('mcp ')
+  )
     return
   try {
     const options = command.optsWithGlobals()
