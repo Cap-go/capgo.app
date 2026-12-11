@@ -85,6 +85,7 @@ try {
     'capgo_get_account',
     'capgo_update_account',
     'capgo_search_docs',
+    'capgo_submit_doc_feedback',
   ]
   const missing = requiredTools.filter(name => !toolNames.has(name))
   if (missing.length > 0) {

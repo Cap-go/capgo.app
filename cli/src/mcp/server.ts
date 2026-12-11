@@ -20,6 +20,7 @@ import {
   mcpDeleteChannelInputSchema,
   mcpDoctorInputSchema,
   mcpSearchDocsInputSchema,
+  mcpSubmitDocFeedbackInputSchema,
   mcpGenerateEncryptionKeysInputSchema,
   mcpGetCurrentBundleInputSchema,
   mcpPromoteChannelInputSchema,
@@ -44,6 +45,7 @@ import {
   mcpUpdateOrganizationInputSchema,
 } from './tool-schemas'
 import { CapgoSDK } from '../sdk'
+import { postDocFeedbackApi } from '../docs/feedback'
 import { searchCapgoDocs } from '../shared/docs-search'
 import { getConfigWriteTarget, setConfigWriteTarget } from '../config'
 import { clearSavedKey, getLoginState, loginSuccessMessage, logoutMessage, validateAndSaveKey, whoamiMessage } from '../auth/session'
@@ -906,6 +908,31 @@ function createMcpServer(era: ProtocolEra): McpServer {
           content: [{ type: 'text' as const, text: `Docs search failed: ${error instanceof Error ? error.message : String(error)}` }],
           isError: true,
         }
+      }
+    },
+  )
+
+  server.registerTool(
+    'capgo_submit_doc_feedback',
+    {
+      description: 'Send a question, frustration, bug report or suggestion about a Capgo documentation page while implementing against it.',
+      inputSchema: mcpSubmitDocFeedbackInputSchema,
+      annotations: { readOnlyHint: false, openWorldHint: true },
+    },
+    async (input) => {
+      const result = await postDocFeedbackApi({
+        ...input,
+        cliVersion: input.cliVersion ?? pack.version,
+        apikey: findSavedKeySilent(),
+      })
+      if (!result.ok) {
+        return {
+          content: [{ type: 'text' as const, text: result.data?.message ?? result.data?.error ?? `HTTP ${result.status}` }],
+          isError: true,
+        }
+      }
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result.data, null, 2) }],
       }
     },
   )

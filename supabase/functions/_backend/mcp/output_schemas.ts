@@ -2421,6 +2421,11 @@ export const MCP_OUTPUT_SCHEMAS = {
       .optional()
       .describe('Human-readable explanation of the operation outcome.'),
   }),
+  capgo_submit_doc_feedback: z.object({
+    id: text('Acknowledgement id for this doc feedback submission.'),
+    deduplicated: z.boolean().describe('True when an existing recent report was incremented instead of creating a new row.'),
+    repeatCount: z.number().int().min(1).describe('How many times this page and message were reported in the dedupe window.'),
+  }),
   capgo_start_simulator: api(
     simulatorSession,
     'Started cloud simulator session without connection tokens.',

@@ -173,6 +173,16 @@ export const mcpSearchDocsInputSchema = z.object({
   limit: z.number().int().min(1).max(DOCS_SEARCH_MAX_RESULTS).optional().describe('Maximum results, default 8'),
 })
 
+export const mcpSubmitDocFeedbackInputSchema = z.object({
+  page: z.string().trim().min(1).max(2048).describe('capgo.app docs page URL or /docs/... path'),
+  kind: z.enum(['question', 'frustration', 'bug', 'suggestion']).describe('Feedback category'),
+  message: z.string().trim().min(1).max(4000).describe('Technical note for the docs team (no secrets)'),
+  context: z.string().trim().max(2000).optional().describe('What you were implementing or which API was unclear'),
+  orgId: z.string().uuid().optional().describe('Organization id when org-specific'),
+  cliVersion: z.string().trim().max(64).optional(),
+  sdkVersion: z.string().trim().max(64).optional(),
+})
+
 export const mcpSetProjectDirInputSchema = z.object({
   path: z.string().min(1).describe('Absolute path to the Capacitor app folder (with capacitor.config.* and its package.json), or a workspace containing exactly one Capacitor app. Multiple apps require an explicit app path. Relative paths resolve from the current project directory.'),
 })

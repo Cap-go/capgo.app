@@ -34,6 +34,8 @@ For clients using ordinary MCP tools:
 1. Call `capgo_list_skills` to get the five workflow guides (names, descriptions, skill URIs and file manifests) and the `library` entries (URI, name and a short summary), without loading the instructions. Pass `query` to filter the library by words in a skill's name or description; matching entries carry their full description.
 2. Call `capgo_get_skill` with a returned `uri` to read its `SKILL.md`. To read a supporting file, also pass its `resourceUri` from that skill's manifest.
 
+If you have questions, frustrations or feedback about a doc while implementing, submit it with `capgo_submit_doc_feedback` or `npx @capgo/cli@latest docs feedback --page <url> --message <text>`.
+
 Both tools return text and matching structured content with an output schema. The same files are available through `resources/list` and `resources/read` on legacy clients. CLI guides require a local shell and project files; the hosted server does not execute their commands. Reading a guide does not grant permission to perform its actions, and existing confirmation and access controls still apply. Whether a client automatically discovers and activates skills depends on its own support.
 
 ### Standard Skills extension

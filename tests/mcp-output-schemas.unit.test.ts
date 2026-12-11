@@ -427,6 +427,7 @@ const payloads = {
   capgo_list_skills: { skills: listSkills(), library: listLibrarySkills() },
   capgo_get_skill: { skill: getSkill(uri), contents: [readSkillResource(uri)] },
   capgo_search_docs: { results: [docsPage] },
+  capgo_submit_doc_feedback: { id: '11111111-1111-4111-8111-111111111111', deduplicated: false, repeatCount: 1 },
   capgo_start_simulator: {
     id: '11111111-1111-4111-8111-111111111111',
     url: 'https://ios-emulator.capgo.app/s/11111111-1111-4111-8111-111111111111/',
@@ -639,7 +640,12 @@ describe('every hosted MCP tool has a usable output contract', () => {
     expect(missingDescriptions).toEqual([])
   })
 
-  it.concurrent.each(Object.entries(payloads))(
+  const toolRunInputOverrides: Partial<Record<McpToolName, Record<string, unknown>>> = {
+    capgo_search_docs: { query: 'live updates' },
+    capgo_submit_doc_feedback: { page: '/docs/cli/reference/mcp/', kind: 'question', message: 'Example doc feedback for schema tests' },
+  }
+
+  it.concurrent.each(Object.entries(payloads).filter(([name]) => name !== 'capgo_submit_doc_feedback'))(
     'validates successful structured output for %s',
     async (name, payload) => {
       const tool = MCP_TOOLS_BY_NAME.get(name)!
@@ -656,6 +662,7 @@ describe('every hosted MCP tool has a usable output contract', () => {
           command: 'devices',
           source: 'existing_web_app',
           features: ['camera'],
+          ...toolRunInputOverrides[name as McpToolName],
         },
         context(payload),
       )

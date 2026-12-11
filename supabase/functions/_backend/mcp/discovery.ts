@@ -93,6 +93,7 @@ export function mcpSetupPage(c: Context) {
     <h2>Local CLI</h2>
     <p>To use the local MCP server, run <code>npx @capgo/cli@latest login</code>,
       then configure your client to launch <code>npx @capgo/cli@latest mcp</code>.</p>
+    <p>Questions or feedback about the docs while implementing? Use <code>capgo_submit_doc_feedback</code> or <code>npx @capgo/cli@latest docs feedback</code>.</p>
     <p><a href="${DOCS_URL}">Full setup documentation</a> ·
       <a href="${endpoint}/server-card">MCP Server Card</a> ·
       <a href="${getApiOrigin(c)}/.well-known/mcp.json">Registry manifest</a></p>
