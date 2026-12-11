@@ -101,11 +101,13 @@ tags, each paid marker, preference opt-outs, and changes during a delay. They
 also cover both product intents, missing bundle IDs, encoded links, and HTML
 escaping. They do not send messages or exercise Bento's scheduler.
 
-## Separate unresolved card-expiry coverage
+## Card-expiry coverage
 
-The current `org:card_expiring` producer consumes `customer.source.expiring`.
-[Stripe documents that this event excludes PaymentMethod API cards](https://docs.stripe.com/api/events/types#event_types-customer.source.expiring).
-Before replacing this branch, reconcile expiring default cards and Stripe's
-native reminder settings on both billing accounts. A new relative-delay ladder
-started from an arbitrary invoice event could send inaccurate deadlines or
-duplicate Stripe reminders. No card-expiry schedule is changed here.
+`customer.source.expiring` only covers legacy Sources, and
+[Stripe documents that it excludes PaymentMethod API cards](https://docs.stripe.com/api/events/types#event_types-customer.source.expiring),
+so `org:card_expiring` never reached Bento. The daily `cron_sync_sub` run now
+checks the card Stripe charges for each paid, non-Enterprise subscription
+(`supabase/functions/_backend/utils/card_expiry.ts`) and emits
+`org:card_expiring` once per card and step. `event.details.expiry_offset` is
+30, 20, 10, 5, 1, or 0 (expired in the last 7 days), so the Dunning workflow
+must route on it with no delays, one email per step.

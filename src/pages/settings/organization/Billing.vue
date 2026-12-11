@@ -45,6 +45,8 @@ const trialPlanOfferOrgId = ref<string | null>(null)
 const showStartNowModal = ref(false)
 // Start the trial plan once the card form saves a card.
 let scheduleAfterCardSave = false
+// `?action=update_card` (card-expiry emails): open the card form once billing loads.
+let openCardAfterLoad = false
 const showCardModal = ref<'setup' | 'backup' | 'invoice' | null>(null)
 const showCancelModal = ref(false)
 const discountRevision = ref(0)
@@ -109,8 +111,14 @@ async function loadOverview() {
   }
   try {
     const data = await getBillingOverview(id)
-    if (run === loadRun)
+    if (run === loadRun) {
       overview.value = data
+      if (openCardAfterLoad) {
+        openCardAfterLoad = false
+        if (canEnterCard.value)
+          void openCardForm()
+      }
+    }
   }
   catch (error) {
     console.error('Cannot load billing overview', error)
@@ -384,10 +392,13 @@ onMounted(async () => {
     isLoading.value = false
     return
   }
+  openCardAfterLoad = route.query.action === 'update_card'
+  if (openCardAfterLoad)
+    void router.replace({ query: { ...route.query, action: undefined } })
   // `?oid=<org>` (billing emails): open that org's billing, then drop the param.
   const linkedOrgId = route.query.oid
   if (typeof linkedOrgId === 'string' && linkedOrgId) {
-    void router.replace({ query: { ...route.query, oid: undefined } })
+    void router.replace({ query: { ...route.query, oid: undefined, action: undefined } })
     if (linkedOrgId !== orgId.value) {
       organizationStore.setCurrentOrganization(linkedOrgId)
       // The orgId watcher reloads when the switch happened.

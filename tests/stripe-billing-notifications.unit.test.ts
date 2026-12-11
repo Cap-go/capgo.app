@@ -97,6 +97,8 @@ function customerEvent(type: 'customer.created' | 'customer.updated' = 'customer
   }
 }
 
+const ENTERPRISE_PRODUCT_ID = 'prod_synthetic_enterprise'
+
 function database(
   account: BillingAccount,
   linked = true,
@@ -149,6 +151,9 @@ function database(
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
       rows = payment ? [{ ...payment }] : []
+    }
+    else if (table === 'plans' && values[0] === ENTERPRISE_PRODUCT_ID) {
+      rows = [{ name: 'Enterprise', stripe_id: ENTERPRISE_PRODUCT_ID }]
     }
     else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
       const subscriptionId = String(values[1])
@@ -326,6 +331,13 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     })
     expect(mocks.openInvoice).toHaveBeenCalledWith(expect.anything(), org.customer_id, account)
     expect(mocks.getStripe.mock.calls.every(([, selected]) => selected === account)).toBe(true)
+  })
+
+  it('sends no dunning email to an Enterprise plan', async () => {
+    database(account, true, account, { status: 'succeeded', subscription_id: 'sub_synthetic_enterprise', paid_at: null, product_id: ENTERPRISE_PRODUCT_ID })
+    expect((await deliver(account, chargeEvent())).status).toBe(200)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'Skipping dunning email for Enterprise plan' }))
   })
 
   it.each([
