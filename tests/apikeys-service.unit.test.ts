@@ -164,11 +164,11 @@ describe('aPI key list filtering', () => {
   })
 })
 
-// Minimal chainable console client: every query on a table resolves to its fixed rows.
-function fakeClient(rows: Record<string, unknown>) {
+// Minimal chainable console client: every query on a table resolves to its fixed rows or error.
+function fakeClient(rows: Record<string, unknown>, errors: Record<string, unknown> = {}) {
   return {
     from: (table: string) => {
-      const result = { data: rows[table], error: null }
+      const result = { data: rows[table], error: errors[table] ?? null }
       const builder: Record<string, unknown> = {}
       for (const method of ['select', 'eq', 'not', 'in', 'order'])
         builder[method] = () => builder
@@ -194,5 +194,21 @@ describe('findUsablePlainApiKey app roles', () => {
     const client = fakeClient(rows('app_reader'))
     expect(await findUsablePlainApiKey(client, 'user-1', 'org-1', 'com.acme.app', { appRoles: ['app_admin'] })).toBeNull()
     expect(await findUsablePlainApiKey(fakeClient(rows('app_admin')), 'user-1', 'org-1', 'com.acme.app', { appRoles: ['app_admin'] })).toBe('reader-key')
+  })
+
+  it.concurrent('throws query errors only when throwOnError is true', async () => {
+    const apikeysError = new Error('apikeys query failed')
+    const appsError = new Error('apps query failed')
+    const bindingsError = new Error('role_bindings query failed')
+
+    expect(await findUsablePlainApiKey(fakeClient({}, { apikeys: apikeysError }), 'user-1', 'org-1', null)).toBeNull()
+    await expect(findUsablePlainApiKey(fakeClient({}, { apikeys: apikeysError }), 'user-1', 'org-1', null, { throwOnError: true })).rejects.toBe(apikeysError)
+
+    const validRows = rows('app_admin')
+    expect(await findUsablePlainApiKey(fakeClient(validRows, { apps: appsError }), 'user-1', 'org-1', 'com.acme.app')).toBeNull()
+    await expect(findUsablePlainApiKey(fakeClient(validRows, { apps: appsError }), 'user-1', 'org-1', 'com.acme.app', { throwOnError: true })).rejects.toBe(appsError)
+
+    expect(await findUsablePlainApiKey(fakeClient(validRows, { role_bindings: bindingsError }), 'user-1', 'org-1', 'com.acme.app')).toBeNull()
+    await expect(findUsablePlainApiKey(fakeClient(validRows, { role_bindings: bindingsError }), 'user-1', 'org-1', 'com.acme.app', { throwOnError: true })).rejects.toBe(bindingsError)
   })
 })

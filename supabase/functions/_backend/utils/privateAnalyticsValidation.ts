@@ -77,6 +77,7 @@ export function hasUnsafeDevicesQueryText(body: {
   versionNames?: string[]
   osVersion?: string
   defaultChannel?: string
+  installSources?: string[]
   search?: string
   cursor?: string
   order?: { key: string }[]
@@ -85,6 +86,7 @@ export function hasUnsafeDevicesQueryText(body: {
     || body.versionNames?.some(name => hasUnsafeQueryText(name))
     || hasUnsafeQueryText(body.osVersion)
     || hasUnsafeQueryText(body.defaultChannel)
+    || body.installSources?.some(source => hasUnsafeQueryText(source))
     || hasUnsafeQueryText(body.search)
     || hasUnsafeQueryText(body.cursor, 128)
     || body.order?.some(item => hasUnsafeQueryText(item.key, 64))
