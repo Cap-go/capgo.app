@@ -645,6 +645,13 @@ export async function buildAppflowMigrationPlan(params: {
   const mappingNotes: string[] = []
   const warnings: string[] = [...detected.warnings, ...(exportData?.warnings ?? [])]
 
+  if (detected.hasUnresolvedApiHost) {
+    const detail = detected.unresolvedApiHostReason ? ` (${detected.unresolvedApiHostReason})` : ''
+    warnings.push(
+      `Could not statically resolve the Capgo API host from capacitor.config${detail}. Pass --api-host <url> or set CAPGO_API_HOST when running --apply.`,
+    )
+  }
+
   // Scope multi-app exports to the single matching app before resolving IDs and channels.
   const exportScope = resolveExportAppScope(exportData, detected, overrideAppId)
   if (exportScope.warning)

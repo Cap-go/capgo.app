@@ -702,4 +702,108 @@ module.exports = {
       await api.close()
     }
   })
+
+  it('refuses MCP apply when CapacitorUpdater.localApi cannot be statically resolved unless CAPGO_API_HOST is set', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-unresolved-host-')
+    const home = join(root, 'home')
+    const projectDir = join(root, 'dynamic-host-app')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+
+    const apiState: MockApiState = {
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+
+    writeFileSync(join(home, '.capgo'), 'capg_self_hosted_mcp_key\n')
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'mcp-dynamic-host-app',
+      dependencies: {
+        '@capacitor/core': '^7.1.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    writeFileSync(join(projectDir, 'capacitor.config.ts'), `
+const backend = ${JSON.stringify(api.baseUrl)};
+export default {
+  appId: 'com.example.mcpdynamichost',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'c3d4e5f6',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+    CapacitorUpdater: {
+      localApi: backend,
+    },
+  },
+};
+`)
+
+    const baseEnv: Record<string, string> = {
+      HOME: home,
+      USERPROFILE: home,
+      CAPGO_TOKEN: '',
+      CAPGO_API_HOST: '',
+      CAPGO_FILES_HOST: '',
+      CAPGO_DISABLE_TELEMETRY: '1',
+      CAPGO_DISABLE_POSTHOG: '1',
+    }
+
+    try {
+      // 1. Dry-run succeeds and reports hasUnresolvedApiHost: true; apply without CAPGO_API_HOST fails with isError: true and zero requests
+      await withMcpClient({ cwd: root, env: baseEnv }, async (client) => {
+        const dryRun = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir },
+        })
+        expect(dryRun.isError).toBeFalsy()
+        const dryJson = JSON.parse((dryRun.content[1] as { type: string, text: string }).text)
+        expect(dryJson.plan.detected.hasUnresolvedApiHost).toBe(true)
+
+        const blocked = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, apply: true, createChannels: true },
+        })
+        expect(blocked.isError).toBe(true)
+        const summaryText = (blocked.content[0] as { type: string, text: string }).text
+        expect(summaryText).toContain('CAPGO_API_HOST')
+        const blockedJson = JSON.parse((blocked.content[1] as { type: string, text: string }).text)
+        expect(blockedJson.applyError).toContain('CAPGO_API_HOST')
+        expect(blockedJson.channelResults).toEqual([
+          expect.objectContaining({ channel: 'Production', status: 'failed' }),
+        ])
+      })
+
+      expect(apiState.requests).toEqual([])
+
+      // 2. With CAPGO_API_HOST set in the MCP server environment, apply + createChannels succeeds against the explicit host
+      await withMcpClient({
+        cwd: root,
+        env: { ...baseEnv, CAPGO_API_HOST: api.baseUrl },
+      }, async (client) => {
+        const applied = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, apply: true, createChannels: true },
+        })
+        expect(applied.isError).toBeFalsy()
+        const appliedJson = JSON.parse((applied.content[1] as { type: string, text: string }).text)
+        expect(appliedJson.applyError).toBeUndefined()
+        expect(appliedJson.channelResults).toEqual([
+          expect.objectContaining({ channel: 'Production', status: 'created' }),
+        ])
+      })
+
+      expect(apiState.requests.some(r => r.url.startsWith('/private/config'))).toBe(true)
+      expect(apiState.channelPosts.map(p => p.channel)).toEqual(['Production'])
+    }
+    finally {
+      await api.close()
+    }
+  })
 })

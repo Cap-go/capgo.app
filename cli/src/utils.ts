@@ -796,6 +796,17 @@ function configApiHost(name: 'localApi' | 'localApiFiles', value: unknown): stri
 }
 
 /**
+ * Returns the explicitly overridden Capgo API host from --api-host / SDK scope
+ * (`setCapgoHostOverride` / `withCapgoHosts`) or `CAPGO_API_HOST`, if set.
+ */
+export function getExplicitCapgoApiHostOverride(apiHost?: string): string | undefined {
+  const explicit = apiHost?.trim()
+  if (explicit)
+    return normalizeCapgoApiHost(explicit)
+  return currentHostOverride().apiHost ?? envHost('CAPGO_API_HOST')
+}
+
+/**
  * Resolve the Capgo API host from statically extracted CapacitorUpdater values
  * without runtime-evaluating executable JS/TS project configs.
  */

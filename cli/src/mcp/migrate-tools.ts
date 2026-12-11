@@ -14,6 +14,9 @@ function summarizeMigrateAppflowResult(result: MigrateAppflowResult, hasFailure:
 
   const lines: string[] = [header]
 
+  if (result.applyError)
+    lines.push(`Error: ${result.applyError}`)
+
   if (!plan.hasAppflowSignals) {
     lines.push(`No Ionic Appflow packages or Live Updates configuration detected in ${plan.detected.projectDir}.`)
   }

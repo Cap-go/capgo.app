@@ -9,7 +9,7 @@ import { addChannelInternal } from '../channel/add'
 import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import type { MigrateAppflowOptions } from '../schemas/migrate'
 import { parseSchema } from '../schemas/schema_validation'
-import { findSavedKey, findSavedKeySilent, formatError, getRemoteConfig, normalizeCapgoApiHost, resolveLocalApiHostFromValues } from '../utils'
+import { findSavedKey, findSavedKeySilent, formatError, getExplicitCapgoApiHostOverride, getRemoteConfig, resolveLocalApiHostFromValues } from '../utils'
 import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
 import { parseAppflowExport } from './export-parser'
 import { buildAppflowMigrationPlan, redactSensitiveConfigText, redactSensitiveObject } from './plan'
@@ -40,9 +40,16 @@ async function defaultCheckRemoteConfig(options: { silent: boolean, apikey?: str
   )
 }
 
+function buildUnresolvedApiHostError(reason?: string): string {
+  const detail = reason ? ` (${reason})` : ''
+  return `Could not statically resolve the Capgo API host from capacitor.config${detail}. Pass --api-host <url> or set CAPGO_API_HOST to confirm the target Capgo backend before running --apply.`
+}
+
 export function hasMigrateAppflowApplyFailure(result: MigrateAppflowResult): boolean {
   if (result.mode !== 'apply')
     return false
+  if (result.applyError)
+    return true
   return result.channelResults.some(outcome => outcome.status === 'failed' || outcome.status === 'skipped')
 }
 
@@ -79,18 +86,25 @@ export async function runMigrateAppflow(
 
   const execute = async (): Promise<MigrateAppflowResult> => {
     const detected = await detectAppflowProject(projectDir)
-    const resolvedApiHost = mode === 'apply'
-      ? (parsedOptions.apiHost
-          ? normalizeCapgoApiHost(parsedOptions.apiHost)
-          : resolveLocalApiHostFromValues({
-              localApi: detected.existingCapgoUpdaterConfig?.localApi,
-              localSupa: detected.existingCapgoUpdaterConfig?.localSupa,
-            }))
+    const explicitApiHost = mode === 'apply'
+      ? getExplicitCapgoApiHostOverride(parsedOptions.apiHost)
       : parsedOptions.apiHost
+    const unresolvedApiHostError = mode === 'apply' && detected.hasUnresolvedApiHost && !explicitApiHost
+      ? buildUnresolvedApiHostError(detected.unresolvedApiHostReason)
+      : undefined
+    const resolvedApiHost = mode === 'apply' && !unresolvedApiHostError
+      ? (explicitApiHost
+          ?? resolveLocalApiHostFromValues({
+            localApi: detected.existingCapgoUpdaterConfig?.localApi,
+            localSupa: detected.existingCapgoUpdaterConfig?.localSupa,
+          }))
+      : explicitApiHost
 
     // Enforce API-published minCliVersion before any --apply side effects
     // (including local config writes when --create-channels is not passed).
-    if (mode === 'apply') {
+    // Refuse all network operations when static host resolution was inconclusive
+    // and no explicit --api-host or CAPGO_API_HOST override was supplied.
+    if (mode === 'apply' && !unresolvedApiHostError) {
       await (deps.checkRemoteConfig ?? defaultCheckRemoteConfig)({
         silent: Boolean(parsedOptions.json),
         apikey: parsedOptions.apikey,
@@ -108,7 +122,7 @@ export async function runMigrateAppflow(
     let configWritten = false
     let configWrittenPath: string | undefined
 
-    if (mode === 'apply' && plan.configPatch.canAutoApply && plan.configPatch.targetPath && plan.configPatch.updatedContent) {
+    if (mode === 'apply' && !unresolvedApiHostError && plan.configPatch.canAutoApply && plan.configPatch.targetPath && plan.configPatch.updatedContent) {
       if (plan.configPatch.updatedContent !== plan.configPatch.originalContent) {
         await writeFile(plan.configPatch.targetPath, plan.configPatch.updatedContent, 'utf8')
         configWritten = true
@@ -124,6 +138,15 @@ export async function runMigrateAppflow(
             channel,
             status: 'skipped',
             reason: 'dry-run mode (pass --apply --create-channels to create in Capgo)',
+          })
+        }
+      }
+      else if (unresolvedApiHostError) {
+        for (const channel of plan.channels) {
+          channelResults.push({
+            channel,
+            status: 'failed',
+            reason: unresolvedApiHostError,
           })
         }
       }
@@ -224,6 +247,7 @@ export async function runMigrateAppflow(
       configWritten,
       configWrittenPath,
       channelResults,
+      ...(unresolvedApiHostError ? { applyError: unresolvedApiHostError } : {}),
     })
   }
 
@@ -360,6 +384,9 @@ export async function migrateAppflowCommand(
     for (const warning of plan.warnings)
       log.warn(warning)
   }
+
+  if (sanitized.applyError)
+    log.error(sanitized.applyError)
 
   const hasApplyFailure = hasMigrateAppflowApplyFailure(sanitized)
   if (hasApplyFailure)

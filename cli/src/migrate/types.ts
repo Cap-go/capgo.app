@@ -32,6 +32,8 @@ export interface DetectedAppflowProject {
   hasCapgoUpdaterPackage: boolean
   hasExistingCapgoUpdaterConfig: boolean
   existingCapgoUpdaterConfig?: Record<string, unknown>
+  hasUnresolvedApiHost: boolean
+  unresolvedApiHostReason?: string
   detectedPackages: AppflowPackageMatch[]
   cordovaPluginVariables: Record<string, string>
   warnings: string[]
@@ -151,4 +153,5 @@ export interface MigrateAppflowResult {
   configWritten: boolean
   configWrittenPath?: string
   channelResults: ChannelCreationOutcome[]
+  applyError?: string
 }

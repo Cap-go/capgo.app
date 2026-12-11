@@ -3357,4 +3357,274 @@ module.exports = {
     expect('dryRun' in mcpMigrateAppflowInputSchema.shape).toBe(false)
     expect('json' in mcpMigrateAppflowInputSchema.shape).toBe(false)
   })
+
+  it('distinguishes unresolved dynamic API hosts from absent hosts and blocks --apply network operations without an explicit host override', async () => {
+    // 1. Static extraction distinguishes unresolved vs resolved/absent API hosts
+    const unresolvedCases = [
+      `const backend = 'https://self.example.test';\nexport default { appId: 'com.example.app', plugins: { CapacitorUpdater: { localApi: backend } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { localApi: process.env.CAPGO_API } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { localApi: \`https://\${host}\` } } };`,
+      `const localApi = 'https://self.example.test';\nexport default { appId: 'com.example.app', plugins: { CapacitorUpdater: { localApi } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { localSupa: oldBackend } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { ...baseUpdater } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { localApi: 'https://a.test', ...override } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { ['local' + 'Api']: 'https://self.example.test' } } };`,
+      `export default { appId: 'com.example.app', plugins: { ...sharedPlugins } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: updaterConfig } };`,
+      `export default { appId: 'com.example.app', plugins: getPlugins() };`,
+      `export default { ...baseConfig, appId: 'com.example.app' };`,
+      `export default buildConfig();`,
+      `const cfg = { appId: 'com.example.app' };\ncfg.plugins = {};\nexport default cfg;`,
+    ]
+    for (const source of unresolvedCases) {
+      const extracted = extractStaticCapacitorConfig(source)
+      expect(extracted.hasUnresolvedApiHost, source).toBe(true)
+      expect(extracted.unresolvedApiHostReason, source).toBeTruthy()
+    }
+
+    const resolvedCases = [
+      `export default { appId: 'com.example.app', plugins: { LiveUpdates: { appId: 'abc', channel: 'Production' } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { autoUpdate: true } } };`,
+      `export default { appId: 'com.example.app', plugins: { CapacitorUpdater: { localApi: 'https://self.example.test' } } };`,
+      `export default { ...base, plugins: { ...basePlugins, CapacitorUpdater: { ...baseUpdater, localApi: 'https://self.example.test' } } };`,
+    ]
+    for (const source of resolvedCases) {
+      const extracted = extractStaticCapacitorConfig(source)
+      expect(extracted.hasUnresolvedApiHost, source).toBe(false)
+    }
+
+    // 2. Project with variable localApi: dry-run succeeds statically, --apply refuses network calls without override
+    const root = await makeTempDir('capgo-migrate-unresolved-host-')
+    const homeDir = join(root, 'home')
+    const projectDir = join(root, 'app')
+    await mkdir(homeDir, { recursive: true })
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(join(homeDir, '.capgo'), 'capg_self_hosted_secret_key\n')
+    await writeFile(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'self-hosted-dynamic-host',
+      dependencies: {
+        '@capacitor/core': '^7.1.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    const tsConfig = [
+      `const backend = 'https://self.example.test';`,
+      `export default {`,
+      `  appId: 'com.example.app',`,
+      `  webDir: 'dist',`,
+      `  plugins: {`,
+      `    LiveUpdates: {`,
+      `      appId: 'abc12345',`,
+      `      channel: 'Production',`,
+      `      autoUpdateMethod: 'background',`,
+      `    },`,
+      `    CapacitorUpdater: {`,
+      `      localApi: backend,`,
+      `    },`,
+      `  },`,
+      `};`,
+      '',
+    ].join('\n')
+    await writeFile(join(projectDir, 'capacitor.config.ts'), tsConfig)
+
+    const savedApiHostEnv = process.env.CAPGO_API_HOST
+    delete process.env.CAPGO_API_HOST
+    try {
+      // Dry-run succeeds statically and flags unresolved API host
+      const dryRunResult = await runMigrateAppflow({ dir: projectDir })
+      expect(dryRunResult.mode).toBe('dry-run')
+      expect(dryRunResult.plan.detected.hasUnresolvedApiHost).toBe(true)
+      expect(dryRunResult.plan.detected.unresolvedApiHostReason).toContain('localApi')
+      expect(dryRunResult.plan.warnings.some(w => w.includes('--api-host') && w.includes('CAPGO_API_HOST'))).toBe(true)
+      expect(hasMigrateAppflowApplyFailure(dryRunResult)).toBe(false)
+
+      // --apply --create-channels WITHOUT --api-host or CAPGO_API_HOST makes ZERO network calls
+      let remoteConfigCalls = 0
+      let listChannelsCalls = 0
+      let addChannelCalls = 0
+      let findSavedKeyCalls = 0
+      const blockedResult = await runMigrateAppflow(
+        { dir: projectDir, apply: true, createChannels: true },
+        {
+          checkRemoteConfig: async () => {
+            remoteConfigCalls += 1
+          },
+          listChannels: async () => {
+            listChannelsCalls += 1
+            return []
+          },
+          addChannel: async () => {
+            addChannelCalls += 1
+            return { outcome: 'created' } as never
+          },
+          findSavedKey: () => {
+            findSavedKeyCalls += 1
+            return 'capg_self_hosted_secret_key'
+          },
+        },
+      )
+      expect(remoteConfigCalls).toBe(0)
+      expect(listChannelsCalls).toBe(0)
+      expect(addChannelCalls).toBe(0)
+      expect(findSavedKeyCalls).toBe(0)
+      expect(blockedResult.configWritten).toBe(false)
+      expect(blockedResult.applyError).toContain('--api-host')
+      expect(blockedResult.applyError).toContain('CAPGO_API_HOST')
+      expect(hasMigrateAppflowApplyFailure(blockedResult)).toBe(true)
+      expect(blockedResult.channelResults).toEqual([
+        expect.objectContaining({
+          channel: 'Production',
+          status: 'failed',
+        }),
+      ])
+
+      // Dynamic export `export default buildConfig()` also refuses network calls on --apply
+      const dynamicExportDir = join(root, 'dynamic-export-app')
+      await mkdir(dynamicExportDir, { recursive: true })
+      await writeFile(join(dynamicExportDir, 'package.json'), JSON.stringify({
+        name: 'dynamic-export-app',
+        dependencies: { '@capacitor/live-updates': '^0.4.0' },
+      }, null, 2))
+      await writeFile(join(dynamicExportDir, 'capacitor.config.ts'), 'export default buildConfig();\n')
+
+      let dynRemoteCalls = 0
+      let dynListCalls = 0
+      let dynAddCalls = 0
+      const dynBlocked = await runMigrateAppflow(
+        { dir: dynamicExportDir, apply: true, createChannels: true, appId: 'com.example.dyn' },
+        {
+          checkRemoteConfig: async () => {
+            dynRemoteCalls += 1
+          },
+          listChannels: async () => {
+            dynListCalls += 1
+            return []
+          },
+          addChannel: async () => {
+            dynAddCalls += 1
+            return { outcome: 'created' } as never
+          },
+        },
+      )
+      expect(dynRemoteCalls).toBe(0)
+      expect(dynListCalls).toBe(0)
+      expect(dynAddCalls).toBe(0)
+      expect(dynBlocked.configWritten).toBe(false)
+      expect(dynBlocked.plan.detected.hasUnresolvedApiHost).toBe(true)
+      expect(dynBlocked.applyError).toContain('--api-host')
+      expect(hasMigrateAppflowApplyFailure(dynBlocked)).toBe(true)
+    }
+    finally {
+      if (savedApiHostEnv !== undefined)
+        process.env.CAPGO_API_HOST = savedApiHostEnv
+      else
+        delete process.env.CAPGO_API_HOST
+    }
+
+    // 3. Built CLI E2E: blocked without host override, succeeds with --api-host or CAPGO_API_HOST
+    const requests: Array<{ method: string, path: string, capgkey?: string }> = []
+    const existingChannels: Array<{ id: number, name: string }> = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const url = new URL(req.url)
+        requests.push({
+          method: req.method,
+          path: url.pathname,
+          capgkey: req.headers.get('authorization') ?? undefined,
+        })
+        if (url.pathname === '/private/config')
+          return Response.json({})
+        if (url.pathname === '/private/cli/preflight')
+          return Response.json({ user_id: 'u1', org_id: 'org_dyn', app_id: 'com.example.app', trial_days_left: null, warnings: [] })
+        if (url.pathname === '/private/cli/channels') {
+          const name = url.searchParams.get('name')
+          return Response.json(name ? existingChannels.filter(ch => ch.name === name) : existingChannels)
+        }
+        if (url.pathname === '/channel' && req.method === 'GET')
+          return Response.json(existingChannels)
+        if (url.pathname === '/channel' && req.method === 'POST') {
+          const body = await req.json() as { channel?: string }
+          if (body.channel && !existingChannels.some(c => c.name === body.channel))
+            existingChannels.push({ id: existingChannels.length + 1, name: body.channel })
+          return Response.json({ status: 'ok' })
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+
+    const cliEntry = join(import.meta.dir, '..', 'dist', 'index.js')
+    const baseEnv: Record<string, string> = {
+      ...process.env,
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      CAPGO_TOKEN: '',
+      CAPGO_API_HOST: '',
+      CAPGO_FILES_HOST: '',
+      CAPGO_DISABLE_TELEMETRY: '1',
+      CAPGO_DISABLE_POSTHOG: '1',
+    }
+
+    try {
+      // Without --api-host or CAPGO_API_HOST -> nonzero exit, clean JSON report, zero requests
+      const blockedCli = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: baseEnv },
+      )
+      const [blockedExit, blockedStdout] = await Promise.all([
+        blockedCli.exited,
+        new Response(blockedCli.stdout).text(),
+      ])
+      expect(blockedExit).toBe(1)
+      const blockedJson = JSON.parse(blockedStdout)
+      expect(blockedJson.plan.detected.hasUnresolvedApiHost).toBe(true)
+      expect(blockedJson.applyError).toContain('--api-host')
+      expect(blockedJson.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'failed' }),
+      ])
+      expect(requests).toEqual([])
+
+      // With explicit --api-host <mockServer> -> succeeds against explicit host
+      const explicitFlagCli = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--api-host', server.url.origin, '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: baseEnv },
+      )
+      const [flagExit, flagStdout, flagStderr] = await Promise.all([
+        explicitFlagCli.exited,
+        new Response(explicitFlagCli.stdout).text(),
+        new Response(explicitFlagCli.stderr).text(),
+      ])
+      expect(flagExit, `${flagStderr}\n${flagStdout}`).toBe(0)
+      const flagJson = JSON.parse(flagStdout)
+      expect(flagJson.applyError).toBeUndefined()
+      expect(flagJson.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'created' }),
+      ])
+      expect(requests.some(r => r.path === '/private/config')).toBe(true)
+      expect(requests.some(r => r.path === '/channel' && r.method === 'POST')).toBe(true)
+
+      // With CAPGO_API_HOST env override -> succeeds against explicit host (idempotent on existing channel)
+      requests.length = 0
+      const envOverrideCli = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: { ...baseEnv, CAPGO_API_HOST: server.url.origin } },
+      )
+      const [envExit, envStdout, envStderr] = await Promise.all([
+        envOverrideCli.exited,
+        new Response(envOverrideCli.stdout).text(),
+        new Response(envOverrideCli.stderr).text(),
+      ])
+      expect(envExit, envStderr).toBe(0)
+      const envJson = JSON.parse(envStdout)
+      expect(envJson.applyError).toBeUndefined()
+      expect(envJson.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'exists' }),
+      ])
+      expect(requests.some(r => r.path === '/private/config')).toBe(true)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
 })

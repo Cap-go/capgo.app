@@ -364,13 +364,19 @@ function parseStaticPropertyValue(
   return { kind: 'dynamic' }
 }
 
+interface StaticObjectEntries {
+  props: Map<string, StaticPropertyValue>
+  hasOpaqueEntries: boolean
+}
+
 function parseStaticObjectEntries(
   withoutComments: string,
   masked: string,
   openBrace: number,
   closeBrace: number,
-): Map<string, StaticPropertyValue> {
+): StaticObjectEntries {
   const props = new Map<string, StaticPropertyValue>()
+  let hasOpaqueEntries = false
   const entries = splitTopLevelObjectEntries(masked, openBrace, closeBrace)
 
   for (const entry of entries) {
@@ -382,6 +388,7 @@ function parseStaticObjectEntries(
     // A spread, computed key, or unicode-escaped identifier key can overwrite any preceding property in this object.
     if (masked.slice(start, start + 3) === '...' || masked[start] === '[' || masked[start] === '\\') {
       props.clear()
+      hasOpaqueEntries = true
       continue
     }
 
@@ -389,6 +396,7 @@ function parseStaticObjectEntries(
       const keyLit = parseJsStringLiteralAt(withoutComments, start)
       if (!keyLit || keyLit.end > end) {
         props.clear()
+        hasOpaqueEntries = true
         continue
       }
       const afterKey = skipWhitespace(masked, keyLit.end)
@@ -402,10 +410,16 @@ function parseStaticObjectEntries(
     }
 
     const key = readIdentAt(masked, start)
-    if (!key || key.end > end)
+    if (!key || key.end > end) {
+      if (!/^\d/.test(withoutComments[start])) {
+        props.clear()
+        hasOpaqueEntries = true
+      }
       continue
+    }
     if (masked[key.end] === '\\') {
       props.clear()
+      hasOpaqueEntries = true
       continue
     }
 
@@ -420,32 +434,43 @@ function parseStaticObjectEntries(
       if (nextStart < end) {
         if (masked[nextStart] === '[' || masked[nextStart] === '\\') {
           props.clear()
+          hasOpaqueEntries = true
         }
         else if ((withoutComments[nextStart] === '\'' || withoutComments[nextStart] === '"') && masked[nextStart] === ' ') {
           const nextLit = parseJsStringLiteralAt(withoutComments, nextStart)
-          if (nextLit)
+          if (nextLit) {
             props.set(nextLit.value, { kind: 'dynamic' })
-          else
+          }
+          else {
             props.clear()
+            hasOpaqueEntries = true
+          }
         }
         else {
           const nextIdent = readIdentAt(masked, nextStart)
           if (nextIdent) {
-            if (masked[nextIdent.end] === '\\')
+            if (masked[nextIdent.end] === '\\') {
               props.clear()
-            else
+              hasOpaqueEntries = true
+            }
+            else {
               props.set(nextIdent.name, { kind: 'dynamic' })
+            }
+          }
+          else if (!/^\d/.test(withoutComments[nextStart])) {
+            props.clear()
+            hasOpaqueEntries = true
           }
         }
+        continue
       }
-      continue
     }
 
     // Shorthand property or method definition — mark as dynamic so any earlier static value is invalidated.
     props.set(key.name, { kind: 'dynamic' })
   }
 
-  return props
+  return { props, hasOpaqueEntries }
 }
 
 function getStaticString(props: Map<string, StaticPropertyValue>, key: string): string | undefined {
@@ -473,6 +498,8 @@ export interface StaticCapacitorConfigExtract {
   webDir?: string
   liveUpdates?: Record<string, unknown>
   capacitorUpdater?: Record<string, unknown>
+  hasUnresolvedApiHost: boolean
+  unresolvedApiHostReason?: string
 }
 
 export function extractStaticCapacitorConfig(source: string): StaticCapacitorConfigExtract {
@@ -483,27 +510,34 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
 
   // Scope static extraction strictly to the statically resolved exported config object.
   // If the export cannot be statically established, return empty instead of scraping
-  // unrelated helper objects elsewhere in the file.
+  // unrelated helper objects elsewhere in the file, and mark API host resolution inconclusive.
   const exportedObj = locateExportedConfigObject(masked, withoutComments)
-  if (!exportedObj)
-    return {}
+  if (!exportedObj) {
+    return {
+      hasUnresolvedApiHost: true,
+      unresolvedApiHostReason: 'Capacitor config export is dynamic or mutated and could not be statically resolved',
+    }
+  }
 
-  const rootProps = parseStaticObjectEntries(withoutComments, masked, exportedObj.openBrace, exportedObj.closeBrace)
+  const rootEntries = parseStaticObjectEntries(withoutComments, masked, exportedObj.openBrace, exportedObj.closeBrace)
+  const rootProps = rootEntries.props
   const result: StaticCapacitorConfigExtract = {
     appId: getStaticString(rootProps, 'appId'),
     appName: getStaticString(rootProps, 'appName'),
     webDir: getStaticString(rootProps, 'webDir'),
+    hasUnresolvedApiHost: false,
   }
 
   const pluginsEntry = rootProps.get('plugins')
   if (pluginsEntry?.kind === 'object') {
-    const pluginsProps = parseStaticObjectEntries(withoutComments, masked, pluginsEntry.openBrace, pluginsEntry.closeBrace)
+    const pluginsEntries = parseStaticObjectEntries(withoutComments, masked, pluginsEntry.openBrace, pluginsEntry.closeBrace)
+    const pluginsProps = pluginsEntries.props
 
     const liveUpdatesEntry = pluginsProps.get('LiveUpdates')
       ?? pluginsProps.get('IonicDeploy')
       ?? pluginsProps.get('Deploy')
     if (liveUpdatesEntry?.kind === 'object') {
-      const liveProps = parseStaticObjectEntries(withoutComments, masked, liveUpdatesEntry.openBrace, liveUpdatesEntry.closeBrace)
+      const liveProps = parseStaticObjectEntries(withoutComments, masked, liveUpdatesEntry.openBrace, liveUpdatesEntry.closeBrace).props
       const liveUpdates: Record<string, unknown> = {}
       for (const key of ['appId', 'channel', 'autoUpdateMethod', 'updateMethod', 'strategy', 'key']) {
         const val = getStaticString(liveProps, key)
@@ -526,7 +560,8 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
     if (updaterEntry) {
       const updater: Record<string, unknown> = {}
       if (updaterEntry.kind === 'object') {
-        const updaterProps = parseStaticObjectEntries(withoutComments, masked, updaterEntry.openBrace, updaterEntry.closeBrace)
+        const updaterEntries = parseStaticObjectEntries(withoutComments, masked, updaterEntry.openBrace, updaterEntry.closeBrace)
+        const updaterProps = updaterEntries.props
         const appId = getStaticString(updaterProps, 'appId')
         if (appId !== undefined)
           updater.appId = appId
@@ -551,15 +586,48 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
         const autoDeletePrevious = getStaticBoolean(updaterProps, 'autoDeletePrevious')
         if (autoDeletePrevious !== undefined)
           updater.autoDeletePrevious = autoDeletePrevious
+        const localApiEntry = updaterProps.get('localApi')
+        const localSupaEntry = updaterProps.get('localSupa')
         const localApi = getStaticString(updaterProps, 'localApi')
         if (localApi !== undefined)
           updater.localApi = localApi
         const localSupa = getStaticString(updaterProps, 'localSupa')
         if (localSupa !== undefined)
           updater.localSupa = localSupa
+
+        if (localApiEntry && localApiEntry.kind !== 'string') {
+          result.hasUnresolvedApiHost = true
+          result.unresolvedApiHostReason = 'CapacitorUpdater.localApi is not a static string literal'
+        }
+        else if (localApi === undefined) {
+          if (updaterEntries.hasOpaqueEntries && (!localApiEntry || !localSupaEntry)) {
+            result.hasUnresolvedApiHost = true
+            result.unresolvedApiHostReason = 'CapacitorUpdater contains spread or dynamic keys that may define localApi or localSupa'
+          }
+          else if (localSupaEntry && localSupaEntry.kind !== 'string') {
+            result.hasUnresolvedApiHost = true
+            result.unresolvedApiHostReason = 'CapacitorUpdater.localSupa is not a static string literal'
+          }
+        }
+      }
+      else {
+        result.hasUnresolvedApiHost = true
+        result.unresolvedApiHostReason = 'CapacitorUpdater is not a static object literal'
       }
       result.capacitorUpdater = updater
     }
+    else if (pluginsEntries.hasOpaqueEntries) {
+      result.hasUnresolvedApiHost = true
+      result.unresolvedApiHostReason = 'plugins contains spread or dynamic keys that may define CapacitorUpdater'
+    }
+  }
+  else if (pluginsEntry) {
+    result.hasUnresolvedApiHost = true
+    result.unresolvedApiHostReason = 'plugins is not a static object literal'
+  }
+  else if (rootEntries.hasOpaqueEntries) {
+    result.hasUnresolvedApiHost = true
+    result.unresolvedApiHostReason = 'exported Capacitor config contains spread or dynamic keys that may define plugins'
   }
 
   return result
@@ -632,6 +700,7 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
     projectDir,
     hasCapgoUpdaterPackage: false,
     hasExistingCapgoUpdaterConfig: false,
+    hasUnresolvedApiHost: false,
     detectedPackages: [],
     cordovaPluginVariables: {},
     warnings: [],
@@ -704,11 +773,16 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
         loadedConfig = asRecord(parsed)
         if (!loadedConfig) {
           detected.warnings.push(`Expected a JSON object in ${candidate.filename}.`)
+          detected.hasUnresolvedApiHost = true
+          detected.unresolvedApiHostReason = `Expected a JSON object in ${candidate.filename}`
         }
       }
       else {
         // Inspect JS/TS configs strictly statically to avoid executing untrusted project code.
         const staticExtract = extractStaticCapacitorConfig(rawSource)
+        detected.hasUnresolvedApiHost = staticExtract.hasUnresolvedApiHost
+        if (staticExtract.unresolvedApiHostReason)
+          detected.unresolvedApiHostReason = staticExtract.unresolvedApiHostReason
         loadedConfig = {
           ...(staticExtract.appId ? { appId: staticExtract.appId } : {}),
           ...(staticExtract.appName ? { appName: staticExtract.appName } : {}),
@@ -722,6 +796,8 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
     }
     catch {
       detected.warnings.push(`Could not parse ${candidate.filename}.`)
+      detected.hasUnresolvedApiHost = true
+      detected.unresolvedApiHostReason = `Could not parse ${candidate.filename}`
     }
 
     if (loadedConfig) {
