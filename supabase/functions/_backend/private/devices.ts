@@ -139,6 +139,27 @@ function resolveVersionCompares(body: {
   }
 }
 
+function hasInvalidDevicesDateOrCursor(body: DataDevice): boolean {
+  if (body.updated_at_gt !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_gt))
+    return true
+  if (body.updated_at_lte !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_lte))
+    return true
+  if (!body.cursor?.includes('|'))
+    return false
+  const [cursorTime, cursorDeviceId] = body.cursor.split('|')
+  return Boolean(cursorTime && cursorDeviceId && !normalizeAnalyticsEngineCursorTime(cursorTime))
+}
+
+function hasInvalidDevicesVersionCompares(body: DataDevice): boolean {
+  if (body.osVersion?.trim() && !parseVersionCompareFilter(body.osVersionOp ?? 'eq', body.osVersion))
+    return true
+  if (!body.versionNameOp || body.versionNameOp === 'in')
+    return false
+  const names = resolveVersionNameFilter(body)
+  const nameList = Array.isArray(names) ? names : names ? [names] : []
+  return nameList.length > 1 || !parseVersionCompareFilter(body.versionNameOp, firstVersionName(names))
+}
+
 async function parseAuthorizedDevicesBody(c: Context<MiddlewareKeyVariables>, schema: typeof devicesBodySchema | typeof exportSchema, logLabel: string) {
   const bodyRaw = await parseBody<DataDevice>(c)
   if (hasInvalidQueryLimitInput(bodyRaw.limit))
@@ -147,25 +168,8 @@ async function parseAuthorizedDevicesBody(c: Context<MiddlewareKeyVariables>, sc
   if (!parsed.success)
     throw simpleError('invalid_body', 'Invalid body', { error: parsed.error })
   const body = parsed.data as DataDevice
-  if (hasUnsafeDevicesQueryText(body))
+  if (hasUnsafeDevicesQueryText(body) || hasInvalidDevicesDateOrCursor(body) || hasInvalidDevicesVersionCompares(body))
     throw simpleError('invalid_body', 'Invalid body')
-  if (body.updated_at_gt !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_gt))
-    throw simpleError('invalid_body', 'Invalid body')
-  if (body.updated_at_lte !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_lte))
-    throw simpleError('invalid_body', 'Invalid body')
-  if (body.cursor?.includes('|')) {
-    const [cursorTime, cursorDeviceId] = body.cursor.split('|')
-    if (cursorTime && cursorDeviceId && !normalizeAnalyticsEngineCursorTime(cursorTime))
-      throw simpleError('invalid_body', 'Invalid body')
-  }
-  if (body.osVersion?.trim() && !parseVersionCompareFilter(body.osVersionOp ?? 'eq', body.osVersion))
-    throw simpleError('invalid_body', 'Invalid body')
-  if (body.versionNameOp && body.versionNameOp !== 'in') {
-    const names = resolveVersionNameFilter(body)
-    const nameList = Array.isArray(names) ? names : names ? [names] : []
-    if (nameList.length > 1 || !parseVersionCompareFilter(body.versionNameOp, firstVersionName(names)))
-      throw simpleError('invalid_body', 'Invalid body')
-  }
   cloudlog({ requestId: c.get('requestId'), message: logLabel, body })
   if (!(await checkPermission(c, 'app.read_devices', { appId: body.appId })))
     throw simpleError('app_access_denied', 'You can\'t access this app', { app_id: body.appId })

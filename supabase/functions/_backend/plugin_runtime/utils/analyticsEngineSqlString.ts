@@ -8,6 +8,7 @@ const UNSUPPORTED_CF_SQL_STRING_CHARS = /['\\\x00-\x1F\x7F]/
 // eslint-disable-next-line no-control-regex
 const UNSUPPORTED_CF_SQL_STRING_CHARS_GLOBAL = /['\\\x00-\x1F\x7F]/g
 const CF_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/
+const HEX_ALIGNMENT_STEPS = 3
 
 const utf8Encoder = new TextEncoder()
 
@@ -18,8 +19,8 @@ export function hasUnsupportedAnalyticsEngineSqlStringChars(value: string): bool
 export function encodeAnalyticsEngineSqlHex(value: string): string {
   const bytes = utf8Encoder.encode(value)
   let hex = ''
-  for (let i = 0; i < bytes.length; i++)
-    hex += bytes[i]!.toString(16).padStart(2, '0').toUpperCase()
+  for (const byte of bytes)
+    hex += byte.toString(16).padStart(2, '0').toUpperCase()
   return hex
 }
 
@@ -34,9 +35,12 @@ export function buildAnalyticsEngineSqlIn(expr: string, values: readonly string[
     return '1 = 0'
   if (values.length === 1)
     return buildAnalyticsEngineSqlEquals(expr, values[0]!)
-  if (!values.some(hasUnsupportedAnalyticsEngineSqlStringChars))
-    return `${expr} IN (${values.map(value => `'${value}'`).join(', ')})`
-  return `hex(${expr}) IN (${values.map(value => `'${encodeAnalyticsEngineSqlHex(value)}'`).join(', ')})`
+  if (!values.some(hasUnsupportedAnalyticsEngineSqlStringChars)) {
+    const quotedValues = values.map(value => `'${value}'`).join(', ')
+    return `${expr} IN (${quotedValues})`
+  }
+  const hexValues = values.map(value => `'${encodeAnalyticsEngineSqlHex(value)}'`).join(', ')
+  return `hex(${expr}) IN (${hexValues})`
 }
 
 export function buildAnalyticsEngineSqlGt(expr: string, value: string): string {
@@ -46,15 +50,47 @@ export function buildAnalyticsEngineSqlGt(expr: string, value: string): string {
   return `hex(${expr}) > '${encodeAnalyticsEngineSqlHex(value)}'`
 }
 
+/**
+ * Match `hexNeedle` inside `hexExpr` only at 1-based odd offsets (UTF-8 byte boundaries).
+ * When an earlier nibble-misaligned hit occurs at an even offset `p`, advance with
+ * `substring(currentExpr, p + 1)` (which restarts on a byte boundary) so strings like
+ * `bp` (`6270`) never falsely match `'` (`27`), while `bp'` (`627027`) still matches.
+ */
+function buildByteAlignedHexContains(hexExpr: string, hexNeedle: string): string {
+  const branches: string[] = []
+  const guards: string[] = []
+  let currentExpr = hexExpr
+
+  for (let step = 0; step < HEX_ALIGNMENT_STEPS; step++) {
+    const posExpr = `position('${hexNeedle}' IN ${currentExpr})`
+    const matchExpr = `${posExpr} % 2 = 1`
+    if (guards.length > 0) {
+      const guardSql = guards.join(' AND ')
+      branches.push(`(${guardSql} AND ${matchExpr})`)
+    }
+    else {
+      branches.push(matchExpr)
+    }
+    if (step < HEX_ALIGNMENT_STEPS - 1) {
+      guards.push(`${posExpr} > 0`, `${posExpr} % 2 = 0`)
+      currentExpr = `substring(${currentExpr}, ${posExpr} + 1)`
+    }
+  }
+
+  return `(${branches.join(' OR ')})`
+}
+
 export function buildAnalyticsEngineSqlContainsLower(expr: string, searchLower: string): string {
   if (!hasUnsupportedAnalyticsEngineSqlStringChars(searchLower))
     return `position('${searchLower}' IN toLower(${expr})) > 0`
   // Analytics Engine has neither unhex() nor char() nor escaped string literals.
-  // Combine a LIKE wildcard shape with an exact uppercase UTF-8 hex substring check
-  // so no single-quote or backslash ever enters a SQL string literal.
+  // Combine a LIKE wildcard shape with a byte-aligned uppercase UTF-8 hex check
+  // so no single-quote or backslash ever enters a SQL string literal and adjacent
+  // bytes never cross-match across nibble boundaries.
   const likePattern = searchLower.replace(UNSUPPORTED_CF_SQL_STRING_CHARS_GLOBAL, '_')
   const hexNeedle = encodeAnalyticsEngineSqlHex(searchLower)
-  return `(toLower(${expr}) LIKE '%${likePattern}%' AND position('${hexNeedle}' IN hex(toLower(${expr}))) > 0)`
+  const hexAlignedMatch = buildByteAlignedHexContains(`hex(toLower(${expr}))`, hexNeedle)
+  return `(toLower(${expr}) LIKE '%${likePattern}%' AND ${hexAlignedMatch})`
 }
 
 /**

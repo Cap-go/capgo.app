@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildAnalyticsEngineSqlContainsLower, encodeAnalyticsEngineSqlHex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
@@ -954,7 +955,7 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
 
     expect(lintAnalyticsEngineSql(query)).toEqual([])
     expectNoQuotedQuotesOrBackslashes(query)
-    expect(query).toContain('toLower(custom_id) LIKE \'%f_%\' AND position(\'6627\' IN hex(toLower(custom_id))) > 0')
+    expect(query).toContain('toLower(custom_id) LIKE \'%f_%\' AND (position(\'6627\' IN hex(toLower(custom_id))) % 2 = 1')
     expect(query).toContain('hex(default_channel) = \'70726F6427756374696F6E\'')
     expect(query).toContain('hex(version_name) IN (\'312E302E30\', \'322E302E305C62657461\')')
     expect(query).toContain('hex(custom_id) = \'6F27636F6E6E6F72406578616D706C652E636F6D\'')
@@ -972,7 +973,7 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
 
     expect(lintAnalyticsEngineSql(query)).toEqual([])
     expectNoQuotedQuotesOrBackslashes(query)
-    expect(query).toContain('toLower(blob5) LIKE \'%corp_user_1%\' AND position(\'636F72705C757365722731\' IN hex(toLower(blob5))) > 0')
+    expect(query).toContain('toLower(blob5) LIKE \'%corp_user_1%\' AND (position(\'636F72705C757365722731\' IN hex(toLower(blob5))) % 2 = 1')
     expect(query).toContain('hex(blob2) = \'312E30277263\'')
     expect(query).toContain('hex(custom_id) = \'6F27636F6E6E6F72\'')
   })
@@ -1038,10 +1039,151 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
       expect(lintAnalyticsEngineSql(query)).toEqual([])
       expectNoQuotedQuotesOrBackslashes(query)
     }
-    expect(queries[0]).toContain('position(\'6627\' IN hex(toLower(custom_id))) > 0')
+    expect(queries[0]).toContain('position(\'6627\' IN hex(toLower(custom_id))) % 2 = 1')
     expect(queries[0]).toContain('hex(default_channel) = \'7465616D5C7161\'')
     expect(queries[1]).toContain('hex(blob3) = \'312E30277263\'')
-    expect(queries[1]).toContain('position(\'63616E27745C756E7A6970\' IN hex(toLower(blob4))) > 0')
+    expect(queries[1]).toContain('position(\'63616E27745C756E7A6970\' IN hex(toLower(blob4))) % 2 = 1')
     expect(queries.slice(2).every(query => query.includes('hex(blob3) = \'312E30277263\''))).toBe(true)
+  })
+
+  it.concurrent('matches hex search terms only at UTF-8 byte boundaries (rejecting cross-byte false positives like bp)', () => {
+    // Evaluate the exact Analytics Engine SQL predicate semantics against candidate values.
+    function stripOuterParens(expr: string): string {
+      let current = expr.trim()
+      while (current.startsWith('(') && current.endsWith(')')) {
+        let depth = 0
+        let wrapsAll = true
+        for (let i = 0; i < current.length - 1; i++) {
+          if (current[i] === '(')
+            depth++
+          else if (current[i] === ')')
+            depth--
+          if (depth === 0) {
+            wrapsAll = false
+            break
+          }
+        }
+        if (!wrapsAll)
+          break
+        current = current.slice(1, -1).trim()
+      }
+      return current
+    }
+
+    function splitTopLevel(expr: string, keyword: 'AND' | 'OR'): string[] {
+      const parts: string[] = []
+      let depth = 0
+      let inQuote = false
+      let start = 0
+      const token = ` ${keyword} `
+      for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i]
+        if (ch === '\'')
+          inQuote = !inQuote
+        else if (!inQuote && ch === '(')
+          depth++
+        else if (!inQuote && ch === ')')
+          depth--
+        else if (!inQuote && depth === 0 && expr.startsWith(token, i)) {
+          parts.push(expr.slice(start, i).trim())
+          i += token.length - 1
+          start = i + 1
+        }
+      }
+      parts.push(expr.slice(start).trim())
+      return parts
+    }
+
+    function evalStringExpr(raw: string, colValue: string): string {
+      const expr = stripOuterParens(raw)
+      if (expr === 'custom_id')
+        return colValue
+      if (expr.startsWith('\'') && expr.endsWith('\''))
+        return expr.slice(1, -1)
+      if (expr.startsWith('toLower(') && expr.endsWith(')'))
+        return evalStringExpr(expr.slice(8, -1), colValue).toLowerCase()
+      if (expr.startsWith('hex(') && expr.endsWith(')'))
+        return encodeAnalyticsEngineSqlHex(evalStringExpr(expr.slice(4, -1), colValue))
+      if (expr.startsWith('substring(') && expr.endsWith(')')) {
+        const inner = expr.slice(10, -1)
+        let depth = 0
+        let inQuote = false
+        let comma = -1
+        for (let i = 0; i < inner.length; i++) {
+          const ch = inner[i]
+          if (ch === '\'')
+            inQuote = !inQuote
+          else if (!inQuote && ch === '(')
+            depth++
+          else if (!inQuote && ch === ')')
+            depth--
+          else if (!inQuote && depth === 0 && ch === ',') {
+            comma = i
+            break
+          }
+        }
+        const str = evalStringExpr(inner.slice(0, comma), colValue)
+        const offset = evalNumberExpr(inner.slice(comma + 1), colValue)
+        return str.slice(Math.max(0, offset - 1))
+      }
+      throw new Error(`Unsupported string expr: ${expr}`)
+    }
+
+    function evalNumberExpr(raw: string, colValue: string): number {
+      const expr = stripOuterParens(raw)
+      if (expr.endsWith(' + 1'))
+        return evalNumberExpr(expr.slice(0, -4), colValue) + 1
+      if (expr.startsWith('position(') && expr.endsWith(')')) {
+        const inner = expr.slice(9, -1)
+        const inIdx = inner.indexOf(' IN ')
+        const needle = evalStringExpr(inner.slice(0, inIdx), colValue)
+        const haystack = evalStringExpr(inner.slice(inIdx + 4), colValue)
+        const found = haystack.indexOf(needle)
+        return found === -1 ? 0 : found + 1
+      }
+      throw new Error(`Unsupported number expr: ${expr}`)
+    }
+
+    function matchLike(value: string, pattern: string): boolean {
+      const escaped = pattern.replace(/[.+*?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.')
+      return new RegExp(`^${escaped}$`, 's').test(value)
+    }
+
+    function evalBoolExpr(raw: string, colValue: string): boolean {
+      const expr = stripOuterParens(raw)
+      const orParts = splitTopLevel(expr, 'OR')
+      if (orParts.length > 1)
+        return orParts.some(part => evalBoolExpr(part, colValue))
+      const andParts = splitTopLevel(expr, 'AND')
+      if (andParts.length > 1)
+        return andParts.every(part => evalBoolExpr(part, colValue))
+      const likeIdx = expr.indexOf(' LIKE ')
+      if (likeIdx !== -1)
+        return matchLike(evalStringExpr(expr.slice(0, likeIdx), colValue), evalStringExpr(expr.slice(likeIdx + 6), colValue))
+      if (expr.endsWith(' % 2 = 1'))
+        return evalNumberExpr(expr.slice(0, -8), colValue) % 2 === 1
+      if (expr.endsWith(' % 2 = 0'))
+        return evalNumberExpr(expr.slice(0, -8), colValue) % 2 === 0
+      if (expr.endsWith(' > 0'))
+        return evalNumberExpr(expr.slice(0, -4), colValue) > 0
+      throw new Error(`Unsupported bool expr: ${expr}`)
+    }
+
+    const quoteSql = buildAnalyticsEngineSqlContainsLower('custom_id', '\'')
+    expectNoQuotedQuotesOrBackslashes(quoteSql)
+    expect(evalBoolExpr(quoteSql, 'bp')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'builtin')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'version')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'bpbp')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'bp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'bpbp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'O\'Connor')).toBe(true)
+
+    const fQuoteSql = buildAnalyticsEngineSqlContainsLower('custom_id', 'f\'')
+    expectNoQuotedQuotesOrBackslashes(fQuoteSql)
+    expect(evalBoolExpr(fQuoteSql, 'vbu')).toBe(false)
+    expect(evalBoolExpr(fQuoteSql, 'vbu f1')).toBe(false)
+    expect(evalBoolExpr(fQuoteSql, 'vbu f\'')).toBe(true)
+    expect(evalBoolExpr(fQuoteSql, 'F\'test')).toBe(true)
   })
 })
