@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CLI_PROJECT_MODES } from '../framework/mode'
 import { buildCacheKeyOptionSchema, buildCacheOptionSchema } from '../schemas/build'
+import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import {
   buildMonitorOptionsSchema,
   capacitorConfigOptionSchema,
@@ -218,9 +219,12 @@ export const mcpProbeInputSchema = z.object({
   platform: z.enum(['ios', 'android']).describe('Target platform to probe'),
 })
 
-export const mcpMigrateAppflowInputSchema = z.object({
-  exportPath: z.string().trim().min(1).optional().describe('Optional path to an Ionic Appflow export .zip archive or .json file (relative paths resolve from the selected project directory)'),
-  apply: z.boolean().optional().describe('Write safe CapacitorUpdater configuration changes (default false = dry-run preview without modifying files)'),
-  createChannels: z.boolean().optional().describe('Create discovered Appflow channels in Capgo Cloud using atomic create_only mode so existing channels are preserved (requires apply: true)'),
-  appId: z.string().trim().min(1).optional().describe('Override the Capgo appId (defaults to capacitor.config appId or Appflow export bundleId)'),
-})
+export const mcpMigrateAppflowInputSchema = migrateAppflowOptionsSchema
+  .pick({
+    apply: true,
+    createChannels: true,
+    appId: true,
+  })
+  .extend({
+    exportPath: migrateAppflowOptionsSchema.shape.export.describe('Optional path to an Ionic Appflow export .zip archive or .json file (relative paths resolve from the selected project directory)'),
+  })

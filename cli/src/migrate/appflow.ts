@@ -6,13 +6,15 @@ import { intro, log, outro } from '@clack/prompts'
 import { getActiveChannels } from '../api/channels'
 import { withCwd } from '../build/cwd'
 import { addChannelInternal } from '../channel/add'
+import { migrateAppflowOptionsSchema } from '../schemas/migrate'
+import type { MigrateAppflowOptions } from '../schemas/migrate'
+import { parseSchema } from '../schemas/schema_validation'
 import { findSavedKey, findSavedKeySilent, formatError, getRemoteConfig, withCapgoHosts } from '../utils'
 import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
 import { parseAppflowExport } from './export-parser'
 import { buildAppflowMigrationPlan, redactSensitiveConfigText, redactSensitiveObject } from './plan'
 import type {
   ChannelCreationOutcome,
-  MigrateAppflowOptions,
   MigrateAppflowResult,
 } from './types'
 
@@ -68,9 +70,10 @@ export async function runMigrateAppflow(
   options: MigrateAppflowOptions = {},
   deps: MigrateAppflowDeps = {},
 ): Promise<MigrateAppflowResult> {
-  const projectDir = resolve(options.dir ?? process.cwd())
-  const exportPath = options.export ? resolve(options.export) : undefined
-  const isApply = Boolean(options.apply) && !options.dryRun
+  const parsedOptions = parseSchema(migrateAppflowOptionsSchema, options)
+  const projectDir = resolve(parsedOptions.dir ?? process.cwd())
+  const exportPath = parsedOptions.export ? resolve(parsedOptions.export) : undefined
+  const isApply = Boolean(parsedOptions.apply) && !parsedOptions.dryRun
   const mode: 'dry-run' | 'apply' = isApply ? 'apply' : 'dry-run'
 
   const execute = async (): Promise<MigrateAppflowResult> => {
@@ -78,9 +81,9 @@ export async function runMigrateAppflow(
     // (including local config writes when --create-channels is not passed).
     if (mode === 'apply') {
       await (deps.checkRemoteConfig ?? defaultCheckRemoteConfig)({
-        silent: Boolean(options.json),
-        apikey: options.apikey,
-        apiHost: options.apiHost,
+        silent: Boolean(parsedOptions.json),
+        apikey: parsedOptions.apikey,
+        apiHost: parsedOptions.apiHost,
       })
     }
 
@@ -89,7 +92,7 @@ export async function runMigrateAppflow(
     const plan = await buildAppflowMigrationPlan({
       detected,
       exportData,
-      overrideAppId: options.appId,
+      overrideAppId: parsedOptions.appId,
     })
 
     let configWritten = false
@@ -104,7 +107,7 @@ export async function runMigrateAppflow(
     }
 
     const channelResults: ChannelCreationOutcome[] = []
-    if (options.createChannels && plan.channels.length > 0) {
+    if (parsedOptions.createChannels && plan.channels.length > 0) {
       if (mode === 'dry-run') {
         for (const channel of plan.channels) {
           channelResults.push({
@@ -115,7 +118,7 @@ export async function runMigrateAppflow(
         }
       }
       else {
-        const apikey = options.apikey || (deps.findSavedKey ?? defaultLookupSavedKey)(Boolean(options.json))
+        const apikey = parsedOptions.apikey || (deps.findSavedKey ?? defaultLookupSavedKey)(Boolean(parsedOptions.json))
         if (!apikey) {
           for (const channel of plan.channels) {
             channelResults.push({
@@ -145,7 +148,7 @@ export async function runMigrateAppflow(
           try {
             const existingChannels = await listChannelsFn(plan.capgoAppId, {
               apikey,
-              apiHost: options.apiHost,
+              apiHost: parsedOptions.apiHost,
             })
             existingChannelNames = new Set(existingChannels.map(ch => ch.name))
           }
@@ -176,7 +179,7 @@ export async function runMigrateAppflow(
               try {
                 const created = await createChannelFn(channel, plan.capgoAppId, {
                   apikey,
-                  apiHost: options.apiHost,
+                  apiHost: parsedOptions.apiHost,
                   default: channel === plan.defaultChannel,
                   createOnly: true,
                 }, true)

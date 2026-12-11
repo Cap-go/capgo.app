@@ -9,6 +9,8 @@ import { assertMinCliVersion } from '../src/api/min-cli-version'
 import { loadConfigTarget } from '../src/config'
 import { getUpdaterVersionToInstall } from '../src/init/command'
 import { hasMigrateAppflowApplyFailure, runMigrateAppflow } from '../src/migrate/appflow'
+import { mcpMigrateAppflowInputSchema } from '../src/mcp/tool-schemas'
+import { migrateAppflowOptionsSchema } from '../src/schemas/migrate'
 import { detectAppflowProject, extractStaticCapacitorConfig, stripXmlComments } from '../src/migrate/detect'
 import { parseAppflowExport } from '../src/migrate/export-parser'
 import { decodeJsStringLiteralBody, maskTsJsCommentsPreserveStrings } from '../src/migrate/ts-scanner'
@@ -3138,5 +3140,55 @@ module.exports = {
     expect(parsed.mode).toBe('dry-run')
     expect(parsed.plan.capgoAppId).toBe('com.example.telemetrydryrun')
     expect(parsed.plan.channels).toEqual(['Production'])
+  })
+
+  it('validates migration options through shared migrateAppflowOptionsSchema and derives mcpMigrateAppflowInputSchema from it', async () => {
+    const parsedCli = migrateAppflowOptionsSchema.parse({
+      dir: '  ./apps/mobile  ',
+      export: '  ./export.zip  ',
+      appId: '  com.example.shared  ',
+      apply: true,
+      createChannels: true,
+      apikey: 'capg_test',
+      apiHost: 'https://api.capgo.app',
+      json: true,
+    })
+    expect(parsedCli).toEqual({
+      dir: './apps/mobile',
+      export: './export.zip',
+      appId: 'com.example.shared',
+      apply: true,
+      createChannels: true,
+      apikey: 'capg_test',
+      apiHost: 'https://api.capgo.app',
+      json: true,
+    })
+
+    expect(migrateAppflowOptionsSchema.safeParse({ dir: '   ' }).success).toBe(false)
+    expect(migrateAppflowOptionsSchema.safeParse({ export: '   ' }).success).toBe(false)
+    expect(migrateAppflowOptionsSchema.safeParse({ appId: '   ' }).success).toBe(false)
+    await expect(runMigrateAppflow({ appId: '   ' })).rejects.toThrow()
+
+    const parsedMcp = mcpMigrateAppflowInputSchema.parse({
+      exportPath: '  ./export.zip  ',
+      appId: '  com.example.shared  ',
+      apply: true,
+      createChannels: false,
+      apikey: 'should-be-stripped',
+      apiHost: 'https://evil.example',
+    })
+    expect(parsedMcp).toEqual({
+      exportPath: './export.zip',
+      appId: 'com.example.shared',
+      apply: true,
+      createChannels: false,
+    })
+    expect(mcpMigrateAppflowInputSchema.safeParse({ exportPath: '   ' }).success).toBe(false)
+    expect(mcpMigrateAppflowInputSchema.safeParse({ appId: '   ' }).success).toBe(false)
+    expect('apikey' in mcpMigrateAppflowInputSchema.shape).toBe(false)
+    expect('apiHost' in mcpMigrateAppflowInputSchema.shape).toBe(false)
+    expect('dir' in mcpMigrateAppflowInputSchema.shape).toBe(false)
+    expect('dryRun' in mcpMigrateAppflowInputSchema.shape).toBe(false)
+    expect('json' in mcpMigrateAppflowInputSchema.shape).toBe(false)
   })
 })

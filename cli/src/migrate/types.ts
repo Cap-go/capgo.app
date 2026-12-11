@@ -139,18 +139,6 @@ export interface AppflowMigrationPlan {
   warnings: string[]
 }
 
-export interface MigrateAppflowOptions {
-  dir?: string
-  export?: string
-  dryRun?: boolean
-  apply?: boolean
-  createChannels?: boolean
-  appId?: string
-  apikey?: string
-  apiHost?: string
-  json?: boolean
-}
-
 export interface ChannelCreationOutcome {
   channel: string
   status: 'created' | 'exists' | 'skipped' | 'failed'
