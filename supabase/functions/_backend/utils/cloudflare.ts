@@ -618,6 +618,59 @@ function waitForCfaRetryDelay(delayMs: number, signal?: AbortSignal): Promise<vo
   })
 }
 
+async function tryRetryCfaRateLimit(
+  response: Response,
+  requestId: string | undefined,
+  attempt: number,
+  remainingBudgetMs: number,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  if (response.status !== 429 || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
+    return null
+
+  const retryAfterHeader = response.headers?.get('retry-after') ?? null
+  const delayMs = computeCfaRateLimitDelayMs(attempt, retryAfterHeader, remainingBudgetMs)
+  if (delayMs === null)
+    return null
+
+  await response.body?.cancel().catch(() => {})
+  cloudlog({
+    requestId,
+    message: 'runQueryToCFA rate limited, retrying',
+    status: response.status,
+    attempt: attempt + 1,
+    maxAttempts: CFA_RATE_LIMIT_MAX_ATTEMPTS,
+    delayMs,
+    retryAfterHeader: retryAfterHeader ?? undefined,
+  })
+  await waitForCfaRetryDelay(delayMs, signal)
+  return remainingBudgetMs - delayMs
+}
+
+async function throwCfaHttpError(response: Response, requestId: string | undefined, attempt: number): Promise<never> {
+  const retryAfterHeader = response.headers?.get('retry-after') ?? null
+  const retryAfterMs = parseCfaRetryAfterMs(retryAfterHeader)
+  const retryAfterSeconds = retryAfterMs !== null ? Math.max(1, Math.ceil(retryAfterMs / 1000)) : undefined
+  const errorText = await response.text()
+  let errorForLog: unknown = errorText
+  try {
+    errorForLog = JSON.parse(errorText)
+  }
+  catch {
+    // Keep the raw text body when Cloudflare returns HTML or plain text.
+  }
+  const errorPreview = (errorText || response.statusText).replace(/\s+/g, ' ').trim().slice(0, 500)
+  cloudlogErr({
+    requestId,
+    message: 'runQueryToCFA HTTPError',
+    status: response.status,
+    attempt: attempt + 1,
+    retryAfterHeader: retryAfterHeader ?? undefined,
+    error: errorForLog,
+  })
+  throw new CloudflareAnalyticsHttpError(response.status, errorPreview, retryAfterSeconds)
+}
+
 export async function runQueryToCFA<T>(c: Context, query: string, signal?: AbortSignal) {
   const CF_ANALYTICS_TOKEN = getEnv(c, 'CF_ANALYTICS_TOKEN')
   const CF_ACCOUNT_ID = getEnv(c, 'CF_ACCOUNT_ANALYTICS_ID')
@@ -647,49 +700,14 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
         signal,
       })
 
-      if (response.status === 429 && attempt < CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 && !signal?.aborted) {
-        const retryAfterHeader = response.headers?.get('retry-after') ?? null
-        const delayMs = computeCfaRateLimitDelayMs(attempt, retryAfterHeader, remainingBudgetMs)
-        if (delayMs !== null) {
-          await response.body?.cancel().catch(() => {})
-          remainingBudgetMs -= delayMs
-          cloudlog({
-            requestId,
-            message: 'runQueryToCFA rate limited, retrying',
-            status: response.status,
-            attempt: attempt + 1,
-            maxAttempts: CFA_RATE_LIMIT_MAX_ATTEMPTS,
-            delayMs,
-            retryAfterHeader: retryAfterHeader ?? undefined,
-          })
-          await waitForCfaRetryDelay(delayMs, signal)
-          continue
-        }
+      const nextBudgetMs = await tryRetryCfaRateLimit(response, requestId, attempt, remainingBudgetMs, signal)
+      if (nextBudgetMs !== null) {
+        remainingBudgetMs = nextBudgetMs
+        continue
       }
 
-      if (!response.ok) {
-        const retryAfterHeader = response.headers?.get('retry-after') ?? null
-        const retryAfterMs = parseCfaRetryAfterMs(retryAfterHeader)
-        const retryAfterSeconds = retryAfterMs !== null ? Math.max(1, Math.ceil(retryAfterMs / 1000)) : undefined
-        const errorText = await response.text()
-        let errorForLog: unknown = errorText
-        try {
-          errorForLog = JSON.parse(errorText)
-        }
-        catch {
-          // Keep the raw text body when Cloudflare returns HTML or plain text.
-        }
-        const errorPreview = (errorText || response.statusText).replace(/\s+/g, ' ').trim().slice(0, 500)
-        cloudlogErr({
-          requestId: c.get('requestId'),
-          message: 'runQueryToCFA HTTPError',
-          status: response.status,
-          attempt: attempt + 1,
-          retryAfterHeader: retryAfterHeader ?? undefined,
-          error: errorForLog,
-        })
-        throw new CloudflareAnalyticsHttpError(response.status, errorPreview, retryAfterSeconds)
-      }
+      if (!response.ok)
+        await throwCfaHttpError(response, requestId, attempt)
 
       const res = await response.json() as AnalyticsApiResponse & { data: T[] }
       return convertDataToJsTypes<T>(res)
@@ -698,7 +716,7 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
     throw new Error('runQueryToCFA exhausted retry loop unexpectedly')
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'runQueryToCFA error', error: serializeError(e) })
+    cloudlogErr({ requestId, message: 'runQueryToCFA error', error: serializeError(e) })
     if (e instanceof CloudflareAnalyticsHttpError || (e instanceof Error && e.message.startsWith('runQueryToCFA HTTP ')))
       throw e
     const errorMessage = e instanceof Error ? e.message : String(e)
