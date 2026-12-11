@@ -115,6 +115,6 @@ onMounted(() => {
 
     <AddAppSetupChoice v-else-if="canUseAiAgent && !showManualFlow" @manual="showManualFlow = true" />
 
-    <AppOnboardingFlow v-else :onboarding="isOnboarding" />
+    <AppOnboardingFlow v-else :onboarding="isOnboarding" :can-load-org-api-key="canUseAiAgent" />
   </div>
 </template>

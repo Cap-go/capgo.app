@@ -134,7 +134,7 @@ import OnboardingToolPattern from './OnboardingToolPattern.vue'
 import OrganizationOnboardingInvite from './OrganizationOnboardingInvite.vue'
 import TechnicalTeammateInviteCard from './TechnicalTeammateInviteCard.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   onboarding: boolean
   preOrg?: boolean
   // Getting started renders the post-creation setup for this app inside the
@@ -148,7 +148,11 @@ const props = defineProps<{
   // An existing user creating another organization runs the same first-run
   // flow from the start, ignoring any saved onboarding progress.
   newOrganization?: boolean
-}>()
+  // Caller on /app/new passes whether the user may read/create an organization API key.
+  canLoadOrgApiKey?: boolean
+}>(), {
+  canLoadOrgApiKey: true,
+})
 
 const route = useRoute()
 const router = useRouter()
@@ -219,12 +223,19 @@ const isImportingStoreIcon = ref(false)
 const isResumeIconLoading = ref(false)
 const isHidingSplash = ref(false)
 const isHandingOff = ref(false)
+const MANUAL_CLI_POLL_INTERVAL_MS = 3000
 const apiKey = ref<string | null>(null)
 const apiKeyError = ref(false)
 const cliCommandCopied = ref(false)
 const builderCommandCopied = ref(false)
 const aiInstructionsCopied = ref(false)
-const copyFeedbackTimers = new Map<'cli' | 'builder' | 'ai', ReturnType<typeof setTimeout>>()
+const manualCliCommandCopied = ref(false)
+const isWaitingForManualCliApp = ref(false)
+const copyFeedbackTimers = new Map<'cli' | 'builder' | 'ai' | 'manual_cli', ReturnType<typeof setTimeout>>()
+let manualCliAppCursor: string | null | undefined
+let manualCliPollTimer: ReturnType<typeof setInterval> | undefined
+let manualCliWatchSession = 0
+let manualCliChecking = false
 const createdApp = ref<AppRow | null>(null)
 const preOrgCreatedOrganizationId = ref<string | null>(null)
 const preOrgShouldInvite = ref(false)
@@ -663,8 +674,7 @@ const onboardingProgressPersistence = createOnboardingProgressPersistence({
 })
 
 function trackDetailsEvent(name: OnboardingDetailsEvent, details: OnboardingDetailsEventProperties = {}) {
-  if (props.preOrg)
-    progressTracker?.trackDetailsEvent(name, analyticsStepFor('details'), details)
+  progressTracker?.trackDetailsEvent(name, analyticsStepFor('details'), details)
 }
 
 function trackOrganizationEvent(
@@ -693,8 +703,7 @@ function trackChannelEvent(name: OnboardingChannelEvent, details: OnboardingChan
 }
 
 const detailsFieldTracker = createOnboardingDetailsFieldDebouncer((name, step, details) => {
-  if (props.preOrg)
-    progressTracker?.trackDetailsEvent(name, step, details)
+  progressTracker?.trackDetailsEvent(name, step, details)
 })
 
 function analyticsStepFor(flow: OnboardingFlowStep, detailsStep = appDetailsStep.value): OnboardingAnalyticsStep {
@@ -704,6 +713,8 @@ function analyticsStepFor(flow: OnboardingFlowStep, detailsStep = appDetailsStep
 }
 
 function trackOnboardingVisibilityChange() {
+  if (document.visibilityState === 'visible' && isWaitingForManualCliApp.value && currentOrg.value?.gid)
+    void checkForManualCliApp(currentOrg.value.gid, manualCliWatchSession)
   const visibilityChange = { state: document.visibilityState, occurredAt: Date.now() }
   if (!progressTracker) {
     if (isHydratingOnboarding.value || onboardingInitialPersistInFlight)
@@ -918,6 +929,7 @@ async function writeOnboardingProgress(
 }
 
 async function resetOnboardingForm() {
+  stopManualCliAppPolling()
   flowStep.value = props.preOrg ? 'intent' : 'details'
   appDetailsStep.value = 'name'
   setupStage.value = 'channel-routing'
@@ -1285,10 +1297,11 @@ function loadApiKey() {
   })
 }
 
-function startApiKeyLoading() {
+function startApiKeyLoading(options: { silent?: boolean } = {}) {
   void loadApiKey().catch((error) => {
     console.error('Cannot ensure API key', error)
-    toast.error(t('app-onboarding-toast-apikey-error'))
+    if (!options.silent)
+      toast.error(t('app-onboarding-toast-apikey-error'))
   })
 }
 
@@ -1859,6 +1872,21 @@ async function uploadIcon(appId: string, iconSourceUrl?: string) {
   trackDetailsEvent('onboarding_app_icon_uploaded', { icon_source: iconSource })
 }
 
+function onAppDetailsEnter() {
+  if (!isAppDetailsNavigationPending.value && appName.value.trim())
+    continueFromAppName()
+}
+
+function onStoreUrlEnter() {
+  if (!isImportingStore.value && storeUrl.value.trim())
+    void importStoreMetadata()
+}
+
+function onIconStoreUrlEnter() {
+  if (!isImportingStoreIcon.value && iconStoreUrl.value.trim())
+    void importStoreIcon()
+}
+
 function ensureValidAppId(): boolean {
   const appId = generatedAppId.value.trim()
   if (!appId) {
@@ -1868,6 +1896,13 @@ function ensureValidAppId(): boolean {
 
   if (!isValidAppId(appId)) {
     appIdFeedback.value = t('app-onboarding-appid-invalid-format')
+    const fallbackSuggestion = displaySuggestedAppId.value.trim()
+    appIdSuggestions.value = isValidAppId(fallbackSuggestion) && fallbackSuggestion !== appId
+      ? [fallbackSuggestion]
+      : []
+    void nextTick(() => {
+      appIdInput.value?.focus()
+    })
     toast.error(appIdFeedback.value)
     return false
   }
@@ -2284,6 +2319,7 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
   if (!ensureValidAppId())
     return null
 
+  stopManualCliAppPolling()
   isSubmitting.value = true
   const creationAppIdSource = selectedAppIdSource.value
   const creationIconSource = selectedAppIconSource.value
@@ -2484,7 +2520,7 @@ function trackSuccessfulCopy(event: OnboardingCopyEvent, placement?: OnboardingC
   })
 }
 
-function flashCopiedFeedback(target: 'cli' | 'builder' | 'ai', state: typeof cliCommandCopied) {
+function flashCopiedFeedback(target: 'cli' | 'builder' | 'ai' | 'manual_cli', state: typeof cliCommandCopied) {
   state.value = true
   const existing = copyFeedbackTimers.get(target)
   if (existing)
@@ -2493,6 +2529,83 @@ function flashCopiedFeedback(target: 'cli' | 'builder' | 'ai', state: typeof cli
     state.value = false
     copyFeedbackTimers.delete(target)
   }, 2000))
+}
+
+async function newestOrgAppCreatedAt(orgId: string): Promise<string | null> {
+  const { data, error } = await capgo
+    .from('apps')
+    .select('created_at')
+    .eq('owner_org', orgId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+  if (error)
+    throw error
+  return data?.[0]?.created_at ?? null
+}
+
+async function firstOrgAppAfter(orgId: string, cursor: string | null): Promise<string | null> {
+  let query = capgo
+    .from('apps')
+    .select('app_id')
+    .eq('owner_org', orgId)
+  if (cursor)
+    query = query.gt('created_at', cursor)
+  const { data, error } = await query.order('created_at', { ascending: true }).limit(1)
+  if (error)
+    throw error
+  return data?.[0]?.app_id ?? null
+}
+
+function stopManualCliAppPolling() {
+  manualCliWatchSession += 1
+  isWaitingForManualCliApp.value = false
+  manualCliAppCursor = undefined
+  if (manualCliPollTimer)
+    clearInterval(manualCliPollTimer)
+  manualCliPollTimer = undefined
+}
+
+async function checkForManualCliApp(orgId: string, session: number): Promise<void> {
+  if (onboardingFlowDisposed || document.visibilityState === 'hidden')
+    return
+  if (manualCliAppCursor === undefined || manualCliChecking || createdApp.value !== null || isSubmitting.value || session !== manualCliWatchSession)
+    return
+  manualCliChecking = true
+  try {
+    const appId = await firstOrgAppAfter(orgId, manualCliAppCursor)
+    if (!appId || session !== manualCliWatchSession || onboardingFlowDisposed || createdApp.value !== null || isSubmitting.value)
+      return
+    stopManualCliAppPolling()
+    onboardingProgressPersistence.abort()
+    sendOnboardingEvent('onboarding_manual_cli_app_detected', { org_id: orgId, app_id: appId })
+    await router.push(getAppGettingStartedPath(appId))
+  }
+  catch (error) {
+    console.warn('Cannot check for the app added by the CLI', error)
+  }
+  finally {
+    manualCliChecking = false
+  }
+}
+
+async function watchForManualCliApp(): Promise<void> {
+  const orgId = currentOrg.value?.gid
+  if (!orgId || isWaitingForManualCliApp.value || createdApp.value !== null || onboardingFlowDisposed)
+    return
+  const session = ++manualCliWatchSession
+  isWaitingForManualCliApp.value = true
+  try {
+    manualCliAppCursor = await newestOrgAppCreatedAt(orgId)
+  }
+  catch (error) {
+    console.warn('Cannot list apps before the CLI adds one', error)
+    if (session === manualCliWatchSession)
+      isWaitingForManualCliApp.value = false
+    return
+  }
+  if (session !== manualCliWatchSession || onboardingFlowDisposed || createdApp.value !== null)
+    return
+  manualCliPollTimer = setInterval(() => void checkForManualCliApp(orgId, session), MANUAL_CLI_POLL_INTERVAL_MS)
 }
 
 async function copyCliCommand() {
@@ -2507,8 +2620,15 @@ async function copyCliCommand() {
 }
 
 async function copyManualCliCommand() {
-  if (await copyText(manualCliCommand.value))
+  if (!manualCliCommand.value)
+    return
+
+  if (await copyText(manualCliCommand.value)) {
+    flashCopiedFeedback('manual_cli', manualCliCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied', 'manual_start', manualSetupUsesBuilder(main.user?.onboarding) ? 'builder' : 'ota')
+    if (!manualSetupUsesBuilder(main.user?.onboarding))
+      void watchForManualCliApp()
+  }
 }
 
 async function copyBuilderCliCommand() {
@@ -2802,7 +2922,8 @@ onMounted(async () => {
     if (resumed && !setupHandoff)
       recordSkippedChannelResumeDialog(parseUserOnboardingProgress(main.user?.onboarding))
 
-    startApiKeyLoading()
+    if (resumed || props.canLoadOrgApiKey)
+      startApiKeyLoading({ silent: !resumed })
   }
   finally {
     await nextTick()
@@ -2839,6 +2960,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   onboardingFlowDisposed = true
+  stopManualCliAppPolling()
   for (const timer of copyFeedbackTimers.values())
     clearTimeout(timer)
   copyFeedbackTimers.clear()
@@ -2895,6 +3017,10 @@ watch([orgNameInput, storeUrl, selectedDevelopmentEnvironment, selectedIntent, e
 
 watch([selectedDevelopmentEnvironment, selectedIntent], () => {
   webNativeRecommendationDismissed.value = false
+})
+
+watch(() => currentOrg.value?.gid, () => {
+  stopManualCliAppPolling()
 })
 
 watch(appDetailsStep, () => {
@@ -3015,29 +3141,8 @@ defineExpose({
         </div>
 
         <div v-if="flowStep === 'details'" class="space-y-6">
-          <div v-if="manualCliCommand" class="space-y-4 rounded-2xl border border-primary-500 bg-white p-5 shadow-sm ring-2 ring-primary-500/15 sm:p-6 dark:bg-slate-900/95" data-test="app-onboarding-manual-cli">
-            <div>
-              <h2 class="flex items-center gap-2 text-xl font-semibold text-slate-950 dark:text-white">
-                <IconTerminal class="h-5 w-5 shrink-0 text-primary-500" aria-hidden="true" />
-                {{ t('app-onboarding-manual-cli-title') }}
-              </h2>
-              <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                {{ manualSetupUsesBuilder(main.user?.onboarding) ? t('app-onboarding-manual-cli-desc-builder') : t('app-onboarding-manual-cli-desc-ota') }}
-              </p>
-            </div>
-            <button
-              type="button"
-              class="d-btn group relative h-auto min-h-0 w-full justify-start whitespace-normal rounded-2xl border-0 bg-slate-950 p-5 pr-14 text-left font-normal ring-1 ring-white/10 transition hover:bg-slate-950 hover:ring-white/20"
-              data-test="app-onboarding-manual-cli-copy"
-              :aria-label="t('app-onboarding-command-copy')"
-              @click="copyManualCliCommand"
-            >
-              <code class="block whitespace-pre-wrap break-all text-sm text-slate-200">{{ manualCliCommand }}</code>
-              <IconCopy class="absolute right-4 top-4 h-5 w-5 text-muted-blue-300 transition group-hover:text-white" />
-            </button>
-          </div>
           <div class="onboarding-details-card rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95">
-            <div class="onboarding-details-card-content space-y-6">
+            <div class="onboarding-details-card-content space-y-4">
               <div class="onboarding-details-heading">
                 <p class="onboarding-details-eyebrow text-sm font-semibold text-primary-500 dark:text-slate-300">
                   {{ t('app-onboarding-step-details') }}
@@ -3056,23 +3161,25 @@ defineExpose({
 
               <div
                 v-if="appDetailsStep !== 'icon'"
-                class="onboarding-details-preview flex flex-col items-center py-1 text-center"
+                class="onboarding-details-preview flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-left dark:border-white/15 dark:bg-slate-950/70"
               >
-                <div class="onboarding-details-preview-icon relative flex h-20 w-20 items-center justify-center overflow-hidden rounded-[1.4rem] bg-slate-950 text-white shadow-lg shadow-slate-950/15 ring-1 ring-white/10 dark:bg-white dark:text-slate-950 dark:shadow-black/20">
+                <div class="onboarding-details-preview-icon relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-950 text-white shadow-sm ring-1 ring-white/10 dark:bg-white dark:text-slate-950">
                   <img v-if="iconPreview" :src="iconPreview" :alt="t('app-onboarding-icon-preview-alt')" class="h-full w-full object-cover">
                   <template v-else>
-                    <span class="absolute -right-3 -top-3 h-10 w-10 rounded-full bg-primary-500/90" aria-hidden="true" />
-                    <span class="absolute -bottom-4 -left-2 h-11 w-11 rounded-full bg-emerald-400/80" aria-hidden="true" />
-                    <span v-if="appNameInitial" class="relative text-2xl font-bold tracking-tight">{{ appNameInitial }}</span>
-                    <IconSparkles v-else class="relative h-7 w-7" aria-hidden="true" />
+                    <span class="absolute -right-1.5 -top-1.5 h-5 w-5 rounded-full bg-primary-500/90" aria-hidden="true" />
+                    <span class="absolute -bottom-2 -left-1.5 h-6 w-6 rounded-full bg-emerald-400/80" aria-hidden="true" />
+                    <span v-if="appNameInitial" class="relative text-base font-bold tracking-tight">{{ appNameInitial }}</span>
+                    <IconSparkles v-else class="relative h-4 w-4" aria-hidden="true" />
                   </template>
                 </div>
-                <p class="mt-3 max-w-full truncate text-base font-semibold text-slate-950 dark:text-white">
-                  {{ appName.trim() || t('app-onboarding-preview-placeholder') }}
-                </p>
-                <p class="mt-0.5 max-w-full truncate font-mono text-xs text-slate-500 dark:text-slate-400">
-                  {{ generatedAppId }}
-                </p>
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-base font-semibold text-slate-950 dark:text-white">
+                    {{ appName.trim() || t('app-onboarding-preview-placeholder') }}
+                  </p>
+                  <p class="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                    {{ generatedAppId }}
+                  </p>
+                </div>
               </div>
 
               <div class="contents">
@@ -3092,7 +3199,7 @@ defineExpose({
                   </div>
                 </div>
 
-                <div v-if="appDetailsStep === 'name'" class="mb-6 space-y-5">
+                <div v-if="appDetailsStep === 'name'" class="space-y-4">
                   <div>
                     <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }} <span class="text-red-500" aria-hidden="true">*</span></label>
                     <input
@@ -3104,24 +3211,38 @@ defineExpose({
                       :placeholder="t('app-onboarding-name-placeholder')"
                       maxlength="100"
                       @input="onAppNameInput"
+                      @keydown.enter.prevent="onAppDetailsEnter"
                     >
                   </div>
 
                   <div>
-                    <label for="app-onboarding-app-id" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-id') }}</label>
+                    <label for="app-onboarding-app-id" class="text-sm font-medium text-slate-800 dark:text-slate-200">
+                      {{ t('app-id') }}
+                      <span class="ml-1 font-normal text-slate-500 dark:text-slate-400">({{ t('optional') }})</span>
+                    </label>
                     <input
                       id="app-onboarding-app-id"
                       ref="appIdInput"
                       :value="manualAppId"
                       data-test="app-onboarding-app-id"
+                      :aria-invalid="Boolean(appIdFeedback)"
+                      :aria-describedby="appIdFeedback ? 'app-onboarding-app-id-feedback' : undefined"
                       class="onboarding-app-id-input mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 font-mono text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
                       :placeholder="displaySuggestedAppId"
                       @input="onAppIdInput"
+                      @keydown.enter.prevent="onAppDetailsEnter"
                     >
                     <div class="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
                       <i18n-t keypath="app-onboarding-app-id-visible-helper" tag="span">
                         <template #appId>
-                          <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ displaySuggestedAppId }}</code>
+                          <button
+                            type="button"
+                            class="inline rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-700 transition hover:bg-primary-500/10 hover:text-primary-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:bg-white/10 dark:text-slate-200 dark:hover:bg-primary-500/20 dark:hover:text-white"
+                            data-test="app-onboarding-use-suggested-appid"
+                            @click="applyAppIdSuggestion(displaySuggestedAppId)"
+                          >
+                            {{ displaySuggestedAppId }}
+                          </button>
                         </template>
                       </i18n-t>
                       <button
@@ -3133,7 +3254,7 @@ defineExpose({
                         {{ t('app-onboarding-app-id-learn-more') }}
                       </button>
                     </div>
-                    <output v-if="appIdFeedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
+                    <output v-if="appIdFeedback" id="app-onboarding-app-id-feedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
                       {{ appIdFeedback }}
                     </output>
                     <div v-if="appIdSuggestions.length > 0" class="mt-3 flex flex-wrap gap-2">
@@ -3178,6 +3299,7 @@ defineExpose({
                           :placeholder="t('app-onboarding-store-link-placeholder')"
                           type="url"
                           @input="onStoreUrlInput"
+                          @keydown.enter.prevent="onStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStore || !storeUrl.trim()" @click="importStoreMetadata()">
                           <IconLoader v-if="isImportingStore" class="h-4 w-4 animate-spin" />
@@ -3283,6 +3405,7 @@ defineExpose({
                           :placeholder="t('app-onboarding-store-link-placeholder')"
                           type="url"
                           @input="onIconStoreUrlInput"
+                          @keydown.enter.prevent="onIconStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStoreIcon || !iconStoreUrl.trim()" data-test="app-onboarding-import-icon-only" @click="importStoreIcon">
                           <IconLoader v-if="isImportingStoreIcon" class="h-4 w-4 animate-spin" />
@@ -3294,11 +3417,11 @@ defineExpose({
                   </div>
                 </div>
 
-                <p v-if="appDetailsStep === 'name'" class="mb-6 text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+                <p v-if="appDetailsStep === 'name'" class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
                   <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
                 </p>
 
-                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15">
+                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15">
                   <button
                     type="button"
                     class="d-btn min-h-12"
@@ -3325,6 +3448,33 @@ defineExpose({
                 </div>
               </div>
             </div>
+          </div>
+
+          <div v-if="manualCliCommand && appDetailsStep === 'name'" class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95" data-test="app-onboarding-manual-cli">
+            <div>
+              <h2 class="flex items-center gap-2 text-lg font-semibold text-slate-950 dark:text-white">
+                <IconTerminal class="h-5 w-5 shrink-0 text-primary-500" aria-hidden="true" />
+                {{ t('app-onboarding-manual-cli-title') }}
+              </h2>
+              <p class="mt-1.5 text-sm leading-6 text-slate-600 dark:text-slate-300">
+                {{ manualSetupUsesBuilder(main.user?.onboarding) ? t('app-onboarding-manual-cli-desc-builder') : t('app-onboarding-manual-cli-desc-ota') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="d-btn group relative h-auto min-h-0 w-full justify-start whitespace-normal rounded-2xl border-0 bg-slate-950 p-5 pr-14 text-left font-normal ring-1 ring-white/10 transition hover:bg-slate-950 hover:ring-white/20"
+              data-test="app-onboarding-manual-cli-copy"
+              :aria-label="t('app-onboarding-command-copy')"
+              @click="copyManualCliCommand"
+            >
+              <code class="block whitespace-pre-wrap break-all text-sm text-slate-200">{{ manualCliCommand }}</code>
+              <IconCheck v-if="manualCliCommandCopied" class="absolute right-4 top-4 h-5 w-5 text-emerald-400" aria-hidden="true" data-test="app-onboarding-manual-cli-copied-icon" />
+              <IconCopy v-else class="absolute right-4 top-4 h-5 w-5 text-muted-blue-300 transition group-hover:text-white" aria-hidden="true" data-test="app-onboarding-manual-cli-copy-icon" />
+            </button>
+            <p v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting" role="status">
+              <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
+              {{ t('app-onboarding-manual-cli-waiting') }}
+            </p>
           </div>
         </div>
 
@@ -3766,7 +3916,7 @@ defineExpose({
               </button>
               <div v-else-if="apiKeyError" role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="app-onboarding-command-error">
                 <span>{{ t('app-onboarding-command-apikey-error') }}</span>
-                <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200" data-test="app-onboarding-command-retry" @click="startApiKeyLoading">
+                <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200" data-test="app-onboarding-command-retry" @click="startApiKeyLoading()">
                   {{ t('retry') }}
                 </button>
               </div>

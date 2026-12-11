@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, reactive } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import AppOnboardingFlow from '../src/components/dashboard/AppOnboardingFlow.vue'
 import { maskBuilderCommand } from '../src/services/builderOnboardingChecklist'
 import { clearOnboardingAppDraft } from '../src/utils/onboardingAppDraft'
@@ -37,6 +37,12 @@ const runtimeMocks = vi.hoisted(() => {
       wasRetried: false,
     })),
     createDefaultApiKey: vi.fn(),
+    toast: {
+      error: vi.fn(),
+      info: vi.fn(),
+      success: vi.fn(),
+    },
+    appsQuery: vi.fn(async (_state: { ascending: boolean, hasGtFilter: boolean }): Promise<{ data: Array<{ app_id?: string, created_at?: string }>, error: null }> => ({ data: [], error: null })),
     dialog: {
       lastButtonRole: null as string | null,
       onDialogDismiss: vi.fn(async () => undefined),
@@ -84,7 +90,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ query: runtimeMocks.query }),
   useRouter: () => runtimeMocks.router,
 }))
-vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
+vi.mock('vue-sonner', () => ({ toast: runtimeMocks.toast }))
 vi.mock('~/services/apikeys', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/services/apikeys')>()
   return {
@@ -123,17 +129,38 @@ vi.mock('~/services/console', () => ({
   PROD_API_URL: 'https://api.capgo.app',
   isLocal: () => false,
   useConsole: () => {
+    const state = {
+      table: '',
+      ascending: true,
+      hasGtFilter: false,
+    }
     const query = {
       eq: () => query,
-      limit: () => Promise.resolve({ data: [], error: null }),
+      gt: () => {
+        state.hasGtFilter = true
+        return query
+      },
+      limit: () => {
+        if (state.table === 'apps')
+          return runtimeMocks.appsQuery(state)
+        return Promise.resolve({ data: [], error: null })
+      },
       maybeSingle: async () => ({ data: runtimeMocks.app, error: null }),
-      order: () => query,
+      order: (_col: string, opts?: { ascending?: boolean }) => {
+        state.ascending = opts?.ascending ?? true
+        return query
+      },
       select: () => query,
       single: async () => ({ data: runtimeMocks.app, error: null }),
     }
     return {
       auth: { getClaims: async () => ({ data: { claims: { sub: runtimeMocks.main.auth.id } } }) },
-      from: () => query,
+      from: (table: string) => {
+        state.table = table
+        state.ascending = true
+        state.hasGtFilter = false
+        return query
+      },
       rpc: async () => ({ data: null, error: null }),
     }
   },
@@ -177,12 +204,23 @@ async function mountFlow(
     setupAppId?: string
     showChecklist?: boolean
     initialChecklistPath?: 'ota' | 'builder'
+    canLoadOrgApiKey?: boolean
   } = {},
 ) {
   runtimeMocks.query = query
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp(AppOnboardingFlow, { onboarding: false, ...props })
+  app.component('I18nT', defineComponent({
+    name: 'I18nT',
+    props: {
+      keypath: { type: String, default: '' },
+      tag: { type: String, default: 'span' },
+    },
+    setup(slotProps, { slots }) {
+      return () => h(slotProps.tag, [slotProps.keypath, ' ', slots.appId?.()])
+    },
+  }))
   app.config.warnHandler = () => undefined
   app.mount(container)
   const mounted = { app, container }
@@ -215,6 +253,11 @@ async function reachIconStep(container: Element) {
 }
 
 beforeEach(() => {
+  runtimeMocks.toast.error.mockClear()
+  runtimeMocks.toast.info.mockClear()
+  runtimeMocks.toast.success.mockClear()
+  runtimeMocks.appsQuery.mockReset()
+  runtimeMocks.appsQuery.mockResolvedValue({ data: [], error: null })
   runtimeMocks.query = {}
   runtimeMocks.dialog.lastButtonRole = null
   runtimeMocks.dialog.openDialog.mockClear()
@@ -246,7 +289,8 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => {
+  afterEach(() => {
+  vi.useRealTimers()
   for (const mounted of mountedFlows.splice(0)) {
     mounted.app.unmount()
     mounted.container.remove()
@@ -621,5 +665,162 @@ describe('app onboarding API key runtime loading', () => {
     finally {
       runtimeMocks.organizationStore.currentOrganization = previousOrg
     }
+  })
+
+  it('places the manual form above the CLI card, labels App ID optional, supports clicking the suggested ID, recovers invalid App IDs, and submits on Enter', async () => {
+    const previousOrg = runtimeMocks.organizationStore.currentOrganization
+    runtimeMocks.organizationStore.currentOrganization = { gid: 'org-acme', name: 'Acme' }
+    try {
+      const { container } = await mountFlow()
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli"]')).not.toBeNull())
+
+      const detailsCard = element(container, '.onboarding-details-card')
+      const cliCard = element(container, '[data-test="app-onboarding-manual-cli"]')
+      expect(Boolean(detailsCard.compareDocumentPosition(cliCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+
+      const appIdLabel = element<HTMLLabelElement>(container, 'label[for="app-onboarding-app-id"]')
+      expect(appIdLabel.textContent).toContain('optional')
+
+      // Pressing Enter with an empty app name must not advance.
+      const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
+      nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await nextTick()
+      expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull()
+
+      nameInput.value = 'Acme'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+
+      // Clicking the suggested App ID pill inside the helper fills the App ID field.
+      const suggestedPill = element<HTMLButtonElement>(container, '[data-test="app-onboarding-use-suggested-appid"]')
+      expect(suggestedPill.textContent?.trim()).toBe('com.acme.app')
+      suggestedPill.click()
+      await nextTick()
+      const idInput = element<HTMLInputElement>(container, '#app-onboarding-app-id')
+      expect(idInput.value).toBe('com.acme.app')
+
+      // Invalid App ID shows validation feedback, marks aria-invalid, and offers a valid 1-click recovery pill.
+      idInput.value = 'invalid app id'
+      idInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await click(container, '[data-test="app-onboarding-continue"]')
+      expect(idInput.getAttribute('aria-invalid')).toBe('true')
+      expect(container.querySelector('#app-onboarding-app-id-feedback')?.textContent).toContain('app-onboarding-appid-invalid-format')
+      const recoveryPill = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent?.trim() === 'com.acme.app' && btn !== suggestedPill)
+      expect(recoveryPill).toBeTruthy()
+
+      recoveryPill!.click()
+      await nextTick()
+      expect(idInput.value).toBe('com.acme.app')
+      expect(idInput.getAttribute('aria-invalid')).toBe('false')
+
+      // Pressing Enter advances to the icon step and hides the step-1 CLI card.
+      nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli"]')).toBeNull()
+    }
+    finally {
+      runtimeMocks.organizationStore.currentOrganization = previousOrg
+    }
+  })
+
+  it('skips API key loading when canLoadOrgApiKey is false and stays silent on step-1 key errors', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const noPerm = await mountFlow({}, { canLoadOrgApiKey: false })
+      await vi.waitFor(() => expect(noPerm.container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+      expect(runtimeMocks.findUsablePlainApiKey).not.toHaveBeenCalled()
+      expect(runtimeMocks.createDefaultApiKey).not.toHaveBeenCalled()
+      expect(runtimeMocks.toast.error).not.toHaveBeenCalled()
+      expect(noPerm.container.querySelector('[data-test="app-onboarding-manual-cli"]')).toBeNull()
+
+      runtimeMocks.findUsablePlainApiKey.mockRejectedValueOnce(new Error('403 forbidden'))
+      const failedSilent = await mountFlow({}, { canLoadOrgApiKey: true })
+      await vi.waitFor(() => expect(consoleError).toHaveBeenCalledWith('Cannot ensure API key', expect.any(Error)))
+      expect(runtimeMocks.toast.error).not.toHaveBeenCalled()
+      expect(failedSilent.container.querySelector('[data-test="app-onboarding-manual-cli"]')).toBeNull()
+    }
+    finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('shows checkmark feedback after copying the manual CLI card, polls for OTA CLI apps only, and detects created apps', async () => {
+    vi.useFakeTimers()
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+
+    // 1. Builder intent: copies command and shows checkmark, but does not start OTA creation polling.
+    runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'builder' } }
+    const builderFlow = await mountFlow()
+    await vi.waitFor(() => expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+    expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy-icon"]')).not.toBeNull()
+
+    await click(builderFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('npx @capgo/cli@latest build init -a runtime-api-key'))
+    expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copied-icon"]')).not.toBeNull()
+    expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
+
+    // 2. OTA intent: copies command, shows checkmark + waiting state, polls, and navigates when CLI creates an app.
+    runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'ota' } }
+    let createdByCli = false
+    runtimeMocks.appsQuery.mockImplementation(async (state: { ascending: boolean, hasGtFilter: boolean }) => {
+      if (!state.ascending && !state.hasGtFilter)
+        return { data: [{ created_at: '2026-12-10T00:00:00.000Z' }], error: null }
+      if (state.hasGtFilter && createdByCli)
+        return { data: [{ app_id: 'com.example.cli-detected' }], error: null }
+      return { data: [], error: null }
+    })
+
+    const otaFlow = await mountFlow()
+    await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+
+    await click(otaFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
+    await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+    expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copied-icon"]')).not.toBeNull()
+
+    vi.advanceTimersByTime(2000)
+    await nextTick()
+    expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy-icon"]')).not.toBeNull()
+
+    createdByCli = true
+    vi.advanceTimersByTime(3000)
+    await vi.waitFor(() => expect(runtimeMocks.router.push).toHaveBeenCalledWith('/app/com.example.cli-detected/getting-started'))
+    expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
+      'onboarding_manual_cli_app_detected',
+      expect.objectContaining({
+        org_id: runtimeMocks.organizationStore.currentOrganization.gid,
+        app_id: 'com.example.cli-detected',
+      }),
+    )
+    expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
+  })
+
+  it('tracks step-1 field and App ID details telemetry on existing-org /app/new flows', async () => {
+    vi.useFakeTimers()
+    const { container } = await mountFlow()
+    await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+
+    const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
+    nameInput.value = 'Telemetry App'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    const idInput = element<HTMLInputElement>(container, '#app-onboarding-app-id')
+    idInput.value = 'com.example.telemetry'
+    idInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    vi.advanceTimersByTime(1000)
+    await nextTick()
+
+    element<HTMLButtonElement>(container, '[data-test="app-onboarding-use-suggested-appid"]').click()
+    await nextTick()
+
+    const trackedNames = runtimeMocks.sendOnboardingEvent.mock.calls.map(call => call[0])
+    expect(trackedNames).toContain('onboarding_app_name_entered')
+    expect(trackedNames).toContain('onboarding_app_id_entered')
+    expect(trackedNames).toContain('onboarding_app_id_suggestion_selected')
   })
 })
