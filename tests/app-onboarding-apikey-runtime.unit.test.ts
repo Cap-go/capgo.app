@@ -29,6 +29,7 @@ const runtimeMocks = vi.hoisted(() => {
 
   return {
     app,
+    checkAgentKeyAvailability: vi.fn(async (): Promise<'available' | 'denied' | 'error'> => 'available'),
     createApp: vi.fn(async () => ({
       ok: true as const,
       app,
@@ -50,6 +51,12 @@ const runtimeMocks = vi.hoisted(() => {
     },
     findUsablePlainApiKey: vi.fn(async (): Promise<string | null> => 'runtime-api-key'),
     invokeCapgoApi: vi.fn(async () => ({ data: { id: 'org-preorg-created' }, error: null })),
+    persistence: {
+      abort: vi.fn(),
+      persist: vi.fn(async (..._args: unknown[]) => 'persisted' as const),
+      resume: vi.fn(),
+      suspend: vi.fn(),
+    },
     main: {
       auth: { id: 'user-runtime-onboarding', email: 'dev@example.com' },
       awaitInitialLoad: vi.fn(async () => undefined),
@@ -101,6 +108,9 @@ vi.mock('~/services/apikeys', async (importOriginal) => {
     findUsablePlainApiKey: runtimeMocks.findUsablePlainApiKey,
   }
 })
+vi.mock('~/services/aiAgentKey', () => ({
+  checkAgentKeyAvailability: runtimeMocks.checkAgentKeyAvailability,
+}))
 vi.mock('~/services/capgoApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/services/capgoApi')>()
   return {
@@ -185,12 +195,34 @@ vi.mock('~/utils/onboardingAppCreateHelpers', async (importOriginal) => {
   return { ...actual, createOnboardingAppWithFallbackIds: runtimeMocks.createApp }
 })
 vi.mock('~/utils/onboardingProgressPersistence', () => ({
-  createOnboardingProgressPersistence: () => ({
-    abort: vi.fn(),
-    isAborted: () => false,
-    isBlocked: () => false,
-    persist: async () => 'persisted',
-  }),
+  createOnboardingProgressPersistence: () => {
+    let aborted = false
+    let suspended = false
+    return {
+      abort: () => {
+        aborted = true
+        suspended = false
+        runtimeMocks.persistence.abort()
+      },
+      isAborted: () => aborted,
+      isBlocked: () => false,
+      isSuspended: () => !aborted && suspended,
+      persist: (...args: unknown[]) => {
+        if (aborted || suspended)
+          return Promise.resolve('skipped')
+        return runtimeMocks.persistence.persist(...args)
+      },
+      resume: () => {
+        suspended = false
+        runtimeMocks.persistence.resume()
+      },
+      suspend: () => {
+        if (!aborted)
+          suspended = true
+        runtimeMocks.persistence.suspend()
+      },
+    }
+  },
   shouldInitializeOnboardingProgressTracking: () => true,
 }))
 
@@ -209,7 +241,7 @@ async function mountFlow(
     setupAppId?: string
     showChecklist?: boolean
     initialChecklistPath?: 'ota' | 'builder'
-    canLoadOrgApiKey?: boolean
+    orgApiKeyAccess?: 'available' | 'denied' | 'error'
   } = {},
 ) {
   runtimeMocks.query = query
@@ -263,9 +295,18 @@ beforeEach(() => {
   runtimeMocks.toast.success.mockClear()
   runtimeMocks.appsQuery.mockReset()
   runtimeMocks.appsQuery.mockResolvedValue({ data: [], error: null })
+  runtimeMocks.checkAgentKeyAvailability.mockReset()
+  runtimeMocks.checkAgentKeyAvailability.mockResolvedValue('available')
   runtimeMocks.query = {}
   runtimeMocks.dialog.lastButtonRole = null
   runtimeMocks.dialog.openDialog.mockClear()
+  runtimeMocks.dialog.onDialogDismiss.mockReset()
+  runtimeMocks.dialog.onDialogDismiss.mockResolvedValue(undefined)
+  runtimeMocks.persistence.abort.mockClear()
+  runtimeMocks.persistence.suspend.mockClear()
+  runtimeMocks.persistence.resume.mockClear()
+  runtimeMocks.persistence.persist.mockReset()
+  runtimeMocks.persistence.persist.mockResolvedValue('persisted')
   runtimeMocks.createApp.mockClear()
   runtimeMocks.invokeCapgoApi.mockClear()
   runtimeMocks.sendOnboardingEvent.mockClear()
@@ -730,10 +771,10 @@ describe('app onboarding API key runtime loading', () => {
     }
   })
 
-  it('skips API key loading when canLoadOrgApiKey is false and stays silent on step-1 key errors', async () => {
+  it('skips API key loading when orgApiKeyAccess is denied and stays silent on step-1 key errors', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
-      const noPerm = await mountFlow({}, { canLoadOrgApiKey: false })
+      const noPerm = await mountFlow({}, { orgApiKeyAccess: 'denied' })
       await vi.waitFor(() => expect(noPerm.container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
       expect(runtimeMocks.findUsablePlainApiKey).not.toHaveBeenCalled()
       expect(runtimeMocks.createDefaultApiKey).not.toHaveBeenCalled()
@@ -741,7 +782,7 @@ describe('app onboarding API key runtime loading', () => {
       expect(noPerm.container.querySelector('[data-test="app-onboarding-manual-cli"]')).toBeNull()
 
       runtimeMocks.findUsablePlainApiKey.mockRejectedValueOnce(new Error('403 forbidden'))
-      const failedSilent = await mountFlow({}, { canLoadOrgApiKey: true })
+      const failedSilent = await mountFlow({}, { orgApiKeyAccess: 'available' })
       await vi.waitFor(() => expect(consoleError).toHaveBeenCalledWith('Cannot ensure API key', expect.any(Error)))
       expect(runtimeMocks.toast.error).not.toHaveBeenCalled()
       expect(failedSilent.container.querySelector('[data-test="app-onboarding-manual-cli"]')).toBeNull()
@@ -749,6 +790,53 @@ describe('app onboarding API key runtime loading', () => {
     finally {
       consoleError.mockRestore()
     }
+  })
+
+  it('retries failed API key eligibility check on step 1 without losing typed inputs and hides silently if denied', async () => {
+    runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'ota' } }
+    let resolveAvailability: ((value: 'available' | 'denied' | 'error') => void) | null = null
+    runtimeMocks.checkAgentKeyAvailability.mockImplementation(() => new Promise((resolve) => {
+      resolveAvailability = resolve
+    }))
+
+    const recovered = await mountFlow({}, { orgApiKeyAccess: 'error' })
+    await vi.waitFor(() => expect(recovered.container.querySelector('[data-test="app-onboarding-manual-cli-access-error"]')).not.toBeNull())
+    expect(runtimeMocks.findUsablePlainApiKey).not.toHaveBeenCalled()
+
+    const nameInput = element<HTMLInputElement>(recovered.container, '[data-test="app-onboarding-name"]')
+    nameInput.value = 'Typed App Before Retry'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    await click(recovered.container, '[data-test="app-onboarding-manual-cli-access-retry"]')
+    await vi.waitFor(() => expect(resolveAvailability).not.toBeNull())
+    const accessRetryButton = element<HTMLButtonElement>(recovered.container, '[data-test="app-onboarding-manual-cli-access-retry"]')
+    expect(accessRetryButton.disabled).toBe(true)
+    expect(accessRetryButton.getAttribute('aria-busy')).toBe('true')
+    expect(recovered.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).toBeNull()
+
+    // Still transiently failing on retry: surfaces toast and keeps retry mounted.
+    resolveAvailability!('error')
+    await vi.waitFor(() => expect(runtimeMocks.toast.error).toHaveBeenCalledWith('app-onboarding-manual-cli-access-error'))
+    expect(element<HTMLButtonElement>(recovered.container, '[data-test="app-onboarding-manual-cli-access-retry"]').disabled).toBe(false)
+
+    // Succeeding on retry preserves typed inputs, loads API key, preloads OTA baseline, and exposes copy button.
+    resolveAvailability = null
+    await click(recovered.container, '[data-test="app-onboarding-manual-cli-access-retry"]')
+    await vi.waitFor(() => expect(resolveAvailability).not.toBeNull())
+    resolveAvailability!('available')
+    await vi.waitFor(() => expect(recovered.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+    expect(element<HTMLInputElement>(recovered.container, '[data-test="app-onboarding-name"]').value).toBe('Typed App Before Retry')
+    expect(runtimeMocks.findUsablePlainApiKey).toHaveBeenCalledTimes(1)
+
+    // Confirmed denial on retry hides the CLI shortcut silently without toast noise.
+    runtimeMocks.toast.error.mockClear()
+    runtimeMocks.checkAgentKeyAvailability.mockResolvedValueOnce('denied')
+    const deniedOnRetry = await mountFlow({}, { orgApiKeyAccess: 'error' })
+    await vi.waitFor(() => expect(deniedOnRetry.container.querySelector('[data-test="app-onboarding-manual-cli-access-error"]')).not.toBeNull())
+    await click(deniedOnRetry.container, '[data-test="app-onboarding-manual-cli-access-retry"]')
+    await vi.waitFor(() => expect(deniedOnRetry.container.querySelector('[data-test="app-onboarding-manual-cli"]')).toBeNull())
+    expect(runtimeMocks.toast.error).not.toHaveBeenCalled()
   })
 
   it('preloads OTA CLI baseline before copy, confirms detected apps with handoff telemetry, allows dismissing other apps, and stops polling on step leave', async () => {
@@ -883,9 +971,11 @@ describe('app onboarding API key runtime loading', () => {
     await vi.waitFor(() => expect(stepLeaveFlow.container.textContent).toContain('app-onboarding-icon-step-title'))
     expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
 
+    const appsQueryCountAfterLeave = runtimeMocks.appsQuery.mock.calls.length
     detectOwnCliApp = true
     vi.advanceTimersByTime(6000)
     await nextTick()
+    expect(runtimeMocks.appsQuery).toHaveBeenCalledTimes(appsQueryCountAfterLeave)
     expect(runtimeMocks.router.push).not.toHaveBeenCalled()
     expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).toBeNull()
   })
@@ -933,9 +1023,14 @@ describe('app onboarding API key runtime loading', () => {
       expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).toBeNull()
       expect(container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
 
-      // Clicking Retry starts baseline A; leaving to icon and returning cancels A's in-flight state and shows Retry again.
+      // Clicking Retry starts baseline A; Retry stays mounted and busy while pending, and leaving to icon cancels A's in-flight state.
       await click(container, '[data-test="app-onboarding-manual-cli-retry"]')
       await vi.waitFor(() => expect(resolveBaselineA).not.toBeNull())
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli-error"]')).not.toBeNull()
+      const pendingBaselineRetry = element<HTMLButtonElement>(container, '[data-test="app-onboarding-manual-cli-retry"]')
+      expect(pendingBaselineRetry.disabled).toBe(true)
+      expect(pendingBaselineRetry.getAttribute('aria-busy')).toBe('true')
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).toBeNull()
 
       const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
       nameInput.value = 'Race Check App'
@@ -998,5 +1093,178 @@ describe('app onboarding API key runtime loading', () => {
     expect(trackedNames).toContain('onboarding_app_name_entered')
     expect(trackedNames).toContain('onboarding_app_id_entered')
     expect(trackedNames).toContain('onboarding_app_id_suggestion_selected')
+  })
+
+  it('disables Continue while CLI confirmation handoff is pending and restores persistence if navigation fails', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => undefined) } })
+    runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'ota' } }
+    runtimeMocks.appsQuery.mockImplementation(async (state) => {
+      if (!state.ascending && !state.hasGtFilter)
+        return { data: [{ created_at: '2026-12-10T00:00:00.000Z' }], error: null }
+      if (state.hasGtFilter)
+        return { data: [{ app_id: 'com.example.cli-handoff', name: 'CLI Handoff' }], error: null }
+      return { data: [], error: null }
+    })
+
+    let resolveNavigation: ((value: unknown) => void) | null = null
+    runtimeMocks.router.push.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveNavigation = resolve
+    }))
+
+    const flow1 = await mountFlow()
+    await vi.waitFor(() => expect(flow1.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+    const nameInput = element<HTMLInputElement>(flow1.container, '[data-test="app-onboarding-name"]')
+    nameInput.value = 'Draft Before Handoff'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    await click(flow1.container, '[data-test="app-onboarding-manual-cli-copy"]')
+    await vi.waitFor(() => expect(flow1.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+    vi.advanceTimersByTime(3000)
+    await vi.waitFor(() => expect(flow1.container.querySelector('[data-test="app-onboarding-manual-cli-open"]')).not.toBeNull())
+
+    await click(flow1.container, '[data-test="app-onboarding-manual-cli-open"]')
+    await vi.waitFor(() => expect(resolveNavigation).not.toBeNull())
+
+    // During pending CLI navigation: Continue + Enter + copy are disabled and persistence is suspended (not aborted).
+    expect(element<HTMLButtonElement>(flow1.container, '[data-test="app-onboarding-continue"]').disabled).toBe(true)
+    expect(element<HTMLButtonElement>(flow1.container, '[data-test="app-onboarding-manual-cli-copy"]').disabled).toBe(true)
+    nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect(flow1.container.textContent).not.toContain('app-onboarding-icon-step-title')
+    expect(runtimeMocks.persistence.suspend).toHaveBeenCalledTimes(1)
+    expect(runtimeMocks.persistence.abort).not.toHaveBeenCalled()
+
+    // Failed navigation restores confirmation UI, re-enables Continue, and resumes draft persistence.
+    resolveNavigation!({ type: 4 })
+    await vi.waitFor(() => expect(element<HTMLButtonElement>(flow1.container, '[data-test="app-onboarding-continue"]').disabled).toBe(false))
+    expect(runtimeMocks.persistence.resume).toHaveBeenCalledTimes(1)
+    expect(runtimeMocks.persistence.abort).not.toHaveBeenCalled()
+
+    runtimeMocks.persistence.persist.mockClear()
+    await click(flow1.container, '[data-test="app-onboarding-manual-cli-dismiss"]')
+    nameInput.value = 'Edited After Failed Handoff'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    vi.advanceTimersByTime(600)
+    await vi.waitFor(() => expect(runtimeMocks.persistence.persist).toHaveBeenCalled())
+
+    runtimeMocks.persistence.persist.mockClear()
+    flow1.app.unmount()
+    flow1.container.remove()
+    mountedFlows.splice(mountedFlows.indexOf(flow1), 1)
+    expect(runtimeMocks.persistence.persist).toHaveBeenCalledWith('in_progress', { allowDisposed: true })
+
+    // Successful navigation permanently aborts persistence without flushing stale in_progress on unmount.
+    runtimeMocks.router.push.mockResolvedValueOnce(undefined)
+    const flow2 = await mountFlow()
+    await vi.waitFor(() => expect(flow2.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+    await click(flow2.container, '[data-test="app-onboarding-manual-cli-copy"]')
+    await vi.waitFor(() => expect(flow2.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+    vi.advanceTimersByTime(3000)
+    await vi.waitFor(() => expect(flow2.container.querySelector('[data-test="app-onboarding-manual-cli-open"]')).not.toBeNull())
+    await click(flow2.container, '[data-test="app-onboarding-manual-cli-open"]')
+    await vi.waitFor(() => expect(runtimeMocks.persistence.abort).toHaveBeenCalledTimes(1))
+
+    runtimeMocks.persistence.persist.mockClear()
+    flow2.app.unmount()
+    flow2.container.remove()
+    mountedFlows.splice(mountedFlows.indexOf(flow2), 1)
+    expect(runtimeMocks.persistence.persist).not.toHaveBeenCalled()
+  })
+
+  it('starts OTA watch on manual copy fallback without fake copy telemetry, and discards stale clipboard writes after leaving step 1', async () => {
+    vi.useFakeTimers()
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'ota' } }
+      let detectFallbackApp = false
+      runtimeMocks.appsQuery.mockImplementation(async (state) => {
+        if (!state.ascending && !state.hasGtFilter)
+          return { data: [{ created_at: '2026-12-10T00:00:00.000Z' }], error: null }
+        if (state.hasGtFilter && detectFallbackApp)
+          return { data: [{ app_id: 'com.example.fallback-cli', name: 'Fallback CLI App' }], error: null }
+        return { data: [], error: null }
+      })
+
+      // 1. Clipboard rejected -> primary action in fallback modal starts OTA watch without checkmark or copy telemetry.
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => { throw new Error('clipboard denied') }) } })
+      let resolveDismiss: (() => void) | null = null
+      runtimeMocks.dialog.onDialogDismiss.mockImplementationOnce(() => new Promise<undefined>((resolve) => {
+        resolveDismiss = () => resolve(undefined)
+      }))
+
+      const fallbackFlow = await mountFlow()
+      await vi.waitFor(() => expect(fallbackFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+      await click(fallbackFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
+      await vi.waitFor(() => expect(runtimeMocks.dialog.openDialog).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'cannot-copy',
+        buttons: expect.arrayContaining([
+          expect.objectContaining({ role: 'cancel' }),
+          expect.objectContaining({ id: 'manual-cli-watch', text: 'app-onboarding-manual-cli-watch-action', role: 'primary' }),
+        ]),
+      })))
+
+      runtimeMocks.dialog.lastButtonRole = 'manual-cli-watch'
+      resolveDismiss!()
+      await vi.waitFor(() => expect(fallbackFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+      expect(fallbackFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copied-icon"]')).toBeNull()
+      expect(runtimeMocks.sendOnboardingEvent).not.toHaveBeenCalledWith('onboarding_cli_command_copied', expect.anything())
+
+      detectFallbackApp = true
+      vi.advanceTimersByTime(3000)
+      await vi.waitFor(() => expect(fallbackFlow.container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).not.toBeNull())
+      expect(element(fallbackFlow.container, '[data-test="app-onboarding-manual-cli-detected"]').textContent).toContain('Fallback CLI App (com.example.fallback-cli)')
+
+      fallbackFlow.app.unmount()
+      fallbackFlow.container.remove()
+      mountedFlows.splice(mountedFlows.indexOf(fallbackFlow), 1)
+      detectFallbackApp = false
+
+      // Cancelling the fallback modal leaves detection stopped.
+      const cancelFlow = await mountFlow()
+      await vi.waitFor(() => expect(cancelFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+      runtimeMocks.dialog.lastButtonRole = 'cancel'
+      await click(cancelFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
+      await vi.waitFor(() => expect(runtimeMocks.dialog.openDialog).toHaveBeenCalledTimes(2))
+      expect(cancelFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
+      cancelFlow.app.unmount()
+      cancelFlow.container.remove()
+      mountedFlows.splice(mountedFlows.indexOf(cancelFlow), 1)
+
+      // 2. Pending clipboard write that resolves after leaving name step must not start polling.
+      let resolvePendingCopy: (() => void) | null = null
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        clipboard: {
+          writeText: vi.fn(() => new Promise<void>((resolve) => {
+            resolvePendingCopy = resolve
+          })),
+        },
+      })
+      const staleCopyFlow = await mountFlow()
+      await vi.waitFor(() => expect(staleCopyFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+      await click(staleCopyFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
+      await vi.waitFor(() => expect(resolvePendingCopy).not.toBeNull())
+
+      const nameInput = element<HTMLInputElement>(staleCopyFlow.container, '[data-test="app-onboarding-name"]')
+      nameInput.value = 'Left During Copy'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await click(staleCopyFlow.container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(staleCopyFlow.container.textContent).toContain('app-onboarding-icon-step-title'))
+
+      resolvePendingCopy!()
+      await nextTick()
+      const queryCountAfterLeave = runtimeMocks.appsQuery.mock.calls.length
+      vi.advanceTimersByTime(6000)
+      await nextTick()
+      expect(runtimeMocks.appsQuery).toHaveBeenCalledTimes(queryCountAfterLeave)
+      expect(staleCopyFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
+    }
+    finally {
+      consoleError.mockRestore()
+    }
   })
 })

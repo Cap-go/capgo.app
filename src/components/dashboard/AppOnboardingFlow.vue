@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import type { AgentKeyAvailability } from '~/services/aiAgentKey'
 import type { BuilderSetupMethod } from '~/services/builderOnboardingChecklist'
 import type { CliAiPromptOrganization } from '~/services/cliAiPrompt'
+import type { DialogV2Button } from '~/stores/dialogv2'
 import type { OrganizationApp } from '~/stores/organization'
 import type { Database, Json } from '~/types/database.types'
 import type { ChecklistPath } from '~/utils/dualOnboardingChecklists'
@@ -45,6 +47,7 @@ import IconTrash from '~icons/lucide/trash-2'
 import IconUsers from '~icons/lucide/users-round'
 import EmptyState from '~/components/EmptyState.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
+import { checkAgentKeyAvailability } from '~/services/aiAgentKey'
 import { createDefaultApiKey, findUsablePlainApiKey, shareInFlightApiKeyLoad } from '~/services/apikeys'
 import {
   hasSupportedOtaTodoList,
@@ -151,9 +154,9 @@ const props = withDefaults(defineProps<{
   // flow from the start, ignoring any saved onboarding progress.
   newOrganization?: boolean
   // Caller on /app/new passes whether the user may read/create an organization API key.
-  canLoadOrgApiKey?: boolean
+  orgApiKeyAccess?: AgentKeyAvailability
 }>(), {
-  canLoadOrgApiKey: true,
+  orgApiKeyAccess: 'available',
 })
 
 const route = useRoute()
@@ -243,11 +246,15 @@ const manualCliBaselineReady = ref(false)
 const manualCliBaselineSettled = ref(false)
 const manualCliBaselineError = ref(false)
 const isLoadingManualCliBaseline = ref(false)
+const resolvedOrgApiKeyAccess = ref<AgentKeyAvailability>(props.orgApiKeyAccess)
+const isRetryingOrgApiKeyAccess = ref(false)
+let orgApiKeyAccessRetryRequestId = 0
 const copyFeedbackTimers = new Map<'cli' | 'builder' | 'ai' | 'manual_cli', ReturnType<typeof setTimeout>>()
 const ignoredManualCliAppIds = new Set<string>()
 let manualCliAppCursor: string | null | undefined
 let manualCliBaselineOrgId: string | null = null
 let manualCliBaselineInFlightOrgId: string | null = null
+let manualCliBaselineInFlightPromise: Promise<void> | null = null
 let manualCliBaselineRequestId = 0
 let manualCliPollTimer: ReturnType<typeof setInterval> | undefined
 let manualCliWatchSession = 0
@@ -307,7 +314,7 @@ const isStoreImportOpen = ref(false)
 const appIdInput = ref<HTMLInputElement | null>(null)
 const isStoreIconImportOpen = ref(false)
 const isAppDetailsNavigationPending = computed(() => (
-  isSubmitting.value || isImportingStore.value || isImportingStoreIcon.value
+  isSubmitting.value || isImportingStore.value || isImportingStoreIcon.value || isConfirmingManualCliApp.value
 ))
 const isOrganizationImportOpen = ref(false)
 const isImportingOrganizationWebsite = ref(false)
@@ -525,15 +532,29 @@ const needsManualCliBaseline = computed(() =>
   && appDetailsStep.value === 'name'
   && !manualSetupUsesBuilder(main.user?.onboarding),
 )
-const showManualCliCard = computed(() =>
-  Boolean(manualCliCommand.value)
-  && flowStep.value === 'details'
-  && appDetailsStep.value === 'name'
-  && (manualSetupUsesBuilder(main.user?.onboarding) || manualCliBaselineSettled.value),
-)
 const canCopyManualCliCommand = computed(() =>
   Boolean(manualCliCommand.value)
   && (manualSetupUsesBuilder(main.user?.onboarding) || manualCliBaselineReady.value),
+)
+const showManualCliAccessError = computed(() =>
+  !props.preOrg
+  && !props.setupAppId
+  && !createdApp.value
+  && flowStep.value === 'details'
+  && appDetailsStep.value === 'name'
+  && (
+    (!apiKey.value && resolvedOrgApiKeyAccess.value === 'error')
+    || (isRetryingOrgApiKeyAccess.value && !canCopyManualCliCommand.value)
+  ),
+)
+const showManualCliCard = computed(() =>
+  showManualCliAccessError.value
+  || (
+    Boolean(manualCliCommand.value)
+    && flowStep.value === 'details'
+    && appDetailsStep.value === 'name'
+    && (manualSetupUsesBuilder(main.user?.onboarding) || manualCliBaselineSettled.value)
+  ),
 )
 const detectedManualCliAppLabel = computed(() => {
   const detected = detectedManualCliApp.value
@@ -900,8 +921,14 @@ async function persistOnboardingProgress(
 }
 
 function schedulePersistOnboardingProgress() {
-  if (isHydratingOnboarding.value || onboardingProgressPersistence.isBlocked() || onboardingProgressPersistence.isAborted())
+  if (
+    isHydratingOnboarding.value
+    || onboardingProgressPersistence.isBlocked()
+    || onboardingProgressPersistence.isSuspended()
+    || onboardingProgressPersistence.isAborted()
+  ) {
     return
+  }
   const now = Date.now()
   persistFieldsQueuedAt ??= now
   const wait = Math.max(0, ONBOARDING_PROGRESS_PERSIST_DEBOUNCE_MS - (now - persistFieldsQueuedAt))
@@ -1790,6 +1817,8 @@ function completeAndViewAppDetailsStep(nextDetailsStep: AppDetailsStep, completi
 }
 
 function continueFromAppName() {
+  if (isAppDetailsNavigationPending.value)
+    return
   if (!appName.value.trim()) {
     toast.error(t('app-onboarding-toast-name-required'))
     return
@@ -1806,6 +1835,8 @@ function continueFromAppName() {
 }
 
 function continueFromCurrentAppDetailsStep() {
+  if (isAppDetailsNavigationPending.value)
+    return
   if (appDetailsStep.value === 'name') {
     continueFromAppName()
     return
@@ -1814,6 +1845,8 @@ function continueFromCurrentAppDetailsStep() {
 }
 
 function viewPreviousAppDetailsStep() {
+  if (isAppDetailsNavigationPending.value)
+    return
   const previousAnalyticsStep = analyticsStepFor('details')
   appDetailsStep.value = 'name'
   progressTracker?.viewStep(analyticsStepFor('details'), previousAnalyticsStep)
@@ -1821,6 +1854,8 @@ function viewPreviousAppDetailsStep() {
 }
 
 function finishAppDetails() {
+  if (isAppDetailsNavigationPending.value)
+    return
   if (props.preOrg && preOrgCreatedOrganizationId.value) {
     void completePreOrgAppCreation(preOrgCreatedOrganizationId.value, preOrgShouldInvite.value)
   }
@@ -2338,6 +2373,9 @@ function onTechnicalInviteSucceeded() {
 }
 
 async function createAppRecord(options?: { nextStep?: 'organization' }): Promise<OnboardingStepCompletionProperties | null> {
+  if (isConfirmingManualCliApp.value)
+    return null
+
   if (!currentOrg.value?.gid) {
     toast.error(t('app-onboarding-toast-no-organization'))
     return null
@@ -2486,6 +2524,8 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
 }
 
 async function createAppAndHandOff() {
+  if (isAppDetailsNavigationPending.value)
+    return
   const completionProperties = await createAppRecord()
   if (completionProperties)
     await handOffToGettingStarted(completionProperties)
@@ -2526,26 +2566,49 @@ async function handOffToGettingStarted(completionProperties: OnboardingStepCompl
     isHandingOff.value = false
 }
 
-async function copyText(text: string) {
+type CopyTextResult = 'copied' | 'fallback_confirmed' | 'cancelled'
+
+interface CopyTextFallbackOptions {
+  confirmButton?: {
+    id: string
+    text: string
+  }
+  shouldOpenFallback?: () => boolean
+}
+
+async function copyText(text: string, fallbackOptions?: CopyTextFallbackOptions): Promise<CopyTextResult> {
   try {
     await navigator.clipboard.writeText(text)
-    toast.success(t('copied-to-clipboard'))
-    return true
+    if (!onboardingFlowDisposed)
+      toast.success(t('copied-to-clipboard'))
+    return 'copied'
   }
   catch (error) {
     console.error('Failed to copy text', error)
+    if (onboardingFlowDisposed || (fallbackOptions?.shouldOpenFallback && !fallbackOptions.shouldOpenFallback()))
+      return 'cancelled'
+    const buttons: DialogV2Button[] = [
+      {
+        text: t('button-cancel'),
+        role: 'cancel',
+      },
+    ]
+    if (fallbackOptions?.confirmButton) {
+      buttons.push({
+        id: fallbackOptions.confirmButton.id,
+        text: fallbackOptions.confirmButton.text,
+        role: 'primary',
+      })
+    }
     dialogStore.openDialog({
       title: t('cannot-copy'),
       description: text,
-      buttons: [
-        {
-          text: t('button-cancel'),
-          role: 'cancel',
-        },
-      ],
+      buttons,
     })
     await dialogStore.onDialogDismiss()
-    return false
+    return fallbackOptions?.confirmButton && dialogStore.lastButtonRole === fallbackOptions.confirmButton.id
+      ? 'fallback_confirmed'
+      : 'cancelled'
   }
 }
 
@@ -2563,6 +2626,8 @@ function trackSuccessfulCopy(event: OnboardingCopyEvent, placement?: OnboardingC
 }
 
 function flashCopiedFeedback(target: 'cli' | 'builder' | 'ai' | 'manual_cli', state: typeof cliCommandCopied) {
+  if (onboardingFlowDisposed)
+    return
   state.value = true
   const existing = copyFeedbackTimers.get(target)
   if (existing)
@@ -2621,6 +2686,7 @@ function resetManualCliBaseline() {
   manualCliAppCursor = undefined
   manualCliBaselineOrgId = null
   manualCliBaselineInFlightOrgId = null
+  manualCliBaselineInFlightPromise = null
   manualCliBaselineReady.value = false
   manualCliBaselineSettled.value = false
   manualCliBaselineError.value = false
@@ -2630,40 +2696,45 @@ function resetManualCliBaseline() {
 
 // Capture the baseline timestamp before showing the OTA manual CLI card so apps
 // registered immediately after copying are never masked by a delayed baseline query.
-async function preloadManualCliBaseline(orgId: string): Promise<void> {
+function preloadManualCliBaseline(orgId: string): Promise<void> {
   if (!orgId || onboardingFlowDisposed || createdApp.value !== null)
-    return
+    return Promise.resolve()
   manualCliBaselineInFlightOrgId = orgId
   isLoadingManualCliBaseline.value = true
   manualCliBaselineError.value = false
   const requestId = ++manualCliBaselineRequestId
-  try {
-    const cursor = await newestOrgAppCreatedAt(orgId)
-    if (requestId !== manualCliBaselineRequestId || onboardingFlowDisposed || currentOrg.value?.gid !== orgId || createdApp.value !== null)
-      return
-    manualCliAppCursor = cursor
-    manualCliBaselineOrgId = orgId
-    manualCliBaselineReady.value = true
-    manualCliBaselineError.value = false
-    manualCliBaselineSettled.value = true
-  }
-  catch (error) {
-    console.warn('Cannot list apps before the CLI adds one', error)
-    if (requestId !== manualCliBaselineRequestId || onboardingFlowDisposed || currentOrg.value?.gid !== orgId || createdApp.value !== null)
-      return
-    manualCliAppCursor = undefined
-    manualCliBaselineOrgId = orgId
-    manualCliBaselineReady.value = false
-    manualCliBaselineError.value = true
-    manualCliBaselineSettled.value = true
-    toast.error(t('app-onboarding-manual-cli-poll-error'))
-  }
-  finally {
-    if (requestId === manualCliBaselineRequestId) {
-      manualCliBaselineInFlightOrgId = null
-      isLoadingManualCliBaseline.value = false
+  const promise = (async () => {
+    try {
+      const cursor = await newestOrgAppCreatedAt(orgId)
+      if (requestId !== manualCliBaselineRequestId || onboardingFlowDisposed || currentOrg.value?.gid !== orgId || createdApp.value !== null)
+        return
+      manualCliAppCursor = cursor
+      manualCliBaselineOrgId = orgId
+      manualCliBaselineReady.value = true
+      manualCliBaselineError.value = false
+      manualCliBaselineSettled.value = true
     }
-  }
+    catch (error) {
+      console.warn('Cannot list apps before the CLI adds one', error)
+      if (requestId !== manualCliBaselineRequestId || onboardingFlowDisposed || currentOrg.value?.gid !== orgId || createdApp.value !== null)
+        return
+      manualCliAppCursor = undefined
+      manualCliBaselineOrgId = orgId
+      manualCliBaselineReady.value = false
+      manualCliBaselineError.value = true
+      manualCliBaselineSettled.value = true
+      toast.error(t('app-onboarding-manual-cli-poll-error'))
+    }
+    finally {
+      if (requestId === manualCliBaselineRequestId) {
+        manualCliBaselineInFlightOrgId = null
+        manualCliBaselineInFlightPromise = null
+        isLoadingManualCliBaseline.value = false
+      }
+    }
+  })()
+  manualCliBaselineInFlightPromise = promise
+  return promise
 }
 
 async function checkForManualCliApp(orgId: string, session: number): Promise<void> {
@@ -2696,19 +2767,14 @@ async function checkForManualCliApp(orgId: string, session: number): Promise<voi
 async function confirmDetectedManualCliApp(): Promise<void> {
   const detected = detectedManualCliApp.value
   const orgId = currentOrg.value?.gid
-  if (!detected || !orgId || isConfirmingManualCliApp.value || onboardingFlowDisposed)
+  if (!detected || !orgId || isAppDetailsNavigationPending.value || isHandingOff.value || onboardingFlowDisposed)
     return
   stopManualCliAppPolling()
   detectedManualCliApp.value = detected
   isConfirmingManualCliApp.value = true
-  onboardingProgressPersistence.abort()
-  removeBeforeUnloadWarning()
+  clearScheduledOnboardingProgress()
+  onboardingProgressPersistence.suspend()
   const previousStep = analyticsStepFor(flowStep.value)
-  progressTracker?.completeStep(previousStep, {
-    appId: detected.appId,
-    nextStep: 'setup',
-  })
-  sendOnboardingEvent('onboarding_manual_cli_app_detected', { org_id: orgId, app_id: detected.appId })
   try {
     const failure = await router.push({
       path: getAppGettingStartedPath(detected.appId),
@@ -2723,11 +2789,23 @@ async function confirmDetectedManualCliApp(): Promise<void> {
       },
     })
     if (failure) {
+      if (!onboardingFlowDisposed)
+        onboardingProgressPersistence.resume()
       detectedManualCliApp.value = detected
       isConfirmingManualCliApp.value = false
+      return
     }
+    onboardingProgressPersistence.abort()
+    removeBeforeUnloadWarning()
+    progressTracker?.completeStep(previousStep, {
+      appId: detected.appId,
+      nextStep: 'setup',
+    })
+    sendOnboardingEvent('onboarding_manual_cli_app_detected', { org_id: orgId, app_id: detected.appId })
   }
   catch (error) {
+    if (!onboardingFlowDisposed)
+      onboardingProgressPersistence.resume()
     detectedManualCliApp.value = detected
     isConfirmingManualCliApp.value = false
     throw error
@@ -2736,7 +2814,7 @@ async function confirmDetectedManualCliApp(): Promise<void> {
 
 function dismissDetectedManualCliApp(): void {
   const detected = detectedManualCliApp.value
-  if (!detected)
+  if (!detected || isConfirmingManualCliApp.value)
     return
   ignoredManualCliAppIds.add(detected.appId)
   detectedManualCliApp.value = null
@@ -2747,6 +2825,9 @@ function watchForManualCliApp(): void {
   const orgId = currentOrg.value?.gid
   if (
     !orgId
+    || flowStep.value !== 'details'
+    || appDetailsStep.value !== 'name'
+    || isConfirmingManualCliApp.value
     || isWaitingForManualCliApp.value
     || createdApp.value !== null
     || onboardingFlowDisposed
@@ -2769,26 +2850,141 @@ function retryManualCliBaseline(): void {
   void preloadManualCliBaseline(orgId)
 }
 
+async function retryOrgApiKeyAccess(): Promise<void> {
+  const orgId = currentOrg.value?.gid
+  const userId = main.user?.id ?? main.auth?.id
+  if (!orgId || !userId || isRetryingOrgApiKeyAccess.value || onboardingFlowDisposed || createdApp.value !== null)
+    return
+
+  isRetryingOrgApiKeyAccess.value = true
+  const requestId = ++orgApiKeyAccessRetryRequestId
+  try {
+    let availability: AgentKeyAvailability
+    try {
+      availability = await checkAgentKeyAvailability(capgo, { userId, orgId, appId: null, task: 'add-app' })
+    }
+    catch (error) {
+      console.warn('Cannot retry API key eligibility check', error)
+      availability = 'error'
+    }
+
+    if (
+      requestId !== orgApiKeyAccessRetryRequestId
+      || onboardingFlowDisposed
+      || currentOrg.value?.gid !== orgId
+      || createdApp.value !== null
+    ) {
+      return
+    }
+
+    if (availability === 'denied') {
+      resolvedOrgApiKeyAccess.value = 'denied'
+      return
+    }
+
+    if (availability === 'error') {
+      resolvedOrgApiKeyAccess.value = 'error'
+      toast.error(t('app-onboarding-manual-cli-access-error'))
+      return
+    }
+
+    try {
+      await loadApiKey()
+    }
+    catch (error) {
+      console.error('Cannot ensure API key', error)
+      if (
+        requestId === orgApiKeyAccessRetryRequestId
+        && !onboardingFlowDisposed
+        && currentOrg.value?.gid === orgId
+        && createdApp.value === null
+      ) {
+        resolvedOrgApiKeyAccess.value = 'error'
+        toast.error(t('app-onboarding-toast-apikey-error'))
+      }
+      return
+    }
+
+    if (
+      requestId !== orgApiKeyAccessRetryRequestId
+      || onboardingFlowDisposed
+      || currentOrg.value?.gid !== orgId
+      || createdApp.value !== null
+    ) {
+      return
+    }
+
+    if (!apiKey.value) {
+      resolvedOrgApiKeyAccess.value = 'error'
+      toast.error(t('app-onboarding-toast-apikey-error'))
+      return
+    }
+
+    resolvedOrgApiKeyAccess.value = 'available'
+    if (needsManualCliBaseline.value && manualCliBaselineOrgId !== orgId) {
+      await (manualCliBaselineInFlightOrgId === orgId && manualCliBaselineInFlightPromise
+        ? manualCliBaselineInFlightPromise
+        : preloadManualCliBaseline(orgId))
+    }
+  }
+  finally {
+    if (requestId === orgApiKeyAccessRetryRequestId)
+      isRetryingOrgApiKeyAccess.value = false
+  }
+}
+
 async function copyCliCommand() {
   if (!apiKey.value)
     return
 
-  const copied = await copyText(cliCommand.value)
-  if (copied) {
+  const copyResult = await copyText(cliCommand.value)
+  if (copyResult === 'copied') {
     flashCopiedFeedback('cli', cliCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied')
   }
 }
 
 async function copyManualCliCommand() {
-  if (!canCopyManualCliCommand.value)
+  if (!canCopyManualCliCommand.value || isConfirmingManualCliApp.value)
     return
 
-  if (await copyText(manualCliCommand.value)) {
-    flashCopiedFeedback('manual_cli', manualCliCommandCopied)
-    trackSuccessfulCopy('onboarding_cli_command_copied', 'manual_start', manualSetupUsesBuilder(main.user?.onboarding) ? 'builder' : 'ota')
-    if (!manualSetupUsesBuilder(main.user?.onboarding))
-      watchForManualCliApp()
+  const isOtaManualCli = !manualSetupUsesBuilder(main.user?.onboarding)
+  const orgId = currentOrg.value?.gid ?? null
+  const watchSession = manualCliWatchSession
+  const isCurrentManualCliContext = () => (
+    !onboardingFlowDisposed
+    && flowStep.value === 'details'
+    && appDetailsStep.value === 'name'
+    && createdApp.value === null
+    && !isConfirmingManualCliApp.value
+    && currentOrg.value?.gid === orgId
+    && manualCliWatchSession === watchSession
+  )
+  const copyResult = await copyText(
+    manualCliCommand.value,
+    isOtaManualCli
+      ? {
+          confirmButton: {
+            id: 'manual-cli-watch',
+            text: t('app-onboarding-manual-cli-watch-action'),
+          },
+          shouldOpenFallback: isCurrentManualCliContext,
+        }
+      : {
+          shouldOpenFallback: isCurrentManualCliContext,
+        },
+  )
+  if (copyResult === 'copied') {
+    if (!onboardingFlowDisposed)
+      trackSuccessfulCopy('onboarding_cli_command_copied', 'manual_start', isOtaManualCli ? 'ota' : 'builder')
+    if (isCurrentManualCliContext()) {
+      flashCopiedFeedback('manual_cli', manualCliCommandCopied)
+      if (isOtaManualCli)
+        watchForManualCliApp()
+    }
+  }
+  else if (copyResult === 'fallback_confirmed' && isOtaManualCli && isCurrentManualCliContext()) {
+    watchForManualCliApp()
   }
 }
 
@@ -2797,8 +2993,8 @@ async function copyBuilderCliCommand() {
     return
 
   // The CLI detects the platform in the project and asks only when both exist.
-  const copied = await copyText(builderCliCommand.value)
-  if (copied) {
+  const copyResult = await copyText(builderCliCommand.value)
+  if (copyResult === 'copied') {
     flashCopiedFeedback('builder', builderCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied')
   }
@@ -2850,8 +3046,8 @@ async function copyAiInstructions(placement?: unknown) {
     return
   }
 
-  const copied = await copyText(createAiHelpPrompt())
-  if (copied) {
+  const copyResult = await copyText(createAiHelpPrompt())
+  if (copyResult === 'copied') {
     flashCopiedFeedback('ai', aiInstructionsCopied)
     trackSuccessfulCopy('onboarding_ai_instructions_copied', placement === 'checklist' ? 'checklist' : 'start')
     await reportOnboardingPatch({ source: 'ai' })
@@ -3083,7 +3279,7 @@ onMounted(async () => {
     if (resumed && !setupHandoff)
       recordSkippedChannelResumeDialog(parseUserOnboardingProgress(main.user?.onboarding))
 
-    if (resumed || props.canLoadOrgApiKey)
+    if (resumed || resolvedOrgApiKeyAccess.value === 'available')
       startApiKeyLoading({ silent: !resumed })
   }
   finally {
@@ -3121,6 +3317,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   onboardingFlowDisposed = true
+  orgApiKeyAccessRetryRequestId += 1
+  isRetryingOrgApiKeyAccess.value = false
   stopManualCliAppPolling()
   resetManualCliBaseline()
   for (const timer of copyFeedbackTimers.values())
@@ -3130,8 +3328,15 @@ onBeforeUnmount(() => {
   window.removeEventListener(ONBOARDING_DASHBOARD_EXPLORED_EVENT, trackDashboardExplored)
   document.removeEventListener('visibilitychange', trackOnboardingVisibilityChange)
   detailsFieldTracker.dispose()
-  if (!isHydratingOnboarding.value && !onboardingInitialPersistInFlight && !onboardingProgressPersistence.isBlocked() && !onboardingProgressPersistence.isAborted())
+  if (
+    !isHydratingOnboarding.value
+    && !onboardingInitialPersistInFlight
+    && !onboardingProgressPersistence.isBlocked()
+    && !onboardingProgressPersistence.isSuspended()
+    && !onboardingProgressPersistence.isAborted()
+  ) {
     void persistOnboardingProgress('in_progress', { allowDisposed: true })
+  }
 
   if (localIconPreview.value.startsWith('blob:'))
     URL.revokeObjectURL(localIconPreview.value)
@@ -3181,12 +3386,32 @@ watch([selectedDevelopmentEnvironment, selectedIntent], () => {
   webNativeRecommendationDismissed.value = false
 })
 
+watch(() => props.orgApiKeyAccess, (value) => {
+  orgApiKeyAccessRetryRequestId += 1
+  isRetryingOrgApiKeyAccess.value = false
+  resolvedOrgApiKeyAccess.value = value
+  if (
+    value === 'available'
+    && !props.preOrg
+    && !props.setupAppId
+    && !createdApp.value
+    && !apiKey.value
+    && !isHydratingOnboarding.value
+    && !onboardingFlowDisposed
+  ) {
+    startApiKeyLoading({ silent: true })
+  }
+})
+
 watch(
   [needsManualCliBaseline, () => currentOrg.value?.gid],
   ([needsBaseline, orgId], [, previousOrgId]) => {
     if (orgId !== previousOrgId) {
       stopManualCliAppPolling()
       resetManualCliBaseline()
+      orgApiKeyAccessRetryRequestId += 1
+      isRetryingOrgApiKeyAccess.value = false
+      resolvedOrgApiKeyAccess.value = props.orgApiKeyAccess
     }
     if (needsBaseline && orgId && manualCliBaselineOrgId !== orgId && manualCliBaselineInFlightOrgId !== orgId)
       void preloadManualCliBaseline(orgId)
@@ -3196,10 +3421,13 @@ watch(
 
 watch([flowStep, appDetailsStep], ([step, detailsStep]) => {
   if (step !== 'details' || detailsStep !== 'name') {
+    orgApiKeyAccessRetryRequestId += 1
+    isRetryingOrgApiKeyAccess.value = false
     stopManualCliAppPolling()
     if (!manualCliBaselineReady.value && manualCliBaselineInFlightOrgId !== null) {
       manualCliBaselineRequestId += 1
       manualCliBaselineInFlightOrgId = null
+      manualCliBaselineInFlightPromise = null
       isLoadingManualCliBaseline.value = false
       if (manualCliBaselineSettled.value)
         manualCliBaselineError.value = true
@@ -3647,7 +3875,8 @@ defineExpose({
             <button
               v-if="canCopyManualCliCommand"
               type="button"
-              class="d-btn group relative h-auto min-h-0 w-full justify-start whitespace-normal rounded-2xl border-0 bg-slate-950 p-5 pr-14 text-left font-normal ring-1 ring-white/10 transition hover:bg-slate-950 hover:ring-white/20"
+              class="d-btn group relative h-auto min-h-0 w-full justify-start whitespace-normal rounded-2xl border-0 bg-slate-950 p-5 pr-14 text-left font-normal ring-1 ring-white/10 transition hover:bg-slate-950 hover:ring-white/20 disabled:cursor-not-allowed disabled:opacity-60"
+              :disabled="isConfirmingManualCliApp"
               data-test="app-onboarding-manual-cli-copy"
               :aria-label="t('app-onboarding-command-copy')"
               @click="copyManualCliCommand"
@@ -3657,7 +3886,24 @@ defineExpose({
               <IconCopy v-else class="absolute right-4 top-4 h-5 w-5 text-muted-blue-300 transition group-hover:text-white" aria-hidden="true" data-test="app-onboarding-manual-cli-copy-icon" />
             </button>
             <EmptyState
-              v-if="!canCopyManualCliCommand && manualCliBaselineError"
+              v-else-if="showManualCliAccessError"
+              compact
+              :title="t('app-onboarding-manual-cli-access-error')"
+              data-test="app-onboarding-manual-cli-access-error"
+            >
+              <template #action>
+                <RefreshButton
+                  size="sm"
+                  class="mt-2"
+                  :label="t('retry')"
+                  :loading="isRetryingOrgApiKeyAccess"
+                  data-test="app-onboarding-manual-cli-access-retry"
+                  @click="retryOrgApiKeyAccess()"
+                />
+              </template>
+            </EmptyState>
+            <EmptyState
+              v-else-if="manualCliBaselineError || isLoadingManualCliBaseline"
               compact
               :title="t('app-onboarding-manual-cli-poll-error')"
               data-test="app-onboarding-manual-cli-error"
@@ -3690,7 +3936,7 @@ defineExpose({
                   type="button"
                   class="d-btn d-btn-sm min-h-9"
                   :class="whiteCardPrimaryButtonClass()"
-                  :disabled="isConfirmingManualCliApp"
+                  :disabled="isAppDetailsNavigationPending"
                   data-test="app-onboarding-manual-cli-open"
                   @click="confirmDetectedManualCliApp"
                 >
@@ -3700,7 +3946,7 @@ defineExpose({
                   type="button"
                   class="d-btn d-btn-sm min-h-9"
                   :class="whiteCardSecondaryButtonClass()"
-                  :disabled="isConfirmingManualCliApp"
+                  :disabled="isAppDetailsNavigationPending"
                   data-test="app-onboarding-manual-cli-dismiss"
                   @click="dismissDetectedManualCliApp"
                 >
