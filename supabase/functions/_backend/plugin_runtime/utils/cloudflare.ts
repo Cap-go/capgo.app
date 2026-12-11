@@ -10,7 +10,8 @@ import {
   buildAnalyticsEngineSqlEquals,
   buildAnalyticsEngineSqlGt,
   buildAnalyticsEngineSqlIn,
-  filterAnalyticsEngineSearchRows,
+  collectExactAnalyticsEngineSearchPage,
+  countExactAnalyticsEngineSearchMatches,
   needsAnalyticsEngineSearchPostFilter,
   normalizeAnalyticsEngineCursorTime,
 } from './analyticsEngineSqlString.ts'
@@ -974,32 +975,35 @@ export async function countDevicesCF(
     conditions.push(buildAnalyticsEngineSqlEquals('blob2', versionName))
 
   const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(search)
-  const query = needsExactSearchFilter
-    ? `SELECT blob1 AS device_id, blob2 AS version_name, blob5 AS custom_id
-FROM device_info
-WHERE ${conditions.join(' AND ')}
-GROUP BY blob1, blob2, blob5
-LIMIT ${MAX_ANALYTICS_QUERY_LIMIT}`
-    : `SELECT COUNT(DISTINCT blob1) AS total
-FROM device_info
-WHERE ${conditions.join(' AND ')}`
+  const buildCountQuery = (cursorDeviceId?: string) => {
+    const pageConditions = cursorDeviceId
+      ? [...conditions, buildAnalyticsEngineSqlGt('blob1', cursorDeviceId)]
+      : conditions
+    if (!needsExactSearchFilter)
+      return `SELECT COUNT(DISTINCT blob1) AS total\nFROM device_info\nWHERE ${pageConditions.join(' AND ')}`
+    return `SELECT blob1 AS device_id, argMax(blob2, timestamp) AS version_name, argMax(blob5, timestamp) AS custom_id\nFROM device_info\nWHERE ${pageConditions.join(' AND ')}\nGROUP BY blob1\nORDER BY device_id ASC\nLIMIT ${MAX_ANALYTICS_QUERY_LIMIT}`
+  }
 
-  cloudlog({ requestId: c.get('requestId'), message: 'countDevicesCF query', query })
+  let lastQuery = buildCountQuery()
+  cloudlog({ requestId: c.get('requestId'), message: 'countDevicesCF query', query: lastQuery })
   try {
     if (needsExactSearchFilter) {
-      const res = await runQueryToCFA<{ device_id: string, version_name: string, custom_id: string }>(c, query)
-      const matched = filterAnalyticsEngineSearchRows(
-        res,
-        search!,
-        row => (deviceIds.length ? [row.custom_id] : [row.device_id, row.custom_id, row.version_name]),
-      )
-      return new Set(matched.map(row => row.device_id)).size
+      return await countExactAnalyticsEngineSearchMatches<{ device_id: string, version_name: string, custom_id: string }>({
+        search: search!,
+        getFields: row => (deviceIds.length ? [row.custom_id] : [row.device_id, row.custom_id, row.version_name]),
+        candidatePageSize: MAX_ANALYTICS_QUERY_LIMIT,
+        getCursor: row => row.device_id,
+        fetchPage: async (cursorDeviceId) => {
+          lastQuery = buildCountQuery(cursorDeviceId)
+          return await runQueryToCFA<{ device_id: string, version_name: string, custom_id: string }>(c, lastQuery)
+        },
+      })
     }
-    const res = await runQueryToCFA<{ total: number }>(c, query)
+    const res = await runQueryToCFA<{ total: number }>(c, lastQuery)
     return res[0]?.total ?? 0
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query: lastQuery })
   }
   return 0
 }
@@ -1200,23 +1204,29 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
   }
 
   const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(readParams.search)
-  const queryParams = needsExactSearchFilter
-    ? { ...readParams, limit: MAX_ANALYTICS_QUERY_LIMIT - 1 }
-    : readParams
-  const query = buildReadDevicesCFQuery(queryParams, customIdMode)
+  const buildPageQuery = (cursor?: string) => buildReadDevicesCFQuery(
+    needsExactSearchFilter ? { ...readParams, cursor, limit: MAX_ANALYTICS_QUERY_LIMIT - 1 } : readParams,
+    customIdMode,
+  )
+  let lastQuery = buildPageQuery(readParams.cursor)
 
-  cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF query', query })
+  cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF query', query: lastQuery })
   try {
-    const rawRows = await runQueryToCFA<DeviceInfoCF>(c, query)
     const hasDeviceIds = Boolean(readParams.deviceIds?.length)
     const res = needsExactSearchFilter
-      ? filterAnalyticsEngineSearchRows(
-          rawRows,
-          readParams.search!,
-          row => (hasDeviceIds ? [row.custom_id] : [row.device_id, row.custom_id, row.version_name]),
-          { limit: normalizeAnalyticsLimit(readParams.limit) + 1 },
-        )
-      : rawRows
+      ? await collectExactAnalyticsEngineSearchPage<DeviceInfoCF>({
+          search: readParams.search!,
+          getFields: row => (hasDeviceIds ? [row.custom_id] : [row.device_id, row.custom_id, row.version_name]),
+          initialCursor: readParams.cursor,
+          limit: normalizeAnalyticsLimit(readParams.limit) + 1,
+          candidatePageSize: MAX_ANALYTICS_QUERY_LIMIT,
+          getCursor: row => `${formatDateCF(row.updated_at)}|${row.device_id}`,
+          fetchPage: async (cursor) => {
+            lastQuery = buildPageQuery(cursor)
+            return await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
+          },
+        })
+      : await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
     cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF res', resLength: res.length })
 
     // Convert Analytics Engine results to Database device format
@@ -1243,7 +1253,7 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
     return results
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device list from Analytics Engine', error: serializeError(e), query })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device list from Analytics Engine', error: serializeError(e), query: lastQuery })
   }
   return [] as DeviceRes[]
 }
@@ -1300,8 +1310,11 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
   const startFilter = params.start_date ? `AND created_at >= toDateTime('${formatDateCF(params.start_date)}')` : ''
   const endFilter = params.end_date ? `AND created_at < toDateTime('${formatDateCF(params.end_date)}')` : ''
   const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(params.search)
-  const queryLimit = needsExactSearchFilter ? MAX_ANALYTICS_QUERY_LIMIT : limit
-  const query = `SELECT
+  const effectiveOrderFilter = orderFilter || (needsExactSearchFilter ? 'ORDER BY created_at DESC, device_id ASC' : '')
+  const buildStatsQuery = (pageOffset = 0) => {
+    const queryLimit = needsExactSearchFilter ? MAX_ANALYTICS_QUERY_LIMIT : limit
+    const offsetClause = pageOffset > 0 ? `\nOFFSET ${pageOffset}` : ''
+    return `SELECT
   index1 as app_id,
   blob1 as device_id,
   blob2 as action,
@@ -1312,28 +1325,34 @@ FROM app_log
 WHERE
   app_id = '${escapeSqlString(params.app_id)}' ${deviceFilter} ${actionsFilter} ${searchFilter} ${startFilter} ${endFilter}
 GROUP BY app_id, created_at, action, device_id, version_name, metadata
-${orderFilter}
-LIMIT ${queryLimit}`
+${effectiveOrderFilter}
+LIMIT ${queryLimit}${offsetClause}`
+  }
 
-  cloudlog({ requestId: c.get('requestId'), message: 'readStatsCF query', query })
+  let lastQuery = buildStatsQuery()
+  cloudlog({ requestId: c.get('requestId'), message: 'readStatsCF query', query: lastQuery })
   try {
-    const rawRows = await runQueryToCFA<StatRowCF>(c, query)
     const hasDeviceIds = Boolean(params.deviceIds?.length)
     const rows = needsExactSearchFilter
-      ? filterAnalyticsEngineSearchRows(
-          rawRows,
-          params.search!,
-          row => (hasDeviceIds ? [row.action, row.version_name, row.metadata] : [row.device_id, row.action, row.version_name, row.metadata]),
-          { limit },
-        )
-      : rawRows
+      ? await collectExactAnalyticsEngineSearchPage<StatRowCF>({
+          search: params.search!,
+          getFields: row => (hasDeviceIds ? [row.action, row.version_name, row.metadata] : [row.device_id, row.action, row.version_name, row.metadata]),
+          limit,
+          candidatePageSize: MAX_ANALYTICS_QUERY_LIMIT,
+          getCursor: (_row, page) => String((page + 1) * MAX_ANALYTICS_QUERY_LIMIT),
+          fetchPage: async (_cursor, page) => {
+            lastQuery = buildStatsQuery(page * MAX_ANALYTICS_QUERY_LIMIT)
+            return await runQueryToCFA<StatRowCF>(c, lastQuery)
+          },
+        })
+      : await runQueryToCFA<StatRowCF>(c, lastQuery)
     return rows.map(row => ({
       ...row,
       metadata: parseStatsMetadata(row.metadata),
     }))
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats list', error: serializeError(e), query })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats list', error: serializeError(e), query: lastQuery })
   }
   return [] as StatRowCF[]
 }

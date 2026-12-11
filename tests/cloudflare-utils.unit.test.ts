@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildAnalyticsEngineSqlContainsLower, encodeAnalyticsEngineSqlHex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
+import { buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
@@ -1267,5 +1267,50 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
 
     const stats = await readStatsCF(ctx, { app_id: 'com.example.app', search: '\'', limit: 10 })
     expect(stats.map(row => row.device_id)).toEqual(['d2'])
+  })
+
+  it.concurrent('paginates across multiple candidate pages for large offsets, overflow false positives, and exact counts', async () => {
+    const dataset = [
+      { id: 'd1', custom: 'bpbpbp' },
+      { id: 'd2', custom: 'bpbpbp' },
+      { id: 'd3', custom: 'bpbpbp\'' },
+      { id: 'd4', custom: 'bpbpbp' },
+      { id: 'd5', custom: 'O\'Connor' },
+      { id: 'd6', custom: 'F\'test' },
+      { id: 'd7', custom: 'bpbpbp' },
+      { id: 'd8', custom: 'user\'4' },
+    ]
+    const seenCursors: Array<string | undefined> = []
+    const fetchPage = async (cursor: string | undefined) => {
+      seenCursors.push(cursor)
+      const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+      return dataset.slice(startIndex, startIndex + 2)
+    }
+
+    // Offset >= candidatePageSize (2) and overflow false positives spanning multiple pages.
+    const page = await collectExactAnalyticsEngineSearchPage({
+      search: '\'',
+      getFields: row => [row.custom],
+      offset: 2,
+      limit: 2,
+      candidatePageSize: 2,
+      getCursor: row => row.id,
+      fetchPage,
+    })
+    expect(page.map(row => row.id)).toEqual(['d6', 'd8'])
+    expect(seenCursors).toEqual([undefined, 'd2', 'd4', 'd6'])
+
+    // Exact count exhausts all candidate pages across overflow false positives.
+    const total = await countExactAnalyticsEngineSearchMatches<{ id: string, custom: string }>({
+      search: '\'',
+      getFields: row => [row.custom],
+      candidatePageSize: 2,
+      getCursor: row => row.id,
+      fetchPage: async (cursor) => {
+        const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+        return dataset.slice(startIndex, startIndex + 2)
+      },
+    })
+    expect(total).toBe(4)
   })
 })

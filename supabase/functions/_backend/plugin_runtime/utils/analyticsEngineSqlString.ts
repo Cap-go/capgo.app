@@ -85,6 +85,8 @@ function buildByteAlignedHexContains(hexExpr: string, hexNeedle: string): string
   return `(${branches.join(' OR ')})`
 }
 
+export const MAX_ANALYTICS_SEARCH_CANDIDATE_PAGES = 20
+
 export function needsAnalyticsEngineSearchPostFilter(search: string | undefined): boolean {
   return Boolean(search && hasUnsupportedAnalyticsEngineSqlStringChars(search.toLowerCase()))
 }
@@ -97,18 +99,78 @@ export function matchesAnalyticsEngineSearch(values: readonly (string | null | u
   return false
 }
 
-export function filterAnalyticsEngineSearchRows<T>(
-  rows: readonly T[],
-  search: string,
-  getFields: (row: T) => readonly (string | null | undefined)[],
-  slice?: { offset?: number, limit?: number },
-): T[] {
-  const searchLower = search.toLowerCase()
-  const matched = rows.filter(row => matchesAnalyticsEngineSearch(getFields(row), searchLower))
-  if (!slice)
-    return matched
-  const start = Math.max(0, Math.trunc(slice.offset ?? 0))
-  return slice.limit === undefined ? matched.slice(start) : matched.slice(start, start + slice.limit)
+export async function collectExactAnalyticsEngineSearchPage<T>(options: {
+  search: string
+  getFields: (row: T) => readonly (string | null | undefined)[]
+  initialCursor?: string
+  offset?: number
+  limit: number
+  candidatePageSize: number
+  getCursor: (row: T, pageIndex: number) => string | undefined
+  fetchPage: (cursor: string | undefined, pageIndex: number) => Promise<T[]>
+  maxPages?: number
+}): Promise<T[]> {
+  const searchLower = options.search.toLowerCase()
+  const targetOffset = Math.max(0, Math.trunc(options.offset ?? 0))
+  const targetCount = options.limit
+  const maxPages = options.maxPages ?? MAX_ANALYTICS_SEARCH_CANDIDATE_PAGES
+
+  const collected: T[] = []
+  let skipped = 0
+  let cursor = options.initialCursor
+
+  for (let page = 0; page < maxPages; page++) {
+    const rawRows = await options.fetchPage(cursor, page)
+    for (const row of rawRows) {
+      if (!matchesAnalyticsEngineSearch(options.getFields(row), searchLower))
+        continue
+      if (skipped < targetOffset) {
+        skipped++
+        continue
+      }
+      collected.push(row)
+      if (collected.length >= targetCount)
+        return collected
+    }
+    if (rawRows.length < options.candidatePageSize)
+      break
+    const nextCursor = options.getCursor(rawRows.at(-1)!, page)
+    if (!nextCursor || nextCursor === cursor)
+      break
+    cursor = nextCursor
+  }
+
+  return collected
+}
+
+export async function countExactAnalyticsEngineSearchMatches<T>(options: {
+  search: string
+  getFields: (row: T) => readonly (string | null | undefined)[]
+  candidatePageSize: number
+  getCursor: (row: T, pageIndex: number) => string | undefined
+  fetchPage: (cursor: string | undefined, pageIndex: number) => Promise<T[]>
+  maxPages?: number
+}): Promise<number> {
+  const searchLower = options.search.toLowerCase()
+  const maxPages = options.maxPages ?? MAX_ANALYTICS_SEARCH_CANDIDATE_PAGES
+  let total = 0
+  let cursor: string | undefined
+
+  for (let page = 0; page < maxPages; page++) {
+    const rawRows = await options.fetchPage(cursor, page)
+    for (const row of rawRows) {
+      if (matchesAnalyticsEngineSearch(options.getFields(row), searchLower))
+        total++
+    }
+    if (rawRows.length < options.candidatePageSize)
+      break
+    const nextCursor = options.getCursor(rawRows.at(-1)!, page)
+    if (!nextCursor || nextCursor === cursor)
+      break
+    cursor = nextCursor
+  }
+
+  return total
 }
 
 export function buildAnalyticsEngineSqlContainsLower(expr: string, searchLower: string): string {
