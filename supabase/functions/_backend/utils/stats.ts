@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { VersionUsageChannelFilterOptions } from './cloudflare.ts'
+import type { ExternalStatsLogAction, VersionUsageChannelFilterOptions } from './cloudflare.ts'
 import type { DeviceDataCollection } from './deviceDataCollection.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
@@ -77,7 +77,7 @@ export function createStatsVersion(c: Context, version_name: string, app_id: str
   return backgroundTask(c, trackVersionUsageSB(c, version_name, app_id, action, channel))
 }
 
-export function createStatsLogsExternal(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
+export function createStatsLogsExternal(c: Context, app_id: string, device_id: string, action: ExternalStatsLogAction, versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
   if (c.env.APP_LOG_EXTERNAL)
     return createStatsLogsExternalCF(c, app_id, device_id, action, versionName, metadata, dimensions)
 
@@ -88,7 +88,8 @@ export function createStatsLogsExternal(c: Context, app_id: string, device_id: s
     logSkippedSupabaseWrite(c, 'trackLogsSB(external)')
     return Promise.resolve()
   }
-  return backgroundTask(c, trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata))
+  const supabaseAction: Database['public']['Enums']['stats_action'] = action === 'stats' ? 'get' : action
+  return backgroundTask(c, trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, finalMetadata))
 }
 
 export async function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {

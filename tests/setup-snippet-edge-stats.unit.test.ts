@@ -1,14 +1,19 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parseJsonc, WRANGLER_PATH } from '../scripts/generate-plugin-route-hosts.ts'
-import { consumerAddArgs, logpushJobBody, logpushJobNeedsUpdate, parseEnvFile, r2CredentialsOfToken, resolveSetupEnv, STAT_HEADER, withStatHeaderField } from '../scripts/setup-snippet-edge-stats.ts'
+import { consumerAddArgs, CUSTOM_LOG_RESPONSE_HEADERS, logpushJobBody, logpushJobNeedsUpdate, parseEnvFile, r2CredentialsOfToken, resolveSetupEnv, STAT_HEADER, withStatHeaderField } from '../scripts/setup-snippet-edge-stats.ts'
 
 describe('snippet-edge-stats:setup', () => {
-  it('adds the stat header to the custom log fields without dropping existing ones', () => {
-    expect(withStatHeaderField([])).toEqual([expect.objectContaining({ action: 'log_custom_field', expression: 'true', action_parameters: { response_fields: [{ name: STAT_HEADER }] } })])
+  it('adds the stat and on-prem headers to the custom log fields without dropping existing ones', () => {
+    const expectedHeaders = CUSTOM_LOG_RESPONSE_HEADERS.map(name => ({ name }))
+    expect(withStatHeaderField([])).toEqual([expect.objectContaining({ action: 'log_custom_field', expression: 'true', action_parameters: { response_fields: expectedHeaders } })])
 
     const existing = [{ id: 'r1', action: 'log_custom_field', expression: 'true', action_parameters: { request_fields: [{ name: 'user-agent' }], response_fields: [{ name: 'cf-cache-status' }] } }]
-    expect(withStatHeaderField(existing)).toEqual([{ ...existing[0], action_parameters: { request_fields: [{ name: 'user-agent' }], response_fields: [{ name: 'cf-cache-status' }, { name: STAT_HEADER }] } }])
+    expect(withStatHeaderField(existing)).toEqual([{ ...existing[0], action_parameters: { request_fields: [{ name: 'user-agent' }], response_fields: [{ name: 'cf-cache-status' }, ...expectedHeaders] } }])
+
+    // Partial existing rule (e.g. only x-capgo-edge-stat configured) appends only the missing headers.
+    const partial = [{ id: 'r1', action: 'log_custom_field', expression: 'true', action_parameters: { response_fields: [{ name: STAT_HEADER }] } }]
+    expect(withStatHeaderField(partial)).toEqual([{ ...partial[0], action_parameters: { response_fields: expectedHeaders } }])
 
     const configured = withStatHeaderField(existing)
     expect(withStatHeaderField(configured)).toBe(configured)

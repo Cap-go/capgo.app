@@ -328,18 +328,21 @@ describe('analytics engine write volume', () => {
     }))
   })
 
-  it('only logs real update checks from on-prem apps to APP_LOG_EXTERNAL', async () => {
+  it('logs both /updates (get) and /stats (stats) from on-prem apps to APP_LOG_EXTERNAL', async () => {
     const { onPremStats } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
     mockRandomUint32(0)
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG_EXTERNAL: { writeDataPoint } })
 
     await onPremStats(c, 'com.example.app', 'app_moved_to_foreground', device)
-    expect(writeDataPoint).not.toHaveBeenCalled()
+    expect(writeDataPoint).toHaveBeenCalledTimes(1)
+    expect(writeDataPoint.mock.calls[0][0].blobs[1]).toBe('stats')
+    expect(writeDataPoint.mock.calls[0][0].indexes).toEqual(['com.example.app'])
 
     await onPremStats(c, 'com.example.app', 'get', device)
-    expect(writeDataPoint).toHaveBeenCalledTimes(1)
-    expect(writeDataPoint.mock.calls[0][0].blobs[1]).toBe('get')
+    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+    expect(writeDataPoint.mock.calls[1][0].blobs[1]).toBe('get')
+    expect(writeDataPoint.mock.calls[1][0].indexes).toEqual(['com.example.app'])
   })
 
   it('omits APP_LOG dimension blobs when device data collection flags are off', async () => {
@@ -455,6 +458,7 @@ describe('analytics engine write volume', () => {
     await expect(countUpdatesFromLogsExternalCF(c)).resolves.toBe(1237)
     const body = String(fetchMock.mock.calls[0][1]?.body)
     expect(body).toContain('SUM(_sample_interval * if(double2 > 0, double2, 1.0))')
+    expect(body).toContain('blob2 IN (\'get\', \'stats\')')
   })
 
   it('coalesces concurrent trackDeviceUsageCF calls and skips repeat writes in isolate memory', async () => {

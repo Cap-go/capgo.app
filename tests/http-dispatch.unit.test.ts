@@ -7,6 +7,7 @@ import {
   HTTP_DISPATCH_CLAIM_LIMIT,
   HTTP_DISPATCH_MAX_CALLS_PER_ROW,
   isAllowedDispatchUrl,
+  selfTriggerUrl,
   splitQueueDoRows,
 } from '../supabase/functions/_backend/utils/http_dispatch.ts'
 
@@ -404,5 +405,77 @@ describe('http_dispatch claim route', () => {
     expect(sql).toMatch(/public\.queue_do_targets/)
     expect(params).toEqual([HTTP_DISPATCH_CLAIM_LIMIT])
     expect(closeClientMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('self-handled trigger wakeups', () => {
+  const PURGE_URL = `${ORIGIN}/functions/v1/triggers/updates_cache_purge`
+  const SYNC_URL = `${ORIGIN}/functions/v1/triggers/plugin_state_sync`
+  const purge = row({ id: '1', target: 'updates_cache_purge', url: PURGE_URL, body: { wake: true }, timeout_ms: 5000 })
+  const sync = row({ id: '2', target: 'plugin_state_sync', url: SYNC_URL, body: { wake: true }, timeout_ms: 5000 })
+
+  it.concurrent('maps only the cache purge and plugin state sync paths to the API worker', () => {
+    expect(selfTriggerUrl(PURGE_URL)).toBe('https://api-self.capgo.internal/triggers/updates_cache_purge')
+    expect(selfTriggerUrl(SYNC_URL)).toBe('https://api-self.capgo.internal/triggers/plugin_state_sync')
+    expect(selfTriggerUrl(CONSUMER_URL)).toBeNull()
+    expect(selfTriggerUrl(`${ORIGIN}/functions/v1/triggers/updates_cache_purge/prewarm`)).toBeNull()
+    expect(selfTriggerUrl(`${ORIGIN}/triggers/updates_cache_purge`)).toBeNull()
+    expect(selfTriggerUrl('not a url')).toBeNull()
+  })
+
+  it('sends them through API_SELF with the same body and headers where routing is on', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const responses = [Response.json({ rows: [purge, sync, row({ id: '3' })] })]
+    const { dispatcher, apiSelf } = createDispatcher(async () => responses.shift() ?? new Response('{}'), { QUEUE_DO_ROUTING: 'on' })
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(apiSelf.fetch).toHaveBeenCalledTimes(3))
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    const selfCalls = (apiSelf.fetch.mock.calls as unknown as [string, RequestInit][]).slice(1)
+    expect(selfCalls.map(([url]) => url)).toEqual([
+      'https://api-self.capgo.internal/triggers/updates_cache_purge',
+      'https://api-self.capgo.internal/triggers/plugin_state_sync',
+    ])
+    for (const [, init] of selfCalls) {
+      expect(init.method).toBe('POST')
+      expect(init.headers).toEqual({ 'Content-Type': 'application/json', 'apisecret': 'secret' })
+      expect(JSON.parse(init.body as string)).toEqual({ wake: true })
+      expect(init.signal).toBeInstanceOf(AbortSignal)
+    }
+    // Every other wakeup keeps its outbox URL.
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(CONSUMER_URL)
+  })
+
+  it.each([
+    ['routing is not on in this worker (alpha, preprod, self-host)', {}],
+    ['routing has another value', { QUEUE_DO_ROUTING: 'true' }],
+  ])('keeps the outbox URL when %s', async (_case, env) => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const responses = [Response.json({ rows: [purge, sync] })]
+    const { dispatcher, apiSelf } = createDispatcher(async () => responses.shift() ?? new Response('{}'), env)
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    expect(fetchMock.mock.calls.map(call => (call as unknown as [string])[0])).toEqual([PURGE_URL, SYNC_URL])
+    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('still rejects a matching path on an origin that is not allowed', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const foreign = { ...purge, url: 'https://attacker.example/functions/v1/triggers/updates_cache_purge' }
+    const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [foreign] }), { QUEUE_DO_ROUTING: 'on' })
+
+    await dispatcher.alarm()
+
+    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_url_rejected'))
+    errorSpy.mockRestore()
   })
 })
