@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconPlus from '~icons/heroicons/plus'
@@ -54,6 +54,7 @@ const targetsLoading = ref(false)
 const targetsError = ref(false)
 const isSaving = ref(false)
 let targetsRequestId = 0
+let initialPlaceholderRule: SsoRoleMapping['rules'][number] | null = null
 
 function roleLabel(role: string) {
   return t(getRbacRoleI18nKey(role) ?? role)
@@ -117,7 +118,8 @@ function addApp(rule: SsoRoleMapping['rules'][number]) {
 }
 
 function isUntouchedPlaceholderRule(rule: SsoRoleMapping['rules'][number]): boolean {
-  return rules.value.length === 1
+  return initialPlaceholderRule !== null
+    && toRaw(rule) === initialPlaceholderRule
     && rule.attribute.trim() === 'groups'
     && rule.value.trim() === ''
     && rule.org_role === 'org_member'
@@ -129,7 +131,7 @@ function hasIncompleteRule(): boolean {
   return rules.value.some((rule) => {
     const hasAttribute = rule.attribute.trim().length > 0
     const hasValue = rule.value.trim().length > 0
-    if (hasAttribute === hasValue)
+    if (hasAttribute && hasValue)
       return false
     return !isUntouchedPlaceholderRule(rule)
   })
@@ -200,8 +202,11 @@ function open(provider: { id: string, domain: string, role_mapping: SsoRoleMappi
   apps.value = []
   groups.value = []
   targetsError.value = false
-  if (rules.value.length === 0)
+  initialPlaceholderRule = null
+  if (rules.value.length === 0) {
     addRule()
+    initialPlaceholderRule = toRaw(rules.value[0]!)
+  }
   void loadTargets()
 
   dialogStore.openDialog({

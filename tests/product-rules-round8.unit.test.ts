@@ -541,52 +541,101 @@ describe('product rules round 8 frontend regressions', () => {
   })
 
   it('SsoRoleMappingDialog shows retryable target load error and rejects half-filled rules instead of silently dropping them', async () => {
-    mocks.from.mockImplementation(() => ({
-      select: () => ({
-        eq: () => ({
-          order: () => Promise.resolve({ data: null, error: new Error('query failed') }),
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    try {
+      mocks.from.mockImplementation(() => ({
+        select: () => ({
+          eq: () => ({
+            order: () => Promise.resolve({ data: null, error: new Error('query failed') }),
+          }),
         }),
-      }),
-    }))
+      }))
 
-    const { vm, pinia } = mountWithPlugins(SsoRoleMappingDialog, { orgId: 'org-1' })
-    const dialogStore = useDialogV2Store(pinia)
+      const { vm, pinia } = mountWithPlugins(SsoRoleMappingDialog, { orgId: 'org-1' })
+      const dialogStore = useDialogV2Store(pinia)
 
-    vm.open({ id: 'prov-1', domain: 'example.com', role_mapping: null })
-    await flushUi()
+      vm.open({ id: 'prov-1', domain: 'example.com', role_mapping: null })
+      await flushUi()
 
-    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-data'])
-    expect(document.querySelector('[data-test="sso-role-mapping-targets-retry"]')).not.toBeNull()
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-data'])
+      expect(document.querySelector('[data-test="sso-role-mapping-targets-retry"]')).not.toBeNull()
 
-    // Edit attribute to a non-default attribute with empty value and attempt save
-    const attrInput = document.querySelector('#sso-rule-attribute-0') as HTMLInputElement
-    attrInput.value = 'department'
-    attrInput.dispatchEvent(new Event('input'))
-    await flushUi()
+      // Edit attribute to a non-default attribute with empty value and attempt save
+      const attrInput = document.querySelector('#sso-rule-attribute-0') as HTMLInputElement
+      attrInput.value = 'department'
+      attrInput.dispatchEvent(new Event('input'))
+      await flushUi()
 
-    const saveBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
-    await dialogStore.closeDialog(saveBtn)
-    await flushUi()
+      const saveBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn)
+      await flushUi()
 
-    expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
-    expect(dialogStore.showDialog).toBe(true)
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
+      expect(dialogStore.showDialog).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
 
-    // Reset attribute back to default 'groups', but change org_role to 'org_admin' with empty value:
-    // must still be rejected as an edited half-filled rule rather than treated as untouched placeholder.
-    mocks.toastError.mockClear()
-    attrInput.value = 'groups'
-    attrInput.dispatchEvent(new Event('input'))
-    const roleSelect = document.querySelector('#sso-rule-org-role-0') as unknown as HTMLSelectElement
-    roleSelect.value = 'org_admin'
-    roleSelect.dispatchEvent(new Event('change'))
-    await flushUi()
+      // Reset attribute back to default 'groups', but change org_role to 'org_admin' with empty value:
+      // must still be rejected as an edited half-filled rule rather than treated as untouched placeholder.
+      mocks.toastError.mockClear()
+      attrInput.value = 'groups'
+      attrInput.dispatchEvent(new Event('input'))
+      const roleSelect = document.querySelector('#sso-rule-org-role-0') as unknown as HTMLSelectElement
+      roleSelect.value = 'org_admin'
+      roleSelect.dispatchEvent(new Event('change'))
+      await flushUi()
 
-    const saveBtn2 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
-    await dialogStore.closeDialog(saveBtn2)
-    await flushUi()
+      const saveBtn2 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn2)
+      await flushUi()
 
-    expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
-    expect(dialogStore.showDialog).toBe(true)
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
+      expect(dialogStore.showDialog).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // Clearing both attribute and value while org_role was edited must also be rejected (not dropped).
+      mocks.toastError.mockClear()
+      attrInput.value = ''
+      attrInput.dispatchEvent(new Event('input'))
+      await flushUi()
+
+      const saveBtn3 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn3)
+      await flushUi()
+
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
+      expect(dialogStore.showDialog).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // Untouched initial placeholder alongside a valid second rule is dropped cleanly on save.
+      vm.open({ id: 'prov-1', domain: 'example.com', role_mapping: null })
+      await flushUi()
+
+      const addRuleBtn = Array.from(document.querySelectorAll('button')).find(btn => btn.textContent?.includes(messages['sso-role-mapping-add-rule'])) as HTMLButtonElement
+      addRuleBtn.click()
+      await flushUi()
+
+      const secondAttr = document.querySelector('#sso-rule-attribute-1') as HTMLInputElement
+      const secondVal = document.querySelector('#sso-rule-value-1') as HTMLInputElement
+      secondAttr.value = 'department'
+      secondAttr.dispatchEvent(new Event('input'))
+      secondVal.value = 'engineering'
+      secondVal.dispatchEvent(new Event('input'))
+      await flushUi()
+
+      const saveBtn4 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn4)
+      await flushUi()
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const body = JSON.parse((fetchSpy.mock.calls[0]?.[1] as RequestInit).body as string) as { role_mapping: { rules: Array<{ attribute: string, value: string }> } }
+      expect(body.role_mapping.rules).toEqual([
+        expect.objectContaining({ attribute: 'department', value: 'engineering' }),
+      ])
+      expect(dialogStore.showDialog).toBe(false)
+    }
+    finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it('OrgNotificationStatsPanel clears previous org stats on org switch instead of leaking old numbers', async () => {
