@@ -63,7 +63,7 @@ function failSigning(status: number, code: string, message: string, extra: Recor
 function handleAscSigningError(c: Context, appId: string, refusedMessage: string, failedMessage: string, error: unknown): never {
   if (error instanceof AscError) {
     cloudlog({ requestId: c.get('requestId'), message: refusedMessage, app_id: appId, status: error.status, code: error.code })
-    const status = error.status === 401 || error.status === 403 ? 403 : error.status === 409 ? 409 : 400
+    const status = error.status === 401 || error.status === 403 ? 403 : error.status === 409 ? 409 : error.status >= 500 ? 502 : 400
     failSigning(status, error.status === 401 ? 'app_store_connect_unauthorized' : 'app_store_connect_error', error.status === 401
       ? 'App Store Connect rejected the saved API key (wrong key id, issuer id or .p8, or the key was revoked). Save the key again in the Capgo console.'
       : error.message, { app_id: appId })
@@ -201,6 +201,7 @@ export async function setupIosSigning(c: Context, input: {
   actor: AuditActor
   distribution?: IosDistribution
   bundleId?: string
+  bundleIds?: string[]
   fetchImpl?: AscFetch
 }): Promise<IosSigningResult> {
   const { appId, actor } = input
@@ -383,9 +384,14 @@ export async function setupIosSigning(c: Context, input: {
         }
       }
 
-      // Every target already in the provisioning map (app extensions included) gets a profile.
+      // Every target already in the provisioning map (app extensions included) plus any
+      // requested target bundle IDs gets a profile.
       const map = provisioningMap(stored?.CAPGO_IOS_PROVISIONING_MAP)
       const bundleIds = new Set(Object.keys(map))
+      for (const candidate of input.bundleIds ?? []) {
+        if (candidate)
+          bundleIds.add(candidate)
+      }
       if (input.bundleId || bundleIds.size === 0)
         bundleIds.add(input.bundleId ?? appId)
       const generatedProfiles: IosSigningResult['profiles'] = []
@@ -457,6 +463,7 @@ export async function setupIosSigning(c: Context, input: {
 }
 
 const BUNDLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/
+const MAX_SIGNING_BUNDLE_IDS = 50
 const APP_ID_RE = /^[\w.-]+$/
 
 export interface RemoteIosAppsResult {
@@ -505,7 +512,7 @@ export async function listRemoteIosAppsRoute(c: Context, rawAppId: unknown): Pro
   return c.json(result)
 }
 
-/** POST /build/ios/signing (app.update_settings): body { app_id, distribution?, bundle_id? }. */
+/** POST /build/ios/signing (app.update_settings): body { app_id, distribution?, bundle_id?, bundle_ids? }. */
 export async function setupIosSigningRoute(c: Context, actor: AuditActor, body: Record<string, unknown>): Promise<Response> {
   const appId = typeof body.app_id === 'string' ? body.app_id.trim() : ''
   if (!appId)
@@ -514,12 +521,24 @@ export async function setupIosSigningRoute(c: Context, actor: AuditActor, body: 
     failSigning(400, 'invalid_parameter', 'distribution must be ad_hoc or app_store')
   if (body.bundle_id !== undefined && (typeof body.bundle_id !== 'string' || !BUNDLE_ID_RE.test(body.bundle_id)))
     failSigning(400, 'invalid_parameter', 'bundle_id must be an iOS bundle identifier such as com.example.app')
+  let bundleIds: string[] | undefined
+  if (body.bundle_ids !== undefined) {
+    if (!Array.isArray(body.bundle_ids) || body.bundle_ids.length > MAX_SIGNING_BUNDLE_IDS)
+      failSigning(400, 'invalid_parameter', `bundle_ids must be an array of at most ${MAX_SIGNING_BUNDLE_IDS} iOS bundle identifiers`)
+    bundleIds = []
+    for (const item of body.bundle_ids) {
+      if (typeof item !== 'string' || !BUNDLE_ID_RE.test(item))
+        failSigning(400, 'invalid_parameter', 'bundle_ids must contain valid iOS bundle identifiers such as com.example.app')
+      bundleIds.push(item)
+    }
+  }
   await requireAppPermission(c, 'app.update_settings', appId)
   const result = await setupIosSigning(c, {
     appId,
     actor,
     distribution: body.distribution as IosDistribution | undefined,
     bundleId: body.bundle_id as string | undefined,
+    bundleIds,
   })
   return c.json(result)
 }

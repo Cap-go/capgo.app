@@ -40,7 +40,7 @@ import { uploadSupportLogs } from '../../../support/support-upload.js'
 import { offerSupportUploadBeforeAi } from '../../../support/support-upload-prompt.js'
 import { findBuildCommandForProjectType, findProjectType, findSavedKeySilent, getOrganizationId, getPackageScripts, getPMAndCommand } from '../../../utils.js'
 import type { RemoteIosAppsResult, RemoteIosCredentialsInfo } from '../../credentials-remote.js'
-import { fetchRemoteIosApps, lookupRemoteIosCredentials, needsRemoteProfileSetup, setupRemoteIosSigning } from '../../credentials-remote.js'
+import { detectProjectIosSignableBundleIds, fetchRemoteIosApps, lookupRemoteIosCredentials, needsRemoteProfileSetup, setupRemoteIosSigning } from '../../credentials-remote.js'
 import { loadSavedCredentials, updateSavedCredentials } from '../../credentials.js'
 import { writeReleaseBundleId } from '../../pbxproj-parser.js'
 import { handleCustomMsg } from '../../qr.js'
@@ -1193,7 +1193,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     if (!remoteVerifyModeRef.current || nextStep !== 'ask-build')
       return nextStep
     const candidate = verifiedBundleId || detectIosBundleIds({ cwd: process.cwd(), iosDir, capacitorAppId: iosBundleIdInitial }).recommended.value || iosBundleId
-    return needsRemoteProfileSetup(remoteIosCredentialsRef.current, candidate)
+    const targetIds = detectProjectIosSignableBundleIds(process.cwd(), iosDir, candidate)
+    return needsRemoteProfileSetup(remoteIosCredentialsRef.current, targetIds)
       ? 'setting-up-remote-signing'
       : nextStep
   }
@@ -1787,14 +1788,34 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   const resolveFreshIosStartStep = useCallback(async (onMac: boolean): Promise<OnboardingStep> => {
     const resolvedKey = resolvedApiKeyRef.current ?? apikey ?? findSavedKeySilent()
     const detected = detectIosBundleIds({ cwd: process.cwd(), iosDir, capacitorAppId: iosBundleIdInitial })
-    const targetBundleId = detected.recommended.value || iosBundleIdInitial || undefined
+    const primaryBundleId = detected.recommended.value || iosBundleIdInitial || undefined
+    const targetBundleIds = detectProjectIosSignableBundleIds(process.cwd(), iosDir, primaryBundleId)
     const remoteInfo = resolvedKey
-      ? await lookupRemoteIosCredentials(appId, { apikey: resolvedKey, apiHost }, 5_000, targetBundleId)
+      ? await lookupRemoteIosCredentials(appId, { apikey: resolvedKey, apiHost }, 5_000, targetBundleIds)
       : null
     remoteIosCredentialsRef.current = remoteInfo
     setRemoteIosCredentials(remoteInfo)
     return routeFreshIosEntryStep(Boolean(remoteInfo), onMac, journeyId, trackAction)
   }, [appId, apikey, apiHost, iosBundleIdInitial, iosDir, journeyId, trackAction])
+
+  const enterFreshIosStart = useCallback(async (originStep: OnboardingStep, isCancelled?: () => boolean) => {
+    try {
+      const existing = await loadSavedCredentials(appId)
+      if (isCancelled?.())
+        return
+      if (existing?.ios) {
+        setStep('credentials-exist')
+        return
+      }
+      const next = await resolveFreshIosStartStep(isMacOS())
+      if (!isCancelled?.())
+        setStep(next)
+    }
+    catch (err) {
+      if (!isCancelled?.())
+        handleErrorRef.current(err, originStep)
+    }
+  }, [appId, resolveFreshIosStartStep])
 
   // ── Async step handlers ──
 
@@ -1816,18 +1837,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           setStep('no-platform')
           return
         }
-        ;(async () => {
-          const existing = await loadSavedCredentials(appId)
-          if (cancelled)
-            return
-          if (existing?.ios) {
-            setStep('credentials-exist')
-            return
-          }
-          const next = await resolveFreshIosStartStep(isMacOS())
-          if (!cancelled)
-            setStep(next)
-        })()
+        void enterFreshIosStart('welcome', () => cancelled)
       }, 800)
     }
 
@@ -1837,6 +1847,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         try {
           const detected = detectIosBundleIds({ cwd: process.cwd(), iosDir, capacitorAppId: iosBundleIdInitial })
           const targetBundleId = detected.recommended.value || iosBundleId || iosBundleIdInitial || appId
+          const targetBundleIds = detectProjectIosSignableBundleIds(process.cwd(), iosDir, targetBundleId)
           const resolvedKey = resolvedApiKeyRef.current ?? apikey ?? findSavedKeySilent()
           if (!resolvedKey)
             throw new Error('No Capgo API key available. Run `capgo login` and try again.')
@@ -1845,6 +1856,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
             apiHost,
             distribution: 'app_store',
             bundleId: targetBundleId,
+            bundleIds: targetBundleIds,
           }, abort.signal)
           if (cancelled)
             return
@@ -1904,18 +1916,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           setRetryCount(0)
           // Re-run the welcome → platform check inline rather than detouring
           // through the legacy platform-select step.
-          ;(async () => {
-            const existing = await loadSavedCredentials(appId)
-            if (cancelled)
-              return
-            if (existing?.ios) {
-              setStep('credentials-exist')
-              return
-            }
-            const next = await resolveFreshIosStartStep(isMacOS())
-            if (!cancelled)
-              setStep(next)
-          })()
+          void enterFreshIosStart('adding-platform', () => cancelled)
           return
         }
 
@@ -3577,13 +3578,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                 return
               }
               // Check for existing credentials before proceeding
-              const existing = await loadSavedCredentials(appId)
-              if (existing?.ios) {
-                setStep('credentials-exist')
-              }
-              else {
-                setStep(await resolveFreshIosStartStep(isMacOS()))
-              }
+              await enterFreshIosStart('platform-select')
             }}
           />
         )}
@@ -3602,13 +3597,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
               else if (value === 'recheck') {
                 if (existsSync(join(process.cwd(), iosDir))) {
                   addLog(`✔ Found ${iosDir}/ — resuming onboarding.`)
-                  ;(async () => {
-                    const existing = await loadSavedCredentials(appId)
-                    if (existing?.ios)
-                      setStep('credentials-exist')
-                    else
-                      setStep(await resolveFreshIosStartStep(isMacOS()))
-                  })()
+                  void enterFreshIosStart('no-platform')
                 }
                 else {
                   addLog(`⚠ ${iosDir}/ is still missing. Try ${addIosCommand} or ${doctorCommand}.`, 'yellow')
@@ -3668,13 +3657,13 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                 setCiSecretEntries([])
                 await deleteProgress(appId).catch(() => {})
                 addLog('✔ Using iOS signing credentials already stored on Capgo')
-                if (remoteIosCredentials?.hasAscApiKey)
+                if (remoteIosCredentials?.hasAscApiKey && remoteIosCredentials.iosDistribution !== 'ad_hoc')
                   enterRemoteVerifyApp('ask-build')
                 else
                   setStep('ask-build')
               }
               else {
-                remoteVerifyModeRef.current = false
+                resetVerifyState()
                 useStoredCredentialsForBuildRef.current = false
                 setStep(routeFreshIosSetupMethod(isMacOS(), journeyId, trackAction))
               }
@@ -3943,7 +3932,9 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                   <Text dimColor>
                     {alreadyRegistered
                       ? `The identifier ${releaseId} is already registered in your Developer account — select it when creating the app.`
-                      : `We'll register the identifier ${releaseId} (so it's selectable) when you open the create-app page.`}
+                      : remoteVerifyModeRef.current
+                        ? `Register the bundle ID ${releaseId} in Apple Developer (Identifiers) if it isn't selectable when creating the app.`
+                        : `We'll register the identifier ${releaseId} (so it's selectable) when you open the create-app page.`}
                   </Text>
                   <Text dimColor>{'The App Store Connect API cannot create apps — this is a one-time manual step on the web.'}</Text>
                 </Box>

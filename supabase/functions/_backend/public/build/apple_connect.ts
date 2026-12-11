@@ -182,6 +182,8 @@ async function paginateAsc<T>(asc: AscClient, initialPath: string, extract: (ite
     }
     path = nextAscPath(body?.links?.next)
   }
+  if (path)
+    throw new AscError(502, `App Store Connect returned more than ${MAX_LIST_PAGES} pages; listing is incomplete.`, 'PAGINATION_LIMIT_EXCEEDED')
   return results
 }
 

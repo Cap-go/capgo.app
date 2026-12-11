@@ -148,6 +148,45 @@ describe('inspectRemoteIosCredentials', () => {
     expect(uncovered.hasAscApiKey).toBe(true)
     expect(uncovered.missing).toContain('CAPGO_IOS_PROVISIONING_MAP')
     expect(needsRemoteProfileSetup(uncovered, 'com.example.new')).toBe(true)
+
+    // Multi-target coverage: extension target missing from provisioning_profiles requires setup.
+    const multiTarget = inspectRemoteIosCredentials(status, ['com.example.old', 'com.example.old.NotificationService'])
+    expect(multiTarget.ready).toBe(false)
+    expect(needsRemoteProfileSetup(covered, ['com.example.old', 'com.example.old.NotificationService'])).toBe(true)
+  })
+
+  it('excludes known-expired provisioning profiles from readiness and preserves iosDistribution', () => {
+    const nowMs = Date.parse('2026-12-10T12:00:00.000Z')
+    const expiredStatus: RemoteCredentialsStatus = {
+      app_id: 'com.example.app',
+      platforms: [
+        {
+          platform: 'ios',
+          configured: true,
+          summary: {
+            platform: 'ios',
+            keys: ['APPLE_KEY_ID', 'APPLE_ISSUER_ID', 'APPLE_KEY_CONTENT', 'BUILD_CERTIFICATE_BASE64', 'P12_PASSWORD', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'],
+            missing: [],
+            ios_distribution: 'ad_hoc',
+            ios_upload_auth: 'app_store_connect_api_key',
+            provisioning_profiles: [{ bundle_id: 'com.example.app', name: 'Capgo com.example.app AdHoc', expires_at: '2026-12-01T00:00:00.000Z' }],
+          },
+        },
+      ],
+    }
+
+    const expiredInfo = inspectRemoteIosCredentials(expiredStatus, 'com.example.app', nowMs)
+    expect(expiredInfo.ready).toBe(false)
+    expect(expiredInfo.provisioningBundleIds).toEqual([])
+    expect(expiredInfo.iosDistribution).toBe('ad_hoc')
+    expect(needsRemoteProfileSetup(expiredInfo, 'com.example.app')).toBe(true)
+
+    expiredStatus.platforms[0].summary!.provisioning_profiles![0].expires_at = '2027-12-01T00:00:00.000Z'
+    const validInfo = inspectRemoteIosCredentials(expiredStatus, 'com.example.app', nowMs)
+    expect(validInfo.ready).toBe(true)
+    expect(validInfo.provisioningBundleIds).toEqual(['com.example.app'])
+    expect(validInfo.iosDistribution).toBe('ad_hoc')
+    expect(needsRemoteProfileSetup(validInfo, 'com.example.app')).toBe(false)
   })
 })
 
@@ -305,6 +344,74 @@ describe('lookupRemoteIosCredentials and setupRemote*Signing', () => {
     expect(capturedUrl).toBe('https://api.example.test/build/ios/apps?app_id=com.example.app')
     expect(res.apps).toEqual([{ id: 'A1', name: 'Example', bundleId: 'com.example.app', sku: 'SKU1' }])
     expect(res.bundle_ids).toEqual(['com.example.app'])
+  })
+
+  it('lookupRemoteIosCredentials propagates minimum-CLI-version refusals instead of returning null', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/private/config')) {
+        return new Response(JSON.stringify({
+          minCliVersion: '99.0.0',
+          minCliVersionReason: 'Security update required',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof fetch
+
+    await expect(lookupRemoteIosCredentials('com.example.app', {
+      apikey: 'test-api-key',
+      apiHost: 'https://minver.example.test',
+    })).rejects.toThrow(/requires @capgo\/cli@99\.0\.0/)
+  })
+
+  it('setupRemoteIosSigning sends bundle_ids for extensions and falls back per target on legacy servers', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/build/ios/signing')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        bodies.push(body)
+        // Simulate an older server that only honors single bundle_id on the first call.
+        const id = String(body.bundle_id)
+        return new Response(JSON.stringify({
+          app_id: 'com.example.app',
+          distribution: 'app_store',
+          team_id: 'TEAM123456',
+          certificate: { id: 'CERT1', created: bodies.length === 1 },
+          profiles: bodies.map(b => ({
+            bundle_id: String(b.bundle_id),
+            name: `Capgo ${b.bundle_id} AppStore`,
+            type: 'IOS_APP_STORE',
+            expires_at: '2027-12-10T00:00:00Z',
+            device_count: 0,
+          })),
+          registered_devices: 0,
+          failed_devices: [],
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof fetch
+
+    const res = await setupRemoteIosSigning('com.example.app', {
+      apikey: 'test-api-key',
+      apiHost: 'https://api.example.test',
+      bundleId: 'com.example.app',
+      bundleIds: ['com.example.app', 'com.example.app.NotificationService'],
+    })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]).toEqual({
+      app_id: 'com.example.app',
+      distribution: 'app_store',
+      bundle_id: 'com.example.app',
+      bundle_ids: ['com.example.app', 'com.example.app.NotificationService'],
+    })
+    expect(bodies[1]).toEqual({
+      app_id: 'com.example.app',
+      distribution: 'app_store',
+      bundle_id: 'com.example.app.NotificationService',
+    })
+    expect(res.certificate.created).toBe(true)
+    expect(res.profiles.map(p => p.bundle_id)).toEqual(['com.example.app', 'com.example.app.NotificationService'])
   })
 })
 

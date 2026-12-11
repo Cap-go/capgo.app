@@ -973,6 +973,77 @@ describe('iOS registration done page & failed-device signing setup', () => {
       cause: { error: 'app_store_connect_unauthorized' },
     })
   })
+
+  it('listRemoteIosApps rejects with 502 instead of returning a truncated app list when ASC exceeds MAX_LIST_PAGES', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    let page = 0
+    const fetchMock = async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/v1/apps')) {
+        page++
+        return Response.json({
+          data: [{ id: String(page), attributes: { name: `App ${page}`, bundleId: `com.example.app${page}`, sku: `SKU${page}` } }],
+          links: { next: `https://api.appstoreconnect.apple.com/v1/apps?limit=200&cursor=p${page + 1}` },
+        })
+      }
+      return Response.json({ data: [] })
+    }
+    await expect(listRemoteIosApps(c, { appId: 'com.example.app', fetchImpl: fetchMock })).rejects.toMatchObject({
+      status: 502,
+      cause: { error: 'app_store_connect_error' },
+    })
+    expect(page).toBe(10)
+  })
+
+  it('setupIosSigning creates profiles for every target in bundleIds (main app + extensions)', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.includes('/v1/certificates') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { data: { attributes: { csrContent: string } } }
+        return Response.json({ data: { id: 'CERT1', attributes: { certificateContent: issueCertificate(body.data.attributes.csrContent), expirationDate: '2027-12-04T00:00:00Z' } } })
+      }
+      if (url.includes('/v1/bundleIds') && method === 'GET') {
+        const id = new URL(url).searchParams.get('filter[identifier]')
+        return Response.json({ data: [{ id: `BID_${id}`, attributes: { identifier: id } }] })
+      }
+      if (url.includes('/v1/profiles') && method === 'GET')
+        return Response.json({ data: [] })
+      if (url.includes('/v1/profiles') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { data: { attributes: { name: string } } }
+        return Response.json({ data: { id: `PROF_${body.data.attributes.name}`, attributes: { name: body.data.attributes.name, profileContent: btoa('prof'), expirationDate: '2027-12-04T00:00:00Z' } } })
+      }
+      return Response.json({ data: [] })
+    }
+    const result = await setupIosSigning(c, {
+      appId: 'com.example.app',
+      actor,
+      distribution: 'app_store',
+      bundleId: 'com.example.app',
+      bundleIds: ['com.example.app', 'com.example.app.NotificationService'],
+      fetchImpl: fetchMock,
+    })
+    expect(result.profiles.map(p => p.bundle_id).sort()).toEqual([
+      'com.example.app',
+      'com.example.app.NotificationService',
+    ])
+    const savedMap = JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP!)
+    expect(Object.keys(savedMap).sort()).toEqual([
+      'com.example.app',
+      'com.example.app.NotificationService',
+    ])
+  })
 })
 
 describe('iOS device registration pooled transaction', () => {

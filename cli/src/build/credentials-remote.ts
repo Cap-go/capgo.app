@@ -6,14 +6,16 @@
  * credential is given on the command, or the hosted MCP) can use them without sending secrets each time. Only key names and
  * non-secret facts are ever printed.
  */
+import { join } from 'node:path'
 import process, { stdin } from 'node:process'
 import { confirm, isCancel, log } from '@clack/prompts'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { CliUserError } from '../shared/cli-user-error'
-import { createCapgoClient, findSavedKey, formatError, getConfig } from '../utils'
+import { createCapgoClient, findSavedKey, findSavedKeySilent, formatError, getConfig } from '../utils'
 import { getBuilderAppId } from './app-id'
 import { getSavedCredentials } from './credentials'
 import { detectIosBundleIds } from './onboarding/bundle-id-detector'
+import { findSignableTargets, readPbxproj } from './pbxproj-parser'
 import { getPlatformDirFromCapacitorConfig } from './platform-paths'
 
 export type RemoteCredentialsPlatform = 'ios' | 'android'
@@ -78,6 +80,7 @@ export interface RemoteIosCredentialsInfo {
   keys: string[]
   missing: string[]
   provisioningBundleIds: string[]
+  iosDistribution?: string
   teamId?: string
   updatedAt?: string
 }
@@ -145,7 +148,7 @@ async function resolveAppId(appIdArg: string | undefined): Promise<string> {
 
 async function callCredentialsApi<T>(options: RemoteCredentialsBaseOptions, method: 'GET' | 'PUT' | 'POST' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const apikey = options.apikey || findSavedKey(true)
-  const client = await createCapgoClient(apikey, options.apiHost, true)
+  const client = await createCapgoClient(apikey, options.apiHost, true, signal)
   const response = await fetch(`${client.apiHost}${path}`, {
     method,
     headers: buildCliRequestHeaders({ 'authorization': client.apikey, 'content-type': 'application/json' }),
@@ -175,12 +178,49 @@ export async function fetchRemoteCredentialsStatus(appId: string, options: Remot
   return callCredentialsApi<RemoteCredentialsStatus>(options, 'GET', `/build/credentials?app_id=${encodeURIComponent(appId)}`, undefined, signal)
 }
 
+function isProfileExpired(expiresAt: string | null | undefined, nowMs: number): boolean {
+  if (!expiresAt)
+    return false
+  const parsed = Date.parse(expiresAt)
+  return !Number.isNaN(parsed) && parsed <= nowMs
+}
+
+function normalizeTargetBundleIds(targetBundleIds?: string | string[]): string[] {
+  if (!targetBundleIds)
+    return []
+  const list = Array.isArray(targetBundleIds) ? targetBundleIds : [targetBundleIds]
+  return [...new Set(list.map(id => id.trim()).filter(Boolean))]
+}
+
+/**
+ * Discovers every signable iOS target bundle ID (main app + extensions) from the Xcode project,
+ * ensuring `primaryBundleId` is first when provided.
+ */
+export function detectProjectIosSignableBundleIds(cwd: string, iosDir = 'ios', primaryBundleId?: string): string[] {
+  const ids = new Set<string>()
+  const primary = primaryBundleId?.trim()
+  if (primary)
+    ids.add(primary)
+  const pbx = readPbxproj(join(cwd, iosDir)) ?? readPbxproj(cwd)
+  if (pbx) {
+    for (const target of findSignableTargets(pbx)) {
+      if (target.bundleId?.trim())
+        ids.add(target.bundleId.trim())
+    }
+  }
+  return [...ids]
+}
+
 /**
  * Inspects a GET /build/credentials response for iOS: whether an App Store Connect
- * API key is saved on Capgo, which bundle IDs have stored provisioning profiles,
- * and whether signing is already complete for `targetBundleId`.
+ * API key is saved on Capgo, which bundle IDs have non-expired stored provisioning profiles,
+ * and whether signing is already complete for `targetBundleIds`.
  */
-export function inspectRemoteIosCredentials(status: RemoteCredentialsStatus, targetBundleId?: string): RemoteIosCredentialsInfo {
+export function inspectRemoteIosCredentials(
+  status: RemoteCredentialsStatus,
+  targetBundleIds?: string | string[],
+  nowMs = Date.now(),
+): RemoteIosCredentialsInfo {
   const entry = status.platforms.find(item => item.platform === 'ios')
   if (!entry?.configured) {
     return { configured: false, hasAscApiKey: false, ready: false, keys: [], missing: [], provisioningBundleIds: [] }
@@ -191,14 +231,16 @@ export function inspectRemoteIosCredentials(status: RemoteCredentialsStatus, tar
     || (keys.includes('APPLE_KEY_ID') && keys.includes('APPLE_ISSUER_ID') && keys.includes('APPLE_KEY_CONTENT'))
   const hasProfileSummary = Array.isArray(entry.summary?.provisioning_profiles)
   const provisioningBundleIds = (entry.summary?.provisioning_profiles ?? [])
+    .filter(profile => !isProfileExpired(profile.expires_at, nowMs))
     .map(profile => profile.bundle_id)
     .filter(Boolean)
-  const profileCoversTarget = !targetBundleId
-    ? true
+  const targets = normalizeTargetBundleIds(targetBundleIds)
+  const profilesCoverTargets = targets.length === 0
+    ? (!hasProfileSummary || (entry.summary?.provisioning_profiles?.every(p => !isProfileExpired(p.expires_at, nowMs)) ?? true))
     : hasProfileSummary
-      ? provisioningBundleIds.includes(targetBundleId)
+      ? targets.every(id => provisioningBundleIds.includes(id))
       : !hasAscApiKey
-  const ready = missing.length === 0 && profileCoversTarget
+  const ready = missing.length === 0 && profilesCoverTargets
   if (!ready && missing.length === 0)
     missing.push('CAPGO_IOS_PROVISIONING_MAP')
   return {
@@ -208,6 +250,7 @@ export function inspectRemoteIosCredentials(status: RemoteCredentialsStatus, tar
     keys,
     missing,
     provisioningBundleIds,
+    iosDistribution: entry.summary?.ios_distribution,
     teamId: entry.summary?.app_store_connect_team_id,
     updatedAt: entry.updated_at,
   }
@@ -215,41 +258,45 @@ export function inspectRemoteIosCredentials(status: RemoteCredentialsStatus, tar
 
 /**
  * Returns true when Capgo has a saved App Store Connect API key that should run
- * server-side signing setup before building `bundleId` (either credentials are
- * incomplete or stored provisioning profiles do not cover `bundleId`).
+ * server-side signing setup before building `targetBundleIds` (either credentials are
+ * incomplete or stored non-expired provisioning profiles do not cover every target).
  */
 export function needsRemoteProfileSetup(
   info: Pick<RemoteIosCredentialsInfo, 'ready' | 'hasAscApiKey' | 'provisioningBundleIds'> | null | undefined,
-  bundleId: string | undefined,
+  targetBundleIds: string | string[] | undefined,
 ): boolean {
   if (!info?.hasAscApiKey)
     return false
   if (!info.ready)
     return true
-  if (!bundleId)
+  const targets = normalizeTargetBundleIds(targetBundleIds)
+  if (targets.length === 0)
     return false
-  return !info.provisioningBundleIds.includes(bundleId)
+  return targets.some(id => !info.provisioningBundleIds.includes(id))
 }
 
 /**
  * Best-effort quiet lookup of Capgo stored iOS credentials for onboarding.
  * Returns null if none are usable, if no API key is available, or on any error/timeout.
+ * Propagates minimum-CLI-version refusals so outdated CLIs still refuse to continue.
  */
 export async function lookupRemoteIosCredentials(
   appId: string,
   options: RemoteCredentialsBaseOptions,
   timeoutMs = 5_000,
-  targetBundleId?: string,
+  targetBundleIds?: string | string[],
 ): Promise<RemoteIosCredentialsInfo | null> {
-  const key = options.apikey || findSavedKey(true)
+  const key = options.apikey || findSavedKeySilent()
   if (!key)
     return null
   try {
     const status = await fetchRemoteCredentialsStatus(appId, { ...options, apikey: key }, AbortSignal.timeout(timeoutMs))
-    const info = inspectRemoteIosCredentials(status, targetBundleId)
+    const info = inspectRemoteIosCredentials(status, targetBundleIds)
     return (info.hasAscApiKey || info.ready) ? info : null
   }
-  catch {
+  catch (err) {
+    if (err instanceof CliUserError && typeof err.context?.minCliVersion === 'string')
+      throw err
     return null
   }
 }
@@ -287,16 +334,42 @@ export async function fetchRemoteIosApps(
  */
 export async function setupRemoteIosSigning(
   appId: string,
-  options: RemoteCredentialsBaseOptions & { distribution?: RemoteIosDistribution, bundleId?: string },
+  options: RemoteCredentialsBaseOptions & { distribution?: RemoteIosDistribution, bundleId?: string, bundleIds?: string[] },
   signal?: AbortSignal,
 ): Promise<RemoteIosSigningResult> {
+  const targets = normalizeTargetBundleIds(
+    options.bundleIds?.length
+      ? [options.bundleId ?? '', ...options.bundleIds]
+      : options.bundleId,
+  )
+  const primaryBundleId = options.bundleId?.trim() || targets[0]
   const body: Record<string, unknown> = {
     app_id: appId,
     distribution: options.distribution ?? 'app_store',
   }
-  if (options.bundleId)
-    body.bundle_id = options.bundleId
-  return callCredentialsApi<RemoteIosSigningResult>(options, 'POST', '/build/ios/signing', body, signal)
+  if (primaryBundleId)
+    body.bundle_id = primaryBundleId
+  if (targets.length > 1)
+    body.bundle_ids = targets
+  let result = await callCredentialsApi<RemoteIosSigningResult>(options, 'POST', '/build/ios/signing', body, signal)
+  // Backward compatibility with servers that only honor single `bundle_id`: ensure any
+  // remaining signable targets (app extensions) are provisioned too.
+  if (targets.length > 1) {
+    const covered = new Set(result.profiles.map(p => p.bundle_id))
+    for (const targetId of targets) {
+      if (covered.has(targetId))
+        continue
+      const next = await callCredentialsApi<RemoteIosSigningResult>(options, 'POST', '/build/ios/signing', {
+        app_id: appId,
+        distribution: options.distribution ?? 'app_store',
+        bundle_id: targetId,
+      }, signal)
+      for (const profile of next.profiles)
+        covered.add(profile.bundle_id)
+      result = { ...next, certificate: { ...next.certificate, created: result.certificate.created || next.certificate.created } }
+    }
+  }
+  return result
 }
 
 /**
@@ -406,6 +479,7 @@ export async function setupRemoteSigning(appIdArg: string | undefined, options: 
 
   const distribution = parseRemoteIosDistribution(options.distribution)
   let bundleId = options.bundleId?.trim() || undefined
+  let bundleIds: string[] | undefined
   if (!bundleId) {
     try {
       const extConfig = await getConfig(true)
@@ -416,12 +490,15 @@ export async function setupRemoteSigning(appIdArg: string | undefined, options: 
         capacitorAppId: extConfig?.config?.appId || appId,
       })
       bundleId = detected.recommended.value || undefined
+      const signable = detectProjectIosSignableBundleIds(process.cwd(), iosDir, bundleId)
+      if (signable.length > 0)
+        bundleIds = signable
     }
     catch {
       // Not in a Capacitor project; let the backend default to app_id.
     }
   }
-  const result = await setupRemoteIosSigning(appId, { ...options, distribution, bundleId })
+  const result = await setupRemoteIosSigning(appId, { ...options, distribution, bundleId, bundleIds })
   log.success(`iOS signing (${result.distribution}) is ready for ${appId} on Capgo.`)
   log.info(`Certificate: ${result.certificate.created ? 'created' : 'reused'} (${result.certificate.id})${result.team_id ? `, Team ID: ${result.team_id}` : ''}`)
   for (const profile of result.profiles)
