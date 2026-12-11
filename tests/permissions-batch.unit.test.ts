@@ -11,6 +11,7 @@ vi.mock('~/stores/main', () => ({ useMainStore: () => ({ user: mocks.user }) }))
 const {
   checkPermissions,
   checkPermissionsBatch,
+  checkPermissionsWithStatus,
   invalidatePermissionCache,
   MAX_PERMISSION_CHECKS_PER_RPC,
   userHasPermission,
@@ -182,6 +183,47 @@ describe('console permission batching', () => {
     expect(batchCalls()).toHaveLength(1)
     expect(batchCalls()[0][1].p_checks).toHaveLength(1)
     expect(batchCalls()[0][1].p_checks[0]).toMatchObject({ app_id: 'b' })
+  })
+
+  it('distinguishes confirmed denial from transient failure in checkPermissionsWithStatus', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      // Both batch and single RPC fail -> 'error', and transient errors are not cached.
+      mocks.rpc.mockImplementation(async (name: string) => {
+        if (name === 'rbac_check_permissions' || name === 'rbac_check_permission')
+          return { data: null, error: { message: 'boom' } }
+        throw new Error(`unexpected rpc ${name}`)
+      })
+      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('error')
+
+      // Partial failure + confirmed denial in 'all' mode -> 'denied'.
+      mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'rbac_check_permissions')
+          return { data: null, error: { message: 'batch down' } }
+        if (name === 'rbac_check_permission')
+          return args.p_permission_key === 'org.manage_apikeys' ? { data: false, error: null } : { data: null, error: { message: 'boom' } }
+        throw new Error(`unexpected rpc ${name}`)
+      })
+      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('denied')
+
+      // Any mode: allowed dominates error, otherwise error dominates denial.
+      invalidatePermissionCache()
+      mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'rbac_check_permissions')
+          return { data: null, error: { message: 'batch down' } }
+        if (name === 'rbac_check_permission')
+          return args.p_permission_key === 'app.read' ? { data: false, error: null } : { data: null, error: { message: 'boom' } }
+        throw new Error(`unexpected rpc ${name}`)
+      })
+      expect(await checkPermissionsWithStatus(['app.read', 'app.delete'], { appId: 'a' }, { mode: 'any' })).toBe('error')
+
+      // Recovery on retry -> 'allowed'.
+      grantBatch(() => true)
+      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('allowed')
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
   })
 })
 

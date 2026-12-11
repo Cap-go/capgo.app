@@ -85,6 +85,47 @@ describe('onboarding progress persistence', () => {
     expect(write).toHaveBeenNthCalledWith(2, 'completed', {})
   })
 
+  it('suspends writes temporarily and restores them on resume unless permanently aborted', async () => {
+    const firstWrite = deferred<'persisted'>()
+    const writeStarted = deferred<void>()
+    const write = vi.fn()
+      .mockImplementationOnce(() => {
+        writeStarted.resolve()
+        return firstWrite.promise
+      })
+      .mockResolvedValue('persisted')
+    const persistence = createOnboardingProgressPersistence({ write })
+
+    const inFlight = persistence.persist()
+    await writeStarted.promise
+    const queuedWhileActive = persistence.persist()
+    persistence.suspend()
+    expect(persistence.isSuspended()).toBe(true)
+    expect(persistence.isAborted()).toBe(false)
+
+    const newWhileSuspended = persistence.persist()
+    const completedWhileSuspended = persistence.persist('completed')
+    firstWrite.resolve('persisted')
+
+    await expect(inFlight).resolves.toBe('persisted')
+    await expect(queuedWhileActive).resolves.toBe('skipped')
+    await expect(newWhileSuspended).resolves.toBe('skipped')
+    await expect(completedWhileSuspended).resolves.toBe('skipped')
+    expect(write).toHaveBeenCalledTimes(1)
+
+    persistence.resume()
+    expect(persistence.isSuspended()).toBe(false)
+    await expect(persistence.persist()).resolves.toBe('persisted')
+    expect(write).toHaveBeenCalledTimes(2)
+
+    persistence.abort()
+    persistence.resume()
+    expect(persistence.isAborted()).toBe(true)
+    expect(persistence.isSuspended()).toBe(false)
+    await expect(persistence.persist()).resolves.toBe('skipped')
+    expect(write).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps final-flush options attached to their queued write', async () => {
     const firstWrite = deferred<'persisted'>()
     const write = vi.fn()

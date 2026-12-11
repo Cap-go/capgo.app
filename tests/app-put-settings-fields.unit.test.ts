@@ -175,4 +175,46 @@ describe('app put settings fields', () => {
     await put(createContext(), 'com.example.app', { build_timeout_seconds: 21600 }, { key: 'test-key' } as any)
     expect(mocks.updatePayload).toHaveBeenLastCalledWith(expect.objectContaining({ build_timeout_seconds: 21600 }))
   })
+
+  it.each(['', '   ', 123, null])('rejects invalid app name %j', async (invalidName) => {
+    await expect(put(createContext(), 'com.example.app', {
+      name: invalidName as string,
+    }, { key: 'test-key' } as any)).rejects.toMatchObject({ status: 400, cause: { error: 'invalid_name' } })
+    expect(mocks.updatePayload).not.toHaveBeenCalled()
+  })
+
+  it('trims app name and default_upload_channel before validation and persistence', async () => {
+    const response = await put(createContext(), 'com.example.app', {
+      name: '  Trimmed App  ',
+      default_upload_channel: '  production  ',
+    }, { key: 'test-key' } as any)
+
+    expect(response.status).toBe(200)
+    expect(mocks.updatePayload).toHaveBeenLastCalledWith(expect.objectContaining({
+      name: 'Trimmed App',
+      default_upload_channel: 'production',
+    }))
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, '30', null, -1, 63113904])('rejects invalid retention %j', async (invalidRetention) => {
+    await expect(put(createContext(), 'com.example.app', {
+      retention: invalidRetention as number,
+    }, { key: 'test-key' } as any)).rejects.toMatchObject({ status: 400 })
+    expect(mocks.updatePayload).not.toHaveBeenCalled()
+  })
+
+  it('accepts retention at 0 and finite positive values within limit', async () => {
+    await put(createContext(), 'com.example.app', { retention: 0 }, { key: 'test-key' } as any)
+    expect(mocks.updatePayload).toHaveBeenLastCalledWith(expect.objectContaining({ retention: 0 }))
+    await put(createContext(), 'com.example.app', { retention: 86400 }, { key: 'test-key' } as any)
+    expect(mocks.updatePayload).toHaveBeenLastCalledWith(expect.objectContaining({ retention: 86400 }))
+  })
+
+  it('propagates transient channel lookup failures as 500 instead of channel_not_found', async () => {
+    mocks.callerChannelSelect.mockRejectedValueOnce(new Error('postgres connection reset'))
+    await expect(put(createContext(), 'com.example.app', {
+      default_upload_channel: 'production',
+    }, { key: 'test-key' } as any)).rejects.toMatchObject({ status: 500, cause: { error: 'cannot_load_channel' } })
+    expect(mocks.updatePayload).not.toHaveBeenCalled()
+  })
 })

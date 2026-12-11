@@ -181,10 +181,16 @@ describe('snippet edge logpush poison handling', () => {
   it('retries once when reading a Logpush object stream hits Network connection lost.', async () => {
     const logKey = '20261128/retry-read.log.gz'
     const invalidLine = JSON.stringify({ ResponseHeaders: { 'x-capgo-edge-stat': '!!!not-valid-base64!!!' } })
-    const validFile = gzipSync([invalidLine, logLine(stat)].join('\n'))
+    const onPremLine = JSON.stringify({
+      ClientRequestPath: '/updates',
+      ResponseHeaders: { 'x-onprem-cached': 'true', 'x-onprem-app-id': 'com.oss.retry' },
+    })
+    const validFile = gzipSync([invalidLine, onPremLine, logLine(stat)].join('\n'))
     let getAttempts = 0
     const sent: unknown[] = []
+    const writeDataPoint = vi.fn()
     const env = {
+      APP_LOG_EXTERNAL: { writeDataPoint },
       SNIPPET_EDGE_STATS_LOGS: {
         get: vi.fn(async (key: string) => {
           if (key !== logKey)
@@ -194,7 +200,7 @@ describe('snippet edge logpush poison handling', () => {
             return {
               body: new ReadableStream<Uint8Array>({
                 start(controller) {
-                  controller.enqueue(new TextEncoder().encode(`${invalidLine}\n`))
+                  controller.enqueue(new TextEncoder().encode(`${invalidLine}\n${onPremLine}\n`))
                 },
                 pull(controller) {
                   controller.error(new Error('Network connection lost.'))
@@ -230,6 +236,9 @@ describe('snippet edge logpush poison handling', () => {
     expect(getAttempts).toBe(2)
     expect(result.records).toBe(1)
     expect(result.invalid).toBe(1)
+    expect(result.onPremPoints).toBe(1)
+    expect(result.onPremEvents).toBe(1)
+    expect(writeDataPoint).toHaveBeenCalledOnce()
     expect(sent).toHaveLength(1)
     expect(env.SNIPPET_EDGE_STATS_LOGS.delete).toHaveBeenCalledWith(logKey)
   })

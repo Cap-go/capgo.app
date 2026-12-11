@@ -679,7 +679,7 @@ async function assertUploadTokenStillAuthorized(c: Context, claims: BuildCredent
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute(sql`
+    const result = await getDrizzleClient(pgClient).execute<{ user_id?: string, name?: string, expired?: boolean, allowed?: boolean }>(sql`
       SELECT
         k.user_id::text AS user_id,
         k.name AS name,
@@ -697,7 +697,7 @@ async function assertUploadTokenStillAuthorized(c: Context, claims: BuildCredent
       WHERE k.id = ${claims.apikey_id}
       LIMIT 1
     `)
-    const row = result.rows[0] as { user_id?: string, name?: string, expired?: boolean, allowed?: boolean } | undefined
+    const row = result.rows[0]
     if (!row || row.user_id !== claims.user_id || row.expired === true || row.allowed !== true) {
       cloudlog({ requestId: c.get('requestId'), message: 'Build credentials upload token no longer authorized', app_id: claims.app_id, platform: claims.platform })
       quickError(403, 'permission_denied', `Capgo permission denied: you do not have ${WRITE_PERMISSION} for this app.`, { app_id: claims.app_id }, undefined, { alert: false })
@@ -726,7 +726,7 @@ async function consumeUploadToken(c: Context, claims: BuildCredentialsUploadClai
   let consumed = false
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute(sql`
+    const result = await getDrizzleClient(pgClient).execute<{ nonce: string }>(sql`
       WITH pruned AS (
         DELETE FROM public.build_credentials_upload_token_uses
         WHERE nonce IN (

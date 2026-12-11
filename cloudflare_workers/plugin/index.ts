@@ -151,7 +151,7 @@ async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx
       : 1
     try {
       // A packed replay message is unpacked here: each chunk is relayed on its own.
-      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF
+      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF // NOSONAR: sequential delivery avoids duplicate R2 notification races and bounds worker fan-out
         ? relaySnippetEdgeStatsMessage(env, id, body, {
             queueName: batch.queue,
             msgId: id,

@@ -291,7 +291,7 @@ async function executeReplicationQuery(
   for (const mode of modes) {
     try {
       const query = buildReplicationQuery(mode)
-      const result = await drizzleClient.execute(query)
+      const result = await drizzleClient.execute<Record<string, unknown>>(query)
       return { rows: result.rows as any[], mode }
     }
     catch (error) {
@@ -313,7 +313,7 @@ async function querySubscriptionHealth(
   thresholdSeconds: number,
 ): Promise<SubscriptionHealthResult> {
   const checkedAt = new Date().toISOString()
-  const result = await drizzleClient.execute(sql`
+  const result = await drizzleClient.execute<Record<string, unknown>>(sql`
     SELECT
       s.subname,
       s.subenabled,
@@ -343,7 +343,7 @@ async function querySubscriptionHealth(
 }
 
 async function countAppVersions(drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<number> {
-  const result = await drizzleClient.execute(sql`
+  const result = await drizzleClient.execute<{ count?: number | string | null }>(sql`
     SELECT COUNT(*)::bigint AS count
     FROM public.app_versions
   `)

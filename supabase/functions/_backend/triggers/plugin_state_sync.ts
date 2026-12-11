@@ -154,7 +154,7 @@ export function getPluginStatePointers(c: SyncContext): R2Bucket | null {
 }
 
 async function rows<T>(db: Db, query: ReturnType<typeof sql>): Promise<T[]> {
-  const result = await db.execute(query)
+  const result = await db.execute<Record<string, unknown>>(query)
   return result.rows as T[]
 }
 

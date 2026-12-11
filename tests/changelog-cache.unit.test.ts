@@ -1,5 +1,6 @@
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changelogDigest, getReleases } from '../supabase/functions/_backend/private/changelog.ts'
 import { dependencySource, getDependency } from '../supabase/functions/_backend/utils/changelog_dependencies.ts'
@@ -19,8 +20,15 @@ const kv = {
 const ai = { run: vi.fn() }
 const fetchMock = vi.fn()
 let notes: string
+let lastError: unknown
 
 const app = new Hono<MiddlewareKeyVariables>()
+app.onError((err, c) => {
+  lastError = err
+  if (err instanceof HTTPException)
+    return err.getResponse()
+  return c.text('Internal Server Error', 500)
+})
 app.use('*', async (c, next) => {
   c.set('auth', { userId: c.req.header('X-Test-User') ?? '00000000-0000-4000-8000-000000000001', authType: 'jwt', apikey: null, jwt: null })
   c.set('requestId', 'changelog-test')
@@ -50,6 +58,7 @@ beforeEach(() => {
   edge.clear()
   shared.clear()
   vi.clearAllMocks()
+  lastError = undefined
   notes = '### Bug Fixes\n* **android:** fix startup crash'
   vi.stubGlobal('caches', {
     open: async () => ({
@@ -252,7 +261,7 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/Cap-go/capgo.app/releases'), expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'Bearer fake-github-token' }),
     }))
-    expect(kv.put).toHaveBeenCalledWith(expect.any(String), expect.any(String), { expirationTtl: 900 })
+    expect(kv.put).toHaveBeenCalledWith(expect.any(String), expect.any(String), { expirationTtl: 604800 })
     edge.clear()
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
     expect(fetchMock).toHaveBeenCalledOnce()
@@ -264,7 +273,7 @@ describe('release fetch reliability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('logs rate-limit diagnostics without secrets and does not cache failed requests', async () => {
+  it('logs rate-limit diagnostics without secrets, returns 429, and does not cache failed requests', async () => {
     vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     fetchMock.mockResolvedValueOnce(Response.json({ message: 'untrusted upstream body' }, {
@@ -272,7 +281,7 @@ describe('release fetch reliability', () => {
       headers: { 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000000', 'x-github-request-id': 'test-request' },
     }))
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
-    expect((await request()).status).toBe(502)
+    expect((await request()).status).toBe(429)
     expect(log.mock.calls.flat()).toEqual(expect.arrayContaining([
       'Changelog GitHub release fetch failed', 'authenticated', true, 'rateLimitRemaining', '0', 'githubRequestId', 'test-request',
     ]))
@@ -282,6 +291,124 @@ describe('release fetch reliability', () => {
     fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries once on a transient GitHub 5xx or network error on page 1 and recovers', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ message: 'Bad Gateway' }, { status: 502 }))
+      .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.3.0', body: notes }]))
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.3.0' }] })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    edge.clear()
+    shared.clear()
+    fetchMock
+      .mockRejectedValueOnce(new Error('ETIMEDOUT'))
+      .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.4.0', body: notes }]))
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.4.0' }] })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('serves stale cached releases when a post-TTL refresh fails transiently or hits rate limit, then recovers after backoff', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const infoLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
+
+    // Advance past the 15m freshness TTL; both GitHub attempts fail with 503.
+    clock.mockReturnValue(now + 901_000)
+    fetchMock
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    const staleResponse = await request()
+    expect(staleResponse.status).toBe(200)
+    expect(await staleResponse.json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(infoLog.mock.calls.flat()).toContain('Serving stale changelog cache after upstream failure')
+
+    // Within the 60s stale-error edge backoff, GitHub is not hit again.
+    clock.mockReturnValue(now + 930_000)
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+
+    // After the 60s backoff expires, recovery updates the cache with the newer release.
+    clock.mockReturnValue(now + 962_000)
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(log).toHaveBeenCalled()
+  })
+
+  it('does not serve stale cached releases when the repository returns 404 on refresh', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: '8.1.0', body: notes }]))
+    const request = () => app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect((await request()).status).toBe(200)
+
+    clock.mockReturnValue(now + 901_000)
+    fetchMock.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }))
+    expect((await request()).status).toBe(404)
+  })
+
+  it('falls back to anonymous GitHub requests when GITHUB_TOKEN is rejected with 401', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'expired-github-token')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ message: 'Bad credentials' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.5.0', body: notes }]))
+    const response = await app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ releases: [{ version: '8.5.0' }] })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][1].headers).toHaveProperty('Authorization', 'Bearer expired-github-token')
+    expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty('Authorization')
+    expect(JSON.stringify(log.mock.calls)).not.toContain('expired-github-token')
+  })
+
+  it.each([403, 410, 451])('maps unavailable external repository HTTP %i to 404 instead of 502', async (status) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchMock.mockResolvedValueOnce(Response.json({ message: 'Repository access blocked' }, { status }))
+    const response = await app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(response.status).toBe(404)
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  it('suppresses alerts on persistent cold-cache GitHub 5xx outages but keeps alerting on unexpected Capgo 4xx', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'fake-github-token')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchMock
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    const outage = await app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(outage.status).toBe(502)
+    expect((lastError as HTTPException).cause).toMatchObject({ suppressDiscordAlert: true })
+
+    lastError = undefined
+    fetchMock.mockResolvedValueOnce(Response.json({ message: 'Forbidden' }, { status: 403 }))
+    const unexpected = await app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(unexpected.status).toBe(502)
+    expect((lastError as HTTPException).cause).toMatchObject({ suppressDiscordAlert: false })
+  })
+
+  it('reads legacy raw KV release entries written without a freshness envelope', async () => {
+    const url = 'https://api.example.com/private/changelog/releases?owner=ionic-team&repo=capacitor&prefix=&package=&monorepo=0&directory=&v=3'
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(url).pathname + new URL(url).search))
+    const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
+    shared.set(kvKey, {
+      value: JSON.stringify({ releases: [{ version: '8.0.9', tag: '8.0.9', date: '', url: '', sections: [] }], truncated: false }),
+      expires: Date.now() + 300_000,
+    })
+    const response = await app.request('https://api.example.com/releases', {}, { CHANNEL_SELF_STORE: kv })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ releases: [{ version: '8.0.9' }] })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('keeps fetching releases when the shared cache is unavailable', async () => {

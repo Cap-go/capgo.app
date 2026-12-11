@@ -27,7 +27,7 @@ import { exportCredentialsCommand, isCredentialsExportInvocation } from './build
 import { sanitizeCredentialsExportTerminalText, writeCredentialsExportStderr } from './build/credentials-export-terminal'
 import { manageCredentialsCommand } from './build/credentials-manage'
 import { deleteKeyVaultCommand, keyVaultStatusCommand, pullKeyVaultCommand, pushKeyVaultCommand } from './key/vault'
-import { deleteRemoteCredentialsCommand, pushRemoteCredentialsCommand, remoteCredentialsStatusCommand } from './build/credentials-remote'
+import { deleteRemoteCredentialsCommand, pushRemoteCredentialsCommand, remoteCredentialsStatusCommand, setupRemoteSigningCommand } from './build/credentials-remote'
 import { iosDevicesCommand, iosInstallCommand, iosRefreshCommand, iosResignCommand } from './build/ios-install'
 import { syncIosMarketingVersionCommand } from './build/ios-marketing-version'
 import { iosProvisioningCommand } from './build/ios-provisioning-command'
@@ -1879,6 +1879,25 @@ Example: npx @capgo/cli@latest build credentials remote-delete com.example.app -
   .action(deleteRemoteCredentialsCommand)
   .option('--platform <platform>', 'Platform to delete: ios or android (required)')
   .option('-y, --yes', 'Do not ask for confirmation')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+
+buildCredentials
+  .command('remote-setup [appId]')
+  .summary('Set up signing using saved Capgo keys')
+  .description(`Set up signing credentials on Capgo without local key files.
+
+For iOS, uses the App Store Connect API key already stored on Capgo to create (or reuse)
+the distribution certificate and provisioning profile. For Android, generates a signing
+keystore if none is stored. Requires app admin rights (app settings permission).
+
+Examples:
+  npx @capgo/cli@latest build credentials remote-setup --platform ios
+  npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store`)
+  .action(setupRemoteSigningCommand)
+  .option('--platform <platform>', 'Platform to set up: ios or android (required)')
+  .addOption(new Option('--distribution <mode>', 'iOS: distribution mode (default: app_store)').choices(['app_store', 'ad_hoc']))
+  .option('--bundle-id <bundleId>', 'iOS: bundle identifier to sign (auto-detected from Xcode project if omitted)')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
 

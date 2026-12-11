@@ -1,4 +1,4 @@
-import type { Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
+import type { AnalyticsEngineDataset, Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
 import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 import { isRunningVersionAction } from '../plugins/stats_actions.ts'
 import { getActiveAppLogDebugDeviceKeys } from './appLogDebugLease.ts'
@@ -38,6 +38,15 @@ import { isSnippetBlockedAction, markSnippetEdgeReplay, SNIPPET_EDGE_REPLAY_DEVI
  * the chunks not yet replayed again and is acked.
  */
 export const SNIPPET_EDGE_STAT_HEADER = 'x-capgo-edge-stat'
+export const ONPREM_CACHED_HEADER = 'x-onprem-cached'
+export const ONPREM_APP_ID_HEADER = 'x-onprem-app-id'
+export const ONPREM_COUNT_HEADER = 'x-onprem-count'
+export const ONPREM_EDGE_AGG_FALLBACK_APP_ID = '__edge_agg__'
+/** Reserve headroom under Analytics Engine's 250 data points per invocation limit. */
+export const MAX_ONPREM_AGG_POINTS_PER_FILE = 240
+const MAX_ONPREM_COUNT_PER_LINE = 1000
+const ONPREM_UPDATES_PATHS = new Set(['/updates', '/plugin/updates'])
+const ONPREM_STATS_PATHS = new Set(['/stats', '/plugin/stats'])
 /** Per replay message: Analytics Engine allows 250 data points per invocation. */
 const MAX_POINTS_PER_CHUNK = 200
 /** Queue messages are limited to 128 KB (UTF-8 bytes of the serialized body). */
@@ -118,14 +127,125 @@ export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | nu
   }
 }
 
-function headerValue(headers: unknown) {
+function headerValueByName(headers: unknown, name: string) {
   if (!headers || typeof headers !== 'object')
     return null
+  const target = name.toLowerCase()
   for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
-    if (key.toLowerCase() === SNIPPET_EDGE_STAT_HEADER && typeof value === 'string' && value)
+    if (key.toLowerCase() === target && typeof value === 'string' && value)
       return value
   }
   return null
+}
+
+function headerValue(headers: unknown) {
+  return headerValueByName(headers, SNIPPET_EDGE_STAT_HEADER)
+}
+
+export type OnPremExternalKind = 'get' | 'stats'
+
+export interface OnPremAggregateEntry {
+  appId: string
+  kind: OnPremExternalKind
+  count: number
+}
+
+export interface OnPremExternalDataPoint {
+  blobs: [string, OnPremExternalKind, string, string]
+  doubles: [number, number]
+  indexes: [string]
+}
+
+function parseOnPremCountHeader(raw: string | null) {
+  if (!raw)
+    return 1
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed))
+    return 1
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0)
+    return 1
+  return Math.min(parsed, MAX_ONPREM_COUNT_PER_LINE)
+}
+
+/**
+ * Extracts a cached on-prem `/updates` or `/stats` hit from one Logpush NDJSON
+ * line. Only `x-onprem-cached: true` is counted here because misses
+ * (`x-onprem-cached: false`) already ran `onPremStats` in the plugin worker.
+ */
+export function parseOnPremLogpushLine(line: string): OnPremAggregateEntry | null {
+  if (!line.includes('onprem-cached') && !line.includes('Onprem-Cached'))
+    return null
+  try {
+    const row = JSON.parse(line) as Record<string, unknown>
+    const cached = headerValueByName(row.ResponseHeaders, ONPREM_CACHED_HEADER)
+    if (cached?.toLowerCase() !== 'true')
+      return null
+    const path = typeof row.ClientRequestPath === 'string' ? row.ClientRequestPath : ''
+    let kind: OnPremExternalKind | null = null
+    if (ONPREM_UPDATES_PATHS.has(path))
+      kind = 'get'
+    else if (ONPREM_STATS_PATHS.has(path))
+      kind = 'stats'
+    if (!kind)
+      return null
+    const rawAppId = headerValueByName(row.ResponseHeaders, ONPREM_APP_ID_HEADER)?.trim()
+    const appId = rawAppId ? rawAppId.slice(0, 255) : ONPREM_EDGE_AGG_FALLBACK_APP_ID
+    const count = parseOnPremCountHeader(headerValueByName(row.ResponseHeaders, ONPREM_COUNT_HEADER))
+    return { appId, kind, count }
+  }
+  catch {
+    return null
+  }
+}
+
+export function accumulateOnPremLogpushLine(line: string, totals: Map<string, OnPremAggregateEntry>) {
+  const entry = parseOnPremLogpushLine(line)
+  if (!entry)
+    return
+  const key = `${entry.kind}\0${entry.appId}`
+  const existing = totals.get(key)
+  if (existing)
+    existing.count += entry.count
+  else
+    totals.set(key, { ...entry })
+}
+
+/**
+ * Collapses per-(app_id, kind) counts for one Logpush file into Analytics Engine
+ * data points weighted via `double2`. Keeps the heaviest apps individually and
+ * folds any overflow tail into `__edge_agg__` so totals stay lossless while
+ * respecting Analytics Engine's 250-point-per-invocation ceiling.
+ */
+export function buildOnPremExternalDataPoints(
+  totals: Map<string, OnPremAggregateEntry>,
+  maxPoints = MAX_ONPREM_AGG_POINTS_PER_FILE,
+): OnPremExternalDataPoint[] {
+  const entries = [...totals.values()]
+    .filter(entry => entry.count > 0)
+    .sort((a, b) => b.count - a.count || a.appId.localeCompare(b.appId) || a.kind.localeCompare(b.kind))
+  if (entries.length === 0)
+    return []
+  const toPoint = (entry: OnPremAggregateEntry): OnPremExternalDataPoint => ({
+    blobs: ['edge_agg', entry.kind, 'unknown', ''],
+    doubles: [0, entry.count],
+    indexes: [entry.appId],
+  })
+  if (entries.length <= maxPoints)
+    return entries.map(toPoint)
+  const individualLimit = Math.max(0, maxPoints - 2)
+  const kept = entries.slice(0, individualLimit)
+  const tail = entries.slice(individualLimit)
+  const overflowByKind = new Map<OnPremExternalKind, number>()
+  for (const entry of tail)
+    overflowByKind.set(entry.kind, (overflowByKind.get(entry.kind) ?? 0) + entry.count)
+  const points = kept.map(toPoint)
+  for (const kind of ['get', 'stats'] as const) {
+    const count = overflowByKind.get(kind) ?? 0
+    if (count > 0)
+      points.push(toPoint({ appId: ONPREM_EDGE_AGG_FALLBACK_APP_ID, kind, count }))
+  }
+  return points
 }
 
 export interface LogpushReadStats {
@@ -262,7 +382,11 @@ export function parseLogpushLine(line: string, stats?: LogpushReadStats): Snippe
   }
 }
 
-export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, stats?: LogpushReadStats): AsyncGenerator<SnippetEdgeStatRecord> {
+export async function* readLogpushRecords(
+  stream: ReadableStream<Uint8Array>,
+  stats?: LogpushReadStats,
+  onPremTotals?: Map<string, OnPremAggregateEntry>,
+): AsyncGenerator<SnippetEdgeStatRecord> {
   const { stream: raw, gzip } = await reopenLogpushByteStream(stream)
   const bytes = gzip ? raw.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>) : raw
   const text = bytes.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
@@ -271,16 +395,23 @@ export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, st
     buffered += part
     let newline = buffered.indexOf('\n')
     while (newline !== -1) {
-      const record = parseLogpushLine(buffered.slice(0, newline), stats)
+      const line = buffered.slice(0, newline)
       buffered = buffered.slice(newline + 1)
+      const record = parseLogpushLine(line, stats)
       if (record)
         yield record
+      else if (onPremTotals)
+        accumulateOnPremLogpushLine(line, onPremTotals)
       newline = buffered.indexOf('\n')
     }
   }
-  const record = buffered ? parseLogpushLine(buffered, stats) : null
-  if (record)
-    yield record
+  if (buffered) {
+    const record = parseLogpushLine(buffered, stats)
+    if (record)
+      yield record
+    else if (onPremTotals)
+      accumulateOnPremLogpushLine(buffered, onPremTotals)
+  }
 }
 
 function stringField(record: Record<string, unknown>, key: string): string {
@@ -906,6 +1037,7 @@ export interface SnippetEdgeStatsEnv {
   SNIPPET_EDGE_STATS_LOGS?: R2Bucket
   SNIPPET_EDGE_STATS_REPLAY?: Queue
   PLUGIN_STATE_POINTERS?: R2Bucket
+  APP_LOG_EXTERNAL?: AnalyticsEngineDataset
   /** Service binding to this same worker: its fetch handler runs placed (relaySnippetEdgeStatsMessage). */
   PLACED_SELF?: Fetcher
   API_SECRET?: string
@@ -1065,11 +1197,20 @@ export interface SnippetEdgeEnqueueResult {
   /** Replay queue messages written (each packs many chunks). */
   messages?: number
   invalid: number
+  /** Aggregated on-prem Analytics Engine data points written for cached edge hits. */
+  onPremPoints?: number
+  /** Total cached on-prem events represented by `onPremPoints`. */
+  onPremEvents?: number
   resumeFromRecord?: number
   error?: string
 }
 
-async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: string, stats: LogpushReadStats): Promise<
+async function readSnippetEdgeLogpushRecords(
+  env: SnippetEdgeStatsEnv,
+  key: string,
+  stats: LogpushReadStats,
+  onPremTotals: Map<string, OnPremAggregateEntry>,
+): Promise<
   { missing: true, records: SnippetEdgeStatRecord[], poison?: false, error?: undefined }
   | { missing: false, records: SnippetEdgeStatRecord[], poison?: false, error?: undefined }
   | { missing: false, records: null, poison: true, error: string }
@@ -1078,11 +1219,12 @@ async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: stri
   try {
     return await retryTransientSnippetEdgeIo(async () => {
       stats.invalid = initialInvalid
+      onPremTotals.clear()
       const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(key)
       if (!object)
         return { missing: true as const, records: [] as SnippetEdgeStatRecord[] }
       const records: SnippetEdgeStatRecord[] = []
-      for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, stats))
+      for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, stats, onPremTotals))
         records.push(record)
       return { missing: false as const, records }
     })
@@ -1097,22 +1239,14 @@ async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: stri
   }
 }
 
-/**
- * Logpush file -> packed replay messages. Parsing is deterministic, so a
- * failed send resumes from its first unsent record instead of queuing the
- * records already sent again. Progress in R2 keeps a retried files message from
- * re-sending earlier records; it is only written when another send follows
- * (most files fit one sendBatch, and each write is a class A operation that
- * also notifies the files queue). The file is deleted once fully queued: a
- * repeated R2 notification then finds nothing to replay.
- */
 export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key: string, resume: { fromRecord?: number, fromGroup?: number } = {}): Promise<SnippetEdgeEnqueueResult> {
   if (!env.SNIPPET_EDGE_STATS_LOGS || !env.SNIPPET_EDGE_STATS_REPLAY)
     throw new Error('Snippet edge stats bindings are missing')
   if (!isSnippetEdgeStatsLogKey(key))
     return { skipped: true, records: 0, chunks: 0, invalid: 0 }
   const stats = { invalid: 0 }
-  const read = await readSnippetEdgeLogpushRecords(env, key, stats)
+  const onPremTotals = new Map<string, OnPremAggregateEntry>()
+  const read = await readSnippetEdgeLogpushRecords(env, key, stats, onPremTotals)
   if (read.missing)
     return { missing: true, records: 0, chunks: 0, invalid: 0 }
   if (read.records === null)
@@ -1154,10 +1288,20 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
       return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, resumeFromRecord: sentRecords(), error: String(error) }
     }
   }
+  let onPremPoints = 0
+  let onPremEvents = 0
+  if (env.APP_LOG_EXTERNAL && onPremTotals.size > 0) {
+    const points = buildOnPremExternalDataPoints(onPremTotals)
+    for (const point of points) {
+      env.APP_LOG_EXTERNAL.writeDataPoint(point)
+      onPremPoints += 1
+      onPremEvents += point.doubles[1]
+    }
+  }
   if (progressExists)
     await deleteSnippetEdgeFileProgress(env, key)
   await env.SNIPPET_EDGE_STATS_LOGS.delete(key).catch(() => undefined)
-  return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid }
+  return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, onPremPoints, onPremEvents }
 }
 
 /**

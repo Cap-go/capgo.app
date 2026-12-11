@@ -5,6 +5,7 @@ import {
   resetAnalyticsWriteDedupForTests,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts'
 import {
+  APP_LOG_DEBUG_FETCH_CLAIM_MS,
   APP_LOG_DEBUG_LEASE_TTL_MS,
   APP_LOG_DEBUG_POLL_INTERVAL_MS,
   APP_LOG_DEBUG_REFRESH_INTERVAL_MS,
@@ -476,5 +477,99 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(r2.put).toHaveBeenCalledTimes(1)
     expect(await isAppLogDebugDevice(context, 'com.example.app', '550e8400-e29b-41d4-a716-446655440000')).toBe(true)
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('never shares R2 fetch promises across concurrent requests while still coalescing within one request', async () => {
+    const r2 = createMemoryR2Bucket()
+    const appId = 'com.example.app'
+    const deviceA = '550e8400-e29b-41d4-a716-446655440010'
+    const deviceB = '550e8400-e29b-41d4-a716-446655440011'
+    const t0 = 1_700_000_000_000
+
+    // Seed initial remote lease for deviceA and warm the isolate snapshot.
+    await markAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket }), appId, deviceA, t0)
+    resetAppLogDebugLeaseForTests()
+
+    const reqWarm = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+    reqWarm.req.raw = new Request('https://plugin.eu.capgo.app/updates', { method: 'POST' })
+    expect(await isAppLogDebugDevice(reqWarm, appId, deviceA, t0 + 1_000)).toBe(true)
+
+    // Write deviceB directly to R2 so the next refresh will pick it up.
+    const stored = JSON.parse(r2.store.get(APP_LOG_DEBUG_STORAGE_KEY)!.value) as { v: 1, leases: Record<string, number> }
+    stored.leases[appLogDebugDeviceKey(appId, deviceB)!] = t0 + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS
+    r2.store.set(APP_LOG_DEBUG_STORAGE_KEY, { value: JSON.stringify(stored), etag: 'etag-device-b' })
+
+    // Advance past the 10s poll interval and stall Request A's R2 fetch (simulating
+    // a request that ends before its promise settles under workerd's
+    // handle_cross_request_promise_resolution flag).
+    const tStale = t0 + APP_LOG_DEBUG_POLL_INTERVAL_MS + 2_000
+    let resolveStalledGet!: (value: unknown) => void
+    const stalledGet = vi.fn(() => new Promise(resolve => { resolveStalledGet = resolve }))
+    const reqA = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: { get: stalledGet, put: r2.put } })
+    reqA.req.raw = new Request('https://plugin.eu.capgo.app/updates', { method: 'POST' })
+
+    const reqB = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+    reqB.req.raw = new Request('https://plugin.eu.capgo.app/updates', { method: 'POST' })
+
+    const getCallsBefore = r2.get.mock.calls.length
+    const reqAPromise = isAppLogDebugDevice(reqA, appId, deviceA, tStale)
+
+    // Request B must resolve immediately from the cached snapshot without
+    // awaiting Request A's promise or triggering a duplicate R2 GET.
+    expect(await isAppLogDebugDevice(reqB, appId, deviceA, tStale + 10)).toBe(true)
+    expect(stalledGet).toHaveBeenCalledTimes(1)
+    expect(r2.get.mock.calls.length).toBe(getCallsBefore)
+
+    // Once the claim window expires (even if Request A's fetch never settled),
+    // Request C reclaims the refresh and loads deviceB from R2, coalescing
+    // concurrent checks inside Request C itself to a single R2 GET.
+    const reqC = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+    reqC.req.raw = new Request('https://plugin.eu.capgo.app/updates', { method: 'POST' })
+    const tAfterClaim = tStale + APP_LOG_DEBUG_FETCH_CLAIM_MS + 1
+    const [reqCDeviceB, reqCUnknown] = await Promise.all([
+      isAppLogDebugDevice(reqC, appId, deviceB, tAfterClaim),
+      isAppLogDebugDevice(reqC, appId, '550e8400-e29b-41d4-a716-446655440099', tAfterClaim),
+    ])
+    expect(reqCDeviceB).toBe(true)
+    expect(reqCUnknown).toBe(false)
+    expect(r2.get.mock.calls.length).toBe(getCallsBefore + 1)
+
+    // Unblock Request A's deferred promise late and verify it cannot clobber Request C's newer snapshot.
+    resolveStalledGet(null)
+    await reqAPromise
+    const reqD = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+    reqD.req.raw = new Request('https://plugin.eu.capgo.app/updates', { method: 'POST' })
+    expect(await isAppLogDebugDevice(reqD, appId, deviceB, tAfterClaim + 100)).toBe(true)
+    expect(r2.get.mock.calls.length).toBe(getCallsBefore + 1)
+  })
+
+  it('does not chain markAppLogDebugDevice writes across independent requests', async () => {
+    const r2 = createMemoryR2Bucket()
+    const appId = 'com.example.app'
+    const deviceA = '550e8400-e29b-41d4-a716-446655440020'
+    const deviceB = '550e8400-e29b-41d4-a716-446655440021'
+    const t0 = 1_700_000_000_000
+
+    let resolveStalledWriteRead!: (value: unknown) => void
+    const stalledBucket = {
+      get: vi.fn(() => new Promise(resolve => { resolveStalledWriteRead = resolve })),
+      put: vi.fn(),
+    } as any
+
+    const reqA = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: stalledBucket })
+    const reqB = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+
+    const writeAPromise = markAppLogDebugDevice(reqA, appId, deviceA, t0)
+
+    // Request B must commit independently without awaiting Request A's pending write.
+    await markAppLogDebugDevice(reqB, appId, deviceB, t0 + 10)
+    expect(r2.put).toHaveBeenCalledTimes(1)
+
+    resetAppLogDebugLeaseForTests()
+    const pluginContext = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+    expect(await isAppLogDebugDevice(pluginContext, appId, deviceB, t0 + 1_000)).toBe(true)
+
+    resolveStalledWriteRead(null)
+    await writeAPromise
   })
 })
