@@ -37,7 +37,8 @@ app.post('/', async (c) => {
     return simpleRateLimit({ reason: 'doc_feedback_rate_limit' })
 
   try {
-    const ack = await submitAgentDocFeedback(c, parsed.data, identity, 'cli')
+    const source = c.req.header('x-cli-command') === 'mcp' ? 'mcp' : 'cli'
+    const ack = await submitAgentDocFeedback(c, parsed.data, identity, source)
     return c.json({ id: ack.id, deduplicated: ack.deduplicated, repeatCount: ack.repeatCount })
   }
   catch (error) {

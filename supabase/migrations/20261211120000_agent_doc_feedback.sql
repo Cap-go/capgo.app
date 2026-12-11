@@ -21,7 +21,7 @@ CREATE TABLE "public"."agent_doc_feedback" (
   CONSTRAINT "agent_doc_feedback_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "agent_doc_feedback_kind_check" CHECK ("kind" IN ('question', 'frustration', 'bug', 'suggestion')),
   CONSTRAINT "agent_doc_feedback_source_check" CHECK ("source" IN ('mcp', 'cli')),
-  CONSTRAINT "agent_doc_feedback_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE SET NULL,
+  CONSTRAINT "agent_doc_feedback_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL,
   CONSTRAINT "agent_doc_feedback_org_id_fkey" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE SET NULL,
   CONSTRAINT "agent_doc_feedback_apikey_id_fkey" FOREIGN KEY ("apikey_id") REFERENCES "public"."apikeys"("id") ON DELETE SET NULL
 );

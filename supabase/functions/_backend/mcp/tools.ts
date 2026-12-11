@@ -4,11 +4,6 @@ import { z } from 'zod'
 import { getBuildStatus } from '../public/build/status.ts'
 import { MAX_MEMBERS_PAGE_SIZE } from '../public/organization/members/get.ts'
 import type { Database } from '../utils/supabase.types.ts'
-import {
-  docFeedbackInputSchema,
-  isDocFeedbackRateLimited,
-  submitAgentDocFeedback,
-} from '../utils/doc_agent_feedback.ts'
 import { DOCS_SEARCH_MAX_RESULTS, searchCapgoDocs } from '../utils/docs_search.ts'
 import { isStatisticsRangeTooLarge, MAX_STATISTICS_RANGE_DAYS } from '../utils/statistics_range.ts'
 import { MCP_EVENT_CATALOG, MCP_EVENT_NAMES, unsubscribeMcpEvent, upsertMcpEventSubscription } from '../utils/mcp_events.ts'
@@ -2143,13 +2138,13 @@ const docsTools: McpTool[] = [
       }
     },
   },
-  {
+  apiTool({
     name: 'capgo_submit_doc_feedback',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_submit_doc_feedback,
     title: 'Submit Capgo doc feedback',
     description: 'Send a question, frustration, bug report or suggestion about a Capgo documentation page while implementing against it. '
       + 'Capgo uses these reports to improve the docs. Ask the user before submitting if the note could contain secrets or private details.',
-    inputSchema: z.object({
+    input: {
       page: z.string().trim().min(1).max(2048).describe('Documentation page URL or /docs/... path on capgo.app.'),
       kind: z.enum(['question', 'frustration', 'bug', 'suggestion']).describe('What kind of feedback this is.'),
       message: z.string().trim().min(1).max(4000).describe('The technical note for the docs team. Do not include API keys, tokens, JWTs, passwords or customer emails.'),
@@ -2157,36 +2152,10 @@ const docsTools: McpTool[] = [
       orgId: z.string().uuid().optional().describe('Optional organization id when the feedback is org-specific.'),
       cliVersion: z.string().trim().max(64).optional().describe('Optional @capgo/cli version string.'),
       sdkVersion: z.string().trim().max(64).optional().describe('Optional Capacitor or plugin version involved.'),
-    }) as unknown as z.ZodObject<z.ZodRawShape>,
-    annotations: { title: 'Submit Capgo doc feedback', ...WRITE, openWorldHint: true },
-    run: async (input, ctx) => {
-      const parsed = docFeedbackInputSchema.safeParse(input)
-      if (!parsed.success)
-        return textResult({ error: 'invalid_params', message: 'Invalid doc feedback arguments.' }, true)
-      if (!ctx.hono)
-        return textResult({ error: 'hosted_only', message: 'Use npx @capgo/cli@latest docs feedback on the local MCP server.' }, true)
-      const identity = {
-        userId: ctx.caller.userId,
-        orgId: null,
-        apikeyId: ctx.caller.apikeyId,
-      }
-      if (await isDocFeedbackRateLimited(ctx.hono, identity))
-        return textResult({ error: 'rate_limited', message: 'Too many doc feedback submissions. Wait and retry later.' }, true)
-      try {
-        const ack = await submitAgentDocFeedback(ctx.hono, parsed.data, identity, 'mcp')
-        const payload = { id: ack.id, deduplicated: ack.deduplicated, repeatCount: ack.repeatCount }
-        return { ...textResult(payload), structuredContent: payload }
-      }
-      catch (error) {
-        const code = error instanceof Error ? error.message : 'submit_failed'
-        if (code === 'invalid_doc_page' || code === 'invalid_doc_page_host' || code === 'invalid_doc_page_path')
-          return textResult({ error: code, message: 'page must be a capgo.app/docs URL or path.' }, true)
-        if (code === 'empty_message')
-          return textResult({ error: code, message: 'message is empty after scrubbing secrets.' }, true)
-        return textResult({ error: 'submit_failed', message: 'Could not store doc feedback.' }, true)
-      }
     },
-  },
+    annotations: { ...WRITE, openWorldHint: true },
+    request: input => ({ method: 'POST', path: '/private/docs/feedback', body: compact(input) }),
+  }),
 ]
 
 // ---------------------------------------------------------------------------

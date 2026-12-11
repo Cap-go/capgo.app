@@ -4,7 +4,7 @@
  */
 export function buildServerInstructions(opts: { onboardingEnabled: boolean, liveUpdateEnabled: boolean }): string {
   const base
-    = 'Capgo MCP: apps, bundles, channels, Observe (capgo_observe, summary first), '
+    = 'Capgo MCP: apps, bundles, channels, Observe (capgo_observe), '
     + 'builds, docs (capgo_search_docs, capgo_submit_doc_feedback), skills (capgo_list_skills, capgo_get_skill). capgo_login if needed. '
     + 'App tools accept projectDir or cwd: the absolute app path; or use capgo_set_project_dir. Check @capacitor/core. MCP Events: https://api.capgo.app/mcp/.'
 

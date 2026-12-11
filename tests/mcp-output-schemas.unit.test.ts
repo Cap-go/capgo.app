@@ -427,7 +427,7 @@ const payloads = {
   capgo_list_skills: { skills: listSkills(), library: listLibrarySkills() },
   capgo_get_skill: { skill: getSkill(uri), contents: [readSkillResource(uri)] },
   capgo_search_docs: { results: [docsPage] },
-  capgo_submit_doc_feedback: { id: '11111111-1111-4111-8111-111111111111', deduplicated: false, repeatCount: 1 },
+  capgo_submit_doc_feedback: { data: { id: '11111111-1111-4111-8111-111111111111', deduplicated: false, repeatCount: 1 } },
   capgo_start_simulator: {
     id: '11111111-1111-4111-8111-111111111111',
     url: 'https://ios-emulator.capgo.app/s/11111111-1111-4111-8111-111111111111/',

@@ -71,32 +71,32 @@ describe('doc agent feedback helpers', () => {
 })
 
 describe('capgo_submit_doc_feedback tool', () => {
-  it.concurrent('stores feedback and returns structured ack', async () => {
-    pgQuery.mockImplementation(async (text: string) => {
-      if (text.includes('pg_advisory'))
-        return { rows: [] }
-      if (text.includes('SELECT "id"'))
-        return { rows: [] }
-      if (text.includes('INSERT'))
-        return { rows: [{ id: '11111111-1111-4111-8111-111111111111' }] }
-      return { rows: [] }
-    })
+  it.concurrent('relays feedback through the private docs API', async () => {
     const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_submit_doc_feedback')!
-    const { Context } = await import('hono')
+    let apiPath = ''
     const result = await tool.run({
       page: '/docs/cli/reference/mcp/',
       kind: 'question',
       message: 'Where is the OAuth callback URL documented?',
     }, {
       caller: { userId: 'user-1', apikeyId: 9, apikeyName: 'k', apikeyExpiresAt: null },
-      call: async () => ({ ok: true, status: 200, data: {} }),
-      hono: new Context(new Request('https://api.capgo.app/mcp')),
+      call: async (request) => {
+        apiPath = request.path
+        return {
+          ok: true,
+          status: 200,
+          data: { id: '11111111-1111-4111-8111-111111111111', deduplicated: false, repeatCount: 1 },
+        }
+      },
     })
+    expect(apiPath).toBe('/private/docs/feedback')
     expect(result.isError).toBeFalsy()
     expect(result.structuredContent).toEqual({
-      id: '11111111-1111-4111-8111-111111111111',
-      deduplicated: false,
-      repeatCount: 1,
+      data: {
+        id: '11111111-1111-4111-8111-111111111111',
+        deduplicated: false,
+        repeatCount: 1,
+      },
     })
   })
 })
