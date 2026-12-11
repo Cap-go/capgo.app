@@ -441,7 +441,8 @@ describe('product rules round 8 frontend regressions', () => {
     vm.open({ id: 'prov-1', domain: 'example.com', role_mapping: null })
     await flushUi()
 
-    expect(document.querySelector('[data-test="sso-role-mapping-targets-error"]')).not.toBeNull()
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-data'])
+    expect(document.querySelector('[data-test="sso-role-mapping-targets-retry"]')).not.toBeNull()
 
     // Edit attribute to a non-default attribute with empty value and attempt save
     const attrInput = document.querySelector('#sso-rule-attribute-0') as HTMLInputElement

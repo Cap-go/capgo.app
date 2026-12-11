@@ -5,6 +5,7 @@ import { toast } from 'vue-sonner'
 import IconPlus from '~icons/heroicons/plus'
 import IconTrash from '~icons/heroicons/trash'
 import IconXMark from '~icons/heroicons/x-mark'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { getRbacRoleI18nKey } from '~/stores/organization'
@@ -81,6 +82,7 @@ async function loadTargets() {
     if (appsResult.error || groupsResult.error) {
       console.error('Failed to load SSO role mapping targets:', appsResult.error ?? groupsResult.error)
       targetsError.value = true
+      toast.error(t('error-loading-data'))
       return
     }
     apps.value = (appsResult.data ?? []).filter((app): app is { id: string, name: string | null, app_id: string } => app.id !== null)
@@ -91,6 +93,7 @@ async function loadTargets() {
       return
     console.error('Failed to load SSO role mapping targets:', error)
     targetsError.value = true
+    toast.error(t('error-loading-data'))
   }
   finally {
     if (requestId === targetsRequestId)
@@ -223,25 +226,23 @@ defineExpose({ open })
 <template>
   <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === DIALOG_ID" defer to="#dialog-v2-content">
     <div class="space-y-6">
-      <div
-        v-if="targetsError"
-        class="flex items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-300"
-        role="alert"
-        data-test="sso-role-mapping-targets-error"
-      >
-        <span>{{ t('error-loading-data') }}</span>
-        <button type="button" class="d-btn d-btn-xs d-btn-outline" data-test="sso-role-mapping-targets-retry" @click="loadTargets">
-          {{ t('retry') }}
-        </button>
-      </div>
-
       <fieldset class="space-y-3">
         <legend class="text-sm font-medium text-slate-700 dark:text-slate-200">
           {{ t('sso-role-mapping-rules') }}
         </legend>
-        <p class="text-xs leading-5 text-slate-500 dark:text-slate-400">
-          {{ t('sso-role-mapping-attribute-help') }}
-        </p>
+        <div class="flex items-center justify-between gap-3">
+          <p class="text-xs leading-5 text-slate-500 dark:text-slate-400">
+            {{ t('sso-role-mapping-attribute-help') }}
+          </p>
+          <RefreshButton
+            v-if="targetsError"
+            size="sm"
+            :loading="targetsLoading"
+            :label="t('retry')"
+            data-test="sso-role-mapping-targets-retry"
+            @click="loadTargets"
+          />
+        </div>
         <datalist id="sso-role-attribute-suggestions">
           <option v-for="suggestion in attributeSuggestions" :key="suggestion" :value="suggestion" />
         </datalist>

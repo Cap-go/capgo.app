@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import EmptyState from '~/components/EmptyState.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { useConsole } from '~/services/console'
 import { getRbacRoleI18nKey } from '~/stores/organization'
 
@@ -357,17 +359,22 @@ watch(
       {{ t('loading') }}...
     </div>
 
-    <div
+    <EmptyState
       v-else-if="channelOverridesError"
-      class="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-300"
-      role="alert"
+      compact
+      :title="t('error-loading-channel-permissions')"
       data-test="channel-permissions-error"
     >
-      <span>{{ t('error-loading-channel-permissions') }}</span>
-      <button type="button" class="d-btn d-btn-sm d-btn-outline" data-test="channel-permissions-retry" @click="loadChannelPermissions">
-        {{ t('retry') }}
-      </button>
-    </div>
+      <template #action>
+        <RefreshButton
+          size="sm"
+          :loading="channelOverridesLoading"
+          :label="t('retry')"
+          data-test="channel-permissions-retry"
+          @click="loadChannelPermissions"
+        />
+      </template>
+    </EmptyState>
 
     <div v-else-if="filteredChannels.length === 0" class="py-6 text-sm text-gray-500" data-test="channel-permissions-empty">
       {{ channels.length > 0 ? t('no-results') : t('channel-permissions-empty') }}
