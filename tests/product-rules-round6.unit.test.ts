@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   awaitInitialLoad: vi.fn(async () => undefined),
   canPrepareAgentKey: vi.fn(async () => false),
+  checkAgentKeyAvailability: vi.fn(async () => 'denied' as 'available' | 'denied' | 'error'),
   fetchSecurityUpdatesFeed: vi.fn(),
 }))
 
@@ -54,6 +55,7 @@ vi.mock('~/services/console', () => ({
 
 vi.mock('~/services/aiAgentKey', () => ({
   canPrepareAgentKey: mocks.canPrepareAgentKey,
+  checkAgentKeyAvailability: mocks.checkAgentKeyAvailability,
 }))
 
 vi.mock('~/services/securityUpdates', () => ({
@@ -139,8 +141,15 @@ vi.mock('~/components/dashboard/AddAppSetupChoice.vue', () => ({
 }))
 vi.mock('~/components/dashboard/AppOnboardingFlow.vue', () => ({
   default: defineComponent({
-    props: { onboarding: Boolean },
-    setup: props => () => h('div', { 'data-test': 'app-onboarding', 'data-onboarding': String(props.onboarding) }),
+    props: {
+      onboarding: Boolean,
+      orgApiKeyAccess: String,
+    },
+    setup: props => () => h('div', {
+      'data-test': 'app-onboarding',
+      'data-onboarding': String(props.onboarding),
+      'data-org-api-key-access': props.orgApiKeyAccess ?? '',
+    }),
   }),
 }))
 vi.mock('~/components/security/SecurityAdvisoryMatchCard.vue', () => ({
@@ -426,9 +435,19 @@ describe('product rules round 6 frontend guards', () => {
     routeState.name = '/app/new'
     routeState.path = '/app/new'
     routeState.params = {}
+    mocks.checkAgentKeyAvailability.mockResolvedValueOnce('error')
     const { container: appNewContainer } = mountComponent(AppNewPage)
     await vi.waitFor(() => {
-      expect(appNewContainer.querySelector('[data-test="app-onboarding"]')?.getAttribute('data-onboarding')).toBe('false')
+      const el = appNewContainer.querySelector('[data-test="app-onboarding"]')
+      expect(el?.getAttribute('data-onboarding')).toBe('false')
+      expect(el?.getAttribute('data-org-api-key-access')).toBe('error')
+    })
+
+    mocks.checkAgentKeyAvailability.mockResolvedValueOnce('denied')
+    const { container: deniedAppNewContainer } = mountComponent(AppNewPage)
+    await vi.waitFor(() => {
+      const el = deniedAppNewContainer.querySelector('[data-test="app-onboarding"]')
+      expect(el?.getAttribute('data-org-api-key-access')).toBe('denied')
     })
   })
 
