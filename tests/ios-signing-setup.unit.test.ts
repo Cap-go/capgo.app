@@ -158,7 +158,7 @@ const { keystoreSha256FromStored, setupAndroidSigning } = await import('../supab
 const { deleteCodeSync, getCodeSync, openCodeSyncToken, putCodeSync, terminalGitSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
 const { createInstallLink } = await import('../supabase/functions/_backend/public/build/install.ts')
 const { iosRegistrationCallback, iosRegistrationDone } = await import('../supabase/functions/_backend/public/build/ios_devices.ts')
-const { setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
+const { listRemoteIosApps, setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
 
 const envMap: Record<string, string> = {
   BUILD_CREDENTIALS_ENCRYPTION_KEY: 'new-key-0123456789abcdef0123456789abcdef',
@@ -903,6 +903,75 @@ describe('iOS registration done page & failed-device signing setup', () => {
     expect(result.registered_devices).toBe(1)
     expect(result.failed_devices).toHaveLength(1)
     expect(result.failed_devices[0]?.name).toBe('Bad iPhone')
+  })
+
+  it('listRemoteIosApps returns paginated ASC apps and bundle IDs without exposing the stored .p8 key', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    const requestedUrls: string[] = []
+    const fetchMock = async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      if (url === 'https://api.appstoreconnect.apple.com/v1/apps?limit=200') {
+        return Response.json({
+          data: [{ id: '1', attributes: { name: 'Demo One', bundleId: 'com.example.one', sku: 'SKU1' } }],
+          links: { next: 'https://api.appstoreconnect.apple.com/v1/apps?limit=200&cursor=p2' },
+        })
+      }
+      if (url === 'https://api.appstoreconnect.apple.com/v1/apps?limit=200&cursor=p2') {
+        return Response.json({
+          data: [{ id: '2', attributes: { name: 'Demo Two', bundleId: 'com.example.two', sku: 'SKU2' } }],
+          // Non-ASC host must be ignored for SSRF safety.
+          links: { next: 'https://evil.example.test/v1/apps?cursor=p3' },
+        })
+      }
+      if (url === 'https://api.appstoreconnect.apple.com/v1/bundleIds?limit=200') {
+        return Response.json({
+          data: [
+            { id: 'B1', attributes: { identifier: 'com.example.one' } },
+            { id: 'B2', attributes: { identifier: 'com.example.two' } },
+          ],
+        })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    const res = await listRemoteIosApps(c, { appId: 'com.example.app', fetchImpl: fetchMock })
+    expect(res).toEqual({
+      app_id: 'com.example.app',
+      apps: [
+        { id: '1', name: 'Demo One', bundleId: 'com.example.one', sku: 'SKU1' },
+        { id: '2', name: 'Demo Two', bundleId: 'com.example.two', sku: 'SKU2' },
+      ],
+      bundle_ids: ['com.example.one', 'com.example.two'],
+    })
+    expect(requestedUrls.some(u => u.includes('evil.example.test'))).toBe(false)
+    expect(JSON.stringify(res)).not.toContain('BEGIN PRIVATE KEY')
+  })
+
+  it('listRemoteIosApps returns 409 when no App Store Connect API key is stored', async () => {
+    await expect(listRemoteIosApps(c, { appId: 'com.example.app' })).rejects.toMatchObject({
+      status: 409,
+      cause: { error: 'missing_app_store_connect_key' },
+    })
+  })
+
+  it('listRemoteIosApps maps Apple 401 responses to 403 app_store_connect_unauthorized', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    const fetchMock = async () => Response.json({ errors: [{ title: 'NOT_AUTHORIZED', detail: 'Invalid key' }] }, { status: 401 })
+    await expect(listRemoteIosApps(c, { appId: 'com.example.app', fetchImpl: fetchMock })).rejects.toMatchObject({
+      status: 403,
+      cause: { error: 'app_store_connect_unauthorized' },
+    })
   })
 })
 

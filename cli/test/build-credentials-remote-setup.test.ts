@@ -2,13 +2,14 @@ import type { RemoteCredentialsStatus } from '../src/build/credentials-remote'
 import { afterEach, describe, expect, it } from 'bun:test'
 import React from 'react'
 import {
+  fetchRemoteIosApps,
   inspectRemoteIosCredentials,
   lookupRemoteIosCredentials,
   parseRemoteIosDistribution,
   setupRemoteAndroidSigning,
   setupRemoteIosSigning,
 } from '../src/build/credentials-remote'
-import { iosViewForStep } from '../src/build/onboarding/ios/flow'
+import { iosViewForStep, runIosEffect } from '../src/build/onboarding/ios/flow'
 import { getPhaseLabel, STEP_PROGRESS } from '../src/build/onboarding/types'
 import { routeFreshIosEntryStep } from '../src/build/onboarding/ui/setup-method-route'
 import { RemoteCredentialsSelectStep, SettingUpRemoteSigningStep } from '../src/build/onboarding/ui/steps/ios-credentials'
@@ -246,6 +247,33 @@ describe('lookupRemoteIosCredentials and setupRemote*Signing', () => {
     expect(parseRemoteIosDistribution('ad_hoc')).toBe('ad_hoc')
     expect(() => parseRemoteIosDistribution('unsigned')).toThrow(/--distribution must be app_store or ad_hoc/)
   })
+
+  it('fetchRemoteIosApps queries GET /build/ios/apps with encoded app_id', async () => {
+    let capturedUrl = ''
+    let capturedMethod = ''
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/build/ios/apps')) {
+        capturedUrl = url
+        capturedMethod = init?.method ?? 'GET'
+        return new Response(JSON.stringify({
+          app_id: 'com.example.app',
+          apps: [{ id: 'A1', name: 'Example', bundleId: 'com.example.app', sku: 'SKU1' }],
+          bundle_ids: ['com.example.app'],
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof fetch
+
+    const res = await fetchRemoteIosApps('com.example.app', {
+      apikey: 'test-api-key',
+      apiHost: 'https://api.example.test',
+    })
+    expect(capturedMethod).toBe('GET')
+    expect(capturedUrl).toBe('https://api.example.test/build/ios/apps?app_id=com.example.app')
+    expect(res.apps).toEqual([{ id: 'A1', name: 'Example', bundleId: 'com.example.app', sku: 'SKU1' }])
+    expect(res.bundle_ids).toEqual(['com.example.app'])
+  })
 })
 
 describe('iOS onboarding remote credentials routing, view, and frame-fit', () => {
@@ -311,5 +339,44 @@ describe('iOS onboarding remote credentials routing, view, and frame-fit', () =>
       expect(frameRows(spinnerEl, cols)).toBeLessThanOrEqual(BODY_BUDGET_ROWS)
       expect(renderFrameText(spinnerEl, cols)).toContain('Creating iOS certificate and provisioning profile on Capgo')
     }
+  })
+
+  it('runs verify-app gate before setting-up-remote-signing when using the saved Capgo key', async () => {
+    const progress = {
+      platform: 'ios' as const,
+      appId: 'com.example.app',
+      startedAt: '2026-12-10T00:00:00.000Z',
+      completedSteps: {},
+    }
+    const detectBundleIds = () => ({
+      pbxproj: { value: 'com.example.app', source: 'pbxproj' as const },
+      capacitor: { value: 'com.example.app', source: 'capacitor' as const },
+      recommended: { value: 'com.example.app', source: 'pbxproj' as const },
+      releaseResolved: true,
+      debugReleaseDiffer: false,
+      allSourcesAgree: true,
+    })
+
+    // Missing ASC app must park on verify-app (create-app gate) instead of jumping to remote signing.
+    const missingRes = await runIosEffect('verify-app', progress, {
+      appId: 'com.example.app',
+      listApps: async () => [],
+      listBundleIds: async () => ['com.example.app'],
+      detectBundleIds,
+      carried: { pendingVerifyNext: 'setting-up-remote-signing' },
+    })
+    expect(missingRes.next).toBe('verify-app')
+    expect(missingRes.transient?.verifyPath).toBe('create-app')
+
+    // Exact ASC app match routes directly to setting-up-remote-signing.
+    const matchRes = await runIosEffect('verify-app', progress, {
+      appId: 'com.example.app',
+      listApps: async () => [{ id: '1', name: 'Example', bundleId: 'com.example.app', sku: 'SKU' }],
+      listBundleIds: async () => ['com.example.app'],
+      detectBundleIds,
+      carried: { pendingVerifyNext: 'setting-up-remote-signing' },
+    })
+    expect(matchRes.next).toBe('setting-up-remote-signing')
+    expect(matchRes.progress.iosBundleIdOverride).toBe('com.example.app')
   })
 })

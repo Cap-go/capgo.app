@@ -39,8 +39,8 @@ import { redactSecrets } from '../../../support/redact.js'
 import { uploadSupportLogs } from '../../../support/support-upload.js'
 import { offerSupportUploadBeforeAi } from '../../../support/support-upload-prompt.js'
 import { findBuildCommandForProjectType, findProjectType, findSavedKeySilent, getOrganizationId, getPackageScripts, getPMAndCommand } from '../../../utils.js'
-import type { RemoteIosCredentialsInfo } from '../../credentials-remote.js'
-import { lookupRemoteIosCredentials, setupRemoteIosSigning } from '../../credentials-remote.js'
+import type { RemoteIosAppsResult, RemoteIosCredentialsInfo } from '../../credentials-remote.js'
+import { fetchRemoteIosApps, lookupRemoteIosCredentials, setupRemoteIosSigning } from '../../credentials-remote.js'
 import { loadSavedCredentials, updateSavedCredentials } from '../../credentials.js'
 import { writeReleaseBundleId } from '../../pbxproj-parser.js'
 import { handleCustomMsg } from '../../qr.js'
@@ -546,6 +546,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   const [certToRevoke, setCertToRevoke] = useState<string | null>(null)
   const [remoteIosCredentials, setRemoteIosCredentials] = useState<RemoteIosCredentialsInfo | null>(null)
   const useStoredCredentialsForBuildRef = useRef(false)
+  const remoteVerifyModeRef = useRef(false)
   const pickerOpenedRef = useRef(false)
   const exitRequestedRef = useRef(false)
   // overwriteConfirmedRef removed — credential check happens at start now
@@ -1161,20 +1162,37 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         startedAt: new Date().toISOString(),
         completedSteps: {},
       }
+      const useRemoteVerify = remoteVerifyModeRef.current
+      let remoteAppsPromise: Promise<RemoteIosAppsResult> | null = null
+      const loadRemoteApps = (): Promise<RemoteIosAppsResult> => {
+        if (!remoteAppsPromise) {
+          const resolvedKey = resolvedApiKeyRef.current ?? apikey ?? findSavedKeySilent()
+          if (!resolvedKey)
+            return Promise.reject(new Error('No Capgo API key available.'))
+          remoteAppsPromise = fetchRemoteIosApps(appId, { apikey: resolvedKey, apiHost })
+        }
+        return remoteAppsPromise
+      }
       const result = await runIosEffect('verify-app', current, {
         appId,
-        listApps: async () => listApps(await getFreshToken()),
-        listBundleIds: async () => listBundleIds(await getFreshToken()),
+        listApps: useRemoteVerify
+          ? async () => (await loadRemoteApps()).apps
+          : async () => listApps(await getFreshToken()),
+        listBundleIds: useRemoteVerify
+          ? async () => (await loadRemoteApps()).bundle_ids
+          : async () => listBundleIds(await getFreshToken()),
         detectBundleIds: () => detectIosBundleIds({ cwd: process.cwd(), iosDir, capacitorAppId: iosBundleIdInitial }),
         writeReleaseBundleId: (fromId, toId) => {
           const r = writeReleaseBundleId(process.cwd(), iosDir, fromId, toId)
           autoFixChanged = r.changed
           return r
         },
-        ensureBundleId: async (bundleId) => { await ensureBundleId(await getFreshToken(), bundleId) },
+        ensureBundleId: useRemoteVerify
+          ? undefined
+          : async (bundleId) => { await ensureBundleId(await getFreshToken(), bundleId) },
         openExternal: async (url) => { await open(url) },
         loadProgress,
-        saveProgress,
+        saveProgress: useRemoteVerify ? undefined : saveProgress,
         carried: iosCarriedRef.current,
         onLog: (message, color) => addLog(message, color),
       })
@@ -1215,7 +1233,13 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         trackVerifyEvent('iOS App Verify Gate Blocked', { attempt: attemptAfter, path: gatePath })
       if (result.next && result.next !== 'verify-app' && result.next !== 'error') {
         trackVerifyEvent('iOS App Verify Passed', { attempts: preAttempt, path: gatePath })
-        setStep(result.next)
+        // If stored credentials were already marked ready and the user updated the local
+        // Release bundle ID to match an existing ASC app, ensure Capgo generates a profile
+        // for the updated bundle ID before offering the first build.
+        const nextStep = remoteVerifyModeRef.current && (action === 'autofix' || action === 'continue') && result.next === 'ask-build'
+          ? 'setting-up-remote-signing'
+          : result.next
+        setStep(nextStep)
       }
     }
     catch (err) {
@@ -1417,6 +1441,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // stale gate state (pendingVerifyNext is EPHEMERAL: a fresh pass falls
     // back to creating-certificate).
     verifyShownRef.current = false
+    remoteVerifyModeRef.current = false
     iosCarriedRef.current = {
       ...iosCarriedRef.current,
       pendingVerifyNext: undefined,
@@ -1794,7 +1819,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
       ;(async () => {
         try {
           const detected = detectIosBundleIds({ cwd: process.cwd(), iosDir, capacitorAppId: iosBundleIdInitial })
-          const targetBundleId = detected.recommended.value || iosBundleIdInitial || appId
+          const targetBundleId = detected.recommended.value || iosBundleId || iosBundleIdInitial || appId
           const resolvedKey = resolvedApiKeyRef.current ?? apikey ?? findSavedKeySilent()
           if (!resolvedKey)
             throw new Error('No Capgo API key available. Run `capgo login` and try again.')
@@ -2282,6 +2307,20 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
       return
 
     let cancelled = false
+    const remoteVerifyAbort = new AbortController()
+    if (step === 'verifying-key')
+      remoteVerifyModeRef.current = false
+    const useRemoteVerify = step === 'verify-app' && remoteVerifyModeRef.current
+    let remoteAppsPromise: Promise<RemoteIosAppsResult> | null = null
+    const loadRemoteApps = (): Promise<RemoteIosAppsResult> => {
+      if (!remoteAppsPromise) {
+        const resolvedKey = resolvedApiKeyRef.current ?? apikey ?? findSavedKeySilent()
+        if (!resolvedKey)
+          return Promise.reject(new Error('No Capgo API key available.'))
+        remoteAppsPromise = fetchRemoteIosApps(appId, { apikey: resolvedKey, apiHost }, remoteVerifyAbort.signal)
+      }
+      return remoteAppsPromise
+    }
 
     void (async () => {
       // getFreshToken (the component's existing ASC JWT builder) adapts the raw
@@ -2322,13 +2361,19 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         listCertificates: async () => listDistributionCerts(await getFreshToken(), { types: ['DISTRIBUTION'] }),
 
         // ── verify-app (remote App Store verification, PR #2397) ──
-        listApps: async () => listApps(await getFreshToken()),
-        listBundleIds: async () => listBundleIds(await getFreshToken()),
+        listApps: useRemoteVerify
+          ? async () => (await loadRemoteApps()).apps
+          : async () => listApps(await getFreshToken()),
+        listBundleIds: useRemoteVerify
+          ? async () => (await loadRemoteApps()).bundle_ids
+          : async () => listBundleIds(await getFreshToken()),
         // FRESH detection per check — bypasses the component-level `detectedIds`
         // memo so the Release id reflects any edit since the wizard started.
         detectBundleIds: () => detectIosBundleIds({ cwd: process.cwd(), iosDir, capacitorAppId: iosBundleIdInitial }),
         writeReleaseBundleId: (fromId, toId) => writeReleaseBundleId(process.cwd(), iosDir, fromId, toId),
-        ensureBundleId: async (bundleId) => { await ensureBundleId(await getFreshToken(), bundleId) },
+        ensureBundleId: useRemoteVerify
+          ? undefined
+          : async (bundleId) => { await ensureBundleId(await getFreshToken(), bundleId) },
         openExternal: async (url) => { await open(url) },
 
         // ── csr (shape-adapted) ──
@@ -2347,7 +2392,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
 
         // ── persistence ──
         loadProgress,
-        saveProgress,
+        saveProgress: useRemoteVerify ? undefined : saveProgress,
 
         // ── carried transient (driver-held) — merged with the cert-limit /
         // duplicate-profile selections the bespoke choice handlers stash in React
@@ -2567,6 +2612,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
 
     return () => {
       cancelled = true
+      remoteVerifyAbort.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step])
@@ -3604,8 +3650,34 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
             missing={remoteIosCredentials?.missing ?? []}
             dense={dense}
             onChange={async (value) => {
+              const enterRemoteVerifyApp = (nextStep: 'setting-up-remote-signing' | 'ask-build') => {
+                remoteVerifyModeRef.current = true
+                verifyShownRef.current = false
+                setVerifyApps([])
+                setVerifyRegisteredIds([])
+                setVerifyReleaseBundleId('')
+                setVerifyDebugBundleId('')
+                setVerifyPath(null)
+                setVerifyChosenApp(null)
+                setVerifyAttempt(0)
+                setVerifyAskReopen(false)
+                iosCarriedRef.current = {
+                  ...iosCarriedRef.current,
+                  pendingVerifyNext: nextStep,
+                  verifyAction: undefined,
+                  verifyApps: undefined,
+                  verifyRegisteredIds: undefined,
+                  verifyPath: undefined,
+                  verifyChosenApp: undefined,
+                  verifyAttempt: undefined,
+                  verifyAskReopen: undefined,
+                  verifyReleaseBundleId: undefined,
+                  verifyDebugBundleId: undefined,
+                }
+                setStep('verify-app')
+              }
               if (value === 'setup-remote') {
-                setStep('setting-up-remote-signing')
+                enterRemoteVerifyApp('setting-up-remote-signing')
               }
               else if (value === 'use-ready') {
                 useStoredCredentialsForBuildRef.current = true
@@ -3613,9 +3685,13 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                 setCiSecretEntries([])
                 await deleteProgress(appId).catch(() => {})
                 addLog('✔ Using iOS signing credentials already stored on Capgo')
-                setStep('ask-build')
+                if (remoteIosCredentials?.hasAscApiKey)
+                  enterRemoteVerifyApp('ask-build')
+                else
+                  setStep('ask-build')
               }
               else {
+                remoteVerifyModeRef.current = false
                 useStoredCredentialsForBuildRef.current = false
                 setStep(routeFreshIosSetupMethod(isMacOS(), journeyId, trackAction))
               }
@@ -3625,7 +3701,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
 
         {/* Creating cert & profile on Capgo using saved App Store Connect API key */}
         {step === 'setting-up-remote-signing' && (
-          <SettingUpRemoteSigningStep bundleId={detectedIds.recommended.value || iosBundleId} />
+          <SettingUpRemoteSigningStep bundleId={iosBundleId || detectedIds.recommended.value} />
         )}
 
         {/* Setup-method fork (macOS only) */}

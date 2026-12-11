@@ -149,7 +149,64 @@ export async function registerDevice(asc: AscClient, udid: string, name: string)
   return toDevice(created.data)
 }
 
-// ─── Bundle ids, certificates and profiles ─────────────────────────
+// ─── Apps, bundle ids, certificates and profiles ───────────────────
+
+const MAX_LIST_PAGES = 10
+
+function nextAscPath(next: unknown): string | null {
+  if (typeof next !== 'string' || !next)
+    return null
+  if (next.startsWith(`${ASC_BASE_URL}/`))
+    return next.slice(ASC_BASE_URL.length)
+  if (next.startsWith('/') && !next.startsWith('//'))
+    return next
+  return null
+}
+
+export interface AscApp {
+  id: string
+  name: string
+  bundleId: string
+  sku: string
+}
+
+/** Lists every App Store Connect app visible to the API key (bounded pagination). */
+export async function listApps(asc: AscClient): Promise<AscApp[]> {
+  const apps: AscApp[] = []
+  let path: string | null = '/apps?limit=200'
+  for (let page = 0; page < MAX_LIST_PAGES && path; page++) {
+    const body = await asc.request(path)
+    for (const item of body?.data ?? []) {
+      const bundleId = item?.attributes?.bundleId
+      if (typeof bundleId !== 'string' || !bundleId)
+        continue
+      apps.push({
+        id: String(item.id ?? ''),
+        name: String(item.attributes?.name ?? ''),
+        bundleId,
+        sku: String(item.attributes?.sku ?? ''),
+      })
+    }
+    path = nextAscPath(body?.links?.next)
+  }
+  return apps
+}
+
+/** Lists every registered bundle ID identifier visible to the API key (bounded pagination). */
+export async function listBundleIds(asc: AscClient): Promise<string[]> {
+  const ids: string[] = []
+  let path: string | null = '/bundleIds?limit=200'
+  for (let page = 0; page < MAX_LIST_PAGES && path; page++) {
+    const body = await asc.request(path)
+    for (const item of body?.data ?? []) {
+      const identifier = item?.attributes?.identifier
+      if (typeof identifier === 'string' && identifier)
+        ids.push(identifier)
+    }
+    path = nextAscPath(body?.links?.next)
+  }
+  return ids
+}
 
 export async function ensureBundleId(asc: AscClient, identifier: string): Promise<string> {
   const found = await asc.request(`/bundleIds?filter[identifier]=${encodeURIComponent(identifier)}&limit=200`)

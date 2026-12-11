@@ -41,6 +41,19 @@ export interface SetupRemoteSigningOptions extends RemoteCredentialsBaseOptions 
   bundleId?: string
 }
 
+export interface RemoteIosApp {
+  id: string
+  name: string
+  bundleId: string
+  sku: string
+}
+
+export interface RemoteIosAppsResult {
+  app_id: string
+  apps: RemoteIosApp[]
+  bundle_ids: string[]
+}
+
 export interface RemoteIosSigningResult {
   app_id: string
   distribution: RemoteIosDistribution
@@ -215,6 +228,24 @@ export function parseRemoteIosDistribution(value: string | undefined): RemoteIos
   if (normalized !== 'app_store' && normalized !== 'ad_hoc')
     throw new CliUserError('--distribution must be app_store or ad_hoc')
   return normalized
+}
+
+/**
+ * Lists App Store Connect apps and registered bundle IDs using the App Store Connect API key
+ * stored encrypted on Capgo (GET /build/ios/apps). Secrets never leave Capgo.
+ */
+export async function fetchRemoteIosApps(
+  appId: string,
+  options: RemoteCredentialsBaseOptions,
+  signal?: AbortSignal,
+): Promise<RemoteIosAppsResult> {
+  return callCredentialsApi<RemoteIosAppsResult>(
+    options,
+    'GET',
+    `/build/ios/apps?app_id=${encodeURIComponent(appId)}`,
+    undefined,
+    signal,
+  )
 }
 
 /**
