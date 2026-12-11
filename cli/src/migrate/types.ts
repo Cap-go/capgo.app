@@ -34,6 +34,8 @@ export interface DetectedAppflowProject {
   existingCapgoUpdaterConfig?: Record<string, unknown>
   hasUnresolvedApiHost: boolean
   unresolvedApiHostReason?: string
+  hasUnresolvedUpdaterAppId: boolean
+  unresolvedUpdaterAppIdReason?: string
   detectedPackages: AppflowPackageMatch[]
   cordovaPluginVariables: Record<string, string>
   warnings: string[]

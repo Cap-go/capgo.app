@@ -714,7 +714,9 @@ export async function buildAppflowMigrationPlan(params: {
     && detected.existingCapgoUpdaterConfig.appId.trim()
     ? detected.existingCapgoUpdaterConfig.appId.trim()
     : undefined
-  const localCapgoAppId = existingUpdaterAppId || detected.appId
+  const localCapgoAppId = detected.hasUnresolvedUpdaterAppId
+    ? undefined
+    : (existingUpdaterAppId || detected.appId)
 
   const overrideTrimmed = overrideAppId?.trim()
   const matchedExportId = exportScope.matchedApp?.id ?? exportScope.matchedChannelAppId
@@ -725,9 +727,13 @@ export async function buildAppflowMigrationPlan(params: {
     && exportBundleId
     && exportBundleId.toLowerCase() !== overrideTrimmed.toLowerCase(),
   )
-  const capgoAppId = overrideSelectedExportByAppflowIdOnly
-    ? exportBundleId
-    : (overrideTrimmed || localCapgoAppId || exportBundleId)
+  const hasExplicitCapgoAppIdOverride = Boolean(overrideTrimmed) && !overrideSelectedExportByAppflowIdOnly
+  const unresolvedUpdaterAppId = detected.hasUnresolvedUpdaterAppId && !hasExplicitCapgoAppIdOverride
+  const capgoAppId = unresolvedUpdaterAppId
+    ? undefined
+    : (overrideSelectedExportByAppflowIdOnly
+        ? exportBundleId
+        : (overrideTrimmed || localCapgoAppId || exportBundleId))
 
   if (
     overrideSelectedExportByAppflowIdOnly
@@ -740,7 +746,13 @@ export async function buildAppflowMigrationPlan(params: {
     )
   }
 
-  if (appflowAppIds.size > 0 && capgoAppId) {
+  if (unresolvedUpdaterAppId) {
+    const detail = detected.unresolvedUpdaterAppIdReason ? ` (${detected.unresolvedUpdaterAppIdReason})` : ''
+    warnings.push(
+      `Could not statically resolve CapacitorUpdater.appId from capacitor.config${detail}. Because CapacitorUpdater.appId takes precedence over the native appId, pass --app-id <id> before generating actionable commands or creating channels.`,
+    )
+  }
+  else if (appflowAppIds.size > 0 && capgoAppId) {
     mappingNotes.push(
       `Capgo identifies apps by bundle ID (${capgoAppId}) instead of Appflow's hex appId (${[...appflowAppIds].join(', ')}).`,
     )

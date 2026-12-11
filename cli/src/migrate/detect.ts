@@ -501,6 +501,8 @@ export interface StaticCapacitorConfigExtract {
   capacitorUpdater?: Record<string, unknown>
   hasUnresolvedApiHost: boolean
   unresolvedApiHostReason?: string
+  hasUnresolvedUpdaterAppId: boolean
+  unresolvedUpdaterAppIdReason?: string
 }
 
 export function extractStaticCapacitorConfig(source: string): StaticCapacitorConfigExtract {
@@ -511,12 +513,16 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
 
   // Scope static extraction strictly to the statically resolved exported config object.
   // If the export cannot be statically established, return empty instead of scraping
-  // unrelated helper objects elsewhere in the file, and mark API host resolution inconclusive.
+  // unrelated helper objects elsewhere in the file, and mark API host and updater appId
+  // resolution inconclusive.
   const exportedObj = locateExportedConfigObject(masked, withoutComments)
   if (!exportedObj) {
+    const reason = 'Capacitor config export is dynamic or mutated and could not be statically resolved'
     return {
       hasUnresolvedApiHost: true,
-      unresolvedApiHostReason: 'Capacitor config export is dynamic or mutated and could not be statically resolved',
+      unresolvedApiHostReason: reason,
+      hasUnresolvedUpdaterAppId: true,
+      unresolvedUpdaterAppIdReason: reason,
     }
   }
 
@@ -527,6 +533,7 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
     appName: getStaticString(rootProps, 'appName'),
     webDir: getStaticString(rootProps, 'webDir'),
     hasUnresolvedApiHost: false,
+    hasUnresolvedUpdaterAppId: false,
   }
 
   const pluginsEntry = rootProps.get('plugins')
@@ -563,9 +570,18 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
       if (updaterEntry.kind === 'object') {
         const updaterEntries = parseStaticObjectEntries(withoutComments, masked, updaterEntry.openBrace, updaterEntry.closeBrace)
         const updaterProps = updaterEntries.props
+        const appIdEntry = updaterProps.get('appId')
         const appId = getStaticString(updaterProps, 'appId')
         if (appId !== undefined)
           updater.appId = appId
+        if (appIdEntry && appIdEntry.kind !== 'string') {
+          result.hasUnresolvedUpdaterAppId = true
+          result.unresolvedUpdaterAppIdReason = 'CapacitorUpdater.appId is not a static string literal'
+        }
+        else if (updaterEntries.hasOpaqueEntries && !appIdEntry) {
+          result.hasUnresolvedUpdaterAppId = true
+          result.unresolvedUpdaterAppIdReason = 'CapacitorUpdater contains spread or dynamic keys that may define appId'
+        }
         const autoUpdateBool = getStaticBoolean(updaterProps, 'autoUpdate')
         const autoUpdateStr = getStaticString(updaterProps, 'autoUpdate')
         if (autoUpdateBool !== undefined)
@@ -612,23 +628,35 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
         }
       }
       else {
+        const reason = 'CapacitorUpdater is not a static object literal'
         result.hasUnresolvedApiHost = true
-        result.unresolvedApiHostReason = 'CapacitorUpdater is not a static object literal'
+        result.unresolvedApiHostReason = reason
+        result.hasUnresolvedUpdaterAppId = true
+        result.unresolvedUpdaterAppIdReason = reason
       }
       result.capacitorUpdater = updater
     }
     else if (pluginsEntries.hasOpaqueEntries) {
+      const reason = 'plugins contains spread or dynamic keys that may define CapacitorUpdater'
       result.hasUnresolvedApiHost = true
-      result.unresolvedApiHostReason = 'plugins contains spread or dynamic keys that may define CapacitorUpdater'
+      result.unresolvedApiHostReason = reason
+      result.hasUnresolvedUpdaterAppId = true
+      result.unresolvedUpdaterAppIdReason = reason
     }
   }
   else if (pluginsEntry) {
+    const reason = 'plugins is not a static object literal'
     result.hasUnresolvedApiHost = true
-    result.unresolvedApiHostReason = 'plugins is not a static object literal'
+    result.unresolvedApiHostReason = reason
+    result.hasUnresolvedUpdaterAppId = true
+    result.unresolvedUpdaterAppIdReason = reason
   }
   else if (rootEntries.hasOpaqueEntries) {
+    const reason = 'exported Capacitor config contains spread or dynamic keys that may define plugins'
     result.hasUnresolvedApiHost = true
-    result.unresolvedApiHostReason = 'exported Capacitor config contains spread or dynamic keys that may define plugins'
+    result.unresolvedApiHostReason = reason
+    result.hasUnresolvedUpdaterAppId = true
+    result.unresolvedUpdaterAppIdReason = reason
   }
 
   return result
@@ -770,6 +798,7 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
     hasCapgoUpdaterPackage: false,
     hasExistingCapgoUpdaterConfig: false,
     hasUnresolvedApiHost: false,
+    hasUnresolvedUpdaterAppId: false,
     detectedPackages: [],
     cordovaPluginVariables: {},
     warnings: [],
@@ -841,9 +870,12 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
         const parsed = JSON.parse(rawSource) as unknown
         loadedConfig = asRecord(parsed)
         if (!loadedConfig) {
-          detected.warnings.push(`Expected a JSON object in ${candidate.filename}.`)
+          const reason = `Expected a JSON object in ${candidate.filename}`
+          detected.warnings.push(`${reason}.`)
           detected.hasUnresolvedApiHost = true
-          detected.unresolvedApiHostReason = `Expected a JSON object in ${candidate.filename}`
+          detected.unresolvedApiHostReason = reason
+          detected.hasUnresolvedUpdaterAppId = true
+          detected.unresolvedUpdaterAppIdReason = reason
         }
       }
       else {
@@ -852,6 +884,9 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
         detected.hasUnresolvedApiHost = staticExtract.hasUnresolvedApiHost
         if (staticExtract.unresolvedApiHostReason)
           detected.unresolvedApiHostReason = staticExtract.unresolvedApiHostReason
+        detected.hasUnresolvedUpdaterAppId = staticExtract.hasUnresolvedUpdaterAppId
+        if (staticExtract.unresolvedUpdaterAppIdReason)
+          detected.unresolvedUpdaterAppIdReason = staticExtract.unresolvedUpdaterAppIdReason
         loadedConfig = {
           ...(staticExtract.appId ? { appId: staticExtract.appId } : {}),
           ...(staticExtract.appName ? { appName: staticExtract.appName } : {}),
@@ -864,9 +899,12 @@ export async function detectAppflowProject(projectDirInput: string): Promise<Det
       }
     }
     catch {
-      detected.warnings.push(`Could not parse ${candidate.filename}.`)
+      const reason = `Could not parse ${candidate.filename}`
+      detected.warnings.push(`${reason}.`)
       detected.hasUnresolvedApiHost = true
-      detected.unresolvedApiHostReason = `Could not parse ${candidate.filename}`
+      detected.unresolvedApiHostReason = reason
+      detected.hasUnresolvedUpdaterAppId = true
+      detected.unresolvedUpdaterAppIdReason = reason
     }
 
     if (loadedConfig) {

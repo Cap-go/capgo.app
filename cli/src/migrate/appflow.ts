@@ -178,6 +178,17 @@ export async function runMigrateAppflow(
           })
         }
       }
+      else if (detected.hasUnresolvedUpdaterAppId && !plan.capgoAppId) {
+        const detail = detected.unresolvedUpdaterAppIdReason ? ` (${detected.unresolvedUpdaterAppIdReason})` : ''
+        const reason = `Could not statically resolve CapacitorUpdater.appId from capacitor.config${detail}. Pass --app-id <com.example.app> before creating channels.`
+        for (const channel of plan.channels) {
+          channelResults.push({
+            channel,
+            status: 'failed',
+            reason,
+          })
+        }
+      }
       else {
         const apikey = parsedOptions.apikey || (deps.findSavedKey ?? defaultLookupSavedKey)(Boolean(parsedOptions.json))
         if (!apikey) {

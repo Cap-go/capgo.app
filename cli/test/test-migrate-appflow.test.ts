@@ -4029,4 +4029,245 @@ export default {
     expect(divConfig.hasUnresolvedApiHost).toBe(false)
     expect(divConfig.liveUpdates?.channel).toBe('staging')
   })
+
+  it('requires explicit --app-id when CapacitorUpdater.appId cannot be statically resolved instead of falling back to native appId', async () => {
+    // 1. Static extraction distinguishes unresolved vs resolved/absent CapacitorUpdater.appId
+    const unresolvedUpdaterAppIdCases = [
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { appId: process.env.OTA_APP_ID } } };`,
+      `const otaId = 'com.example.ota';\nexport default { appId: 'com.example.native', plugins: { CapacitorUpdater: { appId: otaId } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { appId: \`com.example.\${env}\` } } };`,
+      `const appId = 'com.example.ota';\nexport default { appId: 'com.example.native', plugins: { CapacitorUpdater: { appId } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { ...baseUpdater } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { appId: 'com.example.ota', ...override } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { ['app' + 'Id']: 'com.example.ota' } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: getUpdaterConfig() } };`,
+      `export default { appId: 'com.example.native', plugins: { ...sharedPlugins } };`,
+      `export default { appId: 'com.example.native', plugins: getPlugins() };`,
+      `export default { ...baseConfig, appId: 'com.example.native' };`,
+      `export default buildConfig();`,
+    ]
+    for (const source of unresolvedUpdaterAppIdCases) {
+      const extracted = extractStaticCapacitorConfig(source)
+      expect(extracted.hasUnresolvedUpdaterAppId, source).toBe(true)
+      expect(extracted.unresolvedUpdaterAppIdReason, source).toBeTruthy()
+    }
+
+    const resolvedUpdaterAppIdCases = [
+      `export default { appId: 'com.example.native', plugins: { LiveUpdates: { appId: 'abc', channel: 'Production' } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { autoUpdate: true } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { appId: 'com.example.ota' } } };`,
+      `export default { ...base, plugins: { ...basePlugins, CapacitorUpdater: { ...baseUpdater, appId: 'com.example.ota' } } };`,
+      `export default { appId: 'com.example.native', plugins: { CapacitorUpdater: { localApi: backend } } };`,
+    ]
+    for (const source of resolvedUpdaterAppIdCases) {
+      const extracted = extractStaticCapacitorConfig(source)
+      expect(extracted.hasUnresolvedUpdaterAppId, source).toBe(false)
+    }
+
+    const envUpdaterExtract = extractStaticCapacitorConfig(
+      `export default { appId: 'com.example.native', plugins: { LiveUpdates: { appId: 'abc', channel: 'Production' }, CapacitorUpdater: { appId: process.env.OTA_APP_ID } } };`,
+    )
+    expect(envUpdaterExtract.appId).toBe('com.example.native')
+    expect(envUpdaterExtract.hasUnresolvedApiHost).toBe(false)
+    expect(envUpdaterExtract.hasUnresolvedUpdaterAppId).toBe(true)
+    expect(envUpdaterExtract.unresolvedUpdaterAppIdReason).toContain('CapacitorUpdater.appId')
+
+    // 2. Unit + runMigrateAppflow behavior without and with --app-id
+    const root = await makeTempDir('capgo-migrate-unresolved-updater-appid-')
+    const homeDir = join(root, 'home')
+    const projectDir = join(root, 'app')
+    await mkdir(homeDir, { recursive: true })
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(join(homeDir, '.capgo'), 'capg_test_updater_appid_key\n')
+    await writeFile(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'dynamic-updater-appid',
+      dependencies: {
+        '@capacitor/core': '^7.1.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    await writeFile(join(projectDir, 'capacitor.config.ts'), [
+      `export default {`,
+      `  appId: 'com.example.native',`,
+      `  webDir: 'dist',`,
+      `  plugins: {`,
+      `    LiveUpdates: {`,
+      `      appId: 'abc',`,
+      `      channel: 'Production',`,
+      `    },`,
+      `    CapacitorUpdater: {`,
+      `      appId: process.env.OTA_APP_ID,`,
+      `    },`,
+      `  },`,
+      `};`,
+      '',
+    ].join('\n'))
+
+    const exportPath = join(root, 'export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [{ id: 'abc', bundleId: 'com.example.native', channels: ['Production'] }],
+    }))
+
+    // Dry-run without --app-id (with and without export) must NOT fall back to com.example.native
+    const dryRunNoOverride = await runMigrateAppflow({ dir: projectDir, export: exportPath })
+    expect(dryRunNoOverride.plan.detected.appId).toBe('com.example.native')
+    expect(dryRunNoOverride.plan.detected.hasUnresolvedUpdaterAppId).toBe(true)
+    expect(dryRunNoOverride.plan.capgoAppId).toBeUndefined()
+    expect(dryRunNoOverride.plan.warnings.some(w => w.includes('CapacitorUpdater.appId') && w.includes('--app-id'))).toBe(true)
+    expect(dryRunNoOverride.plan.ciCommands.bundleUpload).not.toContain('com.example.native')
+    expect(dryRunNoOverride.plan.ciCommands.bundleUpload).toContain('<your-app-id>')
+    expect(dryRunNoOverride.plan.ciCommands.buildIos).not.toContain('com.example.native')
+    expect(dryRunNoOverride.plan.ciCommands.buildAndroid).not.toContain('com.example.native')
+    expect(dryRunNoOverride.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add Production <your-app-id> --default --create-only',
+    ])
+
+    // Passing only the Appflow hex appId still does not fall back to native bundleId
+    const dryRunAppflowHex = await runMigrateAppflow({ dir: projectDir, export: exportPath, appId: 'abc' })
+    expect(dryRunAppflowHex.plan.capgoAppId).toBeUndefined()
+    expect(dryRunAppflowHex.plan.ciCommands.bundleUpload).not.toContain('com.example.native')
+
+    // --apply --create-channels without --app-id makes 0 channel API calls and fails cleanly
+    let listCalls = 0
+    let addCalls = 0
+    const blockedApply = await runMigrateAppflow(
+      { dir: projectDir, apply: true, createChannels: true, apikey: 'capg_test_updater_appid_key' },
+      {
+        ...offlineDeps,
+        listChannels: async () => {
+          listCalls += 1
+          return []
+        },
+        addChannel: async () => {
+          addCalls += 1
+          return { outcome: 'created' } as never
+        },
+      },
+    )
+    expect(listCalls).toBe(0)
+    expect(addCalls).toBe(0)
+    expect(blockedApply.plan.capgoAppId).toBeUndefined()
+    expect(blockedApply.channelResults).toEqual([
+      expect.objectContaining({
+        channel: 'Production',
+        status: 'failed',
+      }),
+    ])
+    expect(blockedApply.channelResults[0]?.reason).toContain('--app-id')
+    expect(hasMigrateAppflowApplyFailure(blockedApply)).toBe(true)
+
+    // With explicit --app-id com.example.ota -> targets com.example.ota
+    const targetedChannels: Array<{ appId: string, channel: string }> = []
+    const allowedApply = await runMigrateAppflow(
+      { dir: projectDir, apply: true, createChannels: true, appId: 'com.example.ota', apikey: 'capg_test_updater_appid_key' },
+      {
+        ...offlineDeps,
+        listChannels: async (appId) => {
+          expect(appId).toBe('com.example.ota')
+          return []
+        },
+        addChannel: async (channel, appId) => {
+          targetedChannels.push({ appId, channel })
+          return { outcome: 'created' } as never
+        },
+      },
+    )
+    expect(allowedApply.plan.capgoAppId).toBe('com.example.ota')
+    expect(allowedApply.plan.ciCommands.bundleUpload).toContain('com.example.ota')
+    expect(allowedApply.plan.ciCommands.createChannels).toEqual([
+      'npx @capgo/cli@latest channel add Production com.example.ota --default --create-only',
+    ])
+    expect(targetedChannels).toEqual([{ appId: 'com.example.ota', channel: 'Production' }])
+    expect(hasMigrateAppflowApplyFailure(allowedApply)).toBe(false)
+
+    // 3. Built CLI E2E: --apply --create-channels refuses com.example.native without --app-id and targets com.example.ota with --app-id
+    const channelRequests: Array<{ method: string, path: string, queryApp?: string | null, bodyApp?: string }> = []
+    const existingChannels: Array<{ id: number, name: string }> = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === '/private/config')
+          return Response.json({})
+        if (url.pathname === '/private/cli/preflight')
+          return Response.json({ user_id: 'u1', org_id: 'org_ota', app_id: url.searchParams.get('app_id') ?? 'com.example.ota', trial_days_left: null, warnings: [] })
+        if (url.pathname === '/private/cli/channels') {
+          channelRequests.push({ method: req.method, path: url.pathname, queryApp: url.searchParams.get('app_id') })
+          return Response.json(existingChannels)
+        }
+        if (url.pathname === '/channel' && req.method === 'GET') {
+          channelRequests.push({ method: req.method, path: url.pathname, queryApp: url.searchParams.get('app_id') })
+          return Response.json(existingChannels)
+        }
+        if (url.pathname === '/channel' && req.method === 'POST') {
+          const body = await req.json() as { app_id?: string, channel?: string }
+          channelRequests.push({ method: req.method, path: url.pathname, bodyApp: body.app_id })
+          if (body.channel && !existingChannels.some(c => c.name === body.channel))
+            existingChannels.push({ id: existingChannels.length + 1, name: body.channel })
+          return Response.json({ status: 'ok' })
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+
+    const cliEntry = join(import.meta.dir, '..', 'dist', 'index.js')
+    const baseEnv: Record<string, string> = {
+      ...process.env,
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      CAPGO_TOKEN: '',
+      CAPGO_API_HOST: '',
+      CAPGO_FILES_HOST: '',
+      CAPGO_DISABLE_TELEMETRY: '1',
+      CAPGO_DISABLE_POSTHOG: '1',
+    }
+
+    try {
+      // Without --app-id -> nonzero exit, 0 channel requests, commands do not reference com.example.native
+      const blockedCli = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--api-host', server.url.origin, '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: baseEnv },
+      )
+      const [blockedExit, blockedStdout, blockedStderr] = await Promise.all([
+        blockedCli.exited,
+        new Response(blockedCli.stdout).text(),
+        new Response(blockedCli.stderr).text(),
+      ])
+      expect(blockedExit, `${blockedStderr}\n${blockedStdout}`).toBe(1)
+      const blockedJson = JSON.parse(blockedStdout)
+      expect(blockedJson.plan.detected.hasUnresolvedUpdaterAppId).toBe(true)
+      expect(blockedJson.plan.capgoAppId).toBeUndefined()
+      expect(blockedJson.plan.ciCommands.bundleUpload).not.toContain('com.example.native')
+      expect(blockedJson.plan.ciCommands.createChannels.join('\n')).not.toContain('com.example.native')
+      expect(blockedJson.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'failed' }),
+      ])
+      expect(channelRequests).toEqual([])
+
+      // With --app-id com.example.ota -> exits 0 and creates channel on com.example.ota
+      const explicitCli = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--app-id', 'com.example.ota', '--api-host', server.url.origin, '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: baseEnv },
+      )
+      const [explicitExit, explicitStdout, explicitStderr] = await Promise.all([
+        explicitCli.exited,
+        new Response(explicitCli.stdout).text(),
+        new Response(explicitCli.stderr).text(),
+      ])
+      expect(explicitExit, `${explicitStderr}\n${explicitStdout}`).toBe(0)
+      const explicitJson = JSON.parse(explicitStdout)
+      expect(explicitJson.plan.capgoAppId).toBe('com.example.ota')
+      expect(explicitJson.plan.ciCommands.bundleUpload).toContain('com.example.ota')
+      expect(explicitJson.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'created' }),
+      ])
+      const postReq = channelRequests.find(r => r.path === '/channel' && r.method === 'POST')
+      expect(postReq?.bodyApp).toBe('com.example.ota')
+      expect(channelRequests.some(r => r.queryApp === 'com.example.native' || r.bodyApp === 'com.example.native')).toBe(false)
+    }
+    finally {
+      await server.stop(true)
+    }
+  })
 })
