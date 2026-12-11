@@ -236,7 +236,11 @@ const builderCommandCopied = ref(false)
 const aiInstructionsCopied = ref(false)
 interface DetectedManualCliApp {
   appId: string
+  iconUrl: string | null
   name: string | null
+  needOnboarding: boolean
+  onboarding: unknown
+  ownerOrg: string
 }
 const manualCliCommandCopied = ref(false)
 const isWaitingForManualCliApp = ref(false)
@@ -2653,7 +2657,7 @@ async function newestOrgAppCreatedAt(orgId: string): Promise<string | null> {
 async function firstOrgAppAfter(orgId: string, cursor: string | null): Promise<DetectedManualCliApp | null> {
   let query = capgo
     .from('apps')
-    .select('app_id, name')
+    .select('app_id, name, icon_url, need_onboarding, onboarding, owner_org')
     .eq('owner_org', orgId)
   if (cursor)
     query = query.gt('created_at', cursor)
@@ -2667,7 +2671,11 @@ async function firstOrgAppAfter(orgId: string, cursor: string | null): Promise<D
     return null
   return {
     appId: match.app_id,
+    iconUrl: match.icon_url ?? null,
     name: match.name ?? null,
+    needOnboarding: match.need_onboarding ?? true,
+    onboarding: match.onboarding ?? null,
+    ownerOrg: match.owner_org ?? orgId,
   }
 }
 
@@ -2775,6 +2783,19 @@ async function confirmDetectedManualCliApp(): Promise<void> {
   clearScheduledOnboardingProgress()
   onboardingProgressPersistence.suspend()
   const previousStep = analyticsStepFor(flowStep.value)
+  organizationStore.upsertOrganizationApp({
+    app_id: detected.appId,
+    icon_url: detected.iconUrl,
+    name: detected.name,
+    need_onboarding: detected.needOnboarding,
+    onboarding: (detected.onboarding ?? undefined) as OrganizationApp['onboarding'],
+    owner_org: detected.ownerOrg,
+  })
+  dashboardAppsStore.upsertApp({
+    app_id: detected.appId,
+    name: detected.name,
+    ownerOrgId: detected.ownerOrg,
+  })
   try {
     const failure = await router.push({
       path: getAppGettingStartedPath(detected.appId),

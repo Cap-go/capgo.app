@@ -43,7 +43,19 @@ const runtimeMocks = vi.hoisted(() => {
       info: vi.fn(),
       success: vi.fn(),
     },
-    appsQuery: vi.fn(async (_state: { ascending: boolean, hasGtFilter: boolean, gtValue?: unknown }): Promise<{ data: Array<{ app_id?: string, name?: string | null, created_at?: string }>, error: null }> => ({ data: [], error: null })),
+    appsQuery: vi.fn(async (_state: { ascending: boolean, hasGtFilter: boolean, gtValue?: unknown }): Promise<{
+      data: Array<{
+        app_id?: string
+        name?: string | null
+        icon_url?: string | null
+        need_onboarding?: boolean | null
+        onboarding?: Record<string, unknown> | null
+        owner_org?: string | null
+        created_at?: string
+      }>
+      error: null
+    }> => ({ data: [], error: null })),
+    upsertDashboardApp: vi.fn(),
     dialog: {
       lastButtonRole: null as string | null,
       onDialogDismiss: vi.fn(async () => undefined),
@@ -180,7 +192,7 @@ vi.mock('~/services/console', () => ({
     }
   },
 }))
-vi.mock('~/stores/dashboardApps', () => ({ useDashboardAppsStore: () => ({ upsertApp: vi.fn() }) }))
+vi.mock('~/stores/dashboardApps', () => ({ useDashboardAppsStore: () => ({ upsertApp: runtimeMocks.upsertDashboardApp }) }))
 vi.mock('~/stores/dialogv2', () => ({
   useDialogV2Store: () => runtimeMocks.dialog,
 }))
@@ -323,6 +335,8 @@ beforeEach(() => {
   runtimeMocks.organizationStore.setCurrentOrganization.mockReset()
   runtimeMocks.organizationStore.awaitInitialLoad.mockClear()
   runtimeMocks.organizationStore.updateAppOnboarding.mockClear()
+  runtimeMocks.organizationStore.upsertOrganizationApp.mockClear()
+  runtimeMocks.upsertDashboardApp.mockClear()
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: vi.fn(() => ({
@@ -869,11 +883,26 @@ describe('app onboarding API key runtime loading', () => {
         })
       }
       if (state.hasGtFilter) {
-        const rows: Array<{ app_id: string, name: string | null }> = []
+        const rows: Array<{
+          app_id: string
+          name: string | null
+          icon_url?: string | null
+          need_onboarding?: boolean | null
+          onboarding?: Record<string, unknown> | null
+          owner_org?: string | null
+        }> = []
         if (detectTeammateApp)
           rows.push({ app_id: 'com.example.other-teammate', name: 'Teammate App' })
-        if (detectOwnCliApp)
-          rows.push({ app_id: 'com.example.cli-detected', name: 'CLI App' })
+        if (detectOwnCliApp) {
+          rows.push({
+            app_id: 'com.example.cli-detected',
+            name: 'CLI App',
+            icon_url: null,
+            need_onboarding: true,
+            onboarding: { setup: { todo_list_version: 4 } },
+            owner_org: runtimeMocks.organizationStore.currentOrganization.gid,
+          })
+        }
         return Promise.resolve({ data: rows, error: null })
       }
       return Promise.resolve({ data: [], error: null })
@@ -929,6 +958,21 @@ describe('app onboarding API key runtime loading', () => {
         }),
       },
     }))
+    expect(runtimeMocks.organizationStore.upsertOrganizationApp).toHaveBeenCalledWith({
+      app_id: 'com.example.cli-detected',
+      icon_url: null,
+      name: 'CLI App',
+      need_onboarding: true,
+      onboarding: { setup: { todo_list_version: 4 } },
+      owner_org: runtimeMocks.organizationStore.currentOrganization.gid,
+    })
+    expect(runtimeMocks.upsertDashboardApp).toHaveBeenCalledWith({
+      app_id: 'com.example.cli-detected',
+      name: 'CLI App',
+      ownerOrgId: runtimeMocks.organizationStore.currentOrganization.gid,
+    })
+    expect(runtimeMocks.organizationStore.upsertOrganizationApp.mock.invocationCallOrder[0]).toBeLessThan(runtimeMocks.router.push.mock.invocationCallOrder[0]!)
+    expect(runtimeMocks.upsertDashboardApp.mock.invocationCallOrder[0]).toBeLessThan(runtimeMocks.router.push.mock.invocationCallOrder[0]!)
     expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
       'onboarding_step_completed',
       expect.objectContaining({
