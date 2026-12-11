@@ -1,8 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { cwd, env } from 'node:process'
 import pack from '../../package.json'
+import { extractStaticCapacitorConfig } from '../migrate/detect'
 import { isTruthyEnvValue } from '../posthog'
-import { findSavedKeySilent, getAppId, getConfig, getLocalConfig, sendEvent } from '../utils'
+import { findSavedKeySilent, getAppId, getConfig, getExplicitCapgoApiHostOverride, getLocalConfig, resolveLocalApiHostFromValues, sendEvent } from '../utils'
 import { getBuilderAppId } from '../build/app-id'
 import { withCwd } from '../build/cwd'
 import { resolveOwnerOrgId } from './org-resolver'
@@ -55,6 +59,96 @@ export function isBuilderInvocation(commandPath: string): boolean {
     || /^mcp:(?:capgo_builder_|start_capgo_builder_|start_capgo_build$|capgo_build_|cancel_capgo_build$)/u.test(commandPath)
 }
 
+function usesStaticTrackingContext(commandPath: string): boolean {
+  return commandPath === 'migrate'
+    || commandPath.startsWith('migrate ')
+    || commandPath === 'mcp'
+    || commandPath === 'mcp:capgo_migrate_appflow'
+}
+
+async function readStaticProjectTrackingConfig(dir: string): Promise<{ appId?: string, localApi?: unknown, localSupa?: unknown, hasUnresolvedApiHost?: boolean }> {
+  const candidates = [
+    { filename: 'capacitor.config.ts', kind: 'ts' as const },
+    { filename: 'capacitor.config.js', kind: 'js' as const },
+    { filename: 'capacitor.config.json', kind: 'json' as const },
+  ]
+  for (const candidate of candidates) {
+    const filePath = join(dir, candidate.filename)
+    if (!existsSync(filePath))
+      continue
+    try {
+      const rawSource = await readFile(filePath, 'utf8')
+      if (candidate.kind === 'json') {
+        const parsed = JSON.parse(rawSource) as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          return { hasUnresolvedApiHost: true }
+        const root = parsed as Record<string, unknown>
+        if (Object.hasOwn(root, 'plugins') && root.plugins !== undefined && (typeof root.plugins !== 'object' || root.plugins === null || Array.isArray(root.plugins)))
+          return { hasUnresolvedApiHost: true }
+        const plugins = root.plugins && typeof root.plugins === 'object' && !Array.isArray(root.plugins)
+          ? root.plugins as Record<string, unknown>
+          : undefined
+        if (plugins && Object.hasOwn(plugins, 'CapacitorUpdater') && plugins.CapacitorUpdater !== undefined && (typeof plugins.CapacitorUpdater !== 'object' || plugins.CapacitorUpdater === null || Array.isArray(plugins.CapacitorUpdater)))
+          return { hasUnresolvedApiHost: true }
+        const updater = plugins?.CapacitorUpdater && typeof plugins.CapacitorUpdater === 'object' && !Array.isArray(plugins.CapacitorUpdater)
+          ? plugins.CapacitorUpdater as Record<string, unknown>
+          : undefined
+        const hasUnresolvedLocalApi = Boolean(updater && Object.hasOwn(updater, 'localApi') && updater.localApi !== undefined && typeof updater.localApi !== 'string')
+        const hasUnresolvedLocalSupa = Boolean(updater && !hasUnresolvedLocalApi && typeof updater.localApi !== 'string' && Object.hasOwn(updater, 'localSupa') && updater.localSupa !== undefined && typeof updater.localSupa !== 'string')
+        const appId = (typeof updater?.appId === 'string' && updater.appId.trim())
+          || (typeof root.appId === 'string' && root.appId.trim())
+          || undefined
+        return {
+          appId,
+          localApi: updater?.localApi,
+          localSupa: updater?.localSupa,
+          ...(hasUnresolvedLocalApi || hasUnresolvedLocalSupa ? { hasUnresolvedApiHost: true } : {}),
+        }
+      }
+      const extracted = extractStaticCapacitorConfig(rawSource)
+      const updater = extracted.capacitorUpdater
+      const appId = (typeof updater?.appId === 'string' && updater.appId.trim())
+        || (typeof extracted.appId === 'string' && extracted.appId.trim())
+        || undefined
+      return {
+        appId,
+        localApi: updater?.localApi,
+        localSupa: updater?.localSupa,
+        hasUnresolvedApiHost: extracted.hasUnresolvedApiHost,
+      }
+    }
+    catch {
+      return { hasUnresolvedApiHost: true }
+    }
+  }
+  return {}
+}
+
+async function resolveStaticTrackingContext(
+  apikey: string,
+  signal?: AbortSignal,
+  explicitApiHost?: string,
+): Promise<{ appId?: string, orgId?: string, apiHost?: string }> {
+  try {
+    // Capture cwd() synchronously before the first await so MCP's withCwd()
+    // cannot restore the spawn dir before the static config file is read.
+    const targetDir = cwd()
+    const staticConfig = await readStaticProjectTrackingConfig(targetDir)
+    const explicitOverride = getExplicitCapgoApiHostOverride(explicitApiHost)
+    if (staticConfig.hasUnresolvedApiHost && !explicitOverride)
+      return {}
+    const apiHost = explicitOverride ?? resolveLocalApiHostFromValues({
+      localApi: staticConfig.localApi,
+      localSupa: staticConfig.localSupa,
+    })
+    const orgId = staticConfig.appId ? await resolveOwnerOrgId(apikey, staticConfig.appId, { apiHost }, signal) : undefined
+    return { appId: staticConfig.appId, apiHost, orgId }
+  }
+  catch {
+    return {}
+  }
+}
+
 export async function resolveTrackingContext(apikey: string, signal?: AbortSignal, builder = false): Promise<{ appId?: string, orgId?: string, apiHost?: string }> {
   try {
     const readContext = async () => {
@@ -81,6 +175,8 @@ export interface TrackEventInput {
   appId?: string
   /** Explicit key; falls back to the saved key. No key => no event. */
   apikey?: string
+  /** Explicit Capgo API host; avoids re-evaluating local config when already known. */
+  apiHost?: string
   timestamp?: Date
   tags?: Record<string, string | number | boolean>
   nonPersonTags?: Record<string, unknown>
@@ -109,15 +205,26 @@ export function trackEvent(input: TrackEventInput): Promise<void> {
     try {
       let appId = input.appId
       let orgId = input.orgId
-      let apiHost: string | undefined
+      let apiHost = input.apiHost
       if (appId === undefined && orgId === undefined) {
         const commandPath = mcpCommandPathStore.getStore() ?? (typeof input.tags?.command_path === 'string' ? input.tags.command_path : currentCommandPath)
-        const ctx = await resolveTrackingContext(apikey, controller.signal, isBuilderInvocation(commandPath))
+        const ctx = usesStaticTrackingContext(commandPath)
+          ? await resolveStaticTrackingContext(apikey, controller.signal, apiHost)
+          : await resolveTrackingContext(apikey, controller.signal, isBuilderInvocation(commandPath))
         appId = ctx.appId
         orgId = ctx.orgId
-        apiHost = ctx.apiHost
+        apiHost = apiHost ?? ctx.apiHost
         if (!apiHost)
           return
+      }
+      else if (apiHost === undefined) {
+        const commandPath = mcpCommandPathStore.getStore() ?? (typeof input.tags?.command_path === 'string' ? input.tags.command_path : currentCommandPath)
+        if (usesStaticTrackingContext(commandPath)) {
+          const ctx = await resolveStaticTrackingContext(apikey, controller.signal)
+          apiHost = ctx.apiHost
+          if (!apiHost)
+            return
+        }
       }
 
       const tags: Record<string, string | number | boolean> = {
@@ -256,12 +363,21 @@ const MCP_CHANNEL = 'mcp'
 
 type AnyAsyncFn = (...args: any[]) => Promise<any>
 
+export interface McpToolTrackingOptions<H extends AnyAsyncFn = AnyAsyncFn> {
+  shouldTrack?: (...args: Parameters<H>) => boolean
+}
+
 /**
  * Wraps an MCP tool handler to emit a `MCP Tool Invoked` event with the tool
  * name, success flag, and duration. Re-throws so behavior is unchanged.
  */
-export function withMcpToolTracking<H extends AnyAsyncFn>(toolName: string, handler: H): H {
+export function withMcpToolTracking<H extends AnyAsyncFn>(
+  toolName: string,
+  handler: H,
+  options?: McpToolTrackingOptions<H>,
+): H {
   const wrapped = (...args: Parameters<H>) => mcpCommandPathStore.run(`mcp:${toolName}`, async () => {
+    const shouldTrack = options?.shouldTrack ? options.shouldTrack(...args) : true
     const start = Date.now()
     let success = true
     try {
@@ -275,15 +391,17 @@ export function withMcpToolTracking<H extends AnyAsyncFn>(toolName: string, hand
       throw error
     }
     finally {
-      void trackEvent({
-        channel: MCP_CHANNEL,
-        event: 'MCP Tool Invoked',
-        tags: {
-          tool_name: toolName,
-          success,
-          duration_ms: Date.now() - start,
-        },
-      })
+      if (shouldTrack) {
+        void trackEvent({
+          channel: MCP_CHANNEL,
+          event: 'MCP Tool Invoked',
+          tags: {
+            tool_name: toolName,
+            success,
+            duration_ms: Date.now() - start,
+          },
+        })
+      }
     }
   })
   return wrapped as H
