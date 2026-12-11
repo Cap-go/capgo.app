@@ -7,10 +7,33 @@
 const UNSUPPORTED_CF_SQL_STRING_CHARS = /['\\\x00-\x1F\x7F]/
 // eslint-disable-next-line no-control-regex
 const UNSUPPORTED_CF_SQL_STRING_CHARS_GLOBAL = /['\\\x00-\x1F\x7F]/g
-const CF_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/
+const ISO_OR_CF_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:(Z)|([+-])(\d{2}):?(\d{2}))?)?$/
 const HEX_ALIGNMENT_STEPS = 3
 
+export const MAX_ANALYTICS_SEARCH_CANDIDATE_PAGES = 40
+export const MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE = 5_000
+export const MAX_EXACT_STATS_CANDIDATE_PAGE_SIZE = 2_000
+
+const STATS_PAGINATION_TIE_BREAKERS = [
+  { key: 'created_at', clause: 'created_at DESC' },
+  { key: 'app_id', clause: 'app_id ASC' },
+  { key: 'device_id', clause: 'device_id ASC' },
+  { key: 'action', clause: 'action ASC' },
+  { key: 'version_name', clause: 'version_name ASC' },
+  { key: 'metadata', clause: 'metadata ASC' },
+] as const
+
 const utf8Encoder = new TextEncoder()
+
+export class AnalyticsEngineSearchBudgetExceededError extends Error {
+  readonly nextCursor: string
+
+  constructor(nextCursor: string) {
+    super('Analytics Engine exact search exceeded candidate scan budget')
+    this.name = 'AnalyticsEngineSearchBudgetExceededError'
+    this.nextCursor = nextCursor
+  }
+}
 
 export function hasUnsupportedAnalyticsEngineSqlStringChars(value: string): boolean {
   return UNSUPPORTED_CF_SQL_STRING_CHARS.test(value)
@@ -85,7 +108,28 @@ function buildByteAlignedHexContains(hexExpr: string, hexNeedle: string): string
   return `(${branches.join(' OR ')})`
 }
 
-export const MAX_ANALYTICS_SEARCH_CANDIDATE_PAGES = 20
+export function buildAnalyticsEngineSqlContainsLower(expr: string, searchLower: string): string {
+  if (!hasUnsupportedAnalyticsEngineSqlStringChars(searchLower))
+    return `position('${searchLower}' IN toLower(${expr})) > 0`
+  // Analytics Engine has neither unhex() nor char() nor escaped string literals.
+  // Combine a LIKE wildcard shape with a byte-aligned uppercase UTF-8 hex check
+  // so no single-quote or backslash ever enters a SQL string literal and adjacent
+  // bytes never cross-match across nibble boundaries.
+  const likePattern = searchLower.replace(UNSUPPORTED_CF_SQL_STRING_CHARS_GLOBAL, '_')
+  const hexNeedle = encodeAnalyticsEngineSqlHex(searchLower)
+  const hexAlignedMatch = buildByteAlignedHexContains(`hex(toLower(${expr}))`, hexNeedle)
+  return `(toLower(${expr}) LIKE '%${likePattern}%' AND ${hexAlignedMatch})`
+}
+
+export function buildStatsPaginationOrderBy(orderFilters: readonly string[]): string {
+  const seenKeys = new Set(orderFilters.map(clause => clause.split(' ')[0]!))
+  const combined = [...orderFilters]
+  for (const tieBreaker of STATS_PAGINATION_TIE_BREAKERS) {
+    if (!seenKeys.has(tieBreaker.key))
+      combined.push(tieBreaker.clause)
+  }
+  return `ORDER BY ${combined.join(', ')}`
+}
 
 export function needsAnalyticsEngineSearchPostFilter(search: string | undefined): boolean {
   return Boolean(search && hasUnsupportedAnalyticsEngineSqlStringChars(search.toLowerCase()))
@@ -146,7 +190,9 @@ export async function collectExactAnalyticsEngineSearchPage<T>(options: {
       return collected
     const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, cursor, options.getCursor, page)
     if (!nextCursor)
-      break
+      return collected
+    if (page === maxPages - 1)
+      throw new AnalyticsEngineSearchBudgetExceededError(nextCursor)
     cursor = nextCursor
   }
 
@@ -171,58 +217,69 @@ export async function countExactAnalyticsEngineSearchMatches<T>(options: {
     total += rawRows.filter(row => matchesAnalyticsEngineSearch(options.getFields(row), searchLower)).length
     const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, cursor, options.getCursor, page)
     if (!nextCursor)
-      break
+      return total
+    if (page === maxPages - 1)
+      throw new AnalyticsEngineSearchBudgetExceededError(nextCursor)
     cursor = nextCursor
   }
 
   return total
 }
 
-export function buildAnalyticsEngineSqlContainsLower(expr: string, searchLower: string): string {
-  if (!hasUnsupportedAnalyticsEngineSqlStringChars(searchLower))
-    return `position('${searchLower}' IN toLower(${expr})) > 0`
-  // Analytics Engine has neither unhex() nor char() nor escaped string literals.
-  // Combine a LIKE wildcard shape with a byte-aligned uppercase UTF-8 hex check
-  // so no single-quote or backslash ever enters a SQL string literal and adjacent
-  // bytes never cross-match across nibble boundaries.
-  const likePattern = searchLower.replace(UNSUPPORTED_CF_SQL_STRING_CHARS_GLOBAL, '_')
-  const hexNeedle = encodeAnalyticsEngineSqlHex(searchLower)
-  const hexAlignedMatch = buildByteAlignedHexContains(`hex(toLower(${expr}))`, hexNeedle)
-  return `(toLower(${expr}) LIKE '%${likePattern}%' AND ${hexAlignedMatch})`
+function isValidCalendarDateTime(year: number, month: number, day: number, hour: number, minute: number, second: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59)
+    return false
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second))
+  return (
+    check.getUTCFullYear() === year
+    && check.getUTCMonth() + 1 === month
+    && check.getUTCDate() === day
+    && check.getUTCHours() === hour
+    && check.getUTCMinutes() === minute
+    && check.getUTCSeconds() === second
+  )
+}
+
+function parseUtcOffsetMs(sign: string | undefined, offsetHourStr: string | undefined, offsetMinStr: string | undefined): number | null {
+  if (!sign)
+    return 0
+  const offsetHour = Number(offsetHourStr)
+  const offsetMin = Number(offsetMinStr)
+  if (offsetHour > 23 || offsetMin > 59)
+    return null
+  const totalMinutes = offsetHour * 60 + offsetMin
+  return (sign === '+' ? 1 : -1) * totalMinutes * 60_000
 }
 
 /**
- * Normalize a device cursor timestamp for Analytics Engine `toDateTime(...)`.
- * Preserves Cloudflare's UTC "YYYY-MM-DD HH:mm:ss" format directly, converts
- * valid ISO timestamps to that UTC format, and returns null for unparseable
- * or unsafe values.
+ * Normalize a device cursor or updated_at timestamp for Analytics Engine `toDateTime(...)`.
+ * Validates ISO-8601 / Cloudflare UTC calendar date syntax strictly (rejecting impossible dates
+ * like 2026-02-30), converts valid ISO timestamps with offsets to UTC "YYYY-MM-DD HH:mm:ss",
+ * and returns null for unparseable or unsafe values.
  */
 export function normalizeAnalyticsEngineCursorTime(cursorTime: string): string | null {
   if (!cursorTime || hasUnsupportedAnalyticsEngineSqlStringChars(cursorTime))
     return null
 
-  const cfMatch = CF_TIMESTAMP_PATTERN.exec(cursorTime)
-  if (cfMatch) {
-    const [, year, month, day, hour, minute, second] = cfMatch
-    const parsed = new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`)
-    if (
-      Number.isNaN(parsed.getTime())
-      || parsed.getUTCFullYear() !== Number(year)
-      || parsed.getUTCMonth() + 1 !== Number(month)
-      || parsed.getUTCDate() !== Number(day)
-      || parsed.getUTCHours() !== Number(hour)
-      || parsed.getUTCMinutes() !== Number(minute)
-      || parsed.getUTCSeconds() !== Number(second)
-    ) {
-      return null
-    }
-    return cursorTime
-  }
-
-  const parsed = new Date(cursorTime)
-  if (Number.isNaN(parsed.getTime()))
+  const match = ISO_OR_CF_TIMESTAMP_PATTERN.exec(cursorTime)
+  if (!match)
     return null
 
+  const [, yearStr, monthStr, dayStr, hourStr, minStr, secStr, , offsetSign, offsetHourStr, offsetMinStr] = match
+  const year = Number(yearStr)
+  const month = Number(monthStr)
+  const day = Number(dayStr)
+  const hour = hourStr ? Number(hourStr) : 0
+  const minute = minStr ? Number(minStr) : 0
+  const second = secStr ? Number(secStr) : 0
+  if (!isValidCalendarDateTime(year, month, day, hour, minute, second))
+    return null
+
+  const offsetMs = parseUtcOffsetMs(offsetSign, offsetHourStr, offsetMinStr)
+  if (offsetMs === null)
+    return null
+
+  const utcDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second) - offsetMs)
   const pad2 = (value: number) => String(value).padStart(2, '0')
-  return `${parsed.getUTCFullYear()}-${pad2(parsed.getUTCMonth() + 1)}-${pad2(parsed.getUTCDate())} ${pad2(parsed.getUTCHours())}:${pad2(parsed.getUTCMinutes())}:${pad2(parsed.getUTCSeconds())}`
+  return `${utcDate.getUTCFullYear()}-${pad2(utcDate.getUTCMonth() + 1)}-${pad2(utcDate.getUTCDate())} ${pad2(utcDate.getUTCHours())}:${pad2(utcDate.getUTCMinutes())}:${pad2(utcDate.getUTCSeconds())}`
 }

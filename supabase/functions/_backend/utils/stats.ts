@@ -564,7 +564,7 @@ export async function readStatsInsights(c: Context<MiddlewareKeyVariables>, para
   return readStatsInsightsCF(c, params)
 }
 
-export function countDevices(
+export async function countDevices(
   c: Context,
   app_id: string,
   customIdMode: boolean,
@@ -580,9 +580,23 @@ export function countDevices(
   },
 ) {
   const trimmedSearch = search?.trim()
-  if (shouldUseAnalyticsEngine(c))
-    return countDevicesCF(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
-  return countDevicesSB(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  if (!shouldUseAnalyticsEngine(c))
+    return countDevicesSB(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  try {
+    return await countDevicesCF(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  }
+  catch (error) {
+    const retryAfterSeconds = error instanceof CloudflareAnalyticsHttpError && error.status === 429
+      ? Math.max(1, error.retryAfterSeconds ?? 1)
+      : undefined
+    throw quickError(
+      503,
+      'cannot_count_devices',
+      'Cannot count devices',
+      retryAfterSeconds !== undefined ? { app_id, retryAfterSeconds } : { app_id },
+      error,
+    )
+  }
 }
 
 export function countInstallSources(c: Context, app_id: string) {

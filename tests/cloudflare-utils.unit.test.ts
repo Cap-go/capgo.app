@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
+import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
@@ -973,7 +973,7 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
 
     expect(lintAnalyticsEngineSql(query)).toEqual([])
     expectNoQuotedQuotesOrBackslashes(query)
-    expect(query).toContain('toLower(blob5) LIKE \'%corp_user_1%\' AND (position(\'636F72705C757365722731\' IN hex(toLower(blob5))) % 2 = 1')
+    expect(query).toContain('toLower(custom_id) LIKE \'%corp_user_1%\' AND (position(\'636F72705C757365722731\' IN hex(toLower(custom_id))) % 2 = 1')
     expect(query).toContain('hex(blob2) = \'312E30277263\'')
     expect(query).toContain('hex(custom_id) = \'6F27636F6E6E6F72\'')
   })
@@ -1312,5 +1312,182 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
       },
     })
     expect(total).toBe(4)
+
+    // Reaching maxPages with a full advancing batch throws instead of silently claiming exhaustion.
+    await expect(collectExactAnalyticsEngineSearchPage<{ id: string, custom: string }>({
+      search: '\'',
+      getFields: row => [row.custom],
+      limit: 5,
+      candidatePageSize: 2,
+      maxPages: 2,
+      getCursor: row => row.id,
+      fetchPage: async (cursor) => {
+        const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+        return dataset.slice(startIndex, startIndex + 2)
+      },
+    })).rejects.toBeInstanceOf(AnalyticsEngineSearchBudgetExceededError)
+
+    await expect(countExactAnalyticsEngineSearchMatches<{ id: string, custom: string }>({
+      search: '\'',
+      getFields: row => [row.custom],
+      candidatePageSize: 2,
+      maxPages: 2,
+      getCursor: row => row.id,
+      fetchPage: async (cursor) => {
+        const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+        return dataset.slice(startIndex, startIndex + 2)
+      },
+    })).rejects.toBeInstanceOf(AnalyticsEngineSearchBudgetExceededError)
+  })
+
+  it.concurrent('validates ISO and Cloudflare timestamps strictly in normalizeAnalyticsEngineCursorTime', () => {
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-30T12:00:00Z')).toBeNull()
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-29T00:00:00Z')).toBeNull()
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-28T12:00:00Z')).toBe('2026-02-28 12:00:00')
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-28T12:00:00+02:00')).toBe('2026-02-28 10:00:00')
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-28T23:30:00-02:00')).toBe('2026-03-01 01:30:00')
+    expect(normalizeAnalyticsEngineCursorTime('2026-04-04 03:05:59')).toBe('2026-04-04 03:05:59')
+  })
+
+  it('advances across a second candidate SQL query in readDevicesCF, countDevicesCF, and readStatsCF, and propagates continuation failures', async () => {
+    const deviceQueries: string[] = []
+    const countQueries: string[] = []
+    const statsQueries: string[] = []
+    const deviceMeta = [
+      { name: 'device_id', type: 'String' },
+      { name: 'version_name', type: 'String' },
+      { name: 'plugin_version', type: 'String' },
+      { name: 'os_version', type: 'String' },
+      { name: 'custom_id', type: 'String' },
+      { name: 'version_build', type: 'String' },
+      { name: 'default_channel', type: 'String' },
+      { name: 'key_id', type: 'String' },
+      { name: 'install_source', type: 'String' },
+      { name: 'platform', type: 'Float64' },
+      { name: 'is_prod', type: 'Float64' },
+      { name: 'is_emulator', type: 'Float64' },
+      { name: 'updated_at', type: 'String' },
+    ]
+    const makeDeviceRow = (idx: number, customId: string) => ({
+      device_id: `dev-${String(idx).padStart(5, '0')}`,
+      version_name: '1.0.0',
+      plugin_version: '9.0.0',
+      os_version: '18',
+      custom_id: customId,
+      version_build: '1',
+      default_channel: 'default',
+      key_id: '',
+      install_source: 'app_store',
+      platform: '1',
+      is_prod: '1',
+      is_emulator: '0',
+      updated_at: '2026-12-11 09:00:00',
+    })
+    const statsMeta = [
+      { name: 'app_id', type: 'String' },
+      { name: 'device_id', type: 'String' },
+      { name: 'action', type: 'String' },
+      { name: 'version_name', type: 'String' },
+      { name: 'metadata', type: 'String' },
+      { name: 'created_at', type: 'String' },
+    ]
+    let failCountContinuation = false
+
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const sql = String(init?.body ?? '')
+      if (sql.includes('FROM app_log')) {
+        statsQueries.push(sql)
+        if (sql.includes('OFFSET 250')) {
+          return new Response(JSON.stringify({
+            meta: statsMeta,
+            data: [{ app_id: 'com.example.app', device_id: 'd-hit', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"O\'Connor"}', created_at: '2026-12-11 09:01:00' }],
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          meta: statsMeta,
+          data: Array.from({ length: 250 }, (_, i) => ({
+            app_id: 'com.example.app',
+            device_id: `d-${i}`,
+            action: 'download_fail',
+            version_name: '1.0.0',
+            metadata: '{"msg":"bpbpbp"}',
+            created_at: '2026-12-11 09:00:00',
+          })),
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (sql.startsWith('SELECT device_id, version_name, custom_id')) {
+        countQueries.push(sql)
+        const expectedCursor = `device_id > 'dev-${String(MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE - 1).padStart(5, '0')}'`
+        if (sql.includes(expectedCursor)) {
+          if (failCountContinuation)
+            return new Response('upstream error', { status: 503 })
+          return new Response(JSON.stringify({
+            meta: [
+              { name: 'device_id', type: 'String' },
+              { name: 'version_name', type: 'String' },
+              { name: 'custom_id', type: 'String' },
+            ],
+            data: [{ device_id: 'dev-99999', version_name: '1.0.0', custom_id: 'O\'Connor' }],
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          meta: [
+            { name: 'device_id', type: 'String' },
+            { name: 'version_name', type: 'String' },
+            { name: 'custom_id', type: 'String' },
+          ],
+          data: Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({
+            device_id: `dev-${String(i).padStart(5, '0')}`,
+            version_name: '1.0.0',
+            custom_id: i === 0 ? 'F\'first' : 'bpbpbp',
+          })),
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      deviceQueries.push(sql)
+      if (sql.includes(`device_id > 'dev-00499'`)) {
+        return new Response(JSON.stringify({
+          meta: deviceMeta,
+          data: [makeDeviceRow(500, 'O\'Connor')],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        meta: deviceMeta,
+        data: Array.from({ length: 500 }, (_, i) => makeDeviceRow(i, 'bpbpbp')),
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        APP_LOG: {},
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const devices = await readDevicesCF(ctx, { app_id: 'com.example.app', search: '\'', limit: 10 }, false)
+    expect(devices.map(d => d.device_id)).toEqual(['dev-00500'])
+    expect(deviceQueries).toHaveLength(2)
+    expect(deviceQueries[1]).toContain(`device_id > 'dev-00499'`)
+
+    const stats = await readStatsCF(ctx, {
+      app_id: 'com.example.app',
+      search: '\'',
+      order: [{ key: 'app_id', sortable: 'asc' }],
+      limit: 10,
+    })
+    expect(stats.map(s => s.device_id)).toEqual(['d-hit'])
+    expect(statsQueries).toHaveLength(2)
+    expect(statsQueries[0]).toContain('ORDER BY app_id ASC, created_at DESC, device_id ASC, action ASC, version_name ASC, metadata ASC')
+    expect(statsQueries[0]).toContain('LIMIT 250')
+    expect(statsQueries[1]).toContain('OFFSET 250')
+
+    const count = await countDevicesCF(ctx, 'com.example.app', false, [], undefined, '\'')
+    expect(count).toBe(2)
+    expect(countQueries).toHaveLength(2)
+
+    failCountContinuation = true
+    await expect(countDevicesCF(ctx, 'com.example.app', false, [], undefined, '\'')).rejects.toThrow('runQueryToCFA HTTP 503')
   })
 })

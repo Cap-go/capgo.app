@@ -10,8 +10,11 @@ import {
   buildAnalyticsEngineSqlEquals,
   buildAnalyticsEngineSqlGt,
   buildAnalyticsEngineSqlIn,
+  buildStatsPaginationOrderBy,
   collectExactAnalyticsEngineSearchPage,
   countExactAnalyticsEngineSearchMatches,
+  MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE,
+  MAX_EXACT_STATS_CANDIDATE_PAGE_SIZE,
   needsAnalyticsEngineSearchPostFilter,
   normalizeAnalyticsEngineCursorTime,
 } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
@@ -1454,12 +1457,13 @@ export async function countDevicesCF(
     }
 
     const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(search)
+    const candidatePageSize = MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE
     const buildCountQuery = (cursorDeviceId?: string) => {
       const pageConditions = cursorDeviceId
         ? [...outerConditions, buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)]
         : outerConditions
       const selectClause = needsExactSearchFilter ? 'SELECT device_id, version_name, custom_id' : 'SELECT COUNT() AS total'
-      const tailClause = needsExactSearchFilter ? `\nORDER BY device_id ASC\nLIMIT ${MAX_ANALYTICS_QUERY_LIMIT}` : ''
+      const tailClause = needsExactSearchFilter ? `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}` : ''
       return `${selectClause}
 FROM (
   SELECT
@@ -1483,7 +1487,7 @@ WHERE ${pageConditions.join(' AND ')}${tailClause}`
         return await countExactAnalyticsEngineSearchMatches<{ device_id: string, version_name: string, custom_id: string }>({
           search: search!,
           getFields: row => (deviceIds.length ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
-          candidatePageSize: MAX_ANALYTICS_QUERY_LIMIT,
+          candidatePageSize,
           getCursor: row => row.device_id,
           fetchPage: async (cursorDeviceId) => {
             lastQuery = buildCountQuery(cursorDeviceId)
@@ -1496,6 +1500,8 @@ WHERE ${pageConditions.join(' AND ')}${tailClause}`
     }
     catch (e) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query: lastQuery })
+      if (needsExactSearchFilter)
+        throw e
     }
     return 0
   }
@@ -1725,9 +1731,11 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
   }
 
   const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(readParams.search)
+  const requestedLimit = normalizeAnalyticsLimit(readParams.limit)
+  const candidatePageSize = Math.min(MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, Math.max((requestedLimit + 1) * 4, 500))
   const buildPageQuery = (cursor?: string) => buildReadDevicesCFQuery(
     needsExactSearchFilter
-      ? { ...readParams, cursor, limit: MAX_ANALYTICS_QUERY_LIMIT - 1, offset: undefined }
+      ? { ...readParams, cursor, limit: candidatePageSize - 1, offset: undefined }
       : readParams,
     customIdMode,
   )
@@ -1742,8 +1750,8 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
           getFields: row => (hasDeviceIds ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
           initialCursor: readParams.cursor,
           offset: readParams.offset,
-          limit: normalizeAnalyticsLimit(readParams.limit) + 1,
-          candidatePageSize: MAX_ANALYTICS_QUERY_LIMIT,
+          limit: requestedLimit + 1,
+          candidatePageSize,
           getCursor: row => `${formatDateCF(row.updated_at)}|${row.device_id}`,
           fetchPage: async (cursor) => {
             lastQuery = buildPageQuery(cursor)
@@ -1926,9 +1934,10 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
   const startFilter = params.start_date ? `AND created_at >= toDateTime('${formatDateCF(params.start_date)}')` : ''
   const endFilter = params.end_date ? `AND created_at < toDateTime('${formatDateCF(params.end_date)}')` : ''
   const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(params.search)
-  const effectiveOrderFilter = orderFilter || (needsExactSearchFilter ? 'ORDER BY created_at DESC, device_id ASC' : '')
+  const candidatePageSize = Math.min(MAX_EXACT_STATS_CANDIDATE_PAGE_SIZE, Math.max(limit * 4, 250))
+  const effectiveOrderFilter = needsExactSearchFilter ? buildStatsPaginationOrderBy(orderFilters) : orderFilter
   const buildStatsQuery = (pageOffset = 0) => {
-    const queryLimit = needsExactSearchFilter ? MAX_ANALYTICS_QUERY_LIMIT : limit
+    const queryLimit = needsExactSearchFilter ? candidatePageSize : limit
     const offsetClause = pageOffset > 0 ? `\nOFFSET ${pageOffset}` : ''
     return `SELECT
   index1 as app_id,
@@ -1954,10 +1963,10 @@ LIMIT ${queryLimit}${offsetClause}`
           search: params.search!,
           getFields: row => (hasDeviceIds ? [row.action, row.version_name, row.metadata] : [row.device_id, row.action, row.version_name, row.metadata]),
           limit,
-          candidatePageSize: MAX_ANALYTICS_QUERY_LIMIT,
-          getCursor: (_row, page) => String((page + 1) * MAX_ANALYTICS_QUERY_LIMIT),
+          candidatePageSize,
+          getCursor: (_row, page) => String((page + 1) * candidatePageSize),
           fetchPage: async (_cursor, page) => {
-            lastQuery = buildStatsQuery(page * MAX_ANALYTICS_QUERY_LIMIT)
+            lastQuery = buildStatsQuery(page * candidatePageSize)
             return await runQueryToCFA<StatRowCF>(c, lastQuery)
           },
         })
@@ -1969,6 +1978,8 @@ LIMIT ${queryLimit}${offsetClause}`
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats list', error: serializeError(e), query: lastQuery })
+    if (needsExactSearchFilter)
+      throw e
   }
   return [] as StatRowCF[]
 }
