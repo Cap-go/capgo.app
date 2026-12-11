@@ -55,7 +55,7 @@ function createContext() {
 function createStripe() {
   return {
     customers: { retrieve: vi.fn(), update: vi.fn() },
-    invoices: { retrieve: vi.fn() },
+    invoices: { retrieve: vi.fn(), list: vi.fn().mockResolvedValue({ data: [] }) },
     subscriptions: { retrieve: vi.fn(), update: vi.fn() },
     subscriptionSchedules: { retrieve: vi.fn() },
   }
@@ -189,6 +189,21 @@ describe('switchSubscriptionToYearly', () => {
         .toThrow('Please pay your current invoice before switching to annual billing')
       expect(stripe.subscriptions.update).not.toHaveBeenCalled()
     }
+  })
+
+  it('rejects switching when another open invoice exists on the subscription', async () => {
+    const stripe = createStripe()
+    stripe.subscriptions.retrieve.mockResolvedValue(createMonthlySubscription())
+    stripe.invoices.list.mockResolvedValue({ data: [{ id: 'in_older_open', status: 'open', amount_remaining: 1400 }] })
+
+    await expect(switchSubscriptionToYearly(createContext(), createBillingContext(stripe)))
+      .rejects
+      .toThrow('Please pay your current invoice before switching to annual billing')
+    expect(stripe.invoices.list).toHaveBeenCalledWith(
+      { subscription: 'sub_123', status: 'open', limit: 1 },
+      expect.anything(),
+    )
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
   })
 
   it('rejects switching a subscription that is already yearly', async () => {

@@ -40,6 +40,9 @@ export type OnboardingStep
     | 'adding-platform'
     | 'credentials-exist'
     | 'backing-up'
+    // ── Remote Capgo stored credentials fast-path ──
+    | 'remote-credentials-select'
+    | 'setting-up-remote-signing'
     // ── Setup-method fork (macOS only) ──
     | 'setup-method-select'
     // ── Import-existing sub-flow (macOS only) ──
@@ -373,6 +376,8 @@ export const STEP_PROGRESS: Record<OnboardingStep, number> = {
   'adding-platform': 0,
   'credentials-exist': 0,
   'backing-up': 0,
+  'remote-credentials-select': 5,
+  'setting-up-remote-signing': 55,
   // Import-existing sub-flow (re-ordered: distribution-mode first)
   'setup-method-select': 5,
   'import-scanning': 10,
@@ -455,6 +460,10 @@ export function getPhaseLabel(step: OnboardingStep): string {
       return 'Resume or restart?'
     case 'setup-method-select':
       return 'Setup method'
+    case 'remote-credentials-select':
+      return 'Step 1 of 4 · Capgo Saved Credentials'
+    case 'setting-up-remote-signing':
+      return 'Step 2 of 4 · Setting up iOS Signing'
     case 'verify-app':
       return 'Verify App Store app'
     case 'import-scanning':

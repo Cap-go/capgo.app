@@ -1,12 +1,13 @@
 import type { Context } from 'hono'
 import type { BillingAccount } from '../../../supabase/functions/_backend/utils/stripe.ts'
 import { getInvoiceDocument } from '../../../supabase/functions/_backend/utils/invoice_document.ts'
+import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../../supabase/functions/_backend/utils/pg.ts'
 import { getStripe } from '../../../supabase/functions/_backend/utils/stripe.ts'
 import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
 import { renderInvoiceAttachment } from '../email_templates/invoice_pdf.ts'
 import { escapeHtml } from '../email_templates/render.ts'
-import { sendCloudflareEmail } from '../email_templates/send.ts'
+import { isRecipientSuppressedError, sendCloudflareEmail } from '../email_templates/send.ts'
 
 interface Delivery {
   id: string
@@ -72,8 +73,17 @@ export async function sendInvoiceEmail(c: Context, deliveryId: string) {
         html: `<p>${escapeHtml(document.summary)}. Your invoice is attached.</p><p><a href="${escapeHtml(billingUrl.toString())}">Manage billing and invoice emails</a></p>`,
         attachments: [{ filename: `invoice-${document.number.replace(/[^\w-]/g, '_')}.pdf`, content, type: 'application/pdf', disposition: 'attachment' }],
       }, { invoiceDeliveryId: deliveryId }), 8000)))
+      const suppressedCount = results.filter(result => result.status === 'rejected' && isRecipientSuppressedError(result.reason)).length
+      if (suppressedCount > 0) {
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'invoice email skipped: recipient suppressed by Cloudflare',
+          invoiceDeliveryId: deliveryId,
+          suppressedCount,
+        })
+      }
       const accepted = [...delivery.accepted_recipients, ...pending.filter((_, i) => results[i].status === 'fulfilled')]
-      failed = results.some(result => result.status === 'rejected')
+      failed = results.some(result => result.status === 'rejected' && !isRecipientSuppressedError(result.reason))
       // Commit partial successes before requesting a retry: already accepted recipients are skipped.
       await client.query(`UPDATE public.invoice_email_deliveries SET accepted_recipients = $2,
         completed_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE id = $1`, [deliveryId, accepted, failed])

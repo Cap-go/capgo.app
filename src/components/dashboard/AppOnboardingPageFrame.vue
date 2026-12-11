@@ -248,13 +248,9 @@ const { t } = useI18n()
   }
 
   :deep(.onboarding-flow-app-creation.onboarding-flow-details-name .onboarding-details-preview-icon) {
-    width: 4rem;
-    height: 4rem;
-    border-radius: 1.125rem;
-  }
-
-  :deep(.onboarding-flow-app-creation.onboarding-flow-details-name .onboarding-details-preview > p:first-of-type) {
-    margin-top: 0.5rem;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 0.75rem;
   }
 
   :deep(.onboarding-flow-app-creation .onboarding-details-card-content > :not([hidden]) ~ :not([hidden])) {

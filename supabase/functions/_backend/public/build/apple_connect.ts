@@ -149,7 +149,66 @@ export async function registerDevice(asc: AscClient, udid: string, name: string)
   return toDevice(created.data)
 }
 
-// ─── Bundle ids, certificates and profiles ─────────────────────────
+// ─── Apps, bundle ids, certificates and profiles ───────────────────
+
+const MAX_LIST_PAGES = 10
+
+function nextAscPath(next: unknown): string | null {
+  if (typeof next !== 'string' || !next)
+    return null
+  if (next.startsWith(`${ASC_BASE_URL}/`))
+    return next.slice(ASC_BASE_URL.length)
+  if (next.startsWith('/') && !next.startsWith('//'))
+    return next
+  return null
+}
+
+export interface AscApp {
+  id: string
+  name: string
+  bundleId: string
+  sku: string
+}
+
+async function paginateAsc<T>(asc: AscClient, initialPath: string, extract: (item: any) => T | null): Promise<T[]> {
+  const results: T[] = []
+  let path: string | null = initialPath
+  for (let page = 0; page < MAX_LIST_PAGES && path; page++) {
+    const body = await asc.request(path)
+    for (const item of body?.data ?? []) {
+      const value = extract(item)
+      if (value !== null)
+        results.push(value)
+    }
+    path = nextAscPath(body?.links?.next)
+  }
+  if (path)
+    throw new AscError(502, `App Store Connect returned more than ${MAX_LIST_PAGES} pages; listing is incomplete.`, 'PAGINATION_LIMIT_EXCEEDED')
+  return results
+}
+
+/** Lists every App Store Connect app visible to the API key (bounded pagination). */
+export async function listApps(asc: AscClient): Promise<AscApp[]> {
+  return paginateAsc(asc, '/apps?limit=200', (item) => {
+    const bundleId = item?.attributes?.bundleId
+    if (typeof bundleId !== 'string' || !bundleId)
+      return null
+    return {
+      id: String(item.id ?? ''),
+      name: String(item.attributes?.name ?? ''),
+      bundleId,
+      sku: String(item.attributes?.sku ?? ''),
+    }
+  })
+}
+
+/** Lists every registered bundle ID identifier visible to the API key (bounded pagination). */
+export async function listBundleIds(asc: AscClient): Promise<string[]> {
+  return paginateAsc(asc, '/bundleIds?limit=200', (item) => {
+    const identifier = item?.attributes?.identifier
+    return typeof identifier === 'string' && identifier ? identifier : null
+  })
+}
 
 export async function ensureBundleId(asc: AscClient, identifier: string): Promise<string> {
   const found = await asc.request(`/bundleIds?filter[identifier]=${encodeURIComponent(identifier)}&limit=200`)

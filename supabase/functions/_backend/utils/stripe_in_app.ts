@@ -6,11 +6,12 @@ import { syncBillingProfile } from './stripe_billing_profile_sync.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { BillingAccount } from './stripe_billing.ts'
+import { FULL_PRICE_TIER } from './country_price_tier.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { findLatestOpenSubscriptionInvoice, getActiveSubscriptionId, getStripe, getSubscriptionInvoicePaymentIntent, isSubscriptionInvoicePaymentProcessing, lookupActiveSubscriptionId, syncSubscriptionData } from './stripe.ts'
-import { findPlanByProductId, getBillingAccountForCustomer, getPlanPriceId, getRegionalPlanPriceId, getRegionalPriceTier, getStripePublishableKey, isStripeConfiguredForAccount } from './stripe_billing.ts'
-import { releaseTrialPlanSchedule } from './stripe_trial_plan.ts'
+import { findLatestOpenSubscriptionInvoice, getActiveSubscriptionId, getStripe, getSubscriptionInvoicePaymentIntent, invoiceAwaitingPayment, isSubscriptionInvoicePaymentProcessing, lookupActiveSubscriptionId, syncSubscriptionData } from './stripe.ts'
+import { findPlanByProductId, getBillingAccountForCustomer, getPlanPriceId, getPlanProductId, getRegionalPlanPriceId, getRegionalPriceTier, getStripePublishableKey, isStripeConfiguredForAccount } from './stripe_billing.ts'
+import { getTrialPriceTier, releaseTrialPlanSchedule } from './stripe_trial_plan.ts'
 
 // In-app replacements for the Stripe billing portal and hosted invoice page.
 
@@ -53,6 +54,7 @@ export interface SubscriptionSummary {
   currentPeriodEnd: string | null
   interval?: 'month' | 'year' | null
   canSwitchToYearly?: boolean
+  pausedUntil?: string | null
 }
 
 export interface InvoiceListItem {
@@ -221,21 +223,34 @@ export async function getSavedCards(c: Context, ctx: InAppBillingContext): Promi
   return { card: toCardSummary(defaultPaymentMethod), backupCard: toCardSummary(backupPaymentMethod) }
 }
 
-async function resolveLatestSubscriptionInvoice(
-  stripe: Stripe,
-  subscription: Stripe.Subscription,
-  requestOptions?: Stripe.RequestOptions,
-): Promise<Stripe.Invoice | null> {
+/** True when a subscription invoice is settled and safe to prorate on plan changes. */
+export function isSubscriptionInvoicePaid(
+  invoice: Pick<Stripe.Invoice, 'status' | 'amount_remaining'> | null | undefined,
+): boolean {
+  if (!invoice)
+    return false
+  if (invoiceAwaitingPayment(invoice.status))
+    return false
+  if (typeof invoice.amount_remaining === 'number' && invoice.amount_remaining > 0)
+    return false
+  return invoice.status === 'paid'
+}
+
+async function resolveLatestSubscriptionInvoice(stripe: Stripe, subscription: Stripe.Subscription): Promise<Stripe.Invoice | null> {
   const latest = subscription.latest_invoice
   if (!latest)
     return null
   if (typeof latest !== 'string')
     return latest
-  return await stripe.invoices.retrieve(latest, {}, requestOptions)
+  return await stripe.invoices.retrieve(latest, {}, billingRequestOptions)
 }
 
-function isSubscriptionInvoiceSettled(invoice: Stripe.Invoice | null | undefined): boolean {
-  return !!invoice && invoice.status === 'paid' && (invoice.amount_remaining ?? 0) <= 0
+async function hasUnpaidSubscriptionPeriod(stripe: Stripe, subscription: Stripe.Subscription): Promise<boolean> {
+  const latestInvoice = await resolveLatestSubscriptionInvoice(stripe, subscription)
+  if (!isSubscriptionInvoicePaid(latestInvoice))
+    return true
+  const openInvoices = await stripe.invoices.list({ subscription: subscription.id, status: 'open', limit: 1 }, billingRequestOptions)
+  return openInvoices.data.length > 0
 }
 
 export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContext): Promise<SubscriptionSummary | null> {
@@ -246,6 +261,7 @@ export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContex
     const subscription = await ctx.stripe.subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] })
     const periodEnd = Math.max(0, ...subscription.items.data.map(item => item.current_period_end ?? 0))
     const cancelAt = subscription.cancel_at ?? await activeScheduleCancelAt(ctx.stripe, subscription)
+    const pausedUntil = toIso(subscription.pause_collection?.resumes_at)
     const licensedItems = subscription.items.data.filter(item => item.price?.recurring?.usage_type !== 'metered')
     const rawInterval = licensedItems[0]?.price?.recurring?.interval
     const interval: 'month' | 'year' | null = rawInterval === 'month' || rawInterval === 'year' ? rawInterval : null
@@ -258,7 +274,7 @@ export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContex
       && interval === 'month'
       && licensedItems[0]?.price?.recurring?.interval_count === 1
     if (canSwitchToYearly)
-      canSwitchToYearly = isSubscriptionInvoiceSettled(await resolveLatestSubscriptionInvoice(ctx.stripe, subscription))
+      canSwitchToYearly = isSubscriptionInvoicePaid(await resolveLatestSubscriptionInvoice(ctx.stripe, subscription))
     return {
       ...((subscription.cancel_at_period_end || cancelAt) && subscription.metadata?.[CURRENCY_TRANSITION_KEY] ? { pendingCurrency: subscription.metadata[CURRENCY_TRANSITION_KEY] } : {}),
       status: subscription.status,
@@ -267,6 +283,7 @@ export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContex
       currentPeriodEnd: toIso(periodEnd),
       ...(interval ? { interval } : {}),
       canSwitchToYearly,
+      ...(pausedUntil ? { pausedUntil } : {}),
     }
   }
   catch (error) {
@@ -806,8 +823,7 @@ export async function switchSubscriptionToYearly(c: Context, ctx: InAppBillingCo
     if (item.price.recurring?.interval !== 'month' || item.price.recurring?.interval_count !== 1)
       throw simpleError('yearly_switch_unavailable', 'Only monthly subscriptions can switch to yearly billing')
     // Stripe credits unused time on the current period even if its invoice is unpaid; require a settled invoice first.
-    const latestInvoice = await resolveLatestSubscriptionInvoice(ctx.stripe, current, billingRequestOptions)
-    if (!isSubscriptionInvoiceSettled(latestInvoice))
+    if (await hasUnpaidSubscriptionPeriod(ctx.stripe, current))
       throw simpleError('yearly_switch_invoice_unpaid', 'Please pay your current invoice before switching to annual billing')
     const currentProductId = typeof item.price.product === 'string' ? item.price.product : item.price.product?.id
     if (!currentProductId)
@@ -842,18 +858,115 @@ export async function switchSubscriptionToYearly(c: Context, ctx: InAppBillingCo
   return { subscription: await getSubscriptionSummary(c, ctx), planName }
 }
 
+export function parsePauseMonths(value: unknown): 1 | 2 | 3 {
+  if (value === 1 || value === 2 || value === 3)
+    return value
+  throw simpleError('invalid_pause_months', 'Pause duration must be 1, 2, or 3 months')
+}
+
+export function computePauseResumeUnix(months: 1 | 2 | 3, now = new Date()): number {
+  const resume = new Date(now.getTime())
+  resume.setUTCMonth(resume.getUTCMonth() + months)
+  return Math.floor(resume.getTime() / 1000)
+}
+
+/** True when every subscription item bills monthly (interval='month', interval_count=1) with at least one licensed item. */
+export function isMonthlySubscription(subscription: Pick<Stripe.Subscription, 'items'>): boolean {
+  const licensedItems = subscription.items.data.filter(item => item.price?.recurring?.usage_type !== 'metered')
+  return licensedItems.length > 0
+    && subscription.items.data.every(
+      item => item.price?.recurring?.interval === 'month' && (item.price.recurring.interval_count ?? 1) === 1,
+    )
+}
+
+/** Pauses billing collection on the active monthly subscription for 1-3 months via Stripe pause_collection. */
+export async function pauseSubscription(c: Context, ctx: InAppBillingContext, months: 1 | 2 | 3) {
+  const subscriptionId = await requireActiveSubscriptionId(c, ctx)
+  const resumesAt = computePauseResumeUnix(months)
+  await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
+    const current = await ctx.stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
+    if (current.status !== 'active' || current.cancel_at_period_end || current.cancel_at)
+      throw simpleError('subscription_not_pausable', 'This subscription cannot be paused right now')
+    if (current.schedule)
+      throw simpleError('subscription_not_pausable', 'Scheduled subscriptions cannot be paused directly')
+    if (!isMonthlySubscription(current))
+      throw simpleError('pause_monthly_only', 'Subscription pause is only available for monthly plans')
+    await assertHeld()
+    await ctx.stripe.subscriptions.update(subscriptionId, {
+      pause_collection: { behavior: 'void', resumes_at: resumesAt },
+    }, billingRequestOptions)
+  })
+  cloudlog({ requestId: c.get('requestId'), message: 'in-app subscription paused', customerId: ctx.customerId, subscriptionId, months, resumesAt })
+  await syncSubscriptionData(c, ctx.customerId, subscriptionId)
+  return await getSubscriptionSummary(c, ctx)
+}
+
+/** Downgrades an active single-item subscription to a lower-priced plan on the same billing interval. */
+export async function downgradeSubscription(c: Context, ctx: InAppBillingContext, targetProductId: string) {
+  if (!targetProductId || typeof targetProductId !== 'string')
+    throw simpleError('invalid_target_plan', 'A valid target plan is required')
+  const subscriptionId = await requireActiveSubscriptionId(c, ctx)
+  let targetPlanName = ''
+  await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
+    const current = await ctx.stripe.subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] }, billingRequestOptions)
+    if (current.status !== 'active' || current.cancel_at_period_end || current.cancel_at || current.schedule || current.pause_collection)
+      throw simpleError('subscription_not_downgradable', 'This subscription cannot be downgraded directly')
+    // Never prorate an unpaid subscription period (e.g., an active bank-transfer subscription
+    // awaiting payment), or Stripe will credit unused time the customer has not paid for.
+    if (await hasUnpaidSubscriptionPeriod(ctx.stripe, current))
+      throw simpleError('subscription_unpaid_invoice', 'Please settle your pending invoice before downgrading your plan')
+    const licensedItems = current.items.data.filter(item => item.price.recurring?.usage_type !== 'metered')
+    if (licensedItems.length !== 1)
+      throw simpleError('subscription_not_downgradable', 'This subscription cannot be downgraded directly')
+    const item = licensedItems[0]!
+    const interval = item.price.recurring?.interval
+    if ((interval !== 'month' && interval !== 'year') || item.price.recurring?.interval_count !== 1)
+      throw simpleError('subscription_not_downgradable', 'This subscription cannot be downgraded directly')
+
+    const currentProductId = typeof item.price.product === 'string' ? item.price.product : item.price.product?.id
+    if (!currentProductId)
+      throw simpleError('subscription_not_downgradable', 'Current plan could not be identified')
+    const [{ data: currentPlan }, { data: targetPlan }] = await Promise.all([
+      findPlanByProductId(c, currentProductId),
+      findPlanByProductId(c, targetProductId),
+    ])
+    if (!currentPlan || !targetPlan || Number(targetPlan.price_m) >= Number(currentPlan.price_m))
+      throw simpleError('invalid_target_plan', 'Target plan must be a lower tier than your current plan')
+    const resolvedTargetProductId = getPlanProductId(targetPlan, ctx.billingAccount)
+    if (resolvedTargetProductId !== targetProductId)
+      throw simpleError('invalid_target_plan', 'Target plan is not available for this billing account')
+
+    const tier = targetPlan.regional_price_ids ? await getTrialPriceTier(c, ctx).catch(() => FULL_PRICE_TIER) : FULL_PRICE_TIER
+    const targetPriceId = getRegionalPlanPriceId(targetPlan.regional_price_ids, tier, ctx.billingAccount, interval)
+      ?? getPlanPriceId(targetPlan, ctx.billingAccount, interval)
+    targetPlanName = targetPlan.name ?? ''
+
+    await assertHeld()
+    await ctx.stripe.subscriptions.update(subscriptionId, {
+      items: [{ id: item.id, price: targetPriceId, quantity: item.quantity ?? 1 }],
+      proration_behavior: 'create_prorations',
+    }, billingRequestOptions)
+  })
+  cloudlog({ requestId: c.get('requestId'), message: 'in-app subscription downgraded', customerId: ctx.customerId, subscriptionId, targetProductId, targetPlanName })
+  await syncSubscriptionData(c, ctx.customerId, subscriptionId)
+  return { subscription: await getSubscriptionSummary(c, ctx), planName: targetPlanName }
+}
+
 export async function resumeSubscription(c: Context, ctx: InAppBillingContext) {
   const subscriptionId = await requireActiveSubscriptionId(c, ctx)
   await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
+    const existing = await ctx.stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
+    const isPaused = !!existing?.pause_collection
     await releaseTrialPlanSchedule(c, ctx.stripe, subscriptionId)
     const scheduled = await updateCurrencyDiscountSchedule(ctx.stripe, subscriptionId, false, assertHeld, { metadata: clearCurrencyTransition })
       || await resumeManagedSchedule(c, ctx.stripe, subscriptionId, assertHeld)
-    // Clear both cancel styles: period end, and an explicit cancel_at date.
+    // Clear both cancel styles: period end, and an explicit cancel_at date (plus pause_collection when paused).
     await assertHeld()
     let subscription: Stripe.Subscription
     try {
       subscription = await ctx.stripe.subscriptions.update(subscriptionId, {
         ...(scheduled ? {} : { cancel_at: '', cancel_at_period_end: false }),
+        ...(isPaused ? { pause_collection: '' } : {}),
         metadata: clearCurrencyTransition,
         cancellation_details: { feedback: '', comment: '' },
       }, billingRequestOptions)

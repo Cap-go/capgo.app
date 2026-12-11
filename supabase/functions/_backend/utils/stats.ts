@@ -10,11 +10,11 @@ import type { ChannelDeviceOverrideIds, DeviceRes, DeviceWithoutCreatedAt, Nativ
 import { getRuntimeKey } from 'hono/adapter'
 import { isAppLogDebugDevice, markAppLogDebugDevice, resolveSingleDebugDeviceId } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import { readChannelDevicePopulationCF, readChannelDevicePopulationSB } from './channel_impact_population.ts'
-import { countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
+import { CloudflareAnalyticsHttpError, countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
 import { isDemoApp } from './demo.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
-import { simpleError } from './hono.ts'
+import { quickError, simpleError } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { authPrincipal, withRlsContext } from './pg_rls.ts'
 import {
@@ -564,7 +564,7 @@ export async function readStatsInsights(c: Context<MiddlewareKeyVariables>, para
   return readStatsInsightsCF(c, params)
 }
 
-export function countDevices(
+export async function countDevices(
   c: Context,
   app_id: string,
   customIdMode: boolean,
@@ -580,9 +580,23 @@ export function countDevices(
   },
 ) {
   const trimmedSearch = search?.trim()
-  if (shouldUseAnalyticsEngine(c))
-    return countDevicesCF(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
-  return countDevicesSB(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  if (!shouldUseAnalyticsEngine(c))
+    return countDevicesSB(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  try {
+    return await countDevicesCF(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  }
+  catch (error) {
+    const retryAfterSeconds = error instanceof CloudflareAnalyticsHttpError && error.status === 429
+      ? Math.max(1, error.retryAfterSeconds ?? 1)
+      : undefined
+    throw quickError(
+      503,
+      'cannot_count_devices',
+      'Cannot count devices',
+      retryAfterSeconds !== undefined ? { app_id, retryAfterSeconds } : { app_id },
+      error,
+    )
+  }
 }
 
 export function countInstallSources(c: Context, app_id: string) {
@@ -600,10 +614,24 @@ export async function readDevices(c: Context, params: ReadDevicesParams, customI
   // Use Analytics Engine DEVICE_INFO when available in Cloudflare Workers.
   // In local Cloudflare testing these bindings are often absent, so fall back
   // to the Postgres/Supabase path.
-  if (shouldUseAnalyticsEngine(c))
-    results = await readDevicesCF(c, params, customIdMode)
-  else
-    results = await readDevicesSB(c, params, customIdMode)
+  try {
+    if (shouldUseAnalyticsEngine(c))
+      results = await readDevicesCF(c, params, customIdMode)
+    else
+      results = await readDevicesSB(c, params, customIdMode)
+  }
+  catch (error) {
+    const retryAfterSeconds = error instanceof CloudflareAnalyticsHttpError && error.status === 429
+      ? Math.max(1, error.retryAfterSeconds ?? 1)
+      : undefined
+    throw quickError(
+      503,
+      'cannot_load_devices',
+      'Cannot load devices',
+      retryAfterSeconds !== undefined ? { app_id: params.app_id, retryAfterSeconds } : { app_id: params.app_id },
+      error,
+    )
+  }
 
   const limit = params.limit ?? DEFAULT_LIMIT
   const hasMore = results.length > limit
