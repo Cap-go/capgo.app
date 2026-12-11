@@ -1,7 +1,10 @@
+import { existsSync, statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import process, { cwd } from 'node:process'
+import { resolve } from 'node:path'
+import process from 'node:process'
 import { intro, log, outro } from '@clack/prompts'
 import { getActiveChannels } from '../api/channels'
+import { withCwd } from '../build/cwd'
 import { addChannelInternal } from '../channel/add'
 import { findSavedKey, findSavedKeySilent, formatError, getRemoteConfig, withCapgoHosts } from '../utils'
 import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
@@ -65,148 +68,161 @@ export async function runMigrateAppflow(
   options: MigrateAppflowOptions = {},
   deps: MigrateAppflowDeps = {},
 ): Promise<MigrateAppflowResult> {
-  const projectDir = options.dir ? options.dir : cwd()
+  const projectDir = resolve(options.dir ?? process.cwd())
+  const exportPath = options.export ? resolve(options.export) : undefined
   const isApply = Boolean(options.apply) && !options.dryRun
   const mode: 'dry-run' | 'apply' = isApply ? 'apply' : 'dry-run'
 
-  // Enforce API-published minCliVersion before any --apply side effects
-  // (including local config writes when --create-channels is not passed).
-  if (mode === 'apply') {
-    await (deps.checkRemoteConfig ?? defaultCheckRemoteConfig)({
-      silent: Boolean(options.json),
-      apikey: options.apikey,
-      apiHost: options.apiHost,
+  const execute = async (): Promise<MigrateAppflowResult> => {
+    // Enforce API-published minCliVersion before any --apply side effects
+    // (including local config writes when --create-channels is not passed).
+    if (mode === 'apply') {
+      await (deps.checkRemoteConfig ?? defaultCheckRemoteConfig)({
+        silent: Boolean(options.json),
+        apikey: options.apikey,
+        apiHost: options.apiHost,
+      })
+    }
+
+    const detected = await detectAppflowProject(projectDir)
+    const exportData = exportPath ? await parseAppflowExport(exportPath) : undefined
+    const plan = await buildAppflowMigrationPlan({
+      detected,
+      exportData,
+      overrideAppId: options.appId,
     })
-  }
 
-  const detected = await detectAppflowProject(projectDir)
-  const exportData = options.export ? await parseAppflowExport(options.export) : undefined
-  const plan = await buildAppflowMigrationPlan({
-    detected,
-    exportData,
-    overrideAppId: options.appId,
-  })
+    let configWritten = false
+    let configWrittenPath: string | undefined
 
-  let configWritten = false
-  let configWrittenPath: string | undefined
-
-  if (mode === 'apply' && plan.configPatch.canAutoApply && plan.configPatch.targetPath && plan.configPatch.updatedContent) {
-    if (plan.configPatch.updatedContent !== plan.configPatch.originalContent) {
-      await writeFile(plan.configPatch.targetPath, plan.configPatch.updatedContent, 'utf8')
-      configWritten = true
-      configWrittenPath = plan.configPatch.targetPath
-    }
-  }
-
-  const channelResults: ChannelCreationOutcome[] = []
-  if (options.createChannels && plan.channels.length > 0) {
-    if (mode === 'dry-run') {
-      for (const channel of plan.channels) {
-        channelResults.push({
-          channel,
-          status: 'skipped',
-          reason: 'dry-run mode (pass --apply --create-channels to create in Capgo)',
-        })
+    if (mode === 'apply' && plan.configPatch.canAutoApply && plan.configPatch.targetPath && plan.configPatch.updatedContent) {
+      if (plan.configPatch.updatedContent !== plan.configPatch.originalContent) {
+        await writeFile(plan.configPatch.targetPath, plan.configPatch.updatedContent, 'utf8')
+        configWritten = true
+        configWrittenPath = plan.configPatch.targetPath
       }
     }
-    else {
-      const apikey = options.apikey || (deps.findSavedKey ?? defaultLookupSavedKey)(Boolean(options.json))
-      if (!apikey) {
+
+    const channelResults: ChannelCreationOutcome[] = []
+    if (options.createChannels && plan.channels.length > 0) {
+      if (mode === 'dry-run') {
         for (const channel of plan.channels) {
           channelResults.push({
             channel,
             status: 'skipped',
-            reason: 'not logged in (run `npx @capgo/cli@latest login` or pass --apikey)',
-          })
-        }
-      }
-      else if (!plan.capgoAppId) {
-        for (const channel of plan.channels) {
-          channelResults.push({
-            channel,
-            status: 'skipped',
-            reason: 'missing Capgo appId (pass --app-id <com.example.app>)',
+            reason: 'dry-run mode (pass --apply --create-channels to create in Capgo)',
           })
         }
       }
       else {
-        const listChannelsFn = deps.listChannels
-          ?? ((appId: string, opts: { apikey: string, apiHost?: string }) =>
-            getActiveChannels({ apikey: opts.apikey, apiHost: opts.apiHost, silent: true }, appId))
-        const createChannelFn = deps.addChannel ?? addChannelInternal
-
-        let existingChannelNames: Set<string> | undefined
-        let listChannelsError: string | undefined
-        try {
-          const existingChannels = await listChannelsFn(plan.capgoAppId, {
-            apikey,
-            apiHost: options.apiHost,
-          })
-          existingChannelNames = new Set(existingChannels.map(ch => ch.name))
-        }
-        catch (error) {
-          listChannelsError = formatError(error)
-        }
-
-        if (listChannelsError || !existingChannelNames) {
-          const reason = `Could not verify existing Capgo channels (aborted to preserve existing channel configuration): ${listChannelsError ?? 'unknown error'}`
+        const apikey = options.apikey || (deps.findSavedKey ?? defaultLookupSavedKey)(Boolean(options.json))
+        if (!apikey) {
           for (const channel of plan.channels) {
             channelResults.push({
               channel,
-              status: 'failed',
-              reason,
+              status: 'skipped',
+              reason: 'not logged in (run `npx @capgo/cli@latest login` or pass --apikey)',
+            })
+          }
+        }
+        else if (!plan.capgoAppId) {
+          for (const channel of plan.channels) {
+            channelResults.push({
+              channel,
+              status: 'skipped',
+              reason: 'missing Capgo appId (pass --app-id <com.example.app>)',
             })
           }
         }
         else {
-          for (const channel of plan.channels) {
-            if (existingChannelNames.has(channel)) {
+          const listChannelsFn = deps.listChannels
+            ?? ((appId: string, opts: { apikey: string, apiHost?: string }) =>
+              getActiveChannels({ apikey: opts.apikey, apiHost: opts.apiHost, silent: true }, appId))
+          const createChannelFn = deps.addChannel ?? addChannelInternal
+
+          let existingChannelNames: Set<string> | undefined
+          let listChannelsError: string | undefined
+          try {
+            const existingChannels = await listChannelsFn(plan.capgoAppId, {
+              apikey,
+              apiHost: options.apiHost,
+            })
+            existingChannelNames = new Set(existingChannels.map(ch => ch.name))
+          }
+          catch (error) {
+            listChannelsError = formatError(error)
+          }
+
+          if (listChannelsError || !existingChannelNames) {
+            const reason = `Could not verify existing Capgo channels (aborted to preserve existing channel configuration): ${listChannelsError ?? 'unknown error'}`
+            for (const channel of plan.channels) {
               channelResults.push({
                 channel,
-                status: 'exists',
-                reason: 'already exists in Capgo (preserved existing configuration)',
+                status: 'failed',
+                reason,
               })
-              continue
             }
-            try {
-              const created = await createChannelFn(channel, plan.capgoAppId, {
-                apikey,
-                apiHost: options.apiHost,
-                default: channel === plan.defaultChannel,
-                createOnly: true,
-              }, true)
-              existingChannelNames.add(channel)
-              if (created && typeof created === 'object' && 'outcome' in created && created.outcome === 'exists') {
+          }
+          else {
+            for (const channel of plan.channels) {
+              if (existingChannelNames.has(channel)) {
                 channelResults.push({
                   channel,
                   status: 'exists',
                   reason: 'already exists in Capgo (preserved existing configuration)',
                 })
+                continue
               }
-              else {
-                channelResults.push({ channel, status: 'created' })
+              try {
+                const created = await createChannelFn(channel, plan.capgoAppId, {
+                  apikey,
+                  apiHost: options.apiHost,
+                  default: channel === plan.defaultChannel,
+                  createOnly: true,
+                }, true)
+                existingChannelNames.add(channel)
+                if (created && typeof created === 'object' && 'outcome' in created && created.outcome === 'exists') {
+                  channelResults.push({
+                    channel,
+                    status: 'exists',
+                    reason: 'already exists in Capgo (preserved existing configuration)',
+                  })
+                }
+                else {
+                  channelResults.push({ channel, status: 'created' })
+                }
               }
-            }
-            catch (error) {
-              channelResults.push({
-                channel,
-                status: 'failed',
-                reason: formatError(error),
-              })
+              catch (error) {
+                channelResults.push({
+                  channel,
+                  status: 'failed',
+                  reason: formatError(error),
+                })
+              }
             }
           }
         }
       }
     }
+
+    return sanitizeResultForReport({
+      mode,
+      plan,
+      configWritten,
+      configWrittenPath,
+      channelResults,
+    })
   }
 
-  return sanitizeResultForReport({
-    mode,
-    plan,
-    configWritten,
-    configWrittenPath,
-    channelResults,
-  })
+  // Scope --apply API, remote-config, and project-local credential lookups to
+  // the selected project directory while keeping dry-run strictly read-only.
+  if (mode === 'apply') {
+    if (!existsSync(projectDir) || !statSync(projectDir).isDirectory())
+      throw new Error(`Project directory does not exist: ${projectDir}`)
+    return withCwd(projectDir, execute)
+  }
+
+  return execute()
 }
 
 export async function migrateAppflowCommand(

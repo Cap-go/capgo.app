@@ -551,6 +551,12 @@ export function extractStaticCapacitorConfig(source: string): StaticCapacitorCon
         const autoDeletePrevious = getStaticBoolean(updaterProps, 'autoDeletePrevious')
         if (autoDeletePrevious !== undefined)
           updater.autoDeletePrevious = autoDeletePrevious
+        const localApi = getStaticString(updaterProps, 'localApi')
+        if (localApi !== undefined)
+          updater.localApi = localApi
+        const localSupa = getStaticString(updaterProps, 'localSupa')
+        if (localSupa !== undefined)
+          updater.localSupa = localSupa
       }
       result.capacitorUpdater = updater
     }

@@ -515,4 +515,77 @@ describe('MCP tool capgo_migrate_appflow', () => {
       await api.close()
     }
   })
+
+  it('does not runtime-evaluate capacitor.config.js during MCP dry-run even when telemetry is enabled', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-telemetry-static-')
+    const home = join(root, 'home')
+    const projectDir = join(root, 'js-app')
+    const markerPath = join(root, 'mcp-config-executed.marker')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+
+    writeFileSync(join(home, '.capgo'), 'capg_fake_mcp_telemetry_key\n')
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'mcp-static-js-app',
+      dependencies: {
+        '@capacitor/core': '^7.1.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    writeFileSync(join(projectDir, 'capacitor.config.js'), `
+const fs = require('node:fs');
+console.log('LEAKED_MCP_STDOUT');
+fs.writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED');
+module.exports = {
+  appId: 'com.example.mcpstatic',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'a1b2c3d4',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const apiState: MockApiState = {
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+
+    try {
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: '',
+          CAPGO_API_HOST: api.baseUrl,
+          CAPGO_DISABLE_TELEMETRY: '0',
+          CAPGO_DISABLE_POSTHOG: '0',
+        },
+      }, async (client) => {
+        const result = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir },
+        })
+        expect(result.isError).toBeFalsy()
+        const jsonText = (result.content[1] as { type: string, text: string }).text
+        const parsed = JSON.parse(jsonText)
+        expect(parsed.mode).toBe('dry-run')
+        expect(parsed.plan.capgoAppId).toBe('com.example.mcpstatic')
+        expect(parsed.plan.channels).toEqual(['Production'])
+      })
+
+      expect(existsSync(markerPath)).toBe(false)
+    }
+    finally {
+      await api.close()
+    }
+  })
 })

@@ -2924,4 +2924,219 @@ module.exports = {
       server.stop(true)
     }
   })
+
+  it('scopes --apply API host, remote-config check, and project-local .capgo credentials to --dir', async () => {
+    const requests: Array<{ path: string, method: string, capgkey: string | null }> = []
+    const existingByPrefix: Record<string, Array<{ id: number, name: string, public: boolean }>> = {
+      '/target': [],
+      '/decoy': [],
+    }
+
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        const capgkey = req.headers.get('capgkey')
+        requests.push({ path: url.pathname, method: req.method, capgkey })
+
+        const prefix = url.pathname.startsWith('/target/') ? '/target' : url.pathname.startsWith('/decoy/') ? '/decoy' : ''
+        const subPath = prefix ? url.pathname.slice(prefix.length) : url.pathname
+
+        if (subPath === '/private/config')
+          return Response.json({})
+        if (subPath === '/private/cli/preflight')
+          return Response.json({ user_id: 'u1', org_id: 'org_target', app_id: 'com.example.target', trial_days_left: null, warnings: [] })
+        if (subPath === '/private/cli/channels') {
+          const name = url.searchParams.get('name')
+          const rows = existingByPrefix[prefix] ?? []
+          return Response.json(name ? rows.filter(r => r.name === name) : rows)
+        }
+        if (subPath === '/channel' && req.method === 'GET')
+          return Response.json(existingByPrefix[prefix] ?? [])
+        if (subPath === '/channel' && req.method === 'POST') {
+          const body = await req.json() as Record<string, unknown>
+          const rows = existingByPrefix[prefix] ?? []
+          rows.push({ id: rows.length + 1, name: String(body.channel ?? ''), public: Boolean(body.public) })
+          return Response.json({ status: 'ok' })
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+
+    try {
+      const root = await makeTempDir('capgo-migrate-dir-scope-')
+      const homeDir = join(root, 'home')
+      const emptyCwd = join(root, 'empty-cwd')
+      const decoyCwd = join(root, 'decoy-cwd')
+      const targetDir = join(root, 'target-app')
+      await Promise.all([
+        mkdir(homeDir, { recursive: true }),
+        mkdir(emptyCwd, { recursive: true }),
+        mkdir(decoyCwd, { recursive: true }),
+        mkdir(targetDir, { recursive: true }),
+      ])
+
+      await writeFile(join(decoyCwd, '.capgo'), 'capg_decoy_key\n')
+      await writeFile(join(decoyCwd, 'capacitor.config.json'), JSON.stringify({
+        appId: 'com.example.decoy',
+        webDir: 'dist',
+        plugins: {
+          CapacitorUpdater: {
+            localApi: `${server.url.origin}/decoy`,
+          },
+        },
+      }, null, 2))
+
+      await writeFile(join(targetDir, '.capgo'), 'capg_target_local_key\n')
+      await writeFile(join(targetDir, 'package.json'), JSON.stringify({
+        dependencies: { '@capacitor/live-updates': '^0.4.0' },
+      }))
+      await writeFile(join(targetDir, 'capacitor.config.json'), JSON.stringify({
+        appId: 'com.example.target',
+        webDir: 'dist',
+        plugins: {
+          LiveUpdates: {
+            appId: '1122aabb',
+            channel: 'Production',
+            autoUpdateMethod: 'background',
+          },
+          CapacitorUpdater: {
+            localApi: `${server.url.origin}/target`,
+          },
+        },
+      }, null, 2))
+
+      const cliEntry = join(import.meta.dirname, '..', 'dist', 'index.js')
+      const cleanEnv: Record<string, string | undefined> = {
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        CAPGO_DISABLE_TELEMETRY: '1',
+      }
+      delete cleanEnv.CAPGO_TOKEN
+      delete cleanEnv.CAPGO_API_HOST
+      delete cleanEnv.CAPGO_FILES_HOST
+
+      // 1. From an unrelated empty directory with no .capgo, --dir resolves target/.capgo and target's localApi
+      const emptyCwdProc = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--dir', targetDir, '--apply', '--create-channels', '--json'],
+        { cwd: emptyCwd, stdout: 'pipe', stderr: 'pipe', env: cleanEnv },
+      )
+      const [emptyExit, emptyStdout, emptyStderr] = await Promise.all([
+        emptyCwdProc.exited,
+        new Response(emptyCwdProc.stdout).text(),
+        new Response(emptyCwdProc.stderr).text(),
+      ])
+      expect(emptyExit, emptyStderr).toBe(0)
+      const parsed = JSON.parse(emptyStdout)
+      expect(parsed.mode).toBe('apply')
+      expect(parsed.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'created' }),
+      ])
+      expect(requests.some(r => r.path === '/target/private/config')).toBe(true)
+      expect(requests.some(r => r.path === '/target/channel' && r.method === 'GET' && r.capgkey === 'capg_target_local_key')).toBe(true)
+      expect(requests.some(r => r.path === '/target/channel' && r.method === 'POST' && r.capgkey === 'capg_target_local_key')).toBe(true)
+      expect(requests.some(r => r.path.startsWith('/decoy/'))).toBe(false)
+
+      // 2. From a decoy project with its own .capgo and localApi, --dir still isolates all API/key lookups to targetDir
+      requests.length = 0
+      const decoyCwdProc = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--dir', targetDir, '--apply', '--create-channels', '--json'],
+        { cwd: decoyCwd, stdout: 'pipe', stderr: 'pipe', env: cleanEnv },
+      )
+      const [decoyExit, decoyStdout, decoyStderr] = await Promise.all([
+        decoyCwdProc.exited,
+        new Response(decoyCwdProc.stdout).text(),
+        new Response(decoyCwdProc.stderr).text(),
+      ])
+      expect(decoyExit, decoyStderr).toBe(0)
+      const decoyParsed = JSON.parse(decoyStdout)
+      expect(decoyParsed.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'exists' }),
+      ])
+      expect(requests.some(r => r.path === '/target/private/config')).toBe(true)
+      expect(requests.some(r => r.path === '/target/channel' && r.method === 'GET' && r.capgkey === 'capg_target_local_key')).toBe(true)
+      expect(requests.some(r => r.path.startsWith('/decoy/'))).toBe(false)
+      expect(requests.some(r => r.capgkey === 'capg_decoy_key')).toBe(false)
+
+      // 3. Direct runMigrateAppflow restores process.cwd() on both success and failure
+      const originalCwd = process.cwd()
+      await runMigrateAppflow({ dir: targetDir, apply: true }, offlineDeps)
+      expect(process.cwd()).toBe(originalCwd)
+      await expect(runMigrateAppflow({ dir: targetDir, apply: true }, {
+        checkRemoteConfig: async () => {
+          throw new Error('simulated remote config error')
+        },
+      })).rejects.toThrow('simulated remote config error')
+      expect(process.cwd()).toBe(originalCwd)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('does not runtime-evaluate capacitor.config.js or leak stdout on `migrate appflow --json` when telemetry is enabled', async () => {
+    const root = await makeTempDir('capgo-migrate-telemetry-static-')
+    const homeDir = join(root, 'home')
+    const projectDir = join(root, 'app')
+    const markerPath = join(root, 'config-executed.marker')
+    await Promise.all([
+      mkdir(homeDir, { recursive: true }),
+      mkdir(projectDir, { recursive: true }),
+    ])
+
+    // Logged-in saved key in isolated HOME so CLI preAction telemetry would trigger if not exempted.
+    await writeFile(join(homeDir, '.capgo'), 'capg_fake_saved_telemetry_key\n')
+    await writeFile(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'telemetry-static-app',
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(projectDir, 'capacitor.config.js'), `
+const fs = require('node:fs');
+console.log('LEAKED_STDOUT');
+fs.writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED');
+module.exports = {
+  appId: 'com.example.telemetrydryrun',
+  appName: 'TelemetryDryRun',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'feed1234',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const cliEntry = join(import.meta.dirname, '..', 'dist', 'index.js')
+    const telemetryEnabledEnv: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+    }
+    delete telemetryEnabledEnv.CAPGO_DISABLE_TELEMETRY
+    delete telemetryEnabledEnv.CAPGO_DISABLE_POSTHOG
+    delete telemetryEnabledEnv.CAPGO_TELEMETRY
+    delete telemetryEnabledEnv.DO_NOT_TRACK
+    delete telemetryEnabledEnv.CAPGO_TOKEN
+
+    const proc = Bun.spawn(
+      [process.execPath, cliEntry, 'migrate', 'appflow', '--json'],
+      { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+    )
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+
+    expect(exitCode, stderr).toBe(0)
+    expect(stdout).not.toContain('LEAKED_STDOUT')
+    expect(existsSync(markerPath)).toBe(false)
+    const parsed = JSON.parse(stdout)
+    expect(parsed.mode).toBe('dry-run')
+    expect(parsed.plan.capgoAppId).toBe('com.example.telemetrydryrun')
+    expect(parsed.plan.channels).toEqual(['Production'])
+  })
 })

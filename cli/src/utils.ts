@@ -795,6 +795,20 @@ function configApiHost(name: 'localApi' | 'localApiFiles', value: unknown): stri
   }
 }
 
+/**
+ * Resolve the Capgo API host from statically extracted CapacitorUpdater values
+ * without runtime-evaluating executable JS/TS project configs.
+ */
+export function resolveLocalApiHostFromValues(values?: { localApi?: unknown, localSupa?: unknown }): string {
+  const localApi = configApiHost('localApi', values?.localApi)
+  if (!localApi && values?.localSupa && !currentHostOverride().apiHost && !envHost('CAPGO_API_HOST'))
+    throw new CliUserError('`localSupa` in capacitor.config is no longer supported. Set `localApi` to your Capgo API URL instead.')
+  return applyCapgoHostOverride({
+    hostApi: localApi ?? defaultApiHost,
+    hostFilesApi: localApi ?? defaultFileHost,
+  }).hostApi
+}
+
 export async function getLocalConfig(silent = false) {
   let extConfig: Awaited<ReturnType<typeof getConfig>> | undefined
   try {

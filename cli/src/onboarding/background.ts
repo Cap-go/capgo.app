@@ -22,11 +22,15 @@ export interface OnboardingCheckOptions {
 }
 
 export function startOnboardingCheck(command: Command, commandPath: string, workerUrl: URL, attemptIds?: string[], ci = false): void {
-  // Offline packers must not report onboarding progress to Capgo.
-  if (isOfflineCommand(commandPath))
+  // Migration commands inspect projects statically and must not spawn the
+  // background onboarding worker (which runtime-loads capacitor.config.*).
+  if (commandPath === 'migrate' || commandPath.startsWith('migrate '))
     return
   try {
     const options = command.optsWithGlobals()
+    // Offline packers and migration previews must not report onboarding progress to Capgo.
+    if (isOfflineCommand(commandPath, options))
+      return
     const argument = (name: string) => {
       const index = command.registeredArguments.findIndex(arg => arg.name() === name)
       return index < 0 ? undefined : command.args[index]
