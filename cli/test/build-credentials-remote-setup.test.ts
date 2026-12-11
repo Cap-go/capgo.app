@@ -1,7 +1,11 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { RemoteCredentialsStatus } from '../src/build/credentials-remote'
 import { afterEach, describe, expect, it } from 'bun:test'
 import React from 'react'
 import {
+  detectProjectIosSignableBundleIds,
   fetchRemoteIosApps,
   inspectRemoteIosCredentials,
   lookupRemoteIosCredentials,
@@ -412,6 +416,61 @@ describe('lookupRemoteIosCredentials and setupRemote*Signing', () => {
     })
     expect(res.certificate.created).toBe(true)
     expect(res.profiles.map(p => p.bundle_id)).toEqual(['com.example.app', 'com.example.app.NotificationService'])
+  })
+
+  it('detectProjectIosSignableBundleIds includes literal extension IDs and skips unresolved Xcode variables', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'capgo-pbx-targets-'))
+    try {
+      const pbxDir = join(dir, 'ios', 'App', 'App.xcodeproj')
+      mkdirSync(pbxDir, { recursive: true })
+      writeFileSync(join(pbxDir, 'project.pbxproj'), `
+        AA11 /* App */ = {
+          isa = PBXNativeTarget;
+          buildConfigurationList = CFG1 /* Build configuration list */;
+          name = App;
+          productType = "com.apple.product-type.application";
+        };
+        AA22 /* NotificationService */ = {
+          isa = PBXNativeTarget;
+          buildConfigurationList = CFG2 /* Build configuration list */;
+          name = NotificationService;
+          productType = "com.apple.product-type.app-extension";
+        };
+        CFG1 /* Build configuration list */ = {
+          isa = XCConfigurationList;
+          buildConfigurations = (
+            REL1 /* Release */,
+          );
+        };
+        CFG2 /* Build configuration list */ = {
+          isa = XCConfigurationList;
+          buildConfigurations = (
+            REL2 /* Release */,
+          );
+        };
+        REL1 /* Release */ = {
+          isa = XCBuildConfiguration;
+          buildSettings = {
+            PRODUCT_BUNDLE_IDENTIFIER = "com.example.$(PRODUCT_NAME:rfc1034identifier)";
+          };
+          name = Release;
+        };
+        REL2 /* Release */ = {
+          isa = XCBuildConfiguration;
+          buildSettings = {
+            PRODUCT_BUNDLE_IDENTIFIER = com.example.app.NotificationService;
+          };
+          name = Release;
+        };
+      `)
+      expect(detectProjectIosSignableBundleIds(dir, 'ios', 'com.example.app')).toEqual([
+        'com.example.app',
+        'com.example.app.NotificationService',
+      ])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

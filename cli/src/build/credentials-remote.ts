@@ -192,20 +192,28 @@ function normalizeTargetBundleIds(targetBundleIds?: string | string[]): string[]
   return [...new Set(list.map(id => id.trim()).filter(Boolean))]
 }
 
+const IOS_BUNDLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/
+
+function isValidIosBundleId(value: string | undefined): value is string {
+  return Boolean(value && IOS_BUNDLE_ID_RE.test(value))
+}
+
 /**
  * Discovers every signable iOS target bundle ID (main app + extensions) from the Xcode project,
- * ensuring `primaryBundleId` is first when provided.
+ * ensuring `primaryBundleId` is first when provided. Unresolved Xcode build-setting references
+ * such as `$(PRODUCT_NAME:rfc1034identifier)` are excluded so invalid IDs are never sent to Apple/Capgo.
  */
 export function detectProjectIosSignableBundleIds(cwd: string, iosDir = 'ios', primaryBundleId?: string): string[] {
   const ids = new Set<string>()
   const primary = primaryBundleId?.trim()
-  if (primary)
+  if (isValidIosBundleId(primary))
     ids.add(primary)
   const pbx = readPbxproj(join(cwd, iosDir)) ?? readPbxproj(cwd)
   if (pbx) {
     for (const target of findSignableTargets(pbx)) {
-      if (target.bundleId?.trim())
-        ids.add(target.bundleId.trim())
+      const candidate = target.bundleId?.trim()
+      if (isValidIosBundleId(candidate))
+        ids.add(candidate)
     }
   }
   return [...ids]
