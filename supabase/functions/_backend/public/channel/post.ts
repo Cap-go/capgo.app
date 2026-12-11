@@ -353,18 +353,32 @@ function isChannelCreationConflict(error: unknown): boolean {
     && 'constraint' in error && error.constraint === 'unique_name_app_id'
 }
 
-/** POST /channel: creates or updates a channel, retrying once as an update when the channel turns out to exist. */
-export async function post(c: Context<MiddlewareKeyVariables>, body: ChannelSet, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
-  body = normalizeChannelSet(body)
+function validateChannelPostBody(rawBody: ChannelSet): ChannelSet {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
+  }
+  const body = normalizeChannelSet(rawBody)
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
+  }
+  if (body.channel === undefined || body.channel === null || (typeof body.channel === 'string' && body.channel.trim() === '')) {
+    throw simpleError('missing_channel_name', 'You must provide a channel name')
+  }
+  if (typeof body.channel !== 'string' || body.channel.includes('\0')) {
+    throw simpleError('invalid_channel', 'Invalid channel')
   }
   if (body.create_only != null && typeof body.create_only !== 'boolean') {
     throw simpleError('invalid_create_only', 'create_only must be a boolean', { create_only: body.create_only })
   }
+  return body
+}
+
+/** POST /channel: creates or updates a channel, retrying once as an update when the channel turns out to exist. */
+export async function post(c: Context<MiddlewareKeyVariables>, rawBody: ChannelSet, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
+  const body = validateChannelPostBody(rawBody)
   const pg = await getPgClient(c)
   try {
     try {
