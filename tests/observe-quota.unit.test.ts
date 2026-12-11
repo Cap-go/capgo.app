@@ -21,6 +21,7 @@ const {
   evaluateObserveQuota,
   notifyObserveQuotaThreshold,
   OBSERVE_QUOTA_ALERT_EVENTS,
+  resolveObserveOverPlanEvent,
   resolveObservePlanAllowance,
 } = await import('../supabase/functions/_backend/utils/observe_quota.ts')
 
@@ -103,47 +104,253 @@ describe('observe_events quota evaluation', () => {
       OBSERVE_QUOTA_ALERT_EVENTS[90],
       'usage_limit',
       expect.objectContaining({
+        metric: 'observe_events',
         metric_percent: 99.99,
         percent: '90',
         threshold: 90,
       }),
       'org-1',
-      'org-1',
+      'org-1:observe_events',
       '0 0 1 * *',
       expect.anything(),
       'admins_and_billing',
     )
   })
 
-  it('sends deduped monthly alerts only when a threshold is reached', async () => {
+  it('reuses Bento Billing warning events for 50%, 70%, and 90% thresholds', async () => {
     const below = evaluateObserveQuota(100_000, 500_000)
     expect(await notifyObserveQuotaThreshold(makeContext(), 'org-1', below, {} as any)).toBe(false)
     expect(mocks.sendNotifToOrgMembers).not.toHaveBeenCalled()
 
-    const at90 = evaluateObserveQuota(460_000, 500_000)
-    expect(await notifyObserveQuotaThreshold(makeContext(), 'org-1', at90, {} as any)).toBe(true)
+    const cases = [
+      { used: 250_000, threshold: 50 as const, eventName: 'user:usage_50_percent_of_plan', isTrial: false },
+      { used: 350_000, threshold: 70 as const, eventName: 'user:usage_70_percent_of_plan', isTrial: true },
+      { used: 460_000, threshold: 90 as const, eventName: 'user:usage_90_percent_of_plan', isTrial: false },
+    ]
+
+    for (const testCase of cases) {
+      vi.clearAllMocks()
+      mocks.sendNotifToOrgMembers.mockResolvedValue(true)
+
+      const evaluation = evaluateObserveQuota(testCase.used, 500_000)
+      expect(await notifyObserveQuotaThreshold(
+        makeContext(),
+        'org-1',
+        evaluation,
+        {} as any,
+        { planName: 'Solo', isTrial: testCase.isTrial },
+      )).toBe(true)
+
+      expect(OBSERVE_QUOTA_ALERT_EVENTS[testCase.threshold]).toBe(testCase.eventName)
+      expect(mocks.sendNotifToOrgMembers).toHaveBeenCalledWith(
+        expect.anything(),
+        testCase.eventName,
+        'usage_limit',
+        {
+          metric: 'observe_events',
+          metric_percent: evaluation.usagePercent,
+          percent: String(testCase.threshold),
+          threshold: testCase.threshold,
+          events_used: testCase.used,
+          plan_allowance: 500_000,
+          overage_events: 0,
+          plans_url: 'https://console.capgo.app/settings/organization/plans?oid=org-1',
+          plan_name: 'Solo',
+          is_trial: testCase.isTrial ? 'true' : 'false',
+        },
+        'org-1',
+        'org-1:observe_events',
+        '0 0 1 * *',
+        expect.anything(),
+        'admins_and_billing',
+      )
+      expect(mocks.sendEventToTracking).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        event: `Observe usage reached ${testCase.threshold}% of plan allowance`,
+        user_id: 'org-1',
+        groups: { organization: 'org-1' },
+      }))
+    }
+  })
+
+  it('resolves over-plan Billing events by current plan and event volume', () => {
+    expect(resolveObserveOverPlanEvent('Solo', 600_000)).toEqual({
+      eventName: 'user:upgrade_to_maker',
+      bestPlan: 'Maker',
+      bestPlanKey: 'maker',
+    })
+    expect(resolveObserveOverPlanEvent('Solo', 5_000_000)).toEqual({
+      eventName: 'user:upgrade_to_team',
+      bestPlan: 'Team',
+      bestPlanKey: 'team',
+    })
+    expect(resolveObserveOverPlanEvent('Solo', 25_000_000)).toEqual({
+      eventName: 'user:upgrade_to_enterprise',
+      bestPlan: 'Enterprise',
+      bestPlanKey: 'enterprise',
+    })
+    expect(resolveObserveOverPlanEvent('Maker', 4_000_000)).toEqual({
+      eventName: 'user:upgrade_to_team',
+      bestPlan: 'Team',
+      bestPlanKey: 'team',
+    })
+    expect(resolveObserveOverPlanEvent('Team', 25_000_000)).toEqual({
+      eventName: 'user:upgrade_to_enterprise',
+      bestPlan: 'Enterprise',
+      bestPlanKey: 'enterprise',
+    })
+    expect(resolveObserveOverPlanEvent('Enterprise', 700_000_000)).toEqual({
+      eventName: 'user:enterprise_above_plan',
+      bestPlan: 'Enterprise',
+      bestPlanKey: 'enterprise',
+    })
+    expect(resolveObserveOverPlanEvent('  enterprise  ', 600_000_000)).toEqual({
+      eventName: 'user:enterprise_above_plan',
+      bestPlan: 'Enterprise',
+      bestPlanKey: 'enterprise',
+    })
+    expect(resolveObserveOverPlanEvent(undefined, 600_000)).toEqual({
+      eventName: 'user:upgrade_to_maker',
+      bestPlan: 'Maker',
+      bestPlanKey: 'maker',
+    })
+    expect(resolveObserveOverPlanEvent(null, 5_000_000)).toEqual({
+      eventName: 'user:upgrade_to_team',
+      bestPlan: 'Team',
+      bestPlanKey: 'team',
+    })
+    expect(resolveObserveOverPlanEvent('Custom', 25_000_000)).toEqual({
+      eventName: 'user:upgrade_to_enterprise',
+      bestPlan: 'Enterprise',
+      bestPlanKey: 'enterprise',
+    })
+  })
+
+  it('reuses Bento Billing over-plan events at 100% with weekly dedup and template fields', async () => {
+    const cases = [
+      {
+        planName: 'Solo',
+        allowance: 500_000,
+        used: 600_000,
+        isTrial: false,
+        eventName: 'user:upgrade_to_maker',
+        bestPlan: 'Maker',
+        bestPlanKey: 'maker',
+      },
+      {
+        planName: 'Solo',
+        allowance: 500_000,
+        used: 5_000_000,
+        isTrial: true,
+        eventName: 'user:upgrade_to_team',
+        bestPlan: 'Team',
+        bestPlanKey: 'team',
+      },
+      {
+        planName: 'Solo',
+        allowance: 500_000,
+        used: 25_000_000,
+        isTrial: false,
+        eventName: 'user:upgrade_to_enterprise',
+        bestPlan: 'Enterprise',
+        bestPlanKey: 'enterprise',
+      },
+      {
+        planName: 'Maker',
+        allowance: 3_000_000,
+        used: 4_000_000,
+        isTrial: false,
+        eventName: 'user:upgrade_to_team',
+        bestPlan: 'Team',
+        bestPlanKey: 'team',
+      },
+      {
+        planName: 'Team',
+        allowance: 20_000_000,
+        used: 25_000_000,
+        isTrial: false,
+        eventName: 'user:upgrade_to_enterprise',
+        bestPlan: 'Enterprise',
+        bestPlanKey: 'enterprise',
+      },
+      {
+        planName: 'Enterprise',
+        allowance: 600_000_000,
+        used: 700_000_000,
+        isTrial: false,
+        eventName: 'user:enterprise_above_plan',
+        bestPlan: 'Enterprise',
+        bestPlanKey: 'enterprise',
+      },
+    ]
+
+    for (const testCase of cases) {
+      vi.clearAllMocks()
+      mocks.sendNotifToOrgMembers.mockResolvedValue(true)
+
+      const evaluation = evaluateObserveQuota(testCase.used, testCase.allowance)
+      expect(await notifyObserveQuotaThreshold(
+        makeContext(),
+        'org-1',
+        evaluation,
+        {} as any,
+        { planName: testCase.planName, isTrial: testCase.isTrial },
+      )).toBe(true)
+
+      expect(mocks.sendNotifToOrgMembers).toHaveBeenCalledWith(
+        expect.anything(),
+        testCase.eventName,
+        'usage_limit',
+        {
+          metric: 'observe_events',
+          metric_percent: evaluation.usagePercent,
+          percent: '100',
+          threshold: 100,
+          events_used: testCase.used,
+          plan_allowance: testCase.allowance,
+          overage_events: testCase.used - testCase.allowance,
+          observe_events_exceeded: 'true',
+          best_plan: testCase.bestPlanKey,
+          best_name: testCase.bestPlan,
+          plan_name: testCase.planName,
+          is_trial: testCase.isTrial ? 'true' : 'false',
+          plans_url: 'https://console.capgo.app/settings/organization/plans?oid=org-1',
+        },
+        'org-1',
+        'org-1:observe_events',
+        '0 0 * * 1',
+        expect.anything(),
+        'admins_and_billing',
+      )
+    }
+  })
+
+  it('keeps options optional at 100% and omits plan_name when not provided', async () => {
+    const exceeded = evaluateObserveQuota(600_000, 500_000)
+    expect(await notifyObserveQuotaThreshold(makeContext(), 'org-1', exceeded, {} as any)).toBe(true)
+
     expect(mocks.sendNotifToOrgMembers).toHaveBeenCalledWith(
       expect.anything(),
-      OBSERVE_QUOTA_ALERT_EVENTS[90],
+      'user:upgrade_to_maker',
       'usage_limit',
-      expect.objectContaining({
+      {
         metric: 'observe_events',
-        threshold: 90,
-        events_used: 460_000,
+        metric_percent: 120,
+        percent: '100',
+        threshold: 100,
+        events_used: 600_000,
         plan_allowance: 500_000,
-        overage_events: 0,
+        overage_events: 100_000,
+        observe_events_exceeded: 'true',
+        best_plan: 'maker',
+        best_name: 'Maker',
+        is_trial: 'false',
         plans_url: 'https://console.capgo.app/settings/organization/plans?oid=org-1',
-      }),
+      },
       'org-1',
-      'org-1',
-      '0 0 1 * *',
+      'org-1:observe_events',
+      '0 0 * * 1',
       expect.anything(),
       'admins_and_billing',
     )
-    expect(mocks.sendEventToTracking).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      event: 'Observe usage reached 90% of plan allowance',
-      user_id: 'org-1',
-      groups: { organization: 'org-1' },
-    }))
   })
 })
