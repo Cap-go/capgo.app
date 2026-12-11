@@ -345,3 +345,9 @@ Use this skill for OTA update workflows in Capgo Cloud.
   - `-a, --apikey <apikey>`
   - `--api-host <apiHost>`
   - `--json`
+
+### MCP `capgo_migrate_appflow`
+
+- Local Capgo MCP tool exposing the same Ionic Appflow migration planner and safe applier.
+- Runs in dry-run mode by default (`apply: false`) without modifying files or calling the Capgo API; pass `apply: true` to write safe `CapacitorUpdater` config changes, and `apply: true` with `createChannels: true` to create missing channels atomically (`create_only: true`, preserving existing channels).
+- Key inputs: `projectDir` / `cwd` (standard MCP project selector), `exportPath`, `apply`, `createChannels`, `appId`. Sensitive config values (such as authorization headers or tokens) are redacted in the returned MCP payload.

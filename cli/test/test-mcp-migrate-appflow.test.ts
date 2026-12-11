@@ -1,0 +1,518 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import process from 'node:process'
+import AdmZip from 'adm-zip'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import { afterEach, describe, expect, it } from 'bun:test'
+
+const bundlePath = resolve(import.meta.dir, '..', 'dist', 'index.js')
+const tempDirs: string[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  tempDirs.push(dir)
+  return dir
+}
+
+function createAppflowProjectFixture(root: string, options: { secretToken?: string, channels?: string[] } = {}) {
+  const secretToken = options.secretToken ?? 'super-secret-mcp-token'
+  const channels = options.channels ?? ['Production', 'Staging']
+  const projectDir = join(root, 'mobile-app')
+  mkdirSync(projectDir, { recursive: true })
+
+  writeFileSync(join(projectDir, 'package.json'), JSON.stringify({
+    name: 'example-appflow-mcp',
+    version: '1.0.0',
+    dependencies: {
+      '@capacitor/core': '^7.1.0',
+      '@capacitor/live-updates': '^0.4.0',
+    },
+  }, null, 2))
+
+  writeFileSync(join(projectDir, 'capacitor.config.json'), JSON.stringify({
+    appId: 'com.example.appflowmcp',
+    appName: 'AppflowMcp',
+    webDir: 'dist',
+    plugins: {
+      LiveUpdates: {
+        appId: 'abc12345',
+        channel: 'Production',
+        autoUpdateMethod: 'background',
+        maxVersions: 2,
+      },
+    },
+    server: {
+      headers: {
+        Authorization: `Bearer ${secretToken}`,
+      },
+    },
+  }, null, 2))
+
+  const exportZipPath = join(projectDir, 'appflow-export.zip')
+  const zip = new AdmZip()
+  zip.addFile('apps.json', Buffer.from(JSON.stringify({
+    apps: [
+      {
+        id: 'abc12345',
+        name: 'AppflowMcp',
+        bundleId: 'com.example.appflowmcp',
+        channels,
+      },
+    ],
+  }), 'utf8'))
+  zip.writeZip(exportZipPath)
+
+  return { projectDir, exportZipPath, secretToken }
+}
+
+async function withMcpClient<T>(
+  options: { cwd: string, env?: Record<string, string> },
+  fn: (client: Client) => Promise<T>,
+): Promise<T> {
+  if (!existsSync(bundlePath))
+    throw new Error(`dist/index.js not found at ${bundlePath}. Run "bun run build" first.`)
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [bundlePath, 'mcp'],
+    cwd: options.cwd,
+    env: {
+      ...process.env,
+      CAPGO_DISABLE_TELEMETRY: '1',
+      CAPGO_DISABLE_POSTHOG: '1',
+      ...options.env,
+    },
+    stderr: 'pipe',
+  })
+  const client = new Client({ name: 'capgo-mcp-migrate-test', version: '0.0.0' })
+  try {
+    await client.connect(transport)
+    return await fn(client)
+  }
+  finally {
+    await client.close().catch(() => {})
+  }
+}
+
+interface MockApiState {
+  minCliVersion?: string
+  minCliVersionReason?: string
+  existingChannels: Array<{ id: number, name: string, public?: boolean }>
+  conflictChannels: Set<string>
+  failCreateChannels: Set<string>
+  channelPosts: Array<Record<string, unknown>>
+  requests: Array<{ method: string, url: string }>
+}
+
+async function startMockCapgoApi(state: MockApiState) {
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req)
+      body += chunk.toString()
+    const method = req.method ?? 'GET'
+    const url = req.url ?? '/'
+    state.requests.push({ method, url })
+    res.setHeader('Content-Type', 'application/json')
+
+    if (url.startsWith('/private/config')) {
+      res.end(JSON.stringify({
+        ...(state.minCliVersion ? { minCliVersion: state.minCliVersion } : {}),
+        ...(state.minCliVersionReason ? { minCliVersionReason: state.minCliVersionReason } : {}),
+      }))
+      return
+    }
+
+    if (url.startsWith('/private/cli/preflight')) {
+      res.end(JSON.stringify({
+        user_id: '00000000-0000-0000-0000-000000000001',
+        org_id: '00000000-0000-0000-0000-000000000002',
+        app_id: 'com.example.appflowmcp',
+        trial_days_left: null,
+        warnings: [],
+      }))
+      return
+    }
+
+    if (url.startsWith('/private/cli/channels')) {
+      const parsed = new URL(url, 'http://127.0.0.1')
+      const name = parsed.searchParams.get('name')
+      const matched = name
+        ? state.existingChannels.filter(ch => ch.name === name)
+        : state.existingChannels
+      res.end(JSON.stringify(matched))
+      return
+    }
+
+    if (url.startsWith('/channel') && method === 'GET') {
+      res.end(JSON.stringify(state.existingChannels))
+      return
+    }
+
+    if (url === '/channel' && method === 'POST') {
+      const payload = JSON.parse(body || '{}') as Record<string, unknown>
+      state.channelPosts.push(payload)
+      const channelName = String(payload.channel ?? '')
+      if (state.failCreateChannels.has(channelName)) {
+        res.statusCode = 500
+        res.end(JSON.stringify({ error: 'internal_error', message: `Failed to create ${channelName}` }))
+        return
+      }
+      if (payload.create_only === true && (state.conflictChannels.has(channelName) || state.existingChannels.some(ch => ch.name === channelName))) {
+        res.statusCode = 409
+        res.end(JSON.stringify({
+          error: 'channel_exists',
+          message: 'Channel already exists',
+          moreInfo: { app_id: payload.app_id, channel: channelName, exists: true },
+        }))
+        return
+      }
+      state.existingChannels.push({
+        id: state.existingChannels.length + 1,
+        name: channelName,
+        public: Boolean(payload.public),
+      })
+      res.end(JSON.stringify({ status: 'ok' }))
+      return
+    }
+
+    res.end('{}')
+  })
+
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', () => resolveListen()))
+  const address = server.address()
+  if (!address || typeof address === 'string')
+    throw new Error('Failed to bind mock HTTP server')
+
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolveClose) => {
+      server.closeAllConnections()
+      server.close(() => resolveClose())
+    }),
+  }
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir)
+      rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('MCP tool capgo_migrate_appflow', () => {
+  it('is listed in tools/list with valid schema, annotations, and no forbidden host fields', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-list-')
+    await withMcpClient({ cwd: root }, async (client) => {
+      const { tools } = await client.listTools({})
+      const tool = tools.find(entry => entry.name === 'capgo_migrate_appflow')
+      expect(tool).toBeDefined()
+
+      const properties = Object.keys(tool!.inputSchema?.properties ?? {})
+      expect(properties).toEqual(expect.arrayContaining([
+        'projectDir',
+        'cwd',
+        'exportPath',
+        'apply',
+        'createChannels',
+        'appId',
+      ]))
+      for (const forbidden of ['apiHost', 'filesHost', 'supaHost', 'supaAnon', 'apikey'])
+        expect(properties).not.toContain(forbidden)
+
+      expect(tool!.annotations).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      })
+    })
+  })
+
+  it('runs a safe dry-run without modifying files, calling the API, leaking secrets, or polluting stdout', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-dry-')
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const { projectDir, exportZipPath, secretToken } = createAppflowProjectFixture(root)
+    const beforeConfig = readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8')
+
+    const apiState: MockApiState = {
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+
+    try {
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: '',
+          CAPGO_API_HOST: api.baseUrl,
+        },
+      }, async (client) => {
+        const result = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: {
+            projectDir,
+            exportPath: exportZipPath,
+            createChannels: true, // dry-run must stay read-only and non-error even with createChannels=true
+          },
+        })
+
+        expect(result.isError).toBeFalsy()
+        expect(result.content).toHaveLength(2)
+
+        const summaryText = (result.content[0] as { type: string, text: string }).text
+        const jsonText = (result.content[1] as { type: string, text: string }).text
+        expect(summaryText).toContain('dry-run')
+        expect(summaryText).not.toContain(secretToken)
+        expect(jsonText).not.toContain(secretToken)
+
+        const parsed = JSON.parse(jsonText)
+        expect(parsed.mode).toBe('dry-run')
+        expect(parsed.configWritten).toBe(false)
+        expect(parsed.plan.hasAppflowSignals).toBe(true)
+        expect(parsed.plan.capgoAppId).toBe('com.example.appflowmcp')
+        expect(parsed.plan.channels).toEqual(['Production', 'Staging'])
+        expect(parsed.plan.configPatch.diff).toContain('[REDACTED]')
+        expect(parsed.plan.configPatch.originalContent).toBeUndefined()
+        expect(parsed.plan.configPatch.updatedContent).toBeUndefined()
+        expect(parsed.channelResults.every((c: { status: string }) => c.status === 'skipped')).toBe(true)
+      })
+
+      expect(readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8')).toBe(beforeConfig)
+      expect(apiState.requests).toHaveLength(0)
+    }
+    finally {
+      await api.close()
+    }
+  })
+
+  it('enforces minCliVersion before apply and writes safe CapacitorUpdater config while redacting secrets', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-apply-')
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const { projectDir, secretToken } = createAppflowProjectFixture(root)
+    const beforeConfig = readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8')
+
+    // First verify minCliVersion gate blocks --apply before writing files
+    const blockedApi = await startMockCapgoApi({
+      minCliVersion: '99.0.0',
+      minCliVersionReason: 'Test minimum CLI version gate',
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    })
+
+    try {
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: '',
+          CAPGO_API_HOST: blockedApi.baseUrl,
+        },
+      }, async (client) => {
+        const blockedResult = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, apply: true },
+        })
+        expect(blockedResult.isError).toBe(true)
+        expect(readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8')).toBe(beforeConfig)
+      })
+    }
+    finally {
+      await blockedApi.close()
+    }
+
+    // Now verify apply writes CapacitorUpdater safely and redacts secrets in MCP output
+    const okApi = await startMockCapgoApi({
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    })
+
+    try {
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: '',
+          CAPGO_API_HOST: okApi.baseUrl,
+        },
+      }, async (client) => {
+        const result = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, apply: true },
+        })
+        expect(result.isError).toBeFalsy()
+        expect(result.content).toHaveLength(2)
+
+        const summaryText = (result.content[0] as { type: string, text: string }).text
+        const jsonText = (result.content[1] as { type: string, text: string }).text
+        expect(summaryText).toContain('Config updated:')
+        expect(summaryText).not.toContain(secretToken)
+        expect(jsonText).not.toContain(secretToken)
+
+        const parsed = JSON.parse(jsonText)
+        expect(parsed.mode).toBe('apply')
+        expect(parsed.configWritten).toBe(true)
+        expect(parsed.configWrittenPath).toBe(join(projectDir, 'capacitor.config.json'))
+      })
+
+      const writtenConfig = JSON.parse(readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8'))
+      expect(writtenConfig.server.headers.Authorization).toBe(`Bearer ${secretToken}`)
+      expect(writtenConfig.plugins.CapacitorUpdater).toMatchObject({
+        autoUpdate: true,
+        defaultChannel: 'Production',
+        autoDeleteFailed: true,
+        autoDeletePrevious: true,
+      })
+    }
+    finally {
+      await okApi.close()
+    }
+  })
+
+  it('creates missing channels atomically with create_only=true and preserves existing channels', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-channels-')
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const { projectDir, exportZipPath } = createAppflowProjectFixture(root, {
+      channels: ['Production', 'Staging', 'Beta'],
+    })
+
+    const apiState: MockApiState = {
+      existingChannels: [{ id: 1, name: 'Production', public: true }],
+      conflictChannels: new Set(['Beta']), // simulate concurrent creation returning 409 channel_exists
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+
+    try {
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: 'example-mcp-migrate-token',
+          CAPGO_API_HOST: api.baseUrl,
+        },
+      }, async (client) => {
+        const result = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: {
+            projectDir,
+            exportPath: exportZipPath,
+            apply: true,
+            createChannels: true,
+          },
+        })
+        expect(result.isError).toBeFalsy()
+        const parsed = JSON.parse((result.content[1] as { type: string, text: string }).text)
+        expect(parsed.mode).toBe('apply')
+        expect(parsed.configWritten).toBe(true)
+        expect(parsed.channelResults).toEqual([
+          expect.objectContaining({ channel: 'Production', status: 'exists' }),
+          expect.objectContaining({ channel: 'Staging', status: 'created' }),
+          expect.objectContaining({ channel: 'Beta', status: 'exists' }),
+        ])
+      })
+
+      // Production was skipped before POST; Staging and Beta used create_only: true
+      expect(apiState.channelPosts.map(p => p.channel)).toEqual(['Staging', 'Beta'])
+      expect(apiState.channelPosts.every(p => p.create_only === true)).toBe(true)
+    }
+    finally {
+      await api.close()
+    }
+  })
+
+  it('sets isError=true when apply+createChannels fails due to missing auth, API error, or invalid exportPath', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-errors-')
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const { projectDir, exportZipPath } = createAppflowProjectFixture(root)
+
+    const apiState: MockApiState = {
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(['Staging']),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+
+    try {
+      // 1. Missing auth on apply + createChannels -> isError: true with authentication guidance
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: '',
+          CAPGO_API_HOST: api.baseUrl,
+        },
+      }, async (client) => {
+        const noAuth = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, apply: true, createChannels: true },
+        })
+        expect(noAuth.isError).toBe(true)
+        const summaryText = (noAuth.content[0] as { type: string, text: string }).text
+        expect(summaryText).toContain('How to fix (authentication)')
+        const parsed = JSON.parse((noAuth.content[1] as { type: string, text: string }).text)
+        expect(parsed.channelResults[0].status).toBe('skipped')
+
+        // 2. Missing export file -> isError: true with guidance
+        const badExport = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, exportPath: join(projectDir, 'does-not-exist.zip') },
+        })
+        expect(badExport.isError).toBe(true)
+        expect((badExport.content[0] as { type: string, text: string }).text).toContain('How to fix')
+      })
+
+      // 3. Channel creation API failure -> isError: true with failed outcome
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: 'example-mcp-migrate-token',
+          CAPGO_API_HOST: api.baseUrl,
+        },
+      }, async (client) => {
+        const failedCreate = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, exportPath: exportZipPath, apply: true, createChannels: true },
+        })
+        expect(failedCreate.isError).toBe(true)
+        const parsed = JSON.parse((failedCreate.content[1] as { type: string, text: string }).text)
+        expect(parsed.channelResults).toEqual(expect.arrayContaining([
+          expect.objectContaining({ channel: 'Production', status: 'created' }),
+          expect.objectContaining({ channel: 'Staging', status: 'failed' }),
+        ]))
+      })
+    }
+    finally {
+      await api.close()
+    }
+  })
+})
