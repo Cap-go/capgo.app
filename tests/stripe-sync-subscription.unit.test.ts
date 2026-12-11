@@ -134,13 +134,71 @@ describe('stripe subscription sync', () => {
     vi.restoreAllMocks()
   })
 
-  it('leaves stripe_info unchanged when Stripe subscription retrieve fails', async () => {
+  it('leaves stripe_info unchanged and returns ok: false when Stripe subscription retrieve fails', async () => {
     stripeApi.retrieve.mockRejectedValue(new Error('upstream timeout'))
     const { syncSubscriptionData } = await loadStripeModule()
 
-    await syncSubscriptionData(createContext(), 'cus_read_error', 'sub_stored')
+    const outcome = await syncSubscriptionData(createContext(), 'cus_read_error', 'sub_stored')
 
+    expect(outcome).toEqual({ ok: false })
     expect(dbMocks.updateCalls).toEqual([])
+  })
+
+  it('distinguishes confirmed missing subscription payment method from card and non-card payment methods', async () => {
+    const { syncSubscriptionData } = await loadStripeModule()
+
+    // Confirmed absent subscription default_payment_method -> allows customer invoice-default fallback.
+    stripeApi.retrieve.mockResolvedValueOnce({
+      ...activeSubscription('sub_no_pm'),
+      default_payment_method: null,
+    })
+    const absentPmOutcome = await syncSubscriptionData(createContext(), 'cus_no_pm', 'sub_no_pm')
+    expect(absentPmOutcome).toEqual({
+      ok: true,
+      subscriptionFound: true,
+      hasDefaultPaymentMethod: false,
+      defaultPaymentMethodCard: null,
+    })
+
+    // Subscription with expanded card default_payment_method -> returns the card directly.
+    stripeApi.retrieve.mockResolvedValueOnce({
+      ...activeSubscription('sub_card_pm'),
+      default_payment_method: {
+        id: 'pm_sub_card',
+        type: 'card',
+        card: { exp_month: 6, exp_year: 2026, last4: '4242', brand: 'visa', fingerprint: 'fp_sub' },
+      },
+    })
+    const cardPmOutcome = await syncSubscriptionData(createContext(), 'cus_card_pm', 'sub_card_pm')
+    expect(cardPmOutcome).toEqual({
+      ok: true,
+      subscriptionFound: true,
+      hasDefaultPaymentMethod: true,
+      defaultPaymentMethodCard: {
+        expMonth: 6,
+        expYear: 2026,
+        last4: '4242',
+        brand: 'visa',
+        fingerprint: 'fp_sub',
+        paymentMethodId: 'pm_sub_card',
+      },
+    })
+
+    // Subscription with non-card default_payment_method -> marks hasDefaultPaymentMethod: true so caller skips customer card fallback.
+    stripeApi.retrieve.mockResolvedValueOnce({
+      ...activeSubscription('sub_sepa_pm'),
+      default_payment_method: {
+        id: 'pm_sepa',
+        type: 'sepa_debit',
+      },
+    })
+    const nonCardOutcome = await syncSubscriptionData(createContext(), 'cus_sepa_pm', 'sub_sepa_pm')
+    expect(nonCardOutcome).toEqual({
+      ok: true,
+      subscriptionFound: true,
+      hasDefaultPaymentMethod: true,
+      defaultPaymentMethodCard: null,
+    })
   })
 
   it('still writes canceled when Stripe confirms the subscription is canceled', async () => {

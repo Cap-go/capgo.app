@@ -86,6 +86,7 @@ try {
     'capgo_update_account',
     'capgo_search_docs',
     'capgo_submit_doc_feedback',
+    'capgo_migrate_appflow',
   ]
   const missing = requiredTools.filter(name => !toolNames.has(name))
   if (missing.length > 0) {
@@ -98,6 +99,7 @@ try {
     capgo_update_channel: ['electron', 'pause', 'resume', 'updatePackage'],
     capgo_update_organization: ['website', 'enforce2fa', 'passwordPolicy', 'enforceEncryptedBundles', 'requiredEncryptionKey', 'emailPreferences'],
     capgo_update_account: ['firstName', 'lastName', 'country', 'discordUsername', 'formatLocale', 'notifications', 'newsletter', 'emailPreferences'],
+    capgo_migrate_appflow: ['exportPath', 'apply', 'createChannels', 'appId', 'projectDir', 'cwd'],
   }
   for (const [toolName, fields] of Object.entries(requiredToolFields)) {
     const tool = tools.find(entry => entry.name === toolName)

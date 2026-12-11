@@ -1,8 +1,9 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
 
@@ -192,7 +193,7 @@ describe('buildReadDevicesCFQuery', () => {
 
     const groupByIndex = query.indexOf('GROUP BY blob1')
     expect(query).not.toContain(`blob7 = `)
-    expect(query.indexOf(`default_channel = 'beta''s'`)).toBeGreaterThan(groupByIndex)
+    expect(query.indexOf(`hex(default_channel) = '626574612773'`)).toBeGreaterThan(groupByIndex)
   })
 
   it.concurrent('filters devices by os_version gte after grouping', () => {
@@ -920,5 +921,581 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(error?.cause?.error).toBe('cannot_load_devices')
     expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app', retryAfterSeconds: 1 })
     expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('Analytics Engine SQL single-quote and backslash safety', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function expectNoQuotedQuotesOrBackslashes(sql: string) {
+    // Analytics Engine rejects any single-quote or backslash inside SQL string literals.
+    const literals = sql.match(/'[^']*'/g) ?? []
+    expect(literals.length).toBeGreaterThan(0)
+    for (const literal of literals)
+      expect(literal).not.toContain('\\')
+    // No doubled single-quote escape sequences (e.g. 'f''') outside empty string ''
+    expect(sql).not.toMatch(/'[^']''/)
+    expect(sql).not.toMatch(/''[^']'/)
+  }
+
+  it.concurrent('avoids single-quote and backslash literals in readDevicesCF search and exact filters', () => {
+    const query = buildReadDevicesCFQuery({
+      app_id: 'com.example.app',
+      search: 'f\'',
+      default_channel: 'prod\'uction',
+      version_name: ['1.0.0', '2.0.0\\beta'],
+      customIds: ['o\'connor@example.com'],
+      cursor: '2026-12-11 09:41:16|dev\'1',
+      order: [{ key: 'updated_at', sortable: 'desc' }],
+      limit: 10,
+    }, false)
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).toContain('toLower(custom_id) LIKE \'%f_%\' AND (position(\'6627\' IN hex(toLower(custom_id))) % 2 = 1')
+    expect(query).toContain('hex(default_channel) = \'70726F6427756374696F6E\'')
+    expect(query).toContain('hex(version_name) IN (\'312E302E30\', \'322E302E305C62657461\')')
+    expect(query).toContain('hex(custom_id) = \'6F27636F6E6E6F72406578616D706C652E636F6D\'')
+    expect(query).toContain('hex(device_id) > \'6465762731\'')
+  })
+
+  it.concurrent('avoids single-quote and backslash literals in plugin-runtime readDevicesCF query', () => {
+    const query = buildPluginReadDevicesCFQuery({
+      app_id: 'com.example.app',
+      search: 'corp\\user\'1',
+      version_name: '1.0\'rc',
+      customIds: ['o\'connor'],
+      limit: 10,
+    }, false)
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).toContain('toLower(custom_id) LIKE \'%corp_user_1%\' AND (position(\'636F72705C757365722731\' IN hex(toLower(custom_id))) % 2 = 1')
+    expect(query).toContain('hex(blob2) = \'312E30277263\'')
+    expect(query).toContain('hex(custom_id) = \'6F27636F6E6E6F72\'')
+  })
+
+  it.concurrent('avoids single-quote and backslash literals in install source lookups', () => {
+    const query = buildDeviceIdsByInstallSourcesQuery('com.example.app', ['play\'store', 'corp\\sideload'])
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).toContain('hex(install_source) IN (\'706C61792773746F7265\', \'636F72705C736964656C6F6164\')')
+  })
+
+  it.concurrent('ignores malformed cursor timestamps containing quotes in readDevicesCF', () => {
+    const query = buildReadDevicesCFQuery({
+      app_id: 'com.example.app',
+      cursor: '2026-12-11\'|11111111-1111-4111-8111-111111111111',
+      order: [{ key: 'updated_at', sortable: 'desc' }],
+      limit: 10,
+    }, false)
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).not.toContain('toDateTime(\'2026-12-11')
+  })
+
+  it('avoids single-quote and backslash literals in countDevicesCF, readStatsCF, and readStatsInsightsCF', async () => {
+    const queries: string[] = []
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      queries.push(String(init?.body ?? ''))
+      return new Response(JSON.stringify({ meta: [], data: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        APP_LOG: {},
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    await countDevicesCF(ctx, 'com.example.app', false, [], '1.0\'rc', 'f\'', { defaultChannel: 'team\\qa' })
+    await readStatsCF(ctx, {
+      app_id: 'com.example.app',
+      search: 'can\'t\\unzip',
+      version_name: '1.0\'rc',
+      limit: 10,
+    })
+    await readStatsInsightsCF(ctx, {
+      app_id: 'com.example.app',
+      start_date: '2026-12-01T00:00:00.000Z',
+      end_date: '2026-12-11T00:00:00.000Z',
+      actions: ['download_fail'],
+      version_name: '1.0\'rc',
+    })
+
+    expect(queries.length).toBeGreaterThanOrEqual(3)
+    for (const query of queries) {
+      expect(lintAnalyticsEngineSql(query)).toEqual([])
+      expectNoQuotedQuotesOrBackslashes(query)
+    }
+    expect(queries[0]).toContain('position(\'6627\' IN hex(toLower(custom_id))) % 2 = 1')
+    expect(queries[0]).toContain('hex(default_channel) = \'7465616D5C7161\'')
+    expect(queries[1]).toContain('hex(blob3) = \'312E30277263\'')
+    expect(queries[1]).toContain('position(\'63616E27745C756E7A6970\' IN hex(toLower(blob4))) % 2 = 1')
+    expect(queries.slice(2).every(query => query.includes('hex(blob3) = \'312E30277263\''))).toBe(true)
+  })
+
+  it.concurrent('matches hex search terms only at UTF-8 byte boundaries (rejecting cross-byte false positives like bp)', () => {
+    // Evaluate the exact Analytics Engine SQL predicate semantics against candidate values.
+    function stripOuterParens(expr: string): string {
+      let current = expr.trim()
+      while (current.startsWith('(') && current.endsWith(')')) {
+        let depth = 0
+        let wrapsAll = true
+        for (let i = 0; i < current.length - 1; i++) {
+          if (current[i] === '(')
+            depth++
+          else if (current[i] === ')')
+            depth--
+          if (depth === 0) {
+            wrapsAll = false
+            break
+          }
+        }
+        if (!wrapsAll)
+          break
+        current = current.slice(1, -1).trim()
+      }
+      return current
+    }
+
+    function splitTopLevel(expr: string, keyword: 'AND' | 'OR'): string[] {
+      const parts: string[] = []
+      let depth = 0
+      let inQuote = false
+      let start = 0
+      const token = ` ${keyword} `
+      for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i]
+        if (ch === '\'')
+          inQuote = !inQuote
+        else if (!inQuote && ch === '(')
+          depth++
+        else if (!inQuote && ch === ')')
+          depth--
+        else if (!inQuote && depth === 0 && expr.startsWith(token, i)) {
+          parts.push(expr.slice(start, i).trim())
+          i += token.length - 1
+          start = i + 1
+        }
+      }
+      parts.push(expr.slice(start).trim())
+      return parts
+    }
+
+    function evalStringExpr(raw: string, colValue: string): string {
+      const expr = stripOuterParens(raw)
+      if (expr === 'custom_id')
+        return colValue
+      if (expr.startsWith('\'') && expr.endsWith('\''))
+        return expr.slice(1, -1)
+      if (expr.startsWith('toLower(') && expr.endsWith(')'))
+        return evalStringExpr(expr.slice(8, -1), colValue).toLowerCase()
+      if (expr.startsWith('hex(') && expr.endsWith(')'))
+        return encodeAnalyticsEngineSqlHex(evalStringExpr(expr.slice(4, -1), colValue))
+      if (expr.startsWith('substring(') && expr.endsWith(')')) {
+        const inner = expr.slice(10, -1)
+        let depth = 0
+        let inQuote = false
+        let comma = -1
+        for (let i = 0; i < inner.length; i++) {
+          const ch = inner[i]
+          if (ch === '\'')
+            inQuote = !inQuote
+          else if (!inQuote && ch === '(')
+            depth++
+          else if (!inQuote && ch === ')')
+            depth--
+          else if (!inQuote && depth === 0 && ch === ',') {
+            comma = i
+            break
+          }
+        }
+        const str = evalStringExpr(inner.slice(0, comma), colValue)
+        const offset = evalNumberExpr(inner.slice(comma + 1), colValue)
+        return str.slice(Math.max(0, offset - 1))
+      }
+      throw new Error(`Unsupported string expr: ${expr}`)
+    }
+
+    function evalNumberExpr(raw: string, colValue: string): number {
+      const expr = stripOuterParens(raw)
+      if (expr.endsWith(' + 1'))
+        return evalNumberExpr(expr.slice(0, -4), colValue) + 1
+      if (expr.startsWith('position(') && expr.endsWith(')')) {
+        const inner = expr.slice(9, -1)
+        const inIdx = inner.indexOf(' IN ')
+        const needle = evalStringExpr(inner.slice(0, inIdx), colValue)
+        const haystack = evalStringExpr(inner.slice(inIdx + 4), colValue)
+        const found = haystack.indexOf(needle)
+        return found === -1 ? 0 : found + 1
+      }
+      throw new Error(`Unsupported number expr: ${expr}`)
+    }
+
+    function matchLike(value: string, pattern: string): boolean {
+      const escaped = pattern.replace(/[.+*?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.')
+      return new RegExp(`^${escaped}$`, 's').test(value)
+    }
+
+    function evalBoolExpr(raw: string, colValue: string): boolean {
+      const expr = stripOuterParens(raw)
+      const orParts = splitTopLevel(expr, 'OR')
+      if (orParts.length > 1)
+        return orParts.some(part => evalBoolExpr(part, colValue))
+      const andParts = splitTopLevel(expr, 'AND')
+      if (andParts.length > 1)
+        return andParts.every(part => evalBoolExpr(part, colValue))
+      const likeIdx = expr.indexOf(' LIKE ')
+      if (likeIdx !== -1)
+        return matchLike(evalStringExpr(expr.slice(0, likeIdx), colValue), evalStringExpr(expr.slice(likeIdx + 6), colValue))
+      if (expr.endsWith(' % 2 = 1'))
+        return evalNumberExpr(expr.slice(0, -8), colValue) % 2 === 1
+      if (expr.endsWith(' % 2 = 0'))
+        return evalNumberExpr(expr.slice(0, -8), colValue) % 2 === 0
+      if (expr.endsWith(' > 0'))
+        return evalNumberExpr(expr.slice(0, -4), colValue) > 0
+      throw new Error(`Unsupported bool expr: ${expr}`)
+    }
+
+    const quoteSql = buildAnalyticsEngineSqlContainsLower('custom_id', '\'')
+    expectNoQuotedQuotesOrBackslashes(quoteSql)
+    expect(evalBoolExpr(quoteSql, 'bp')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'builtin')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'version')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'bpbp')).toBe(false)
+    expect(evalBoolExpr(quoteSql, 'bp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'bpbp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'bpbpbp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'bpbpbpbp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'O\'Connor')).toBe(true)
+
+    const fQuoteSql = buildAnalyticsEngineSqlContainsLower('custom_id', 'f\'')
+    expectNoQuotedQuotesOrBackslashes(fQuoteSql)
+    expect(evalBoolExpr(fQuoteSql, 'vbu')).toBe(false)
+    expect(evalBoolExpr(fQuoteSql, 'vbu f1')).toBe(false)
+    expect(evalBoolExpr(fQuoteSql, 'vbu f\'')).toBe(true)
+    expect(evalBoolExpr(fQuoteSql, 'F\'test')).toBe(true)
+  })
+
+  it('post-filters overflow candidates in readDevicesCF, countDevicesCF, and readStatsCF without dropping deep matches like bpbpbp\'', async () => {
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const sql = String(init?.body ?? '')
+      if (sql.includes('FROM app_log')) {
+        return new Response(JSON.stringify({
+          meta: [
+            { name: 'app_id', type: 'String' },
+            { name: 'device_id', type: 'String' },
+            { name: 'action', type: 'String' },
+            { name: 'version_name', type: 'String' },
+            { name: 'metadata', type: 'String' },
+            { name: 'created_at', type: 'String' },
+          ],
+          data: [
+            { app_id: 'com.example.app', device_id: 'd1', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"bpbpbp"}', created_at: '2026-12-11 09:00:00' },
+            { app_id: 'com.example.app', device_id: 'd2', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"bpbpbp\'"}', created_at: '2026-12-11 09:01:00' },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (sql.startsWith('SELECT device_id, version_name, custom_id')) {
+        return new Response(JSON.stringify({
+          meta: [
+            { name: 'device_id', type: 'String' },
+            { name: 'version_name', type: 'String' },
+            { name: 'custom_id', type: 'String' },
+          ],
+          data: [
+            { device_id: 'd1', version_name: '1.0.0', custom_id: 'bpbpbp' },
+            { device_id: 'd2', version_name: '1.0.0', custom_id: 'bpbpbp\'' },
+            { device_id: 'd3', version_name: '1.0.0', custom_id: 'O\'Connor' },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        meta: [
+          { name: 'device_id', type: 'String' },
+          { name: 'version_name', type: 'String' },
+          { name: 'plugin_version', type: 'String' },
+          { name: 'os_version', type: 'String' },
+          { name: 'custom_id', type: 'String' },
+          { name: 'version_build', type: 'String' },
+          { name: 'default_channel', type: 'String' },
+          { name: 'key_id', type: 'String' },
+          { name: 'install_source', type: 'String' },
+          { name: 'platform', type: 'Float64' },
+          { name: 'is_prod', type: 'Float64' },
+          { name: 'is_emulator', type: 'Float64' },
+          { name: 'updated_at', type: 'String' },
+        ],
+        data: [
+          { device_id: 'd1', version_name: '1.0.0', plugin_version: '9.0.0', os_version: '18', custom_id: 'bpbpbp', version_build: '1', default_channel: 'default', key_id: '', install_source: 'app_store', platform: '1', is_prod: '1', is_emulator: '0', updated_at: '2026-12-11 09:00:00' },
+          { device_id: 'd2', version_name: '1.0.0', plugin_version: '9.0.0', os_version: '18', custom_id: 'bpbpbp\'', version_build: '1', default_channel: 'default', key_id: '', install_source: 'app_store', platform: '1', is_prod: '1', is_emulator: '0', updated_at: '2026-12-11 09:01:00' },
+          { device_id: 'd3', version_name: '1.0.0', plugin_version: '9.0.0', os_version: '18', custom_id: 'O\'Connor', version_build: '1', default_channel: 'default', key_id: '', install_source: 'app_store', platform: '1', is_prod: '1', is_emulator: '0', updated_at: '2026-12-11 09:02:00' },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        APP_LOG: {},
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const devices = await readDevicesCF(ctx, { app_id: 'com.example.app', search: '\'', offset: 1, limit: 1 }, false)
+    expect(devices.map(device => device.device_id)).toEqual(['d3'])
+
+    const allDevices = await readDevicesCF(ctx, { app_id: 'com.example.app', search: '\'', limit: 10 }, false)
+    expect(allDevices.map(device => device.device_id)).toEqual(['d2', 'd3'])
+
+    const count = await countDevicesCF(ctx, 'com.example.app', false, [], undefined, '\'')
+    expect(count).toBe(2)
+
+    const stats = await readStatsCF(ctx, { app_id: 'com.example.app', search: '\'', limit: 10 })
+    expect(stats.map(row => row.device_id)).toEqual(['d2'])
+  })
+
+  it.concurrent('paginates across multiple candidate pages for large offsets, overflow false positives, and exact counts', async () => {
+    const dataset = [
+      { id: 'd1', custom: 'bpbpbp' },
+      { id: 'd2', custom: 'bpbpbp' },
+      { id: 'd3', custom: 'bpbpbp\'' },
+      { id: 'd4', custom: 'bpbpbp' },
+      { id: 'd5', custom: 'O\'Connor' },
+      { id: 'd6', custom: 'F\'test' },
+      { id: 'd7', custom: 'bpbpbp' },
+      { id: 'd8', custom: 'user\'4' },
+    ]
+    const seenCursors: Array<string | undefined> = []
+    const fetchPage = async (cursor: string | undefined) => {
+      seenCursors.push(cursor)
+      const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+      return dataset.slice(startIndex, startIndex + 2)
+    }
+
+    // Offset >= candidatePageSize (2) and overflow false positives spanning multiple pages.
+    const page = await collectExactAnalyticsEngineSearchPage({
+      search: '\'',
+      getFields: row => [row.custom],
+      offset: 2,
+      limit: 2,
+      candidatePageSize: 2,
+      getCursor: row => row.id,
+      fetchPage,
+    })
+    expect(page.map(row => row.id)).toEqual(['d6', 'd8'])
+    expect(seenCursors).toEqual([undefined, 'd2', 'd4', 'd6'])
+
+    // Exact count exhausts all candidate pages across overflow false positives.
+    const total = await countExactAnalyticsEngineSearchMatches<{ id: string, custom: string }>({
+      search: '\'',
+      getFields: row => [row.custom],
+      candidatePageSize: 2,
+      getCursor: row => row.id,
+      fetchPage: async (cursor) => {
+        const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+        return dataset.slice(startIndex, startIndex + 2)
+      },
+    })
+    expect(total).toBe(4)
+
+    // Reaching maxPages with a full advancing batch throws instead of silently claiming exhaustion.
+    await expect(collectExactAnalyticsEngineSearchPage<{ id: string, custom: string }>({
+      search: '\'',
+      getFields: row => [row.custom],
+      limit: 5,
+      candidatePageSize: 2,
+      maxPages: 2,
+      getCursor: row => row.id,
+      fetchPage: async (cursor) => {
+        const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+        return dataset.slice(startIndex, startIndex + 2)
+      },
+    })).rejects.toBeInstanceOf(AnalyticsEngineSearchBudgetExceededError)
+
+    await expect(countExactAnalyticsEngineSearchMatches<{ id: string, custom: string }>({
+      search: '\'',
+      getFields: row => [row.custom],
+      candidatePageSize: 2,
+      maxPages: 2,
+      getCursor: row => row.id,
+      fetchPage: async (cursor) => {
+        const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
+        return dataset.slice(startIndex, startIndex + 2)
+      },
+    })).rejects.toBeInstanceOf(AnalyticsEngineSearchBudgetExceededError)
+  })
+
+  it.concurrent('validates ISO and Cloudflare timestamps strictly in normalizeAnalyticsEngineCursorTime', () => {
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-30T12:00:00Z')).toBeNull()
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-29T00:00:00Z')).toBeNull()
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-28T12:00:00Z')).toBe('2026-02-28 12:00:00')
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-28T12:00:00+02:00')).toBe('2026-02-28 10:00:00')
+    expect(normalizeAnalyticsEngineCursorTime('2026-02-28T23:30:00-02:00')).toBe('2026-03-01 01:30:00')
+    expect(normalizeAnalyticsEngineCursorTime('2026-04-04 03:05:59')).toBe('2026-04-04 03:05:59')
+  })
+
+  it('advances across a second candidate SQL query in readDevicesCF, countDevicesCF, and readStatsCF, and propagates continuation failures', async () => {
+    const deviceQueries: string[] = []
+    const countQueries: string[] = []
+    const statsQueries: string[] = []
+    const deviceMeta = [
+      { name: 'device_id', type: 'String' },
+      { name: 'version_name', type: 'String' },
+      { name: 'plugin_version', type: 'String' },
+      { name: 'os_version', type: 'String' },
+      { name: 'custom_id', type: 'String' },
+      { name: 'version_build', type: 'String' },
+      { name: 'default_channel', type: 'String' },
+      { name: 'key_id', type: 'String' },
+      { name: 'install_source', type: 'String' },
+      { name: 'platform', type: 'Float64' },
+      { name: 'is_prod', type: 'Float64' },
+      { name: 'is_emulator', type: 'Float64' },
+      { name: 'updated_at', type: 'String' },
+    ]
+    const makeDeviceRow = (idx: number, customId: string) => ({
+      device_id: `dev-${String(idx).padStart(5, '0')}`,
+      version_name: '1.0.0',
+      plugin_version: '9.0.0',
+      os_version: '18',
+      custom_id: customId,
+      version_build: '1',
+      default_channel: 'default',
+      key_id: '',
+      install_source: 'app_store',
+      platform: '1',
+      is_prod: '1',
+      is_emulator: '0',
+      updated_at: '2026-12-11 09:00:00',
+    })
+    const statsMeta = [
+      { name: 'app_id', type: 'String' },
+      { name: 'device_id', type: 'String' },
+      { name: 'action', type: 'String' },
+      { name: 'version_name', type: 'String' },
+      { name: 'metadata', type: 'String' },
+      { name: 'created_at', type: 'String' },
+    ]
+    let failCountContinuation = false
+
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const sql = String(init?.body ?? '')
+      if (sql.includes('FROM app_log')) {
+        statsQueries.push(sql)
+        const repeatedHit = { app_id: 'com.example.app', device_id: 'd-hit-1', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"O\'Connor"}', created_at: '2026-12-11 09:01:00' }
+        if (sql.includes('OFFSET 250')) {
+          return new Response(JSON.stringify({
+            meta: statsMeta,
+            // Simulate a boundary shift repeating d-hit-1 on page 2 before returning d-hit-2.
+            data: [
+              repeatedHit,
+              { app_id: 'com.example.app', device_id: 'd-hit-2', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"F\'test"}', created_at: '2026-12-11 09:00:30' },
+            ],
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          meta: statsMeta,
+          data: [
+            ...Array.from({ length: 249 }, (_, i) => ({
+              app_id: 'com.example.app',
+              device_id: `d-${i}`,
+              action: 'download_fail',
+              version_name: '1.0.0',
+              metadata: '{"msg":"bpbpbp"}',
+              created_at: '2026-12-11 09:00:00',
+            })),
+            repeatedHit,
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (sql.startsWith('SELECT device_id, version_name, custom_id')) {
+        countQueries.push(sql)
+        const expectedCursor = `device_id > 'dev-${String(MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE - 1).padStart(5, '0')}'`
+        if (sql.includes(expectedCursor)) {
+          if (failCountContinuation)
+            return new Response('upstream error', { status: 503 })
+          return new Response(JSON.stringify({
+            meta: [
+              { name: 'device_id', type: 'String' },
+              { name: 'version_name', type: 'String' },
+              { name: 'custom_id', type: 'String' },
+            ],
+            data: [{ device_id: 'dev-99999', version_name: '1.0.0', custom_id: 'O\'Connor' }],
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          meta: [
+            { name: 'device_id', type: 'String' },
+            { name: 'version_name', type: 'String' },
+            { name: 'custom_id', type: 'String' },
+          ],
+          data: Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({
+            device_id: `dev-${String(i).padStart(5, '0')}`,
+            version_name: '1.0.0',
+            custom_id: i === 0 ? 'F\'first' : 'bpbpbp',
+          })),
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      deviceQueries.push(sql)
+      if (sql.includes(`device_id > 'dev-00499'`)) {
+        return new Response(JSON.stringify({
+          meta: deviceMeta,
+          data: [makeDeviceRow(500, 'O\'Connor')],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        meta: deviceMeta,
+        data: Array.from({ length: 500 }, (_, i) => makeDeviceRow(i, 'bpbpbp')),
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        APP_LOG: {},
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const devices = await readDevicesCF(ctx, { app_id: 'com.example.app', search: '\'', limit: 10 }, false)
+    expect(devices.map(d => d.device_id)).toEqual(['dev-00500'])
+    expect(deviceQueries).toHaveLength(2)
+    expect(deviceQueries[1]).toContain(`device_id > 'dev-00499'`)
+
+    const stats = await readStatsCF(ctx, {
+      app_id: 'com.example.app',
+      search: '\'',
+      order: [{ key: 'app_id', sortable: 'asc' }],
+      limit: 10,
+    })
+    expect(stats.map(s => s.device_id)).toEqual(['d-hit-1', 'd-hit-2'])
+    expect(statsQueries).toHaveLength(2)
+    expect(statsQueries[0]).toContain('ORDER BY app_id ASC, created_at DESC, device_id ASC, action ASC, version_name ASC, metadata ASC')
+    expect(statsQueries[0]).toContain('LIMIT 250')
+    expect(statsQueries[1]).toContain('OFFSET 250')
+
+    const count = await countDevicesCF(ctx, 'com.example.app', false, [], undefined, '\'')
+    expect(count).toBe(2)
+    expect(countQueries).toHaveLength(2)
+
+    failCountContinuation = true
+    await expect(countDevicesCF(ctx, 'com.example.app', false, [], undefined, '\'')).rejects.toThrow('runQueryToCFA HTTP 503')
   })
 })

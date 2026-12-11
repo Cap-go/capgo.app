@@ -7,7 +7,7 @@ import type { Permission } from '../utils/rbac.ts'
 import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
 import { Hono } from 'hono/tiny'
 import { recordCancelAttempt, recordCancelAttemptCanceled, recordFounderCallClick, showsFounderCall } from '../utils/cancel_attempt.ts'
-import { acceptCancelSaveOffer, completeCreditsOfferAfterCancel, declineCancelSaveOffer, parseOfferId, prepareCancelSaveOffer } from '../utils/cancel_save_offer.ts'
+import { acceptCancelSaveOffer, completeCreditsOfferAfterCancel, declineCancelSaveOffer, getCancelSaveAlternatives, parseOfferId, prepareCancelSaveOffer } from '../utils/cancel_save_offer.ts'
 import { getInvoiceDocument } from '../utils/invoice_document.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
@@ -15,6 +15,7 @@ import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import {
   createCardSetupIntent,
+  downgradeSubscription,
   getInAppBillingContext,
   getOpenInvoicePaymentSecret,
   getOpenInvoiceSummary,
@@ -23,17 +24,20 @@ import {
   listInvoices,
   parseCancelComment,
   parseCancelFeedback,
+  parsePauseMonths,
   parsePaymentMethodRole,
+  pauseSubscription,
   payOpenInvoice,
   removeBackupCard,
   resumeSubscription,
   savePaymentMethodFromIntent,
   scheduleSubscriptionCancel,
+  switchSubscriptionToYearly,
 } from '../utils/stripe_in_app.ts'
 import { addBillingTaxId, getBillingProfile, removeBillingTaxId, updateBillingDetails } from '../utils/stripe_billing_profile.ts'
 import { getBillingDiscounts } from '../utils/stripe_billing_discounts.ts'
 import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
-import { cancelTrialPlan, getTrialPlanSummary, listSchedulableTrialPlans, scheduleTrialPlan, startTrialPlanNow } from '../utils/stripe_trial_plan.ts'
+import { cancelTrialPlan, getTrialPlanSummary, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow } from '../utils/stripe_trial_plan.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
 // In-app billing: replaces the Stripe billing portal and hosted invoice page.
@@ -57,6 +61,16 @@ interface TrialPlanBody extends OrgBody {
   datafastSessionId?: unknown
   // Optional Stripe product id; when set, updates the onboarding plan before scheduling.
   productId?: unknown
+  // Optional billing interval ('year' or 'month'); defaults to 'month' when omitted.
+  interval?: unknown
+}
+
+interface PauseBody extends OrgBody {
+  months?: unknown
+}
+
+interface DowngradeBody extends OrgBody {
+  targetProductId?: unknown
 }
 
 interface CancelBody extends OrgBody {
@@ -182,12 +196,13 @@ function optionalString(value: unknown) {
 app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const interval = parseTrialPlanInterval(body.interval)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   const plan = await scheduleTrialPlan(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId))
+  }, optionalString(body.productId), interval)
   return c.json({ plan })
 })
 
@@ -195,12 +210,13 @@ app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
 app.post('/trial-plan/start-now', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const interval = parseTrialPlanInterval(body.interval)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialPlanNow(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId)))
+  }, optionalString(body.productId), interval))
 })
 
 app.post('/trial-plan/cancel', middlewareAuth, async (c) => {
@@ -232,19 +248,25 @@ app.post('/remove-backup-card', middlewareAuth, async (c) => {
   return c.json(await removeBackupCard(c, ctx, body.paymentMethodId))
 })
 
-// Before canceling: the offer to stay (a discount, or credits instead of the plan), or null when not eligible.
+// Before canceling: the offer to stay (a discount, or credits instead of the plan), plus pause/downgrade options.
 app.post('/cancel-offer', middlewareAuth, async (c) => {
   const body = await parseBody<CancelOfferBody>(c)
   const feedback = parseCancelFeedback(body.reason)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
-  const offer = await prepareCancelSaveOffer(c, ctx, body.orgId!, feedback).catch((error) => {
-    // The offer is optional: the customer can always cancel.
-    cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save offer failed', orgId: body.orgId, error })
-    return null
-  })
+  const [offer, alternatives] = await Promise.all([
+    prepareCancelSaveOffer(c, ctx, body.orgId!, feedback).catch((error) => {
+      // The offer is optional: the customer can always cancel.
+      cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save offer failed', orgId: body.orgId, error })
+      return null
+    }),
+    getCancelSaveAlternatives(c, ctx).catch((error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save alternatives failed', orgId: body.orgId, error })
+      return { pauseAvailable: false, downgradeOption: null }
+    }),
+  ])
   const founderCall = showsFounderCall(feedback)
   const attemptId = await recordCancelAttempt(c, { orgId: body.orgId!, customerId: ctx.customerId, reason: feedback, offerId: offer?.id ?? null, founderCall })
-  return c.json({ offer, founderCall, attemptId })
+  return c.json({ offer, founderCall, attemptId, pauseAvailable: alternatives.pauseAvailable, downgradeOption: alternatives.downgradeOption })
 })
 
 // The customer opened the booking link of the founder call.
@@ -293,6 +315,27 @@ app.post('/resume', middlewareAuth, async (c) => {
   const body = await parseBody<OrgBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
   return c.json({ subscription: await resumeSubscription(c, ctx) })
+})
+
+app.post('/switch-to-yearly', middlewareAuth, async (c) => {
+  const body = await parseBody<OrgBody>(c)
+  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  return c.json(await switchSubscriptionToYearly(c, ctx))
+})
+
+app.post('/pause', middlewareAuth, async (c) => {
+  const body = await parseBody<PauseBody>(c)
+  const months = parsePauseMonths(body.months)
+  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  return c.json({ subscription: await pauseSubscription(c, ctx, months) })
+})
+
+app.post('/downgrade', middlewareAuth, async (c) => {
+  const body = await parseBody<DowngradeBody>(c)
+  if (typeof body.targetProductId !== 'string' || !body.targetProductId)
+    throw simpleError('invalid_target_plan', 'Missing targetProductId')
+  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  return c.json(await downgradeSubscription(c, ctx, body.targetProductId))
 })
 
 app.post('/pay-invoice', middlewareAuth, async (c) => {

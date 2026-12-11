@@ -235,6 +235,7 @@ function onPremBatchAnswer(cached, events) {
   for (const name of ['Retry-After', 'X-RateLimit-Reset', 'Cache-Control', 'Content-Length'])
     headers.delete(name)
   headers.set('Content-Type', 'application/json')
+  headers.set('X-Onprem-Count', String(events.length))
   const results = events.map((_, index) => ({ status: 'error', error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, index }))
   return new Response(JSON.stringify({ status: 'ok', results }), { status: 200, headers })
 }

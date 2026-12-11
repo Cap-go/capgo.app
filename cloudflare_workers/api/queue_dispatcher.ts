@@ -1,6 +1,6 @@
 import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
 import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
-import { buildHttpDispatchRequests, dispatchAllowedOrigins, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
+import { buildHttpDispatchRequests, dispatchAllowedOrigins, selfTriggerUrl, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 
 const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000
@@ -25,7 +25,8 @@ interface Env {
   // public.queue_do_targets run there instead of /triggers/queue_consumer/sync,
   // but only where QUEUE_DO_ROUTING is "on" (prod, local): alpha uses the prod
   // database, so its dispatcher also claims prod wakeups and must not run them
-  // on alpha code.
+  // on alpha code. The same switch sends the updates_cache_purge and
+  // plugin_state_sync wakeups to API_SELF instead of the Supabase Edge URL.
   QUEUE_CONSUMER?: DurableObjectNamespace
   QUEUE_DO_ROUTING?: string
 }
@@ -205,9 +206,20 @@ export class QueueDispatcher {
     }
   }
 
+  // Same gate as the Queue DOs: alpha and preprod read the prod database, so
+  // their dispatchers must not run prod purges or plugin state syncs on their
+  // own code. They, and self-host, keep the outbox URL.
+  private selfTriggerUrl(request: HttpDispatchRequest) {
+    return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(request.url) : null
+  }
+
   private async send(request: HttpDispatchRequest) {
     try {
-      const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) })
+      const init = { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) }
+      // Cache purge and plugin state sync run on this Worker: call it directly
+      // instead of the Supabase Edge triggers function.
+      const selfUrl = this.selfTriggerUrl(request)
+      const response = selfUrl ? await this.env.API_SELF!.fetch(selfUrl, init) : await fetch(request.url, init)
       // Drain the body so the connection is released.
       await response.arrayBuffer()
       if (!response.ok)

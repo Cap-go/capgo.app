@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { VersionUsageChannelFilterOptions } from './cloudflare.ts'
+import type { ExternalStatsLogAction, VersionUsageChannelFilterOptions } from './cloudflare.ts'
 import type { DeviceDataCollection } from './deviceDataCollection.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
@@ -77,7 +77,7 @@ export function createStatsVersion(c: Context, version_name: string, app_id: str
   return backgroundTask(c, trackVersionUsageSB(c, version_name, app_id, action, channel))
 }
 
-export function createStatsLogsExternal(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
+export function createStatsLogsExternal(c: Context, app_id: string, device_id: string, action: ExternalStatsLogAction, versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
   if (c.env.APP_LOG_EXTERNAL)
     return createStatsLogsExternalCF(c, app_id, device_id, action, versionName, metadata, dimensions)
 
@@ -88,7 +88,8 @@ export function createStatsLogsExternal(c: Context, app_id: string, device_id: s
     logSkippedSupabaseWrite(c, 'trackLogsSB(external)')
     return Promise.resolve()
   }
-  return backgroundTask(c, trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata))
+  const supabaseAction: Database['public']['Enums']['stats_action'] = action === 'stats' ? 'get' : action
+  return backgroundTask(c, trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, finalMetadata))
 }
 
 export async function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
@@ -564,7 +565,7 @@ export async function readStatsInsights(c: Context<MiddlewareKeyVariables>, para
   return readStatsInsightsCF(c, params)
 }
 
-export function countDevices(
+export async function countDevices(
   c: Context,
   app_id: string,
   customIdMode: boolean,
@@ -580,9 +581,23 @@ export function countDevices(
   },
 ) {
   const trimmedSearch = search?.trim()
-  if (shouldUseAnalyticsEngine(c))
-    return countDevicesCF(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
-  return countDevicesSB(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  if (!shouldUseAnalyticsEngine(c))
+    return countDevicesSB(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  try {
+    return await countDevicesCF(c, app_id, customIdMode, deviceIds, versionName, trimmedSearch, options)
+  }
+  catch (error) {
+    const retryAfterSeconds = error instanceof CloudflareAnalyticsHttpError && error.status === 429
+      ? Math.max(1, error.retryAfterSeconds ?? 1)
+      : undefined
+    throw quickError(
+      503,
+      'cannot_count_devices',
+      'Cannot count devices',
+      retryAfterSeconds !== undefined ? { app_id, retryAfterSeconds } : { app_id },
+      error,
+    )
+  }
 }
 
 export function countInstallSources(c: Context, app_id: string) {

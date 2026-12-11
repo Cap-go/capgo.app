@@ -120,8 +120,33 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
   return response
 }) as typeof fetch
 
+// Business writes wake plugin_state_sync and updates_cache_purge, and the
+// local QueueDispatcher delivers them to the API worker like in prod. Those
+// background drains publish without purging the plugin cache right away, and
+// the purge drain schedules prewarms, so they race the explicit drains above
+// and leave stale cached answers. This suite drives syncing itself: drop these
+// two wakeups while it runs (files run one at a time, maxWorkers: 1).
+const DROP_SELF_WAKEUPS_SQL = `
+  CREATE OR REPLACE FUNCTION public.test_plugin_kv_drop_self_wakeups() RETURNS trigger
+  LANGUAGE plpgsql SET search_path TO '' AS $$
+  BEGIN
+    IF NEW.target IN ('plugin_state_sync', 'updates_cache_purge') THEN
+      RETURN NULL;
+    END IF;
+    RETURN NEW;
+  END;
+  $$;
+  CREATE OR REPLACE TRIGGER test_plugin_kv_drop_self_wakeups
+    BEFORE INSERT ON public.http_dispatch_outbox
+    FOR EACH ROW EXECUTE FUNCTION public.test_plugin_kv_drop_self_wakeups();
+  DELETE FROM public.http_dispatch_outbox WHERE target IN ('plugin_state_sync', 'updates_cache_purge');`
+const RESTORE_SELF_WAKEUPS_SQL = `
+  DROP TRIGGER IF EXISTS test_plugin_kv_drop_self_wakeups ON public.http_dispatch_outbox;
+  DROP FUNCTION IF EXISTS public.test_plugin_kv_drop_self_wakeups();`
+
 beforeAll(async () => {
   const pool = getSetupPool()
+  await pool.query(DROP_SELF_WAKEUPS_SQL)
   await pool.query(`
     INSERT INTO private.settings (name, value) VALUES ('CAPGO_PLUGIN_STATE_SYNC_ENABLED', 'true')
     ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`)
@@ -135,7 +160,12 @@ afterAll(async () => {
   if (setupPool) {
     const pool = setupPool
     setupPool = null
-    await pool.end()
+    try {
+      await pool.query(RESTORE_SELF_WAKEUPS_SQL)
+    }
+    finally {
+      await pool.end()
+    }
   }
   // Published fixture apps must use KV; verified nonexistent apps use replicas.
   expect([...responseStates.keys()].filter(state => FAILED_STATES.has(state))).toEqual([])

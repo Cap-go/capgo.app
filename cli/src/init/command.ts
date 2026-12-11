@@ -53,7 +53,7 @@ import { appendInitStreamingLine, clearInitStreamingOutput, INIT_CANCEL, pushIni
 import { createInitTelemetry, mergeInitProgressTelemetry, parseInitProgressTelemetry } from './telemetry'
 import { formatInitResumeMessage, initOnboardingSteps, renderInitOnboardingComplete, renderInitOnboardingFrame, renderInitOnboardingWelcome } from './ui'
 import { formatBundleUploadRunnerCommand, getBundleUploadFailureRecoveryOptions, mergeMonorepoRootUploadPaths, MONOREPO_ROOT_PATHS_NOTE } from './upload-recovery'
-import { CAPACITOR_SPLASH_SCREEN_PACKAGE, CAPGO_UPDATER_PACKAGE, getSplashScreenInstallState, getUpdaterInstallState, LATEST_CAPACITOR_MAJOR } from './updater'
+import { CAPACITOR_SPLASH_SCREEN_PACKAGE, CAPGO_UPDATER_PACKAGE, getSplashScreenInstallState, getUpdaterInstallState, getUpdaterVersionForCapacitorMajor, LATEST_CAPACITOR_MAJOR } from './updater'
 
 interface SuperOptions extends Options {
   analytics?: boolean
@@ -2829,10 +2829,11 @@ const capacitorMigrationUrls: Record<number, string> = {
  */
 export function getUpdaterVersionToInstall(coreVersion: string, logSelection = true): { versionToInstall: string, shouldOfferDirectInstall: boolean } {
   const major = parse(coreVersion).major
+  const versionToInstall = getUpdaterVersionForCapacitorMajor(major)
   if (major >= LATEST_CAPACITOR_MAJOR) {
     if (logSelection)
       pLog.info(`@capacitor/core version is ${coreVersion}, installing latest capacitor-updater`)
-    return { versionToInstall: 'latest', shouldOfferDirectInstall: true }
+    return { versionToInstall, shouldOfferDirectInstall: true }
   }
 
   if (logSelection) {
@@ -2842,7 +2843,7 @@ export function getUpdaterVersionToInstall(coreVersion: string, logSelection = t
     pLog.warn(`Consider upgrading to Capacitor ${upgradeTarget} to support the latest mobile OS features: ${capacitorMigrationUrls[nextMajor] ?? urlMigrateV9}`)
   }
   // Instant updates are offered from Capacitor 8 on, matching the previous `latest`-only behavior.
-  return { versionToInstall: `^${major}.0.0`, shouldOfferDirectInstall: major >= 8 }
+  return { versionToInstall, shouldOfferDirectInstall: major >= 8 }
 }
 
 // npm fails with ERESOLVE when the updater's peer range lags a new Capacitor major; the
