@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { z } from 'zod'
 import { sha256Hex } from '../mcp/oauth_utils.ts'
-import { CacheHelper } from './cache.ts'
+import { CACHE_QUOTA_READ_UNAVAILABLE, CacheHelper } from './cache.ts'
 import { getClientIP } from './rate_limit.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
 
@@ -136,7 +136,9 @@ export async function bumpDocFeedbackRateLimit(
 ): Promise<boolean> {
   const cache = new CacheHelper(c)
   const cacheKey = cache.buildRequest(path, keyParams)
-  const existing = await cache.matchJson<DocFeedbackRateWindow>(cacheKey)
+  const existing = await cache.matchJsonForQuota<DocFeedbackRateWindow>(cacheKey)
+  if (existing === CACHE_QUOTA_READ_UNAVAILABLE)
+    return true
   const active = existing && typeof existing.resetAt === 'number' && existing.resetAt > now ? existing : null
   if (active && active.count >= limit.max)
     return true

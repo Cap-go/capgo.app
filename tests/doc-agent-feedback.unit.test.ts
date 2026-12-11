@@ -9,8 +9,12 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 
 const cacheStore = new Map<string, unknown>()
 const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number }> = []
-vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
-  CacheHelper: class {
+const quotaCacheUnavailable = { active: false }
+vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
+  const CACHE_QUOTA_READ_UNAVAILABLE = Symbol('cache-quota-read-unavailable')
+  return {
+    CACHE_QUOTA_READ_UNAVAILABLE,
+    CacheHelper: class {
     buildRequest(path: string, params: Record<string, string>) {
       return new Request(`https://example.com${path}?${new URLSearchParams(params)}`)
     }
@@ -19,12 +23,19 @@ vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
       return cacheStore.get(key.url) ?? null
     }
 
+    async matchJsonForQuota(key: Request) {
+      if (quotaCacheUnavailable.active)
+        return CACHE_QUOTA_READ_UNAVAILABLE
+      return cacheStore.get(key.url) ?? null
+    }
+
     async putJson(key: Request, payload: unknown, ttlSeconds: number) {
       cacheStore.set(key.url, payload)
       cachePuts.push({ key: key.url, payload, ttlSeconds })
     }
   },
-}))
+  }
+})
 
 const VALID_KEY = 'capgo_11111111-1111-4111-8111-111111111111'
 const ALLOWED_ORG = '22222222-2222-4222-8222-222222222222'
@@ -154,6 +165,16 @@ describe('doc feedback rate limit', () => {
     expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 2000)).toBe(true)
     expect(cachePuts.filter(entry => entry.key.includes('/rl/block')).length).toBe(writesBefore)
     expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 61_000)).toBe(false)
+  })
+
+  it('fails closed when the quota cache cannot be read', async () => {
+    quotaCacheUnavailable.active = true
+    try {
+      expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/unavailable', { ip: 'x' }, { max: 5, ttlSeconds: 60 })).toBe(true)
+    }
+    finally {
+      quotaCacheUnavailable.active = false
+    }
   })
 
   it('rate limits anonymous callers with an unknown client IP in a shared bucket', async () => {
