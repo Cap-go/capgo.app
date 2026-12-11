@@ -88,6 +88,62 @@ describe('snippet edge stats queue placement', () => {
     expect(messages[0]!.ack).toHaveBeenCalledOnce()
   })
 
+  it('keeps chunk attempts separate from whole-message attempts and alerts only when packed remainder requeue exhausts whole-message retries', async () => {
+    vi.stubEnv('DISCORD_ALERT', 'https://discord.test/webhook')
+    vi.stubEnv('ENV_NAME', 'capgo_plugin-eu-prod')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const alertFetch = vi.fn(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', alertFetch)
+
+    const chunks = [[{ e: 'stats', b: '{}' }], [{ e: 'stats', b: '[]' }]]
+    const packedBody = {
+      snippetEdgeStatsPacked: await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk as any))),
+      attempts: [0, 0],
+    }
+
+    // Even when message.attempts === 3, chunk 0 is still on chunk attempt 1/3 and requeues cleanly without alerting.
+    const relayFetchRequeued = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"error":"boom"}', { status: 500 }))
+    const sendOk = vi.fn(async () => undefined)
+    const pending: Promise<unknown>[] = []
+    const localCtx = { waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException: vi.fn() } as any
+    const first = batchOf([packedBody], { queue: SNIPPET_EDGE_REPLAY_QUEUE, attempts: SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS })
+    await pluginWorker.queue(first.batch, {
+      PLACED_SELF: { fetch: relayFetchRequeued },
+      SNIPPET_EDGE_STATS_REPLAY: { send: sendOk },
+      API_SECRET: 'relay-secret',
+      DISCORD_ALERT: 'https://discord.test/webhook',
+      ENV_NAME: 'capgo_plugin-eu-prod',
+    } as any, localCtx)
+    await Promise.all(pending.splice(0))
+
+    const relayedHeaders = new Headers(relayFetchRequeued.mock.calls[0]![1].headers)
+    expect(relayedHeaders.get('x-capgo-queue-read-count')).toBe('1')
+    expect(relayedHeaders.get('x-capgo-queue-max-reads')).toBe(String(MAX_REPLAY_ATTEMPTS))
+    expect(sendOk).toHaveBeenCalledOnce()
+    expect(first.messages[0]!.ack).toHaveBeenCalledOnce()
+    expect(alertFetch).not.toHaveBeenCalled()
+
+    // When requeuing the remainder also fails on the final whole-message attempt, alert once and retry (DLQ).
+    const relayFetchFailed = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"error":"boom"}', { status: 500 }))
+    const sendFail = vi.fn(async () => {
+      throw new Error('Queue unavailable')
+    })
+    const second = batchOf([packedBody], { queue: SNIPPET_EDGE_REPLAY_QUEUE, attempts: SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS })
+    await pluginWorker.queue(second.batch, {
+      PLACED_SELF: { fetch: relayFetchFailed },
+      SNIPPET_EDGE_STATS_REPLAY: { send: sendFail },
+      API_SECRET: 'relay-secret',
+      DISCORD_ALERT: 'https://discord.test/webhook',
+      ENV_NAME: 'capgo_plugin-eu-prod',
+    } as any, localCtx)
+    await Promise.all(pending.splice(0))
+
+    expect(second.messages[0]!.retry).toHaveBeenCalledOnce()
+    expect(second.messages[0]!.ack).not.toHaveBeenCalled()
+    expect(alertFetch).toHaveBeenCalledOnce()
+  })
+
   it('matches queue max attempts with plugin wrangler.jsonc consumer max_retries', () => {
     const wranglerText = readFileSync(resolve(process.cwd(), 'cloudflare_workers/plugin/wrangler.jsonc'), 'utf8')
     const consumersSection = wranglerText.split('"consumers":')[1] ?? ''
