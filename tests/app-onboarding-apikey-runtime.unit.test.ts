@@ -42,7 +42,7 @@ const runtimeMocks = vi.hoisted(() => {
       info: vi.fn(),
       success: vi.fn(),
     },
-    appsQuery: vi.fn(async (_state: { ascending: boolean, hasGtFilter: boolean }): Promise<{ data: Array<{ app_id?: string, created_at?: string }>, error: null }> => ({ data: [], error: null })),
+    appsQuery: vi.fn(async (_state: { ascending: boolean, hasGtFilter: boolean, gtValue?: unknown }): Promise<{ data: Array<{ app_id?: string, name?: string | null, created_at?: string }>, error: null }> => ({ data: [], error: null })),
     dialog: {
       lastButtonRole: null as string | null,
       onDialogDismiss: vi.fn(async () => undefined),
@@ -83,7 +83,9 @@ vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key }),
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) => (params && 'app' in params ? `${key}:${String(params.app)}` : key),
+    }),
   }
 })
 vi.mock('vue-router', () => ({
@@ -133,11 +135,13 @@ vi.mock('~/services/console', () => ({
       table: '',
       ascending: true,
       hasGtFilter: false,
+      gtValue: null as unknown,
     }
     const query = {
       eq: () => query,
-      gt: () => {
+      gt: (_col: string, value: unknown) => {
         state.hasGtFilter = true
+        state.gtValue = value
         return query
       },
       limit: () => {
@@ -159,6 +163,7 @@ vi.mock('~/services/console', () => ({
         state.table = table
         state.ascending = true
         state.hasGtFilter = false
+        state.gtValue = null
         return query
       },
       rpc: async () => ({ data: null, error: null }),
@@ -746,34 +751,52 @@ describe('app onboarding API key runtime loading', () => {
     }
   })
 
-  it('shows checkmark feedback after copying the manual CLI card, polls for OTA CLI apps only, and detects created apps', async () => {
+  it('preloads OTA CLI baseline before copy, confirms detected apps with handoff telemetry, allows dismissing other apps, and stops polling on step leave', async () => {
     vi.useFakeTimers()
     const writeText = vi.fn(async () => undefined)
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
 
-    // 1. Builder intent: copies command and shows checkmark, but does not start OTA creation polling.
+    // 1. Builder intent: copies command and shows checkmark, without preloading OTA baseline or polling.
     runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'builder' } }
     const builderFlow = await mountFlow()
     await vi.waitFor(() => expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
     expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy-icon"]')).not.toBeNull()
+    expect(runtimeMocks.appsQuery).not.toHaveBeenCalled()
 
     await click(builderFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('npx @capgo/cli@latest build init -a runtime-api-key'))
     expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copied-icon"]')).not.toBeNull()
     expect(builderFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
 
-    // 2. OTA intent: copies command, shows checkmark + waiting state, polls, and navigates when CLI creates an app.
+    // 2. OTA intent: preloads baseline before showing the copy card, requires user confirmation before leaving,
+    // lets users dismiss another org member's app, and passes full onboarding handoff state on confirmation.
     runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'ota' } }
-    let createdByCli = false
-    runtimeMocks.appsQuery.mockImplementation(async (state: { ascending: boolean, hasGtFilter: boolean }) => {
-      if (!state.ascending && !state.hasGtFilter)
-        return { data: [{ created_at: '2026-12-10T00:00:00.000Z' }], error: null }
-      if (state.hasGtFilter && createdByCli)
-        return { data: [{ app_id: 'com.example.cli-detected' }], error: null }
-      return { data: [], error: null }
+    let resolveBaseline: ((value: { data: Array<{ app_id?: string, name?: string | null, created_at?: string }>, error: null }) => void) | null = null
+    let detectTeammateApp = false
+    let detectOwnCliApp = false
+    runtimeMocks.appsQuery.mockImplementation((state) => {
+      if (!state.ascending && !state.hasGtFilter) {
+        return new Promise((resolve) => {
+          resolveBaseline = resolve
+        })
+      }
+      if (state.hasGtFilter) {
+        const rows: Array<{ app_id: string, name: string | null }> = []
+        if (detectTeammateApp)
+          rows.push({ app_id: 'com.example.other-teammate', name: 'Teammate App' })
+        if (detectOwnCliApp)
+          rows.push({ app_id: 'com.example.cli-detected', name: 'CLI App' })
+        return Promise.resolve({ data: rows, error: null })
+      }
+      return Promise.resolve({ data: [], error: null })
     })
 
     const otaFlow = await mountFlow()
+    await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+    await vi.waitFor(() => expect(resolveBaseline).not.toBeNull())
+    expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli"]')).toBeNull()
+
+    resolveBaseline!({ data: [{ created_at: '2026-12-10T00:00:00.000Z' }], error: null })
     await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
 
     await click(otaFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
@@ -787,9 +810,37 @@ describe('app onboarding API key runtime loading', () => {
     await nextTick()
     expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy-icon"]')).not.toBeNull()
 
-    createdByCli = true
+    // Teammate app appears first: prompts confirmation instead of leaving the form.
+    detectTeammateApp = true
     vi.advanceTimersByTime(3000)
-    await vi.waitFor(() => expect(runtimeMocks.router.push).toHaveBeenCalledWith('/app/com.example.cli-detected/getting-started'))
+    await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).not.toBeNull())
+    expect(runtimeMocks.router.push).not.toHaveBeenCalled()
+    expect(element(otaFlow.container, '[data-test="app-onboarding-manual-cli-detected"]').textContent).toContain('Teammate App (com.example.other-teammate)')
+
+    // Dismiss teammate app: resumes polling and detects user's own CLI app on next tick.
+    await click(otaFlow.container, '[data-test="app-onboarding-manual-cli-dismiss"]')
+    await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+    expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).toBeNull()
+
+    detectOwnCliApp = true
+    vi.advanceTimersByTime(3000)
+    await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).not.toBeNull())
+    expect(element(otaFlow.container, '[data-test="app-onboarding-manual-cli-detected"]').textContent).toContain('CLI App (com.example.cli-detected)')
+    expect(runtimeMocks.router.push).not.toHaveBeenCalled()
+
+    await click(otaFlow.container, '[data-test="app-onboarding-manual-cli-open"]')
+    await vi.waitFor(() => expect(runtimeMocks.router.push).toHaveBeenCalledWith({
+      path: '/app/com.example.cli-detected/getting-started',
+      state: {
+        capgoOnboardingSetupHandoff: expect.objectContaining({
+          appId: 'com.example.cli-detected',
+          flow: 'existing_org',
+          previousStep: 'app_name',
+          attemptId: expect.any(String),
+          runId: expect.any(String),
+        }),
+      },
+    }))
     expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
       'onboarding_step_completed',
       expect.objectContaining({
@@ -808,8 +859,16 @@ describe('app onboarding API key runtime loading', () => {
     )
     expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
 
-    // 3. Advancing to the icon step while waiting stops polling so subsequent ticks never navigate.
-    createdByCli = false
+    // 3. Advancing to the icon step while waiting stops polling so subsequent ticks never prompt or navigate.
+    detectTeammateApp = false
+    detectOwnCliApp = false
+    runtimeMocks.appsQuery.mockImplementation(async (state) => {
+      if (!state.ascending && !state.hasGtFilter)
+        return { data: [{ created_at: '2026-12-10T00:00:00.000Z' }], error: null }
+      if (state.hasGtFilter && detectOwnCliApp)
+        return { data: [{ app_id: 'com.example.cli-detected', name: 'CLI App' }], error: null }
+      return { data: [], error: null }
+    })
     runtimeMocks.router.push.mockClear()
     const stepLeaveFlow = await mountFlow()
     await vi.waitFor(() => expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
@@ -824,10 +883,92 @@ describe('app onboarding API key runtime loading', () => {
     await vi.waitFor(() => expect(stepLeaveFlow.container.textContent).toContain('app-onboarding-icon-step-title'))
     expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
 
-    createdByCli = true
+    detectOwnCliApp = true
     vi.advanceTimersByTime(6000)
     await nextTick()
     expect(runtimeMocks.router.push).not.toHaveBeenCalled()
+    expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).toBeNull()
+  })
+
+  it('shows a retry action when the baseline query fails and discards stale session baseline responses', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => undefined) } })
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: { intent: 'ota' } }
+
+      let baselineCallCount = 0
+      let resolveBaselineA: ((value: { data: Array<{ created_at?: string }>, error: null }) => void) | null = null
+      let resolveBaselineB: ((value: { data: Array<{ created_at?: string }>, error: null }) => void) | null = null
+      let observedPollGtValue: unknown = null
+
+      runtimeMocks.appsQuery.mockImplementation((state) => {
+        if (!state.ascending && !state.hasGtFilter) {
+          baselineCallCount += 1
+          if (baselineCallCount <= 2)
+            return Promise.reject(new Error('temporary network error'))
+          if (baselineCallCount === 3) {
+            return new Promise((resolve) => {
+              resolveBaselineA = resolve
+            })
+          }
+          if (baselineCallCount === 4) {
+            return new Promise((resolve) => {
+              resolveBaselineB = resolve
+            })
+          }
+        }
+        if (state.hasGtFilter) {
+          observedPollGtValue = state.gtValue
+          if (state.gtValue === '2026-12-10T01:00:00.000Z')
+            return Promise.resolve({ data: [{ app_id: 'com.example.session-b', name: 'Session B App' }], error: null })
+        }
+        return Promise.resolve({ data: [], error: null })
+      })
+
+      const { container } = await mountFlow()
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+      // Failed preload settles cleanly without displaying an unrequested error before copy.
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli-error"]')).toBeNull()
+
+      // Copying retries baseline, fails, and surfaces an inline Retry action.
+      await click(container, '[data-test="app-onboarding-manual-cli-copy"]')
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-error"]')).not.toBeNull())
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
+
+      // Clicking Retry starts baseline A, then switching steps and copying starts baseline B.
+      await click(container, '[data-test="app-onboarding-manual-cli-retry"]')
+      await vi.waitFor(() => expect(resolveBaselineA).not.toBeNull())
+
+      const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
+      nameInput.value = 'Race Check App'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+
+      const backButton = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent?.includes('button-back'))
+      backButton!.click()
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+
+      await click(container, '[data-test="app-onboarding-manual-cli-copy"]')
+      await vi.waitFor(() => expect(resolveBaselineB).not.toBeNull())
+
+      // Resolve baseline B first, then resolve stale baseline A later: B's cursor must win.
+      resolveBaselineB!({ data: [{ created_at: '2026-12-10T01:00:00.000Z' }], error: null })
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+
+      resolveBaselineA!({ data: [{ created_at: '2026-12-10T99:00:00.000Z' }], error: null })
+      await nextTick()
+
+      vi.advanceTimersByTime(3000)
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).not.toBeNull())
+      expect(observedPollGtValue).toBe('2026-12-10T01:00:00.000Z')
+      expect(element(container, '[data-test="app-onboarding-manual-cli-detected"]').textContent).toContain('Session B App (com.example.session-b)')
+    }
+    finally {
+      consoleWarn.mockRestore()
+    }
   })
 
   it('tracks step-1 field and App ID details telemetry on existing-org /app/new flows', async () => {
