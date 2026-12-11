@@ -10,10 +10,19 @@
  *     -> plugin worker replays each chunk (Analytics Engine writes)
  *
  * The queue consumers are attached to the existing EU worker here.
- * Run it once, before deploying a plugin worker whose wrangler config binds
- * these queues and bucket, and before `bun run snippet-edge-answer:set`.
- * Every step is skipped when it already exists; an existing Logpush job is
- * updated when its settings differ.
+ * Run it once for initial provisioning, before deploying a plugin worker whose
+ * wrangler config binds these queues and bucket, and before
+ * `bun run snippet-edge-answer:set`.
+ * Every step is skipped when it already exists; an existing Logpush job or
+ * custom-field ruleset is updated in place (preserving existing fields) when
+ * its settings differ.
+ *
+ * Upgrading an existing zone for cached on-prem /updates & /stats counting:
+ * zones configured before `x-onprem-cached`, `x-onprem-app-id`, and
+ * `x-onprem-count` were added only log `x-capgo-edge-stat`. Re-run
+ * `bun run snippet-edge-stats:setup` on each existing zone (in addition to
+ * deploying the snippet and EU plugin worker) before relying on cached-hit
+ * counts in `app_log_external`.
  *
  * Env (unset values come from internal/cloudflare/.env.prod, or ENV_FILE):
  *   CLOUDFLARE_API_TOKEN   Logs Edit + Zone Read + Zone WAF/Rulesets Edit (custom log fields)
@@ -330,7 +339,7 @@ async function main() {
     wrangler(args, dryRun, exists)
 
   if (dryRun) {
-    console.log(`Would add response field ${STAT_HEADER} to ${zoneName} custom log fields`)
+    console.log(`Would add response fields ${CUSTOM_LOG_RESPONSE_HEADERS.join(', ')} to ${zoneName} custom log fields`)
     console.log(`Would create Logpush job ${JSON.stringify({ ...logpushJobBody('r2://<redacted>'), destination_conf: undefined })}`)
     return
   }
@@ -356,7 +365,7 @@ async function main() {
       method: 'PUT',
       body: JSON.stringify({ rules: nextRules }),
     })
-    console.log(`Added ${STAT_HEADER} to the ${zoneName} custom log fields`)
+    console.log(`Added ${CUSTOM_LOG_RESPONSE_HEADERS.join(', ')} to the ${zoneName} custom log fields`)
   }
 
   const jobs = await cloudflare<LogpushJob[]>(`/zones/${zone.id}/logpush/jobs`)
