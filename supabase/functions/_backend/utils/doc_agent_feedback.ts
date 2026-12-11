@@ -22,7 +22,10 @@ const IP_RATE_LIMIT = { max: 30, ttlSeconds: 60 * 60 }
 const RATE_LIMIT_IP_PATH = '/rate-limit/doc-feedback/ip'
 const RATE_LIMIT_KEY_PATH = '/rate-limit/doc-feedback/apikey'
 
-const CAPGO_API_KEY_PREFIX = /capg_[a-z0-9_]+/gi
+// Issued keys are `capgo_${crypto.randomUUID()}` (public/apikey/post.ts, apikey/put.ts, default_apikeys.ts).
+// Underscores end the match so MCP tool names such as capgo_submit_doc_feedback stay readable.
+const CAPGO_API_KEY = /\bcapgo_[A-Za-z0-9-]{16,}/gi
+const UNKNOWN_IP_BUCKET = 'unknown'
 const BEARER_JWT = /\bBearer\s+[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gi
 const GENERIC_JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
@@ -42,6 +45,7 @@ export type DocFeedbackInput = z.infer<typeof docFeedbackInputSchema>
 
 export interface DocFeedbackSubmitIdentity {
   userId: string | null
+  /** Only set after the caller's API key was checked for org.read on input.orgId. */
   orgId: string | null
   apikeyId: number | null
 }
@@ -54,7 +58,7 @@ export interface DocFeedbackAck {
 
 export function scrubDocFeedbackText(value: string): string {
   return value
-    .replace(CAPGO_API_KEY_PREFIX, '[redacted-api-key]')
+    .replace(CAPGO_API_KEY, '[redacted-api-key]')
     .replace(BEARER_JWT, 'Bearer [redacted-token]')
     .replace(GENERIC_JWT, '[redacted-jwt]')
     .replace(EMAIL_PATTERN, '[redacted-email]')
@@ -106,13 +110,34 @@ function buildContextPayload(input: DocFeedbackInput): Record<string, string> | 
   return Object.keys(parts).length ? parts : null
 }
 
-async function bumpRateLimit(c: Context, path: string, keyParams: Record<string, string>, limit: { max: number, ttlSeconds: number }): Promise<boolean> {
+interface DocFeedbackRateWindow {
+  count: number
+  resetAt: number
+}
+
+/**
+ * Fixed-window counter: the window expiry is set by the first request and every later write
+ * keeps only the remaining TTL, so regular callers are not pushed into a rolling block.
+ * Requests over the limit are rejected without extending or rewriting the window.
+ */
+export async function bumpDocFeedbackRateLimit(
+  c: Context,
+  path: string,
+  keyParams: Record<string, string>,
+  limit: { max: number, ttlSeconds: number },
+  now = Date.now(),
+): Promise<boolean> {
   const cache = new CacheHelper(c)
   const cacheKey = cache.buildRequest(path, keyParams)
-  const existing = await cache.matchJson<{ count: number }>(cacheKey)
-  const count = (existing?.count ?? 0) + 1
-  await cache.putJson(cacheKey, { count }, limit.ttlSeconds)
-  return count > limit.max
+  const existing = await cache.matchJson<DocFeedbackRateWindow>(cacheKey)
+  const active = existing && typeof existing.resetAt === 'number' && existing.resetAt > now ? existing : null
+  if (active && active.count >= limit.max)
+    return true
+  const resetAt = active?.resetAt ?? now + limit.ttlSeconds * 1000
+  const count = (active?.count ?? 0) + 1
+  const remainingSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
+  await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds)
+  return false
 }
 
 async function clientIpHash(c: Context): Promise<string | null> {
@@ -124,12 +149,11 @@ async function clientIpHash(c: Context): Promise<string | null> {
 
 export async function isDocFeedbackRateLimited(c: Context, identity: DocFeedbackSubmitIdentity): Promise<boolean> {
   if (identity.apikeyId !== null) {
-    return bumpRateLimit(c, RATE_LIMIT_KEY_PATH, { apikey_id: String(identity.apikeyId) }, API_KEY_RATE_LIMIT)
+    return bumpDocFeedbackRateLimit(c, RATE_LIMIT_KEY_PATH, { apikey_id: String(identity.apikeyId) }, API_KEY_RATE_LIMIT)
   }
-  const ipHash = await clientIpHash(c)
-  if (!ipHash)
-    return false
-  return bumpRateLimit(c, RATE_LIMIT_IP_PATH, { ip: ipHash }, IP_RATE_LIMIT)
+  // Anonymous callers without a client IP share one bucket instead of skipping the limit.
+  const ipKey = await clientIpHash(c) ?? UNKNOWN_IP_BUCKET
+  return bumpDocFeedbackRateLimit(c, RATE_LIMIT_IP_PATH, { ip: ipKey }, IP_RATE_LIMIT)
 }
 
 export async function submitAgentDocFeedback(
@@ -145,7 +169,6 @@ export async function submitAgentDocFeedback(
   const messageHash = await hashDocFeedbackMessage(message)
   const context = buildContextPayload(input)
   const ipHash = await clientIpHash(c)
-  const orgId = identity.orgId ?? input.orgId ?? null
 
   const pg = await getPgClient(c, false)
   try {
@@ -186,7 +209,7 @@ export async function submitAgentDocFeedback(
           messageHash,
           context ? JSON.stringify(context) : null,
           identity.userId,
-          orgId,
+          identity.orgId,
           identity.apikeyId,
           ipHash,
           source,

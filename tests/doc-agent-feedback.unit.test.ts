@@ -7,18 +7,35 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: async (_pg: unknown, run: (tx: { query: typeof pgQuery }) => Promise<unknown>) => run({ query: pgQuery }),
 }))
 
+const cacheStore = new Map<string, unknown>()
+const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number }> = []
 vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
   CacheHelper: class {
     buildRequest(path: string, params: Record<string, string>) {
       return new Request(`https://example.com${path}?${new URLSearchParams(params)}`)
     }
 
-    async matchJson() {
-      return null
+    async matchJson(key: Request) {
+      return cacheStore.get(key.url) ?? null
     }
 
-    async putJson() {}
+    async putJson(key: Request, payload: unknown, ttlSeconds: number) {
+      cacheStore.set(key.url, payload)
+      cachePuts.push({ key: key.url, payload, ttlSeconds })
+    }
   },
+}))
+
+const VALID_KEY = 'capgo_11111111-1111-4111-8111-111111111111'
+const ALLOWED_ORG = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG = '33333333-3333-4333-8333-333333333333'
+vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkKey: vi.fn(async (_c: unknown, key: string) => key === VALID_KEY ? { id: 7, user_id: 'user-7', key, rbac_id: null } : null),
+}))
+vi.mock('../supabase/functions/_backend/utils/rbac.ts', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkPermission: vi.fn(async (_c: unknown, _permission: string, scope: { orgId?: string }) => scope.orgId === ALLOWED_ORG),
 }))
 
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
@@ -28,20 +45,43 @@ import {
   hashDocFeedbackMessage,
   normalizeDocFeedbackMessageForHash,
   normalizeDocFeedbackPage,
+  bumpDocFeedbackRateLimit,
+  isDocFeedbackRateLimited,
   scrubDocFeedbackText,
 } from '../supabase/functions/_backend/utils/doc_agent_feedback.ts'
 
+function fakeContext(headers: Record<string, string> = {}) {
+  return { req: { url: 'https://api.capgo.app/private/docs/feedback', header: (name: string) => headers[name.toLowerCase()] } } as never
+}
+
 describe('doc agent feedback helpers', () => {
   it.concurrent('scrubs secrets and normalizes hashes', async () => {
-    const raw = 'Email me at agent@example.com with capg_testsecret123 and Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+    const raw = 'Email me at agent@example.com with Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
     const scrubbed = scrubDocFeedbackText(raw)
     expect(scrubbed).not.toContain('agent@example.com')
-    expect(scrubbed).not.toContain('capg_testsecret123')
     expect(scrubbed).toContain('[redacted')
     const a = await hashDocFeedbackMessage('What is progressive rollout?')
     const b = await hashDocFeedbackMessage('  what   is   progressive   rollout?  ')
     expect(a).toBe(b)
     expect(normalizeDocFeedbackMessageForHash(' capGO ')).toBe('capgo')
+  })
+
+  it.concurrent.each([
+    ['command line', 'npx @capgo/cli@latest init capgo_00000000-0000-4000-8000-000000000000 com.example.app'],
+    ['env assignment', 'export CAPGO_KEY=capgo_00000000-0000-4000-8000-000000000000'],
+    ['header', 'curl -H "capgkey: capgo_00000000-0000-4000-8000-000000000000" https://api.capgo.app/app/'],
+    ['prose', 'My key capgo_00000000-0000-4000-8000-000000000000 got rejected.'],
+  ])('scrubs a real-shaped capgo_ API key in %s', (_label, raw) => {
+    // Synthetic key in the issued `capgo_${crypto.randomUUID()}` shape, never a real credential.
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain('00000000-0000-4000-8000-000000000000')
+    expect(scrubbed).not.toMatch(/capgo_[0-9a-f-]{16,}/i)
+    expect(scrubbed).toContain('[redacted')
+  })
+
+  it.concurrent('keeps MCP tool names readable', () => {
+    const raw = 'capgo_submit_doc_feedback and capgo_search_docs were unclear'
+    expect(scrubDocFeedbackText(raw)).toBe(raw)
   })
 
   it.concurrent('normalizes capgo docs paths', () => {
@@ -67,6 +107,41 @@ describe('doc agent feedback helpers', () => {
     const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_submit_doc_feedback')
     expect(tool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false })
     expect(tool?.inputSchema.safeParse({ page: '/docs/x', kind: 'bug', message: 'missing step' }).success).toBe(true)
+  })
+})
+
+describe('doc feedback rate limit', () => {
+  it('keeps the first window expiry instead of refreshing a full TTL', async () => {
+    const limit = { max: 3, ttlSeconds: 3600 }
+    const params = { ip: 'window-test' }
+    const start = 1_000_000
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/window', params, limit, start)).toBe(false)
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/window', params, limit, start + 1_800_000)).toBe(false)
+    const writes = cachePuts.filter(entry => entry.key.includes('/rl/window'))
+    expect(writes.map(entry => entry.ttlSeconds)).toEqual([3600, 1800])
+    expect(writes.map(entry => (entry.payload as { resetAt: number }).resetAt)).toEqual([start + 3_600_000, start + 3_600_000])
+  })
+
+  it('blocks over the limit without extending the window, then resets after expiry', async () => {
+    const limit = { max: 2, ttlSeconds: 60 }
+    const params = { ip: 'block-test' }
+    const start = 5_000_000
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start)).toBe(false)
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 1000)).toBe(false)
+    const writesBefore = cachePuts.filter(entry => entry.key.includes('/rl/block')).length
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 2000)).toBe(true)
+    expect(cachePuts.filter(entry => entry.key.includes('/rl/block')).length).toBe(writesBefore)
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 61_000)).toBe(false)
+  })
+
+  it('rate limits anonymous callers with an unknown client IP in a shared bucket', async () => {
+    const identity = { userId: null, orgId: null, apikeyId: null }
+    const results: boolean[] = []
+    for (let i = 0; i < 31; i++)
+      results.push(await isDocFeedbackRateLimited(fakeContext(), identity))
+    expect(results.slice(0, 30).every(limited => !limited)).toBe(true)
+    expect(results[30]).toBe(true)
+    expect(cachePuts.some(entry => entry.key.includes('/rate-limit/doc-feedback/ip?ip=unknown'))).toBe(true)
   })
 })
 
@@ -108,6 +183,60 @@ describe('POST /private/docs/feedback', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ page: '/docs/x', kind: 'question' }),
     })
+    expect(response.status).toBe(400)
+  })
+})
+
+describe('POST /private/docs/feedback identity and errors', () => {
+  const inserted: unknown[][] = []
+  pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('INSERT INTO')) {
+      if (String(params[3]).includes('storage boom'))
+        throw new Error('connection reset')
+      inserted.push(params)
+      return { rows: [{ id: '44444444-4444-4444-8444-444444444444' }] }
+    }
+    return { rows: [] }
+  })
+
+  function post(body: Record<string, unknown>, headers: Record<string, string>) {
+    return app.request('/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ page: '/docs/x', kind: 'question', ...body }),
+    })
+  }
+
+  it('drops an unverified orgId from anonymous callers', async () => {
+    const response = await post({ message: 'anon org note', orgId: OTHER_ORG }, { 'cf-connecting-ip': '198.51.100.1' })
+    expect(response.status).toBe(200)
+    const row = inserted.find(params => params[3] === 'anon org note')
+    expect(row?.[6]).toBeNull()
+    expect(row?.[7]).toBeNull()
+  })
+
+  it('rejects an orgId the API key cannot read', async () => {
+    const response = await post({ message: 'other org note', orgId: OTHER_ORG }, { capgkey: VALID_KEY })
+    expect(response.status).toBe(403)
+    expect(inserted.some(params => params[3] === 'other org note')).toBe(false)
+  })
+
+  it('stores an orgId the API key can read', async () => {
+    const response = await post({ message: 'allowed org note', orgId: ALLOWED_ORG }, { capgkey: VALID_KEY })
+    expect(response.status).toBe(200)
+    const row = inserted.find(params => params[3] === 'allowed org note')
+    expect(row?.[6]).toBe('user-7')
+    expect(row?.[7]).toBe(ALLOWED_ORG)
+    expect(row?.[8]).toBe(7)
+  })
+
+  it('routes storage failures through quickError as a 500', async () => {
+    const response = await post({ message: 'storage boom' }, { 'cf-connecting-ip': '198.51.100.2' })
+    expect(response.status).toBe(500)
+  })
+
+  it('rejects non docs pages with a 400', async () => {
+    const response = await post({ page: '/pricing', message: 'wrong page' }, { 'cf-connecting-ip': '198.51.100.3' })
     expect(response.status).toBe(400)
   })
 })

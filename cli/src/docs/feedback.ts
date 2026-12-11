@@ -1,23 +1,11 @@
+import type { DocFeedbackOptions } from '../schemas/docs'
 import { log } from '@clack/prompts'
 import pack from '../../package.json'
-
-const DOC_FEEDBACK_KINDS = ['question', 'frustration', 'bug', 'suggestion'] as const
-type DocFeedbackKind = typeof DOC_FEEDBACK_KINDS[number]
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
+import { docFeedbackOptionsSchema } from '../schemas/docs'
 import { findSavedKeySilent, formatError, getRemoteConfig } from '../utils'
 
-export interface DocFeedbackCliOptions {
-  page: string
-  message: string
-  kind?: DocFeedbackKind
-  context?: string
-  orgId?: string
-  sdkVersion?: string
-  cliVersion?: string
-  apikey?: string
-  apiHost?: string
-  json?: boolean
-}
+export type DocFeedbackCliOptions = DocFeedbackOptions
 
 export interface DocFeedbackAckPayload {
   id: string
@@ -28,21 +16,16 @@ export interface DocFeedbackAckPayload {
 }
 
 export async function postDocFeedbackApi(options: DocFeedbackCliOptions): Promise<{ ok: boolean, data: DocFeedbackAckPayload | null, status: number }> {
-  const kind = options.kind ?? 'question'
-  if (!DOC_FEEDBACK_KINDS.includes(kind))
-    return { ok: false, data: { id: '', error: 'invalid_kind', message: `kind must be one of: ${DOC_FEEDBACK_KINDS.join(', ')}` }, status: 400 }
-  const config = await getRemoteConfig(true, undefined, options.apikey)
-  const host = options.apiHost ?? config.hostApi
-  const apikey = options.apikey || findSavedKeySilent()
-  const body = {
-    page: options.page,
-    kind,
-    message: options.message,
-    ...(options.context ? { context: options.context } : {}),
-    ...(options.orgId ? { orgId: options.orgId } : {}),
-    ...(options.sdkVersion ? { sdkVersion: options.sdkVersion } : {}),
-    cliVersion: options.cliVersion ?? pack.version,
+  const parsed = docFeedbackOptionsSchema.safeParse(options)
+  if (!parsed.success) {
+    const message = parsed.error.issues.map(issue => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ')
+    return { ok: false, data: { id: '', error: 'invalid_input', message }, status: 400 }
   }
+  const { apikey: optionKey, apiHost, json: _json, ...payload } = parsed.data
+  const config = await getRemoteConfig(true, undefined, optionKey)
+  const host = apiHost ?? config.hostApi
+  const apikey = optionKey || findSavedKeySilent()
+  const body = { ...payload, cliVersion: payload.cliVersion ?? pack.version }
   const response = await fetch(`${host.replace(/\/+$/, '')}/private/docs/feedback`, {
     method: 'POST',
     redirect: 'manual',
@@ -52,8 +35,8 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions): Promis
     },
     body: JSON.stringify(body),
   })
-  const payload = await response.json().catch(() => ({})) as DocFeedbackAckPayload
-  return { ok: response.ok, data: payload, status: response.status }
+  const ack = await response.json().catch(() => ({})) as DocFeedbackAckPayload
+  return { ok: response.ok, data: ack, status: response.status }
 }
 
 export async function submitDocFeedbackCommand(options: DocFeedbackCliOptions): Promise<number> {

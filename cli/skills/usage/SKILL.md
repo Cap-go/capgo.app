@@ -76,6 +76,16 @@ Both MCP servers advertise five workflow guides: `check-update-health`, `ship-li
 - The CLI bundles the same public skills catalog as the hosted MCP at release time. Use capgo_list_skills to discover workflow guides and capgo_get_skill to read one; resourceUri selects a supporting file from its manifest. These reads work offline without login or a selected project. MCP 2026-07-28 clients can use the skills extension (skills/list and skills/get); both modern and legacy clients can use resources/list and resources/read. Reading a skill does not run it or authorize its actions. Update the CLI to receive newer skill content.
 - `mcp`: start the Capgo MCP server for AI-agent integrations; pass `--capacitor-config <path>` when its config-writing tools should target an app-specific source. Observe queries use `capgo_observe` (start at `view=summary`). The server resolves the project from the client's MCP roots (the agent's workspace), not the folder it was spawned in, so a user-scoped install works across projects; clients without roots support call `capgo_set_project_dir` with the absolute app folder. Workspace roots with exactly one Capacitor app automatically select that app, including at startup without roots support. Multiple apps require an explicit app path. Local app tools accept `projectDir` or its `cwd` alias with the absolute app folder, including doctor, bundle/channel operations, builds, credentials, and both onboarding flows; it selects the project for this and subsequent calls. If both are supplied, they must select the same app. Relative tool paths resolve from that app. Calls and project switches are serialized, and nested build operations share the same CWD lock. The server's previous CWD is restored after every call without losing the selected app. All app metadata, scripts, source/config files, and dependency declarations use the selected app's own `package.json`, while installed dependencies can remain hoisted. Explicit package/dependency paths still override discovery. Hosted MCP tools cannot inspect local files: pass `projectDir` or `cwd` to `capgo_get_upload_command`, and run offline bundle/build packaging from the app directory. If `@capacitor/core` appears missing, verify the app folder before installing dependencies.
 
+### Docs feedback
+
+- `docs feedback --page <urlOrPath> --message <text>`: send a question, frustration, bug or suggestion about a capgo.app docs page to the Capgo docs team while implementing against it. Options: `--kind question|frustration|bug|suggestion` (default `question`), `--context <text>`, `--org-id <uuid>` (needs an API key with read access to that organization), `--sdk-version <version>`, `-a, --apikey`, `--api-host`, `--json`.
+- MCP equivalent on both the local and hosted servers: `capgo_submit_doc_feedback` with `page`, `kind`, `message`, and optional `context`, `orgId`, `cliVersion`, `sdkVersion`.
+- Do not include API keys, tokens, passwords or customer data. Capgo scrubs known secret shapes, deduplicates identical notes per page for 7 days, and rate limits submissions per API key or client IP.
+
+```bash
+npx @capgo/cli@latest docs feedback --page /docs/cli/reference/mcp/ --kind question --message "Where is the OAuth callback URL documented?"
+```
+
 ### GitHub support commands
 
 - `star [repository]`: star one Capgo repository, defaulting to `capacitor-updater`.
