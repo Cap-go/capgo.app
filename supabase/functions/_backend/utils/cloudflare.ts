@@ -5,6 +5,13 @@ import type { LegacyDownloadFailLogRow } from './legacyDownloadFail.ts'
 import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice, StatsInsightRawSummary, StatsInsightRawVersion } from './statsInsights.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeActiveDevicesByPlatformRow, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
+import {
+  buildAnalyticsEngineSqlContainsLower,
+  buildAnalyticsEngineSqlEquals,
+  buildAnalyticsEngineSqlGt,
+  buildAnalyticsEngineSqlIn,
+  normalizeAnalyticsEngineCursorTime,
+} from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import {
@@ -1309,9 +1316,6 @@ export async function readDeviceVersionCountsCF(c: Context, app_id: string, chan
   return {}
 }
 
-function buildInstallSourceList(installSources: string[]) {
-  return installSources.map(source => `'${escapeSqlString(source)}'`).join(', ')
-}
 export function buildDeviceIdsByInstallSourcesQuery(app_id: string, installSources: string[]) {
   return `SELECT blob1 AS device_id
 FROM (
@@ -1322,7 +1326,7 @@ FROM (
   WHERE index1 = '${escapeSqlString(app_id)}' AND blob9 != ''
   GROUP BY blob1
 )
-WHERE install_source IN (${buildInstallSourceList(installSources)})`
+WHERE ${buildAnalyticsEngineSqlIn('install_source', installSources)}`
 }
 
 async function readDeviceIdsByInstallSourcesCF(c: Context, app_id: string, installSources: string[]): Promise<string[]> {
@@ -1384,9 +1388,7 @@ function buildVersionNameSqlCondition(versionName: string | string[] | undefined
   const names = normalizeVersionNameFilter(versionName)
   if (!names.length)
     return ''
-  if (names.length === 1)
-    return `version_name = '${escapeSqlString(names[0]!)}'`
-  return `version_name IN (${names.map(name => `'${escapeSqlString(name)}'`).join(', ')})`
+  return buildAnalyticsEngineSqlIn('version_name', names)
 }
 
 export async function countDevicesCF(
@@ -1413,12 +1415,8 @@ export async function countDevicesCF(
   const versionNameCondition = versionNameCompareCondition ? '' : buildVersionNameSqlCondition(versionName)
   const conditions = [`index1 = '${escapeSqlString(app_id)}'`]
 
-  if (deviceIds.length) {
-    if (deviceIds.length === 1)
-      conditions.push(`blob1 = '${escapeSqlString(deviceIds[0])}'`)
-    else
-      conditions.push(`blob1 IN (${deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')})`)
-  }
+  if (deviceIds.length)
+    conditions.push(buildAnalyticsEngineSqlIn('blob1', deviceIds))
 
   if (updatedAt?.gt)
     conditions.push(`timestamp > toDateTime('${escapeSqlString(formatDateCF(updatedAt.gt))}')`)
@@ -1441,14 +1439,14 @@ export async function countDevicesCF(
     if (platform)
       outerConditions.push(`platform = ${platformOsToCFDouble(platform)}`)
     if (defaultChannel)
-      outerConditions.push(`default_channel = '${escapeSqlString(defaultChannel)}'`)
+      outerConditions.push(buildAnalyticsEngineSqlEquals('default_channel', defaultChannel))
     if (search) {
       const searchLower = search.toLowerCase()
       if (deviceIds.length) {
-        outerConditions.push(`(position('${escapeSqlString(searchLower)}' IN toLower(custom_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(version_name)) > 0)`)
+        outerConditions.push(`(${buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('version_name', searchLower)})`)
       }
       else {
-        outerConditions.push(`(position('${escapeSqlString(searchLower)}' IN toLower(device_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(custom_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(version_name)) > 0)`)
+        outerConditions.push(`(${buildAnalyticsEngineSqlContainsLower('device_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('version_name', searchLower)})`)
       }
     }
 
@@ -1530,14 +1528,16 @@ function buildReadDevicesCFCursorCondition(cursor: string | undefined, devicesOr
   if (!(cursorTime && cursorDeviceId))
     return ''
 
-  const safeCursorDeviceId = escapeSqlString(cursorDeviceId)
+  const deviceCondition = buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)
   if (!devicesOrder)
-    return `device_id > '${safeCursorDeviceId}'`
+    return deviceCondition
 
-  const safeCursorTime = escapeSqlString(cursorTime)
+  const safeCursorTime = normalizeAnalyticsEngineCursorTime(cursorTime)
+  if (!safeCursorTime)
+    return ''
   const comparison = devicesOrder.ascending ? '>' : '<'
 
-  return `(updated_at ${comparison} toDateTime('${safeCursorTime}') OR (updated_at = toDateTime('${safeCursorTime}') AND device_id > '${safeCursorDeviceId}'))`
+  return `(updated_at ${comparison} toDateTime('${safeCursorTime}') OR (updated_at = toDateTime('${safeCursorTime}') AND ${deviceCondition}))`
 }
 
 function buildReadDevicesCFUpdatedAtGtCondition(updatedAtGt: string | undefined) {
@@ -1558,11 +1558,7 @@ function buildReadDevicesCFCustomIdsCondition(customIds: string[] | undefined) {
   if (!customIds?.length)
     return ''
 
-  if (customIds.length === 1)
-    return `custom_id = '${escapeSqlString(customIds[0])}'`
-
-  const customIdsList = customIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
-  return `custom_id IN (${customIdsList})`
+  return buildAnalyticsEngineSqlIn('custom_id', customIds)
 }
 
 function buildReadDevicesCFPlatformCondition(platform: ReadDevicesParams['platform']) {
@@ -1574,7 +1570,7 @@ function buildReadDevicesCFPlatformCondition(platform: ReadDevicesParams['platfo
 function buildReadDevicesCFDefaultChannelCondition(defaultChannel: ReadDevicesParams['default_channel']) {
   if (!defaultChannel)
     return ''
-  return `default_channel = '${escapeSqlString(defaultChannel)}'`
+  return buildAnalyticsEngineSqlEquals('default_channel', defaultChannel)
 }
 
 function buildReadDevicesCFVersionNameCondition(versionName: ReadDevicesParams['version_name']) {
@@ -1586,9 +1582,9 @@ function buildReadDevicesCFSearchCondition(search: string | undefined, deviceIds
     return undefined
   const searchLower = search.toLowerCase()
   if (deviceIds?.length) {
-    return `(position('${escapeSqlString(searchLower)}' IN toLower(custom_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(version_name)) > 0)`
+    return `(${buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('version_name', searchLower)})`
   }
-  return `(position('${escapeSqlString(searchLower)}' IN toLower(device_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(custom_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(version_name)) > 0)`
+  return `(${buildAnalyticsEngineSqlContainsLower('device_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('version_name', searchLower)})`
 }
 
 function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrder: DevicesOrderCF | null, customIdMode: boolean) {
@@ -1614,15 +1610,8 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
   const limit = normalizeAnalyticsLimit(params.limit)
   const conditions: string[] = [`index1 = '${escapeSqlString(params.app_id)}'`]
 
-  if (params.deviceIds?.length) {
-    if (params.deviceIds.length === 1) {
-      conditions.push(`blob1 = '${escapeSqlString(params.deviceIds[0])}'`)
-    }
-    else {
-      const devicesList = params.deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
-      conditions.push(`blob1 IN (${devicesList})`)
-    }
-  }
+  if (params.deviceIds?.length)
+    conditions.push(buildAnalyticsEngineSqlIn('blob1', params.deviceIds))
 
   if (params.updated_at_gt) {
     const safeUpdatedAtGt = escapeSqlString(formatDateCF(params.updated_at_gt))
@@ -1853,39 +1842,27 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
 
   if (params.deviceIds?.length) {
     cloudlog({ requestId: c.get('requestId'), message: 'deviceIds', deviceIds: params.deviceIds })
-    if (params.deviceIds.length === 1) {
-      deviceFilter = `AND device_id = '${escapeSqlString(params.deviceIds[0])}'`
-    }
-    else {
-      const devicesList = params.deviceIds.map(id => `'${escapeSqlString(id)}'`).join(',')
-      deviceFilter = `AND device_id IN (${devicesList})`
-    }
+    deviceFilter = `AND ${buildAnalyticsEngineSqlIn('device_id', params.deviceIds)}`
   }
 
   let actionsFilter = ''
   if (params.actions?.length) {
     cloudlog({ requestId: c.get('requestId'), message: 'actions filter', actions: params.actions })
-    if (params.actions.length === 1) {
-      actionsFilter = `AND action = '${escapeSqlString(params.actions[0])}'`
-    }
-    else {
-      const actionsList = params.actions.map(a => `'${escapeSqlString(a)}'`).join(',')
-      actionsFilter = `AND action IN (${actionsList})`
-    }
+    actionsFilter = `AND ${buildAnalyticsEngineSqlIn('action', params.actions)}`
   }
 
   let versionFilter = ''
   if (params.version_name) {
-    versionFilter = `AND blob3 = '${escapeSqlString(params.version_name)}'`
+    versionFilter = `AND ${buildAnalyticsEngineSqlEquals('blob3', params.version_name)}`
   }
 
   let searchFilter = ''
   if (params.search) {
     const searchLower = params.search.toLowerCase()
     if (params.deviceIds?.length)
-      searchFilter = `AND (position('${escapeSqlString(searchLower)}' IN toLower(action)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob3)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob4)) > 0)`
+      searchFilter = `AND (${buildAnalyticsEngineSqlContainsLower('action', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob3', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob4', searchLower)})`
     else
-      searchFilter = `AND (position('${escapeSqlString(searchLower)}' IN toLower(device_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(action)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob3)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob4)) > 0)`
+      searchFilter = `AND (${buildAnalyticsEngineSqlContainsLower('device_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('action', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob3', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob4', searchLower)})`
   }
   const orderFilters: string[] = []
   const allowedOrderKeys = new Set(['created_at', 'app_id', 'device_id', 'action', 'version_name'])
@@ -2158,7 +2135,7 @@ function buildStatsInsightsVersionFilter(versionName?: string) {
   const name = versionName?.trim()
   if (!name)
     return ''
-  return `AND blob3 = '${escapeSqlString(name)}'`
+  return `AND ${buildAnalyticsEngineSqlEquals('blob3', name)}`
 }
 
 export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsParams): Promise<StatsInsightsResult> {

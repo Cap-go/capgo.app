@@ -4,6 +4,7 @@ import type { Order, ReadDevicesParams } from '../utils/types.ts'
 import type { VersionCompareFilter, VersionCompareOp } from '../utils/versionCompare.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
+import { normalizeAnalyticsEngineCursorTime } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { sanitizeFilename, toCsv } from '../utils/csv.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
@@ -148,6 +149,15 @@ async function parseAuthorizedDevicesBody(c: Context<MiddlewareKeyVariables>, sc
   const body = parsed.data as DataDevice
   if (hasUnsafeDevicesQueryText(body))
     throw simpleError('invalid_body', 'Invalid body')
+  if (body.updated_at_gt !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_gt))
+    throw simpleError('invalid_body', 'Invalid body')
+  if (body.updated_at_lte !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_lte))
+    throw simpleError('invalid_body', 'Invalid body')
+  if (body.cursor?.includes('|')) {
+    const [cursorTime, cursorDeviceId] = body.cursor.split('|')
+    if (cursorTime && cursorDeviceId && !normalizeAnalyticsEngineCursorTime(cursorTime))
+      throw simpleError('invalid_body', 'Invalid body')
+  }
   if (body.osVersion?.trim() && !parseVersionCompareFilter(body.osVersionOp ?? 'eq', body.osVersion))
     throw simpleError('invalid_body', 'Invalid body')
   if (body.versionNameOp && body.versionNameOp !== 'in') {

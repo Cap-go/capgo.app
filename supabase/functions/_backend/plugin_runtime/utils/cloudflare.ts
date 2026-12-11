@@ -5,6 +5,13 @@ import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice
 import type { SnippetEdgeStatsEnv } from './snippetEdgeReplay.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
+import {
+  buildAnalyticsEngineSqlContainsLower,
+  buildAnalyticsEngineSqlEquals,
+  buildAnalyticsEngineSqlGt,
+  buildAnalyticsEngineSqlIn,
+  normalizeAnalyticsEngineCursorTime,
+} from './analyticsEngineSqlString.ts'
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import {
@@ -882,9 +889,6 @@ export async function readDeviceVersionCountsCF(c: Context, app_id: string, chan
   return {}
 }
 
-function buildInstallSourceList(installSources: string[]) {
-  return installSources.map(source => `'${escapeSqlString(source)}'`).join(', ')
-}
 export function buildDeviceIdsByInstallSourcesQuery(app_id: string, installSources: string[]) {
   return `SELECT blob1 AS device_id
 FROM (
@@ -895,7 +899,7 @@ FROM (
   WHERE index1 = '${escapeSqlString(app_id)}' AND blob9 != ''
   GROUP BY blob1
 )
-WHERE install_source IN (${buildInstallSourceList(installSources)})`
+WHERE ${buildAnalyticsEngineSqlIn('install_source', installSources)}`
 }
 
 async function readDeviceIdsByInstallSourcesCF(c: Context, app_id: string, installSources: string[]): Promise<string[]> {
@@ -950,26 +954,22 @@ export async function countDevicesCF(
   if (customIdMode)
     conditions.push(`blob5 != ''`)
 
-  if (deviceIds.length) {
-    if (deviceIds.length === 1)
-      conditions.push(`blob1 = '${escapeSqlString(deviceIds[0])}'`)
-    else
-      conditions.push(`blob1 IN (${deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')})`)
-  }
+  if (deviceIds.length)
+    conditions.push(buildAnalyticsEngineSqlIn('blob1', deviceIds))
 
   if (search) {
     const searchLower = search.toLowerCase()
     if (deviceIds.length) {
-      conditions.push(`position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0`)
+      conditions.push(buildAnalyticsEngineSqlContainsLower('blob5', searchLower))
     }
     else {
       // Search in device_id, custom_id, or version_name
-      conditions.push(`(position('${escapeSqlString(searchLower)}' IN toLower(blob1)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob2)) > 0)`)
+      conditions.push(`(${buildAnalyticsEngineSqlContainsLower('blob1', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob5', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob2', searchLower)})`)
     }
   }
 
   if (versionName)
-    conditions.push(`blob2 = '${escapeSqlString(versionName)}'`)
+    conditions.push(buildAnalyticsEngineSqlEquals('blob2', versionName))
 
   const query = `SELECT COUNT(DISTINCT blob1) AS total
 FROM device_info
@@ -1023,14 +1023,16 @@ function buildReadDevicesCFCursorCondition(cursor: string | undefined, devicesOr
   if (!(cursorTime && cursorDeviceId))
     return ''
 
-  const safeCursorDeviceId = escapeSqlString(cursorDeviceId)
+  const deviceCondition = buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)
   if (!devicesOrder)
-    return `device_id > '${safeCursorDeviceId}'`
+    return deviceCondition
 
-  const safeCursorTime = escapeSqlString(cursorTime)
+  const safeCursorTime = normalizeAnalyticsEngineCursorTime(cursorTime)
+  if (!safeCursorTime)
+    return ''
   const comparison = devicesOrder.ascending ? '>' : '<'
 
-  return `(updated_at ${comparison} toDateTime('${safeCursorTime}') OR (updated_at = toDateTime('${safeCursorTime}') AND device_id > '${safeCursorDeviceId}'))`
+  return `(updated_at ${comparison} toDateTime('${safeCursorTime}') OR (updated_at = toDateTime('${safeCursorTime}') AND ${deviceCondition}))`
 }
 
 function buildReadDevicesCFUpdatedAtGtCondition(updatedAtGt: string | undefined) {
@@ -1045,11 +1047,7 @@ function buildReadDevicesCFCustomIdsCondition(customIds: string[] | undefined) {
   if (!customIds?.length)
     return ''
 
-  if (customIds.length === 1)
-    return `custom_id = '${escapeSqlString(customIds[0])}'`
-
-  const customIdsList = customIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
-  return `custom_id IN (${customIdsList})`
+  return buildAnalyticsEngineSqlIn('custom_id', customIds)
 }
 
 function buildReadDevicesCFVersionNameCondition(versionName: ReadDevicesParams['version_name']) {
@@ -1064,9 +1062,7 @@ function buildReadDevicesCFVersionNameCondition(versionName: ReadDevicesParams['
 
   if (!names.length)
     return ''
-  if (names.length === 1)
-    return `blob2 = '${escapeSqlString(names[0]!)}'`
-  return `blob2 IN (${names.map(name => `'${escapeSqlString(name)}'`).join(', ')})`
+  return buildAnalyticsEngineSqlIn('blob2', names)
 }
 
 function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrder: DevicesOrderCF | null) {
@@ -1087,23 +1083,16 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
     conditions.push(`blob5 != ''`)
   }
 
-  if (params.deviceIds?.length) {
-    if (params.deviceIds.length === 1) {
-      conditions.push(`blob1 = '${escapeSqlString(params.deviceIds[0])}'`)
-    }
-    else {
-      const devicesList = params.deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
-      conditions.push(`blob1 IN (${devicesList})`)
-    }
-  }
+  if (params.deviceIds?.length)
+    conditions.push(buildAnalyticsEngineSqlIn('blob1', params.deviceIds))
 
   if (params.search) {
     const searchLower = params.search.toLowerCase()
     if (params.deviceIds?.length) {
-      conditions.push(`position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0`)
+      conditions.push(buildAnalyticsEngineSqlContainsLower('blob5', searchLower))
     }
     else {
-      conditions.push(`(position('${escapeSqlString(searchLower)}' IN toLower(blob1)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob2)) > 0)`)
+      conditions.push(`(${buildAnalyticsEngineSqlContainsLower('blob1', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob5', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob2', searchLower)})`)
     }
   }
 
@@ -1247,34 +1236,22 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
 
   if (params.deviceIds?.length) {
     cloudlog({ requestId: c.get('requestId'), message: 'deviceIds', deviceIds: params.deviceIds })
-    if (params.deviceIds.length === 1) {
-      deviceFilter = `AND device_id = '${escapeSqlString(params.deviceIds[0])}'`
-    }
-    else {
-      const devicesList = params.deviceIds.map(id => `'${escapeSqlString(id)}'`).join(',')
-      deviceFilter = `AND device_id IN (${devicesList})`
-    }
+    deviceFilter = `AND ${buildAnalyticsEngineSqlIn('device_id', params.deviceIds)}`
   }
 
   let actionsFilter = ''
   if (params.actions?.length) {
     cloudlog({ requestId: c.get('requestId'), message: 'actions filter', actions: params.actions })
-    if (params.actions.length === 1) {
-      actionsFilter = `AND action = '${escapeSqlString(params.actions[0])}'`
-    }
-    else {
-      const actionsList = params.actions.map(a => `'${escapeSqlString(a)}'`).join(',')
-      actionsFilter = `AND action IN (${actionsList})`
-    }
+    actionsFilter = `AND ${buildAnalyticsEngineSqlIn('action', params.actions)}`
   }
 
   let searchFilter = ''
   if (params.search) {
     const searchLower = params.search.toLowerCase()
     if (params.deviceIds?.length)
-      searchFilter = `AND (position('${escapeSqlString(searchLower)}' IN toLower(action)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob3)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob4)) > 0)`
+      searchFilter = `AND (${buildAnalyticsEngineSqlContainsLower('action', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob3', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob4', searchLower)})`
     else
-      searchFilter = `AND (position('${escapeSqlString(searchLower)}' IN toLower(device_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(action)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob3)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob4)) > 0)`
+      searchFilter = `AND (${buildAnalyticsEngineSqlContainsLower('device_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('action', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob3', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob4', searchLower)})`
   }
   const orderFilters: string[] = []
   const allowedOrderKeys = new Set(['created_at', 'app_id', 'device_id', 'action', 'version_name'])

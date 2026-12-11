@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
 
@@ -192,7 +192,7 @@ describe('buildReadDevicesCFQuery', () => {
 
     const groupByIndex = query.indexOf('GROUP BY blob1')
     expect(query).not.toContain(`blob7 = `)
-    expect(query.indexOf(`default_channel = 'beta''s'`)).toBeGreaterThan(groupByIndex)
+    expect(query.indexOf(`hex(default_channel) = '626574612773'`)).toBeGreaterThan(groupByIndex)
   })
 
   it.concurrent('filters devices by os_version gte after grouping', () => {
@@ -920,5 +920,128 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(error?.cause?.error).toBe('cannot_load_devices')
     expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app', retryAfterSeconds: 1 })
     expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('Analytics Engine SQL single-quote and backslash safety', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function expectNoQuotedQuotesOrBackslashes(sql: string) {
+    // Analytics Engine rejects any single-quote or backslash inside SQL string literals.
+    const literals = sql.match(/'[^']*'/g) ?? []
+    expect(literals.length).toBeGreaterThan(0)
+    for (const literal of literals)
+      expect(literal).not.toContain('\\')
+    // No doubled single-quote escape sequences (e.g. 'f''') outside empty string ''
+    expect(sql).not.toMatch(/'[^']''/)
+    expect(sql).not.toMatch(/''[^']'/)
+  }
+
+  it.concurrent('avoids single-quote and backslash literals in readDevicesCF search and exact filters', () => {
+    const query = buildReadDevicesCFQuery({
+      app_id: 'com.example.app',
+      search: 'f\'',
+      default_channel: 'prod\'uction',
+      version_name: ['1.0.0', '2.0.0\\beta'],
+      customIds: ['o\'connor@example.com'],
+      cursor: '2026-12-11 09:41:16|dev\'1',
+      order: [{ key: 'updated_at', sortable: 'desc' }],
+      limit: 10,
+    }, false)
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).toContain('toLower(custom_id) LIKE \'%f_%\' AND position(\'6627\' IN hex(toLower(custom_id))) > 0')
+    expect(query).toContain('hex(default_channel) = \'70726F6427756374696F6E\'')
+    expect(query).toContain('hex(version_name) IN (\'312E302E30\', \'322E302E305C62657461\')')
+    expect(query).toContain('hex(custom_id) = \'6F27636F6E6E6F72406578616D706C652E636F6D\'')
+    expect(query).toContain('hex(device_id) > \'6465762731\'')
+  })
+
+  it.concurrent('avoids single-quote and backslash literals in plugin-runtime readDevicesCF query', () => {
+    const query = buildPluginReadDevicesCFQuery({
+      app_id: 'com.example.app',
+      search: 'corp\\user\'1',
+      version_name: '1.0\'rc',
+      customIds: ['o\'connor'],
+      limit: 10,
+    }, false)
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).toContain('toLower(blob5) LIKE \'%corp_user_1%\' AND position(\'636F72705C757365722731\' IN hex(toLower(blob5))) > 0')
+    expect(query).toContain('hex(blob2) = \'312E30277263\'')
+    expect(query).toContain('hex(custom_id) = \'6F27636F6E6E6F72\'')
+  })
+
+  it.concurrent('avoids single-quote and backslash literals in install source lookups', () => {
+    const query = buildDeviceIdsByInstallSourcesQuery('com.example.app', ['play\'store', 'corp\\sideload'])
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).toContain('hex(install_source) IN (\'706C61792773746F7265\', \'636F72705C736964656C6F6164\')')
+  })
+
+  it.concurrent('ignores malformed cursor timestamps containing quotes in readDevicesCF', () => {
+    const query = buildReadDevicesCFQuery({
+      app_id: 'com.example.app',
+      cursor: '2026-12-11\'|11111111-1111-4111-8111-111111111111',
+      order: [{ key: 'updated_at', sortable: 'desc' }],
+      limit: 10,
+    }, false)
+
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expectNoQuotedQuotesOrBackslashes(query)
+    expect(query).not.toContain('toDateTime(\'2026-12-11')
+  })
+
+  it('avoids single-quote and backslash literals in countDevicesCF, readStatsCF, and readStatsInsightsCF', async () => {
+    const queries: string[] = []
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      queries.push(String(init?.body ?? ''))
+      return new Response(JSON.stringify({ meta: [], data: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        APP_LOG: {},
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    await countDevicesCF(ctx, 'com.example.app', false, [], '1.0\'rc', 'f\'', { defaultChannel: 'team\\qa' })
+    await readStatsCF(ctx, {
+      app_id: 'com.example.app',
+      search: 'can\'t\\unzip',
+      version_name: '1.0\'rc',
+      limit: 10,
+    })
+    await readStatsInsightsCF(ctx, {
+      app_id: 'com.example.app',
+      start_date: '2026-12-01T00:00:00.000Z',
+      end_date: '2026-12-11T00:00:00.000Z',
+      actions: ['download_fail'],
+      version_name: '1.0\'rc',
+    })
+
+    expect(queries.length).toBeGreaterThanOrEqual(3)
+    for (const query of queries) {
+      expect(lintAnalyticsEngineSql(query)).toEqual([])
+      expectNoQuotedQuotesOrBackslashes(query)
+    }
+    expect(queries[0]).toContain('position(\'6627\' IN hex(toLower(custom_id))) > 0')
+    expect(queries[0]).toContain('hex(default_channel) = \'7465616D5C7161\'')
+    expect(queries[1]).toContain('hex(blob3) = \'312E30277263\'')
+    expect(queries[1]).toContain('position(\'63616E27745C756E7A6970\' IN hex(toLower(blob4))) > 0')
+    expect(queries.slice(2).every(query => query.includes('hex(blob3) = \'312E30277263\''))).toBe(true)
   })
 })

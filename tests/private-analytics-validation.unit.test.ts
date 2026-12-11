@@ -362,4 +362,28 @@ describe('private analytics route validation', () => {
     expect(payload.data).toHaveLength(1)
     expect(payload.filename).toBeUndefined()
   })
+
+  it.each([
+    ['unparseable updated_at_gt', { updated_at_gt: 'not-a-date' }],
+    ['unparseable updated_at_lte', { updated_at_lte: '2026-12-11\'' }],
+    ['malformed cursor timestamp', { cursor: '2026-12-11\'|00000000-0000-4000-8000-000000000001' }],
+    ['control characters in installSources', { installSources: ['play_store\u0000'] }],
+  ])('rejects %s on /private/devices', async (_label, body) => {
+    await expectRejectedDevicesBody(body)
+  })
+
+  it('accepts apostrophe search terms on /private/devices', async () => {
+    readDevicesMock.mockResolvedValue({ data: [], nextCursor: undefined, hasMore: false })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      search: 'f\'',
+    }))
+
+    expect(response.status).toBe(200)
+    expect(readDevicesMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      app_id: 'com.example.app',
+      search: 'f\'',
+    }), false)
+  })
 })
