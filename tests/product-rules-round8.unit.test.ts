@@ -317,6 +317,31 @@ describe('product rules round 8 frontend regressions', () => {
     expect(mocks.toastError).toHaveBeenCalledWith(messages['error-inviting-user'])
     const restoredBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
     expect(restoredBtn?.disabled).toBe(false)
+
+    // Succeeding on one invite must clear isInviting so reopening for a second invite still sends
+    mocks.rpc
+      .mockResolvedValueOnce({ data: 'OK', error: null })
+      .mockResolvedValueOnce({ data: 'OK', error: null })
+    const nextBtn3 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    await dialogStore.closeDialog(nextBtn3)
+    await flushUi()
+    expect(dialogStore.showDialog).toBe(false)
+
+    vm.openDialog()
+    await flushUi()
+    const emailInput3 = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput3.value = 'teammate3@example.com'
+    emailInput3.dispatchEvent(new Event('input'))
+    await flushUi()
+    const nextBtn4 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    await dialogStore.closeDialog(nextBtn4)
+    await flushUi()
+
+    expect(mocks.rpc).toHaveBeenLastCalledWith('invite_user_to_org_rbac', {
+      email: 'teammate3@example.com',
+      org_id: 'org-1',
+      role_name: 'org_admin',
+    })
   })
 
   it('ChannelPermissionOverridesPanel shows retryable error instead of empty state and isolates concurrent rollback per key', async () => {

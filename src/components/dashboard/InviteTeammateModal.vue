@@ -74,6 +74,7 @@ function registerDismissCleanup(sessionId: number) {
 }
 
 function openDialog() {
+  isInviting.value = false
   resetInviteForm()
   showEmailDialog()
 }
@@ -179,6 +180,7 @@ function resetInviteForm() {
 }
 
 function completeInviteSuccess(payload: InviteSuccessPayload) {
+  isInviting.value = false
   dialogSessionId += 1
   resetInviteForm()
   dialogStore.closeDialog()
@@ -303,34 +305,53 @@ async function handleEmailSubmit() {
   }
 }
 
-async function handleFullDetailsSubmit() {
-  if (isInviting.value)
-    return
-
+function validateFullDetailsInput() {
   const email = inviteEmail.value.trim().toLowerCase()
   const firstName = inviteFirstName.value.trim()
   const lastName = inviteLastName.value.trim()
 
   if (!firstName) {
     toast.error(t('first-name-required'))
-    return
+    return null
   }
-
   if (!lastName) {
     toast.error(t('last-name-required'))
-    return
+    return null
   }
-
   if (shouldUseCaptcha.value && !inviteCaptchaToken.value) {
     toast.error(t('captcha-required'))
-    return
+    return null
   }
 
   const orgId = targetOrganizationId.value
   if (!orgId) {
     toast.error(t('organization-not-found'))
-    return
+    return null
   }
+
+  return { email, firstName, lastName, orgId }
+}
+
+function finalizeFullDetailsSubmit(sessionId: number) {
+  if (sessionId !== dialogSessionId)
+    return
+  isInviting.value = false
+  if (shouldUseCaptcha.value)
+    safeResetTurnstile(inviteCaptchaElement.value)
+  inviteCaptchaToken.value = ''
+  queueMicrotask(() => {
+    if (sessionId === dialogSessionId && isFullDetailsDialogOpen.value)
+      updateFullDetailsButton()
+  })
+}
+
+async function handleFullDetailsSubmit() {
+  if (isInviting.value)
+    return
+
+  const input = validateFullDetailsInput()
+  if (!input)
+    return
 
   const sessionId = dialogSessionId
   isInviting.value = true
@@ -338,12 +359,12 @@ async function handleFullDetailsSubmit() {
   try {
     const { error } = await invokeCapgoApi('private/invite_new_user_to_org', {
       body: {
-        email,
-        org_id: orgId,
+        email: input.email,
+        org_id: input.orgId,
         invite_type: newUserInviteRole,
         captcha_token: shouldUseCaptcha.value ? inviteCaptchaToken.value : undefined,
-        first_name: firstName,
-        last_name: lastName,
+        first_name: input.firstName,
+        last_name: input.lastName,
       },
     })
 
@@ -355,36 +376,26 @@ async function handleFullDetailsSubmit() {
       const errorMessage = await resolveInviteNewUserErrorMessage(error, t, {
         cancelledFallback: 'An invitation was cancelled recently. Please wait a bit longer.',
       })
-      if (sessionId !== dialogSessionId)
-        return
-      toast.error(errorMessage ?? t('invitation-failed'))
+      if (sessionId === dialogSessionId)
+        toast.error(errorMessage ?? t('invitation-failed'))
       return
     }
 
     toast.success(t('org-invited-user'))
     completeInviteSuccess({
-      email,
-      firstName,
-      lastName,
+      email: input.email,
+      firstName: input.firstName,
+      lastName: input.lastName,
     })
   }
   catch (err) {
-    if (sessionId !== dialogSessionId)
-      return
-    console.error('Invite new user failed', err)
-    toast.error(t('invitation-failed'))
+    if (sessionId === dialogSessionId) {
+      console.error('Invite new user failed', err)
+      toast.error(t('invitation-failed'))
+    }
   }
   finally {
-    if (sessionId === dialogSessionId) {
-      isInviting.value = false
-      if (shouldUseCaptcha.value)
-        safeResetTurnstile(inviteCaptchaElement.value)
-      inviteCaptchaToken.value = ''
-      queueMicrotask(() => {
-        if (sessionId === dialogSessionId && isFullDetailsDialogOpen.value)
-          updateFullDetailsButton()
-      })
-    }
+    finalizeFullDetailsSubmit(sessionId)
   }
 }
 

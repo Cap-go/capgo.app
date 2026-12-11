@@ -119,7 +119,7 @@ function getOverrideKey(channelId: number, permission: ChannelPermissionKey) {
 
 function hasOverride(channelId: number, permission: ChannelPermissionKey) {
   const key = getOverrideKey(channelId, permission)
-  return Object.prototype.hasOwnProperty.call(channelOverrides.value, key)
+  return Object.hasOwn(channelOverrides.value, key)
 }
 
 function getOverrideValue(channelId: number, permission: ChannelPermissionKey) {
@@ -226,6 +226,56 @@ async function loadChannelPermissions() {
   }
 }
 
+function resolveNextOverride(value: 'default' | 'allow' | 'deny', defaultAllowed: boolean): boolean | null {
+  if (value === 'default')
+    return null
+  const isAllowed = value === 'allow'
+  return isAllowed === defaultAllowed ? null : isAllowed
+}
+
+function applyOverrideKey(key: string, nextValue: boolean | null) {
+  if (nextValue === null) {
+    const updated = { ...channelOverrides.value }
+    delete updated[key]
+    channelOverrides.value = updated
+    return
+  }
+  channelOverrides.value = { ...channelOverrides.value, [key]: nextValue }
+}
+
+async function persistChannelPermissionOverride(
+  principalType: PrincipalType,
+  principalId: string,
+  channelId: number,
+  permission: ChannelPermissionKey,
+  nextOverride: boolean | null,
+) {
+  if (nextOverride === null) {
+    const { error } = await capgo
+      .from('channel_permission_overrides')
+      .delete()
+      .eq('principal_type', principalType)
+      .eq('principal_id', principalId)
+      .eq('channel_id', channelId)
+      .eq('permission_key', permission)
+    if (error)
+      throw error
+    return
+  }
+
+  const { error } = await capgo
+    .from('channel_permission_overrides')
+    .upsert({
+      principal_type: principalType,
+      principal_id: principalId,
+      channel_id: channelId,
+      permission_key: permission,
+      is_allowed: nextOverride,
+    }, { onConflict: 'principal_type,principal_id,channel_id,permission_key' })
+  if (error)
+    throw error
+}
+
 async function updateChannelPermission(channelId: number, permission: ChannelPermissionKey, value: 'default' | 'allow' | 'deny') {
   if (!props.editable || !props.principalId)
     return
@@ -237,68 +287,20 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
   const targetLoadSeq = loadRequestId.value
   const targetPrincipalType = props.principalType
   const targetPrincipalId = props.principalId
-  const defaultAllowed = getDefaultPermission(channelId, permission)
-  const hadPrevious = Object.prototype.hasOwnProperty.call(channelOverrides.value, key)
-  const previousValue = channelOverrides.value[key]
+  const hadPrevious = Object.hasOwn(channelOverrides.value, key)
+  const previousValue = hadPrevious ? channelOverrides.value[key] : null
+  const nextOverride = resolveNextOverride(value, getDefaultPermission(channelId, permission))
 
   channelOverridesSaving.value = { ...channelOverridesSaving.value, [key]: true }
-
-  let nextOverride: boolean | null = null
-  if (value === 'default') {
-    nextOverride = null
-  }
-  else {
-    const isAllowed = value === 'allow'
-    nextOverride = isAllowed === defaultAllowed ? null : isAllowed
-  }
-
-  if (nextOverride === null) {
-    const updated = { ...channelOverrides.value }
-    delete updated[key]
-    channelOverrides.value = updated
-  }
-  else {
-    channelOverrides.value = { ...channelOverrides.value, [key]: nextOverride }
-  }
+  applyOverrideKey(key, nextOverride)
 
   try {
-    if (nextOverride === null) {
-      const { error } = await capgo
-        .from('channel_permission_overrides')
-        .delete()
-        .eq('principal_type', targetPrincipalType)
-        .eq('principal_id', targetPrincipalId)
-        .eq('channel_id', channelId)
-        .eq('permission_key', permission)
-
-      if (error)
-        throw error
-    }
-    else {
-      const { error } = await capgo
-        .from('channel_permission_overrides')
-        .upsert({
-          principal_type: targetPrincipalType,
-          principal_id: targetPrincipalId,
-          channel_id: channelId,
-          permission_key: permission,
-          is_allowed: nextOverride,
-        }, { onConflict: 'principal_type,principal_id,channel_id,permission_key' })
-
-      if (error)
-        throw error
-    }
+    await persistChannelPermissionOverride(targetPrincipalType, targetPrincipalId, channelId, permission, nextOverride)
   }
   catch (error) {
     console.error('Error saving channel permission override:', error)
-    if (targetLoadSeq === loadRequestId.value) {
-      const rolledBack = { ...channelOverrides.value }
-      if (hadPrevious)
-        rolledBack[key] = previousValue
-      else
-        delete rolledBack[key]
-      channelOverrides.value = rolledBack
-    }
+    if (targetLoadSeq === loadRequestId.value)
+      applyOverrideKey(key, previousValue)
     toast.error(t('error-saving-channel-permissions'))
   }
   finally {
