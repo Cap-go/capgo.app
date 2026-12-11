@@ -1177,6 +1177,8 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
     expect(evalBoolExpr(quoteSql, 'bpbp')).toBe(false)
     expect(evalBoolExpr(quoteSql, 'bp\'')).toBe(true)
     expect(evalBoolExpr(quoteSql, 'bpbp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'bpbpbp\'')).toBe(true)
+    expect(evalBoolExpr(quoteSql, 'bpbpbpbp\'')).toBe(true)
     expect(evalBoolExpr(quoteSql, 'O\'Connor')).toBe(true)
 
     const fQuoteSql = buildAnalyticsEngineSqlContainsLower('custom_id', 'f\'')
@@ -1185,5 +1187,85 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
     expect(evalBoolExpr(fQuoteSql, 'vbu f1')).toBe(false)
     expect(evalBoolExpr(fQuoteSql, 'vbu f\'')).toBe(true)
     expect(evalBoolExpr(fQuoteSql, 'F\'test')).toBe(true)
+  })
+
+  it('post-filters overflow candidates in readDevicesCF, countDevicesCF, and readStatsCF without dropping deep matches like bpbpbp\'', async () => {
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const sql = String(init?.body ?? '')
+      if (sql.includes('FROM app_log')) {
+        return new Response(JSON.stringify({
+          meta: [
+            { name: 'app_id', type: 'String' },
+            { name: 'device_id', type: 'String' },
+            { name: 'action', type: 'String' },
+            { name: 'version_name', type: 'String' },
+            { name: 'metadata', type: 'String' },
+            { name: 'created_at', type: 'String' },
+          ],
+          data: [
+            { app_id: 'com.example.app', device_id: 'd1', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"bpbpbp"}', created_at: '2026-12-11 09:00:00' },
+            { app_id: 'com.example.app', device_id: 'd2', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"bpbpbp\'"}', created_at: '2026-12-11 09:01:00' },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (sql.startsWith('SELECT device_id, version_name, custom_id')) {
+        return new Response(JSON.stringify({
+          meta: [
+            { name: 'device_id', type: 'String' },
+            { name: 'version_name', type: 'String' },
+            { name: 'custom_id', type: 'String' },
+          ],
+          data: [
+            { device_id: 'd1', version_name: '1.0.0', custom_id: 'bpbpbp' },
+            { device_id: 'd2', version_name: '1.0.0', custom_id: 'bpbpbp\'' },
+            { device_id: 'd3', version_name: '1.0.0', custom_id: 'O\'Connor' },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        meta: [
+          { name: 'device_id', type: 'String' },
+          { name: 'version_name', type: 'String' },
+          { name: 'plugin_version', type: 'String' },
+          { name: 'os_version', type: 'String' },
+          { name: 'custom_id', type: 'String' },
+          { name: 'version_build', type: 'String' },
+          { name: 'default_channel', type: 'String' },
+          { name: 'key_id', type: 'String' },
+          { name: 'install_source', type: 'String' },
+          { name: 'platform', type: 'Float64' },
+          { name: 'is_prod', type: 'Float64' },
+          { name: 'is_emulator', type: 'Float64' },
+          { name: 'updated_at', type: 'String' },
+        ],
+        data: [
+          { device_id: 'd1', version_name: '1.0.0', plugin_version: '9.0.0', os_version: '18', custom_id: 'bpbpbp', version_build: '1', default_channel: 'default', key_id: '', install_source: 'app_store', platform: '1', is_prod: '1', is_emulator: '0', updated_at: '2026-12-11 09:00:00' },
+          { device_id: 'd2', version_name: '1.0.0', plugin_version: '9.0.0', os_version: '18', custom_id: 'bpbpbp\'', version_build: '1', default_channel: 'default', key_id: '', install_source: 'app_store', platform: '1', is_prod: '1', is_emulator: '0', updated_at: '2026-12-11 09:01:00' },
+          { device_id: 'd3', version_name: '1.0.0', plugin_version: '9.0.0', os_version: '18', custom_id: 'O\'Connor', version_build: '1', default_channel: 'default', key_id: '', install_source: 'app_store', platform: '1', is_prod: '1', is_emulator: '0', updated_at: '2026-12-11 09:02:00' },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        APP_LOG: {},
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const devices = await readDevicesCF(ctx, { app_id: 'com.example.app', search: '\'', offset: 1, limit: 1 }, false)
+    expect(devices.map(device => device.device_id)).toEqual(['d3'])
+
+    const allDevices = await readDevicesCF(ctx, { app_id: 'com.example.app', search: '\'', limit: 10 }, false)
+    expect(allDevices.map(device => device.device_id)).toEqual(['d2', 'd3'])
+
+    const count = await countDevicesCF(ctx, 'com.example.app', false, [], undefined, '\'')
+    expect(count).toBe(2)
+
+    const stats = await readStatsCF(ctx, { app_id: 'com.example.app', search: '\'', limit: 10 })
+    expect(stats.map(row => row.device_id)).toEqual(['d2'])
   })
 })

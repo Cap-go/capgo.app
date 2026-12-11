@@ -51,10 +51,13 @@ export function buildAnalyticsEngineSqlGt(expr: string, value: string): string {
 }
 
 /**
- * Match `hexNeedle` inside `hexExpr` only at 1-based odd offsets (UTF-8 byte boundaries).
+ * Match `hexNeedle` inside `hexExpr` at 1-based odd offsets (UTF-8 byte boundaries).
  * When an earlier nibble-misaligned hit occurs at an even offset `p`, advance with
  * `substring(currentExpr, p + 1)` (which restarts on a byte boundary) so strings like
- * `bp` (`6270`) never falsely match `'` (`27`), while `bp'` (`627027`) still matches.
+ * `bp` (`6270`) and `builtin` (`6275...`) are rejected inside Analytics Engine.
+ * A final superset overflow guard keeps any value with `HEX_ALIGNMENT_STEPS`
+ * consecutive misaligned hits (e.g. `bpbpbp'`) as a candidate so the caller's exact
+ * JavaScript post-filter can verify it with zero false negatives and zero false positives.
  */
 function buildByteAlignedHexContains(hexExpr: string, hexNeedle: string): string {
   const branches: string[] = []
@@ -71,13 +74,41 @@ function buildByteAlignedHexContains(hexExpr: string, hexNeedle: string): string
     else {
       branches.push(matchExpr)
     }
-    if (step < HEX_ALIGNMENT_STEPS - 1) {
-      guards.push(`${posExpr} > 0`, `${posExpr} % 2 = 0`)
+    guards.push(`${posExpr} > 0`, `${posExpr} % 2 = 0`)
+    if (step < HEX_ALIGNMENT_STEPS - 1)
       currentExpr = `substring(${currentExpr}, ${posExpr} + 1)`
-    }
   }
 
+  const overflowGuard = guards.join(' AND ')
+  branches.push(`(${overflowGuard})`)
+
   return `(${branches.join(' OR ')})`
+}
+
+export function needsAnalyticsEngineSearchPostFilter(search: string | undefined): boolean {
+  return Boolean(search && hasUnsupportedAnalyticsEngineSqlStringChars(search.toLowerCase()))
+}
+
+export function matchesAnalyticsEngineSearch(values: readonly (string | null | undefined)[], searchLower: string): boolean {
+  for (const value of values) {
+    if (typeof value === 'string' && value.toLowerCase().includes(searchLower))
+      return true
+  }
+  return false
+}
+
+export function filterAnalyticsEngineSearchRows<T>(
+  rows: readonly T[],
+  search: string,
+  getFields: (row: T) => readonly (string | null | undefined)[],
+  slice?: { offset?: number, limit?: number },
+): T[] {
+  const searchLower = search.toLowerCase()
+  const matched = rows.filter(row => matchesAnalyticsEngineSearch(getFields(row), searchLower))
+  if (!slice)
+    return matched
+  const start = Math.max(0, Math.trunc(slice.offset ?? 0))
+  return slice.limit === undefined ? matched.slice(start) : matched.slice(start, start + slice.limit)
 }
 
 export function buildAnalyticsEngineSqlContainsLower(expr: string, searchLower: string): string {
