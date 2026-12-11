@@ -62,6 +62,7 @@ export function isBuilderInvocation(commandPath: string): boolean {
 function usesStaticTrackingContext(commandPath: string): boolean {
   return commandPath === 'migrate'
     || commandPath.startsWith('migrate ')
+    || commandPath === 'mcp'
     || commandPath === 'mcp:capgo_migrate_appflow'
 }
 
@@ -156,6 +157,8 @@ export interface TrackEventInput {
   appId?: string
   /** Explicit key; falls back to the saved key. No key => no event. */
   apikey?: string
+  /** Explicit Capgo API host; avoids re-evaluating local config when already known. */
+  apiHost?: string
   timestamp?: Date
   tags?: Record<string, string | number | boolean>
   nonPersonTags?: Record<string, unknown>
@@ -184,7 +187,7 @@ export function trackEvent(input: TrackEventInput): Promise<void> {
     try {
       let appId = input.appId
       let orgId = input.orgId
-      let apiHost: string | undefined
+      let apiHost = input.apiHost
       if (appId === undefined && orgId === undefined) {
         const commandPath = mcpCommandPathStore.getStore() ?? (typeof input.tags?.command_path === 'string' ? input.tags.command_path : currentCommandPath)
         const ctx = usesStaticTrackingContext(commandPath)
@@ -192,9 +195,18 @@ export function trackEvent(input: TrackEventInput): Promise<void> {
           : await resolveTrackingContext(apikey, controller.signal, isBuilderInvocation(commandPath))
         appId = ctx.appId
         orgId = ctx.orgId
-        apiHost = ctx.apiHost
+        apiHost = apiHost ?? ctx.apiHost
         if (!apiHost)
           return
+      }
+      else if (apiHost === undefined) {
+        const commandPath = mcpCommandPathStore.getStore() ?? (typeof input.tags?.command_path === 'string' ? input.tags.command_path : currentCommandPath)
+        if (usesStaticTrackingContext(commandPath)) {
+          const ctx = await resolveStaticTrackingContext(apikey, controller.signal)
+          apiHost = ctx.apiHost
+          if (!apiHost)
+            return
+        }
       }
 
       const tags: Record<string, string | number | boolean> = {

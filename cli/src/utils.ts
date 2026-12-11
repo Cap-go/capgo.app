@@ -991,7 +991,12 @@ function configProbeKey(host: string, apikey?: string): string | undefined {
   return host === defaultApiHost || host === defaultFileHost ? findSavedKeySilent() : undefined
 }
 
-export async function getRemoteConfig(silent = false, signal?: AbortSignal, apikey?: string) {
+export async function getRemoteConfig(
+  silent = false,
+  signal?: AbortSignal,
+  apikey?: string,
+  options?: { apiHost?: string, filesHost?: string },
+) {
   // call host + /api/get_config and parse the result as json using fetch
   // Always return a shallow copy so callers cannot mutate the process-wide cache.
   /**
@@ -1002,7 +1007,20 @@ export async function getRemoteConfig(silent = false, signal?: AbortSignal, apik
     assertMinCliVersion(copy, undefined, silent)
     return copy
   }
-  const localConfig = await getLocalConfig(silent)
+  const explicitApiHost = options?.apiHost ? normalizeCapgoApiHost(options.apiHost) : undefined
+  const explicitFilesHost = options?.filesHost ? normalizeCapgoApiHost(options.filesHost) : undefined
+  const localConfig: CapgoConfig = explicitApiHost
+    ? {
+        host: defaultHost,
+        hostWeb: consoleHostWebForApiHost(explicitApiHost, defaultHostWeb),
+        hostFilesApi: explicitFilesHost ?? (
+          explicitApiHost === defaultApiHost
+            ? (currentHostOverride().filesHost ?? envHost('CAPGO_FILES_HOST') ?? defaultFileHost)
+            : explicitApiHost
+        ),
+        hostApi: explicitApiHost,
+      }
+    : await getLocalConfig(silent)
   const host = localConfig.hostApi
   // A cached config needs no request, so callers with an abort signal (telemetry) reuse it too.
   const cached = cachedRemoteConfig.get(host)
@@ -1143,6 +1161,12 @@ export interface CapgoApiHosts {
  * env and capacitor config (see applyCapgoHostOverride), then Capgo cloud.
  */
 export async function resolveCapgoApiHosts(apiHost?: string, silent = true, filesHost?: string): Promise<CapgoApiHosts> {
+  if (apiHost && filesHost) {
+    return {
+      apiHost: normalizeCapgoApiHost(apiHost),
+      filesHost: normalizeCapgoApiHost(filesHost),
+    }
+  }
   const localConfig = await getLocalConfig(silent)
   const resolvedApi = apiHost ? normalizeCapgoApiHost(apiHost) : localConfig.hostApi
   const resolvedFiles = filesHost
@@ -1187,8 +1211,9 @@ export async function invokeCapgoCliApi<T = any>(
   options: CapgoCliInvokeOptions,
 ): Promise<{ data: T | null, error: Error | null }> {
   const method = (options.method ?? 'POST').toUpperCase()
-  const hosts = await resolveCapgoApiHosts(options.apiHost)
-  const base = options.useFilesHost ? hosts.filesHost : hosts.apiHost
+  const base = options.apiHost && !options.useFilesHost
+    ? normalizeCapgoApiHost(options.apiHost)
+    : (await resolveCapgoApiHosts(options.apiHost))[options.useFilesHost ? 'filesHost' : 'apiHost']
   const url = `${trimTrailingSlashes(base)}/${path.replace(/^\//, '')}`
   const doFetch = options.instrument !== false && isApiInstrumentationEnabled() ? createTimedFetch(path.replace(/^\//, '')) : fetch
   try {
@@ -1233,7 +1258,9 @@ export async function resolveCapgoPublicApiHost(
   options?: { apiHost?: string },
   silent = true,
 ): Promise<string> {
-  return (await resolveCapgoApiHosts(options?.apiHost, silent)).apiHost
+  if (options?.apiHost)
+    return normalizeCapgoApiHost(options.apiHost)
+  return (await resolveCapgoApiHosts(undefined, silent)).apiHost
 }
 
 /**
@@ -1246,10 +1273,12 @@ export interface CapgoClient extends CapgoApiHosts {
 
 export async function createCapgoClient(apikey: string, apiHost?: string, silent = false, signal?: AbortSignal, filesHost?: string): Promise<CapgoClient> {
   const key = validateCliRequestHeaderValue('capgkey', apikey)
-  const connect = async (): Promise<CapgoClient> => {
+  const connect = async (explicitHosts?: { apiHost: string, filesHost?: string }): Promise<CapgoClient> => {
     // Enforces the API-published minimum CLI version before any command runs.
-    await getRemoteConfig(silent, signal, key)
-    const hosts = await resolveCapgoApiHosts(undefined, silent)
+    const remoteConfig = await getRemoteConfig(silent, signal, key, explicitHosts)
+    const hosts = explicitHosts
+      ? { apiHost: remoteConfig.hostApi, filesHost: remoteConfig.hostFilesApi }
+      : await resolveCapgoApiHosts(undefined, silent)
     if (apiHost && !silent)
       log.info(`Using custom Capgo API ${hosts.apiHost}`)
     return { apikey: key, ...hosts }
@@ -1259,10 +1288,11 @@ export async function createCapgoClient(apikey: string, apiHost?: string, silent
   // The client keeps its own hosts; nothing process-wide changes.
   const current = currentHostOverride()
   const api = apiHost ? normalizeCapgoApiHost(apiHost) : current.apiHost
+  const resolvedFilesHost = filesHost ?? (api === current.apiHost ? current.filesHost : undefined)
   return withCapgoHosts({
     apiHost: api,
-    filesHost: filesHost ?? (api === current.apiHost ? current.filesHost : undefined),
-  }, connect)
+    filesHost: resolvedFilesHost,
+  }, () => connect(api ? { apiHost: api, filesHost: resolvedFilesHost } : undefined))
 }
 
 export async function fetchCliMembers2faStatus(

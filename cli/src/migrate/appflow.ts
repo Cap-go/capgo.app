@@ -9,7 +9,7 @@ import { addChannelInternal } from '../channel/add'
 import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import type { MigrateAppflowOptions } from '../schemas/migrate'
 import { parseSchema } from '../schemas/schema_validation'
-import { findSavedKey, findSavedKeySilent, formatError, getRemoteConfig, withCapgoHosts } from '../utils'
+import { findSavedKey, findSavedKeySilent, formatError, getRemoteConfig, normalizeCapgoApiHost, resolveLocalApiHostFromValues } from '../utils'
 import { detectAppflowProject, isRemovableAppflowPackageName } from './detect'
 import { parseAppflowExport } from './export-parser'
 import { buildAppflowMigrationPlan, redactSensitiveConfigText, redactSensitiveObject } from './plan'
@@ -32,11 +32,12 @@ function defaultLookupSavedKey(quiet = false): string | undefined {
 }
 
 async function defaultCheckRemoteConfig(options: { silent: boolean, apikey?: string, apiHost?: string }): Promise<void> {
-  if (options.apiHost) {
-    await withCapgoHosts({ apiHost: options.apiHost }, () => getRemoteConfig(options.silent, undefined, options.apikey))
-    return
-  }
-  await getRemoteConfig(options.silent, undefined, options.apikey)
+  await getRemoteConfig(
+    options.silent,
+    undefined,
+    options.apikey,
+    options.apiHost ? { apiHost: options.apiHost } : undefined,
+  )
 }
 
 export function hasMigrateAppflowApplyFailure(result: MigrateAppflowResult): boolean {
@@ -77,17 +78,26 @@ export async function runMigrateAppflow(
   const mode: 'dry-run' | 'apply' = isApply ? 'apply' : 'dry-run'
 
   const execute = async (): Promise<MigrateAppflowResult> => {
+    const detected = await detectAppflowProject(projectDir)
+    const resolvedApiHost = mode === 'apply'
+      ? (parsedOptions.apiHost
+          ? normalizeCapgoApiHost(parsedOptions.apiHost)
+          : resolveLocalApiHostFromValues({
+              localApi: detected.existingCapgoUpdaterConfig?.localApi,
+              localSupa: detected.existingCapgoUpdaterConfig?.localSupa,
+            }))
+      : parsedOptions.apiHost
+
     // Enforce API-published minCliVersion before any --apply side effects
     // (including local config writes when --create-channels is not passed).
     if (mode === 'apply') {
       await (deps.checkRemoteConfig ?? defaultCheckRemoteConfig)({
         silent: Boolean(parsedOptions.json),
         apikey: parsedOptions.apikey,
-        apiHost: parsedOptions.apiHost,
+        apiHost: resolvedApiHost,
       })
     }
 
-    const detected = await detectAppflowProject(projectDir)
     const exportData = exportPath ? await parseAppflowExport(exportPath) : undefined
     const plan = await buildAppflowMigrationPlan({
       detected,
@@ -148,7 +158,7 @@ export async function runMigrateAppflow(
           try {
             const existingChannels = await listChannelsFn(plan.capgoAppId, {
               apikey,
-              apiHost: parsedOptions.apiHost,
+              apiHost: resolvedApiHost,
             })
             existingChannelNames = new Set(existingChannels.map(ch => ch.name))
           }
@@ -179,7 +189,7 @@ export async function runMigrateAppflow(
               try {
                 const created = await createChannelFn(channel, plan.capgoAppId, {
                   apikey,
-                  apiHost: parsedOptions.apiHost,
+                  apiHost: resolvedApiHost,
                   default: channel === plan.defaultChannel,
                   createOnly: true,
                 }, true)

@@ -588,4 +588,118 @@ module.exports = {
       await api.close()
     }
   })
+
+  it('does not runtime-evaluate capacitor.config.js during MCP apply/createChannels while enforcing minCliVersion', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-apply-static-')
+    const home = join(root, 'home')
+    const projectDir = join(root, 'js-apply-app')
+    const markerPath = join(root, 'mcp-apply-config-executed.marker')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(projectDir, { recursive: true })
+
+    const apiState: MockApiState = {
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+
+    writeFileSync(join(home, '.capgo'), 'capg_fake_mcp_apply_static_key\n')
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'mcp-apply-static-js-app',
+      dependencies: {
+        '@capacitor/core': '^7.1.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+    }, null, 2))
+    writeFileSync(join(projectDir, 'capacitor.config.js'), `
+const fs = require('node:fs');
+console.log('LEAKED_APPLY_STDOUT');
+fs.writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED');
+module.exports = {
+  appId: 'com.example.mcpapplystatic',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'b2c3d4e5',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+    CapacitorUpdater: {
+      localApi: ${JSON.stringify(api.baseUrl)},
+    },
+  },
+};
+`)
+
+    try {
+      const envWithoutHostOverride: Record<string, string> = {
+        HOME: home,
+        USERPROFILE: home,
+        CAPGO_TOKEN: '',
+        CAPGO_API_HOST: '',
+        CAPGO_FILES_HOST: '',
+        CAPGO_DISABLE_TELEMETRY: '0',
+        CAPGO_DISABLE_POSTHOG: '0',
+      }
+
+      // 1. MCP apply + createChannels succeeds with pure JSON-RPC stdio and never executes capacitor.config.js
+      await withMcpClient({
+        cwd: root,
+        env: envWithoutHostOverride,
+      }, async (client) => {
+        const result = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: {
+            projectDir,
+            apply: true,
+            createChannels: true,
+          },
+        })
+        expect(result.isError).toBeFalsy()
+        const jsonText = (result.content[1] as { type: string, text: string }).text
+        expect(jsonText).not.toContain('LEAKED_APPLY_STDOUT')
+        const parsed = JSON.parse(jsonText)
+        expect(parsed.mode).toBe('apply')
+        expect(parsed.plan.capgoAppId).toBe('com.example.mcpapplystatic')
+        expect(parsed.channelResults).toEqual([
+          expect.objectContaining({ channel: 'Production', status: 'created' }),
+        ])
+      })
+
+      expect(existsSync(markerPath)).toBe(false)
+      expect(apiState.requests.some(r => r.url.startsWith('/private/config'))).toBe(true)
+      expect(apiState.channelPosts.map(p => p.channel)).toEqual(['Production'])
+
+      // 2. minCliVersion enforcement still blocks MCP apply against statically resolved localApi
+      apiState.minCliVersion = '999.0.0'
+      apiState.minCliVersionReason = 'MCP static host minCliVersion gate'
+      apiState.requests.length = 0
+
+      await withMcpClient({
+        cwd: root,
+        env: envWithoutHostOverride,
+      }, async (client) => {
+        const blocked = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: {
+            projectDir,
+            apply: true,
+          },
+        })
+        expect(blocked.isError).toBe(true)
+        const errorText = (blocked.content[0] as { type: string, text: string }).text
+        expect(errorText).toContain('999.0.0')
+        expect(errorText).not.toContain('LEAKED_APPLY_STDOUT')
+      })
+
+      expect(existsSync(markerPath)).toBe(false)
+      expect(apiState.requests.some(r => r.url.startsWith('/private/config'))).toBe(true)
+    }
+    finally {
+      await api.close()
+    }
+  })
 })

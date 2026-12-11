@@ -87,7 +87,7 @@ export async function addChannelInternal(
     intro('Create channel')
 
   options.apikey = options.apikey || findSavedKey()
-  const extConfig = await getConfig(silent).catch(() => undefined)
+  const extConfig = appId ? undefined : await getConfig(silent).catch(() => undefined)
   appId = getAppId(appId, extConfig?.config)
 
   if (!options.apikey) {
@@ -136,11 +136,11 @@ export async function addChannelInternal(
   if (!silent)
     log.info(`Creating channel ${appId}#${channelId} to Capgo`)
 
-  const orgId = preflight?.orgId ?? await getOrganizationId(options.apikey!, appId, { apiHost: options.apiHost })
+  const orgId = preflight?.orgId ?? await getOrganizationId(options.apikey!, appId, { apiHost: client.apiHost })
   const res = await createChannel({
     apikey: options.apikey!,
     silent,
-    apiHost: options.apiHost,
+    apiHost: client.apiHost,
   }, {
     channel: channelId,
     app_id: appId,
@@ -179,6 +179,7 @@ export async function addChannelInternal(
         appId,
         apikey: options.apikey!,
         orgId,
+        apiHost: client.apiHost,
         tags: { channel: channelId },
       })
 
@@ -216,7 +217,7 @@ export async function addChannelInternal(
       'app-id': appId,
       'channel': channelId,
     },
-  }).catch(() => {})
+  }, false, undefined, client.apiHost).catch(() => {})
 
   if (!silent) {
     log.success('Channel created ✅')

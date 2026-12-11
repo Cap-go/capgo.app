@@ -3142,6 +3142,172 @@ module.exports = {
     expect(parsed.plan.channels).toEqual(['Production'])
   })
 
+  it('does not runtime-evaluate capacitor.config.js or leak stdout on `migrate appflow --apply --json` while still enforcing minCliVersion', async () => {
+    let minCliVersion: string | undefined
+    const requests: Array<{ path: string, method: string }> = []
+    const existingChannels: Array<{ id: number, name: string, public: boolean }> = []
+
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        requests.push({ path: url.pathname, method: req.method })
+
+        if (url.pathname === '/private/config') {
+          return Response.json(minCliVersion
+            ? { minCliVersion, minCliVersionReason: 'Static host minCliVersion gate' }
+            : {})
+        }
+        if (url.pathname === '/private/cli/preflight')
+          return Response.json({ user_id: 'u1', org_id: 'org_static', app_id: 'com.example.applystatic', trial_days_left: null, warnings: [] })
+        if (url.pathname === '/private/cli/channels') {
+          const name = url.searchParams.get('name')
+          return Response.json(name ? existingChannels.filter(ch => ch.name === name) : existingChannels)
+        }
+        if (url.pathname === '/channel' && req.method === 'GET')
+          return Response.json(existingChannels)
+        if (url.pathname === '/channel' && req.method === 'POST') {
+          const body = await req.json() as Record<string, unknown>
+          existingChannels.push({
+            id: existingChannels.length + 1,
+            name: String(body.channel ?? ''),
+            public: Boolean(body.public),
+          })
+          return Response.json({ status: 'ok' })
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+
+    try {
+      const root = await makeTempDir('capgo-migrate-apply-static-')
+      const homeDir = join(root, 'home')
+      const projectDir = join(root, 'app')
+      const markerPath = join(root, 'apply-config-executed.marker')
+      await Promise.all([
+        mkdir(homeDir, { recursive: true }),
+        mkdir(projectDir, { recursive: true }),
+      ])
+
+      await writeFile(join(homeDir, '.capgo'), 'capg_fake_apply_static_key\n')
+      await writeFile(join(projectDir, 'package.json'), JSON.stringify({
+        name: 'apply-static-app',
+        dependencies: { '@capacitor/live-updates': '^0.4.0' },
+      }))
+      await writeFile(join(projectDir, 'capacitor.config.js'), `
+const fs = require('node:fs');
+console.log('LEAKED_APPLY_STDOUT');
+fs.writeFileSync(${JSON.stringify(markerPath)}, 'EXECUTED');
+module.exports = {
+  appId: 'com.example.applystatic',
+  appName: 'ApplyStatic',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'cafe1234',
+      channel: 'Production',
+      autoUpdateMethod: 'background',
+    },
+    CapacitorUpdater: {
+      localApi: ${JSON.stringify(server.url.origin)},
+    },
+  },
+};
+`)
+
+      const cliEntry = join(import.meta.dirname, '..', 'dist', 'index.js')
+      const telemetryEnabledEnv: Record<string, string | undefined> = {
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+      }
+      delete telemetryEnabledEnv.CAPGO_DISABLE_TELEMETRY
+      delete telemetryEnabledEnv.CAPGO_DISABLE_POSTHOG
+      delete telemetryEnabledEnv.CAPGO_TELEMETRY
+      delete telemetryEnabledEnv.DO_NOT_TRACK
+      delete telemetryEnabledEnv.CAPGO_TOKEN
+      delete telemetryEnabledEnv.CAPGO_API_HOST
+      delete telemetryEnabledEnv.CAPGO_FILES_HOST
+
+      // 1. --apply --json must resolve localApi statically without executing capacitor.config.js
+      const applyProc = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+      )
+      const [applyExit, applyStdout, applyStderr] = await Promise.all([
+        applyProc.exited,
+        new Response(applyProc.stdout).text(),
+        new Response(applyProc.stderr).text(),
+      ])
+      expect(applyExit, applyStderr).toBe(0)
+      expect(applyStdout).not.toContain('LEAKED_APPLY_STDOUT')
+      expect(existsSync(markerPath)).toBe(false)
+      const applyParsed = JSON.parse(applyStdout)
+      expect(applyParsed.mode).toBe('apply')
+      expect(applyParsed.plan.capgoAppId).toBe('com.example.applystatic')
+      expect(requests.some(r => r.path === '/private/config')).toBe(true)
+
+      // 2. --apply --create-channels --json must also keep capacitor.config.js unexecuted
+      requests.length = 0
+      const createProc = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+      )
+      const [createExit, createStdout, createStderr] = await Promise.all([
+        createProc.exited,
+        new Response(createProc.stdout).text(),
+        new Response(createProc.stderr).text(),
+      ])
+      expect(createExit, createStderr).toBe(0)
+      expect(createStdout).not.toContain('LEAKED_APPLY_STDOUT')
+      expect(existsSync(markerPath)).toBe(false)
+      const createParsed = JSON.parse(createStdout)
+      expect(createParsed.mode).toBe('apply')
+      expect(createParsed.channelResults).toEqual([
+        expect.objectContaining({ channel: 'Production', status: 'created' }),
+      ])
+      expect(requests.some(r => r.path === '/channel' && r.method === 'POST')).toBe(true)
+
+      // 3. minCliVersion enforcement still blocks --apply against the statically resolved localApi host
+      minCliVersion = '999.0.0'
+      requests.length = 0
+      const blockedJsonProc = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+      )
+      const [blockedJsonExit, blockedJsonStdout, blockedJsonStderr] = await Promise.all([
+        blockedJsonProc.exited,
+        new Response(blockedJsonProc.stdout).text(),
+        new Response(blockedJsonProc.stderr).text(),
+      ])
+      expect(blockedJsonExit).toBe(1)
+      expect(blockedJsonStdout).not.toContain('LEAKED_APPLY_STDOUT')
+      expect(blockedJsonStderr).not.toContain('LEAKED_APPLY_STDOUT')
+      expect(existsSync(markerPath)).toBe(false)
+      expect(requests.some(r => r.path === '/private/config')).toBe(true)
+      expect(requests.some(r => r.path === '/channel')).toBe(false)
+
+      requests.length = 0
+      const blockedHumanProc = Bun.spawn(
+        [process.execPath, cliEntry, 'migrate', 'appflow', '--apply'],
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+      )
+      const [blockedHumanExit, blockedHumanStdout, blockedHumanStderr] = await Promise.all([
+        blockedHumanProc.exited,
+        new Response(blockedHumanProc.stdout).text(),
+        new Response(blockedHumanProc.stderr).text(),
+      ])
+      expect(blockedHumanExit).toBe(1)
+      expect(blockedHumanStdout).not.toContain('LEAKED_APPLY_STDOUT')
+      expect(`${blockedHumanStdout}\n${blockedHumanStderr}`).toContain('999.0.0')
+      expect(existsSync(markerPath)).toBe(false)
+      expect(requests.some(r => r.path === '/private/config')).toBe(true)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
   it('validates migration options through shared migrateAppflowOptionsSchema and derives mcpMigrateAppflowInputSchema from it', async () => {
     const parsedCli = migrateAppflowOptionsSchema.parse({
       dir: '  ./apps/mobile  ',
