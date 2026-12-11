@@ -927,8 +927,9 @@ describe('app onboarding API key runtime loading', () => {
       })
 
       const { container } = await mountFlow()
-      // Initial baseline failure withholds the CLI command and surfaces an inline Retry control.
+      // Initial baseline failure withholds the CLI command and surfaces shared error feedback + Retry control.
       await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-error"]')).not.toBeNull())
+      expect(runtimeMocks.toast.error).toHaveBeenCalledWith('app-onboarding-manual-cli-poll-error')
       expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).toBeNull()
       expect(container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
 

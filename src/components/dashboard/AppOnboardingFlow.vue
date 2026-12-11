@@ -43,6 +43,8 @@ import IconStore from '~icons/lucide/store'
 import IconTerminal from '~icons/lucide/terminal'
 import IconTrash from '~icons/lucide/trash-2'
 import IconUsers from '~icons/lucide/users-round'
+import EmptyState from '~/components/EmptyState.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { createDefaultApiKey, findUsablePlainApiKey, shareInFlightApiKeyLoad } from '~/services/apikeys'
 import {
   hasSupportedOtaTodoList,
@@ -2654,6 +2656,7 @@ async function preloadManualCliBaseline(orgId: string): Promise<void> {
     manualCliBaselineReady.value = false
     manualCliBaselineError.value = true
     manualCliBaselineSettled.value = true
+    toast.error(t('app-onboarding-manual-cli-poll-error'))
   }
   finally {
     if (requestId === manualCliBaselineRequestId) {
@@ -3653,29 +3656,30 @@ defineExpose({
               <IconCheck v-if="manualCliCommandCopied" class="absolute right-4 top-4 h-5 w-5 text-emerald-400" aria-hidden="true" data-test="app-onboarding-manual-cli-copied-icon" />
               <IconCopy v-else class="absolute right-4 top-4 h-5 w-5 text-muted-blue-300 transition group-hover:text-white" aria-hidden="true" data-test="app-onboarding-manual-cli-copy-icon" />
             </button>
-            <output
+            <EmptyState
               v-if="!canCopyManualCliCommand && manualCliBaselineError"
-              class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200"
+              compact
+              :title="t('app-onboarding-manual-cli-poll-error')"
               data-test="app-onboarding-manual-cli-error"
             >
-              <span>{{ t('app-onboarding-manual-cli-poll-error') }}</span>
-              <button
-                type="button"
-                class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200"
-                :disabled="isLoadingManualCliBaseline"
-                data-test="app-onboarding-manual-cli-retry"
-                @click="retryManualCliBaseline"
-              >
-                {{ t('retry') }}
-              </button>
-            </output>
+              <template #action>
+                <RefreshButton
+                  size="sm"
+                  class="mt-2"
+                  :label="t('retry')"
+                  :loading="isLoadingManualCliBaseline"
+                  data-test="app-onboarding-manual-cli-retry"
+                  @click="retryManualCliBaseline()"
+                />
+              </template>
+            </EmptyState>
             <output v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting">
               <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
               {{ t('app-onboarding-manual-cli-waiting') }}
             </output>
             <output
               v-else-if="detectedManualCliApp"
-              class="block rounded-xl border border-primary-500/30 bg-primary-50/70 p-4 text-sm text-slate-800 dark:border-primary-400/30 dark:bg-primary-500/10 dark:text-slate-100"
+              class="block rounded-xl border border-slate-200 bg-slate-50/80 p-4 text-sm text-slate-800 dark:border-white/15 dark:bg-slate-950/70 dark:text-slate-100"
               data-test="app-onboarding-manual-cli-detected"
             >
               <p class="font-medium text-slate-950 dark:text-white">
