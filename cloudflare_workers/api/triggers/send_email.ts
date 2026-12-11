@@ -57,21 +57,50 @@ async function handleOrgInvitationEmail(c: Context<MiddlewareKeyVariables>, payl
   return c.json(BRES)
 }
 
+async function handleInvoiceEmail(c: Context<MiddlewareKeyVariables>, payload: unknown) {
+  const id = z.uuid().safeParse(payload)
+  if (!id.success)
+    throw simpleError('invalid_payload', 'Invalid invoice email payload')
+  const delivery = sendInvoiceEmail(c, id.data)
+  if (getRuntimeKey() === 'workerd')
+    c.executionCtx.waitUntil(delivery.catch(() => {}))
+  await delivery
+  return c.json(BRES)
+}
+
+async function deliverAuthEmail(
+  c: Context<MiddlewareKeyVariables>,
+  email: string,
+  action: string,
+  content: ReturnType<typeof renderAuthEmail>,
+) {
+  try {
+    await sendCloudflareEmail(c, email, content, {
+      email_action_type: action,
+    })
+  }
+  catch (error) {
+    if (isRecipientSuppressedError(error)) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'auth email skipped: recipient suppressed by Cloudflare',
+        email_action_type: action,
+      })
+      return
+    }
+    quickError(500, 'cloudflare_auth_email_delivery_failed', 'Cloudflare auth email delivery failed', {
+      email_action_type: action,
+    }, error)
+  }
+}
+
 app.post('/', middlewareAPISecret, async (c) => {
   const body = await parseBody<GoTrueSendEmailEvent & { invoice_delivery_id?: unknown, org_invitation_id?: unknown, org_invitation_bento_sync?: unknown }>(c)
   if (body && typeof body === 'object' && Object.hasOwn(body, 'org_invitation_bento_sync'))
     return handleOrgInvitationBentoSync(c, body.org_invitation_bento_sync)
 
-  if (body && typeof body === 'object' && Object.hasOwn(body, 'invoice_delivery_id')) {
-    const id = z.uuid().safeParse(body.invoice_delivery_id)
-    if (!id.success)
-      throw simpleError('invalid_payload', 'Invalid invoice email payload')
-    const delivery = sendInvoiceEmail(c, id.data)
-    if (getRuntimeKey() === 'workerd')
-      c.executionCtx.waitUntil(delivery.catch(() => {}))
-    await delivery
-    return c.json(BRES)
-  }
+  if (body && typeof body === 'object' && Object.hasOwn(body, 'invoice_delivery_id'))
+    return handleInvoiceEmail(c, body.invoice_delivery_id)
 
   if (!isEmailDeliveryConfigured(c))
     quickError(500, 'cloudflare_email_unavailable', 'No email delivery configured: bind AUTH_EMAIL or set SMTP_HOST')
@@ -106,26 +135,8 @@ app.post('/', middlewareAPISecret, async (c) => {
     return { email, action: payload.email_action_type, content }
   })
 
-  for (const { email, action, content } of messages) {
-    try {
-      await sendCloudflareEmail(c, email, content, {
-        email_action_type: action,
-      })
-    }
-    catch (error) {
-      if (isRecipientSuppressedError(error)) {
-        cloudlog({
-          requestId: c.get('requestId'),
-          message: 'auth email skipped: recipient suppressed by Cloudflare',
-          email_action_type: action,
-        })
-        continue
-      }
-      quickError(500, 'cloudflare_auth_email_delivery_failed', 'Cloudflare auth email delivery failed', {
-        email_action_type: action,
-      }, error)
-    }
-  }
+  for (const { email, action, content } of messages)
+    await deliverAuthEmail(c, email, action, content)
 
   return c.json(BRES)
 })
