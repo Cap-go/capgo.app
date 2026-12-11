@@ -5,6 +5,7 @@ import {
   fetchRemoteIosApps,
   inspectRemoteIosCredentials,
   lookupRemoteIosCredentials,
+  needsRemoteProfileSetup,
   parseRemoteIosDistribution,
   setupRemoteAndroidSigning,
   setupRemoteIosSigning,
@@ -99,7 +100,7 @@ describe('inspectRemoteIosCredentials', () => {
       app_id: 'com.example.app',
       platforms: [{ platform: 'ios', configured: false }],
     })
-    expect(unconfigured).toEqual({ configured: false, hasAscApiKey: false, ready: false, keys: [], missing: [] })
+    expect(unconfigured).toEqual({ configured: false, hasAscApiKey: false, ready: false, keys: [], missing: [], provisioningBundleIds: [] })
 
     const partial = inspectRemoteIosCredentials({
       app_id: 'com.example.app',
@@ -116,6 +117,37 @@ describe('inspectRemoteIosCredentials', () => {
     expect(partial.configured).toBe(true)
     expect(partial.hasAscApiKey).toBe(false)
     expect(partial.ready).toBe(false)
+  })
+
+  it('requires remote signing setup when stored profiles do not cover the target Release bundle ID', () => {
+    const status: RemoteCredentialsStatus = {
+      app_id: 'com.example.app',
+      platforms: [
+        {
+          platform: 'ios',
+          configured: true,
+          summary: {
+            platform: 'ios',
+            keys: ['APPLE_KEY_ID', 'APPLE_ISSUER_ID', 'APPLE_KEY_CONTENT', 'BUILD_CERTIFICATE_BASE64', 'P12_PASSWORD', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'],
+            missing: [],
+            ios_upload_auth: 'app_store_connect_api_key',
+            provisioning_profiles: [{ bundle_id: 'com.example.old', name: 'Capgo com.example.old AppStore', expires_at: null }],
+          },
+        },
+      ],
+    }
+
+    const covered = inspectRemoteIosCredentials(status, 'com.example.old')
+    expect(covered.ready).toBe(true)
+    expect(covered.provisioningBundleIds).toEqual(['com.example.old'])
+    expect(needsRemoteProfileSetup(covered, 'com.example.old')).toBe(false)
+    expect(needsRemoteProfileSetup(covered, 'com.example.new')).toBe(true)
+
+    const uncovered = inspectRemoteIosCredentials(status, 'com.example.new')
+    expect(uncovered.ready).toBe(false)
+    expect(uncovered.hasAscApiKey).toBe(true)
+    expect(uncovered.missing).toContain('CAPGO_IOS_PROVISIONING_MAP')
+    expect(needsRemoteProfileSetup(uncovered, 'com.example.new')).toBe(true)
   })
 })
 

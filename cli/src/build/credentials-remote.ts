@@ -77,6 +77,7 @@ export interface RemoteIosCredentialsInfo {
   ready: boolean
   keys: string[]
   missing: string[]
+  provisioningBundleIds: string[]
   teamId?: string
   updatedAt?: string
 }
@@ -176,27 +177,58 @@ export async function fetchRemoteCredentialsStatus(appId: string, options: Remot
 
 /**
  * Inspects a GET /build/credentials response for iOS: whether an App Store Connect
- * API key is saved on Capgo and whether signing is already complete.
+ * API key is saved on Capgo, which bundle IDs have stored provisioning profiles,
+ * and whether signing is already complete for `targetBundleId`.
  */
-export function inspectRemoteIosCredentials(status: RemoteCredentialsStatus): RemoteIosCredentialsInfo {
+export function inspectRemoteIosCredentials(status: RemoteCredentialsStatus, targetBundleId?: string): RemoteIosCredentialsInfo {
   const entry = status.platforms.find(item => item.platform === 'ios')
   if (!entry?.configured) {
-    return { configured: false, hasAscApiKey: false, ready: false, keys: [], missing: [] }
+    return { configured: false, hasAscApiKey: false, ready: false, keys: [], missing: [], provisioningBundleIds: [] }
   }
   const keys = [...(entry.summary?.keys ?? [])]
   const missing = [...(entry.summary?.missing ?? [])]
   const hasAscApiKey = entry.summary?.ios_upload_auth === 'app_store_connect_api_key'
     || (keys.includes('APPLE_KEY_ID') && keys.includes('APPLE_ISSUER_ID') && keys.includes('APPLE_KEY_CONTENT'))
-  const ready = missing.length === 0
+  const hasProfileSummary = Array.isArray(entry.summary?.provisioning_profiles)
+  const provisioningBundleIds = (entry.summary?.provisioning_profiles ?? [])
+    .map(profile => profile.bundle_id)
+    .filter(Boolean)
+  const profileCoversTarget = !targetBundleId
+    ? true
+    : hasProfileSummary
+      ? provisioningBundleIds.includes(targetBundleId)
+      : !hasAscApiKey
+  const ready = missing.length === 0 && profileCoversTarget
+  if (!ready && missing.length === 0)
+    missing.push('CAPGO_IOS_PROVISIONING_MAP')
   return {
     configured: true,
     hasAscApiKey,
     ready,
     keys,
     missing,
+    provisioningBundleIds,
     teamId: entry.summary?.app_store_connect_team_id,
     updatedAt: entry.updated_at,
   }
+}
+
+/**
+ * Returns true when Capgo has a saved App Store Connect API key that should run
+ * server-side signing setup before building `bundleId` (either credentials are
+ * incomplete or stored provisioning profiles do not cover `bundleId`).
+ */
+export function needsRemoteProfileSetup(
+  info: Pick<RemoteIosCredentialsInfo, 'ready' | 'hasAscApiKey' | 'provisioningBundleIds'> | null | undefined,
+  bundleId: string | undefined,
+): boolean {
+  if (!info?.hasAscApiKey)
+    return false
+  if (!info.ready)
+    return true
+  if (!bundleId)
+    return false
+  return !info.provisioningBundleIds.includes(bundleId)
 }
 
 /**
@@ -207,13 +239,14 @@ export async function lookupRemoteIosCredentials(
   appId: string,
   options: RemoteCredentialsBaseOptions,
   timeoutMs = 5_000,
+  targetBundleId?: string,
 ): Promise<RemoteIosCredentialsInfo | null> {
   const key = options.apikey || findSavedKey(true)
   if (!key)
     return null
   try {
     const status = await fetchRemoteCredentialsStatus(appId, { ...options, apikey: key }, AbortSignal.timeout(timeoutMs))
-    const info = inspectRemoteIosCredentials(status)
+    const info = inspectRemoteIosCredentials(status, targetBundleId)
     return (info.hasAscApiKey || info.ready) ? info : null
   }
   catch {

@@ -60,6 +60,20 @@ function failSigning(status: number, code: string, message: string, extra: Recor
   quickError(status, code, message, extra, undefined, { alert: false })
 }
 
+function handleAscSigningError(c: Context, appId: string, refusedMessage: string, failedMessage: string, error: unknown): never {
+  if (error instanceof AscError) {
+    cloudlog({ requestId: c.get('requestId'), message: refusedMessage, app_id: appId, status: error.status, code: error.code })
+    const status = error.status === 401 || error.status === 403 ? 403 : error.status === 409 ? 409 : 400
+    failSigning(status, error.status === 401 ? 'app_store_connect_unauthorized' : 'app_store_connect_error', error.status === 401
+      ? 'App Store Connect rejected the saved API key (wrong key id, issuer id or .p8, or the key was revoked). Save the key again in the Capgo console.'
+      : error.message, { app_id: appId })
+  }
+  if (error && typeof error === 'object' && 'status' in error)
+    throw error
+  cloudlogErr({ requestId: c.get('requestId'), message: failedMessage, app_id: appId, error })
+  throw error
+}
+
 export function storedAscKey(credentials: Record<string, string> | null): { keyId: string, issuerId: string, keyContent: string } | null {
   if (!credentials?.APPLE_KEY_ID || !credentials.APPLE_ISSUER_ID || !credentials.APPLE_KEY_CONTENT)
     return null
@@ -438,17 +452,7 @@ export async function setupIosSigning(c: Context, input: {
     }
   }
   catch (error) {
-    if (error instanceof AscError) {
-      cloudlog({ requestId: c.get('requestId'), message: 'iOS signing setup refused by App Store Connect', app_id: appId, status: error.status, code: error.code })
-      const status = error.status === 401 || error.status === 403 ? 403 : error.status === 409 ? 409 : 400
-      failSigning(status, error.status === 401 ? 'app_store_connect_unauthorized' : 'app_store_connect_error', error.status === 401
-        ? 'App Store Connect rejected the saved API key (wrong key id, issuer id or .p8, or the key was revoked). Save the key again in the Capgo console.'
-        : error.message, { app_id: appId })
-    }
-    if (error && typeof error === 'object' && 'status' in error)
-      throw error
-    cloudlogErr({ requestId: c.get('requestId'), message: 'iOS signing setup failed', app_id: appId, error })
-    throw error
+    handleAscSigningError(c, appId, 'iOS signing setup refused by App Store Connect', 'iOS signing setup failed', error)
   }
 }
 
@@ -485,17 +489,7 @@ export async function listRemoteIosApps(c: Context, input: {
     return { app_id: appId, apps, bundle_ids: bundleIds }
   }
   catch (error) {
-    if (error instanceof AscError) {
-      cloudlog({ requestId: c.get('requestId'), message: 'App Store Connect app lookup refused', app_id: appId, status: error.status, code: error.code })
-      const status = error.status === 401 || error.status === 403 ? 403 : error.status === 409 ? 409 : 400
-      failSigning(status, error.status === 401 ? 'app_store_connect_unauthorized' : 'app_store_connect_error', error.status === 401
-        ? 'App Store Connect rejected the saved API key (wrong key id, issuer id or .p8, or the key was revoked). Save the key again in the Capgo console.'
-        : error.message, { app_id: appId })
-    }
-    if (error && typeof error === 'object' && 'status' in error)
-      throw error
-    cloudlogErr({ requestId: c.get('requestId'), message: 'App Store Connect app lookup failed', app_id: appId, error })
-    throw error
+    handleAscSigningError(c, appId, 'App Store Connect app lookup refused', 'App Store Connect app lookup failed', error)
   }
 }
 
