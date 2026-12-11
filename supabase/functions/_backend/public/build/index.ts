@@ -33,7 +33,7 @@ import { deleteCodeSync, getCodeSync, putCodeSync, terminalGitSync } from './cod
 import { setupAndroidSigningRoute } from './android_signing.ts'
 import { createInstallLink, installFile, installIcon, installManifest, installPage } from './install.ts'
 import { createIosRegistrationLink, deleteIosDevice, iosRegistrationCallback, iosRegistrationDone, iosRegistrationIcon, iosRegistrationPage, iosRegistrationProfile, listIosDevices } from './ios_devices.ts'
-import { setupIosSigningRoute } from './ios_signing.ts'
+import { listRemoteIosAppsRoute, setupIosSigningRoute } from './ios_signing.ts'
 import { streamBuildLogs } from './logs.ts'
 import { getBuildLogsToken } from './logs_token.ts'
 import { requestBuild } from './request.ts'
@@ -168,6 +168,8 @@ app.delete('/ios/devices', middlewareKey(['all', 'write']), async (c) => {
   }
   return deleteIosDevice(c, body.app_id ?? c.req.query('app_id'), body.udid ?? c.req.query('udid'))
 })
+
+app.get('/ios/apps', middlewareKey(['all', 'write', 'read']), async c => listRemoteIosAppsRoute(c, c.req.query('app_id')))
 
 app.post('/ios/signing', middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<Record<string, unknown>>(c)

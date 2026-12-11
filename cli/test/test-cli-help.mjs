@@ -38,6 +38,7 @@ assert.match(credentialsHelp, /Credentials are stored in ~\/\.capgo-credentials\
 assert.match(credentialsHelp, /ios-provisioning \[options\]\s+Set up profiles for every signable iOS target/)
 assert.match(credentialsHelp, /save \[options\]\s+Save iOS or Android build credentials/)
 assert.match(credentialsHelp, /export \[options\] <variable>\s+Export one saved credential value/)
+assert.match(credentialsHelp, /remote-setup \[options\] \[appId\]\s+Set up signing using saved Capgo keys/)
 assert.doesNotMatch(credentialsHelp, /Opens a native window|Reuses an eligible saved wildcard profile|iOS Example/)
 assert.ok(credentialsHelp.trimEnd().split('\n').length < 45, 'credentials help should remain compact')
 

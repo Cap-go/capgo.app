@@ -85,6 +85,80 @@ export const BackingUpStep: FC = () => (
   </Box>
 )
 
+// ── remote-credentials-select ────────────────────────────────────────────────
+// Offered when Capgo already stores an App Store Connect API key (or complete
+// iOS signing credentials) for this app, so the user can generate the
+// certificate & provisioning profile server-side without needing the .p8 file
+// on this machine.
+export interface RemoteCredentialsSelectStepProps {
+  appId: string
+  hasAscApiKey: boolean
+  ready: boolean
+  missing: string[]
+  dense?: boolean
+  onChange: (value: string) => void | Promise<void>
+}
+
+export const RemoteCredentialsSelectStep: FC<RemoteCredentialsSelectStepProps> = ({
+  appId,
+  hasAscApiKey,
+  ready,
+  missing,
+  dense = false,
+  onChange,
+}) => {
+  const options: SelectOption[] = ready
+    ? [
+        { label: '🚀  Use saved Capgo credentials and continue to build', value: 'use-ready' },
+        ...(hasAscApiKey
+          ? [{ label: '🔄  Recreate certificate & profile from saved Capgo API key', value: 'setup-remote' }]
+          : []),
+        { label: '🔑  Set up local credentials instead', value: 'local' },
+      ]
+    : [
+        { label: '☁️  Use saved Capgo API key (create certificate & profile automatically)', value: 'setup-remote' },
+        { label: '🔑  Set up locally instead (provide a .p8 file or import from Mac)', value: 'local' },
+      ]
+
+  const missingSummary = missing.length > 0 ? missing.slice(0, 4).join(', ') : ''
+
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Alert variant="info">
+        {ready
+          ? `iOS signing credentials are already saved in Capgo for ${appId}.`
+          : `App Store Connect API key is already saved in Capgo for ${appId}.`}
+      </Alert>
+      {!dense && !ready && (
+        <>
+          <Newline />
+          <Text>
+            Capgo can create your distribution certificate and provisioning profile automatically — no local .p8 file needed.
+          </Text>
+          {missingSummary && (
+            <Text dimColor>
+              {`Missing: ${missingSummary}`}
+            </Text>
+          )}
+        </>
+      )}
+      {!dense && <Newline />}
+      <Select options={options} onChange={onChange} />
+    </Box>
+  )
+}
+
+// ── setting-up-remote-signing ────────────────────────────────────────────────
+export interface SettingUpRemoteSigningStepProps {
+  bundleId: string
+}
+
+export const SettingUpRemoteSigningStep: FC<SettingUpRemoteSigningStepProps> = ({ bundleId }) => (
+  <Box flexDirection="column" marginTop={1}>
+    <SpinnerLine text={`Creating iOS certificate and provisioning profile on Capgo for ${bundleId}...`} />
+  </Box>
+)
+
 // ── setup-method-select ──────────────────────────────────────────────────────
 // Comfortable: the info Alert, a <Newline/>, the Select, another <Newline/>,
 // then the full two-line "Importing reuses the certificate Xcode already
