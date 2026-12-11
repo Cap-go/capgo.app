@@ -31,17 +31,12 @@
     },
     "translation": {
       "success": {
-        "tag": "capgo-28.4.0",
-        "sha": "4ebb41d210ce3871a1849ce078c64d4ed63cbea2",
-        "runId": "48823323273",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-28.5.0",
         "sha": "4f80073ce45cbc7cd7b842d5d9f8773b602974c1",
         "runId": "48832035438",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_eu": {
       "success": {
