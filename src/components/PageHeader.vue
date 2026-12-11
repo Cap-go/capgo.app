@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconExternal from '~icons/heroicons/arrow-top-right-on-square'
-import IconInfo from '~icons/heroicons/information-circle'
-import IconClose from '~icons/heroicons/x-mark'
+import IconExternal from '~icons/capgo/external-link'
+import IconInfo from '~icons/capgo/info'
+import IconClose from '~icons/capgo/x'
 
 const props = withDefaults(defineProps<{
   title: string

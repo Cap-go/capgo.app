@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
+import IconAlertCircle from '~icons/capgo/alert-circle'
 import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { resolveUnpaidCopyVariant } from '~/services/paymentRequired'

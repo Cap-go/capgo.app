@@ -1,10 +1,10 @@
 import type { LocationQuery } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
-import IconLayoutDashboard from '~icons/lucide/layout-dashboard'
-import IconPackage from '~icons/lucide/package'
-import IconPuzzle from '~icons/lucide/puzzle'
-import IconRefreshCw from '~icons/lucide/refresh-cw'
-import IconTerminal from '~icons/lucide/terminal'
+import IconLayoutDashboard from '~icons/capgo/layout-dashboard'
+import IconPackage from '~icons/capgo/package'
+import IconPuzzle from '~icons/capgo/puzzle'
+import IconRefreshCw from '~icons/capgo/refresh'
+import IconTerminal from '~icons/capgo/terminal'
 
 export const changelogTabs: Tab[] = [
   { label: 'changelog-product-console', icon: IconLayoutDashboard, key: 'console' },

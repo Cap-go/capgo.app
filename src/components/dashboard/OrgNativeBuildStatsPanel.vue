@@ -3,7 +3,7 @@ import type { AppBuildSummary, BuildSummaryRow, BuildTotals } from '~/services/b
 import type { Database } from '~/types/database.types'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconHammer from '~icons/lucide/hammer'
+import IconHammer from '~icons/capgo/hammer'
 import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
 import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
 import BuildTimeCard from '~/components/dashboard/BuildTimeCard.vue'

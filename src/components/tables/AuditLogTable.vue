@@ -5,13 +5,12 @@ import { useDebounceFn } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconDown from '~icons/ic/round-keyboard-arrow-down'
-import IconFastBackward from '~icons/ic/round-keyboard-double-arrow-left'
-import IconSearch from '~icons/ic/round-search'
-import IconSortDown from '~icons/lucide/chevron-down'
-import IconSortUp from '~icons/lucide/chevron-up'
-import IconSort from '~icons/lucide/chevrons-up-down'
-import IconFilter from '~icons/system-uicons/filtering'
+import IconDown from '~icons/capgo/chevron-down'
+import IconSortUp from '~icons/capgo/chevron-up'
+import IconFastBackward from '~icons/capgo/chevrons-left'
+import IconSort from '~icons/capgo/chevrons-up-down'
+import IconSearch from '~icons/capgo/search'
+import IconFilter from '~icons/capgo/sliders'
 import FormField from '~/components/forms/FormField.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import { useConsole } from '~/services/console'
@@ -635,7 +634,7 @@ onUnmounted(() => {
                 {{ t(col.label) }}
                 <div v-if="col.sortable">
                   <IconSortUp v-if="col.sortable === 'asc'" />
-                  <IconSortDown v-else-if="col.sortable === 'desc'" />
+                  <IconDown v-else-if="col.sortable === 'desc'" />
                   <IconSort v-else />
                 </div>
               </div>

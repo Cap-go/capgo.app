@@ -4,7 +4,7 @@ import type { UpdateDeliveryScope, UpdateDeliveryStatsResponse } from '~/composa
 import type { PluginVersionRow } from '~/services/pluginVersionRecommendation'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconTimer from '~icons/lucide/timer'
+import IconTimer from '~icons/capgo/timer'
 import ChangelogUpdateBadge from '~/components/changelog/ChangelogUpdateBadge.vue'
 import { Line } from '~/components/dashboard/lazyCharts'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'

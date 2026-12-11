@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconRefresh from '~icons/lucide/refresh-cw'
+import IconRefresh from '~icons/capgo/refresh'
 
 const props = withDefaults(defineProps<{
   loading?: boolean

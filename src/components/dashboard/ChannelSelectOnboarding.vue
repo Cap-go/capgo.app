@@ -2,9 +2,9 @@
 import type { OnboardingChannelEvent, OnboardingChannelEventProperties } from '~/utils/onboardingChannelAnalytics'
 import { onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconGitBranch from '~icons/lucide/git-branch'
-import IconLoader from '~icons/lucide/loader-2'
+import IconArrowRight from '~icons/capgo/arrow-right'
+import IconGitBranch from '~icons/capgo/git-branch'
+import IconLoader from '~icons/capgo/loader'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { analyticsChannelName } from '~/utils/onboardingChannelAnalytics'
 

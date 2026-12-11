@@ -1,7 +1,7 @@
 import type { Tab } from '~/components/comp_def'
-import IconChartBar from '~icons/heroicons/chart-bar'
-import IconCode from '~icons/heroicons/code-bracket'
-import IconMegaphone from '~icons/heroicons/megaphone'
+import IconChartBar from '~icons/capgo/chart-bar'
+import IconCode from '~icons/capgo/code'
+import IconMegaphone from '~icons/capgo/megaphone'
 
 // Sub-tabs of Notifications: provider setup & overview first, then broadcasts
 // and single-recipient API sends.

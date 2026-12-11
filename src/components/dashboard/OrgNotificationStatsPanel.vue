@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconBell from '~icons/heroicons/bell'
+import IconBell from '~icons/capgo/bell'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RefreshButton from '~/components/RefreshButton.vue'

@@ -2,7 +2,7 @@
 import type { DeviceDataCollection, DeviceDataCollectionKey } from '~/services/deviceDataCollection'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconEyeOff from '~icons/lucide/eye-off'
+import IconEyeOff from '~icons/capgo/eye-off'
 
 const props = defineProps<{
   appId: string

@@ -2,7 +2,7 @@
 import type { Database } from '~/types/database.types'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
+import IconAlertCircle from '~icons/capgo/alert-circle'
 import LiveReleaseDashboard from '~/components/dashboard/LiveReleaseDashboard.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import { useChannelSubpage } from '~/composables/useChannelRecord'

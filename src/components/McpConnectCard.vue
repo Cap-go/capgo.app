@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconSparkles from '~icons/heroicons/sparkles'
+import IconClipboard from '~icons/capgo/clipboard'
+import IconSparkles from '~icons/capgo/sparkles'
 import { PROD_API_URL } from '~/services/console'
 import { CHINA_API_HOST, getConsoleApiHost, isChinaCapgoConsoleHostname } from '~/services/consoleApiHost'
 import { sendEvent } from '~/services/tracking'

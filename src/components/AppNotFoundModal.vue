@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
+import IconAlertCircle from '~icons/capgo/alert-circle'
 
 const { t } = useI18n()
 const router = useRouter()

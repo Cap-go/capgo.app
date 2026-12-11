@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Stat } from './comp_def'
-import InformationInfo from '~icons/heroicons/information-circle'
+import InformationInfo from '~icons/capgo/info'
 
 const props = defineProps<{ stats: Stat[], mini?: boolean }>()
 const refStats = toRef(() => props.stats)

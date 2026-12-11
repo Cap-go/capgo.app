@@ -4,7 +4,7 @@ import type { NativeReleasePlatform, NativeReleasePlatformFilter, NativeReleaseS
 import { useDark } from '@vueuse/core'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconAlertCircle from '~icons/lucide/alert-circle'
+import IconAlertCircle from '~icons/capgo/alert-circle'
 import { Bar } from '~/components/dashboard/lazyCharts'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconClose from '~icons/lucide/x'
+import IconClose from '~icons/capgo/x'
 
 const props = defineProps<{
   open: boolean

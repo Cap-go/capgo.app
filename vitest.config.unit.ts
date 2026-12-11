@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { cwd } from 'node:process'
 import vue from '@vitejs/plugin-vue'
+import { FileSystemIconLoader } from 'unplugin-icons/loaders'
 import Icons from 'unplugin-icons/vite'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
@@ -54,7 +55,7 @@ const vueDomPlugins = [
     },
   },
   vue(),
-  Icons({ compiler: 'vue3' }),
+  Icons({ compiler: 'vue3', customCollections: { capgo: FileSystemIconLoader('./src/icons') } }),
 ]
 
 // Classify tests/*.unit.test.ts once at config load (~15ms) so new unit tests

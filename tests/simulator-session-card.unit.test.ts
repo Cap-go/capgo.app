@@ -5,7 +5,7 @@ import SimulatorSessionCard from '../src/components/dashboard/SimulatorSessionCa
 import { clearSimulatorSessions, rememberSimulator, runningSimulators, simulatorConfigured } from '../src/services/simulatorSessions'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('~icons/lucide/play', () => ({ default: { name: 'IconPlay', setup: () => () => null } }))
+vi.mock('~icons/capgo/play', () => ({ default: { name: 'IconPlay', setup: () => () => null } }))
 vi.mock('~/services/date', () => ({ formatLocalDateTime: (value: string | null) => value ?? '' }))
 // The DataTable is covered elsewhere: this stub shows toolbar actions and each row the card hands it, plus a stop button for running ones.
 vi.mock('../src/components/dashboard/SimulatorSessionTable.vue', () => ({

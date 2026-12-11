@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconX from '~icons/heroicons/x-mark'
+import IconX from '~icons/capgo/x'
 import { setBillingModalOpen } from '~/services/billingModalState'
 
 const props = withDefaults(defineProps<{

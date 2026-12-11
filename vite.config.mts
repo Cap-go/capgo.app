@@ -10,6 +10,7 @@ import tailwindcss from '@tailwindcss/vite'
 import Vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import IconsResolver from 'unplugin-icons/resolver'
+import { FileSystemIconLoader } from 'unplugin-icons/loaders'
 import Icons from 'unplugin-icons/vite'
 import Components from 'unplugin-vue-components/vite'
 import VueMacros from 'unplugin-vue-macros/vite'
@@ -385,6 +386,7 @@ export default defineConfig({
     Layouts(),
     // https://github.com/antfu/unplugin-icons
     Icons({
+      customCollections: { capgo: FileSystemIconLoader('./src/icons') },
       autoInstall: true,
     }),
 

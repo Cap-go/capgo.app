@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconCheck from '~icons/lucide/check'
-import IconLandmark from '~icons/lucide/landmark'
+import IconCheck from '~icons/capgo/check'
+import IconLandmark from '~icons/capgo/landmark'
 import { invokeCapgoApi } from '~/services/capgoApi'
 
 type BillingAccount = 'ee' | 'us'
