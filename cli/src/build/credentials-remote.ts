@@ -488,23 +488,23 @@ export async function setupRemoteSigning(appIdArg: string | undefined, options: 
   const distribution = parseRemoteIosDistribution(options.distribution)
   let bundleId = options.bundleId?.trim() || undefined
   let bundleIds: string[] | undefined
-  if (!bundleId) {
-    try {
-      const extConfig = await getConfig(true)
-      const iosDir = getPlatformDirFromCapacitorConfig(extConfig?.config, 'ios')
+  try {
+    const extConfig = await getConfig(true)
+    const iosDir = getPlatformDirFromCapacitorConfig(extConfig?.config, 'ios')
+    if (!bundleId) {
       const detected = detectIosBundleIds({
         cwd: process.cwd(),
         iosDir,
         capacitorAppId: extConfig?.config?.appId || appId,
       })
       bundleId = detected.recommended.value || undefined
-      const signable = detectProjectIosSignableBundleIds(process.cwd(), iosDir, bundleId)
-      if (signable.length > 0)
-        bundleIds = signable
     }
-    catch {
-      // Not in a Capacitor project; let the backend default to app_id.
-    }
+    const signable = detectProjectIosSignableBundleIds(process.cwd(), iosDir, bundleId)
+    if (signable.length > 0)
+      bundleIds = signable
+  }
+  catch {
+    // Not in a Capacitor project; let the backend default to app_id.
   }
   const result = await setupRemoteIosSigning(appId, { ...options, distribution, bundleId, bundleIds })
   log.success(`iOS signing (${result.distribution}) is ready for ${appId} on Capgo.`)
