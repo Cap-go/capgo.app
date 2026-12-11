@@ -15,6 +15,10 @@ const props = defineProps<{
   // setup: save a new default card. backup: save a fallback card. invoice: pay the open invoice with a new card (saved as default).
   mode: 'setup' | 'backup' | 'invoice'
   amountLabel?: string
+  customTitle?: string
+  customDescription?: string
+  customSubmitLabel?: string
+  customSuccessMessage?: string
 }>()
 
 const emit = defineEmits<{
@@ -35,23 +39,33 @@ let publishableKey = ''
 let disposed = false
 
 const title = computed(() => {
+  if (props.customTitle)
+    return props.customTitle
   if (props.mode === 'invoice')
     return t('billing-pay-invoice-title')
   return props.mode === 'backup' ? t('billing-backup-card-title') : t('billing-card-title')
 })
 const description = computed(() => {
+  if (props.customDescription)
+    return props.customDescription
   if (props.mode === 'invoice')
     return t('billing-pay-invoice-desc', { amount: props.amountLabel ?? '' })
   return props.mode === 'backup' ? t('billing-backup-card-desc') : t('billing-card-desc')
 })
 const successMessage = computed(() => {
+  if (props.customSuccessMessage)
+    return props.customSuccessMessage
   if (props.mode === 'invoice')
     return t('billing-invoice-paid')
   return props.mode === 'backup' ? t('billing-backup-card-saved') : t('billing-card-saved')
 })
-const submitLabel = computed(() => props.mode === 'invoice'
-  ? t('billing-pay-amount', { amount: props.amountLabel ?? '' })
-  : t('billing-save-card'))
+const submitLabel = computed(() => {
+  if (props.customSubmitLabel)
+    return props.customSubmitLabel
+  return props.mode === 'invoice'
+    ? t('billing-pay-amount', { amount: props.amountLabel ?? '' })
+    : t('billing-save-card')
+})
 
 onMounted(async () => {
   try {

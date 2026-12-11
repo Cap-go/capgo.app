@@ -345,14 +345,14 @@ test('expired and unknown trials have the approved plan wording', () => {
   }
 })
 
-test('orgs created without a trial (direct offer) never see trial wording', () => {
+test('orgs created with a card-required ad offer show the 14-day trial card prompt instead of an expired trial', () => {
   const progress = finish(fixture(['ota']), 'ota')
   progress.billing.trialEndsAt = '2025-12-01T00:00:05Z'
   progress.billing.orgCreatedAt = '2025-12-01T00:00:00Z'
   progress.billing.hasPaid = false
   const text = message(progress)
-  assert.ok(text.includes('Choose a plan to start using Capgo. 14-day money-back guarantee. Cancel anytime.'), text)
-  assert.doesNotMatch(text, /trial/i)
+  assert.ok(text.includes('Start your 14-day free trial to begin using Capgo. Credit card required to start your 14-day free trial ($0 today, auto-starts after 14 days unless canceled).'), text)
+  assert.doesNotMatch(text, /money-back|trial has ended|Your trial ends/i)
   assert.ok(text.includes('View plans: https://console.example.com/settings/organization/plans?oid='))
 })
 
@@ -403,7 +403,7 @@ test('completed OTA gives a started Builder checklist a continue mention', () =>
   assert.match(message(progress), /You can also continue setting up cloud builds\./)
 })
 
-test('direct-offer orgs that never paid see the plan first, before setup', () => {
+test('card-required ad offer orgs that never paid see the plan first, before setup', () => {
   const progress = fixture(['ota'])
   progress.billing.trialEndsAt = '2025-12-01T00:00:05Z'
   progress.billing.orgCreatedAt = '2025-12-01T00:00:00Z'
@@ -411,10 +411,10 @@ test('direct-offer orgs that never paid see the plan first, before setup', () =>
   const notice = getSetupNotice(appId, progress, 'https://console.example.com')
   assert.equal(notice?.kind, 'plan')
   const text = message(progress)
-  assert.equal(text.split('\n')[0], 'Choose a plan to start using Capgo. 14-day money-back guarantee. Cancel anytime.')
+  assert.equal(text.split('\n')[0], 'Start your 14-day free trial to begin using Capgo. Credit card required to start your 14-day free trial ($0 today, auto-starts after 14 days unless canceled).')
   assert.ok(text.includes('View plans: https://console.example.com/settings/organization/plans?oid='), text)
   assert.ok(text.includes('Then finish setting up live updates.'), text)
-  assert.doesNotMatch(text, /trial|is set up|are set up|setup is complete/i)
+  assert.doesNotMatch(text, /money-back|is set up|are set up|setup is complete/i)
 })
 
 test('trial orgs, churned orgs, paying orgs and orgs with credits keep the setup notice first', () => {

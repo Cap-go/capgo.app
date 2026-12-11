@@ -28,7 +28,7 @@ const { t } = useI18n()
           </h2>
           <p class="mt-2 text-base leading-7 text-slate-700 dark:text-slate-200">
             {{ t('onboarding-choose-plan-step-description') }}
-            <span class="font-medium">{{ t('no-trial-money-back-guarantee-description') }}</span>
+            <span class="font-medium">{{ t('trial-card-required-description') }}</span>
           </p>
           <p class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
             {{ t('onboarding-choose-plan-step-next') }}

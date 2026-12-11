@@ -271,7 +271,7 @@ export interface BillingInvoice {
   status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void' | null
 }
 
-// The onboarding plan that starts (and is first charged) when the free trial ends.
+// The plan that starts (and is first charged) when the free trial ends.
 export interface TrialPlan {
   planName: string
   productId: string
@@ -289,9 +289,17 @@ export interface TrialPlanOption {
   amount: number
   yearlyAmount?: number
   currency: string
-  // Full price when a regional discount applies (it needs a card and billing address from that region).
+  // Full monthly price when a regional discount applies (it needs a card and billing address from that region).
   regularAmount?: number
   regularYearlyAmount?: number
+}
+
+export interface TrialPlanResponse {
+  card: BillingCard | null
+  plan: TrialPlan | null
+  plans: TrialPlanOption[]
+  requiresCardForTrial?: boolean
+  trialDays?: number
 }
 
 export interface BillingOverview {
@@ -349,7 +357,7 @@ export function getBillingOverview(orgId: string) {
 }
 
 export function getTrialPlan(orgId: string) {
-  return callBilling<{ card: BillingCard | null, plan: TrialPlan | null, plans: TrialPlanOption[] }>('trial-plan', { orgId })
+  return callBilling<TrialPlanResponse>('trial-plan', { orgId })
 }
 
 export async function scheduleTrialPlan(orgId: string, productId?: string, interval?: 'month' | 'year') {
@@ -359,6 +367,19 @@ export async function scheduleTrialPlan(orgId: string, productId?: string, inter
     orgId,
     ...(productId ? { productId } : {}),
     ...(interval ? { interval } : {}),
+    affonsoReferral,
+    datafastVisitorId: datafastAttribution.visitorId,
+    datafastSessionId: datafastAttribution.sessionId,
+  })
+}
+
+export async function startTrialWithCard(orgId: string, productId: string, interval: 'month' | 'year' = 'month') {
+  const datafastAttribution = await getDatafastAttribution()
+  const affonsoReferral = await getAffonsoReferral()
+  return callBilling<{ plan: TrialPlan, trialEndsAt: string }>('trial-plan/start-with-card', {
+    orgId,
+    productId,
+    interval,
     affonsoReferral,
     datafastVisitorId: datafastAttribution.visitorId,
     datafastSessionId: datafastAttribution.sessionId,

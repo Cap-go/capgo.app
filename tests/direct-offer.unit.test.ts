@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computeNewOrgTrialEnd, DEFAULT_TRIAL_DAYS, getDirectOfferStatus, isDirectOfferMetadata, isDirectOfferUser, MAX_TRIAL_DAYS, parseNewOrgTrialDays, resolveNewOrgTrialEnd } from '../supabase/functions/_backend/utils/direct_offer.ts'
 
 describe('direct offer trial', () => {
-  it.concurrent('only the literal direct value is a direct offer', () => {
+  it.concurrent('only the literal trial_card and legacy direct values are ad offers', () => {
+    expect(isDirectOfferMetadata({ offer: 'trial_card' })).toBe(true)
     expect(isDirectOfferMetadata({ offer: 'direct' })).toBe(true)
     expect(isDirectOfferMetadata({ offer: 'Direct' })).toBe(false)
+    expect(isDirectOfferMetadata({ offer: 'trial_card ' })).toBe(false)
     expect(isDirectOfferMetadata({ offer: 'direct ' })).toBe(false)
     expect(isDirectOfferMetadata({ offer: true })).toBe(false)
     expect(isDirectOfferMetadata({})).toBe(false)

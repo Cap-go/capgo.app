@@ -1,16 +1,18 @@
 import type { Context } from 'hono'
 import type { GotrueAdmin } from './gotrue_admin.ts'
-import { DIRECT_OFFER, isDirectOfferMetadata } from './direct_offer_metadata.ts'
+import { DIRECT_OFFER, isDirectOfferMetadata, normalizeAdOffer, TRIAL_CARD_OFFER } from './direct_offer_metadata.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 import { getEnv } from './utils.ts'
 
-export { DIRECT_OFFER, isDirectOfferMetadata }
+export { DIRECT_OFFER, isDirectOfferMetadata, normalizeAdOffer, TRIAL_CARD_OFFER }
 
-/** Length of a normal trial when the signup is not a direct offer. */
+/** Length of a normal trial when the signup is not a paid-ads card-required trial offer. */
 export const DEFAULT_TRIAL_DAYS = 15
+/** Length of the 14-day free trial unlocked after a paid-ads user saves a card. */
+export const TRIAL_CARD_DAYS = 14
 /** 100 years: what self-hosted installs set so an org never leaves its trial. */
 export const MAX_TRIAL_DAYS = 36500
-/** Bento tag for direct-offer users. They never get trial tags. */
+/** Bento segment tag marking paid-ads users (kept as `offer=direct` for existing Bento suppression workflows). */
 export const DIRECT_OFFER_BENTO_TAG = 'offer=direct'
 
 /** Admin client used for lookups. Callers pass gotrueAdmin(c); tests pass a stub. */
@@ -20,15 +22,15 @@ type DirectOfferAdminClient = Pick<GotrueAdmin, 'getUserById'>
 export type DirectOfferStatus = boolean | null
 
 /**
- * Record the direct offer in server-controlled app metadata. Called at signup,
- * before the profile insert that creates the first org, so the org trigger
+ * Record the paid-ads card-required trial offer in server-controlled app metadata.
+ * Called at signup, before the profile insert that creates the first org, so the org trigger
  * sees it. GoTrue merges app_metadata keys, so provider data is kept.
  */
 export async function persistDirectOffer(
   admin: Pick<GotrueAdmin, 'updateUserById'>,
   userId: string,
 ): Promise<void> {
-  const { error } = await admin.updateUserById(userId, { app_metadata: { offer: DIRECT_OFFER } })
+  const { error } = await admin.updateUserById(userId, { app_metadata: { offer: TRIAL_CARD_OFFER } })
   if (error)
     throw error
 }

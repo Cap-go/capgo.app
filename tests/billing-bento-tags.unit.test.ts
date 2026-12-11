@@ -36,6 +36,16 @@ describe('billing plan Bento tags', () => {
     })
   })
 
+  it.concurrent('preserves active trial tags alongside offer=direct when card-required trial is active', () => {
+    expect(applyDirectOfferBentoTags({
+      segments: ['capgo', 'trial', 'trial-plan:Maker', 'trial-card-on-file'],
+      deleteSegments: ['offer=direct', 'paying'],
+    }, true, ['Solo', 'Maker'], { trialActive: true })).toEqual({
+      segments: ['capgo', 'trial', 'trial-plan:Maker', 'trial-card-on-file', 'offer=direct'],
+      deleteSegments: ['paying'],
+    })
+  })
+
   it.concurrent('leaves standard users untouched', () => {
     const tags = buildBillingPlanBentoTags('Solo', 'trial')
     expect(applyDirectOfferBentoTags(tags, false)).toBe(tags)

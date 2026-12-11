@@ -63,6 +63,20 @@ describe('billing paid-at cache', () => {
     expect(mocks.from).toHaveBeenCalledTimes(2)
   })
 
+  it('invalidates cached paid-at/trial-skipped entries on demand', async () => {
+    const { invalidateBillingPaidAtCache, useBillingPaidAt } = await import('../src/composables/useBillingPaidAt')
+    const orgId = ref(crypto.randomUUID())
+
+    const first = useBillingPaidAt(orgId)
+    await vi.waitFor(() => expect(first.paidAt.value).toBeNull())
+    expect(mocks.from).toHaveBeenCalledTimes(1)
+
+    invalidateBillingPaidAtCache(orgId.value)
+    const second = useBillingPaidAt(orgId)
+    await vi.waitFor(() => expect(second.paidAt.value).toBeNull())
+    expect(mocks.from).toHaveBeenCalledTimes(2)
+  })
+
   it('does not cache failed lookups', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.maybeSingle.mockResolvedValue({ data: null, error: { message: 'lookup failed' } })
@@ -75,6 +89,20 @@ describe('billing paid-at cache', () => {
     const second = useBillingPaidAt(orgId)
     await vi.waitFor(() => expect(second.billingLookupFailed.value).toBe(true))
 
+    expect(mocks.from).toHaveBeenCalledTimes(2)
+  })
+
+  it('invalidates cached paid-at/trial-skipped entries on demand', async () => {
+    const { invalidateBillingPaidAtCache, useBillingPaidAt } = await import('../src/composables/useBillingPaidAt')
+    const orgId = ref(crypto.randomUUID())
+
+    const first = useBillingPaidAt(orgId)
+    await vi.waitFor(() => expect(first.paidAt.value).toBeNull())
+    expect(mocks.from).toHaveBeenCalledTimes(1)
+
+    invalidateBillingPaidAtCache(orgId.value)
+    const second = useBillingPaidAt(orgId)
+    await vi.waitFor(() => expect(second.paidAt.value).toBeNull())
     expect(mocks.from).toHaveBeenCalledTimes(2)
   })
 

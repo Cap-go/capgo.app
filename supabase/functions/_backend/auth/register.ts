@@ -37,7 +37,7 @@ const registerSchema = z.object({
   utm_term: z.string().trim().min(1).max(256).optional().catch(undefined),
   // Optional attribution must never block an otherwise valid registration.
   oppref: z.unknown().transform(normalizeOpenAIClickReference).optional(),
-  // Paid-ads signups send offer=direct (no free trial). Any other value is ignored.
+  // Paid-ads signups send offer=trial_card (or legacy offer=direct): card required to start 14-day free trial. Any other value is ignored.
   offer: z.string().max(64).optional(),
   opt_for_newsletters: z.boolean().default(false),
   captcha_token: z.string().min(1).optional(),
@@ -216,8 +216,8 @@ app.post('/', async (c) => {
     return simpleErrorWithStatus(c, 500, 'registration_failed', 'Registration failed')
   }
 
-  // Paid-ads signups get no free trial. Store the offer in server-only app
-  // metadata (users can edit user_metadata) before the profile insert creates
+  // Paid-ads signups require a card to start their 14-day free trial. Store the normalized offer in server-only
+  // app metadata (users can edit user_metadata) before the profile insert creates
   // their first org, so the org trigger reads it.
   if (isDirectOfferMetadata({ offer: body.offer })) {
     try {

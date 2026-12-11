@@ -57,6 +57,14 @@ function cacheBillingPaidAt(orgId: string, paidAt: string | null, trialSkipped: 
   })
 }
 
+/** Clear cached billing-history / card-required-trial status so UI refreshes right after trial start. */
+export function invalidateBillingPaidAtCache(orgId?: string) {
+  if (orgId)
+    billingPaidAtCache.delete(orgId)
+  else
+    billingPaidAtCache.clear()
+}
+
 export function useBillingPaidAt(orgId: Readonly<Ref<string | null | undefined>>, disabled = false) {
   const paidAt = ref<string | null | undefined>(undefined)
   const billingLookupFailed = ref(false)

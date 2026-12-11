@@ -47,21 +47,30 @@ export function directOfferTrialTagsToRemove(trialPlanNames: readonly string[] |
 }
 
 /**
- * Direct-offer (paid ads) users never had a trial: tag them `offer=direct`,
- * never add trial tags, and remove any trial tags they still carry, so trial
- * tags cannot enroll them. Running workflows must also check offer=direct
- * before each trial email (docs/bento/trial-email-rollout.md).
- * Standard users (`false`) are returned
- * unchanged. When the offer is unknown (`null`, lookup failed) trial tags are
- * not added, and nothing else changes until a later sync knows the offer.
+ * Paid-ads users start without a free trial until a card is added.
+ * While uncarded (or when no trial is active), tag `offer=direct`, withhold trial
+ * tags, and remove any legacy trial tags so uncarded workflows cannot enroll them.
+ * Once a card-required 14-day trial is active (`options.trialActive === true`),
+ * keep `offer=direct` (so legacy "add card" drip workflows stay suppressed by
+ * `trial-email-suppression.liquid`) while preserving the active trial & `trial-plan:*` tags.
+ * Standard users (`false`) are returned unchanged. When the offer is unknown
+ * (`null`, lookup failed), trial tags are withheld until a later sync knows the offer.
  */
 export function applyDirectOfferBentoTags(
   tags: { segments: string[], deleteSegments: string[] },
   isDirectOffer: boolean | null,
   trialPlanNames?: readonly string[] | null,
+  options?: { trialActive?: boolean },
 ): { segments: string[], deleteSegments: string[] } {
   if (isDirectOffer === false)
     return tags
+  if (isDirectOffer === true && options?.trialActive) {
+    const deleteSegments = tags.deleteSegments.filter(tag => tag !== DIRECT_OFFER_BENTO_TAG)
+    const segments = tags.segments.includes(DIRECT_OFFER_BENTO_TAG)
+      ? tags.segments
+      : [...tags.segments, DIRECT_OFFER_BENTO_TAG]
+    return { segments, deleteSegments }
+  }
   const removedTrialSegments = tags.segments.filter(isTrialSegment)
   const segments = tags.segments.filter(tag => !isTrialSegment(tag))
   if (isDirectOffer === null)

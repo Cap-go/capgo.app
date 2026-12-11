@@ -37,7 +37,8 @@ import {
 import { addBillingTaxId, getBillingProfile, removeBillingTaxId, updateBillingDetails } from '../utils/stripe_billing_profile.ts'
 import { getBillingDiscounts } from '../utils/stripe_billing_discounts.ts'
 import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
-import { cancelTrialPlan, getTrialPlanSummary, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow } from '../utils/stripe_trial_plan.ts'
+import { TRIAL_CARD_DAYS } from '../utils/direct_offer.ts'
+import { cancelTrialPlan, getTrialPlanSummary, isOrgRequiringCardForTrial, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow, startTrialWithCard } from '../utils/stripe_trial_plan.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
 // In-app billing: replaces the Stripe billing portal and hosted invoice page.
@@ -181,12 +182,19 @@ app.post('/discounts', middlewareAuth, async (c) => {
 app.post('/trial-plan', middlewareAuth, async (c) => {
   const body = await parseBody<OrgBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
-  const [cards, plan, plans] = await Promise.all([
+  const [cards, plan, plans, cardRequired] = await Promise.all([
     getSavedCards(c, ctx),
     getTrialPlanSummary(c, ctx),
     listSchedulableTrialPlans(c, ctx),
+    isOrgRequiringCardForTrial(c, ctx, body.orgId!),
   ])
-  return c.json({ card: cards.card, plan, plans })
+  return c.json({
+    card: cards.card,
+    plan,
+    plans,
+    requiresCardForTrial: plan?.scheduled ? false : cardRequired,
+    trialDays: TRIAL_CARD_DAYS,
+  })
 })
 
 function optionalString(value: unknown) {
@@ -204,6 +212,18 @@ app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
     datafastSessionId: optionalString(body.datafastSessionId),
   }, optionalString(body.productId), interval)
   return c.json({ plan })
+})
+
+app.post('/trial-plan/start-with-card', middlewareAuth, async (c) => {
+  const body = await parseBody<TrialPlanBody>(c)
+  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const interval = parseTrialPlanInterval(body.interval) ?? 'month'
+  scheduleAffonsoSignup(c, body.affonsoReferral)
+  return c.json(await startTrialWithCard(c, ctx, body.orgId!, {
+    affonsoReferral: optionalString(body.affonsoReferral),
+    datafastVisitorId: optionalString(body.datafastVisitorId),
+    datafastSessionId: optionalString(body.datafastSessionId),
+  }, optionalString(body.productId), interval))
 })
 
 // Start the trial plan today and charge the saved card instead of waiting for the trial end.
