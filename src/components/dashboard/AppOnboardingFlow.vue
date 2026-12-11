@@ -2850,6 +2850,47 @@ function retryManualCliBaseline(): void {
   void preloadManualCliBaseline(orgId)
 }
 
+function isActiveOrgApiKeyRetry(requestId: number, orgId: string): boolean {
+  return requestId === orgApiKeyAccessRetryRequestId
+    && !onboardingFlowDisposed
+    && currentOrg.value?.gid === orgId
+    && createdApp.value === null
+}
+
+async function ensureOrgApiKeyForRetry(requestId: number, orgId: string): Promise<boolean> {
+  try {
+    await loadApiKey()
+  }
+  catch (error) {
+    console.error('Cannot ensure API key', error)
+    if (isActiveOrgApiKeyRetry(requestId, orgId)) {
+      resolvedOrgApiKeyAccess.value = 'error'
+      toast.error(t('app-onboarding-toast-apikey-error'))
+    }
+    return false
+  }
+
+  if (!isActiveOrgApiKeyRetry(requestId, orgId))
+    return false
+
+  if (!apiKey.value) {
+    resolvedOrgApiKeyAccess.value = 'error'
+    toast.error(t('app-onboarding-toast-apikey-error'))
+    return false
+  }
+
+  return true
+}
+
+async function awaitManualCliBaseline(orgId: string): Promise<void> {
+  if (!needsManualCliBaseline.value || manualCliBaselineOrgId === orgId)
+    return
+
+  await (manualCliBaselineInFlightOrgId === orgId && manualCliBaselineInFlightPromise
+    ? manualCliBaselineInFlightPromise
+    : preloadManualCliBaseline(orgId))
+}
+
 async function retryOrgApiKeyAccess(): Promise<void> {
   const orgId = currentOrg.value?.gid
   const userId = main.user?.id ?? main.auth?.id
@@ -2859,23 +2900,13 @@ async function retryOrgApiKeyAccess(): Promise<void> {
   isRetryingOrgApiKeyAccess.value = true
   const requestId = ++orgApiKeyAccessRetryRequestId
   try {
-    let availability: AgentKeyAvailability
-    try {
-      availability = await checkAgentKeyAvailability(capgo, { userId, orgId, appId: null, task: 'add-app' })
-    }
-    catch (error) {
+    const availability = await checkAgentKeyAvailability(capgo, { userId, orgId, appId: null, task: 'add-app' }).catch((error) => {
       console.warn('Cannot retry API key eligibility check', error)
-      availability = 'error'
-    }
+      return 'error' as const
+    })
 
-    if (
-      requestId !== orgApiKeyAccessRetryRequestId
-      || onboardingFlowDisposed
-      || currentOrg.value?.gid !== orgId
-      || createdApp.value !== null
-    ) {
+    if (!isActiveOrgApiKeyRetry(requestId, orgId))
       return
-    }
 
     if (availability === 'denied') {
       resolvedOrgApiKeyAccess.value = 'denied'
@@ -2888,44 +2919,11 @@ async function retryOrgApiKeyAccess(): Promise<void> {
       return
     }
 
-    try {
-      await loadApiKey()
-    }
-    catch (error) {
-      console.error('Cannot ensure API key', error)
-      if (
-        requestId === orgApiKeyAccessRetryRequestId
-        && !onboardingFlowDisposed
-        && currentOrg.value?.gid === orgId
-        && createdApp.value === null
-      ) {
-        resolvedOrgApiKeyAccess.value = 'error'
-        toast.error(t('app-onboarding-toast-apikey-error'))
-      }
+    if (!await ensureOrgApiKeyForRetry(requestId, orgId))
       return
-    }
-
-    if (
-      requestId !== orgApiKeyAccessRetryRequestId
-      || onboardingFlowDisposed
-      || currentOrg.value?.gid !== orgId
-      || createdApp.value !== null
-    ) {
-      return
-    }
-
-    if (!apiKey.value) {
-      resolvedOrgApiKeyAccess.value = 'error'
-      toast.error(t('app-onboarding-toast-apikey-error'))
-      return
-    }
 
     resolvedOrgApiKeyAccess.value = 'available'
-    if (needsManualCliBaseline.value && manualCliBaselineOrgId !== orgId) {
-      await (manualCliBaselineInFlightOrgId === orgId && manualCliBaselineInFlightPromise
-        ? manualCliBaselineInFlightPromise
-        : preloadManualCliBaseline(orgId))
-    }
+    await awaitManualCliBaseline(orgId)
   }
   finally {
     if (requestId === orgApiKeyAccessRetryRequestId)

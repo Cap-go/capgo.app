@@ -301,7 +301,7 @@ function combine(results: Array<boolean | null>, mode: PermissionCheckMode) {
   if (results.length === 0)
     return false
   return mode === 'any'
-    ? results.some(result => result === true)
+    ? results.includes(true)
     : results.every(result => result === true)
 }
 
@@ -309,11 +309,11 @@ function combineWithStatus(results: Array<boolean | null>, mode: PermissionCheck
   if (results.length === 0)
     return 'denied'
   if (mode === 'any') {
-    if (results.some(result => result === true))
+    if (results.includes(true))
       return 'allowed'
-    return results.some(result => result === null) ? 'error' : 'denied'
+    return results.includes(null) ? 'error' : 'denied'
   }
-  if (results.some(result => result === false))
+  if (results.includes(false))
     return 'denied'
   return results.every(result => result === true) ? 'allowed' : 'error'
 }
