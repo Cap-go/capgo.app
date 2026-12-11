@@ -890,7 +890,7 @@ describe('app onboarding API key runtime loading', () => {
     expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).toBeNull()
   })
 
-  it('shows a retry action when the baseline query fails and discards stale session baseline responses', async () => {
+  it('withholds the OTA CLI command until baseline succeeds, offers retry on failure, and discards stale baseline responses', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => undefined) } })
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -905,14 +905,14 @@ describe('app onboarding API key runtime loading', () => {
       runtimeMocks.appsQuery.mockImplementation((state) => {
         if (!state.ascending && !state.hasGtFilter) {
           baselineCallCount += 1
-          if (baselineCallCount <= 2)
+          if (baselineCallCount === 1)
             return Promise.reject(new Error('temporary network error'))
-          if (baselineCallCount === 3) {
+          if (baselineCallCount === 2) {
             return new Promise((resolve) => {
               resolveBaselineA = resolve
             })
           }
-          if (baselineCallCount === 4) {
+          if (baselineCallCount === 3) {
             return new Promise((resolve) => {
               resolveBaselineB = resolve
             })
@@ -927,16 +927,12 @@ describe('app onboarding API key runtime loading', () => {
       })
 
       const { container } = await mountFlow()
-      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
-      // Failed preload settles cleanly without displaying an unrequested error before copy.
-      expect(container.querySelector('[data-test="app-onboarding-manual-cli-error"]')).toBeNull()
-
-      // Copying retries baseline, fails, and surfaces an inline Retry action.
-      await click(container, '[data-test="app-onboarding-manual-cli-copy"]')
+      // Initial baseline failure withholds the CLI command and surfaces an inline Retry control.
       await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-error"]')).not.toBeNull())
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).toBeNull()
       expect(container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
 
-      // Clicking Retry starts baseline A, then switching steps and copying starts baseline B.
+      // Clicking Retry starts baseline A; leaving to icon and returning cancels A's in-flight state and shows Retry again.
       await click(container, '[data-test="app-onboarding-manual-cli-retry"]')
       await vi.waitFor(() => expect(resolveBaselineA).not.toBeNull())
 
@@ -949,17 +945,22 @@ describe('app onboarding API key runtime loading', () => {
 
       const backButton = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent?.includes('button-back'))
       backButton!.click()
-      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-retry"]')).not.toBeNull())
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).toBeNull()
 
-      await click(container, '[data-test="app-onboarding-manual-cli-copy"]')
+      // Clicking Retry starts baseline B; resolving B first exposes copy, and late baseline A must not overwrite B's cursor.
+      await click(container, '[data-test="app-onboarding-manual-cli-retry"]')
       await vi.waitFor(() => expect(resolveBaselineB).not.toBeNull())
 
-      // Resolve baseline B first, then resolve stale baseline A later: B's cursor must win.
       resolveBaselineB!({ data: [{ created_at: '2026-12-10T01:00:00.000Z' }], error: null })
-      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+      expect(container.querySelector('[data-test="app-onboarding-manual-cli-error"]')).toBeNull()
 
       resolveBaselineA!({ data: [{ created_at: '2026-12-10T99:00:00.000Z' }], error: null })
       await nextTick()
+
+      await click(container, '[data-test="app-onboarding-manual-cli-copy"]')
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
 
       vi.advanceTimersByTime(3000)
       await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-manual-cli-detected"]')).not.toBeNull())

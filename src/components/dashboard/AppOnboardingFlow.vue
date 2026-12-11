@@ -237,9 +237,10 @@ const manualCliCommandCopied = ref(false)
 const isWaitingForManualCliApp = ref(false)
 const detectedManualCliApp = ref<DetectedManualCliApp | null>(null)
 const isConfirmingManualCliApp = ref(false)
+const manualCliBaselineReady = ref(false)
 const manualCliBaselineSettled = ref(false)
 const manualCliBaselineError = ref(false)
-const hasRequestedManualCliWatch = ref(false)
+const isLoadingManualCliBaseline = ref(false)
 const copyFeedbackTimers = new Map<'cli' | 'builder' | 'ai' | 'manual_cli', ReturnType<typeof setTimeout>>()
 const ignoredManualCliAppIds = new Set<string>()
 let manualCliAppCursor: string | null | undefined
@@ -527,6 +528,10 @@ const showManualCliCard = computed(() =>
   && flowStep.value === 'details'
   && appDetailsStep.value === 'name'
   && (manualSetupUsesBuilder(main.user?.onboarding) || manualCliBaselineSettled.value),
+)
+const canCopyManualCliCommand = computed(() =>
+  Boolean(manualCliCommand.value)
+  && (manualSetupUsesBuilder(main.user?.onboarding) || manualCliBaselineReady.value),
 )
 const detectedManualCliAppLabel = computed(() => {
   const detected = detectedManualCliApp.value
@@ -2604,8 +2609,6 @@ function stopManualCliAppPolling() {
   isWaitingForManualCliApp.value = false
   detectedManualCliApp.value = null
   isConfirmingManualCliApp.value = false
-  hasRequestedManualCliWatch.value = false
-  manualCliBaselineError.value = false
   if (manualCliPollTimer)
     clearInterval(manualCliPollTimer)
   manualCliPollTimer = undefined
@@ -2616,8 +2619,10 @@ function resetManualCliBaseline() {
   manualCliAppCursor = undefined
   manualCliBaselineOrgId = null
   manualCliBaselineInFlightOrgId = null
+  manualCliBaselineReady.value = false
   manualCliBaselineSettled.value = false
   manualCliBaselineError.value = false
+  isLoadingManualCliBaseline.value = false
   ignoredManualCliAppIds.clear()
 }
 
@@ -2627,6 +2632,8 @@ async function preloadManualCliBaseline(orgId: string): Promise<void> {
   if (!orgId || onboardingFlowDisposed || createdApp.value !== null)
     return
   manualCliBaselineInFlightOrgId = orgId
+  isLoadingManualCliBaseline.value = true
+  manualCliBaselineError.value = false
   const requestId = ++manualCliBaselineRequestId
   try {
     const cursor = await newestOrgAppCreatedAt(orgId)
@@ -2634,6 +2641,7 @@ async function preloadManualCliBaseline(orgId: string): Promise<void> {
       return
     manualCliAppCursor = cursor
     manualCliBaselineOrgId = orgId
+    manualCliBaselineReady.value = true
     manualCliBaselineError.value = false
     manualCliBaselineSettled.value = true
   }
@@ -2643,12 +2651,15 @@ async function preloadManualCliBaseline(orgId: string): Promise<void> {
       return
     manualCliAppCursor = undefined
     manualCliBaselineOrgId = orgId
+    manualCliBaselineReady.value = false
     manualCliBaselineError.value = true
     manualCliBaselineSettled.value = true
   }
   finally {
-    if (requestId === manualCliBaselineRequestId)
+    if (requestId === manualCliBaselineRequestId) {
       manualCliBaselineInFlightOrgId = null
+      isLoadingManualCliBaseline.value = false
+    }
   }
 }
 
@@ -2726,50 +2737,33 @@ function dismissDetectedManualCliApp(): void {
     return
   ignoredManualCliAppIds.add(detected.appId)
   detectedManualCliApp.value = null
-  void watchForManualCliApp()
+  watchForManualCliApp()
 }
 
-async function watchForManualCliApp(): Promise<void> {
+function watchForManualCliApp(): void {
   const orgId = currentOrg.value?.gid
-  if (!orgId || isWaitingForManualCliApp.value || createdApp.value !== null || onboardingFlowDisposed)
+  if (
+    !orgId
+    || isWaitingForManualCliApp.value
+    || createdApp.value !== null
+    || onboardingFlowDisposed
+    || !manualCliBaselineReady.value
+    || manualCliAppCursor === undefined
+    || manualCliBaselineOrgId !== orgId
+  ) {
     return
+  }
   const session = ++manualCliWatchSession
-  hasRequestedManualCliWatch.value = true
-  manualCliBaselineError.value = false
   detectedManualCliApp.value = null
   isWaitingForManualCliApp.value = true
-  if (manualCliAppCursor === undefined || manualCliBaselineOrgId !== orgId) {
-    const baselineRequestId = ++manualCliBaselineRequestId
-    try {
-      const cursor = await newestOrgAppCreatedAt(orgId)
-      if (
-        session !== manualCliWatchSession
-        || baselineRequestId !== manualCliBaselineRequestId
-        || onboardingFlowDisposed
-        || createdApp.value !== null
-        || currentOrg.value?.gid !== orgId
-      ) {
-        return
-      }
-      manualCliAppCursor = cursor
-      manualCliBaselineOrgId = orgId
-    }
-    catch (error) {
-      console.warn('Cannot list apps before the CLI adds one', error)
-      if (session === manualCliWatchSession && !onboardingFlowDisposed) {
-        isWaitingForManualCliApp.value = false
-        manualCliBaselineError.value = true
-      }
-      return
-    }
-  }
-  if (session !== manualCliWatchSession || onboardingFlowDisposed || createdApp.value !== null || currentOrg.value?.gid !== orgId)
-    return
   manualCliPollTimer = setInterval(() => void checkForManualCliApp(orgId, session), MANUAL_CLI_POLL_INTERVAL_MS)
 }
 
-function retryManualCliAppWatch(): void {
-  void watchForManualCliApp()
+function retryManualCliBaseline(): void {
+  const orgId = currentOrg.value?.gid
+  if (!orgId || isLoadingManualCliBaseline.value)
+    return
+  void preloadManualCliBaseline(orgId)
 }
 
 async function copyCliCommand() {
@@ -2784,14 +2778,14 @@ async function copyCliCommand() {
 }
 
 async function copyManualCliCommand() {
-  if (!manualCliCommand.value)
+  if (!canCopyManualCliCommand.value)
     return
 
   if (await copyText(manualCliCommand.value)) {
     flashCopiedFeedback('manual_cli', manualCliCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied', 'manual_start', manualSetupUsesBuilder(main.user?.onboarding) ? 'builder' : 'ota')
     if (!manualSetupUsesBuilder(main.user?.onboarding))
-      void watchForManualCliApp()
+      watchForManualCliApp()
   }
 }
 
@@ -3198,8 +3192,16 @@ watch(
 )
 
 watch([flowStep, appDetailsStep], ([step, detailsStep]) => {
-  if (step !== 'details' || detailsStep !== 'name')
+  if (step !== 'details' || detailsStep !== 'name') {
     stopManualCliAppPolling()
+    if (!manualCliBaselineReady.value && manualCliBaselineInFlightOrgId !== null) {
+      manualCliBaselineRequestId += 1
+      manualCliBaselineInFlightOrgId = null
+      isLoadingManualCliBaseline.value = false
+      if (manualCliBaselineSettled.value)
+        manualCliBaselineError.value = true
+    }
+  }
 })
 
 watch(appDetailsStep, () => {
@@ -3640,6 +3642,7 @@ defineExpose({
               </p>
             </div>
             <button
+              v-if="canCopyManualCliCommand"
               type="button"
               class="d-btn group relative h-auto min-h-0 w-full justify-start whitespace-normal rounded-2xl border-0 bg-slate-950 p-5 pr-14 text-left font-normal ring-1 ring-white/10 transition hover:bg-slate-950 hover:ring-white/20"
               data-test="app-onboarding-manual-cli-copy"
@@ -3650,6 +3653,22 @@ defineExpose({
               <IconCheck v-if="manualCliCommandCopied" class="absolute right-4 top-4 h-5 w-5 text-emerald-400" aria-hidden="true" data-test="app-onboarding-manual-cli-copied-icon" />
               <IconCopy v-else class="absolute right-4 top-4 h-5 w-5 text-muted-blue-300 transition group-hover:text-white" aria-hidden="true" data-test="app-onboarding-manual-cli-copy-icon" />
             </button>
+            <output
+              v-if="!canCopyManualCliCommand && manualCliBaselineError"
+              class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200"
+              data-test="app-onboarding-manual-cli-error"
+            >
+              <span>{{ t('app-onboarding-manual-cli-poll-error') }}</span>
+              <button
+                type="button"
+                class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200"
+                :disabled="isLoadingManualCliBaseline"
+                data-test="app-onboarding-manual-cli-retry"
+                @click="retryManualCliBaseline"
+              >
+                {{ t('retry') }}
+              </button>
+            </output>
             <output v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting">
               <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
               {{ t('app-onboarding-manual-cli-waiting') }}
@@ -3684,21 +3703,6 @@ defineExpose({
                   {{ t('app-onboarding-manual-cli-dismiss') }}
                 </button>
               </div>
-            </output>
-            <output
-              v-else-if="hasRequestedManualCliWatch && manualCliBaselineError"
-              class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200"
-              data-test="app-onboarding-manual-cli-error"
-            >
-              <span>{{ t('app-onboarding-manual-cli-poll-error') }}</span>
-              <button
-                type="button"
-                class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200"
-                data-test="app-onboarding-manual-cli-retry"
-                @click="retryManualCliAppWatch"
-              >
-                {{ t('retry') }}
-              </button>
             </output>
           </div>
         </div>
