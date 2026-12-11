@@ -31,6 +31,7 @@ COMMENT ON TABLE "public"."agent_doc_feedback" IS 'Doc feedback from AI agents (
 
 CREATE INDEX "agent_doc_feedback_dedupe_idx" ON "public"."agent_doc_feedback" ("page_path", "message_hash", "last_seen_at" DESC);
 CREATE INDEX "agent_doc_feedback_ip_hash_created_at_idx" ON "public"."agent_doc_feedback" ("ip_hash", "created_at") WHERE "ip_hash" IS NOT NULL;
+CREATE INDEX "agent_doc_feedback_apikey_id_created_at_idx" ON "public"."agent_doc_feedback" ("apikey_id", "created_at") WHERE "apikey_id" IS NOT NULL;
 CREATE INDEX "agent_doc_feedback_created_at_idx" ON "public"."agent_doc_feedback" ("created_at" DESC);
 
 ALTER TABLE "public"."agent_doc_feedback" ENABLE ROW LEVEL SECURITY;

@@ -79,6 +79,18 @@ describe('doc agent feedback helpers', () => {
     expect(scrubbed).toContain('[redacted')
   })
 
+  it.concurrent.each([
+    ['opaque bearer token', 'Authorization: Bearer opaque-demo-value-123', 'opaque-demo-value-123'],
+    ['quoted JSON password', '{"password":"example-secret-1"}', 'example-secret-1'],
+    ['quoted JSON api_key with spaces', '{ "api_key" : "example secret 2" }', 'example secret 2'],
+    ['single quoted token', "token: 'example-secret-3'", 'example-secret-3'],
+    ['plain assignment', 'password=example-secret-4', 'example-secret-4'],
+  ])('scrubs %s', (_label, raw, secret) => {
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain(secret)
+    expect(scrubbed).toContain('[redacted')
+  })
+
   it.concurrent('keeps MCP tool names readable', () => {
     const raw = 'capgo_submit_doc_feedback and capgo_search_docs were unclear'
     expect(scrubDocFeedbackText(raw)).toBe(raw)
@@ -93,8 +105,18 @@ describe('doc agent feedback helpers', () => {
       pagePath: '/docs/live-updates/channels',
       pageUrl: 'https://capgo.app/docs/live-updates/channels#rollout',
     })
+    expect(normalizeDocFeedbackPage('/docs')).toEqual({ pagePath: '/docs', pageUrl: 'https://capgo.app/docs' })
+    expect(() => normalizeDocFeedbackPage('/docs-other')).toThrow('invalid_doc_page_path')
     expect(() => normalizeDocFeedbackPage('https://example.com/docs/x')).toThrow('invalid_doc_page_host')
     expect(() => normalizeDocFeedbackPage('/pricing')).toThrow('invalid_doc_page_path')
+  })
+
+  it.concurrent('drops query strings and unsafe anchors from the stored page URL', () => {
+    const fromQuery = normalizeDocFeedbackPage('/docs/cli/?token=example-secret&email=agent@example.com#install')
+    expect(fromQuery).toEqual({ pagePath: '/docs/cli', pageUrl: 'https://capgo.app/docs/cli#install' })
+    const fromHash = normalizeDocFeedbackPage('https://www.capgo.app/docs/cli#access_token=capgo_00000000-0000-4000-8000-000000000000')
+    expect(fromHash.pageUrl).toBe('https://capgo.app/docs/cli')
+    expect(JSON.stringify(fromHash)).not.toContain('capgo_0000')
   })
 
   it.concurrent('validates MCP payload bounds', () => {
@@ -189,7 +211,10 @@ describe('POST /private/docs/feedback', () => {
 
 describe('POST /private/docs/feedback identity and errors', () => {
   const inserted: unknown[][] = []
+  let recentRowCount = 0
   pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('count(*)'))
+      return { rows: [{ count: String(recentRowCount) }] }
     if (sql.includes('INSERT INTO')) {
       if (String(params[3]).includes('storage boom'))
         throw new Error('connection reset')
@@ -233,6 +258,18 @@ describe('POST /private/docs/feedback identity and errors', () => {
   it('routes storage failures through quickError as a 500', async () => {
     const response = await post({ message: 'storage boom' }, { 'cf-connecting-ip': '198.51.100.2' })
     expect(response.status).toBe(500)
+  })
+
+  it('rejects inserts over the Postgres backstop limit even when the cache admits them', async () => {
+    recentRowCount = 30
+    try {
+      const response = await post({ message: 'backstop note' }, { 'cf-connecting-ip': '198.51.100.4' })
+      expect(response.status).toBe(429)
+      expect(inserted.some(params => params[3] === 'backstop note')).toBe(false)
+    }
+    finally {
+      recentRowCount = 0
+    }
   })
 
   it('rejects non docs pages with a 400', async () => {

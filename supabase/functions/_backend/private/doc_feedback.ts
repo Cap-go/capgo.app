@@ -3,6 +3,7 @@ import type { DocFeedbackInput, DocFeedbackSubmitIdentity } from '../utils/doc_a
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import {
+  DOC_FEEDBACK_RATE_LIMITED,
   docFeedbackInputSchema,
   isDocFeedbackRateLimited,
   submitAgentDocFeedback,
@@ -55,6 +56,8 @@ app.post('/', async (c) => {
       throw simpleError(code, 'page must be a capgo.app/docs URL or path.')
     if (code === 'empty_message')
       throw simpleError(code, 'message is empty after scrubbing.')
+    if (code === DOC_FEEDBACK_RATE_LIMITED)
+      throw simpleRateLimit({ reason: 'doc_feedback_rate_limit' })
     throw quickError(500, 'submit_failed', 'Could not store doc feedback.', {}, error)
   }
   return c.json({ id: ack.id, deduplicated: ack.deduplicated, repeatCount: ack.repeatCount })

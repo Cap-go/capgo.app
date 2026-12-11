@@ -26,10 +26,14 @@ const RATE_LIMIT_KEY_PATH = '/rate-limit/doc-feedback/apikey'
 // Underscores end the match so MCP tool names such as capgo_submit_doc_feedback stay readable.
 const CAPGO_API_KEY = /\bcapgo_[A-Za-z0-9-]{16,}/gi
 const UNKNOWN_IP_BUCKET = 'unknown'
-const BEARER_JWT = /\bBearer\s+[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gi
+// Any bearer credential (opaque tokens too), not only three-segment JWTs.
+const BEARER_TOKEN = /\bBearer\s+[\w.~+/=-]+/gi
 const GENERIC_JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
-const PASSWORD_LIKE = /(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+/gi
+// Plain `password=x` / `token: x` and quoted JSON fields such as `"password": "x"`.
+const PASSWORD_LIKE = /(["']?)(password|passwd|secret|api[_-]?key|token)\1\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi
+// Only plain heading anchors are kept in the stored page URL.
+const SAFE_PAGE_ANCHOR = /^#[\w-]{1,200}$/
 
 export const docFeedbackInputSchema = z.object({
   page: z.string().trim().min(1).max(2048),
@@ -59,10 +63,10 @@ export interface DocFeedbackAck {
 export function scrubDocFeedbackText(value: string): string {
   return value
     .replace(CAPGO_API_KEY, '[redacted-api-key]')
-    .replace(BEARER_JWT, 'Bearer [redacted-token]')
+    .replace(BEARER_TOKEN, 'Bearer [redacted-token]')
     .replace(GENERIC_JWT, '[redacted-jwt]')
     .replace(EMAIL_PATTERN, '[redacted-email]')
-    .replace(PASSWORD_LIKE, '$1 [redacted]')
+    .replace(PASSWORD_LIKE, (_match, quote: string, field: string) => `${quote}${field}${quote}: [redacted]`)
 }
 
 function collapseWhitespace(value: string): string {
@@ -90,12 +94,15 @@ export function normalizeDocFeedbackPage(page: string): { pagePath: string, page
   }
   if (parsed.hostname !== DOC_FEEDBACK_PAGE_HOST && parsed.hostname !== `www.${DOC_FEEDBACK_PAGE_HOST}`)
     throw new Error('invalid_doc_page_host')
-  if (!parsed.pathname.startsWith('/docs'))
-    throw new Error('invalid_doc_page_path')
   let pathname = parsed.pathname.replace(/\/{2,}/g, '/')
   if (pathname.length > 1 && pathname.endsWith('/'))
     pathname = pathname.slice(0, -1)
-  const pageUrl = `${parsed.origin}${pathname}${parsed.search}${parsed.hash}`
+  if (pathname !== '/docs' && !pathname.startsWith('/docs/'))
+    throw new Error('invalid_doc_page_path')
+  // The query string is dropped and only plain anchors are kept, so tokens or emails pasted
+  // into the page URL are never stored.
+  const anchor = SAFE_PAGE_ANCHOR.test(parsed.hash) ? parsed.hash : ''
+  const pageUrl = `https://${DOC_FEEDBACK_PAGE_HOST}${pathname}${anchor}`
   return { pagePath: pathname, pageUrl }
 }
 
@@ -139,6 +146,9 @@ export async function bumpDocFeedbackRateLimit(
   await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds)
   return false
 }
+
+/** Thrown when the authoritative per-identity insert limit in Postgres is reached. */
+export const DOC_FEEDBACK_RATE_LIMITED = 'doc_feedback_rate_limited'
 
 async function clientIpHash(c: Context): Promise<string | null> {
   const ip = getClientIP(c)
@@ -195,6 +205,24 @@ export async function submitAgentDocFeedback(
         )
         return { id: row.id, deduplicated: true, repeatCount }
       }
+      // Authoritative backstop for the cache counter: the cache API is neither atomic nor
+      // guaranteed readable, so new rows per identity are capped under a per-identity lock.
+      const limit = identity.apikeyId !== null ? API_KEY_RATE_LIMIT : IP_RATE_LIMIT
+      const identityFilter = identity.apikeyId !== null
+        ? { lockKey: `apikey:${identity.apikeyId}`, where: '"apikey_id" = $2', params: [identity.apikeyId] }
+        : ipHash
+          ? { lockKey: `ip:${ipHash}`, where: '"apikey_id" IS NULL AND "ip_hash" = $2', params: [ipHash] }
+          : { lockKey: `ip:${UNKNOWN_IP_BUCKET}`, where: '"apikey_id" IS NULL AND "ip_hash" IS NULL', params: [] }
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent_doc_feedback_rl:${identityFilter.lockKey}`])
+      const recent = await tx.query<{ count: number | string }>(
+        `SELECT count(*) AS "count"
+         FROM "public"."agent_doc_feedback"
+         WHERE "created_at" > now() - make_interval(secs => $1)
+           AND ${identityFilter.where}`,
+        [limit.ttlSeconds, ...identityFilter.params],
+      )
+      if (Number(recent.rows[0]?.count ?? 0) >= limit.max)
+        throw new Error(DOC_FEEDBACK_RATE_LIMITED)
       const inserted = await tx.query<{ id: string }>(
         `INSERT INTO "public"."agent_doc_feedback" (
           "page_path", "page_url", "kind", "message", "message_hash", "context",

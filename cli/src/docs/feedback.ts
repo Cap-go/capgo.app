@@ -3,7 +3,7 @@ import { log } from '@clack/prompts'
 import pack from '../../package.json'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { docFeedbackOptionsSchema } from '../schemas/docs'
-import { findSavedKeySilent, formatError, getRemoteConfig } from '../utils'
+import { findSavedKeySilent, formatError, getRemoteConfig, isCapgoCloudApiHost, normalizeCapgoApiHost } from '../utils'
 
 export type DocFeedbackCliOptions = DocFeedbackOptions
 
@@ -21,10 +21,12 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions): Promis
     const message = parsed.error.issues.map(issue => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ')
     return { ok: false, data: { id: '', error: 'invalid_input', message }, status: 400 }
   }
-  const { apikey: optionKey, apiHost, json: _json, ...payload } = parsed.data
-  const config = await getRemoteConfig(true, undefined, optionKey)
-  const host = apiHost ?? config.hostApi
-  const apikey = optionKey || findSavedKeySilent()
+  const { apikey: explicitKey, apiHost, json: _json, ...payload } = parsed.data
+  const config = await getRemoteConfig(true, undefined, explicitKey)
+  const host = apiHost ? normalizeCapgoApiHost(apiHost) : config.hostApi
+  // Project config (`localApi`) is untrusted: the saved key only goes to Capgo cloud or to a
+  // host the user passed with --api-host. An explicit --apikey is sent to the resolved host.
+  const apikey = explicitKey || (apiHost || isCapgoCloudApiHost(host) ? findSavedKeySilent() : undefined)
   const body = { ...payload, cliVersion: payload.cliVersion ?? pack.version }
   const response = await fetch(`${host.replace(/\/+$/, '')}/private/docs/feedback`, {
     method: 'POST',

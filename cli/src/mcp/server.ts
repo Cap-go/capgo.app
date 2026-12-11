@@ -931,7 +931,6 @@ function createMcpServer(era: ProtocolEra): McpServer {
       const result = await postDocFeedbackApi({
         ...input,
         cliVersion: input.cliVersion ?? pack.version,
-        apikey: findSavedKeySilent(),
       })
       if (!result.ok) {
         return {
