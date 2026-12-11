@@ -1,6 +1,7 @@
 import type { ConsoleClient } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import type { OnboardingAppDraft } from '~/utils/onboardingAppDraft'
+import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
 import {
   createOnboardingAppWithFallbackIds,
 } from '~/utils/onboardingAppCreateHelpers'
@@ -38,14 +39,10 @@ async function uploadIconFromDraft(
   try {
     let blob: Blob
     if (iconSource.startsWith('data:')) {
-      const [header, payload = ''] = iconSource.split(',', 2)
-      const contentType = /^data:([^;]+)/.exec(header)?.[1] ?? 'image/png'
-      if (!payload)
+      const decoded = decodeImageDataUrlToBlob(iconSource)
+      if (!decoded)
         return
-
-      const binary = atob(payload)
-      const bytes = Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
-      blob = new Blob([bytes], { type: contentType })
+      blob = decoded
     }
     else {
       if (!isSafeImageFetchUrl(iconSource))

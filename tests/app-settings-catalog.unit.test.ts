@@ -11,20 +11,29 @@ import { invokeCapgoApi } from '../src/services/capgoApi'
 import { useDashboardAppsStore } from '../src/stores/dashboardApps'
 
 const mocks = vi.hoisted(() => ({
+  createSignedImageUrl: vi.fn(async () => 'https://signed.example.com/icon.png'),
   deleteApp: vi.fn(),
   openDialog: vi.fn(),
   rpc: vi.fn(),
   push: vi.fn(),
   fetchOrganizations: vi.fn(),
+  updateApp: vi.fn(async (..._args: unknown[]) => ({ error: null })),
+  uploadStorage: vi.fn(async (..._args: unknown[]) => ({ error: null })),
   apps: [{ app_id: 'com.example.deleting', name: 'Example' }],
 }))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({
     rpc: (...args: unknown[]) => mocks.rpc(...args),
-    storage: { from: () => ({ remove: async () => ({ error: null }) }) },
+    storage: {
+      from: () => ({
+        remove: async () => ({ error: null }),
+        upload: (...args: unknown[]) => mocks.uploadStorage(...args),
+      }),
+    },
     from: () => ({
       delete: () => ({ eq: () => mocks.deleteApp() }),
       select: () => ({ eq: () => ({ order: () => ({ range: async () => ({ data: mocks.apps, error: null }) }) }) }),
+      update: (payload: unknown) => ({ eq: (...args: unknown[]) => mocks.updateApp(payload, ...args) }),
     }),
   }),
 }))
@@ -43,7 +52,7 @@ vi.mock('~/services/permissions', () => ({
   checkPermissionsBatch: async (requests: unknown[]) => requests.map(() => true),
 }))
 vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: vi.fn() }))
-vi.mock('~/services/storage', () => ({ createSignedImageUrl: vi.fn(), getImmediateImageUrl: vi.fn() }))
+vi.mock('~/services/storage', () => ({ createSignedImageUrl: mocks.createSignedImageUrl, getImmediateImageUrl: vi.fn() }))
 
 let mounted: App | undefined
 
@@ -139,5 +148,47 @@ describe('app settings catalog invalidation', () => {
     expect(mocks.rpc).toHaveBeenCalledWith('transfer_app', { p_app_id: 'com.example.deleting', p_new_org_id: 'org-target' })
     expect(invokeCapgoApi).toHaveBeenCalledWith(expect.stringMatching(/^private\/simulator\/\?app_id=/), expect.objectContaining({ method: 'GET' }))
     expect(vi.mocked(invokeCapgoApi).mock.invocationCallOrder[0]).toBeLessThan(mocks.rpc.mock.invocationCallOrder[0]!)
+  })
+
+  it('imports an inline store icon data URL without calling fetch', async () => {
+    const { settings } = await mountSettings()
+    assert('appRef' in settings && 'importIconFromStore' in settings && typeof settings.importIconFromStore === 'function')
+    settings.appRef = {
+      app_id: 'com.example.deleting',
+      name: 'Example',
+      icon_url: null,
+      ios_store_url: 'https://apps.apple.com/us/app/example/id123456789',
+      android_store_url: null,
+      owner_org: { id: 'org-example', name: 'Example Org' },
+    }
+    await nextTick()
+    await vi.waitFor(() => expect('canUpdateSettings' in settings && settings.canUpdateSettings).toBe(true))
+
+    const fetchMock = vi.fn(() => {
+      throw new Error('CSP blocked fetch(data:...)')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(invokeCapgoApi).mockResolvedValueOnce({
+      data: {
+        icon_data_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        icon_url: 'https://is1-ssl.mzstatic.com/image/thumb/example/icon.png',
+      },
+      error: null,
+    })
+
+    await settings.importIconFromStore()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mocks.uploadStorage).toHaveBeenCalledWith(
+      'org/org-example/com.example.deleting/icon',
+      expect.any(Blob),
+      expect.objectContaining({ contentType: 'image/png', upsert: true }),
+    )
+    expect(mocks.updateApp).toHaveBeenCalledWith(
+      { icon_url: 'org/org-example/com.example.deleting/icon' },
+      'app_id',
+      'com.example.deleting',
+    )
+    expect(settings.appRef).toMatchObject({ icon_url: 'https://signed.example.com/icon.png' })
   })
 })

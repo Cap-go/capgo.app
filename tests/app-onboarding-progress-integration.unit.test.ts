@@ -3,7 +3,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import AppOnboardingFlow from '../src/components/dashboard/AppOnboardingFlow.vue'
+import { invokeCapgoApi } from '../src/services/capgoApi'
 import { sendOnboardingEvent } from '../src/services/onboardingTracking'
+import { clearOnboardingAppDraft } from '../src/utils/onboardingAppDraft'
 
 const writerMocks = vi.hoisted(() => ({
   abTestAssignments: {} as Record<string, unknown>,
@@ -44,6 +46,7 @@ const writerMocks = vi.hoisted(() => ({
     replace: vi.fn(async () => undefined),
   },
   sendOnboardingEvent: vi.fn(),
+  storageUpload: vi.fn(async (..._args: unknown[]) => ({ error: null })),
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -91,14 +94,17 @@ vi.mock('~/services/console', () => ({
     return {
       from: (table: string) => {
         const query = {
-          update: (payload: { onboarding: unknown }) => ({
-            eq: (userId: string) => ({
-              filter: (_column: string, _operator: string, expected: string) => ({
-                select: () => ({ maybeSingle: () => writerMocks.replaceUserOnboardingIfUnchanged(userId, JSON.parse(expected), payload.onboarding) }),
-              }),
-            }),
+          update: (payload: Record<string, unknown>) => ({
+            eq: (columnOrUserId: string, expectedValue?: unknown) => table === 'apps'
+              ? Promise.resolve({ data: null, error: null })
+              : ({
+                  filter: (_column: string, _operator: string, expected: string) => ({
+                    select: () => ({ maybeSingle: () => writerMocks.replaceUserOnboardingIfUnchanged(columnOrUserId, JSON.parse(expected), payload.onboarding) }),
+                  }),
+                }),
           }),
           eq: () => query,
+          limit: () => Promise.resolve({ data: [], error: null }),
           maybeSingle: writerMocks.refreshUser,
           select: () => query,
           single: table === 'apps' ? writerMocks.loadApp : vi.fn(),
@@ -106,6 +112,11 @@ vi.mock('~/services/console', () => ({
         return query
       },
       rpc: vi.fn(async () => ({ data: null, error: null })),
+      storage: {
+        from: () => ({
+          upload: (...args: unknown[]) => writerMocks.storageUpload(...args),
+        }),
+      },
     }
   },
 }))
@@ -1063,6 +1074,274 @@ describe('app onboarding progress analytics integration', () => {
       container.remove()
       HTMLDialogElement.prototype.showModal = showModalOriginal
       HTMLDialogElement.prototype.close = closeOriginal
+      writerMocks.main.user = previousUser
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.organization.currentOrganization = previousOrganization
+      writerMocks.abTestAssignments = previousAssignments
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it.each([
+    ['showChecklist revisit', true, {
+      profile_completed_at: '2026-10-20T10:00:00.000Z',
+      app_id: 'com.example.todo-channel',
+      final_step: 'setup',
+      flow: 'existing_org',
+      setup_stage: 'cli',
+      status: 'in_progress',
+      step: 'setup',
+      updated_at: '2026-09-21T00:00:00.000Z',
+    }],
+    ['completed onboarding user', false, {
+      profile_completed_at: '2026-10-20T10:00:00.000Z',
+      app_id: 'com.example.todo-channel',
+      completed_at: '2026-10-21T00:00:00.000Z',
+      final_step: 'setup',
+      flow: 'existing_org',
+      setup_stage: 'cli',
+      status: 'completed',
+      step: 'setup',
+      updated_at: '2026-10-21T00:00:00.000Z',
+    }],
+  ] as const)('still emits todo_list channel dialog telemetry on %s when progressTracker is null without emitting step views', async (_label, showChecklist, savedOnboarding) => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const previousOrganization = writerMocks.organization.currentOrganization
+    const previousAssignments = writerMocks.abTestAssignments
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const showModalOriginal = HTMLDialogElement.prototype.showModal
+    const closeOriginal = HTMLDialogElement.prototype.close
+    HTMLDialogElement.prototype.showModal = function showModalMock() {
+      this.setAttribute('open', '')
+    }
+    HTMLDialogElement.prototype.close = function closeMock() {
+      this.removeAttribute('open')
+    }
+
+    writerMocks.abTestAssignments = {}
+    writerMocks.route.query = {}
+    writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
+    writerMocks.main.user = {
+      id: 'user-channel-standalone',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: savedOnboarding,
+    }
+    writerMocks.loadApp.mockReset()
+    writerMocks.loadApp.mockResolvedValue({
+      data: {
+        android_store_url: null,
+        app_id: 'com.example.todo-channel',
+        existing_app: true,
+        icon_url: null,
+        ios_store_url: null,
+        name: 'Todo Channel App',
+        need_onboarding: true,
+        onboarding: { setup: { todo_list_version: 3, steps: {} } },
+        owner_org: 'test-org',
+      },
+      error: null,
+    })
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset()
+    writerMocks.replaceUserOnboardingIfUnchanged.mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
+      data: { ...writerMocks.main.user, onboarding },
+      error: null,
+    }))
+    writerMocks.sendOnboardingEvent.mockClear()
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn(() => ({ matches: false })) })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(AppOnboardingFlow, {
+      onboarding: true,
+      preOrg: false,
+      setupAppId: 'com.example.todo-channel',
+      showChecklist,
+    })
+    app.config.warnHandler = () => undefined
+
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-cli-step-add_channel"] button')).not.toBeNull())
+      container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-cli-step-add_channel"] button')!.click()
+      await nextTick()
+      await vi.waitFor(() => expect(container.querySelector('[data-test="setup-checklist-create-channel"]')).not.toBeNull())
+      container.querySelector<HTMLButtonElement>('[data-test="setup-checklist-create-channel"]')!.click()
+      await vi.waitFor(() => expect(document.body.querySelector('[data-test="resumed-channel-create"]')).not.toBeNull())
+      document.body.querySelector<HTMLButtonElement>('[data-test="resumed-channel-create"]')!.click()
+      await nextTick()
+
+      const channelCalls = writerMocks.sendOnboardingEvent.mock.calls.filter(([event]) => event.startsWith('onboarding_channel_'))
+      expect(channelCalls.map(([event]) => event)).toEqual([
+        'onboarding_channel_flow_opened',
+        'onboarding_channel_stage_continued',
+        'onboarding_channel_flow_closed',
+      ])
+      for (const [, properties] of channelCalls) {
+        expect(properties).toMatchObject({
+          channel_flow_origin: 'todo_list',
+          step: 'setup',
+          app_id: 'com.example.todo-channel',
+        })
+      }
+      expect(writerMocks.sendOnboardingEvent.mock.calls.some(([event]) => event === 'onboarding_step_viewed')).toBe(false)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      HTMLDialogElement.prototype.showModal = showModalOriginal
+      HTMLDialogElement.prototype.close = closeOriginal
+      writerMocks.main.user = previousUser
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.organization.currentOrganization = previousOrganization
+      writerMocks.abTestAssignments = previousAssignments
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('emits existing_org app-id/creation telemetry and uploads inline store icons without fetch when onboarding is completed', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const previousOrganization = writerMocks.organization.currentOrganization
+    const previousAssignments = writerMocks.abTestAssignments
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const fetchMock = vi.fn(() => {
+      throw new Error('CSP blocked fetch(data:...)')
+    })
+
+    const draftUserId = 'user-existing-org-telemetry'
+    writerMocks.abTestAssignments = {}
+    writerMocks.route.query = { mode: 'manual', appIdConflict: '1' }
+    writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
+    writerMocks.main.user = {
+      id: draftUserId,
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        profile_completed_at: '2026-10-20T10:00:00.000Z',
+        completed_at: '2026-10-21T00:00:00.000Z',
+        flow: 'pre_org',
+        status: 'completed',
+        step: 'setup',
+        updated_at: '2026-10-21T00:00:00.000Z',
+      },
+    }
+    window.sessionStorage.setItem(`capgo:onboarding-app-draft:${draftUserId}`, JSON.stringify({
+      appName: 'Second App',
+      appId: 'com.acme.taken',
+      existingApp: true,
+      existingAppSetup: 'manual',
+      storeUrl: '',
+      importedStoreAppId: '',
+      iosStoreUrl: null,
+      androidStoreUrl: null,
+      iconDataUrl: null,
+      storeIconDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      storeScreenshotUrl: null,
+    }))
+    writerMocks.loadApp.mockReset()
+    writerMocks.loadApp.mockResolvedValue({
+      data: {
+        android_store_url: null,
+        app_id: 'com.acme.taken.app',
+        existing_app: true,
+        icon_url: 'org/test-org/com.acme.taken.app/icon',
+        ios_store_url: null,
+        name: 'Second App',
+        need_onboarding: true,
+        onboarding: { setup: { todo_list_version: 3, steps: {} } },
+        owner_org: 'test-org',
+      },
+      error: null,
+    })
+    writerMocks.storageUpload.mockClear()
+    writerMocks.sendOnboardingEvent.mockClear()
+    vi.stubGlobal('fetch', fetchMock)
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn(() => ({ matches: false })) })
+
+    const apiMock = vi.mocked(invokeCapgoApi)
+    apiMock.mockImplementation(async (path: string) => {
+      if (path === 'app') {
+        return {
+          data: {
+            android_store_url: null,
+            app_id: 'com.acme.taken.app',
+            existing_app: true,
+            icon_url: null,
+            ios_store_url: null,
+            name: 'Second App',
+            need_onboarding: true,
+            onboarding: { setup: { todo_list_version: 3, steps: {} } },
+            owner_org: 'test-org',
+          },
+          error: null,
+        }
+      }
+      return { data: { assignments: writerMocks.abTestAssignments }, error: null }
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(AppOnboardingFlow, { onboarding: false, preOrg: false })
+    app.config.warnHandler = () => undefined
+
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(container.querySelector('output[for="app-onboarding-app-id"]')).not.toBeNull())
+
+      const suggestionButton = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('com.acme.taken.app'))
+      expect(suggestionButton).toBeDefined()
+      suggestionButton!.click()
+      await nextTick()
+
+      container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-continue"]')!.click()
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-continue"]')!.click()
+
+      await vi.waitFor(() => expect(writerMocks.storageUpload).toHaveBeenCalledOnce())
+      await vi.waitFor(() => expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_app_creation_succeeded', expect.anything()))
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(writerMocks.storageUpload).toHaveBeenCalledWith(
+        'org/test-org/com.acme.taken.app/icon',
+        expect.any(File),
+        expect.objectContaining({ contentType: 'image/png', upsert: true }),
+      )
+      expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_app_id_suggestion_selected', expect.objectContaining({
+        flow: 'existing_org',
+        app_id_source: 'manual',
+      }))
+      expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_app_creation_started', expect.objectContaining({
+        flow: 'existing_org',
+        app_id_source: 'manual',
+        icon_source: 'store',
+      }))
+      expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_app_icon_uploaded', expect.objectContaining({
+        flow: 'existing_org',
+        icon_source: 'store',
+      }))
+      expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_app_creation_succeeded', expect.objectContaining({
+        flow: 'existing_org',
+        app_id_source: 'manual',
+        icon_source: 'store',
+      }))
+      expect(writerMocks.sendOnboardingEvent.mock.calls.some(([event]) => event === 'onboarding_step_viewed')).toBe(false)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      clearOnboardingAppDraft(draftUserId)
+      apiMock.mockImplementation(async () => ({ data: { assignments: writerMocks.abTestAssignments }, error: null }))
+      vi.unstubAllGlobals()
       writerMocks.main.user = previousUser
       writerMocks.route.query = previousRouteQuery
       writerMocks.organization.currentOrganization = previousOrganization
