@@ -102,6 +102,7 @@ interface CredentialSectionSpec {
 
 const IOS_CERT_GENERATOR_URL = 'https://capgo.app/tools/ios-certificate-generator/'
 const CREDENTIALS_DOCS_URL = 'https://capgo.app/docs/cli/cloud-build/credentials/'
+const UNSIGNED_IOS_COMMAND = 'npx @capgo/cli build request --platform ios --ios-distribution unsigned --install'
 const ENV_VAR_EXAMPLES = ['BUILD_CERTIFICATE_BASE64', 'CAPGO_IOS_PROVISIONING_MAP', 'APPLE_KEY_CONTENT', 'ANDROID_KEYSTORE_FILE'] as const
 
 const platform = ref<Platform>('ios')
@@ -680,7 +681,11 @@ watch(() => props.appId, init)
             {{ t('signing-guide-accounts-title') }}
           </dt>
           <dd>
-            {{ t('signing-guide-accounts-body') }}
+            <i18n-t keypath="signing-guide-accounts-body" tag="span">
+              <template #unsignedCommand>
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">{{ UNSIGNED_IOS_COMMAND }}</code>
+              </template>
+            </i18n-t>
           </dd>
         </div>
       </dl>
@@ -701,9 +706,17 @@ watch(() => props.appId, init)
               class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-5 text-slate-600 dark:border-white/10 dark:bg-slate-800/70 dark:text-slate-300"
               :data-test="platform === 'ios' ? 'signing-ios-notice' : 'signing-android-notice'"
             >
-              <i18n-t :keypath="platform === 'ios' ? 'signing-ios-account-note' : 'signing-android-account-note'" tag="p">
+              <i18n-t v-if="platform === 'ios'" keypath="signing-ios-account-note" tag="p">
                 <template #tool>
-                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">{{ platform === 'ios' ? 'capgo_setup_ios_signing' : 'capgo_setup_android_signing' }}</code>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">capgo_setup_ios_signing</code>
+                </template>
+                <template #unsignedCommand>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">{{ UNSIGNED_IOS_COMMAND }}</code>
+                </template>
+              </i18n-t>
+              <i18n-t v-else keypath="signing-android-account-note" tag="p">
+                <template #tool>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">capgo_setup_android_signing</code>
                 </template>
               </i18n-t>
             </div>
