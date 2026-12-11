@@ -2772,6 +2772,15 @@ async function checkForManualCliApp(orgId: string, session: number): Promise<voi
   }
 }
 
+function restoreDetectedManualCliPrompt(detected: DetectedManualCliApp): void {
+  if (!onboardingFlowDisposed) {
+    onboardingProgressPersistence.resume()
+    schedulePersistOnboardingProgress()
+  }
+  detectedManualCliApp.value = detected
+  isConfirmingManualCliApp.value = false
+}
+
 async function confirmDetectedManualCliApp(): Promise<void> {
   const detected = detectedManualCliApp.value
   const orgId = currentOrg.value?.gid
@@ -2810,10 +2819,7 @@ async function confirmDetectedManualCliApp(): Promise<void> {
       },
     })
     if (failure) {
-      if (!onboardingFlowDisposed)
-        onboardingProgressPersistence.resume()
-      detectedManualCliApp.value = detected
-      isConfirmingManualCliApp.value = false
+      restoreDetectedManualCliPrompt(detected)
       return
     }
     onboardingProgressPersistence.abort()
@@ -2825,10 +2831,7 @@ async function confirmDetectedManualCliApp(): Promise<void> {
     sendOnboardingEvent('onboarding_manual_cli_app_detected', { org_id: orgId, app_id: detected.appId })
   }
   catch (error) {
-    if (!onboardingFlowDisposed)
-      onboardingProgressPersistence.resume()
-    detectedManualCliApp.value = detected
-    isConfirmingManualCliApp.value = false
+    restoreDetectedManualCliPrompt(detected)
     throw error
   }
 }

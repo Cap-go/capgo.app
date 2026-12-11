@@ -1168,6 +1168,12 @@ describe('app onboarding API key runtime loading', () => {
     vi.advanceTimersByTime(3000)
     await vi.waitFor(() => expect(flow1.container.querySelector('[data-test="app-onboarding-manual-cli-open"]')).not.toBeNull())
 
+    // Edit within the 500ms autosave debounce immediately before confirming handoff.
+    nameInput.value = 'Edited Right Before Confirm'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    runtimeMocks.persistence.persist.mockClear()
+
     await click(flow1.container, '[data-test="app-onboarding-manual-cli-open"]')
     await vi.waitFor(() => expect(resolveNavigation).not.toBeNull())
 
@@ -1180,11 +1186,29 @@ describe('app onboarding API key runtime loading', () => {
     expect(runtimeMocks.persistence.suspend).toHaveBeenCalledTimes(1)
     expect(runtimeMocks.persistence.abort).not.toHaveBeenCalled()
 
-    // Failed navigation restores confirmation UI, re-enables Continue, and resumes draft persistence.
+    // Failed navigation restores confirmation UI, re-enables Continue, and reschedules draft persistence without another edit.
     resolveNavigation!({ type: 4 })
     await vi.waitFor(() => expect(element<HTMLButtonElement>(flow1.container, '[data-test="app-onboarding-continue"]').disabled).toBe(false))
     expect(runtimeMocks.persistence.resume).toHaveBeenCalledTimes(1)
     expect(runtimeMocks.persistence.abort).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(600)
+    await vi.waitFor(() => expect(runtimeMocks.persistence.persist).toHaveBeenCalledTimes(1))
+
+    // Navigation exception also resumes and reschedules draft persistence without another edit.
+    const caughtErrors: unknown[] = []
+    flow1.app.config.errorHandler = (err) => {
+      caughtErrors.push(err)
+    }
+    runtimeMocks.persistence.persist.mockClear()
+    runtimeMocks.router.push.mockRejectedValueOnce(new Error('navigation crashed'))
+    await click(flow1.container, '[data-test="app-onboarding-manual-cli-open"]')
+    await vi.waitFor(() => expect(caughtErrors).toHaveLength(1))
+    await vi.waitFor(() => expect(element<HTMLButtonElement>(flow1.container, '[data-test="app-onboarding-continue"]').disabled).toBe(false))
+    expect(runtimeMocks.persistence.resume).toHaveBeenCalledTimes(2)
+    expect(runtimeMocks.persistence.abort).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(600)
+    await vi.waitFor(() => expect(runtimeMocks.persistence.persist).toHaveBeenCalledTimes(1))
+    flow1.app.config.errorHandler = undefined
 
     runtimeMocks.persistence.persist.mockClear()
     await click(flow1.container, '[data-test="app-onboarding-manual-cli-dismiss"]')
