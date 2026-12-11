@@ -99,6 +99,21 @@ export function matchesAnalyticsEngineSearch(values: readonly (string | null | u
   return false
 }
 
+function resolveNextCandidateCursor<T>(
+  rawRows: readonly T[],
+  candidatePageSize: number,
+  currentCursor: string | undefined,
+  getCursor: (row: T, pageIndex: number) => string | undefined,
+  pageIndex: number,
+): string | null {
+  if (rawRows.length < candidatePageSize)
+    return null
+  const nextCursor = getCursor(rawRows.at(-1)!, pageIndex)
+  if (!nextCursor || nextCursor === currentCursor)
+    return null
+  return nextCursor
+}
+
 export async function collectExactAnalyticsEngineSearchPage<T>(options: {
   search: string
   getFields: (row: T) => readonly (string | null | undefined)[]
@@ -121,21 +136,16 @@ export async function collectExactAnalyticsEngineSearchPage<T>(options: {
 
   for (let page = 0; page < maxPages; page++) {
     const rawRows = await options.fetchPage(cursor, page)
-    for (const row of rawRows) {
-      if (!matchesAnalyticsEngineSearch(options.getFields(row), searchLower))
-        continue
-      if (skipped < targetOffset) {
-        skipped++
-        continue
-      }
-      collected.push(row)
-      if (collected.length >= targetCount)
-        return collected
-    }
-    if (rawRows.length < options.candidatePageSize)
-      break
-    const nextCursor = options.getCursor(rawRows.at(-1)!, page)
-    if (!nextCursor || nextCursor === cursor)
+    const matched = rawRows.filter(row => matchesAnalyticsEngineSearch(options.getFields(row), searchLower))
+    const toSkip = Math.min(matched.length, targetOffset - skipped)
+    skipped += toSkip
+    const remaining = targetCount - collected.length
+    if (toSkip < matched.length)
+      collected.push(...matched.slice(toSkip, toSkip + remaining))
+    if (collected.length >= targetCount)
+      return collected
+    const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, cursor, options.getCursor, page)
+    if (!nextCursor)
       break
     cursor = nextCursor
   }
@@ -158,14 +168,9 @@ export async function countExactAnalyticsEngineSearchMatches<T>(options: {
 
   for (let page = 0; page < maxPages; page++) {
     const rawRows = await options.fetchPage(cursor, page)
-    for (const row of rawRows) {
-      if (matchesAnalyticsEngineSearch(options.getFields(row), searchLower))
-        total++
-    }
-    if (rawRows.length < options.candidatePageSize)
-      break
-    const nextCursor = options.getCursor(rawRows.at(-1)!, page)
-    if (!nextCursor || nextCursor === cursor)
+    total += rawRows.filter(row => matchesAnalyticsEngineSearch(options.getFields(row), searchLower)).length
+    const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, cursor, options.getCursor, page)
+    if (!nextCursor)
       break
     cursor = nextCursor
   }
