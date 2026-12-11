@@ -141,10 +141,10 @@ Publishing to the registry stays manual, because it needs the domain key for `ca
 
 ```bash
 mcp-publisher validate server.json
-# KEY_PEM is the Ed25519 private key (PEM) that matches the MCPv1 record served at https://capgo.app/.well-known/mcp-registry-auth
+# KEY_PEM is the path to the Ed25519 private key PEM file that matches the MCPv1 record served at https://capgo.app/.well-known/mcp-registry-auth
 MCP_PRIVATE_KEY="$(openssl pkey -in "$KEY_PEM" -noout -text | sed -n '/priv:/,/pub:/p' | sed '1d;$d' | tr -d ' :\n')" \
-  mcp-publisher login http --domain capgo.app
-mcp-publisher publish
+  mcp-publisher login http --domain capgo.app \
+  && mcp-publisher publish
 ```
 
 `mcp-publisher login` reads the signing key only from `MCP_PRIVATE_KEY`, `--private-key-file` (hex) or `--private-key`. Prefer the environment variable or the file, because `--private-key` exposes the key in process arguments. Never commit the key.
