@@ -10,9 +10,10 @@ import {
   buildAuthEmailTemplateDetails,
 } from '../../../supabase/functions/_backend/utils/auth_email.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../../../supabase/functions/_backend/utils/hono.ts'
+import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
 import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
 import { isAuthEmailAction, renderAuthEmail, selectAuthEmailTemplate } from '../email_templates/index.ts'
-import { isEmailDeliveryConfigured, sendCloudflareEmail } from '../email_templates/send.ts'
+import { isEmailDeliveryConfigured, isRecipientSuppressedError, sendCloudflareEmail } from '../email_templates/send.ts'
 import { startOrgInvitationBentoFlow, syncOrgInvitationBentoField } from './org_invitation_bento.ts'
 import { sendOrgInvitationEmail } from './org_invitation_email.ts'
 
@@ -42,7 +43,7 @@ async function handleOrgInvitationEmail(c: Context<MiddlewareKeyVariables>, payl
     // Bento enrollment is at least once: acceptance followed by a lost
     // response or failed marker commit can start a duplicate reminder flow.
     const delivery = sendOrgInvitationEmail(c, invitationId.data)
-      .then(() => startOrgInvitationBentoFlow(c, invitationId.data))
+      .then(shouldEnrollBento => shouldEnrollBento ? startOrgInvitationBentoFlow(c, invitationId.data) : undefined)
     // Finish recording acceptance even if the queue's HTTP client times out.
     if (getRuntimeKey() === 'workerd')
       c.executionCtx.waitUntil(delivery.catch(() => {}))
@@ -56,21 +57,62 @@ async function handleOrgInvitationEmail(c: Context<MiddlewareKeyVariables>, payl
   return c.json(BRES)
 }
 
+async function handleInvoiceEmail(c: Context<MiddlewareKeyVariables>, payload: unknown) {
+  const id = z.uuid().safeParse(payload)
+  if (!id.success)
+    throw simpleError('invalid_payload', 'Invalid invoice email payload')
+  const delivery = sendInvoiceEmail(c, id.data)
+  if (getRuntimeKey() === 'workerd')
+    c.executionCtx.waitUntil(delivery.catch(() => {}))
+  await delivery
+  return c.json(BRES)
+}
+
+async function deliverAuthEmail(
+  c: Context<MiddlewareKeyVariables>,
+  email: string,
+  action: string,
+  content: ReturnType<typeof renderAuthEmail>,
+) {
+  try {
+    await sendCloudflareEmail(c, email, content, {
+      email_action_type: action,
+    })
+  }
+  catch (error) {
+    if (isRecipientSuppressedError(error)) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'auth email skipped: recipient suppressed by Cloudflare',
+        email_action_type: action,
+      })
+      return
+    }
+    quickError(500, 'cloudflare_auth_email_delivery_failed', 'Cloudflare auth email delivery failed', {
+      email_action_type: action,
+    }, error)
+  }
+}
+
+async function deliverAuthEmails(
+  c: Context<MiddlewareKeyVariables>,
+  messages: Array<{ email: string, action: string, content: ReturnType<typeof renderAuthEmail> }>,
+) {
+  const results = await Promise.allSettled(
+    messages.map(({ email, action, content }) => deliverAuthEmail(c, email, action, content)),
+  )
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+  if (failed)
+    throw failed.reason
+}
+
 app.post('/', middlewareAPISecret, async (c) => {
   const body = await parseBody<GoTrueSendEmailEvent & { invoice_delivery_id?: unknown, org_invitation_id?: unknown, org_invitation_bento_sync?: unknown }>(c)
   if (body && typeof body === 'object' && Object.hasOwn(body, 'org_invitation_bento_sync'))
     return handleOrgInvitationBentoSync(c, body.org_invitation_bento_sync)
 
-  if (body && typeof body === 'object' && Object.hasOwn(body, 'invoice_delivery_id')) {
-    const id = z.uuid().safeParse(body.invoice_delivery_id)
-    if (!id.success)
-      throw simpleError('invalid_payload', 'Invalid invoice email payload')
-    const delivery = sendInvoiceEmail(c, id.data)
-    if (getRuntimeKey() === 'workerd')
-      c.executionCtx.waitUntil(delivery.catch(() => {}))
-    await delivery
-    return c.json(BRES)
-  }
+  if (body && typeof body === 'object' && Object.hasOwn(body, 'invoice_delivery_id'))
+    return handleInvoiceEmail(c, body.invoice_delivery_id)
 
   if (!isEmailDeliveryConfigured(c))
     quickError(500, 'cloudflare_email_unavailable', 'No email delivery configured: bind AUTH_EMAIL or set SMTP_HOST')
@@ -105,18 +147,7 @@ app.post('/', middlewareAPISecret, async (c) => {
     return { email, action: payload.email_action_type, content }
   })
 
-  for (const { email, action, content } of messages) {
-    try {
-      await sendCloudflareEmail(c, email, content, {
-        email_action_type: action,
-      })
-    }
-    catch (error) {
-      quickError(500, 'cloudflare_auth_email_delivery_failed', 'Cloudflare auth email delivery failed', {
-        email_action_type: action,
-      }, error)
-    }
-  }
+  await deliverAuthEmails(c, messages)
 
   return c.json(BRES)
 })
