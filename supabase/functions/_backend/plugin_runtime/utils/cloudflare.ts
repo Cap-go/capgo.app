@@ -1351,6 +1351,7 @@ LIMIT ${queryLimit}${offsetClause}`
       ? await collectExactAnalyticsEngineSearchPage<StatRowCF>({
           search: params.search!,
           getFields: row => (hasDeviceIds ? [row.action, row.version_name, row.metadata] : [row.device_id, row.action, row.version_name, row.metadata]),
+          getRowKey: row => JSON.stringify([row.app_id, formatDateCF(row.created_at), row.action, row.device_id, row.version_name, row.metadata]),
           limit,
           candidatePageSize,
           getCursor: (_row, page) => String((page + 1) * candidatePageSize),

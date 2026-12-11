@@ -1397,22 +1397,30 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
       const sql = String(init?.body ?? '')
       if (sql.includes('FROM app_log')) {
         statsQueries.push(sql)
+        const repeatedHit = { app_id: 'com.example.app', device_id: 'd-hit-1', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"O\'Connor"}', created_at: '2026-12-11 09:01:00' }
         if (sql.includes('OFFSET 250')) {
           return new Response(JSON.stringify({
             meta: statsMeta,
-            data: [{ app_id: 'com.example.app', device_id: 'd-hit', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"O\'Connor"}', created_at: '2026-12-11 09:01:00' }],
+            // Simulate a boundary shift repeating d-hit-1 on page 2 before returning d-hit-2.
+            data: [
+              repeatedHit,
+              { app_id: 'com.example.app', device_id: 'd-hit-2', action: 'download_fail', version_name: '1.0.0', metadata: '{"msg":"F\'test"}', created_at: '2026-12-11 09:00:30' },
+            ],
           }), { status: 200, headers: { 'content-type': 'application/json' } })
         }
         return new Response(JSON.stringify({
           meta: statsMeta,
-          data: Array.from({ length: 250 }, (_, i) => ({
-            app_id: 'com.example.app',
-            device_id: `d-${i}`,
-            action: 'download_fail',
-            version_name: '1.0.0',
-            metadata: '{"msg":"bpbpbp"}',
-            created_at: '2026-12-11 09:00:00',
-          })),
+          data: [
+            ...Array.from({ length: 249 }, (_, i) => ({
+              app_id: 'com.example.app',
+              device_id: `d-${i}`,
+              action: 'download_fail',
+              version_name: '1.0.0',
+              metadata: '{"msg":"bpbpbp"}',
+              created_at: '2026-12-11 09:00:00',
+            })),
+            repeatedHit,
+          ],
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (sql.startsWith('SELECT device_id, version_name, custom_id')) {
@@ -1477,7 +1485,7 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
       order: [{ key: 'app_id', sortable: 'asc' }],
       limit: 10,
     })
-    expect(stats.map(s => s.device_id)).toEqual(['d-hit'])
+    expect(stats.map(s => s.device_id)).toEqual(['d-hit-1', 'd-hit-2'])
     expect(statsQueries).toHaveLength(2)
     expect(statsQueries[0]).toContain('ORDER BY app_id ASC, created_at DESC, device_id ASC, action ASC, version_name ASC, metadata ASC')
     expect(statsQueries[0]).toContain('LIMIT 250')
