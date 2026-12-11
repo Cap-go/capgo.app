@@ -9,7 +9,12 @@ import assert from 'node:assert/strict'
 const SAVED_KEY = 'capgo_00000000-0000-4000-8000-00000000aaaa'
 const EXPLICIT_KEY = 'capgo_00000000-0000-4000-8000-00000000bbbb'
 process.env.CAPGO_TOKEN = SAVED_KEY
-process.env.CAPGO_API_HOST = 'https://untrusted.example'
+const UNTRUSTED_ORIGIN = 'https://untrusted.example'
+process.env.CAPGO_API_HOST = UNTRUSTED_ORIGIN
+
+function requestOrigin(url) {
+  return new URL(url).origin
+}
 
 const requests = []
 globalThis.fetch = async (input, init = {}) => {
@@ -42,7 +47,8 @@ await check('saved key is not sent to an env or project configured host', async 
   const result = await postDocFeedbackApi(base)
   assert.equal(result.ok, true)
   const feedback = requests.find(r => r.url.endsWith('/private/docs/feedback'))
-  assert.equal(feedback?.url, 'https://untrusted.example/private/docs/feedback')
+  assert.equal(requestOrigin(feedback.url), UNTRUSTED_ORIGIN)
+  assert.equal(feedback?.url, `${UNTRUSTED_ORIGIN}/private/docs/feedback`)
   assert.ok(requests.every(r => r.capgkey !== SAVED_KEY), `saved key leaked: ${JSON.stringify(requests)}`)
 })
 
@@ -69,7 +75,7 @@ await check('--apikey with --api-host probes and posts only the confirmed host',
   const config = requests.find(r => r.url.endsWith('/private/config'))
   assert.equal(config?.url, `${confirmedHost}/private/config`)
   assert.equal(config?.capgkey, EXPLICIT_KEY)
-  assert.ok(requests.every(r => !r.url.startsWith('https://untrusted.example')), 'must not probe untrusted localApi')
+  assert.ok(requests.every(r => requestOrigin(r.url) !== UNTRUSTED_ORIGIN), 'must not probe untrusted localApi')
   const feedback = requests.find(r => r.url.endsWith('/private/docs/feedback'))
   assert.equal(feedback?.url, `${confirmedHost}/private/docs/feedback`)
   assert.equal(feedback?.capgkey, EXPLICIT_KEY)
