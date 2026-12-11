@@ -174,7 +174,7 @@ export async function findUsablePlainApiKey(
    * `appRoles`: only reuse an app-level binding with one of these roles (org admin keys still
    * qualify). Without it, any app-level binding on the app counts, even a read-only one.
    */
-  options: { name?: string, appRoles?: readonly string[] } = {},
+  options: { name?: string, appRoles?: readonly string[], throwOnError?: boolean } = {},
 ): Promise<string | null> {
   const isLiveKey = (expiresAt: string | null) => !expiresAt || new Date(expiresAt).getTime() > Date.now()
   let appUuid: string | null = null
@@ -188,7 +188,12 @@ export async function findUsablePlainApiKey(
     query = query.eq('name', options.name)
   const { data: keys, error } = await query.order('created_at', { ascending: false })
 
-  if (error || !keys?.length)
+  if (error) {
+    if (options.throwOnError)
+      throw error
+    return null
+  }
+  if (!keys?.length)
     return null
 
   const liveKeys = keys.filter(key => key.key && isLiveKey(key.expires_at))
@@ -205,7 +210,12 @@ export async function findUsablePlainApiKey(
       .eq('app_id', appId)
       .single()
 
-    if (appError || !app?.id || !app.owner_org)
+    if (appError) {
+      if (options.throwOnError)
+        throw appError
+      return null
+    }
+    if (!app?.id || !app.owner_org)
       return null
 
     if (app.owner_org !== orgId)
@@ -225,7 +235,12 @@ export async function findUsablePlainApiKey(
     .eq('org_id', orgId)
     .in('principal_id', rbacIds)
 
-  if (bindingsError || !bindings?.length)
+  if (bindingsError) {
+    if (options.throwOnError)
+      throw bindingsError
+    return null
+  }
+  if (!bindings?.length)
     return null
 
   const orgAdminRoles = new Set(['org_super_admin', 'org_admin'])

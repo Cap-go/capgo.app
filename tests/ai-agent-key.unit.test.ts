@@ -39,7 +39,7 @@ describe('AI agent prompt key', () => {
     mocks.findUsablePlainApiKey.mockResolvedValue('owned-key')
     expect(await canPrepareAgentKey(capgo, { ...appScope, task: 'create-channel' })).toBe(true)
     expect(await loadAgentKey(capgo, { ...appScope, task: 'create-channel' }, 'API key')).toBe('owned-key')
-    expect(mocks.findUsablePlainApiKey).toHaveBeenCalledWith(capgo, 'user-1', 'org-1', 'com.acme.app', { appRoles: ['app_admin'] })
+    expect(mocks.findUsablePlainApiKey).toHaveBeenCalledWith(capgo, 'user-1', 'org-1', 'com.acme.app', { appRoles: ['app_admin'], throwOnError: true })
     expect(mocks.createDefaultApiKey).not.toHaveBeenCalled()
   })
 
@@ -86,5 +86,24 @@ describe('AI agent prompt key', () => {
 
     grant('org.update_user_roles', 'org.manage_apikeys')
     expect(await checkAgentKeyAvailability(capgo, { ...appScope, appId: null, task: 'add-app' })).toBe('available')
+  })
+
+  it('propagates existing-key lookup errors unless the user can create a working key', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      grant('org.manage_apikeys')
+      mocks.findUsablePlainApiKey.mockRejectedValueOnce(new Error('apikeys temporarily unavailable'))
+      expect(await checkAgentKeyAvailability(capgo, { ...appScope, appId: null, task: 'add-app' })).toBe('error')
+
+      mocks.findUsablePlainApiKey.mockRejectedValueOnce(new Error('apikeys temporarily unavailable'))
+      expect(await canPrepareAgentKey(capgo, { ...appScope, appId: null, task: 'add-app' })).toBe(false)
+
+      grant('org.update_user_roles', 'org.manage_apikeys')
+      mocks.findUsablePlainApiKey.mockRejectedValueOnce(new Error('apikeys temporarily unavailable'))
+      expect(await checkAgentKeyAvailability(capgo, { ...appScope, appId: null, task: 'add-app' })).toBe('available')
+    }
+    finally {
+      warnSpy.mockRestore()
+    }
   })
 })

@@ -34,8 +34,8 @@ interface AgentKeyPlan {
   existingKey: string | null
   /** The role a new key may get, or null when the user cannot create a key that works. */
   createRole: 'org_admin' | 'app_admin' | 'app_developer' | null
-  /** Whether determining role-creation eligibility failed transiently. */
-  permissionError: boolean
+  /** Whether looking up an existing key or role-creation permissions failed transiently. */
+  lookupError: boolean
 }
 
 /**
@@ -45,29 +45,34 @@ interface AgentKeyPlan {
  */
 async function agentKeyPlan(capgo: ConsoleClient<Database>, scope: AgentKeyScope): Promise<AgentKeyPlan> {
   const appRoles = agentKeyAppRoles(scope.task)
+  let existingKeyError = false
   const [existingKey, adminRoleStatus] = await Promise.all([
-    findUsablePlainApiKey(capgo, scope.userId, scope.orgId, scope.appId, { appRoles }),
+    findUsablePlainApiKey(capgo, scope.userId, scope.orgId, scope.appId, { appRoles, throwOnError: true }).catch((error) => {
+      console.warn('Cannot look up an existing API key for the AI agent prompt', error)
+      existingKeyError = true
+      return null
+    }),
     checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: scope.orgId }).catch(() => 'error' as const),
   ])
   const canAssignAdminRoles = adminRoleStatus === 'allowed'
   // The key goes to a third-party agent: an upload never gets more than app_developer.
   if (scope.task === 'upload-bundle') {
     if (!scope.appId)
-      return { existingKey, createRole: null, permissionError: adminRoleStatus === 'error' }
+      return { existingKey, createRole: null, lookupError: existingKeyError || adminRoleStatus === 'error' }
     if (canAssignAdminRoles)
-      return { existingKey, createRole: 'app_developer', permissionError: false }
+      return { existingKey, createRole: 'app_developer', lookupError: false }
     const devKeyStatus = await checkPermissionsWithStatus('app.manage_apikeys', { appId: scope.appId }).catch(() => 'error' as const)
     if (devKeyStatus === 'allowed')
-      return { existingKey, createRole: 'app_developer', permissionError: false }
+      return { existingKey, createRole: 'app_developer', lookupError: false }
     return {
       existingKey,
       createRole: null,
-      permissionError: adminRoleStatus === 'error' || devKeyStatus === 'error',
+      lookupError: existingKeyError || adminRoleStatus === 'error' || devKeyStatus === 'error',
     }
   }
   if (canAssignAdminRoles)
-    return { existingKey, createRole: scope.task === 'add-app' ? 'org_admin' : 'app_admin', permissionError: false }
-  return { existingKey, createRole: null, permissionError: adminRoleStatus === 'error' }
+    return { existingKey, createRole: scope.task === 'add-app' ? 'org_admin' : 'app_admin', lookupError: false }
+  return { existingKey, createRole: null, lookupError: existingKeyError || adminRoleStatus === 'error' }
 }
 
 /** Whether a copied prompt can carry a working key, distinguishing confirmed denial from transient errors. */
@@ -79,7 +84,7 @@ export async function checkAgentKeyAvailability(
     const plan = await agentKeyPlan(capgo, scope)
     if (plan.existingKey || plan.createRole)
       return 'available'
-    return plan.permissionError ? 'error' : 'denied'
+    return plan.lookupError ? 'error' : 'denied'
   }
   catch (error) {
     console.warn('Cannot check the API key for the AI agent prompt', error)
