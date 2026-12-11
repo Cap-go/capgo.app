@@ -13,9 +13,12 @@ import { CliUserError } from '../shared/cli-user-error'
 import { createCapgoClient, findSavedKey, formatError, getConfig } from '../utils'
 import { getBuilderAppId } from './app-id'
 import { getSavedCredentials } from './credentials'
+import { detectIosBundleIds } from './onboarding/bundle-id-detector'
+import { getPlatformDirFromCapacitorConfig } from './platform-paths'
 
 export type RemoteCredentialsPlatform = 'ios' | 'android'
 export type RemoteCredentialsMode = 'replace' | 'merge'
+export type RemoteIosDistribution = 'app_store' | 'ad_hoc'
 
 export interface RemoteCredentialsBaseOptions {
   apikey?: string
@@ -31,6 +34,38 @@ export interface PushRemoteCredentialsOptions extends RemoteCredentialsBaseOptio
 
 export interface DeleteRemoteCredentialsOptions extends RemoteCredentialsBaseOptions {
   yes?: boolean
+}
+
+export interface SetupRemoteSigningOptions extends RemoteCredentialsBaseOptions {
+  distribution?: string
+  bundleId?: string
+}
+
+export interface RemoteIosSigningResult {
+  app_id: string
+  distribution: RemoteIosDistribution
+  team_id: string
+  certificate: { id: string, created: boolean, expires_at?: string }
+  profiles: Array<{ bundle_id: string, name: string, type: 'IOS_APP_ADHOC' | 'IOS_APP_STORE', expires_at: string, device_count: number }>
+  registered_devices: number
+  failed_devices: Array<{ udid: string, name: string, error: string }>
+}
+
+export interface RemoteAndroidSigningResult {
+  app_id: string
+  created: boolean
+  alias: string | null
+  sha256: string | null
+}
+
+export interface RemoteIosCredentialsInfo {
+  configured: boolean
+  hasAscApiKey: boolean
+  ready: boolean
+  keys: string[]
+  missing: string[]
+  teamId?: string
+  updatedAt?: string
 }
 
 export interface RemoteCredentialsSummary {
@@ -94,7 +129,7 @@ async function resolveAppId(appIdArg: string | undefined): Promise<string> {
   return appId
 }
 
-async function callCredentialsApi<T>(options: RemoteCredentialsBaseOptions, method: 'GET' | 'PUT' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function callCredentialsApi<T>(options: RemoteCredentialsBaseOptions, method: 'GET' | 'PUT' | 'POST' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const apikey = options.apikey || findSavedKey(true)
   const client = await createCapgoClient(apikey, options.apiHost, true)
   const response = await fetch(`${client.apiHost}${path}`, {
@@ -124,6 +159,91 @@ async function callCredentialsApi<T>(options: RemoteCredentialsBaseOptions, meth
  */
 export async function fetchRemoteCredentialsStatus(appId: string, options: RemoteCredentialsBaseOptions, signal?: AbortSignal): Promise<RemoteCredentialsStatus> {
   return callCredentialsApi<RemoteCredentialsStatus>(options, 'GET', `/build/credentials?app_id=${encodeURIComponent(appId)}`, undefined, signal)
+}
+
+/**
+ * Inspects a GET /build/credentials response for iOS: whether an App Store Connect
+ * API key is saved on Capgo and whether signing is already complete.
+ */
+export function inspectRemoteIosCredentials(status: RemoteCredentialsStatus): RemoteIosCredentialsInfo {
+  const entry = status.platforms.find(item => item.platform === 'ios')
+  if (!entry?.configured) {
+    return { configured: false, hasAscApiKey: false, ready: false, keys: [], missing: [] }
+  }
+  const keys = [...(entry.summary?.keys ?? [])]
+  const missing = [...(entry.summary?.missing ?? [])]
+  const hasAscApiKey = entry.summary?.ios_upload_auth === 'app_store_connect_api_key'
+    || (keys.includes('APPLE_KEY_ID') && keys.includes('APPLE_ISSUER_ID') && keys.includes('APPLE_KEY_CONTENT'))
+  const ready = missing.length === 0
+  return {
+    configured: true,
+    hasAscApiKey,
+    ready,
+    keys,
+    missing,
+    teamId: entry.summary?.app_store_connect_team_id,
+    updatedAt: entry.updated_at,
+  }
+}
+
+/**
+ * Best-effort quiet lookup of Capgo stored iOS credentials for onboarding.
+ * Returns null if none are usable, if no API key is available, or on any error/timeout.
+ */
+export async function lookupRemoteIosCredentials(
+  appId: string,
+  options: RemoteCredentialsBaseOptions,
+  timeoutMs = 5_000,
+): Promise<RemoteIosCredentialsInfo | null> {
+  const key = options.apikey || findSavedKey(true)
+  if (!key)
+    return null
+  try {
+    const status = await fetchRemoteCredentialsStatus(appId, { ...options, apikey: key }, AbortSignal.timeout(timeoutMs))
+    const info = inspectRemoteIosCredentials(status)
+    return (info.hasAscApiKey || info.ready) ? info : null
+  }
+  catch {
+    return null
+  }
+}
+
+export function parseRemoteIosDistribution(value: string | undefined): RemoteIosDistribution {
+  if (value === undefined || value === '')
+    return 'app_store'
+  const normalized = value.trim().toLowerCase()
+  if (normalized !== 'app_store' && normalized !== 'ad_hoc')
+    throw new CliUserError('--distribution must be app_store or ad_hoc')
+  return normalized
+}
+
+/**
+ * Triggers server-side iOS signing setup (POST /build/ios/signing) using the App Store
+ * Connect API key already stored encrypted on Capgo. Secrets never leave Capgo.
+ */
+export async function setupRemoteIosSigning(
+  appId: string,
+  options: RemoteCredentialsBaseOptions & { distribution?: RemoteIosDistribution, bundleId?: string },
+  signal?: AbortSignal,
+): Promise<RemoteIosSigningResult> {
+  const body: Record<string, unknown> = {
+    app_id: appId,
+    distribution: options.distribution ?? 'app_store',
+  }
+  if (options.bundleId)
+    body.bundle_id = options.bundleId
+  return callCredentialsApi<RemoteIosSigningResult>(options, 'POST', '/build/ios/signing', body, signal)
+}
+
+/**
+ * Triggers server-side Android keystore generation (POST /build/android/signing).
+ */
+export async function setupRemoteAndroidSigning(
+  appId: string,
+  options: RemoteCredentialsBaseOptions,
+  signal?: AbortSignal,
+): Promise<RemoteAndroidSigningResult> {
+  return callCredentialsApi<RemoteAndroidSigningResult>(options, 'POST', '/build/android/signing', { app_id: appId }, signal)
 }
 
 function logSummary(summary: RemoteCredentialsSummary | undefined) {
@@ -207,6 +327,45 @@ export async function deleteRemoteCredentials(appIdArg: string | undefined, opti
   return result
 }
 
+export async function setupRemoteSigning(appIdArg: string | undefined, options: SetupRemoteSigningOptions) {
+  const platform = parseRemotePlatform(options.platform)!
+  const appId = await resolveAppId(appIdArg)
+  if (platform === 'android') {
+    const result = await setupRemoteAndroidSigning(appId, options)
+    log.success(result.created
+      ? `Generated Android signing keystore for ${appId} on Capgo (alias: ${result.alias ?? 'capgo'}).`
+      : `Android signing keystore already configured for ${appId} on Capgo (alias: ${result.alias ?? 'unknown'}).`)
+    if (result.sha256)
+      log.info(`SHA-256: ${result.sha256}`)
+    return result
+  }
+
+  const distribution = parseRemoteIosDistribution(options.distribution)
+  let bundleId = options.bundleId?.trim() || undefined
+  if (!bundleId) {
+    try {
+      const extConfig = await getConfig(true)
+      const iosDir = getPlatformDirFromCapacitorConfig(extConfig?.config, 'ios')
+      const detected = detectIosBundleIds({
+        cwd: process.cwd(),
+        iosDir,
+        capacitorAppId: extConfig?.config?.appId || appId,
+      })
+      bundleId = detected.recommended.value || undefined
+    }
+    catch {
+      // Not in a Capacitor project; let the backend default to app_id.
+    }
+  }
+  const result = await setupRemoteIosSigning(appId, { ...options, distribution, bundleId })
+  log.success(`iOS signing (${result.distribution}) is ready for ${appId} on Capgo.`)
+  log.info(`Certificate: ${result.certificate.created ? 'created' : 'reused'} (${result.certificate.id})${result.team_id ? `, Team ID: ${result.team_id}` : ''}`)
+  for (const profile of result.profiles)
+    log.info(`Provisioning profile: ${profile.bundle_id} (${profile.name}), expires ${profile.expires_at}`)
+  log.info('Build anytime with: npx @capgo/cli@latest build request --platform ios')
+  return result
+}
+
 function runCommand<A extends unknown[]>(fn: (...args: A) => Promise<unknown>) {
   return async (...args: A) => {
     try {
@@ -222,3 +381,4 @@ function runCommand<A extends unknown[]>(fn: (...args: A) => Promise<unknown>) {
 export const pushRemoteCredentialsCommand = runCommand(pushRemoteCredentials)
 export const remoteCredentialsStatusCommand = runCommand(getRemoteCredentialsStatus)
 export const deleteRemoteCredentialsCommand = runCommand(deleteRemoteCredentials)
+export const setupRemoteSigningCommand = runCommand(setupRemoteSigning)

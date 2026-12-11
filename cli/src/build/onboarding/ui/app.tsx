@@ -39,6 +39,8 @@ import { redactSecrets } from '../../../support/redact.js'
 import { uploadSupportLogs } from '../../../support/support-upload.js'
 import { offerSupportUploadBeforeAi } from '../../../support/support-upload-prompt.js'
 import { findBuildCommandForProjectType, findProjectType, findSavedKeySilent, getOrganizationId, getPackageScripts, getPMAndCommand } from '../../../utils.js'
+import type { RemoteIosCredentialsInfo } from '../../credentials-remote.js'
+import { lookupRemoteIosCredentials, setupRemoteIosSigning } from '../../credentials-remote.js'
 import { loadSavedCredentials, updateSavedCredentials } from '../../credentials.js'
 import { writeReleaseBundleId } from '../../pbxproj-parser.js'
 import { handleCustomMsg } from '../../qr.js'
@@ -79,7 +81,7 @@ import { CompletedStepsLog } from './completed-steps-log.js'
 import { BOX_HEADER_ROWS, COMPACT_HEADER_ROWS, DiffSummary, Divider, FilteredTextInput, FullscreenAiViewer, FullscreenBuildOutput, FullscreenDiffViewer, Header, isBuildCompleteDismissKey, SecretsTable, SpinnerLine, SuccessLine, Table, WIZARD_PADDING_ROWS } from './components.js'
 import { logBudgetRows } from './frame-fit.js'
 import { TerminalTooSmallPrompt } from './min-size-gate.js'
-import { routeFreshIosSetupMethod } from './setup-method-route.js'
+import { routeFreshIosEntryStep, routeFreshIosSetupMethod } from './setup-method-route.js'
 import {
   AskBuildStep,
   AskCiSecretsStep,
@@ -105,8 +107,10 @@ import {
   InputP8PathStep,
   P8MethodSelectStep,
   P8SourceSelectStep,
+  RemoteCredentialsSelectStep,
   RevokingCertificateStep,
   SavingCredentialsStep,
+  SettingUpRemoteSigningStep,
   SetupMethodSelectStep,
   VerifyingKeyStep,
 } from './steps/ios-credentials.js'
@@ -540,6 +544,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   const [duplicateProfiles, setDuplicateProfiles] = useState<Array<{ id: string, name: string, profileType: string }>>([])
   const [existingCerts, setExistingCerts] = useState<Array<{ id: string, name: string, serialNumber: string, expirationDate: string }>>([])
   const [certToRevoke, setCertToRevoke] = useState<string | null>(null)
+  const [remoteIosCredentials, setRemoteIosCredentials] = useState<RemoteIosCredentialsInfo | null>(null)
+  const useStoredCredentialsForBuildRef = useRef(false)
   const pickerOpenedRef = useRef(false)
   const exitRequestedRef = useRef(false)
   // overwriteConfirmedRef removed — credential check happens at start now
@@ -1381,6 +1387,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // Credential outputs
     setCertData(null)
     setProfileData(null)
+    setRemoteIosCredentials(null)
+    useStoredCredentialsForBuildRef.current = false
     // Error / retry plumbing
     setError(null)
     errorCategoryRef.current = undefined
@@ -1737,6 +1745,15 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
       print: msg => addLog(msg, 'cyan'),
     })
   }, [appId, apikey, aiJobId, error, log, buildOutput, askAiUploadConfirm, readInternalLogLines, addLog, apiHost])
+  const resolveFreshIosStartStep = useCallback(async (onMac: boolean): Promise<OnboardingStep> => {
+    const resolvedKey = resolvedApiKeyRef.current ?? apikey ?? findSavedKeySilent()
+    const remoteInfo = resolvedKey
+      ? await lookupRemoteIosCredentials(appId, { apikey: resolvedKey, apiHost })
+      : null
+    setRemoteIosCredentials(remoteInfo)
+    return routeFreshIosEntryStep(Boolean(remoteInfo), onMac, journeyId, trackAction)
+  }, [appId, apikey, apiHost, journeyId, trackAction])
+
   // ── Async step handlers ──
 
   useEffect(() => {
@@ -1748,7 +1765,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
       // checks that platform-select used to gatekeep:
       //   1. If ios/ doesn't exist → no-platform recovery flow
       //   2. If iOS credentials already exist → credentials-exist confirmation
-      //   3. Otherwise → api-key-instructions
+      //   3. If Capgo already has stored iOS ASC key / credentials → remote-credentials-select
+      //   4. Otherwise → setup-method-select (macOS) / api-key-instructions
       setTimeout(() => {
         if (cancelled)
           return
@@ -1760,12 +1778,59 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           const existing = await loadSavedCredentials(appId)
           if (cancelled)
             return
-          if (existing?.ios)
+          if (existing?.ios) {
             setStep('credentials-exist')
-          else
-            setStep(routeFreshIosSetupMethod(isMacOS(), journeyId, trackAction))
+            return
+          }
+          const next = await resolveFreshIosStartStep(isMacOS())
+          if (!cancelled)
+            setStep(next)
         })()
       }, 800)
+    }
+
+    if (step === 'setting-up-remote-signing') {
+      const abort = new AbortController()
+      ;(async () => {
+        try {
+          const detected = detectIosBundleIds({ cwd: process.cwd(), iosDir, capacitorAppId: iosBundleIdInitial })
+          const targetBundleId = detected.recommended.value || iosBundleIdInitial || appId
+          const resolvedKey = resolvedApiKeyRef.current ?? apikey ?? findSavedKeySilent()
+          if (!resolvedKey)
+            throw new Error('No Capgo API key available. Run `capgo login` and try again.')
+          const res = await setupRemoteIosSigning(appId, {
+            apikey: resolvedKey,
+            apiHost,
+            distribution: 'app_store',
+            bundleId: targetBundleId,
+          }, abort.signal)
+          if (cancelled)
+            return
+          setIosBundleId(targetBundleId)
+          useStoredCredentialsForBuildRef.current = true
+          setSavedCredentials(null)
+          setCiSecretEntries([])
+          await deleteProgress(appId).catch(() => {})
+          if (cancelled)
+            return
+          addLog(`✔ Distribution certificate ${res.certificate.created ? 'created' : 'reused'} on Capgo${res.team_id ? ` (Team ${res.team_id})` : ''}`)
+          for (const profile of res.profiles)
+            addLog(`✔ Provisioning profile ready · ${profile.bundle_id} (${profile.name})`)
+          addLog('✔ Signing credentials stored encrypted on Capgo')
+          setRetryCount(0)
+          setStep('ask-build')
+        }
+        catch (err) {
+          if (!cancelled) {
+            appendInternalLog(`setting-up-remote-signing failed: ${err instanceof Error ? err.message : String(err)}`)
+            handleErrorRef.current(err, 'remote-credentials-select')
+          }
+        }
+      })()
+      return () => {
+        cancelled = true
+        abort.abort()
+      }
     }
 
     // backing-up is now engine-driven (IOS_ENGINE_CREATE_EFFECT_STEPS) —
@@ -1801,10 +1866,13 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
             const existing = await loadSavedCredentials(appId)
             if (cancelled)
               return
-            if (existing?.ios)
+            if (existing?.ios) {
               setStep('credentials-exist')
-            else
-              setStep(routeFreshIosSetupMethod(isMacOS(), journeyId, trackAction))
+              return
+            }
+            const next = await resolveFreshIosStartStep(isMacOS())
+            if (!cancelled)
+              setStep(next)
           })()
           return
         }
@@ -2469,8 +2537,11 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         if (!next)
           return
         let advanceTo = next
-        if (step === 'backing-up' && (next === 'setup-method-select' || next === 'api-key-instructions'))
-          advanceTo = routeFreshIosSetupMethod(next === 'setup-method-select', journeyId, trackAction)
+        if (step === 'backing-up' && (next === 'setup-method-select' || next === 'api-key-instructions')) {
+          advanceTo = await resolveFreshIosStartStep(next === 'setup-method-select')
+          if (cancelled)
+            return
+        }
         if (step === 'verifying-key') {
           // The key is confirmed and the flow is moving on — NOW dismiss the
           // guided helper window (if it's still open on its success screen).
@@ -2852,8 +2923,9 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         // so the driver injects the gateway override here (parity with main's
         // bespoke requesting-build body).
         requestBuildInternal: (id, options, silent, logger) =>
-          // Onboarding just saved fresh local credentials: build with them, not older stored ones.
-          requestBuildInternal(id, { useStoredCredentials: false, ...options, apiHost, builderJourneyId: journeyId }, silent, logger),
+          // Use Capgo stored credentials when onboarding set up signing server-side;
+          // otherwise build with the freshly saved local credentials.
+          requestBuildInternal(id, { useStoredCredentials: useStoredCredentialsForBuildRef.current, ...options, apiHost, builderJourneyId: journeyId }, silent, logger),
 
         // ── streaming / telemetry / preload sinks (forwarded into the shared tail) ──
         // The rich streaming BuildLogger requesting-build forwards into
@@ -3459,7 +3531,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                 setStep('credentials-exist')
               }
               else {
-                setStep(routeFreshIosSetupMethod(isMacOS(), journeyId, trackAction))
+                setStep(await resolveFreshIosStartStep(isMacOS()))
               }
             }}
           />
@@ -3484,7 +3556,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                     if (existing?.ios)
                       setStep('credentials-exist')
                     else
-                      setStep(routeFreshIosSetupMethod(isMacOS(), journeyId, trackAction))
+                      setStep(await resolveFreshIosStartStep(isMacOS()))
                   })()
                 }
                 else {
@@ -3522,6 +3594,39 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
 
         {/* Backing up credentials */}
         {step === 'backing-up' && <BackingUpStep />}
+
+        {/* Capgo stored iOS credentials / saved App Store Connect API key */}
+        {step === 'remote-credentials-select' && (
+          <RemoteCredentialsSelectStep
+            appId={appId}
+            hasAscApiKey={remoteIosCredentials?.hasAscApiKey ?? true}
+            ready={remoteIosCredentials?.ready ?? false}
+            missing={remoteIosCredentials?.missing ?? []}
+            dense={dense}
+            onChange={async (value) => {
+              if (value === 'setup-remote') {
+                setStep('setting-up-remote-signing')
+              }
+              else if (value === 'use-ready') {
+                useStoredCredentialsForBuildRef.current = true
+                setSavedCredentials(null)
+                setCiSecretEntries([])
+                await deleteProgress(appId).catch(() => {})
+                addLog('✔ Using iOS signing credentials already stored on Capgo')
+                setStep('ask-build')
+              }
+              else {
+                useStoredCredentialsForBuildRef.current = false
+                setStep(routeFreshIosSetupMethod(isMacOS(), journeyId, trackAction))
+              }
+            }}
+          />
+        )}
+
+        {/* Creating cert & profile on Capgo using saved App Store Connect API key */}
+        {step === 'setting-up-remote-signing' && (
+          <SettingUpRemoteSigningStep bundleId={detectedIds.recommended.value || iosBundleId} />
+        )}
 
         {/* Setup-method fork (macOS only) */}
         {step === 'setup-method-select' && (

@@ -20,3 +20,14 @@ export function routeFreshIosSetupMethod(
   }, 'setup-method-select')
   return 'api-key-instructions'
 }
+
+export function routeFreshIosEntryStep(
+  hasRemoteIosCredentials: boolean,
+  onMac: boolean,
+  journeyId: string,
+  trackAction: TrackSkip,
+): 'remote-credentials-select' | 'setup-method-select' | 'api-key-instructions' {
+  if (hasRemoteIosCredentials)
+    return 'remote-credentials-select'
+  return routeFreshIosSetupMethod(onMac, journeyId, trackAction)
+}

@@ -1,0 +1,315 @@
+import type { RemoteCredentialsStatus } from '../src/build/credentials-remote'
+import { afterEach, describe, expect, it } from 'bun:test'
+import React from 'react'
+import {
+  inspectRemoteIosCredentials,
+  lookupRemoteIosCredentials,
+  parseRemoteIosDistribution,
+  setupRemoteAndroidSigning,
+  setupRemoteIosSigning,
+} from '../src/build/credentials-remote'
+import { iosViewForStep } from '../src/build/onboarding/ios/flow'
+import { getPhaseLabel, STEP_PROGRESS } from '../src/build/onboarding/types'
+import { routeFreshIosEntryStep } from '../src/build/onboarding/ui/setup-method-route'
+import { RemoteCredentialsSelectStep, SettingUpRemoteSigningStep } from '../src/build/onboarding/ui/steps/ios-credentials'
+import { BODY_BUDGET_ROWS, frameRows, renderFrameText } from './helpers/frame-fit.mjs'
+
+const originalFetch = globalThis.fetch
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+})
+
+describe('inspectRemoteIosCredentials', () => {
+  it('detects a saved App Store Connect API key with missing certificate and profile', () => {
+    const status: RemoteCredentialsStatus = {
+      app_id: 'com.example.app',
+      platforms: [
+        {
+          platform: 'ios',
+          configured: true,
+          updated_at: '2026-12-10T14:24:00.000Z',
+          summary: {
+            platform: 'ios',
+            keys: ['APPLE_KEY_ID', 'APPLE_ISSUER_ID', 'APPLE_KEY_CONTENT', 'P12_PASSWORD'],
+            missing: ['BUILD_CERTIFICATE_BASE64', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'],
+            ios_upload_auth: 'app_store_connect_api_key',
+          },
+        },
+        { platform: 'android', configured: false },
+      ],
+    }
+
+    const info = inspectRemoteIosCredentials(status)
+    expect(info.configured).toBe(true)
+    expect(info.hasAscApiKey).toBe(true)
+    expect(info.ready).toBe(false)
+    expect(info.missing).toEqual(['BUILD_CERTIFICATE_BASE64', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'])
+    expect(info.updatedAt).toBe('2026-12-10T14:24:00.000Z')
+  })
+
+  it('detects ASC API key from key names even if ios_upload_auth is omitted', () => {
+    const status: RemoteCredentialsStatus = {
+      app_id: 'com.example.app',
+      platforms: [
+        {
+          platform: 'ios',
+          configured: true,
+          summary: {
+            platform: 'ios',
+            keys: ['APPLE_KEY_ID', 'APPLE_ISSUER_ID', 'APPLE_KEY_CONTENT'],
+            missing: ['BUILD_CERTIFICATE_BASE64'],
+          },
+        },
+      ],
+    }
+
+    const info = inspectRemoteIosCredentials(status)
+    expect(info.hasAscApiKey).toBe(true)
+    expect(info.ready).toBe(false)
+  })
+
+  it('marks stored credentials ready when missing is empty', () => {
+    const status: RemoteCredentialsStatus = {
+      app_id: 'com.example.app',
+      platforms: [
+        {
+          platform: 'ios',
+          configured: true,
+          summary: {
+            platform: 'ios',
+            keys: ['APPLE_KEY_ID', 'APPLE_ISSUER_ID', 'APPLE_KEY_CONTENT', 'BUILD_CERTIFICATE_BASE64', 'P12_PASSWORD', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'],
+            missing: [],
+            app_store_connect_team_id: 'TEAM123456',
+          },
+        },
+      ],
+    }
+
+    const info = inspectRemoteIosCredentials(status)
+    expect(info.configured).toBe(true)
+    expect(info.hasAscApiKey).toBe(true)
+    expect(info.ready).toBe(true)
+    expect(info.teamId).toBe('TEAM123456')
+  })
+
+  it('returns unconfigured when ios is absent or incomplete without ASC key', () => {
+    const unconfigured = inspectRemoteIosCredentials({
+      app_id: 'com.example.app',
+      platforms: [{ platform: 'ios', configured: false }],
+    })
+    expect(unconfigured).toEqual({ configured: false, hasAscApiKey: false, ready: false, keys: [], missing: [] })
+
+    const partial = inspectRemoteIosCredentials({
+      app_id: 'com.example.app',
+      platforms: [{
+        platform: 'ios',
+        configured: true,
+        summary: {
+          platform: 'ios',
+          keys: ['APPLE_KEY_ID', 'APPLE_ISSUER_ID'],
+          missing: ['APPLE_KEY_CONTENT', 'BUILD_CERTIFICATE_BASE64'],
+        },
+      }],
+    })
+    expect(partial.configured).toBe(true)
+    expect(partial.hasAscApiKey).toBe(false)
+    expect(partial.ready).toBe(false)
+  })
+})
+
+describe('lookupRemoteIosCredentials and setupRemote*Signing', () => {
+  it('lookupRemoteIosCredentials queries GET /build/credentials and returns usable ASC key info', async () => {
+    const calls: Array<{ url: string, method: string, auth: string | null }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      calls.push({ url: String(input), method: init?.method ?? 'GET', auth: headers.get('authorization') })
+      return new Response(JSON.stringify({
+        app_id: 'com.example.app',
+        platforms: [{
+          platform: 'ios',
+          configured: true,
+          summary: {
+            platform: 'ios',
+            keys: ['APPLE_KEY_ID', 'APPLE_ISSUER_ID', 'APPLE_KEY_CONTENT'],
+            missing: ['BUILD_CERTIFICATE_BASE64', 'CAPGO_IOS_PROVISIONING_MAP'],
+            ios_upload_auth: 'app_store_connect_api_key',
+          },
+        }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const info = await lookupRemoteIosCredentials('com.example.app', {
+      apikey: 'test-api-key',
+      apiHost: 'https://api.example.test',
+    })
+    expect(info?.hasAscApiKey).toBe(true)
+    expect(info?.ready).toBe(false)
+    const credCall = calls.find(c => c.url.includes('/build/credentials'))
+    expect(credCall?.url).toBe('https://api.example.test/build/credentials?app_id=com.example.app')
+    expect(credCall?.method).toBe('GET')
+    expect(credCall?.auth).toBe('test-api-key')
+  })
+
+  it('lookupRemoteIosCredentials returns null on API error instead of throwing', async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'app_not_found', message: 'App not found' }), { status: 404 })) as typeof fetch
+
+    const info = await lookupRemoteIosCredentials('com.example.missing', {
+      apikey: 'test-api-key',
+      apiHost: 'https://api.example.test',
+    })
+    expect(info).toBeNull()
+  })
+
+  it('setupRemoteIosSigning posts to /build/ios/signing with app_store distribution and bundle_id', async () => {
+    let capturedBody: Record<string, unknown> | undefined
+    let capturedUrl = ''
+    let capturedMethod = ''
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input)
+      capturedMethod = init?.method ?? 'GET'
+      capturedBody = JSON.parse(String(init?.body ?? '{}'))
+      return new Response(JSON.stringify({
+        app_id: 'com.example.app',
+        distribution: 'app_store',
+        team_id: 'TEAM123456',
+        certificate: { id: 'CERT1', created: true, expires_at: '2027-12-10T00:00:00.000Z' },
+        profiles: [{
+          bundle_id: 'com.example.native',
+          name: 'Capgo com.example.native AppStore',
+          type: 'IOS_APP_STORE',
+          expires_at: '2027-12-10T00:00:00.000Z',
+          device_count: 0,
+        }],
+        registered_devices: 0,
+        failed_devices: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const result = await setupRemoteIosSigning('com.example.app', {
+      apikey: 'test-api-key',
+      apiHost: 'https://api.example.test',
+      distribution: 'app_store',
+      bundleId: 'com.example.native',
+    })
+    expect(capturedUrl).toBe('https://api.example.test/build/ios/signing')
+    expect(capturedMethod).toBe('POST')
+    expect(capturedBody).toEqual({
+      app_id: 'com.example.app',
+      distribution: 'app_store',
+      bundle_id: 'com.example.native',
+    })
+    expect(result.team_id).toBe('TEAM123456')
+    expect(result.certificate.created).toBe(true)
+    expect(result.profiles[0]?.bundle_id).toBe('com.example.native')
+  })
+
+  it('setupRemoteIosSigning surfaces API errors clearly', async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      error: 'app_store_connect_unauthorized',
+      message: 'App Store Connect rejected the saved API key.',
+    }), { status: 403 })) as typeof fetch
+
+    await expect(setupRemoteIosSigning('com.example.app', {
+      apikey: 'test-api-key',
+      apiHost: 'https://api.example.test',
+    })).rejects.toThrow(/403 app_store_connect_unauthorized: App Store Connect rejected the saved API key\./)
+  })
+
+  it('setupRemoteAndroidSigning posts to /build/android/signing', async () => {
+    let capturedUrl = ''
+    let capturedBody: Record<string, unknown> | undefined
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input)
+      capturedBody = JSON.parse(String(init?.body ?? '{}'))
+      return new Response(JSON.stringify({
+        app_id: 'com.example.app',
+        created: true,
+        alias: 'capgo',
+        sha256: 'AA:BB:CC',
+      }), { status: 200 })
+    }) as typeof fetch
+
+    const result = await setupRemoteAndroidSigning('com.example.app', {
+      apikey: 'test-api-key',
+      apiHost: 'https://api.example.test',
+    })
+    expect(capturedUrl).toBe('https://api.example.test/build/android/signing')
+    expect(capturedBody).toEqual({ app_id: 'com.example.app' })
+    expect(result.created).toBe(true)
+    expect(result.alias).toBe('capgo')
+  })
+
+  it('validates --distribution values', () => {
+    expect(parseRemoteIosDistribution(undefined)).toBe('app_store')
+    expect(parseRemoteIosDistribution('app_store')).toBe('app_store')
+    expect(parseRemoteIosDistribution('ad_hoc')).toBe('ad_hoc')
+    expect(() => parseRemoteIosDistribution('unsigned')).toThrow(/--distribution must be app_store or ad_hoc/)
+  })
+})
+
+describe('iOS onboarding remote credentials routing, view, and frame-fit', () => {
+  it('routes to remote-credentials-select whenever Capgo has usable remote iOS credentials', () => {
+    const tracked: unknown[] = []
+    const track = (...args: unknown[]) => { tracked.push(args) }
+
+    expect(routeFreshIosEntryStep(true, true, 'j1', track)).toBe('remote-credentials-select')
+    expect(routeFreshIosEntryStep(true, false, 'j1', track)).toBe('remote-credentials-select')
+    expect(tracked).toHaveLength(0)
+
+    expect(routeFreshIosEntryStep(false, true, 'j1', track)).toBe('setup-method-select')
+    expect(routeFreshIosEntryStep(false, false, 'j1', track)).toBe('api-key-instructions')
+    expect(tracked).toHaveLength(1)
+  })
+
+  it('defines progress, phase labels, and engine views for remote signing steps', () => {
+    expect(STEP_PROGRESS['remote-credentials-select']).toBeGreaterThan(0)
+    expect(STEP_PROGRESS['setting-up-remote-signing']).toBeGreaterThan(STEP_PROGRESS['remote-credentials-select'])
+    expect(getPhaseLabel('remote-credentials-select')).toContain('Capgo Saved Credentials')
+    expect(getPhaseLabel('setting-up-remote-signing')).toContain('iOS Signing')
+
+    const progress = {
+      platform: 'ios' as const,
+      appId: 'com.example.app',
+      startedAt: '2026-12-10T00:00:00.000Z',
+      completedSteps: {},
+    }
+    const selectView = iosViewForStep('remote-credentials-select', progress, { appId: 'com.example.app' })
+    expect(selectView.kind).toBe('choice')
+    expect(selectView.options?.map(o => o.value)).toEqual(['setup-remote', 'local'])
+
+    const signingView = iosViewForStep('setting-up-remote-signing', progress, { appId: 'com.example.app' })
+    expect(signingView.kind).toBe('auto')
+  })
+
+  it('renders RemoteCredentialsSelectStep and SettingUpRemoteSigningStep within the 16-row dense budget', () => {
+    const noop = () => {}
+    for (const cols of [80, 60]) {
+      const missingEl = React.createElement(RemoteCredentialsSelectStep, {
+        appId: 'com.example.app',
+        hasAscApiKey: true,
+        ready: false,
+        missing: ['BUILD_CERTIFICATE_BASE64', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'],
+        dense: true,
+        onChange: noop,
+      })
+      expect(frameRows(missingEl, cols)).toBeLessThanOrEqual(BODY_BUDGET_ROWS)
+      expect(renderFrameText(missingEl, cols)).toContain('Use saved Capgo API key')
+
+      const readyEl = React.createElement(RemoteCredentialsSelectStep, {
+        appId: 'com.example.app',
+        hasAscApiKey: true,
+        ready: true,
+        missing: [],
+        dense: true,
+        onChange: noop,
+      })
+      expect(frameRows(readyEl, cols)).toBeLessThanOrEqual(BODY_BUDGET_ROWS)
+      expect(renderFrameText(readyEl, cols)).toContain('Use saved Capgo credentials and continue to build')
+
+      const spinnerEl = React.createElement(SettingUpRemoteSigningStep, { bundleId: 'com.example.app' })
+      expect(frameRows(spinnerEl, cols)).toBeLessThanOrEqual(BODY_BUDGET_ROWS)
+      expect(renderFrameText(spinnerEl, cols)).toContain('Creating iOS certificate and provisioning profile on Capgo')
+    }
+  })
+})
