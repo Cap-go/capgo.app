@@ -159,6 +159,7 @@ describe('BuildSigningCredentials UI guidance and form layout', () => {
     const { rootEl: container } = await mountComponent()
     const guide = container.querySelector('[data-test="signing-credentials-guide"]')
     expect(guide).not.toBeNull()
+    expect(guide!.textContent).toContain('npx @capgo/cli build request --platform ios --ios-distribution unsigned --install')
     expect(guide!.textContent).toContain('signing-guide-title')
     expect(guide!.textContent).toContain('signing-guide-stored-title')
     expect(guide!.textContent).toContain('signing-guide-env-title')
@@ -185,6 +186,7 @@ describe('BuildSigningCredentials UI guidance and form layout', () => {
     const notice = modal.querySelector('[data-test="signing-ios-notice"]')
     expect(notice?.textContent).toContain('signing-ios-account-note')
     expect(notice?.textContent).toContain('capgo_setup_ios_signing')
+    expect(notice?.textContent).toContain('npx @capgo/cli build request --platform ios --ios-distribution unsigned --install')
 
     const ascSection = modal.querySelector('[data-test="signing-ios-asc-section"]')
     expect(ascSection?.querySelector('input[name="APPLE_KEY_ID"]')).not.toBeNull()
@@ -274,6 +276,7 @@ describe('BuildSigningCredentials UI guidance and form layout', () => {
     const androidNotice = modal.querySelector('[data-test="signing-android-notice"]')
     expect(androidNotice?.textContent).toContain('signing-android-account-note')
     expect(androidNotice?.textContent).toContain('capgo_setup_android_signing')
+    expect(androidNotice?.textContent).not.toContain('npx @capgo/cli build request --platform ios --ios-distribution unsigned --install')
 
     const keystoreSection = modal.querySelector('[data-test="signing-android-keystore-section"]')
     expect(keystoreSection?.querySelector('input[name="ANDROID_KEYSTORE_FILE"]')).not.toBeNull()
