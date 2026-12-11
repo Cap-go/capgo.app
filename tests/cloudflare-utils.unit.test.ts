@@ -1,13 +1,24 @@
 import type { Context } from 'hono'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, countDevicesCF, countInstallSourcesCF, formatDateCF, readBandwidthUsageCF, readDeviceUsageCF, readDevicesCF, readStatsVersionCF, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
 
 const pgMocks = vi.hoisted(() => ({
   getPgClient: vi.fn(),
+  runtimeKey: undefined as string | undefined,
 }))
+
+vi.mock('hono/adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('hono/adapter')>()
+  return {
+    ...actual,
+    env: (c: Context, runtime?: Parameters<typeof actual.env>[1]) => (pgMocks.runtimeKey === 'workerd' ? (c as Context & { env?: Record<string, unknown> }).env ?? {} : actual.env(c, runtime)),
+    getRuntimeKey: () => pgMocks.runtimeKey ?? actual.getRuntimeKey(),
+  }
+})
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
@@ -31,7 +42,12 @@ function createContextMock() {
 
 beforeEach(() => {
   pgMocks.getPgClient.mockReset()
+  pgMocks.runtimeKey = undefined
   vi.unstubAllGlobals()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('buildReadDevicesCFQuery', () => {
@@ -695,5 +711,214 @@ describe('complete failure analytics for report emails', () => {
     const c = reportContext()
     delete c.env.APP_LOG
     await expect(readStatsVersionCF(c, 'com.example.app', '2026-11-01', '2026-11-02', undefined, { throwOnError: true })).rejects.toThrow('requires APP_LOG')
+  })
+})
+
+describe('runQueryToCFA rate-limit retries', () => {
+  const successPayload = () => new Response(JSON.stringify({
+    meta: [{ name: 'total', type: 'UInt64' }],
+    data: [{ total: '7' }],
+    rows: 1,
+    rows_before_limit_at_least: 1,
+  }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  })
+
+  it.concurrent('parses Retry-After seconds and HTTP-dates while rejecting invalid or negative values', () => {
+    const nowMs = Date.UTC(2026, 11, 11, 7, 0, 0)
+    expect(parseCfaRetryAfterMs('2', nowMs)).toBe(2_000)
+    expect(parseCfaRetryAfterMs('1.2', nowMs)).toBe(1_200)
+    expect(parseCfaRetryAfterMs('0', nowMs)).toBe(0)
+    expect(parseCfaRetryAfterMs('Fri, 11 Dec 2026 07:00:03 GMT', nowMs)).toBe(3_000)
+    expect(parseCfaRetryAfterMs('Fri, 11 Dec 2026 06:59:55 GMT', nowMs)).toBe(0)
+    expect(parseCfaRetryAfterMs('-5', nowMs)).toBeNull()
+    expect(parseCfaRetryAfterMs('not-a-date', nowMs)).toBeNull()
+    expect(parseCfaRetryAfterMs('', nowMs)).toBeNull()
+    expect(parseCfaRetryAfterMs(null, nowMs)).toBeNull()
+  })
+
+  it.concurrent('computes bounded retry delays and fails fast when Retry-After exceeds remaining budget', () => {
+    const nowMs = Date.UTC(2026, 11, 11, 7, 0, 0)
+    expect(computeCfaRateLimitDelayMs(0, null, 5_000, nowMs, 0.5)).toBe(400)
+    expect(computeCfaRateLimitDelayMs(1, null, 5_000, nowMs, 0.5)).toBe(800)
+    expect(computeCfaRateLimitDelayMs(0, '2', 5_000, nowMs, 0)).toBe(2_000)
+    expect(computeCfaRateLimitDelayMs(0, '60', 5_000, nowMs, 0.5)).toBeNull()
+    expect(computeCfaRateLimitDelayMs(0, null, 0, nowMs, 0.5)).toBeNull()
+  })
+
+  it('retries transient HTTP 429 responses and returns data when a later attempt succeeds', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('Too Many Requests', { status: 429 }))
+      .mockResolvedValueOnce(new Response('Too Many Requests', { status: 429, headers: { 'Retry-After': '1' } }))
+      .mockResolvedValueOnce(successPayload())
+    vi.stubGlobal('fetch', fetchMock)
+
+    const queryPromise = runQueryToCFA<{ total: number }>(createContextMock() as unknown as Context, 'SELECT 7 AS total')
+    await vi.runAllTimersAsync()
+
+    await expect(queryPromise).resolves.toEqual([{ total: 7 }])
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('throws CloudflareAnalyticsHttpError after exhausting all 4 attempts on sustained HTTP 429', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn(async () => new Response('Too Many Requests', { status: 429 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const queryPromise = runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1')
+    const caught = queryPromise.catch(error => error)
+    await vi.runAllTimersAsync()
+
+    const error = await caught
+    expect(error).toBeInstanceOf(CloudflareAnalyticsHttpError)
+    expect((error as CloudflareAnalyticsHttpError).status).toBe(429)
+    expect((error as Error).message).toBe('runQueryToCFA HTTP 429: Too Many Requests')
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('fails fast without retrying when Retry-After exceeds the retry budget', async () => {
+    const fetchMock = vi.fn(async () => new Response('Too Many Requests', {
+      status: 429,
+      headers: { 'Retry-After': '60' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const error = await runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1').catch(err => err)
+    expect(error).toBeInstanceOf(CloudflareAnalyticsHttpError)
+    expect((error as CloudflareAnalyticsHttpError).status).toBe(429)
+    expect((error as CloudflareAnalyticsHttpError).retryAfterSeconds).toBe(60)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts promptly when AbortSignal fires during a 429 retry delay', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const fetchMock = vi.fn(async () => new Response('Too Many Requests', {
+      status: 429,
+      headers: { 'Retry-After': '3' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const queryPromise = runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1', controller.signal)
+    const caught = queryPromise.catch(error => error)
+
+    await vi.advanceTimersByTimeAsync(100)
+    controller.abort(new DOMException('Cancelled', 'AbortError'))
+
+    const error = await caught
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('runQueryToCFA encountered an error')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('recovers in readDevices when Analytics Engine returns a transient 429', async () => {
+    vi.useFakeTimers()
+    pgMocks.runtimeKey = 'workerd'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('Too Many Requests', { status: 429 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        meta: [
+          { name: 'device_id', type: 'String' },
+          { name: 'version_name', type: 'String' },
+          { name: 'plugin_version', type: 'String' },
+          { name: 'os_version', type: 'String' },
+          { name: 'custom_id', type: 'String' },
+          { name: 'version_build', type: 'String' },
+          { name: 'default_channel', type: 'String' },
+          { name: 'key_id', type: 'String' },
+          { name: 'install_source', type: 'String' },
+          { name: 'platform', type: 'Float64' },
+          { name: 'is_prod', type: 'Float64' },
+          { name: 'is_emulator', type: 'Float64' },
+          { name: 'updated_at', type: 'String' },
+        ],
+        data: [{
+          device_id: 'device-1',
+          version_name: '1.0.0',
+          plugin_version: '8.0.0',
+          os_version: '18.0',
+          custom_id: '',
+          version_build: '1',
+          default_channel: 'default',
+          key_id: '',
+          install_source: 'app_store',
+          platform: '1',
+          is_prod: '1',
+          is_emulator: '0',
+          updated_at: '2026-12-11 07:00:00',
+        }],
+        rows: 1,
+        rows_before_limit_at_least: 1,
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const readPromise = readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false)
+    await vi.runAllTimersAsync()
+
+    const result = await readPromise
+    expect(result.data).toHaveLength(1)
+    expect(result.data[0].device_id).toBe('device-1')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('includes retryAfterSeconds on 503 when readDevices exhausts Analytics Engine 429 retries', async () => {
+    pgMocks.runtimeKey = 'workerd'
+    const fetchMock = vi.fn(async () => new Response('Too Many Requests', {
+      status: 429,
+      headers: { 'Retry-After': '30' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const error = await readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false).catch(err => err)
+    expect(error?.status).toBe(503)
+    expect(error?.cause?.error).toBe('cannot_load_devices')
+    expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app', retryAfterSeconds: 30 })
+  })
+
+  it('falls back to retryAfterSeconds=1 on 503 when Analytics Engine 429 omits Retry-After', async () => {
+    vi.useFakeTimers()
+    pgMocks.runtimeKey = 'workerd'
+    const fetchMock = vi.fn(async () => new Response('Too Many Requests', { status: 429 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const readPromise = readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false)
+    const caught = readPromise.catch(err => err)
+    await vi.runAllTimersAsync()
+
+    const error = await caught
+    expect(error?.status).toBe(503)
+    expect(error?.cause?.error).toBe('cannot_load_devices')
+    expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app', retryAfterSeconds: 1 })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 })

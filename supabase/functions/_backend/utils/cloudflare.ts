@@ -20,8 +20,9 @@ import {
 import { getSnippetEdgeReplay } from '../plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { CacheHelper } from './cache.ts'
 import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDevice } from './deviceComparison.ts'
-import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { devicesOffsetClause } from './devicesPageOffset.ts'
+import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
+import { computeRetryDelayMs, normalizeRetryAttempts } from './retry.ts'
 import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsights.ts'
 import { DEFAULT_LIMIT } from './types.ts'
 import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, subtractLegacyDownloadFails, summarizeLegacyCheckFailures, sumLegacyDownloadFails } from './legacyDownloadFail.ts'
@@ -536,6 +537,140 @@ function convertDataToJsTypes<T>(apiResponse: AnalyticsApiResponse) {
   })
 }
 
+const CFA_RATE_LIMIT_MAX_ATTEMPTS = normalizeRetryAttempts(4)
+const CFA_RATE_LIMIT_BASE_DELAY_MS = 400
+const CFA_RATE_LIMIT_MAX_TOTAL_DELAY_MS = 5_000
+const CFA_RATE_LIMIT_RETRY_AFTER_JITTER_MS = 150
+
+export class CloudflareAnalyticsHttpError extends Error {
+  readonly status: number
+  readonly retryAfterSeconds?: number
+
+  constructor(status: number, errorPreview: string, retryAfterSeconds?: number) {
+    super(`runQueryToCFA HTTP ${status}: ${errorPreview}`)
+    this.name = 'CloudflareAnalyticsHttpError'
+    this.status = status
+    this.retryAfterSeconds = retryAfterSeconds
+  }
+}
+
+export function parseCfaRetryAfterMs(retryAfter: string | null | undefined, nowMs = Date.now()): number | null {
+  if (!retryAfter)
+    return null
+
+  const trimmed = retryAfter.trim()
+  if (!trimmed)
+    return null
+
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : null
+  }
+
+  const retryAtMs = Date.parse(trimmed)
+  if (Number.isNaN(retryAtMs))
+    return null
+
+  return Math.max(0, retryAtMs - nowMs)
+}
+
+export function computeCfaRateLimitDelayMs(
+  attempt: number,
+  retryAfterHeader: string | null | undefined,
+  remainingBudgetMs: number,
+  nowMs = Date.now(),
+  randomUnit = Math.random(),
+): number | null {
+  if (remainingBudgetMs <= 0)
+    return null
+
+  const backoffMs = computeRetryDelayMs(CFA_RATE_LIMIT_BASE_DELAY_MS, attempt, randomUnit)
+  const retryAfterMs = parseCfaRetryAfterMs(retryAfterHeader, nowMs)
+  if (retryAfterMs !== null) {
+    if (retryAfterMs > remainingBudgetMs)
+      return null
+    const jitterMs = Math.floor(Math.max(0, Math.min(1, randomUnit)) * CFA_RATE_LIMIT_RETRY_AFTER_JITTER_MS)
+    return Math.min(remainingBudgetMs, Math.max(backoffMs, retryAfterMs + jitterMs))
+  }
+
+  if (backoffMs > remainingBudgetMs)
+    return null
+
+  return backoffMs
+}
+
+function waitForCfaRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (delayMs <= 0)
+    return Promise.resolve()
+  if (signal?.aborted)
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function tryRetryCfaRateLimit(
+  response: Response,
+  requestId: string | undefined,
+  attempt: number,
+  remainingBudgetMs: number,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  if (response.status !== 429 || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
+    return null
+
+  const retryAfterHeader = response.headers?.get('retry-after') ?? null
+  const delayMs = computeCfaRateLimitDelayMs(attempt, retryAfterHeader, remainingBudgetMs)
+  if (delayMs === null)
+    return null
+
+  await response.body?.cancel().catch(() => {})
+  cloudlog({
+    requestId,
+    message: 'runQueryToCFA rate limited, retrying',
+    status: response.status,
+    attempt: attempt + 1,
+    maxAttempts: CFA_RATE_LIMIT_MAX_ATTEMPTS,
+    delayMs,
+    retryAfterHeader: retryAfterHeader ?? undefined,
+  })
+  await waitForCfaRetryDelay(delayMs, signal)
+  return remainingBudgetMs - delayMs
+}
+
+async function throwCfaHttpError(response: Response, requestId: string | undefined, attempt: number): Promise<never> {
+  const retryAfterHeader = response.headers?.get('retry-after') ?? null
+  const retryAfterMs = parseCfaRetryAfterMs(retryAfterHeader)
+  const retryAfterSeconds = retryAfterMs !== null ? Math.max(1, Math.ceil(retryAfterMs / 1000)) : undefined
+  const errorText = await response.text()
+  let errorForLog: unknown = errorText
+  try {
+    errorForLog = JSON.parse(errorText)
+  }
+  catch {
+    // Keep the raw text body when Cloudflare returns HTML or plain text.
+  }
+  const errorPreview = (errorText || response.statusText).replace(/\s+/g, ' ').trim().slice(0, 500)
+  cloudlogErr({
+    requestId,
+    message: 'runQueryToCFA HTTPError',
+    status: response.status,
+    attempt: attempt + 1,
+    retryAfterHeader: retryAfterHeader ?? undefined,
+    error: errorForLog,
+  })
+  throw new CloudflareAnalyticsHttpError(response.status, errorPreview, retryAfterSeconds)
+}
+
 export async function runQueryToCFA<T>(c: Context, query: string, signal?: AbortSignal) {
   const CF_ANALYTICS_TOKEN = getEnv(c, 'CF_ANALYTICS_TOKEN')
   const CF_ACCOUNT_ID = getEnv(c, 'CF_ACCOUNT_ANALYTICS_ID')
@@ -555,33 +690,34 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
   })
 
   try {
-    const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`, {
-      method: 'POST',
-      headers,
-      body: query,
-      signal,
-    })
+    let remainingBudgetMs = CFA_RATE_LIMIT_MAX_TOTAL_DELAY_MS
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      let errorForLog: unknown = errorText
-      try {
-        errorForLog = JSON.parse(errorText)
+    for (let attempt = 0; attempt < CFA_RATE_LIMIT_MAX_ATTEMPTS; attempt++) {
+      const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`, {
+        method: 'POST',
+        headers,
+        body: query,
+        signal,
+      })
+
+      const nextBudgetMs = await tryRetryCfaRateLimit(response, requestId, attempt, remainingBudgetMs, signal)
+      if (nextBudgetMs !== null) {
+        remainingBudgetMs = nextBudgetMs
+        continue
       }
-      catch {
-        // Keep the raw text body when Cloudflare returns HTML or plain text.
-      }
-      const errorPreview = (errorText || response.statusText).replace(/\s+/g, ' ').trim().slice(0, 500)
-      cloudlogErr({ requestId: c.get('requestId'), message: 'runQueryToCFA HTTPError', status: response.status, error: errorForLog })
-      throw new Error(`runQueryToCFA HTTP ${response.status}: ${errorPreview}`)
+
+      if (!response.ok)
+        await throwCfaHttpError(response, requestId, attempt)
+
+      const res = await response.json() as AnalyticsApiResponse & { data: T[] }
+      return convertDataToJsTypes<T>(res)
     }
 
-    const res = await response.json() as AnalyticsApiResponse & { data: T[] }
-    return convertDataToJsTypes<T>(res)
+    throw new Error('runQueryToCFA exhausted retry loop unexpectedly')
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'runQueryToCFA error', error: serializeError(e) })
-    if (e instanceof Error && e.message.startsWith('runQueryToCFA HTTP '))
+    cloudlogErr({ requestId, message: 'runQueryToCFA error', error: serializeError(e) })
+    if (e instanceof CloudflareAnalyticsHttpError || (e instanceof Error && e.message.startsWith('runQueryToCFA HTTP ')))
       throw e
     const errorMessage = e instanceof Error ? e.message : String(e)
     throw new Error(`runQueryToCFA encountered an error: ${errorMessage}`, { cause: e })
