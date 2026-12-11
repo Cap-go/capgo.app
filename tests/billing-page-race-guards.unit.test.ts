@@ -315,4 +315,35 @@ describe('billing page race guards and error recovery', () => {
     await settle()
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
   })
+
+  it('exposes paused status, badge, and early Resume button when subscription.pausedUntil is set', async () => {
+    mocks.getBillingOverview.mockResolvedValue(makeOverview({
+      subscription: {
+        status: 'active',
+        cancelAtPeriodEnd: false,
+        cancelAt: null,
+        currentPeriodEnd: '2026-06-01T00:00:00.000Z',
+        pausedUntil: '2026-08-01T00:00:00.000Z',
+      },
+    }))
+
+    await mountBilling()
+
+    const badge = document.querySelector('[data-test="billing-subscription-paused-badge"]')
+    expect(badge).not.toBeNull()
+    expect(badge?.textContent?.trim()).toBe(messages['billing-subscription-paused-badge'])
+
+    const status = document.querySelector('[data-test="billing-subscription-status"]')
+    expect(status?.textContent).toContain('Billing paused until')
+
+    const resumeBtn = document.querySelector<HTMLButtonElement>('[data-test="billing-resume"]')
+    expect(resumeBtn).not.toBeNull()
+    expect(resumeBtn?.textContent?.trim()).toBe(messages['billing-resume-paused'])
+
+    resumeBtn!.click()
+    await settle()
+    expect(mocks.resumeSubscription).toHaveBeenCalledTimes(1)
+    expect(mocks.resumeSubscription).toHaveBeenCalledWith('org-a')
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['billing-resume-paused-success'])
+  })
 })

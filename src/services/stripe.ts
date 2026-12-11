@@ -256,6 +256,7 @@ export interface BillingSubscription {
   cancelAtPeriodEnd: boolean
   cancelAt: string | null
   currentPeriodEnd: string | null
+  pausedUntil?: string | null
 }
 
 export interface BillingInvoice {
@@ -393,13 +394,22 @@ export function removeBackupCard(orgId: string, paymentMethodId: string) {
   return callBilling<{ card: BillingCard | null, backupCard: BillingCard | null }>('remove-backup-card', { orgId, paymentMethodId })
 }
 
-// Discount offered to stay instead of canceling a monthly plan.
+export interface DowngradePlanOption {
+  planName: string
+  productId: string
+  amount: number
+  currency: string
+  interval: 'month' | 'year'
+}
+
+// Discount offered to stay instead of canceling a subscription (monthly or yearly).
 // The offer depends on the cancel reason: a discount to keep the plan, or (for
-// customers who barely use it) credits worth one month to replace the plan.
+// monthly customers who barely use it) credits worth one month to replace the plan.
 export type CancelSaveOffer
   = | {
     id: string
     type: 'discount'
+    interval?: 'month' | 'year'
     percentOff: number
     durationMonths: number
     // Minor units, like every Stripe amount.
@@ -422,7 +432,21 @@ export type AcceptCancelSaveOfferResult
 // attemptId: the recorded cancel attempt (null if it could not be saved), passed back
 // on cancel and on the founder call click so the admin report can measure each outcome.
 export function getCancelSaveOffer(orgId: string, reason: CancelReason) {
-  return callBilling<{ offer: CancelSaveOffer | null, founderCall?: boolean, attemptId?: string | null }>('cancel-offer', { orgId, reason })
+  return callBilling<{
+    offer: CancelSaveOffer | null
+    founderCall?: boolean
+    attemptId?: string | null
+    pauseAvailable?: boolean
+    downgradeOption?: DowngradePlanOption | null
+  }>('cancel-offer', { orgId, reason })
+}
+
+export function pauseSubscription(orgId: string, months: 1 | 2 | 3) {
+  return callBilling<{ subscription: BillingSubscription | null }>('pause', { orgId, months })
+}
+
+export function downgradeSubscription(orgId: string, targetProductId: string) {
+  return callBilling<{ subscription: BillingSubscription | null, planName: string }>('downgrade', { orgId, targetProductId })
 }
 
 export function recordFounderCallClick(orgId: string, attemptId: string) {

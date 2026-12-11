@@ -6,12 +6,12 @@
  * keep updates running on pay-as-you-go).
  */
 
-import type { BillingSubscription, CancelReason, CancelSaveOffer } from '~/services/stripe'
+import type { BillingSubscription, CancelReason, CancelSaveOffer, DowngradePlanOption } from '~/services/stripe'
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import BillingModal from '~/components/billing/BillingModal.vue'
-import { acceptCancelSaveOffer, CANCEL_REASONS, cancelSubscriptionWithReason, formatStripeAmount, FOUNDER_CALL_URL, getCancelSaveOffer, recordFounderCallClick } from '~/services/stripe'
+import { acceptCancelSaveOffer, CANCEL_REASONS, cancelSubscriptionWithReason, downgradeSubscription, formatStripeAmount, FOUNDER_CALL_URL, getCancelSaveOffer, pauseSubscription, recordFounderCallClick } from '~/services/stripe'
 
 const props = defineProps<{
   orgId: string
@@ -30,8 +30,13 @@ const reason = ref<CancelReason | ''>('')
 const comment = ref('')
 const isSubmitting = ref(false)
 const isAccepting = ref(false)
+const isPausing = ref(false)
+const isDowngrading = ref(false)
 // undefined until checked; null when the customer is not eligible.
 const offer = ref<CancelSaveOffer | null | undefined>(undefined)
+const pauseAvailable = ref(false)
+const pauseMonths = ref<1 | 2 | 3>(1)
+const downgradeOption = ref<DowngradePlanOption | null>(null)
 const showLossReminder = ref(false)
 // Set once the offer was checked and the reason calls for a talk with the founder.
 const showFounderCall = ref(false)
@@ -40,15 +45,19 @@ const attemptId = ref<string | null>(null)
 const lossHeading = ref<HTMLElement | null>(null)
 const MAX_COMMENT = 1000
 const lossItems = ['ota', 'channels', 'builds', 'support'] as const
+const PAUSE_MONTH_OPTIONS = [1, 2, 3] as const
 
 // "Other" asks for a short explanation so the reason stays actionable.
 const needsComment = computed(() => reason.value === 'other')
-const busy = computed(() => isSubmitting.value || isAccepting.value)
+const busy = computed(() => isSubmitting.value || isAccepting.value || isPausing.value || isDowngrading.value)
 const canSubmit = computed(() => !!reason.value && (!needsComment.value || comment.value.trim().length > 0) && !busy.value)
 const discountOffer = computed(() => offer.value?.type === 'discount' ? offer.value : null)
 const creditsOffer = computed(() => offer.value?.type === 'credits' ? offer.value : null)
+const isYearlyDiscountOffer = computed(() => discountOffer.value?.interval === 'year')
 const monthlyPrice = computed(() => offer.value ? formatStripeAmount(offer.value.monthlyAmount, offer.value.currency) : '')
 const discountedPrice = computed(() => discountOffer.value ? formatStripeAmount(discountOffer.value.discountedAmount, discountOffer.value.currency) : '')
+const downgradePrice = computed(() => downgradeOption.value ? formatStripeAmount(downgradeOption.value.amount, downgradeOption.value.currency) : '')
+const hasSaveStep = computed(() => !!offer.value || showFounderCall.value || pauseAvailable.value || !!downgradeOption.value)
 
 async function cancelPlan(selected: CancelReason) {
   const { subscription } = await cancelSubscriptionWithReason(props.orgId, selected, comment.value.trim(), offer.value?.id, attemptId.value ?? undefined)
@@ -77,9 +86,11 @@ async function loadOfferOrCancel() {
       })
       offer.value = res?.offer ?? null
       attemptId.value = res?.attemptId ?? null
+      pauseAvailable.value = !!res?.pauseAvailable
+      downgradeOption.value = res?.downgradeOption ?? null
       showLossReminder.value = false
       showFounderCall.value = !!res?.founderCall
-      if (offer.value || showFounderCall.value)
+      if (hasSaveStep.value)
         return
     }
     await cancelPlan(reason.value)
@@ -124,6 +135,8 @@ async function acceptOffer() {
     const { subscription } = await acceptCancelSaveOffer(props.orgId, current.id, comment.value.trim(), attemptId.value ?? undefined)
     if (current.type === 'credits')
       toast.success(t('billing-cancel-credits-accepted', { credits: current.credits }))
+    else if (current.interval === 'year')
+      toast.success(t('billing-cancel-offer-yearly-accepted', { percent: current.percentOff }))
     else
       toast.success(t('billing-cancel-offer-accepted', { percent: current.percentOff, months: current.durationMonths }))
     emit('saved', subscription)
@@ -134,6 +147,44 @@ async function acceptOffer() {
   }
   finally {
     isAccepting.value = false
+  }
+}
+
+async function acceptPause() {
+  if (!pauseAvailable.value || busy.value)
+    return
+  isPausing.value = true
+  try {
+    const months = pauseMonths.value
+    const { subscription } = await pauseSubscription(props.orgId, months)
+    toast.success(t('billing-cancel-pause-accepted', { count: months }, months))
+    emit('saved', subscription)
+  }
+  catch (error) {
+    console.error('Cannot pause subscription', error)
+    toast.error(t('billing-cancel-pause-error'))
+  }
+  finally {
+    isPausing.value = false
+  }
+}
+
+async function acceptDowngrade() {
+  const target = downgradeOption.value
+  if (!target || busy.value)
+    return
+  isDowngrading.value = true
+  try {
+    const { subscription, planName } = await downgradeSubscription(props.orgId, target.productId)
+    toast.success(t('billing-cancel-downgrade-accepted', { plan: planName || target.planName }))
+    emit('saved', subscription)
+  }
+  catch (error) {
+    console.error('Cannot downgrade subscription', error)
+    toast.error(t('billing-cancel-downgrade-error'))
+  }
+  finally {
+    isDowngrading.value = false
   }
 }
 </script>
@@ -167,7 +218,7 @@ async function acceptOffer() {
         </button>
       </div>
     </div>
-    <div v-else-if="offer || showFounderCall" data-test="cancel-save-offer" :data-offer-type="offer?.type ?? 'founder_call'">
+    <div v-else-if="hasSaveStep" data-test="cancel-save-offer" :data-offer-type="offer?.type ?? (showFounderCall ? 'founder_call' : 'alternatives')">
       <div v-if="creditsOffer" class="rounded-lg border border-blue-200 bg-blue-50 p-4 dark:border-blue-500/30 dark:bg-blue-500/10">
         <p class="text-base font-semibold text-blue-900 dark:text-blue-100">
           {{ t('billing-cancel-credits-title') }}
@@ -183,13 +234,63 @@ async function acceptOffer() {
       </div>
       <div v-else-if="discountOffer" class="rounded-lg border border-blue-200 bg-blue-50 p-4 dark:border-blue-500/30 dark:bg-blue-500/10">
         <p class="text-base font-semibold text-blue-900 dark:text-blue-100">
-          {{ t('billing-cancel-offer-title', { percent: discountOffer.percentOff, months: discountOffer.durationMonths }) }}
+          {{ isYearlyDiscountOffer
+            ? t('billing-cancel-offer-yearly-title', { percent: discountOffer.percentOff })
+            : t('billing-cancel-offer-title', { percent: discountOffer.percentOff, months: discountOffer.durationMonths }) }}
         </p>
         <p class="mt-2 text-sm text-blue-900 dark:text-blue-200">
-          {{ t('billing-cancel-offer-desc', { discounted: discountedPrice, full: monthlyPrice, months: discountOffer.durationMonths }) }}
+          {{ isYearlyDiscountOffer
+            ? t('billing-cancel-offer-yearly-desc', { percent: discountOffer.percentOff })
+            : t('billing-cancel-offer-desc', { discounted: discountedPrice, full: monthlyPrice, months: discountOffer.durationMonths }) }}
         </p>
       </div>
-      <div v-if="showFounderCall" class="rounded-lg border border-slate-200 p-4 dark:border-slate-700" :class="{ 'mt-4': offer }" data-test="cancel-founder-call">
+      <div v-if="downgradeOption" class="rounded-lg border border-slate-200 p-4 dark:border-slate-700" :class="{ 'mt-4': offer }" data-test="cancel-downgrade-option">
+        <p class="text-base font-semibold text-slate-900 dark:text-white">
+          {{ t('billing-cancel-downgrade-title', { plan: downgradeOption.planName }) }}
+        </p>
+        <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+          {{ t('billing-cancel-downgrade-desc', {
+            plan: downgradeOption.planName,
+            price: downgradePrice,
+            period: downgradeOption.interval === 'year' ? t('yr') : t('mo'),
+          }) }}
+        </p>
+        <button type="button" class="d-btn d-btn-sm d-btn-outline mt-3" :disabled="busy" data-test="cancel-downgrade-accept" @click="acceptDowngrade">
+          <span v-if="isDowngrading" class="d-loading d-loading-spinner d-loading-xs" />
+          {{ t('billing-cancel-downgrade-accept', { plan: downgradeOption.planName }) }}
+        </button>
+      </div>
+      <div v-if="pauseAvailable" class="rounded-lg border border-slate-200 p-4 dark:border-slate-700" :class="{ 'mt-4': offer || downgradeOption }" data-test="cancel-pause-option">
+        <p class="text-base font-semibold text-slate-900 dark:text-white">
+          {{ t('billing-cancel-pause-title') }}
+        </p>
+        <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+          {{ t('billing-cancel-pause-desc') }}
+        </p>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <div class="flex items-center rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+            <button
+              v-for="months in PAUSE_MONTH_OPTIONS"
+              :key="months"
+              type="button"
+              class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+              :class="pauseMonths === months
+                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'"
+              :disabled="busy"
+              :data-test="`cancel-pause-months-${months}`"
+              @click="pauseMonths = months"
+            >
+              {{ t('billing-cancel-pause-months', { count: months }, months) }}
+            </button>
+          </div>
+          <button type="button" class="d-btn d-btn-sm d-btn-outline" :disabled="busy" data-test="cancel-pause-accept" @click="acceptPause">
+            <span v-if="isPausing" class="d-loading d-loading-spinner d-loading-xs" />
+            {{ t('billing-cancel-pause-accept', { count: pauseMonths }, pauseMonths) }}
+          </button>
+        </div>
+      </div>
+      <div v-if="showFounderCall" class="rounded-lg border border-slate-200 p-4 dark:border-slate-700" :class="{ 'mt-4': offer || downgradeOption || pauseAvailable }" data-test="cancel-founder-call">
         <p class="text-base font-semibold text-slate-900 dark:text-white">
           {{ t('billing-cancel-founder-title') }}
         </p>
