@@ -51,6 +51,15 @@ export const REPLAY_QUEUE = 'capgo-snippet-edge-stats-replay'
 export const DLQ = 'capgo-snippet-edge-stats-dlq'
 export const LOGPUSH_JOB_NAME = 'capgo-snippet-edge-stats'
 export const STAT_HEADER = 'x-capgo-edge-stat'
+export const ONPREM_CACHED_HEADER = 'x-onprem-cached'
+export const ONPREM_APP_ID_HEADER = 'x-onprem-app-id'
+export const ONPREM_COUNT_HEADER = 'x-onprem-count'
+export const CUSTOM_LOG_RESPONSE_HEADERS = [
+  STAT_HEADER,
+  ONPREM_CACHED_HEADER,
+  ONPREM_APP_ID_HEADER,
+  ONPREM_COUNT_HEADER,
+] as const
 export const LOGPUSH_R2_TOKEN_NAME = 'capgo-snippet-edge-stats-logpush (R2 write, used by Logpush, do not delete)'
 const R2_BUCKET_ITEM_WRITE = '2efd5506f9c8494dacb1fa10a3e7d5b6'
 /** The replay deletes each file once queued: the lifecycle only clears files it never read. */
@@ -92,7 +101,7 @@ interface CustomFieldsRule {
   action_parameters?: { response_fields?: { name: string }[] } & Record<string, unknown>
 }
 
-/** Adds the stat header to the zone's custom log fields, keeping the fields already configured. */
+/** Adds the snippet stat & on-prem headers to the zone's custom log fields, keeping the fields already configured. */
 export function withStatHeaderField(rules: CustomFieldsRule[]) {
   const existing = rules.find(rule => rule.action === 'log_custom_field' && rule.expression === 'true')
   if (!existing) {
@@ -100,14 +109,16 @@ export function withStatHeaderField(rules: CustomFieldsRule[]) {
       action: 'log_custom_field',
       expression: 'true',
       description: 'Capgo log fields',
-      action_parameters: { response_fields: [{ name: STAT_HEADER }] },
+      action_parameters: { response_fields: CUSTOM_LOG_RESPONSE_HEADERS.map(name => ({ name })) },
     }]
   }
   const fields = existing.action_parameters?.response_fields ?? []
-  if (fields.some(field => field.name.toLowerCase() === STAT_HEADER))
+  const present = new Set(fields.map(field => field.name.toLowerCase()))
+  const missing = CUSTOM_LOG_RESPONSE_HEADERS.filter(name => !present.has(name))
+  if (missing.length === 0)
     return rules
   return rules.map(rule => rule === existing
-    ? { ...rule, action_parameters: { ...rule.action_parameters, response_fields: [...fields, { name: STAT_HEADER }] } }
+    ? { ...rule, action_parameters: { ...rule.action_parameters, response_fields: [...fields, ...missing.map(name => ({ name }))] } }
     : rule)
 }
 

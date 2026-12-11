@@ -4,6 +4,7 @@ import type { Database } from './supabase.types.ts'
 import type { DeviceWithoutCreatedAt, StatsActions, StatsMetadata, VersionUsageChannel } from './types.ts'
 import { getRuntimeKey } from 'hono/adapter'
 import { isAppLogDebugDevice } from '../plugin_runtime/utils/appLogDebugLease.ts'
+import type { ExternalStatsLogAction } from './cloudflare.ts'
 import { createIfNotExistStoreInfo, DOWNLOAD_PROGRESS_SAMPLE_RATE, isIntermediateDownloadProgress, trackBandwidthUsageCF, trackDevicesCF, trackDeviceUsageCF, trackLogsCF, trackLogsCFExternal, trackVersionUsageCF, updateStoreApp } from './cloudflare.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
@@ -141,19 +142,19 @@ export async function onPremStats(c: Context, app_id: string, action: string, de
       await updateStoreApp(c, app_id, 1)
   })
 
-  // Only real update checks feed the external update count. /stats lifecycle
-  // events (foreground, background, ...) used to be logged as 'get' too.
-  if (action === 'get') {
-    await createStatsLogsExternal(
-      c,
-      device.app_id,
-      device.device_id,
-      'get',
-      device.version_name,
-      metadata,
-      getStatsLogDimensions(c, device, c.get('deviceDataCollection') ?? DEFAULT_DEVICE_DATA_COLLECTION),
-    )
-  }
+  // Count both /updates ('get') and /stats ('stats') for open-source/on-prem apps:
+  // many OSS users disable auto-updates while keeping /stats pointed at Capgo.
+  // Cached edge hits are aggregated separately per Logpush file without hitting the worker.
+  const externalAction: ExternalStatsLogAction = action === 'get' ? 'get' : 'stats'
+  await createStatsLogsExternal(
+    c,
+    device.app_id,
+    device.device_id,
+    externalAction,
+    device.version_name,
+    metadata,
+    getStatsLogDimensions(c, device, c.get('deviceDataCollection') ?? DEFAULT_DEVICE_DATA_COLLECTION),
+  )
   cloudlog({ requestId: c.get('requestId'), message: 'App is external (onPremise), returning 429', app_id: device.app_id, country: c.req.raw.cf?.country, user_agent: c.req.raw.headers.get('user-agent') })
   return onPremiseAppResponse(c)
 }
@@ -188,7 +189,7 @@ export function createStatsVersion(c: Context, version_name: string, app_id: str
   return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackVersionUsageSB(c, version_name, app_id, action, channel)))
 }
 
-export function createStatsLogsExternal(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
+export function createStatsLogsExternal(c: Context, app_id: string, device_id: string, action: ExternalStatsLogAction, versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
   const lowerDeviceId = device_id
   const finalVersionName = versionName && versionName !== '' ? versionName : 'unknown'
   const finalMetadata = normalizeStatsMetadata(metadata)
@@ -200,7 +201,8 @@ export function createStatsLogsExternal(c: Context, app_id: string, device_id: s
     return Promise.resolve()
   }
 
-  return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata)))
+  const supabaseAction: Database['public']['Enums']['stats_action'] = action === 'stats' ? 'get' : action
+  return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, finalMetadata)))
 }
 
 export async function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
