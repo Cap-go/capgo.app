@@ -209,6 +209,7 @@ export const addChannelOptionsSchema = z.object({
   appId: z.string(),
   default: z.boolean().optional(),
   selfAssign: z.boolean().optional(),
+  createOnly: z.boolean().optional(),
   apikey: z.string().optional(),
   apiHost: z.string().optional(),
   filesHost: z.string().optional(),

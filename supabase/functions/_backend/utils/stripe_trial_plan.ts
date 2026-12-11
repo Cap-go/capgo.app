@@ -42,8 +42,18 @@ export const TRIAL_PLAN_STARTED_NOW_BENTO_EVENT = 'org:trial_plan_started_now'
 // schedule-born trial plan once its first invoice is paid.
 export const TRIAL_PLAN_STARTED_NOW_METADATA_KEY = 'capgo_trial_started_now'
 
-// Fixed monthly plans that can auto-start when the trial ends. Enterprise needs a custom MAU quote.
+// Fixed plans that can auto-start when the trial ends (monthly or yearly). Enterprise needs a custom MAU quote.
 export const SCHEDULABLE_TRIAL_PLAN_NAMES = ['Solo', 'Maker', 'Team'] as const
+
+export type TrialPlanInterval = 'month' | 'year'
+
+export function parseTrialPlanInterval(value: unknown): TrialPlanInterval | undefined {
+  if (value === undefined || value === null)
+    return undefined
+  if (value === 'month' || value === 'year')
+    return value
+  throw simpleError('invalid_trial_plan_interval', 'Interval must be month or year')
+}
 
 export interface TrialPlanSummary {
   planName: string
@@ -51,7 +61,7 @@ export interface TrialPlanSummary {
   productId: string
   amount: number
   currency: string
-  interval: 'month'
+  interval: TrialPlanInterval
   // When the plan starts and the first invoice is charged.
   startsAt: string
   scheduled: boolean
@@ -63,9 +73,12 @@ export interface TrialPlanOption {
   planName: string
   // Monthly list price in the smallest currency unit (same as Stripe unit_amount).
   amount: number
+  // Yearly price (2 months free) in the smallest currency unit, when available in this currency.
+  yearlyAmount?: number
   currency: string
   // Full price when a regional discount applies, for the strike-through.
   regularAmount?: number
+  regularYearlyAmount?: number
 }
 
 export interface TrialPlanAttribution {
@@ -77,6 +90,7 @@ export interface TrialPlanAttribution {
 interface TrialState {
   tier: PriceTier
   currency: string
+  interval: TrialPlanInterval
   planName: string
   productId: string
   priceId: string
@@ -97,10 +111,10 @@ export function getTrialPlanStartDate(trialAt: string | null | undefined, now = 
 
 type TrialPlanPriceRow = Parameters<typeof getPlanPriceId>[0] & { regional_price_ids?: unknown }
 
-// Same monthly price as checkout: plans with regional prices (Solo) charge the tier of the most expensive
+// Same price as checkout: plans with regional prices (Solo) charge the tier of the most expensive
 // of the visitor, billing address and saved card countries (the card the trial will charge).
-export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: BillingAccount, tier: PriceTier): string {
-  return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, 'month') ?? getPlanPriceId(plan, billingAccount, 'month')
+export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: BillingAccount, tier: PriceTier, interval: TrialPlanInterval = 'month'): string {
+  return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
 }
 
 // Currencies the tier's regional price is sold in, so USD can stand in where Stripe lacks the local one.
@@ -135,7 +149,7 @@ async function trialPriceTierForBilling(c: Context, ctx: InAppBillingContext, { 
   return isRegionalCurrency(countries, tier, billedCurrency, await getRegionalSoldCurrencies(c, ctx, tier)) ? tier : FULL_PRICE_TIER
 }
 
-async function loadTrialState(c: Context, ctx: InAppBillingContext): Promise<TrialState | null> {
+async function loadTrialState(c: Context, ctx: InAppBillingContext, interval: TrialPlanInterval = 'month'): Promise<TrialState | null> {
   const info = singleRowOrNull(await adminQuery(c, client => queryJson<{ product_id: string | null, trial_at: string | null, status: string | null, subscription_id: string | null }>(
     client,
     'SELECT product_id, trial_at, status, subscription_id FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
@@ -158,7 +172,7 @@ async function loadTrialState(c: Context, ctx: InAppBillingContext): Promise<Tri
   let priceId: string
   let productId: string
   try {
-    priceId = getTrialPlanPriceId(plan, ctx.billingAccount, tier)
+    priceId = getTrialPlanPriceId(plan, ctx.billingAccount, tier, interval)
     productId = getPlanProductId(plan, ctx.billingAccount)
   }
   catch {
@@ -166,14 +180,14 @@ async function loadTrialState(c: Context, ctx: InAppBillingContext): Promise<Tri
   }
   if (!priceId || !productId)
     return null
-  return { planName: plan.name, productId, priceId, startsAt, tier, currency: billing.currency ?? 'usd' }
+  return { planName: plan.name, productId, priceId, startsAt, tier, currency: billing.currency ?? 'usd', interval }
 }
 
 function isSchedulableTrialPlanName(name: string | null | undefined): boolean {
   return !!name && (SCHEDULABLE_TRIAL_PLAN_NAMES as readonly string[]).includes(name)
 }
 
-// Monthly Solo/Maker/Team for the org's billing account so the prompt can switch before scheduling.
+// Monthly and yearly Solo/Maker/Team for the org's billing account so the prompt can switch before scheduling.
 export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingContext): Promise<TrialPlanOption[]> {
   const { billingAccount } = ctx
   const [plans, billing] = await Promise.all([
@@ -191,7 +205,7 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
       const productId = getPlanProductId(plan, billingAccount)
       if (!productId || !isSchedulableTrialPlanName(plan.name))
         return null
-      const priceId = getTrialPlanPriceId(plan, billingAccount, tier)
+      const priceId = getTrialPlanPriceId(plan, billingAccount, tier, 'month')
       const regularId = getPlanPriceId(plan, billingAccount, 'month')
       const price = await priceInCurrency(ctx, priceId, currency)
       const regular = priceId === regularId ? price : await priceInCurrency(ctx, regularId, currency)
@@ -199,7 +213,33 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
       const regularAmount = regular.unit_amount ?? amount
       if (!Number.isFinite(amount) || amount <= 0)
         return null
-      return { productId, planName: plan.name!, amount, currency, ...(amount < regularAmount ? { regularAmount } : {}) }
+
+      let yearlyAmount: number | undefined
+      let regularYearlyAmount: number | undefined
+      try {
+        const yearlyPriceId = getTrialPlanPriceId(plan, billingAccount, tier, 'year')
+        const regularYearlyId = getPlanPriceId(plan, billingAccount, 'year')
+        const yearlyPrice = await priceInCurrency(ctx, yearlyPriceId, currency)
+        const regularYearly = yearlyPriceId === regularYearlyId ? yearlyPrice : await priceInCurrency(ctx, regularYearlyId, currency)
+        if (yearlyPrice.unit_amount && Number.isFinite(yearlyPrice.unit_amount) && yearlyPrice.unit_amount > 0) {
+          yearlyAmount = yearlyPrice.unit_amount
+          if (regularYearly.unit_amount && yearlyAmount < regularYearly.unit_amount)
+            regularYearlyAmount = regularYearly.unit_amount
+        }
+      }
+      catch {
+        // Yearly price unavailable in this currency: still offer monthly.
+      }
+
+      return {
+        productId,
+        planName: plan.name!,
+        amount,
+        ...(yearlyAmount ? { yearlyAmount } : {}),
+        currency,
+        ...(amount < regularAmount ? { regularAmount } : {}),
+        ...(regularYearlyAmount ? { regularYearlyAmount } : {}),
+      }
     }
     catch {
       return null
@@ -209,8 +249,8 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
 }
 
 // Persist a different onboarding product before scheduling so Billing and the schedule agree.
-async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, productId: string | undefined): Promise<TrialState | null> {
-  const state = await loadTrialState(c, ctx)
+async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, productId: string | undefined, interval: TrialPlanInterval = 'month'): Promise<TrialState | null> {
+  const state = await loadTrialState(c, ctx, interval)
   if (!state)
     return null
   if (!productId || productId === state.productId)
@@ -224,7 +264,7 @@ async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, produ
   let priceId: string
   try {
     nextProductId = getPlanProductId(plan, ctx.billingAccount)
-    priceId = getTrialPlanPriceId(plan, ctx.billingAccount, tier)
+    priceId = getTrialPlanPriceId(plan, ctx.billingAccount, tier, interval)
   }
   catch {
     throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
@@ -232,7 +272,7 @@ async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, produ
   if (nextProductId !== productId)
     throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
   await setStripeInfoProduct(c, ctx.customerId, nextProductId)
-  return { planName: plan.name!, productId: nextProductId, priceId, startsAt: state.startsAt, tier, currency: state.currency }
+  return { planName: plan.name!, productId: nextProductId, priceId, startsAt: state.startsAt, tier, currency: state.currency, interval }
 }
 
 async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string) {
@@ -425,7 +465,7 @@ async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, sc
     productId,
     amount: price.unit_amount ?? 0,
     currency: price.currency,
-    interval: 'month',
+    interval: price.recurring?.interval === 'year' ? 'year' : 'month',
     startsAt: new Date(phase.start_date * 1000).toISOString(),
     scheduled: true,
   }
@@ -445,7 +485,7 @@ export async function getTrialPlanSummary(c: Context, ctx: InAppBillingContext):
     productId: state.productId,
     amount: price.unit_amount ?? 0,
     currency: price.currency,
-    interval: 'month',
+    interval: price.recurring?.interval === 'year' ? 'year' : state.interval,
     startsAt: state.startsAt.toISOString(),
     scheduled: false,
   }
@@ -551,8 +591,9 @@ export async function scheduleTrialPlan(
   orgId: string,
   attribution: TrialPlanAttribution = {},
   productId?: string,
+  interval: TrialPlanInterval = 'month',
 ) {
-  const state = await applyTrialPlanProduct(c, ctx, productId)
+  const state = await applyTrialPlanProduct(c, ctx, productId, interval)
   if (!state)
     throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
   if (!await ensureDefaultPaymentMethod(ctx))
@@ -774,8 +815,9 @@ export async function startTrialPlanNow(
   orgId: string,
   attribution: TrialPlanAttribution = {},
   productId?: string,
+  interval: TrialPlanInterval = 'month',
 ) {
-  const state = await applyTrialPlanProduct(c, ctx, productId)
+  const state = await applyTrialPlanProduct(c, ctx, productId, interval)
   if (!state)
     throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
   if (!await ensureDefaultPaymentMethod(ctx))
@@ -836,7 +878,7 @@ export async function startTrialPlanNow(
     productId: planProductId,
     amount: price.unit_amount ?? 0,
     currency: price.currency,
-    interval: 'month',
+    interval: price.recurring?.interval === 'year' ? 'year' : state.interval,
     startsAt: new Date(subscription.created * 1000).toISOString(),
     scheduled: false,
   }

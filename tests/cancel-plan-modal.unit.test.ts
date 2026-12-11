@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   getCancelSaveOffer: vi.fn(),
   cancelSubscriptionWithReason: vi.fn(),
   acceptCancelSaveOffer: vi.fn(),
+  pauseSubscription: vi.fn(),
+  downgradeSubscription: vi.fn(),
   recordFounderCallClick: vi.fn(),
 }))
 
@@ -19,6 +21,8 @@ vi.mock('../src/services/stripe', () => ({
   getCancelSaveOffer: mocks.getCancelSaveOffer,
   cancelSubscriptionWithReason: mocks.cancelSubscriptionWithReason,
   acceptCancelSaveOffer: mocks.acceptCancelSaveOffer,
+  pauseSubscription: mocks.pauseSubscription,
+  downgradeSubscription: mocks.downgradeSubscription,
   recordFounderCallClick: mocks.recordFounderCallClick,
   formatStripeAmount: (amount: number) => `$${amount / 100}`,
 }))
@@ -204,5 +208,38 @@ describe('CancelPlanModal loss reminder', () => {
     ;(shell().querySelector('[data-test="cancel-loss-continue"]') as HTMLButtonElement).click()
     await vi.waitFor(() => expect(shell().querySelector('[data-test="cancel-save-offer"]')).toBeTruthy())
     expect(shell().querySelector('[data-test="cancel-founder-call"]')).toBeNull()
+  })
+
+  it('allows pausing the subscription for 1 to 3 months from the cancel save step', async () => {
+    mocks.getCancelSaveOffer.mockResolvedValue({ offer: null, founderCall: false, pauseAvailable: true, downgradeOption: null })
+    mocks.pauseSubscription.mockResolvedValue({ subscription: { status: 'active', pausedUntil: '2027-02-01T00:00:00.000Z' } })
+    const { onSaved } = mountModal()
+    await pickReason()
+    await submitReason()
+    ;(shell().querySelector('[data-test="cancel-loss-continue"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(shell().querySelector('[data-test="cancel-pause-option"]')).toBeTruthy())
+    ;(shell().querySelector('[data-test="cancel-pause-months-2"]') as HTMLButtonElement).click()
+    await nextTick()
+    ;(shell().querySelector('[data-test="cancel-pause-accept"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(mocks.pauseSubscription).toHaveBeenCalledWith('org_test', 2)
+  })
+
+  it('allows downgrading to a smaller plan from the cancel save step', async () => {
+    mocks.getCancelSaveOffer.mockResolvedValue({
+      offer: null,
+      founderCall: false,
+      pauseAvailable: false,
+      downgradeOption: { planName: 'Maker', productId: 'prod_maker', amount: 3900, currency: 'usd', interval: 'month' },
+    })
+    mocks.downgradeSubscription.mockResolvedValue({ subscription: { status: 'active' }, planName: 'Maker' })
+    const { onSaved } = mountModal()
+    await pickReason()
+    await submitReason()
+    ;(shell().querySelector('[data-test="cancel-loss-continue"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(shell().querySelector('[data-test="cancel-downgrade-option"]')).toBeTruthy())
+    ;(shell().querySelector('[data-test="cancel-downgrade-accept"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+    expect(mocks.downgradeSubscription).toHaveBeenCalledWith('org_test', 'prod_maker')
   })
 })

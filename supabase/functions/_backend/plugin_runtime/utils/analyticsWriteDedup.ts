@@ -21,10 +21,15 @@ const DEVICE_USAGE_MEMORY_TTL_MS = 24 * 60 * 60 * 1000
 const MANIFEST_FILE_FAIL_MAX_PER_WINDOW = 3
 const MANIFEST_FILE_FAIL_WINDOW_MS = 30 * 60 * 1000
 const MANIFEST_FILE_FAIL_MEMORY_MAX_ENTRIES = 20_000
+const APP_LOG_GET_MEMORY_MAX_ENTRIES = 50_000
+const APP_LOG_DOWNLOAD_START_MEMORY_MAX_ENTRIES = 50_000
+const UTC_HOUR_MS = 60 * 60 * 1000
 
 const deviceUsageMemory = new Map<string, number>()
 const deviceUsageInFlight = new Map<string, Promise<void>>()
 const manifestFileFailCounts = new Map<string, { count: number, windowStartMs: number }>()
+const appLogGetMemory = new Map<string, number>()
+const appLogDownloadStartMemory = new Map<string, number>()
 
 // DEVICE_INFO intentionally coalesces only concurrent in-flight writes per
 // isolate (no long-lived isolate-local snapshot), so non-concurrent calls always
@@ -154,10 +159,61 @@ export function allowManifestFileFailLog(
   return true
 }
 
+/**
+ * Dedupe `get` update-offer writes to `app_log` in-isolate to once per
+ * `(app_id, device_id, version_name, UTC hour)`. Preserves hourly offer
+ * evidence for both daily and hourly `public_live_update_metrics` queries
+ * while suppressing repeat foreground-poll spam within the same hour.
+ */
+export function allowAppLogGet(
+  appId: string,
+  deviceId: string,
+  versionName: string,
+  nowMs = Date.now(),
+): boolean {
+  if (!appId || !deviceId)
+    return true
+  const utcHour = Math.floor(nowMs / UTC_HOUR_MS)
+  const key = `${appId}\0${deviceId.toLowerCase()}\0${versionName}\0${utcHour}`
+  if (getLru(appLogGetMemory, key) === utcHour)
+    return false
+  setLru(appLogGetMemory, key, utcHour, APP_LOG_GET_MEMORY_MAX_ENTRIES)
+  return true
+}
+
+/**
+ * Keep the first download-start marker (`download_0`, `download_manifest_start`,
+ * or `download_zip_start`) per `(app_id, device_id, version_name, UTC hour, attempt_id)`
+ * unsampled in `app_log`, suppressing only redundant secondary start markers
+ * emitted for the same download attempt. Distinct retry attempts carry a new
+ * `attempt_id` (so retry start timestamps stay exact for `update_delivery_stats`
+ * and `bundle_install_stats`), and legacy events without an `attempt_id` are
+ * never suppressed.
+ */
+export function allowAppLogDownloadStart(
+  appId: string,
+  deviceId: string,
+  versionName: string,
+  attemptId?: string,
+  nowMs = Date.now(),
+): boolean {
+  const normalizedAttemptId = attemptId?.trim()
+  if (!appId || !deviceId || !normalizedAttemptId)
+    return true
+  const utcHour = Math.floor(nowMs / UTC_HOUR_MS)
+  const key = `${appId}\0${deviceId.toLowerCase()}\0${versionName}\0${utcHour}\0${normalizedAttemptId}`
+  if (getLru(appLogDownloadStartMemory, key) === utcHour)
+    return false
+  setLru(appLogDownloadStartMemory, key, utcHour, APP_LOG_DOWNLOAD_START_MEMORY_MAX_ENTRIES)
+  return true
+}
+
 /** Clear in-isolate Analytics Engine dedup state (unit tests only). */
 export function resetAnalyticsWriteDedupForTests() {
   deviceUsageMemory.clear()
   deviceUsageInFlight.clear()
   deviceInfoInFlight.clear()
   manifestFileFailCounts.clear()
+  appLogGetMemory.clear()
+  appLogDownloadStartMemory.clear()
 }
