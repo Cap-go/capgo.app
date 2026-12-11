@@ -253,10 +253,10 @@ async function readDevicesSBSql(c: Context, params: ReadDevicesParams, customIdM
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: versionCompare ? 'Error reading device list with version compare' : 'Error reading device list', error })
-    return []
+    throw error
   }
   finally {
-    closeClient(c, pgClient)
+    await closeClient(c, pgClient)
   }
 }
 

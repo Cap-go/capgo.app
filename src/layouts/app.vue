@@ -3,10 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import PaymentRequiredModal from '~/components/PaymentRequiredModal.vue'
-import Tabs from '~/components/Tabs.vue'
 import UnpaidState from '~/components/UnpaidState.vue'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
-import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { useOrganizationStore } from '~/stores/organization'
 
 const { t } = useI18n()
@@ -20,12 +18,6 @@ let appOrganizationResolveRun = 0
 const {
   appId,
   isOrgUnpaid,
-  tabs,
-  secondaryTabs,
-  activeTab,
-  activeSecondaryTab,
-  handleTab,
-  handleSecondaryTab,
 } = useAppSectionNav()
 
 async function resolveAppOrganization(targetAppId: string) {
@@ -156,17 +148,6 @@ const showPaymentOverlay = computed(() => {
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <!-- Web navigates app sections via Navbar breadcrumbs + Sidebar on both desktop and mobile; keep Tabs for native Capacitor (both native segments and older binary fallbacks). -->
-    <Tabs
-      v-if="isNativeChromeEnabled"
-      :tabs="tabs"
-      :active-tab="activeTab"
-      :secondary-tabs="secondaryTabs"
-      :secondary-active-tab="activeSecondaryTab"
-      no-wrap
-      @update:active-tab="handleTab"
-      @update:secondary-active-tab="handleSecondaryTab"
-    />
     <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <main class="relative flex flex-1 min-w-0 min-h-0 overflow-hidden">
         <div v-if="appOrganizationError" data-test="app-org-resolve-error" role="alert" class="flex flex-col items-center justify-center flex-1 gap-3 px-6 py-12 text-center">

@@ -12,7 +12,7 @@
     "npm:cron-schedule@6.0.0": "6.0.0",
     "npm:dayjs@1.11.21": "1.11.21",
     "npm:discord-api-types@~0.38.48": "0.38.48",
-    "npm:drizzle-orm@1.0.0-rc.3": "1.0.0-rc.3_@cloudflare+workers-types@4.20260526.1_@types+pg@8.20.0_pg@8.21.0_zod@4.5.4",
+    "npm:drizzle-orm@1.0.0-rc.6": "1.0.0-rc.6_@cloudflare+workers-types@4.20260526.1_@types+pg@8.20.0_pg@8.21.0_zod@4.5.4",
     "npm:hono@5.0.0": "5.0.0",
     "npm:jose@6.2.4": "6.2.4",
     "npm:node-forge@1.4.0": "1.4.0",
@@ -68,8 +68,8 @@
     "discord-api-types@0.38.48": {
       "integrity": "sha512-WFUE/2o0lBlLeCQonQ+Pu2RqHAqbytBJ2RlXR91gzk05InSS6k9ShzzLYoymrA4c2oRgRKGE7/VqQJNNdGWSxQ=="
     },
-    "drizzle-orm@1.0.0-rc.3_@cloudflare+workers-types@4.20260526.1_@types+pg@8.20.0_pg@8.21.0_zod@4.5.4": {
-      "integrity": "sha512-akZOa5UxapFbdBG8IDkfBRpSZJpMHaOJtGgp7oi1oHaiU8S3KN92waHo2l5aRuv1D9tMGYpv3BQFOsiGcNjLTQ==",
+    "drizzle-orm@1.0.0-rc.6_@cloudflare+workers-types@4.20260526.1_@types+pg@8.20.0_pg@8.21.0_zod@4.5.4": {
+      "integrity": "sha512-z/2UDIuD/IbA862MbficiLc0BZodaWoXqSrv3Opdi1k0lx5oK4iX+rayJ1RwHbwFvvDGJpVP2mTYwxefar1xEg==",
       "dependencies": [
         "@cloudflare/workers-types",
         "@types/pg",
@@ -182,7 +182,7 @@
       "npm:cron-schedule@6.0.0",
       "npm:dayjs@1.11.21",
       "npm:discord-api-types@~0.38.48",
-      "npm:drizzle-orm@1.0.0-rc.3",
+      "npm:drizzle-orm@1.0.0-rc.6",
       "npm:hono@5.0.0",
       "npm:jose@6.2.4",
       "npm:node-forge@1.4.0",

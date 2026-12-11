@@ -316,7 +316,7 @@ async function runServiceQuery<T>(c: Context<MiddlewareKeyVariables>, run: (pgCl
   }
   finally {
     if (pgClient)
-      closeClient(c, pgClient)
+      await closeClient(c, pgClient)
   }
 }
 
@@ -376,11 +376,24 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   // Validate expiration date format (throws if invalid)
   validateExpirationDate(expires_at)
 
+  if (name !== undefined && typeof name !== 'string') {
+    throw simpleError('name_must_be_a_string', 'Name must be a string', { requestId })
+  }
+
+  const trimmedName = name?.trim()
+  if (name !== undefined && !trimmedName) {
+    throw simpleError('name_is_required', 'Name is required', { requestId })
+  }
+
+  if (regenerate !== undefined && typeof regenerate !== 'boolean') {
+    throw simpleError('regenerate_must_be_boolean', 'regenerate must be a boolean', { requestId })
+  }
+
   // Build update data from only explicitly-provided fields.
   // Note: empty arrays are meaningful and should clear the list.
   const updateData: ApiKeyUpdateData = {}
-  if (name !== undefined) {
-    updateData.name = name
+  if (trimmedName !== undefined) {
+    updateData.name = trimmedName
   }
   // Handle expires_at: null means remove expiration, undefined means don't update.
   if (expires_at !== undefined) {
@@ -388,14 +401,6 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   }
 
   const hasUpdates = Object.keys(updateData).length > 0
-
-  if (name !== undefined && typeof name !== 'string') {
-    throw simpleError('name_must_be_a_string', 'Name must be a string', { requestId })
-  }
-
-  if (regenerate !== undefined && typeof regenerate !== 'boolean') {
-    throw simpleError('regenerate_must_be_boolean', 'regenerate must be a boolean', { requestId })
-  }
 
   if (!hasUpdates && !regenerate && !hasBindingUpdates && !hasGlobalPermissionUpdates) {
     throw simpleError('no_valid_fields_provided_for_update', 'No valid fields provided for update. Provide name, expires_at, bindings, global_permissions, or regenerate.', { requestId })

@@ -1,6 +1,7 @@
-import type { Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
+import type { AnalyticsEngineDataset, Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
 import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 import { isRunningVersionAction } from '../plugins/stats_actions.ts'
+import { getActiveAppLogDebugDeviceKeys } from './appLogDebugLease.ts'
 import { APP_LOG_DROPPED_ACTIONS } from './appLogSampling.ts'
 import { cloudlog } from './logging.ts'
 import { channelSelfRequestSchema, updateRequestSchema } from './plugin_validation.ts'
@@ -37,6 +38,15 @@ import { isSnippetBlockedAction, markSnippetEdgeReplay, SNIPPET_EDGE_REPLAY_DEVI
  * the chunks not yet replayed again and is acked.
  */
 export const SNIPPET_EDGE_STAT_HEADER = 'x-capgo-edge-stat'
+export const ONPREM_CACHED_HEADER = 'x-onprem-cached'
+export const ONPREM_APP_ID_HEADER = 'x-onprem-app-id'
+export const ONPREM_COUNT_HEADER = 'x-onprem-count'
+export const ONPREM_EDGE_AGG_FALLBACK_APP_ID = '__edge_agg__'
+/** Reserve headroom under Analytics Engine's 250 data points per invocation limit. */
+export const MAX_ONPREM_AGG_POINTS_PER_FILE = 240
+const MAX_ONPREM_COUNT_PER_LINE = 1000
+const ONPREM_UPDATES_PATHS = new Set(['/updates', '/plugin/updates'])
+const ONPREM_STATS_PATHS = new Set(['/stats', '/plugin/stats'])
 /** Per replay message: Analytics Engine allows 250 data points per invocation. */
 const MAX_POINTS_PER_CHUNK = 200
 /** Queue messages are limited to 128 KB (UTF-8 bytes of the serialized body). */
@@ -117,14 +127,125 @@ export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | nu
   }
 }
 
-function headerValue(headers: unknown) {
+function headerValueByName(headers: unknown, name: string) {
   if (!headers || typeof headers !== 'object')
     return null
+  const target = name.toLowerCase()
   for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
-    if (key.toLowerCase() === SNIPPET_EDGE_STAT_HEADER && typeof value === 'string' && value)
+    if (key.toLowerCase() === target && typeof value === 'string' && value)
       return value
   }
   return null
+}
+
+function headerValue(headers: unknown) {
+  return headerValueByName(headers, SNIPPET_EDGE_STAT_HEADER)
+}
+
+export type OnPremExternalKind = 'get' | 'stats'
+
+export interface OnPremAggregateEntry {
+  appId: string
+  kind: OnPremExternalKind
+  count: number
+}
+
+export interface OnPremExternalDataPoint {
+  blobs: [string, OnPremExternalKind, string, string]
+  doubles: [number, number]
+  indexes: [string]
+}
+
+function parseOnPremCountHeader(raw: string | null) {
+  if (!raw)
+    return 1
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed))
+    return 1
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0)
+    return 1
+  return Math.min(parsed, MAX_ONPREM_COUNT_PER_LINE)
+}
+
+/**
+ * Extracts a cached on-prem `/updates` or `/stats` hit from one Logpush NDJSON
+ * line. Only `x-onprem-cached: true` is counted here because misses
+ * (`x-onprem-cached: false`) already ran `onPremStats` in the plugin worker.
+ */
+export function parseOnPremLogpushLine(line: string): OnPremAggregateEntry | null {
+  if (!line.includes('onprem-cached') && !line.includes('Onprem-Cached'))
+    return null
+  try {
+    const row = JSON.parse(line) as Record<string, unknown>
+    const cached = headerValueByName(row.ResponseHeaders, ONPREM_CACHED_HEADER)
+    if (cached?.toLowerCase() !== 'true')
+      return null
+    const path = typeof row.ClientRequestPath === 'string' ? row.ClientRequestPath : ''
+    let kind: OnPremExternalKind | null = null
+    if (ONPREM_UPDATES_PATHS.has(path))
+      kind = 'get'
+    else if (ONPREM_STATS_PATHS.has(path))
+      kind = 'stats'
+    if (!kind)
+      return null
+    const rawAppId = headerValueByName(row.ResponseHeaders, ONPREM_APP_ID_HEADER)?.trim()
+    const appId = rawAppId ? rawAppId.slice(0, 255) : ONPREM_EDGE_AGG_FALLBACK_APP_ID
+    const count = parseOnPremCountHeader(headerValueByName(row.ResponseHeaders, ONPREM_COUNT_HEADER))
+    return { appId, kind, count }
+  }
+  catch {
+    return null
+  }
+}
+
+export function accumulateOnPremLogpushLine(line: string, totals: Map<string, OnPremAggregateEntry>) {
+  const entry = parseOnPremLogpushLine(line)
+  if (!entry)
+    return
+  const key = `${entry.kind}\0${entry.appId}`
+  const existing = totals.get(key)
+  if (existing)
+    existing.count += entry.count
+  else
+    totals.set(key, { ...entry })
+}
+
+/**
+ * Collapses per-(app_id, kind) counts for one Logpush file into Analytics Engine
+ * data points weighted via `double2`. Keeps the heaviest apps individually and
+ * folds any overflow tail into `__edge_agg__` so totals stay lossless while
+ * respecting Analytics Engine's 250-point-per-invocation ceiling.
+ */
+export function buildOnPremExternalDataPoints(
+  totals: Map<string, OnPremAggregateEntry>,
+  maxPoints = MAX_ONPREM_AGG_POINTS_PER_FILE,
+): OnPremExternalDataPoint[] {
+  const entries = [...totals.values()]
+    .filter(entry => entry.count > 0)
+    .sort((a, b) => b.count - a.count || a.appId.localeCompare(b.appId) || a.kind.localeCompare(b.kind))
+  if (entries.length === 0)
+    return []
+  const toPoint = (entry: OnPremAggregateEntry): OnPremExternalDataPoint => ({
+    blobs: ['edge_agg', entry.kind, 'unknown', ''],
+    doubles: [0, entry.count],
+    indexes: [entry.appId],
+  })
+  if (entries.length <= maxPoints)
+    return entries.map(toPoint)
+  const individualLimit = Math.max(0, maxPoints - 2)
+  const kept = entries.slice(0, individualLimit)
+  const tail = entries.slice(individualLimit)
+  const overflowByKind = new Map<OnPremExternalKind, number>()
+  for (const entry of tail)
+    overflowByKind.set(entry.kind, (overflowByKind.get(entry.kind) ?? 0) + entry.count)
+  const points = kept.map(toPoint)
+  for (const kind of ['get', 'stats'] as const) {
+    const count = overflowByKind.get(kind) ?? 0
+    if (count > 0)
+      points.push(toPoint({ appId: ONPREM_EDGE_AGG_FALLBACK_APP_ID, kind, count }))
+  }
+  return points
 }
 
 export interface LogpushReadStats {
@@ -261,7 +382,11 @@ export function parseLogpushLine(line: string, stats?: LogpushReadStats): Snippe
   }
 }
 
-export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, stats?: LogpushReadStats): AsyncGenerator<SnippetEdgeStatRecord> {
+export async function* readLogpushRecords(
+  stream: ReadableStream<Uint8Array>,
+  stats?: LogpushReadStats,
+  onPremTotals?: Map<string, OnPremAggregateEntry>,
+): AsyncGenerator<SnippetEdgeStatRecord> {
   const { stream: raw, gzip } = await reopenLogpushByteStream(stream)
   const bytes = gzip ? raw.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>) : raw
   const text = bytes.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
@@ -270,16 +395,23 @@ export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, st
     buffered += part
     let newline = buffered.indexOf('\n')
     while (newline !== -1) {
-      const record = parseLogpushLine(buffered.slice(0, newline), stats)
+      const line = buffered.slice(0, newline)
       buffered = buffered.slice(newline + 1)
+      const record = parseLogpushLine(line, stats)
       if (record)
         yield record
+      else if (onPremTotals)
+        accumulateOnPremLogpushLine(line, onPremTotals)
       newline = buffered.indexOf('\n')
     }
   }
-  const record = buffered ? parseLogpushLine(buffered, stats) : null
-  if (record)
-    yield record
+  if (buffered) {
+    const record = parseLogpushLine(buffered, stats)
+    if (record)
+      yield record
+    else if (onPremTotals)
+      accumulateOnPremLogpushLine(buffered, onPremTotals)
+  }
 }
 
 function stringField(record: Record<string, unknown>, key: string): string {
@@ -309,6 +441,7 @@ function estimateBatchEventPoints(
   seenMau: Set<string>,
   lastDeviceState: Map<string, string>,
   country?: string,
+  isDebugDeviceKey?: (deviceKey: string) => boolean,
 ): number {
   if (!item || typeof item !== 'object' || Array.isArray(item))
     return POINTS_PER_EVENT
@@ -334,26 +467,27 @@ function estimateBatchEventPoints(
   else if (event.action.endsWith('_fail')) {
     points += 1 // bundle-level failures can write VERSION_USAGE
   }
-  if (!DROPPED_APP_LOG_ACTIONS.has(event.action))
+  if (!DROPPED_APP_LOG_ACTIONS.has(event.action) || isDebugDeviceKey?.(deviceKey))
     points += 1
   if (stringField(event, 'custom_id').trim() !== '')
     points += 1
   return points
 }
 
-function estimateStatsEventPoints(event: unknown): number {
+function estimateStatsEventPoints(event: unknown, isDebugDeviceKey?: (deviceKey: string) => boolean): number {
   if (!event || typeof event !== 'object' || Array.isArray(event))
     return POINTS_PER_EVENT
   const record = event as Record<string, unknown>
   if (typeof record.action !== 'string' || typeof record.device_id !== 'string' || typeof record.app_id !== 'string')
     return POINTS_PER_EVENT
-  const appLogPoints = DROPPED_APP_LOG_ACTIONS.has(record.action) ? 0 : 1
+  const deviceKey = `${record.app_id}\0${record.device_id.toLowerCase()}`
+  const appLogPoints = DROPPED_APP_LOG_ACTIONS.has(record.action) && !isDebugDeviceKey?.(deviceKey) ? 0 : 1
   const customIdPoints = stringField(record, 'custom_id').trim() !== '' ? 1 : 0
   // DEVICE_USAGE (1) + DEVICE_INFO (1) + APP_LOG (0 or 1) + customIdBlocked (0 or 1)
   return 2 + appLogPoints + customIdPoints
 }
 
-function estimateStatsBatchPoints(events: unknown[], country?: string): number {
+function estimateStatsBatchPoints(events: unknown[], country?: string, isDebugDeviceKey?: (deviceKey: string) => boolean): number {
   if (events.length === 0)
     return 1
   const seenMau = new Set<string>()
@@ -363,7 +497,7 @@ function estimateStatsBatchPoints(events: unknown[], country?: string): number {
   for (const item of events) {
     if (item && typeof item === 'object' && !Array.isArray(item) && stringField(item as Record<string, unknown>, 'custom_id').trim() !== '')
       hasCustomId = true
-    points += estimateBatchEventPoints(item, seenMau, lastDeviceState, country)
+    points += estimateBatchEventPoints(item, seenMau, lastDeviceState, country, isDebugDeviceKey)
   }
   // All events in a batch share one app_id (plugins/stats.ts:447-449) and
   // processStatsEvents returns immediately on the first `need_plan_upgrade`
@@ -373,24 +507,34 @@ function estimateStatsBatchPoints(events: unknown[], country?: string): number {
   return Math.max(planRejectionFloor, points)
 }
 
+function recordMatchesDebugDevice(record: SnippetEdgeStatRecord, isDebugDeviceKey: (deviceKey: string) => boolean): boolean {
+  const parsed = parseJsonSafe(record.b)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    return false
+  const id = recordDeviceIdentity(parsed as Record<string, unknown>)
+  return Boolean(id && isDebugDeviceKey(id.deviceKey))
+}
+
 /**
  * Tight worst-case upper bound on Analytics Engine `writeDataPoint` calls a
  * replayed record can emit, so chunks pack safely under Cloudflare's 250-point
  * per-invocation limit without under-packing `noNew` / `channel_self` / batches.
  */
-export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord): number {
+export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord, isDebugDeviceKey?: (deviceKey: string) => boolean): number {
   if (record.e === 'channel_self')
-    return 1 // getChannel is dropped from APP_LOG and writes DEVICE_INFO only
+    return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 2 : 1
   if (record.e === 'updates') {
     if (record.n === 'builtin')
       return 1 // already_on_builtin writes DEVICE_USAGE only
-    return record.a ? 3 : 2 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO; noNew: DEVICE_USAGE + DEVICE_INFO
+    if (record.a)
+      return 3 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO
+    return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 3 : 2
   }
   try {
     const parsed = JSON.parse(record.b) as unknown
     if (Array.isArray(parsed))
-      return estimateStatsBatchPoints(parsed, record.country)
-    return estimateStatsEventPoints(parsed)
+      return estimateStatsBatchPoints(parsed, record.country, isDebugDeviceKey)
+    return estimateStatsEventPoints(parsed, isDebugDeviceKey)
   }
   catch {
     return POINTS_PER_EVENT
@@ -529,6 +673,41 @@ function isRedundantCoalescableRecord(
     && seenDeviceMau.has(id.mauKey)
 }
 
+function allowManifestFailRecord(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  manifestFailCounts: Map<string, number>,
+): boolean {
+  const failKey = manifestFileFailBudgetKey(record, body)
+  if (failKey === null)
+    return true
+  const count = manifestFailCounts.get(failKey) ?? 0
+  if (count >= MAX_MANIFEST_FILE_FAIL_PER_FILE)
+    return false
+  manifestFailCounts.set(failKey, count + 1)
+  return true
+}
+
+function shouldKeepCoalescableRecord(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  id: { deviceKey: string, mauKey: string } | null,
+  lastDeviceState: Map<string, TrackedDeviceState>,
+  seenDeviceMau: Set<string>,
+  nowMs: number,
+): boolean {
+  if (!id || !isValidCoalescableBody(record, body)) {
+    if (id)
+      lastDeviceState.delete(id.deviceKey)
+    return true
+  }
+  const stateSig = persistedDeviceStateSignature(body, record.country)
+  if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
+    return false
+  trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+  return true
+}
+
 /**
  * Stateful deterministic per-file filter used while chunking Logpush records:
  * - Coalesces validated duplicate `channel_self` and unblocked `updates`
@@ -540,7 +719,10 @@ function isRedundantCoalescableRecord(
  * - Caps `download_manifest_file_fail` bursts to 3 files per
  *   `(app_id, device_id, bundleVersion)` per pass.
  */
-function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdgeStatRecord) => boolean {
+function createSnippetEdgeRecordFilter(
+  nowMs = Date.now(),
+  isDebugDeviceKey?: (deviceKey: string) => boolean,
+): (record: SnippetEdgeStatRecord) => boolean {
   const lastDeviceState = new Map<string, TrackedDeviceState>()
   const seenDeviceMau = new Set<string>()
   const manifestFailCounts = new Map<string, number>()
@@ -554,25 +736,14 @@ function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdge
       return true
     const body = parsed as Record<string, unknown>
     const id = recordDeviceIdentity(body)
-    if (isCoalescableRecord(record)) {
-      if (!id || !isValidCoalescableBody(record, body)) {
-        if (id)
-          lastDeviceState.delete(id.deviceKey)
-        return true
-      }
-      const stateSig = persistedDeviceStateSignature(body, record.country)
-      if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
-        return false
-      trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+    if (id && isDebugDeviceKey?.(id.deviceKey)) {
+      lastDeviceState.delete(id.deviceKey)
       return true
     }
-    const failKey = manifestFileFailBudgetKey(record, body)
-    if (failKey !== null) {
-      const count = manifestFailCounts.get(failKey) ?? 0
-      if (count >= MAX_MANIFEST_FILE_FAIL_PER_FILE)
-        return false
-      manifestFailCounts.set(failKey, count + 1)
-    }
+    if (isCoalescableRecord(record))
+      return shouldKeepCoalescableRecord(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+    if (!allowManifestFailRecord(record, body, manifestFailCounts))
+      return false
     // Non-coalescable records (/stats, blocked /updates) never populate
     // suppression state (they may fail validation, skip DEVICE_INFO, or take
     // cancelled/on-prem paths) and invalidate cached DEVICE_INFO state.
@@ -582,8 +753,12 @@ function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdge
   }
 }
 
-export function coalesceSnippetEdgeLogpushRecords(records: SnippetEdgeStatRecord[], nowMs = Date.now()): SnippetEdgeStatRecord[] {
-  const keep = createSnippetEdgeRecordFilter(nowMs)
+export function coalesceSnippetEdgeLogpushRecords(
+  records: SnippetEdgeStatRecord[],
+  nowMs = Date.now(),
+  isDebugDeviceKey?: (deviceKey: string) => boolean,
+): SnippetEdgeStatRecord[] {
+  const keep = createSnippetEdgeRecordFilter(nowMs, isDebugDeviceKey)
   return records.filter(keep)
 }
 
@@ -861,6 +1036,8 @@ export async function replaySnippetEdgeRecords(records: SnippetEdgeStatRecord[],
 export interface SnippetEdgeStatsEnv {
   SNIPPET_EDGE_STATS_LOGS?: R2Bucket
   SNIPPET_EDGE_STATS_REPLAY?: Queue
+  PLUGIN_STATE_POINTERS?: R2Bucket
+  APP_LOG_EXTERNAL?: AnalyticsEngineDataset
   /** Service binding to this same worker: its fetch handler runs placed (relaySnippetEdgeStatsMessage). */
   PLACED_SELF?: Fetcher
   API_SECRET?: string
@@ -946,17 +1123,26 @@ export interface SnippetEdgeEnqueueResult {
   /** Replay queue messages written (each packs many chunks). */
   messages?: number
   invalid: number
+  /** Aggregated on-prem Analytics Engine data points written for cached edge hits. */
+  onPremPoints?: number
+  /** Total cached on-prem events represented by `onPremPoints`. */
+  onPremEvents?: number
   resumeFromRecord?: number
   error?: string
 }
 
-async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: string, stats: LogpushReadStats) {
+async function readSnippetEdgeLogpushRecords(
+  env: SnippetEdgeStatsEnv,
+  key: string,
+  stats: LogpushReadStats,
+  onPremTotals: Map<string, OnPremAggregateEntry>,
+) {
   const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(key)
   if (!object)
     return { object: null, records: [] as SnippetEdgeStatRecord[] }
   const records: SnippetEdgeStatRecord[] = []
   try {
-    for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, stats))
+    for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, stats, onPremTotals))
       records.push(record)
     return { object, records }
   }
@@ -970,22 +1156,14 @@ async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: stri
   }
 }
 
-/**
- * Logpush file -> packed replay messages. Parsing is deterministic, so a
- * failed send resumes from its first unsent record instead of queuing the
- * records already sent again. Progress in R2 keeps a retried files message from
- * re-sending earlier records; it is only written when another send follows
- * (most files fit one sendBatch, and each write is a class A operation that
- * also notifies the files queue). The file is deleted once fully queued: a
- * repeated R2 notification then finds nothing to replay.
- */
 export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key: string, resume: { fromRecord?: number, fromGroup?: number } = {}): Promise<SnippetEdgeEnqueueResult> {
   if (!env.SNIPPET_EDGE_STATS_LOGS || !env.SNIPPET_EDGE_STATS_REPLAY)
     throw new Error('Snippet edge stats bindings are missing')
   if (!isSnippetEdgeStatsLogKey(key))
     return { skipped: true, records: 0, chunks: 0, invalid: 0 }
   const stats = { invalid: 0 }
-  const read = await readSnippetEdgeLogpushRecords(env, key, stats)
+  const onPremTotals = new Map<string, OnPremAggregateEntry>()
+  const read = await readSnippetEdgeLogpushRecords(env, key, stats, onPremTotals)
   if (!read.object)
     return { missing: true, records: 0, chunks: 0, invalid: 0 }
   if (read.records === null)
@@ -994,7 +1172,16 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   const requested = resume.fromRecord ?? recordIndexOfLegacyGroup(records, resume.fromGroup ?? 0)
   const progress = await readSnippetEdgeFileProgress(env, key, records)
   const startRecord = Math.max(requested, progress.record)
-  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records.slice(startRecord), MAX_RAW_BYTES_PER_PACKED_CHUNK, createSnippetEdgeRecordFilter())
+  const activeDebugDevices = await getActiveAppLogDebugDeviceKeys(env)
+  const isDebugDeviceKey = activeDebugDevices.size > 0
+    ? (deviceKey: string) => activeDebugDevices.has(deviceKey)
+    : undefined
+  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(
+    records.slice(startRecord),
+    MAX_RAW_BYTES_PER_PACKED_CHUNK,
+    createSnippetEdgeRecordFilter(Date.now(), isDebugDeviceKey),
+    isDebugDeviceKey ? record => estimateSnippetEdgeRecordPoints(record, isDebugDeviceKey) : estimateSnippetEdgeRecordPoints,
+  )
   const packed = await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk)))
   const groups = groupPackedForSendBatch(groupPackedChunks(packed))
   let sentChunks = 0
@@ -1018,10 +1205,20 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
       return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, resumeFromRecord: sentRecords(), error: String(error) }
     }
   }
+  let onPremPoints = 0
+  let onPremEvents = 0
+  if (env.APP_LOG_EXTERNAL && onPremTotals.size > 0) {
+    const points = buildOnPremExternalDataPoints(onPremTotals)
+    for (const point of points) {
+      env.APP_LOG_EXTERNAL.writeDataPoint(point)
+      onPremPoints += 1
+      onPremEvents += point.doubles[1]
+    }
+  }
   if (progressExists)
     await deleteSnippetEdgeFileProgress(env, key)
   await env.SNIPPET_EDGE_STATS_LOGS.delete(key).catch(() => undefined)
-  return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid }
+  return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, onPremPoints, onPremEvents }
 }
 
 /**

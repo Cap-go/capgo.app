@@ -61,7 +61,7 @@ const manifest = {
   files: ['bin', 'LICENSE'],
   repository: {
     type: 'git',
-    url: 'https://github.com/Cap-go/capgo.app',
+    url: 'git+https://github.com/Cap-go/capgo.app.git',
     directory: 'cli-ios-resign',
   },
   homepage: 'https://github.com/Cap-go/capgo.app/tree/main/cli-ios-resign#readme',

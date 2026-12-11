@@ -15,7 +15,7 @@ const { t } = useI18n()
 interface BuildLogRow { created_at: string | null, billable_seconds: number | null }
 interface BuildTimeResult { minutesPerDay: number[], total: number, evolution: number }
 
-const { isLoading, result } = useBuildCardStats<BuildTimeResult>(props, emit, {
+const { isLoading, result, error: loadError } = useBuildCardStats<BuildTimeResult>(props, emit, {
   empty: () => ({ minutesPerDay: [], total: 0, evolution: 0 }),
   load: async (window, { capgo }) => {
     const rows = await fetchAllRows<BuildLogRow>((from, to) => capgo
@@ -60,6 +60,7 @@ const hasData = computed(() => totalMinutes.value > 0)
     :unit="t('minutes-unit')"
     :last-day-evolution="lastDayEvolution"
     :is-loading="isLoading"
+    :error-message="loadError ? t('error-loading-data') : undefined"
     :has-data="hasData"
   >
     <BuildTimeChart

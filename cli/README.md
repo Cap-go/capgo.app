@@ -228,6 +228,7 @@ Capgo continues to load the root config while writing only the selected source. 
     - [Push](#build-credentials-push)
     - [Remote-status](#build-credentials-remote-status)
     - [Remote-delete](#build-credentials-remote-delete)
+    - [Remote-setup](#build-credentials-remote-setup)
 - 🔹 [Notifications](#notifications)
   - [Setup](#notifications-setup)
 - 🔹 [Probe](#probe)
@@ -2696,6 +2697,34 @@ npx @capgo/cli@latest build credentials remote-delete com.example.app --platform
 | -------------- | ------------- | -------------------- |
 | **--platform** | <code>string</code> | Platform to delete: ios or android (required) |
 | **-y** | <code>boolean</code> | Do not ask for confirmation |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+
+#### <a id="build-credentials-remote-setup"></a> ⚙️ **Remote-setup**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup
+```
+
+Set up signing credentials on Capgo without local key files.
+For iOS, uses the App Store Connect API key already stored on Capgo to create (or reuse)
+the distribution certificate and provisioning profile. For Android, generates a signing
+keystore if none is stored. Requires app admin rights (app settings permission).
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup --platform ios
+npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--platform** | <code>string</code> | Platform to set up: ios or android (required) |
+| **--distribution** | <code>string</code> | iOS: distribution mode (default: app_store) |
+| **--bundle-id** | <code>string</code> | iOS: bundle identifier to sign (auto-detected from Xcode project if omitted) |
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 

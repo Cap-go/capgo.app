@@ -27,7 +27,7 @@ import { exportCredentialsCommand, isCredentialsExportInvocation } from './build
 import { sanitizeCredentialsExportTerminalText, writeCredentialsExportStderr } from './build/credentials-export-terminal'
 import { manageCredentialsCommand } from './build/credentials-manage'
 import { deleteKeyVaultCommand, keyVaultStatusCommand, pullKeyVaultCommand, pushKeyVaultCommand } from './key/vault'
-import { deleteRemoteCredentialsCommand, pushRemoteCredentialsCommand, remoteCredentialsStatusCommand } from './build/credentials-remote'
+import { deleteRemoteCredentialsCommand, pushRemoteCredentialsCommand, remoteCredentialsStatusCommand, setupRemoteSigningCommand } from './build/credentials-remote'
 import { iosDevicesCommand, iosInstallCommand, iosRefreshCommand, iosResignCommand } from './build/ios-install'
 import { syncIosMarketingVersionCommand } from './build/ios-marketing-version'
 import { iosProvisioningCommand } from './build/ios-provisioning-command'
@@ -66,6 +66,7 @@ import { finishActiveCliReplay } from './init/replay'
 import { createKey, deleteOldKey, saveKeyCommand } from './key'
 import { login } from './login'
 import { startMcpServer } from './mcp/server'
+import { hasMigrateAppflowApplyFailure, migrateAppflowCommand } from './migrate/appflow'
 import { setupNotifications } from './notifications/setup'
 import { observeCommand } from './observe/command'
 import { startOnboardingChecks } from './onboarding/background'
@@ -706,6 +707,7 @@ Example: npx @capgo/cli@latest channel add production com.example.app --default`
   .action(addChannel)
   .option('-d, --default', `Set the channel as default`)
   .option('--self-assign', `Allow device to self-assign to this channel`)
+  .option('--create-only', `Only create the channel if it does not already exist; preserve existing channels`)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
@@ -1882,6 +1884,25 @@ Example: npx @capgo/cli@latest build credentials remote-delete com.example.app -
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
 
+buildCredentials
+  .command('remote-setup [appId]')
+  .summary('Set up signing using saved Capgo keys')
+  .description(`Set up signing credentials on Capgo without local key files.
+
+For iOS, uses the App Store Connect API key already stored on Capgo to create (or reuse)
+the distribution certificate and provisioning profile. For Android, generates a signing
+keystore if none is stored. Requires app admin rights (app settings permission).
+
+Examples:
+  npx @capgo/cli@latest build credentials remote-setup --platform ios
+  npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store`)
+  .action(setupRemoteSigningCommand)
+  .option('--platform <platform>', 'Platform to set up: ios or android (required)')
+  .addOption(new Option('--distribution <mode>', 'iOS: distribution mode (default: app_store)').choices(['app_store', 'ad_hoc']))
+  .option('--bundle-id <bundleId>', 'iOS: bundle identifier to sign (auto-detected from Xcode project if omitted)')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+
 program
   .command('notifications')
   .description(`🔔 Set up Capgo native notifications in your Capacitor app.`)
@@ -2131,6 +2152,36 @@ simulator
   .option('--json', 'Print the session JSON')
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
+
+const migrate = program
+  .command('migrate')
+  .description(`🚀 Migrate an existing mobile app project to Capgo.`)
+
+migrate
+  .command('appflow')
+  .description(`Inspect an Ionic Appflow project or export archive and generate a Capgo migration plan.
+
+Detects Appflow packages (cordova-plugin-ionic, @capacitor/live-updates, @ionic/appflow, @ionic-enterprise/*), extracts Live Updates settings from capacitor.config.* and ionic.config.json, and optionally parses an Appflow export (.zip or .json).
+Runs in safe dry-run mode by default. Pass --apply to write safe CapacitorUpdater config updates and --create-channels to create discovered channels in Capgo.
+
+Examples:
+  npx @capgo/cli@latest migrate appflow
+  npx @capgo/cli@latest migrate appflow --dir ./apps/mobile --export ./appflow-export.zip
+  npx @capgo/cli@latest migrate appflow --apply --create-channels`)
+  .option('--dir <path>', 'Project directory to inspect (defaults to current working directory)')
+  .option('--export <path>', 'Path to an Ionic Appflow organization/app export (.zip or .json)')
+  .option('--dry-run', 'Preview detected changes without modifying files or creating channels (default)')
+  .option('--apply', 'Apply safe CapacitorUpdater config updates to capacitor.config.*')
+  .option('--create-channels', 'Create discovered channels in Capgo when logged in (requires --apply)')
+  .option('--app-id <appId>', 'Override the Capgo app ID (e.g. com.example.app)')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+  .option('--json', 'Output the migration report as JSON')
+  .action(async (options) => {
+    const result = await migrateAppflowCommand(options)
+    if (hasMigrateAppflowApplyFailure(result))
+      throw new CliUserError('Migration apply completed with errors.')
+  })
 
 program.exitOverride()
 program.configureOutput({

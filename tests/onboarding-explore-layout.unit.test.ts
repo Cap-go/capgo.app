@@ -29,7 +29,7 @@ vi.mock('~/stores/organization', () => ({
 }))
 vi.mock('~/composables/useNativeChrome', () => ({
   isNativeChromeEnabled: false,
-  useNativeChrome: () => ({ goBack: vi.fn(), canGoBack: false, isWebTabbarActive: ref(false) }),
+  useNativeChrome: () => ({ goBack: vi.fn(), canGoBack: false, showBack: ref(false), isWebTabbarActive: ref(false) }),
 }))
 vi.mock('~/composables/useEdgeSwipeBack', () => ({ useEdgeSwipeBack: vi.fn() }))
 vi.mock('~/composables/useRealtimeCLIFeed', () => ({ useRealtimeCLIFeed: vi.fn() }))

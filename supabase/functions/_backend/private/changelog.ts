@@ -2,10 +2,11 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { ChangelogDigest, ChangelogDigestContext, ChangelogProduct, ChangelogRelease, ChangelogSectionType, ChangelogSource, DigestHighlight, DigestImpact } from '../utils/changelog.ts'
 import type { AiBinding } from '../utils/workers_ai.ts'
+import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { CacheHelper } from '../utils/cache.ts'
 import { cachedChangelog } from '../utils/changelog_cache.ts'
-import { fetchAnonymousGithub } from '../utils/changelog_github.ts'
+import { fetchAnonymousGithub, githubRetryAfterSeconds, isGithubRateLimited } from '../utils/changelog_github.ts'
 import { getDependency } from '../utils/changelog_dependencies.ts'
 import {
   buildFallbackDigest,
@@ -31,6 +32,8 @@ const RELEASES_CACHE_PATH = '/private/changelog/releases'
 const PLUGINS_CACHE_PATH = '/private/changelog/plugins'
 const DIGEST_CACHE_PATH = '/private/changelog/digest'
 const RELEASES_TTL_SECONDS = 15 * 60
+const RELEASES_STALE_TTL_SECONDS = 7 * 24 * 60 * 60
+const TRANSIENT_RETRY_DELAY_MS = 200
 const PLUGINS_TTL_SECONDS = 6 * 60 * 60
 // Exact release contents and model are part of the key; edited notes invalidate shared summaries.
 const DIGEST_TTL_SECONDS = 7 * 24 * 60 * 60
@@ -80,52 +83,180 @@ function githubHeaders(c: Context, authenticated = true) {
   return headers
 }
 
+function isTransientGithubStatus(status: number) {
+  return status === 408 || status >= 500
+}
+
+function logGithubReleaseFailure(c: Context, source: ChangelogSource, page: number, authenticated: boolean, response: Response | null) {
+  // Keep upstream diagnostics server-side, without credentials or response bodies.
+  cloudlogErr({
+    requestId: c.get('requestId'),
+    message: 'Changelog GitHub release fetch failed',
+    owner: source.owner ?? GITHUB_ORG,
+    repo: source.repo,
+    page,
+    status: response?.status ?? null,
+    authenticated,
+    rateLimit: response?.headers.get('x-ratelimit-limit') ?? null,
+    rateLimitRemaining: response?.headers.get('x-ratelimit-remaining') ?? null,
+    rateLimitReset: response?.headers.get('x-ratelimit-reset') ?? null,
+    retryAfter: response?.headers.get('retry-after') ?? null,
+    githubRequestId: response?.headers.get('x-github-request-id') ?? null,
+  })
+}
+
+async function fetchGithubReleasesPage(
+  c: Context,
+  url: string,
+  source: ChangelogSource,
+  page: number,
+  authenticated: boolean,
+): Promise<{ response: Response | null, authenticated: boolean }> {
+  const headers = githubHeaders(c, authenticated)
+  const useAuth = Boolean(headers.Authorization)
+  const response = await (useAuth
+    ? fetch(url, { headers, signal: AbortSignal.timeout(10_000) })
+    : fetchAnonymousGithub(c, url, headers)).catch(() => null)
+  // Public Capgo repos can fall back to anonymous reads if the configured token is ever rejected.
+  if (useAuth && response?.status === 401) {
+    logGithubReleaseFailure(c, source, page, true, response)
+    await response.body?.cancel().catch(() => {})
+    const fallbackResponse = await fetchAnonymousGithub(c, url, githubHeaders(c, false)).catch(() => null)
+    return { response: fallbackResponse, authenticated: false }
+  }
+  return { response, authenticated: useAuth }
+}
+
+function partialReleases(raw: unknown[], source: ChangelogSource): ReleasesFetchResult {
+  return {
+    releases: normalizeReleases(raw as never[], source.tagPrefix, source.packageName, source.monorepo),
+    truncated: true,
+    fetchFailed: true,
+  }
+}
+
+const UNAVAILABLE_GITHUB_STATUSES = new Set([404, 410, 451])
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => {})
+}
+
+async function handleGithubRateLimitError(
+  c: Context,
+  source: ChangelogSource,
+  page: number,
+  useAuth: boolean,
+  response: Response,
+  raw: unknown[],
+): Promise<ReleasesFetchResult> {
+  if (useAuth)
+    logGithubReleaseFailure(c, source, page, true, response)
+  const retryAfterSeconds = useAuth
+    ? githubRetryAfterSeconds(response)
+    : (Number(response.headers.get('retry-after')) || 60)
+  await cancelResponseBody(response)
+  if (raw.length)
+    return partialReleases(raw, source)
+  throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds })
+}
+
+async function handleGithubReleasesError(
+  c: Context,
+  source: ChangelogSource,
+  page: number,
+  useAuth: boolean,
+  response: Response | null,
+  raw: unknown[],
+): Promise<ReleasesFetchResult> {
+  if (!response) {
+    logGithubReleaseFailure(c, source, page, useAuth, null)
+    if (raw.length)
+      return partialReleases(raw, source)
+    throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
+  }
+  const status = response.status
+  if (UNAVAILABLE_GITHUB_STATUSES.has(status)) {
+    await cancelResponseBody(response)
+    throw quickError(404, 'changelog_repo_not_found', 'No releases found for this product', { repo: source.repo })
+  }
+  const rateLimited = useAuth ? await isGithubRateLimited(response) : status === 429
+  if (rateLimited)
+    return handleGithubRateLimitError(c, source, page, useAuth, response, raw)
+  if (source.owner && status === 403) {
+    await cancelResponseBody(response)
+    throw quickError(404, 'changelog_repo_not_found', 'No releases found for this product', { repo: source.repo })
+  }
+  logGithubReleaseFailure(c, source, page, useAuth, response)
+  await cancelResponseBody(response)
+  if (raw.length)
+    return partialReleases(raw, source)
+  throw quickError(
+    502,
+    'changelog_fetch_failed',
+    'Could not load release notes',
+    { repo: source.repo, status },
+    undefined,
+    isTransientGithubStatus(status) ? { alert: false } : {},
+  )
+}
+
+async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSource): Promise<ReleasesFetchResult | null> {
+  const path = [...source.directory ? [source.directory] : [], 'CHANGELOG.md'].join('/')
+  const response = await fetchAnonymousGithub(c, `https://api.github.com/repos/${source.owner}/${source.repo}/contents/${path}`, {
+    ...githubHeaders(c, false), Accept: 'application/vnd.github.raw+json',
+  }).catch(() => null)
+  if (response?.status === 429)
+    throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds: Number(response.headers.get('retry-after')) })
+  // GitHub's contents API bounds the file; reject large changelogs instead of reading without limit.
+  if (!response?.ok || !response.body)
+    return null
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let markdown = ''
+  let size = 0
+  try {
+    while (true) {
+      const chunk = await reader.read() // NOSONAR: bounded stream, at most 1 MiB
+      if (chunk.done)
+        break
+      size += chunk.value.byteLength
+      if (size > 1024 * 1024)
+        break
+      markdown += decoder.decode(chunk.value, { stream: true })
+    }
+  }
+  finally {
+    await reader.cancel()
+  }
+  if (size > 1024 * 1024)
+    return null
+  return {
+    releases: releasesFromChangelog(markdown + decoder.decode(), `https://github.com/${source.owner}/${source.repo}/blob/HEAD/${path}`),
+    truncated: true,
+  }
+}
+
 /** Read bounded release history, preserving partial results if later pages fail or hit a rate limit. */
 async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Promise<ReleasesFetchResult> {
   const maxPages = (source.tagPrefix || source.monorepo) ? MAX_PAGES_SHARED_REPO : MAX_PAGES_SINGLE_REPO
   const raw: unknown[] = []
   let truncated = false
-  const headers = githubHeaders(c, !source.owner)
+  let useAuth = !source.owner && Boolean(getEnv(c, 'GITHUB_TOKEN'))
   // Pages are read one by one on purpose: we stop at the first short page instead of firing every request.
   for (let page = 1; page <= maxPages; page++) {
     const url = `https://api.github.com/repos/${source.owner ?? GITHUB_ORG}/${encodeURIComponent(source.repo)}/releases?per_page=${GITHUB_PAGE_SIZE}&page=${page}`
-    const response = await (headers.Authorization
-      ? fetch(url, { headers, signal: AbortSignal.timeout(10_000) })
-      : fetchAnonymousGithub(c, url, headers)).catch(() => null) // NOSONAR: sequential pagination, see above
-    if (!response) {
-      // Network failure on a later page: partial history beats an error page.
-      if (raw.length)
-        return { releases: normalizeReleases(raw as never[], source.tagPrefix, source.packageName, source.monorepo), truncated: true, fetchFailed: true }
-      throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo })
+    let attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: sequential pagination, see above
+    useAuth = attempt.authenticated
+    // Retry a single transient upstream blip on page 1 before failing the whole request.
+    if (!raw.length && (!attempt.response || isTransientGithubStatus(attempt.response.status))) {
+      await attempt.response?.body?.cancel().catch(() => {})
+      await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
+      attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: bounded single retry
+      useAuth = attempt.authenticated
     }
-    if (response.status === 404)
-      throw quickError(404, 'changelog_repo_not_found', 'No releases found for this product', { repo: source.repo })
-    if (response.status === 429 && !headers.Authorization) {
-      if (raw.length)
-        return { releases: normalizeReleases(raw as never[], source.tagPrefix, source.packageName, source.monorepo), truncated: true, fetchFailed: true }
-      throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds: Number(response.headers.get('retry-after')) })
-    }
-    if (!response.ok) {
-      // Keep upstream diagnostics server-side, without credentials or response bodies.
-      cloudlogErr({
-        requestId: c.get('requestId'),
-        message: 'Changelog GitHub release fetch failed',
-        owner: source.owner ?? GITHUB_ORG,
-        repo: source.repo,
-        page,
-        status: response.status,
-        authenticated: !!headers.Authorization,
-        rateLimit: response.headers.get('x-ratelimit-limit'),
-        rateLimitRemaining: response.headers.get('x-ratelimit-remaining'),
-        rateLimitReset: response.headers.get('x-ratelimit-reset'),
-        retryAfter: response.headers.get('retry-after'),
-        githubRequestId: response.headers.get('x-github-request-id'),
-      })
-      // Partial history beats an error page: keep what earlier pages returned.
-      if (raw.length)
-        return { releases: normalizeReleases(raw as never[], source.tagPrefix, source.packageName, source.monorepo), truncated: true, fetchFailed: true }
-      throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo, status: response.status })
-    }
+    const { response } = attempt
+    if (!response?.ok)
+      return await handleGithubReleasesError(c, source, page, useAuth, response, raw)
     const pageItems = await response.json() as unknown[]
     if (!Array.isArray(pageItems))
       break
@@ -137,35 +268,9 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Pro
   }
   const releases = normalizeReleases(raw as never[], source.tagPrefix, source.packageName, source.monorepo)
   if (!releases.length && source.packageName) {
-    const path = [...source.directory ? [source.directory] : [], 'CHANGELOG.md'].join('/')
-    const response = await fetchAnonymousGithub(c, `https://api.github.com/repos/${source.owner}/${source.repo}/contents/${path}`, {
-      ...githubHeaders(c, false), Accept: 'application/vnd.github.raw+json',
-    }).catch(() => null)
-    if (response?.status === 429)
-      throw quickError(429, 'changelog_rate_limited', 'Release notes are temporarily rate limited', { retryAfterSeconds: Number(response.headers.get('retry-after')) })
-    // GitHub's contents API bounds the file; reject large changelogs instead of reading without limit.
-    if (response?.ok && response.body) {
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let markdown = ''
-      let size = 0
-      try {
-        while (true) {
-          const chunk = await reader.read() // NOSONAR: bounded stream, at most 1 MiB
-          if (chunk.done)
-            break
-          size += chunk.value.byteLength
-          if (size > 1024 * 1024)
-            break
-          markdown += decoder.decode(chunk.value, { stream: true })
-        }
-      }
-      finally {
-        await reader.cancel()
-      }
-      if (size <= 1024 * 1024)
-        return { releases: releasesFromChangelog(markdown + decoder.decode(), `https://github.com/${source.owner}/${source.repo}/blob/HEAD/${path}`), truncated: true }
-    }
+    const fallback = await fetchFallbackChangelogMarkdown(c, source)
+    if (fallback)
+      return fallback
   }
   return { releases, truncated }
 }
@@ -176,9 +281,11 @@ export async function getReleases(c: Context<MiddlewareKeyVariables>, source: Ch
     path: RELEASES_CACHE_PATH,
     params: { owner: source.owner ?? GITHUB_ORG, repo: source.repo, prefix: source.tagPrefix, package: source.packageName ?? '', monorepo: source.monorepo ? '1' : '0', directory: source.directory ?? '', v: '3' },
     ttl: RELEASES_TTL_SECONDS,
+    staleTtl: RELEASES_STALE_TTL_SECONDS,
     // Release notes are public and shared by every user and Cloudflare location.
     persistent: true,
     shouldCache: result => !result.fetchFailed,
+    shouldUseStaleOnError: error => !(error instanceof HTTPException) || error.status === 429 || error.status >= 500,
     load: () => fetchReleasesFromGithub(c, source),
   })
   return { releases, truncated }

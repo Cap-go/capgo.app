@@ -7,6 +7,28 @@ import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
 import { isSmtpConfigured, sendSmtpEmail } from './smtp.ts'
 
 const DEFAULT_EMAIL_FROM = 'noreply@capgo.app'
+const RECIPIENT_SUPPRESSED_CODE = 'E_RECIPIENT_SUPPRESSED'
+const RECIPIENT_SUPPRESSED_PATTERN = /\bE_RECIPIENT_SUPPRESSED\b/
+
+/**
+ * True when Cloudflare Email Service permanently rejects a recipient because
+ * the address is on its suppression list (repeated bounces or spam complaints).
+ * Retrying the queue message cannot succeed.
+ */
+export function isRecipientSuppressedError(error: unknown): boolean {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const { code, message, cause } = current as { code?: unknown, message?: unknown, cause?: unknown }
+    if (typeof code === 'string' && (code === RECIPIENT_SUPPRESSED_CODE || code.endsWith(`:${RECIPIENT_SUPPRESSED_CODE}`)))
+      return true
+    if (typeof message === 'string' && RECIPIENT_SUPPRESSED_PATTERN.test(message))
+      return true
+    current = cause
+  }
+  return typeof current === 'string' && RECIPIENT_SUPPRESSED_PATTERN.test(current)
+}
 
 /** True when the AUTH_EMAIL binding exists or the SMTP fallback is configured. */
 export function isEmailDeliveryConfigured(c: Context<MiddlewareKeyVariables>): boolean {

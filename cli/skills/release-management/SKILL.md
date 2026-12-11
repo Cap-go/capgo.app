@@ -204,7 +204,9 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Key options:
   - `-d, --default`
   - `--self-assign`
+  - `--create-only`
 - `--default` makes the channel public for every device. Creating a new default channel, or flipping a private one to public, requires `app.update_settings`, which comes with an admin or all-access key. A Write or Developer key can create a private channel, or rerun `channel add --default` on a channel that is already public, but cannot make a new default. If the key lacks that permission, use an admin key or omit `--default`. Creating a channel still requires `app.create_channel`.
+- `--create-only` creates the channel only if it does not already exist; if the channel already exists, its existing configuration is preserved without mutation and the command succeeds. When combined with `--default`, a missing channel is created as public/default (requiring `app.update_settings`), while an existing channel (even a private one) is left unchanged without flipping it to public or requiring `app.update_settings`.
 
 ### `channel list [appId]`
 
@@ -325,3 +327,29 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Use `--base-version` for the first release or a different baseline; otherwise the latest Capgo release is the baseline.
 - `--json` emits JSON; `--changelog` adds a Markdown draft. Review the output. The command does not modify files, upload, tag, or publish, and does not reserve the suggested name.
 - History is bounded and truncation is disclosed. AI/provider errors are surfaced, never silently converted to a version.
+
+## Migrating from Ionic Appflow
+
+### `migrate appflow`
+
+- Example (dry-run preview): `npx @capgo/cli@latest migrate appflow`
+- Example (with Appflow export archive): `npx @capgo/cli@latest migrate appflow --dir ./apps/mobile --export ./appflow-export.zip`
+- Example (apply config + create channels): `npx @capgo/cli@latest migrate appflow --apply --create-channels`
+- Detects Appflow packages (`cordova-plugin-ionic`, `@capacitor/live-updates`, `@ionic/appflow`, `@ionic-enterprise/*`), reads `capacitor.config.{ts,js,json}`, `ionic.config.json`, and `config.xml`, and optionally parses an Appflow `.zip` or `.json` export archive in memory.
+- Runs in safe dry-run mode by default. `--apply` writes `@capgo/capacitor-updater` config safely (and prints an exact snippet without mangling dynamic TypeScript configs).
+- Key options:
+  - `--dir <path>`
+  - `--export <path>`
+  - `--dry-run`
+  - `--apply`
+  - `--create-channels`
+  - `--app-id <appId>`
+  - `-a, --apikey <apikey>`
+  - `--api-host <apiHost>`
+  - `--json`
+
+### MCP `capgo_migrate_appflow`
+
+- Local Capgo MCP tool exposing the same Ionic Appflow migration planner and safe applier.
+- Runs in dry-run mode by default (`apply: false`) without modifying files or calling the Capgo API; pass `apply: true` to write safe `CapacitorUpdater` config changes, and `apply: true` with `createChannels: true` to create missing channels atomically (`create_only: true`, preserving existing channels).
+- Key inputs: `projectDir` / `cwd` (standard MCP project selector), `exportPath`, `apply`, `createChannels`, `appId`. Sensitive config values (such as authorization headers or tokens) are redacted in the returned MCP payload.

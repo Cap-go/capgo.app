@@ -13,6 +13,7 @@ import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
 import {
   cleanVersion,
@@ -248,7 +249,7 @@ function clearFilters() {
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <Tabs :tabs="tabs" :active-tab="product" no-wrap @update:active-tab="selectProduct" />
+    <Tabs v-if="!isNativeChromeEnabled" :tabs="tabs" :active-tab="product" no-wrap @update:active-tab="selectProduct" />
     <main class="relative flex flex-1 w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <div data-native-scroll class="flex-1 w-full min-h-0 px-4 pt-4 pb-12 overflow-y-auto sm:px-6 lg:px-8">
         <div

@@ -3,13 +3,11 @@ import type { DashboardTab } from '~/constants/dashboardTabs'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import DeliveryLatencyPanel from '~/components/dashboard/DeliveryLatencyPanel.vue'
 import OrgNativeBuildStatsPanel from '~/components/dashboard/OrgNativeBuildStatsPanel.vue'
 import OrgNotificationStatsPanel from '~/components/dashboard/OrgNotificationStatsPanel.vue'
-import Tabs from '~/components/Tabs.vue'
-import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
-import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute, isDashboardTab } from '~/constants/dashboardTabs'
+import { dashboardTabs, getDashboardTabFromRoute } from '~/constants/dashboardTabs'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
@@ -18,7 +16,6 @@ const organizationStore = useOrganizationStore()
 const dashboardApps = useDashboardAppsStore()
 const { t } = useI18n()
 const route = useRoute()
-const router = useRouter()
 const displayStore = useDisplayStore()
 const scrollContainer = ref<HTMLElement | null>(null)
 const activeTab = ref<DashboardTab>(getDashboardTabFromRoute(route))
@@ -71,26 +68,10 @@ watch(activeTab, (tab) => {
     ? [{ path: '/dashboard', name: 'dashboard' }, { path: '/dashboard', name: item.label }]
     : [{ path: '/dashboard', name: 'dashboard' }]
 }, { immediate: true })
-
-function handleTab(key: string) {
-  if (!isDashboardTab(key))
-    return
-  activeTab.value = key
-  if (router && typeof router.replace === 'function')
-    void router.replace(dashboardTabLocation(key))
-}
 </script>
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <!-- Native Capacitor chrome uses Tabs for both native navbar segments and older-binary fallbacks; web uses breadcrumbs + sidebar. -->
-    <Tabs
-      v-if="isNativeChromeEnabled && !lacksSecurityAccess"
-      :tabs="dashboardTabs"
-      :active-tab="activeTab"
-      no-wrap
-      @update:active-tab="handleTab"
-    />
     <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <main class="relative flex flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
         <div

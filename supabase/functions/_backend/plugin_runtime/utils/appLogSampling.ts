@@ -1,17 +1,22 @@
 // Measured 2026-11-18 (app_log ~120.5M/day), 2026-12-04/05 (~28.9M/day after
-// Wave 1, ~12.0M/day after Wave 2). Foreground, background, noNew and getChannel
-// are not used by failure insights or native observe and are not stored.
+// Wave 1, ~12.0M/day after Wave 2), 2026-12-07/09 (~9-12M/day after Wave 4).
+// Foreground, background, noNew, getChannel, and uninstall (already tracked
+// 100% unsampled in version_usage) are not needed in app_log and are dropped.
 // Cohort-sampled actions keep a deterministic device hash prefix in full (never
 // a per-event coin flip) and store their rate in double2 so population totals
-// and cohort device counts scale back. Higher-rate cohorts (1-in-10, 1-in-20)
-// are strict subsets of lower-rate cohorts (1-in-5). Real crashes, installs
-// (`set`), rollbacks (`reset`), update offers (`get`), bundle completion
-// outcomes (`download_zip_complete`, `download_manifest_complete`), and
-// update/download failures stay 100% unsampled so public live update metrics
-// and release failure diagnostics remain exact.
+// and cohort device counts scale back. Higher-rate cohorts (1-in-50 ⊂ 1-in-20
+// ⊂ 1-in-10 ⊂ 1-in-5) are strict subsets of lower-rate cohorts. Real crashes,
+// installs (`set`), rollbacks (`reset`), bundle completion outcomes
+// (`download_complete`, `download_zip_complete`, `download_manifest_complete`),
+// update offers (`get`, deduped once per device/bundle/UTC hour), the first
+// download-start marker per device/bundle/UTC hour (`download_0`,
+// `download_manifest_start`, `download_zip_start`), and update/download
+// failures stay 100% unsampled so public daily/hourly live update metrics,
+// delivery/install timing, and release failure diagnostics remain exact.
 export const APP_LOG_VOLUME_SAMPLE_RATE = 5
 export const APP_LOG_TELEMETRY_SAMPLE_RATE = 10
 export const APP_LOG_HIGH_VOLUME_SAMPLE_RATE = 20
+export const APP_LOG_ULTRA_VOLUME_SAMPLE_RATE = 50
 
 /**
  * Sample rate for `version_usage` `get` rows (stored in double1 so
@@ -58,13 +63,14 @@ export const APP_LOG_DROPPED_ACTIONS = [
   'app_moved_to_foreground',
   'getChannel',
   'noNew',
+  'uninstall',
 ] as const
 
 export const APP_LOG_ACTION_SAMPLE_RATES = {
   NoChannelOrOverride: APP_LOG_TELEMETRY_SAMPLE_RATE,
   app_killed_low_memory: APP_LOG_VOLUME_SAMPLE_RATE,
-  app_launch_ready: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
-  app_launch_start: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  app_launch_ready: APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
+  app_launch_start: APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   app_memory_warning: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   app_nav: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   channelPaused: APP_LOG_TELEMETRY_SAMPLE_RATE,
@@ -74,7 +80,7 @@ export const APP_LOG_ACTION_SAMPLE_RATES = {
   disableAutoUpdateToMajor: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disableAutoUpdateToMinor: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disableAutoUpdateToPatch: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
-  disableAutoUpdateUnderNative: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  disableAutoUpdateUnderNative: APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   disableDevBuild: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disableDevice: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disableEmulator: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
@@ -86,13 +92,14 @@ export const APP_LOG_ACTION_SAMPLE_RATES = {
   needPlanUpgrade: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   os_version_changed: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   setChannel: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  set_next: APP_LOG_VOLUME_SAMPLE_RATE,
   update_check_error: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  webview_dom_content_loaded: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  webview_dom_content_loaded: APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   webview_javascript_error: APP_LOG_VOLUME_SAMPLE_RATE,
-  webview_page_loaded: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  webview_page_loaded: APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   webview_resource_error: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   webview_security_policy_violation: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
-  webview_unclean_restart: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  webview_unclean_restart: APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   webview_unhandled_rejection: APP_LOG_VOLUME_SAMPLE_RATE,
 } as const
 
@@ -242,6 +249,18 @@ export function keepAppLogVolumeSample(action: string, deviceId: string) {
   if (rate <= 1)
     return true
   return appLogDeviceKept(deviceId, rate)
+}
+
+export const APP_LOG_DOWNLOAD_START_ACTIONS = [
+  'download_0',
+  'download_manifest_start',
+  'download_zip_start',
+] as const
+
+const APP_LOG_DOWNLOAD_START_ACTION_SET: ReadonlySet<string> = new Set(APP_LOG_DOWNLOAD_START_ACTIONS)
+
+export function isAppLogDownloadStartAction(action: string): boolean {
+  return APP_LOG_DOWNLOAD_START_ACTION_SET.has(action)
 }
 
 export const DOWNLOAD_PROGRESS_SAMPLE_RATE = 1000
