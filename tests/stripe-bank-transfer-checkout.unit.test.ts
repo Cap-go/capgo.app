@@ -616,6 +616,53 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.sessions).toHaveLength(1)
   })
 
+  it('saves the intent before finalizing, so a failure right after credit settled the draft still refuses the retry', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    // Credit pays the invoice, but the response is lost: the call fails after the settlement happened.
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      fake.invoices.get(id)!.status = 'paid'
+      throw new Error('connection lost after settlement')
+    })
+    const attempt = () => createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    await expect(attempt()).rejects.toThrow('connection lost after settlement')
+    expect(fake.invoices.get(draftId)?.status).toBe('paid')
+
+    await expect(attempt()).rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(0)
+  })
+
+  it('finalizes nothing when the intent cannot be saved, and the retry still cleans up', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    fake.client.invoices.finalizeInvoice.mockClear()
+    fake.client.subscriptions.update.mockRejectedValueOnce(new Error('metadata write failed'))
+    const attempt = () => createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    await expect(attempt()).rejects.toThrow('metadata write failed')
+    expect(fake.client.invoices.finalizeInvoice).not.toHaveBeenCalled()
+    expect(fake.invoices.get(draftId)?.status).toBe('draft')
+    expect(fake.sessions).toHaveLength(0)
+
+    await attempt()
+    expect(fake.invoices.get(draftId)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(fake.sessions).toHaveLength(1)
+  })
+
   it('rechecks the billing lock between finalizing and voiding a leftover draft', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)

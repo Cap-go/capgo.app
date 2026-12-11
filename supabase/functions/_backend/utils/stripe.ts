@@ -1936,12 +1936,15 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
       continue
     // A draft left by a failed first attempt cannot be deleted: finalize it without sending, then void it.
     if (invoice.status === 'draft') {
+      // Finalizing can settle it from the customer's credit balance. Save that this invoice is being
+      // cleaned up first, so a retry after any later failure still sees the plan was paid and refuses.
+      await assertHeld()
+      if (subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] !== invoice.id)
+        await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: invoice.id } }, billingRequestOptions)
       await assertHeld()
       invoice = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false }, billingRequestOptions)
-      // Finalizing can settle it from the customer's credit balance: that plan is paid, so no card plan on top.
+      // Paid from credit: that plan is paid, so no card plan on top.
       if (invoice.status === 'paid') {
-        await assertHeld()
-        await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: invoice.id } }, billingRequestOptions)
         await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
         settledByCredit = true
         continue
@@ -1963,7 +1966,7 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     throw bankTransferAlreadyPaidError()
 }
 
-// Marks the invoice cleanup finalized and credit paid, so a retry is refused as well.
+// Saved before cleanup finalizes a draft invoice: if credit then pays it, a retry is refused as well.
 const CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY = 'capgo_bank_transfer_credit_settled'
 
 function bankTransferAlreadyPaidError() {
