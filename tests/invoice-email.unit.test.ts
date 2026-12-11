@@ -12,7 +12,10 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'https://console.example.com' }))
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ getStripe: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/invoice_document.ts', () => ({ getInvoiceDocument: mocks.document }))
-vi.mock('../cloudflare_workers/api/email_templates/send.ts', () => ({ sendCloudflareEmail: mocks.send }))
+vi.mock('../cloudflare_workers/api/email_templates/send.ts', async () => ({
+  ...await vi.importActual('../cloudflare_workers/api/email_templates/send.ts'),
+  sendCloudflareEmail: mocks.send,
+}))
 vi.mock('../cloudflare_workers/api/email_templates/invoice_pdf.ts', () => ({ renderInvoiceAttachment: mocks.pdf }))
 const { getInvoiceEmailPreferences, paidInvoiceForEmail, queueInvoiceEmail, updateInvoiceEmailPreferences } = await import('../supabase/functions/_backend/utils/invoice_email')
 const { sendInvoiceEmail } = await import('../cloudflare_workers/api/triggers/invoice_email')
@@ -135,5 +138,21 @@ describe('invoice delivery retries', () => {
     await sendInvoiceEmail(c, delivery.id)
     expect(mocks.send).not.toHaveBeenCalled()
     expect(mocks.document).not.toHaveBeenCalled()
+  })
+  it('completes invoice delivery without retrying when a recipient is suppressed', async () => {
+    returnDelivery()
+    mocks.send
+      .mockRejectedValueOnce(new Error('[pg:E_RECIPIENT_SUPPRESSED] Cannot send emails to this recipient.'))
+      .mockResolvedValueOnce('accepted')
+    await expect(sendInvoiceEmail(c, delivery.id)).resolves.toBeUndefined()
+    expect(mocks.query.mock.calls.at(-1)?.[1]).toEqual([delivery.id, ['two@example.com'], false])
+  })
+  it('still retries when one invoice recipient is suppressed and another hits a transient error', async () => {
+    returnDelivery()
+    mocks.send
+      .mockRejectedValueOnce(Object.assign(new Error('suppressed'), { code: 'E_RECIPIENT_SUPPRESSED' }))
+      .mockRejectedValueOnce(new Error('temporary'))
+    await expect(sendInvoiceEmail(c, delivery.id)).rejects.toThrow('one or more recipients')
+    expect(mocks.query.mock.calls.at(-1)?.[1]).toEqual([delivery.id, [], true])
   })
 })

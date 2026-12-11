@@ -10,9 +10,10 @@ import {
   buildAuthEmailTemplateDetails,
 } from '../../../supabase/functions/_backend/utils/auth_email.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../../../supabase/functions/_backend/utils/hono.ts'
+import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
 import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
 import { isAuthEmailAction, renderAuthEmail, selectAuthEmailTemplate } from '../email_templates/index.ts'
-import { isEmailDeliveryConfigured, sendCloudflareEmail } from '../email_templates/send.ts'
+import { isEmailDeliveryConfigured, isRecipientSuppressedError, sendCloudflareEmail } from '../email_templates/send.ts'
 import { startOrgInvitationBentoFlow, syncOrgInvitationBentoField } from './org_invitation_bento.ts'
 import { sendOrgInvitationEmail } from './org_invitation_email.ts'
 
@@ -42,7 +43,7 @@ async function handleOrgInvitationEmail(c: Context<MiddlewareKeyVariables>, payl
     // Bento enrollment is at least once: acceptance followed by a lost
     // response or failed marker commit can start a duplicate reminder flow.
     const delivery = sendOrgInvitationEmail(c, invitationId.data)
-      .then(() => startOrgInvitationBentoFlow(c, invitationId.data))
+      .then(shouldEnrollBento => shouldEnrollBento ? startOrgInvitationBentoFlow(c, invitationId.data) : undefined)
     // Finish recording acceptance even if the queue's HTTP client times out.
     if (getRuntimeKey() === 'workerd')
       c.executionCtx.waitUntil(delivery.catch(() => {}))
@@ -112,6 +113,14 @@ app.post('/', middlewareAPISecret, async (c) => {
       })
     }
     catch (error) {
+      if (isRecipientSuppressedError(error)) {
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'auth email skipped: recipient suppressed by Cloudflare',
+          email_action_type: action,
+        })
+        continue
+      }
       quickError(500, 'cloudflare_auth_email_delivery_failed', 'Cloudflare auth email delivery failed', {
         email_action_type: action,
       }, error)
