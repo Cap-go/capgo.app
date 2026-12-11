@@ -474,9 +474,16 @@ async function openChangePlan(plan: Plan, index: number) {
       return
 
     const checkoutIsYearly = isCheckoutYearly(plan)
-    if (showNoTrialState.value && isSchedulableTrialPlan(plan)) {
+    // Always resolve card-required trial eligibility from the backend before falling back to
+    // immediately-charged checkout, even if useBillingPaidAt is still pending or failed.
+    const mayRequireCardForTrial = !currentOrganization.value?.paying
+      && (currentOrganization.value?.trial_left ?? 0) <= 0
+      && isSchedulableTrialPlan(plan)
+    if (mayRequireCardForTrial) {
       const interval: 'month' | 'year' = checkoutIsYearly ? 'year' : 'month'
       const trialState = await getTrialPlan(orgId)
+      if (currentOrganization.value?.gid !== orgId)
+        return
       if (trialState.requiresCardForTrial) {
         const matchedOption = trialState.plans.find(option => option.planName === plan.name)
         const productId = matchedOption?.productId ?? plan.stripe_id

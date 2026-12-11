@@ -5,7 +5,7 @@ import type { InAppBillingContext } from './stripe_in_app.ts'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
-import { purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
+import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
 import { computeNewOrgTrialEnd, TRIAL_CARD_DAYS } from './direct_offer.ts'
 import { isZeroLengthTrial } from './direct_offer_metadata.ts'
 import { simpleError } from './hono.ts'
@@ -835,9 +835,14 @@ export async function startTrialWithCard(
     }
   }))
 
-  await purgePlanCacheForOrg(c, orgId).catch((error) => {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'trial card plan cache purge failed', orgId, error })
-  })
+  await Promise.all([
+    purgePlanCacheForOrg(c, orgId).catch((error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'trial card plan cache purge failed', orgId, error })
+    }),
+    purgeOnPremCacheForOrg(c, orgId).catch((error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'trial card on-prem cache purge failed', orgId, error })
+    }),
+  ])
 
   const summary = (await getTrialPlanSummary(c, ctx)) ?? summaryFallback
   await notifyBento(c, orgId, c.get('auth')?.userId, 'scheduled', summary, { includeActiveTrialTags: true })
