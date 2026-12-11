@@ -967,13 +967,7 @@ export async function countDevicesCF(
     conditions.push(buildAnalyticsEngineSqlEquals('blob2', versionName))
 
   const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(search)
-  const searchOuterCondition = search
-    ? (
-        deviceIds.length
-          ? buildAnalyticsEngineSqlContainsLower('custom_id', search.toLowerCase())
-          : `(${buildAnalyticsEngineSqlContainsLower('device_id', search.toLowerCase())} OR ${buildAnalyticsEngineSqlContainsLower('custom_id', search.toLowerCase())} OR ${buildAnalyticsEngineSqlContainsLower('version_name', search.toLowerCase())})`
-      )
-    : ''
+  const searchOuterCondition = buildReadDevicesCFSearchCondition(search, deviceIds)
   const candidatePageSize = MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE
   const buildCountQuery = (cursorDeviceId?: string) => {
     if (!search) {

@@ -7,7 +7,9 @@
 const UNSUPPORTED_CF_SQL_STRING_CHARS = /['\\\x00-\x1F\x7F]/
 // eslint-disable-next-line no-control-regex
 const UNSUPPORTED_CF_SQL_STRING_CHARS_GLOBAL = /['\\\x00-\x1F\x7F]/g
-const ISO_OR_CF_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:(Z)|([+-])(\d{2}):?(\d{2}))?)?$/
+const DATE_PART_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
+const TIME_PART_PATTERN = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/
+const OFFSET_PART_PATTERN = /^([+-])(\d{2}):?(\d{2})$/
 const HEX_ALIGNMENT_STEPS = 3
 
 export const MAX_ANALYTICS_SEARCH_CANDIDATE_PAGES = 40
@@ -251,6 +253,40 @@ function parseUtcOffsetMs(sign: string | undefined, offsetHourStr: string | unde
   return (sign === '+' ? 1 : -1) * totalMinutes * 60_000
 }
 
+function parseTimestampTimeAndOffset(timeAndOffset: string): { hour: number, minute: number, second: number, offsetMs: number } | null {
+  let timePart = timeAndOffset
+  let offsetMs = 0
+
+  if (timePart.endsWith('Z')) {
+    timePart = timePart.slice(0, -1)
+  }
+  else {
+    const plusIndex = timePart.indexOf('+')
+    const minusIndex = timePart.indexOf('-')
+    const offsetStart = plusIndex !== -1 ? plusIndex : minusIndex
+    if (offsetStart !== -1) {
+      const offsetMatch = OFFSET_PART_PATTERN.exec(timePart.slice(offsetStart))
+      if (!offsetMatch)
+        return null
+      const parsedOffset = parseUtcOffsetMs(offsetMatch[1], offsetMatch[2], offsetMatch[3])
+      if (parsedOffset === null)
+        return null
+      offsetMs = parsedOffset
+      timePart = timePart.slice(0, offsetStart)
+    }
+  }
+
+  const timeMatch = TIME_PART_PATTERN.exec(timePart)
+  if (!timeMatch)
+    return null
+  return {
+    hour: Number(timeMatch[1]),
+    minute: Number(timeMatch[2]),
+    second: Number(timeMatch[3]),
+    offsetMs,
+  }
+}
+
 /**
  * Normalize a device cursor or updated_at timestamp for Analytics Engine `toDateTime(...)`.
  * Validates ISO-8601 / Cloudflare UTC calendar date syntax strictly (rejecting impossible dates
@@ -261,25 +297,24 @@ export function normalizeAnalyticsEngineCursorTime(cursorTime: string): string |
   if (!cursorTime || hasUnsupportedAnalyticsEngineSqlStringChars(cursorTime))
     return null
 
-  const match = ISO_OR_CF_TIMESTAMP_PATTERN.exec(cursorTime)
-  if (!match)
+  const separator = cursorTime.length > 10 ? cursorTime[10] : ''
+  if (separator && separator !== 'T' && separator !== ' ')
     return null
 
-  const [, yearStr, monthStr, dayStr, hourStr, minStr, secStr, , offsetSign, offsetHourStr, offsetMinStr] = match
-  const year = Number(yearStr)
-  const month = Number(monthStr)
-  const day = Number(dayStr)
-  const hour = hourStr ? Number(hourStr) : 0
-  const minute = minStr ? Number(minStr) : 0
-  const second = secStr ? Number(secStr) : 0
-  if (!isValidCalendarDateTime(year, month, day, hour, minute, second))
+  const dateMatch = DATE_PART_PATTERN.exec(cursorTime.slice(0, 10))
+  if (!dateMatch)
     return null
 
-  const offsetMs = parseUtcOffsetMs(offsetSign, offsetHourStr, offsetMinStr)
-  if (offsetMs === null)
+  const year = Number(dateMatch[1])
+  const month = Number(dateMatch[2])
+  const day = Number(dateMatch[3])
+  const timeInfo = separator
+    ? parseTimestampTimeAndOffset(cursorTime.slice(11))
+    : { hour: 0, minute: 0, second: 0, offsetMs: 0 }
+  if (!timeInfo || !isValidCalendarDateTime(year, month, day, timeInfo.hour, timeInfo.minute, timeInfo.second))
     return null
 
-  const utcDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second) - offsetMs)
+  const utcDate = new Date(Date.UTC(year, month - 1, day, timeInfo.hour, timeInfo.minute, timeInfo.second) - timeInfo.offsetMs)
   const pad2 = (value: number) => String(value).padStart(2, '0')
   return `${utcDate.getUTCFullYear()}-${pad2(utcDate.getUTCMonth() + 1)}-${pad2(utcDate.getUTCDate())} ${pad2(utcDate.getUTCHours())}:${pad2(utcDate.getUTCMinutes())}:${pad2(utcDate.getUTCSeconds())}`
 }
