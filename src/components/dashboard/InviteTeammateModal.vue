@@ -59,6 +59,19 @@ const emailDialogDescription = computed(() => props.inviteKind === 'technical'
 // Dialog state tracking
 const isEmailDialogOpen = ref(false)
 const isFullDetailsDialogOpen = ref(false)
+let dialogSessionId = 0
+
+function registerDismissCleanup(sessionId: number) {
+  dialogStore.onDialogDismiss().then(() => {
+    if (sessionId !== dialogSessionId)
+      return
+    dialogSessionId += 1
+    isEmailDialogOpen.value = false
+    isFullDetailsDialogOpen.value = false
+    isInviting.value = false
+    resetInviteForm()
+  })
+}
 
 function openDialog() {
   resetInviteForm()
@@ -66,6 +79,7 @@ function openDialog() {
 }
 
 function showEmailDialog() {
+  const sessionId = ++dialogSessionId
   isEmailDialogOpen.value = true
   isFullDetailsDialogOpen.value = false
 
@@ -84,21 +98,16 @@ function showEmailDialog() {
         text: t('button-next'),
         role: 'primary',
         preventClose: true,
-        handler: () => {
-          handleEmailSubmit()
-        },
+        handler: () => handleEmailSubmit(),
       },
     ],
   })
 
-  dialogStore.onDialogDismiss().then(() => {
-    isEmailDialogOpen.value = false
-    isInviting.value = false
-    resetInviteForm()
-  })
+  registerDismissCleanup(sessionId)
 }
 
 function showFullDetailsDialog() {
+  const sessionId = ++dialogSessionId
   isEmailDialogOpen.value = false
   isFullDetailsDialogOpen.value = true
 
@@ -117,9 +126,7 @@ function showFullDetailsDialog() {
         text: t('send-invitation'),
         role: 'primary',
         preventClose: true,
-        handler: () => {
-          handleFullDetailsSubmit()
-        },
+        handler: () => handleFullDetailsSubmit(),
       },
     ],
   })
@@ -127,11 +134,7 @@ function showFullDetailsDialog() {
   // Disable button initially since captcha won't be ready
   updateFullDetailsButton()
 
-  dialogStore.onDialogDismiss().then(() => {
-    isFullDetailsDialogOpen.value = false
-    isInviting.value = false
-    resetInviteForm()
-  })
+  registerDismissCleanup(sessionId)
 }
 
 function updateEmailDialogButton(loading: boolean) {
@@ -176,6 +179,7 @@ function resetInviteForm() {
 }
 
 function completeInviteSuccess(payload: InviteSuccessPayload) {
+  dialogSessionId += 1
   resetInviteForm()
   dialogStore.closeDialog()
   isEmailDialogOpen.value = false
@@ -188,7 +192,7 @@ function completeInviteSuccess(payload: InviteSuccessPayload) {
       event: `onboarding-step-invite-teammate`,
       org_id: orgId,
       tracking_version: props.trackingVersion,
-    }).catch()
+    }).catch(() => {})
   }
 }
 
@@ -214,6 +218,7 @@ async function handleEmailSubmit() {
     return
   }
 
+  const sessionId = dialogSessionId
   isInviting.value = true
   updateEmailDialogButton(true)
 
@@ -226,6 +231,8 @@ async function handleEmailSubmit() {
       org_id: orgId,
       role_name: existingUserInviteRole,
     })
+    if (sessionId !== dialogSessionId)
+      return
     data = result.data
     error = result.error
 
@@ -279,9 +286,20 @@ async function handleEmailSubmit() {
       toast.error(`${t('unexpected-invitation-response')}: ${data}`)
     }
   }
+  catch (err) {
+    if (sessionId !== dialogSessionId)
+      return
+    console.error('Error inviting user:', err)
+    toast.error(t('error-inviting-user'))
+  }
   finally {
-    isInviting.value = false
-    updateEmailDialogButton(false)
+    if (sessionId === dialogSessionId) {
+      isInviting.value = false
+      updateEmailDialogButton(false)
+    }
+    else if (isFullDetailsDialogOpen.value) {
+      isInviting.value = false
+    }
   }
 }
 
@@ -314,6 +332,7 @@ async function handleFullDetailsSubmit() {
     return
   }
 
+  const sessionId = dialogSessionId
   isInviting.value = true
 
   try {
@@ -328,11 +347,16 @@ async function handleFullDetailsSubmit() {
       },
     })
 
+    if (sessionId !== dialogSessionId)
+      return
+
     if (error) {
       console.error('Invite new user failed', error)
       const errorMessage = await resolveInviteNewUserErrorMessage(error, t, {
         cancelledFallback: 'An invitation was cancelled recently. Please wait a bit longer.',
       })
+      if (sessionId !== dialogSessionId)
+        return
       toast.error(errorMessage ?? t('invitation-failed'))
       return
     }
@@ -344,11 +368,23 @@ async function handleFullDetailsSubmit() {
       lastName,
     })
   }
+  catch (err) {
+    if (sessionId !== dialogSessionId)
+      return
+    console.error('Invite new user failed', err)
+    toast.error(t('invitation-failed'))
+  }
   finally {
-    isInviting.value = false
-    if (shouldUseCaptcha.value)
-      safeResetTurnstile(inviteCaptchaElement.value)
-    inviteCaptchaToken.value = ''
+    if (sessionId === dialogSessionId) {
+      isInviting.value = false
+      if (shouldUseCaptcha.value)
+        safeResetTurnstile(inviteCaptchaElement.value)
+      inviteCaptchaToken.value = ''
+      queueMicrotask(() => {
+        if (sessionId === dialogSessionId && isFullDetailsDialogOpen.value)
+          updateFullDetailsButton()
+      })
+    }
   }
 }
 

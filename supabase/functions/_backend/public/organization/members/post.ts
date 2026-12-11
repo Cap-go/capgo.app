@@ -33,9 +33,9 @@ const rbacInviteRoleSet = new Set<string>(rbacInviteRoles)
 export const inviteTypeSchema = z.enum(allowedInviteRoles as [string, ...string[]])
 
 const inviteBodySchema = z.object({
-  orgId: z.string(),
-  email: z.email(),
-  invite_type: inviteTypeSchema,
+  orgId: z.string().trim().uuid(),
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  invite_type: z.string().trim().pipe(inviteTypeSchema),
 })
 
 interface PgTransactionClient {
@@ -107,7 +107,7 @@ export async function post(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
   }
   finally {
     releasePgClient(pgPool, dbClient)
-    closeClient(c, pgPool)
+    await closeClient(c, pgPool)
   }
 
   cloudlog({ requestId: c.get('requestId'), message: 'User invited to organization', data: { email: body.email, org_id: body.orgId } })

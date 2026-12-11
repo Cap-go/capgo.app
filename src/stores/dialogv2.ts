@@ -31,6 +31,7 @@ export const useDialogV2Store = defineStore('dialogv2', () => {
   const dialogCanceled = ref(false)
   const lastButtonRole = ref('')
   const pendingDialogAction = ref(false)
+  let dialogSequence = 0
 
   const assignDialogButtonsDisabled = (disabled: boolean) => {
     const current = dialogOptions.value
@@ -43,6 +44,7 @@ export const useDialogV2Store = defineStore('dialogv2', () => {
   }
 
   const openDialog = (options: DialogV2Options) => {
+    dialogSequence += 1
     pendingDialogAction.value = false
     dialogOptions.value = options
     showDialog.value = true
@@ -89,6 +91,7 @@ export const useDialogV2Store = defineStore('dialogv2', () => {
     if (button.disabled || pendingDialogAction.value)
       return
 
+    const activeSeq = dialogSequence
     pendingDialogAction.value = true
     lastButtonRole.value = button.id ?? button.role ?? ''
     dialogCanceled.value = button.role === 'cancel'
@@ -97,6 +100,8 @@ export const useDialogV2Store = defineStore('dialogv2', () => {
     try {
       if (button.handler) {
         const result = await button.handler()
+        if (activeSeq !== dialogSequence)
+          return
         // If handler returns false, don't close the dialog
         if (result === false) {
           if (showDialog.value)
@@ -104,6 +109,9 @@ export const useDialogV2Store = defineStore('dialogv2', () => {
           return
         }
       }
+
+      if (activeSeq !== dialogSequence)
+        return
 
       if (!button.preventClose) {
         showDialog.value = false
@@ -116,12 +124,13 @@ export const useDialogV2Store = defineStore('dialogv2', () => {
         assignDialogButtonsDisabled(false)
     }
     catch (error) {
-      if (showDialog.value)
+      if (activeSeq === dialogSequence && showDialog.value)
         assignDialogButtonsDisabled(false)
       throw error
     }
     finally {
-      pendingDialogAction.value = false
+      if (activeSeq === dialogSequence)
+        pendingDialogAction.value = false
     }
   }
 

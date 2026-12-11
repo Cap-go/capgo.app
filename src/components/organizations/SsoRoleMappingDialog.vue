@@ -49,20 +49,53 @@ const rules = ref<SsoRoleMapping['rules']>([])
 const defaultRole = ref<OrgRole | ''>('org_member')
 const apps = ref<Array<{ id: string, name: string | null, app_id: string }>>([])
 const groups = ref<Array<{ id: string, name: string }>>([])
+const targetsLoading = ref(false)
+const targetsError = ref(false)
+const isSaving = ref(false)
+let targetsRequestId = 0
 
 function roleLabel(role: string) {
   return t(getRbacRoleI18nKey(role) ?? role)
 }
 
 async function loadTargets() {
-  const [appsResult, groupsResult] = await Promise.all([
-    capgo.from('apps').select('id, name, app_id').eq('owner_org', props.orgId).order('name'),
-    capgo.from('groups').select('id, name').eq('org_id', props.orgId).order('name'),
-  ])
-  if (appsResult.error || groupsResult.error)
-    console.error('Failed to load SSO role mapping targets:', appsResult.error ?? groupsResult.error)
-  apps.value = (appsResult.data ?? []).filter((app): app is { id: string, name: string | null, app_id: string } => app.id !== null)
-  groups.value = groupsResult.data ?? []
+  const requestId = ++targetsRequestId
+  const targetOrgId = props.orgId
+  if (!targetOrgId) {
+    apps.value = []
+    groups.value = []
+    targetsLoading.value = false
+    targetsError.value = false
+    return
+  }
+
+  targetsLoading.value = true
+  targetsError.value = false
+  try {
+    const [appsResult, groupsResult] = await Promise.all([
+      capgo.from('apps').select('id, name, app_id').eq('owner_org', targetOrgId).order('name'),
+      capgo.from('groups').select('id, name').eq('org_id', targetOrgId).order('name'),
+    ])
+    if (requestId !== targetsRequestId)
+      return
+    if (appsResult.error || groupsResult.error) {
+      console.error('Failed to load SSO role mapping targets:', appsResult.error ?? groupsResult.error)
+      targetsError.value = true
+      return
+    }
+    apps.value = (appsResult.data ?? []).filter((app): app is { id: string, name: string | null, app_id: string } => app.id !== null)
+    groups.value = groupsResult.data ?? []
+  }
+  catch (error) {
+    if (requestId !== targetsRequestId)
+      return
+    console.error('Failed to load SSO role mapping targets:', error)
+    targetsError.value = true
+  }
+  finally {
+    if (requestId === targetsRequestId)
+      targetsLoading.value = false
+  }
 }
 
 // Suggested in every rule's attribute field: the ones already used plus the
@@ -80,27 +113,67 @@ function addApp(rule: SsoRoleMapping['rules'][number]) {
     rule.apps.push({ app_id: unused.id, role: 'app_developer' })
 }
 
+function isUntouchedPlaceholderRule(rule: SsoRoleMapping['rules'][number]): boolean {
+  return rules.value.length === 1
+    && rule.attribute.trim() === 'groups'
+    && rule.value.trim() === ''
+    && rule.apps.length === 0
+    && rule.group_id === null
+}
+
+function hasIncompleteRule(): boolean {
+  return rules.value.some((rule) => {
+    const hasAttribute = rule.attribute.trim().length > 0
+    const hasValue = rule.value.trim().length > 0
+    if (hasAttribute === hasValue)
+      return false
+    return !isUntouchedPlaceholderRule(rule)
+  })
+}
+
 async function save(roleMapping: SsoRoleMapping | null): Promise<boolean> {
-  const { data: session } = await capgo.auth.getSession()
-  const url = shared.value
-    ? `${getConsoleApiHost()}/private/sso/providers/${providerId.value}/links/${props.orgId}`
-    : `${getConsoleApiHost()}/private/sso/providers/${providerId.value}`
-  const response = await fetch(url, {
-    method: shared.value ? 'PUT' : 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      'authorization': `Bearer ${session.session?.access_token ?? ''}`,
-    },
-    body: JSON.stringify({ role_mapping: roleMapping }),
-  }).catch(() => null)
-  if (!response?.ok) {
-    const errorData = await response?.json().catch(() => ({})) as { error?: string, message?: string } | undefined
-    toast.error(errorData?.message || errorData?.error || t('sso-error-updating'))
+  if (isSaving.value)
+    return false
+
+  if (roleMapping !== null && hasIncompleteRule()) {
+    toast.error(t('sso-error-updating'))
     return false
   }
-  toast.success(t('sso-role-mapping-saved'))
-  emit('saved', providerId.value, roleMapping, shared.value)
-  return true
+
+  const targetProviderId = providerId.value
+  const targetShared = shared.value
+  const targetOrgId = props.orgId
+  isSaving.value = true
+  try {
+    const { data: session } = await capgo.auth.getSession()
+    const url = targetShared
+      ? `${getConsoleApiHost()}/private/sso/providers/${targetProviderId}/links/${targetOrgId}`
+      : `${getConsoleApiHost()}/private/sso/providers/${targetProviderId}`
+    const response = await fetch(url, {
+      method: targetShared ? 'PUT' : 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'authorization': `Bearer ${session.session?.access_token ?? ''}`,
+      },
+      body: JSON.stringify({ role_mapping: roleMapping }),
+    }).catch(() => null)
+    if (!response?.ok) {
+      const errorData = await response?.json().catch(() => ({})) as { error?: string, message?: string } | undefined
+      toast.error(errorData?.message || errorData?.error || t('sso-error-updating'))
+      return false
+    }
+    toast.success(t('sso-role-mapping-saved'))
+    emit('saved', targetProviderId, roleMapping, targetShared)
+    return true
+  }
+  catch (error) {
+    console.error('Failed to save SSO role mapping:', error)
+    toast.error(t('sso-error-updating'))
+    return false
+  }
+  finally {
+    isSaving.value = false
+  }
 }
 
 function currentMapping(): SsoRoleMapping {
@@ -120,9 +193,12 @@ function open(provider: { id: string, domain: string, role_mapping: SsoRoleMappi
   // Without a mapping the owner org gives every SSO user org_member, while a
   // shared provider gives nobody access: suggest the matching default.
   defaultRole.value = provider.role_mapping ? (provider.role_mapping.default_role ?? '') : (shared.value ? '' : 'org_member')
+  apps.value = []
+  groups.value = []
+  targetsError.value = false
   if (rules.value.length === 0)
     addRule()
-  loadTargets()
+  void loadTargets()
 
   dialogStore.openDialog({
     id: DIALOG_ID,
@@ -147,6 +223,18 @@ defineExpose({ open })
 <template>
   <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === DIALOG_ID" defer to="#dialog-v2-content">
     <div class="space-y-6">
+      <div
+        v-if="targetsError"
+        class="flex items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-300"
+        role="alert"
+        data-test="sso-role-mapping-targets-error"
+      >
+        <span>{{ t('error-loading-data') }}</span>
+        <button type="button" class="d-btn d-btn-xs d-btn-outline" data-test="sso-role-mapping-targets-retry" @click="loadTargets">
+          {{ t('retry') }}
+        </button>
+      </div>
+
       <fieldset class="space-y-3">
         <legend class="text-sm font-medium text-slate-700 dark:text-slate-200">
           {{ t('sso-role-mapping-rules') }}
@@ -243,7 +331,10 @@ defineExpose({ open })
               <IconPlus class="h-4 w-4" />
               {{ t('sso-role-mapping-add-app') }}
             </button>
-            <p v-else class="text-xs text-slate-500 dark:text-slate-400">
+            <p v-else-if="targetsLoading" class="text-xs text-slate-500 dark:text-slate-400">
+              {{ t('loading') }}...
+            </p>
+            <p v-else-if="!targetsError" class="text-xs text-slate-500 dark:text-slate-400">
               {{ apps.length === 0 ? t('sso-role-mapping-no-apps') : t('sso-role-mapping-all-apps-added') }}
             </p>
           </div>

@@ -36,6 +36,7 @@ const { t } = useI18n()
 const capgo = useConsole()
 const channelOverrides = ref<Record<string, boolean>>({})
 const channelOverridesLoading = ref(false)
+const channelOverridesError = ref(false)
 const channelOverridesSearch = ref('')
 const channelOverridesSaving = ref<Record<string, boolean>>({})
 const loadRequestId = ref(0)
@@ -160,10 +161,12 @@ function isSavingOverride(channelId: number, permission: ChannelPermissionKey) {
 
 async function loadChannelPermissions() {
   const currentRequestId = ++loadRequestId.value
+  channelOverridesError.value = false
 
   if (!props.appId || !props.principalId) {
     channels.value = []
     channelOverrides.value = {}
+    channelOverridesSaving.value = {}
     channelOverridesLoading.value = false
     return
   }
@@ -211,7 +214,10 @@ async function loadChannelPermissions() {
     channelOverrides.value = nextOverrides
   }
   catch (error) {
+    if (currentRequestId !== loadRequestId.value)
+      return
     console.error('Error loading channel permissions:', error)
+    channelOverridesError.value = true
     toast.error(t('error-loading-channel-permissions'))
   }
   finally {
@@ -228,8 +234,12 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
   if (channelOverridesSaving.value[key])
     return
 
+  const targetLoadSeq = loadRequestId.value
+  const targetPrincipalType = props.principalType
+  const targetPrincipalId = props.principalId
   const defaultAllowed = getDefaultPermission(channelId, permission)
-  const previousOverrides = { ...channelOverrides.value }
+  const hadPrevious = Object.prototype.hasOwnProperty.call(channelOverrides.value, key)
+  const previousValue = channelOverrides.value[key]
 
   channelOverridesSaving.value = { ...channelOverridesSaving.value, [key]: true }
 
@@ -256,8 +266,8 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
       const { error } = await capgo
         .from('channel_permission_overrides')
         .delete()
-        .eq('principal_type', props.principalType)
-        .eq('principal_id', props.principalId)
+        .eq('principal_type', targetPrincipalType)
+        .eq('principal_id', targetPrincipalId)
         .eq('channel_id', channelId)
         .eq('permission_key', permission)
 
@@ -268,8 +278,8 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
       const { error } = await capgo
         .from('channel_permission_overrides')
         .upsert({
-          principal_type: props.principalType,
-          principal_id: props.principalId,
+          principal_type: targetPrincipalType,
+          principal_id: targetPrincipalId,
           channel_id: channelId,
           permission_key: permission,
           is_allowed: nextOverride,
@@ -281,13 +291,22 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
   }
   catch (error) {
     console.error('Error saving channel permission override:', error)
-    channelOverrides.value = previousOverrides
+    if (targetLoadSeq === loadRequestId.value) {
+      const rolledBack = { ...channelOverrides.value }
+      if (hadPrevious)
+        rolledBack[key] = previousValue
+      else
+        delete rolledBack[key]
+      channelOverrides.value = rolledBack
+    }
     toast.error(t('error-saving-channel-permissions'))
   }
   finally {
-    const updatedSaving = { ...channelOverridesSaving.value }
-    delete updatedSaving[key]
-    channelOverridesSaving.value = updatedSaving
+    if (targetLoadSeq === loadRequestId.value) {
+      const updatedSaving = { ...channelOverridesSaving.value }
+      delete updatedSaving[key]
+      channelOverridesSaving.value = updatedSaving
+    }
   }
 }
 
@@ -296,6 +315,8 @@ watch(
   () => {
     channelOverridesSearch.value = ''
     channelOverrides.value = {}
+    channelOverridesSaving.value = {}
+    channelOverridesError.value = false
     channels.value = []
     void loadChannelPermissions()
   },
@@ -334,8 +355,20 @@ watch(
       {{ t('loading') }}...
     </div>
 
-    <div v-else-if="filteredChannels.length === 0" class="py-6 text-sm text-gray-500">
-      {{ t('channel-permissions-empty') }}
+    <div
+      v-else-if="channelOverridesError"
+      class="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-300"
+      role="alert"
+      data-test="channel-permissions-error"
+    >
+      <span>{{ t('error-loading-channel-permissions') }}</span>
+      <button type="button" class="d-btn d-btn-sm d-btn-outline" data-test="channel-permissions-retry" @click="loadChannelPermissions">
+        {{ t('retry') }}
+      </button>
+    </div>
+
+    <div v-else-if="filteredChannels.length === 0" class="py-6 text-sm text-gray-500" data-test="channel-permissions-empty">
+      {{ channels.length > 0 ? t('no-results') : t('channel-permissions-empty') }}
     </div>
 
     <div v-else class="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-lg">
