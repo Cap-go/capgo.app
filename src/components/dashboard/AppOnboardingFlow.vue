@@ -2577,6 +2577,11 @@ async function checkForManualCliApp(orgId: string, session: number): Promise<voi
       return
     stopManualCliAppPolling()
     onboardingProgressPersistence.abort()
+    removeBeforeUnloadWarning()
+    progressTracker?.completeStep(analyticsStepFor(flowStep.value), {
+      appId,
+      nextStep: 'setup',
+    })
     sendOnboardingEvent('onboarding_manual_cli_app_detected', { org_id: orgId, app_id: appId })
     await router.push(getAppGettingStartedPath(appId))
   }
@@ -3021,6 +3026,11 @@ watch([selectedDevelopmentEnvironment, selectedIntent], () => {
 
 watch(() => currentOrg.value?.gid, () => {
   stopManualCliAppPolling()
+})
+
+watch([flowStep, appDetailsStep], ([step, detailsStep]) => {
+  if (step !== 'details' || detailsStep !== 'name')
+    stopManualCliAppPolling()
 })
 
 watch(appDetailsStep, () => {
@@ -3471,10 +3481,10 @@ defineExpose({
               <IconCheck v-if="manualCliCommandCopied" class="absolute right-4 top-4 h-5 w-5 text-emerald-400" aria-hidden="true" data-test="app-onboarding-manual-cli-copied-icon" />
               <IconCopy v-else class="absolute right-4 top-4 h-5 w-5 text-muted-blue-300 transition group-hover:text-white" aria-hidden="true" data-test="app-onboarding-manual-cli-copy-icon" />
             </button>
-            <p v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting" role="status">
+            <output v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting">
               <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
               {{ t('app-onboarding-manual-cli-waiting') }}
-            </p>
+            </output>
           </div>
         </div>
 

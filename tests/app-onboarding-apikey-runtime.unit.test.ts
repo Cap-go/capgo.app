@@ -778,6 +778,9 @@ describe('app onboarding API key runtime loading', () => {
 
     await click(otaFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
     await vi.waitFor(() => expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+    const waitingEl = element(otaFlow.container, '[data-test="app-onboarding-manual-cli-waiting"]')
+    expect(waitingEl.tagName).toBe('OUTPUT')
+    expect(waitingEl.getAttribute('role')).toBeNull()
     expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copied-icon"]')).not.toBeNull()
 
     vi.advanceTimersByTime(2000)
@@ -788,6 +791,15 @@ describe('app onboarding API key runtime loading', () => {
     vi.advanceTimersByTime(3000)
     await vi.waitFor(() => expect(runtimeMocks.router.push).toHaveBeenCalledWith('/app/com.example.cli-detected/getting-started'))
     expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
+      'onboarding_step_completed',
+      expect.objectContaining({
+        step: 'app_name',
+        flow: 'existing_org',
+        app_id: 'com.example.cli-detected',
+        next_step: 'setup',
+      }),
+    )
+    expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
       'onboarding_manual_cli_app_detected',
       expect.objectContaining({
         org_id: runtimeMocks.organizationStore.currentOrganization.gid,
@@ -795,6 +807,27 @@ describe('app onboarding API key runtime loading', () => {
       }),
     )
     expect(otaFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
+
+    // 3. Advancing to the icon step while waiting stops polling so subsequent ticks never navigate.
+    createdByCli = false
+    runtimeMocks.router.push.mockClear()
+    const stepLeaveFlow = await mountFlow()
+    await vi.waitFor(() => expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-copy"]')).not.toBeNull())
+    await click(stepLeaveFlow.container, '[data-test="app-onboarding-manual-cli-copy"]')
+    await vi.waitFor(() => expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).not.toBeNull())
+
+    const stepLeaveNameInput = element<HTMLInputElement>(stepLeaveFlow.container, '[data-test="app-onboarding-name"]')
+    stepLeaveNameInput.value = 'Moved To Icon'
+    stepLeaveNameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    await click(stepLeaveFlow.container, '[data-test="app-onboarding-continue"]')
+    await vi.waitFor(() => expect(stepLeaveFlow.container.textContent).toContain('app-onboarding-icon-step-title'))
+    expect(stepLeaveFlow.container.querySelector('[data-test="app-onboarding-manual-cli-waiting"]')).toBeNull()
+
+    createdByCli = true
+    vi.advanceTimersByTime(6000)
+    await nextTick()
+    expect(runtimeMocks.router.push).not.toHaveBeenCalled()
   })
 
   it('tracks step-1 field and App ID details telemetry on existing-org /app/new flows', async () => {
