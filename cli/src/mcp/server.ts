@@ -927,11 +927,12 @@ function createMcpServer(era: ProtocolEra): McpServer {
       inputSchema: mcpSubmitDocFeedbackInputSchema,
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
-    async (input) => {
+    async (input, extra) => {
+      // Bounded by DOC_FEEDBACK_TIMEOUT_MS and the client's cancellation, so it cannot hold the tool queue.
       const result = await postDocFeedbackApi({
         ...input,
         cliVersion: input.cliVersion ?? pack.version,
-      })
+      }, extra.mcpReq.signal)
       if (!result.ok) {
         return {
           content: [{ type: 'text' as const, text: result.data?.message ?? result.data?.error ?? `HTTP ${result.status}` }],

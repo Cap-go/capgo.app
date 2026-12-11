@@ -15,30 +15,58 @@ export interface DocFeedbackAckPayload {
   message?: string
 }
 
-export async function postDocFeedbackApi(options: DocFeedbackCliOptions): Promise<{ ok: boolean, data: DocFeedbackAckPayload | null, status: number }> {
+/** Covers the config lookup, the POST and reading the response body. */
+const DOC_FEEDBACK_TIMEOUT_MS = 15_000
+
+export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelSignal?: AbortSignal): Promise<{ ok: boolean, data: DocFeedbackAckPayload | null, status: number }> {
   const parsed = docFeedbackOptionsSchema.safeParse(options)
   if (!parsed.success) {
     const message = parsed.error.issues.map(issue => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ')
     return { ok: false, data: { id: '', error: 'invalid_input', message }, status: 400 }
   }
   const { apikey: explicitKey, apiHost, json: _json, ...payload } = parsed.data
-  const config = await getRemoteConfig(true, undefined, explicitKey)
-  const host = apiHost ? normalizeCapgoApiHost(apiHost) : config.hostApi
-  // Project config (`localApi`) is untrusted: the saved key only goes to Capgo cloud or to a
-  // host the user passed with --api-host. An explicit --apikey is sent to the resolved host.
-  const apikey = explicitKey || (apiHost || isCapgoCloudApiHost(host) ? findSavedKeySilent() : undefined)
-  const body = { ...payload, cliVersion: payload.cliVersion ?? pack.version }
-  const response = await fetch(`${host.replace(/\/+$/, '')}/private/docs/feedback`, {
-    method: 'POST',
-    redirect: 'manual',
-    headers: {
-      ...buildCliRequestHeaders(apikey ? { capgkey: apikey } : undefined),
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  })
-  const ack = await response.json().catch(() => ({})) as DocFeedbackAckPayload
-  return { ok: response.ok, data: ack, status: response.status }
+  const timeoutSignal = AbortSignal.timeout(DOC_FEEDBACK_TIMEOUT_MS)
+  const signal = cancelSignal ? AbortSignal.any([cancelSignal, timeoutSignal]) : timeoutSignal
+  try {
+    const config = await getRemoteConfig(true, signal, explicitKey)
+    const host = apiHost ? normalizeCapgoApiHost(apiHost) : config.hostApi
+    // Project config (`localApi`) is untrusted: the saved key only goes to Capgo cloud or to a
+    // host the user passed with --api-host. An explicit --apikey is sent to the resolved host.
+    const apikey = explicitKey || (apiHost || isCapgoCloudApiHost(host) ? findSavedKeySilent() : undefined)
+    const body = { ...payload, cliVersion: payload.cliVersion ?? pack.version }
+    const response = await fetch(`${host.replace(/\/+$/, '')}/private/docs/feedback`, {
+      method: 'POST',
+      redirect: 'manual',
+      signal,
+      headers: {
+        ...buildCliRequestHeaders(apikey ? { capgkey: apikey } : undefined),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    })
+    // Reading the body is bounded by the same signal, so a stalled stream cannot hang the caller.
+    const text = await response.text()
+    let ack: DocFeedbackAckPayload = { id: '' }
+    try {
+      ack = JSON.parse(text) as DocFeedbackAckPayload
+    }
+    catch {}
+    return { ok: response.ok, data: ack, status: response.status }
+  }
+  catch (error) {
+    if (!signal.aborted)
+      throw error
+    const cancelled = Boolean(cancelSignal?.aborted)
+    return {
+      ok: false,
+      data: {
+        id: '',
+        error: cancelled ? 'cancelled' : 'timeout',
+        message: cancelled ? 'Doc feedback request was cancelled.' : `Doc feedback request timed out after ${DOC_FEEDBACK_TIMEOUT_MS / 1000}s.`,
+      },
+      status: 0,
+    }
+  }
 }
 
 export async function submitDocFeedbackCommand(options: DocFeedbackCliOptions): Promise<number> {

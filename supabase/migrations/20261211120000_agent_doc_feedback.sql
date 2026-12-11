@@ -31,7 +31,6 @@ COMMENT ON TABLE "public"."agent_doc_feedback" IS 'Doc feedback from AI agents (
 
 CREATE INDEX "agent_doc_feedback_dedupe_idx" ON "public"."agent_doc_feedback" ("page_path", "message_hash", "last_seen_at" DESC);
 CREATE INDEX "agent_doc_feedback_ip_hash_created_at_idx" ON "public"."agent_doc_feedback" ("ip_hash", "created_at") WHERE "ip_hash" IS NOT NULL;
-CREATE INDEX "agent_doc_feedback_apikey_id_created_at_idx" ON "public"."agent_doc_feedback" ("apikey_id", "created_at") WHERE "apikey_id" IS NOT NULL;
 CREATE INDEX "agent_doc_feedback_created_at_idx" ON "public"."agent_doc_feedback" ("created_at" DESC);
 
 ALTER TABLE "public"."agent_doc_feedback" ENABLE ROW LEVEL SECURITY;
@@ -43,6 +42,37 @@ GRANT ALL ON TABLE "public"."agent_doc_feedback" TO "service_role";
 
 CREATE POLICY "Deny all direct access"
 ON "public"."agent_doc_feedback"
+AS RESTRICTIVE
+FOR ALL
+TO PUBLIC
+USING (false)
+WITH CHECK (false);
+
+-- Fixed-window submission quota per caller (API key id or hashed client IP), written by the
+-- API worker in the same transaction as the feedback row. Service role only.
+CREATE TABLE "public"."agent_doc_feedback_quota" (
+  "identity_key" text NOT NULL,
+  "window_started_at" timestamp with time zone NOT NULL DEFAULT now(),
+  "request_count" integer NOT NULL DEFAULT 0,
+  CONSTRAINT "agent_doc_feedback_quota_pkey" PRIMARY KEY ("identity_key"),
+  CONSTRAINT "agent_doc_feedback_quota_request_count_check" CHECK ("request_count" >= 0)
+);
+
+ALTER TABLE "public"."agent_doc_feedback_quota" OWNER TO "postgres";
+
+COMMENT ON TABLE "public"."agent_doc_feedback_quota" IS 'Fixed-window doc feedback quota per API key or hashed IP. Service role only.';
+
+CREATE INDEX "agent_doc_feedback_quota_window_started_at_idx" ON "public"."agent_doc_feedback_quota" ("window_started_at");
+
+ALTER TABLE "public"."agent_doc_feedback_quota" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE "public"."agent_doc_feedback_quota" FROM PUBLIC;
+REVOKE ALL ON TABLE "public"."agent_doc_feedback_quota" FROM "anon";
+REVOKE ALL ON TABLE "public"."agent_doc_feedback_quota" FROM "authenticated";
+GRANT ALL ON TABLE "public"."agent_doc_feedback_quota" TO "service_role";
+
+CREATE POLICY "Deny all direct access"
+ON "public"."agent_doc_feedback_quota"
 AS RESTRICTIVE
 FOR ALL
 TO PUBLIC

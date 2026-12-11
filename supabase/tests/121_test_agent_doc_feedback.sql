@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(10);
+SELECT plan(14);
 
 SELECT has_table(
     'public', 'agent_doc_feedback', 'agent_doc_feedback table exists'
@@ -93,6 +93,62 @@ SELECT throws_ok(
 );
 
 RESET ROLE;
+
+SELECT has_table(
+    'public', 'agent_doc_feedback_quota', 'agent_doc_feedback_quota table exists'
+);
+
+SELECT policies_are(
+    'public',
+    'agent_doc_feedback_quota',
+    ARRAY['Deny all direct access'],
+    'only the deny all policy exists on agent_doc_feedback_quota'
+);
+
+SELECT ok(
+    NOT pg_catalog.has_table_privilege(
+        'anon',
+        'public.agent_doc_feedback_quota',
+        'SELECT,INSERT,UPDATE,DELETE'
+    )
+    AND NOT pg_catalog.has_table_privilege(
+        'authenticated',
+        'public.agent_doc_feedback_quota',
+        'SELECT,INSERT,UPDATE,DELETE'
+    ),
+    'anon and authenticated have no quota table privileges'
+);
+
+INSERT INTO public.agent_doc_feedback_quota (
+    identity_key, window_started_at, request_count
+)
+VALUES ('ip:pgtap', now() - interval '2 hours', 30);
+
+INSERT INTO public.agent_doc_feedback_quota AS q (
+    identity_key, window_started_at, request_count
+)
+VALUES ('ip:pgtap', now(), 1)
+ON CONFLICT (identity_key) DO UPDATE SET
+    window_started_at = CASE
+        WHEN q.window_started_at <= now() - make_interval(secs => 3600)
+            THEN now()
+        ELSE q.window_started_at
+    END,
+    request_count = CASE
+        WHEN q.window_started_at <= now() - make_interval(secs => 3600)
+            THEN 1
+        ELSE q.request_count + 1
+    END;
+
+SELECT is(
+    (
+        SELECT request_count
+        FROM public.agent_doc_feedback_quota
+        WHERE identity_key = 'ip:pgtap'
+    ),
+    1,
+    'an expired quota window restarts at 1'
+);
 
 SELECT * FROM finish();
 

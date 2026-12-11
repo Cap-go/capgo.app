@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import type { PgQueryClient } from './pg.ts'
 import { z } from 'zod'
 import { sha256Hex } from '../mcp/oauth_utils.ts'
 import { CacheHelper } from './cache.ts'
@@ -26,14 +27,19 @@ const RATE_LIMIT_KEY_PATH = '/rate-limit/doc-feedback/apikey'
 // Underscores end the match so MCP tool names such as capgo_submit_doc_feedback stay readable.
 const CAPGO_API_KEY = /\bcapgo_[A-Za-z0-9-]{16,}/gi
 const UNKNOWN_IP_BUCKET = 'unknown'
+const QUOTA_CLEANUP_PROBABILITY = 0.01
 // Any bearer credential (opaque tokens too), not only three-segment JWTs.
 const BEARER_TOKEN = /\bBearer\s+[\w.~+/=-]+/gi
 const GENERIC_JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
-// Plain `password=x` / `token: x` and quoted JSON fields such as `"password": "x"`.
-const PASSWORD_LIKE = /(["']?)(password|passwd|secret|api[_-]?key|token)\1\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi
+// Plain `password=x` / `token: x`, quoted JSON fields such as `"password": "x"` (escaped quotes
+// included), and env-style names such as AWS_SECRET_ACCESS_KEY or GITHUB_TOKEN.
+const PASSWORD_LIKE = /(["']?)([\w-]*?(?:password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credentials?)[\w-]*)\1\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+)/gi
 // Only plain heading anchors are kept in the stored page URL.
-const SAFE_PAGE_ANCHOR = /^#[\w-]{1,200}$/
+// Docs heading slugs are lowercase words joined by hyphens.
+const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
+const SECRET_SHAPED_ANCHOR = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
+const VERSION_PATTERN = /^[\w.+-]{1,64}$/
 
 export const docFeedbackInputSchema = z.object({
   page: z.string().trim().min(1).max(2048),
@@ -41,8 +47,8 @@ export const docFeedbackInputSchema = z.object({
   message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH),
   context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).optional(),
   orgId: z.string().uuid().optional(),
-  cliVersion: z.string().trim().max(64).optional(),
-  sdkVersion: z.string().trim().max(64).optional(),
+  cliVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
+  sdkVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
 })
 
 export type DocFeedbackInput = z.infer<typeof docFeedbackInputSchema>
@@ -101,7 +107,8 @@ export function normalizeDocFeedbackPage(page: string): { pagePath: string, page
     throw new Error('invalid_doc_page_path')
   // The query string is dropped and only plain anchors are kept, so tokens or emails pasted
   // into the page URL are never stored.
-  const anchor = SAFE_PAGE_ANCHOR.test(parsed.hash) ? parsed.hash : ''
+  const hash = parsed.hash.length <= 101 ? parsed.hash : ''
+  const anchor = SAFE_PAGE_ANCHOR.test(hash) && !SECRET_SHAPED_ANCHOR.test(hash) && scrubDocFeedbackText(hash) === hash ? hash : ''
   const pageUrl = `https://${DOC_FEEDBACK_PAGE_HOST}${pathname}${anchor}`
   return { pagePath: pathname, pageUrl }
 }
@@ -111,9 +118,9 @@ function buildContextPayload(input: DocFeedbackInput): Record<string, string> | 
   if (input.context)
     parts.agent_context = scrubDocFeedbackText(input.context)
   if (input.cliVersion)
-    parts.cli_version = input.cliVersion
+    parts.cli_version = scrubDocFeedbackText(input.cliVersion)
   if (input.sdkVersion)
-    parts.sdk_version = input.sdkVersion
+    parts.sdk_version = scrubDocFeedbackText(input.sdkVersion)
   return Object.keys(parts).length ? parts : null
 }
 
@@ -168,6 +175,32 @@ export async function isDocFeedbackRateLimited(c: Context, identity: DocFeedback
   return bumpDocFeedbackRateLimit(c, RATE_LIMIT_IP_PATH, { ip: ipKey }, IP_RATE_LIMIT)
 }
 
+/**
+ * Authoritative fixed-window quota in Postgres, counting every admitted submission
+ * (deduplicated ones included). The upsert takes a row lock per identity, so concurrent
+ * requests cannot share the last slot, and a cache outage cannot admit extra requests.
+ * The window starts with the first counted request and resets after ttlSeconds, like the
+ * cache counter. A rejected request rolls back with the transaction and is not counted.
+ */
+async function consumeDocFeedbackQuota(tx: PgQueryClient, identity: DocFeedbackSubmitIdentity, ipHash: string | null) {
+  const limit = identity.apikeyId !== null ? API_KEY_RATE_LIMIT : IP_RATE_LIMIT
+  const identityKey = identity.apikeyId !== null ? `apikey:${identity.apikeyId}` : `ip:${ipHash ?? UNKNOWN_IP_BUCKET}`
+  const quota = await tx.query<{ request_count: number | string }>(
+    `INSERT INTO "public"."agent_doc_feedback_quota" AS q ("identity_key", "window_started_at", "request_count")
+     VALUES ($1, now(), 1)
+     ON CONFLICT ("identity_key") DO UPDATE SET
+       "window_started_at" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN now() ELSE q."window_started_at" END,
+       "request_count" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN 1 ELSE q."request_count" + 1 END
+     RETURNING "request_count"`,
+    [identityKey, limit.ttlSeconds],
+  )
+  if (Number(quota.rows[0]?.request_count ?? 0) > limit.max)
+    throw new Error(DOC_FEEDBACK_RATE_LIMITED)
+  // Keep the quota table small: occasionally drop identities idle for more than a day.
+  if (Math.random() < QUOTA_CLEANUP_PROBABILITY)
+    await tx.query(`DELETE FROM "public"."agent_doc_feedback_quota" WHERE "window_started_at" < now() - interval '1 day'`)
+}
+
 export async function submitAgentDocFeedback(
   c: Context,
   input: DocFeedbackInput,
@@ -185,6 +218,7 @@ export async function submitAgentDocFeedback(
   const pg = await getPgClient(c, false)
   try {
     return await withPgTransaction(pg, async (tx) => {
+      await consumeDocFeedbackQuota(tx, identity, ipHash)
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent_doc_feedback:${pagePath}:${messageHash}`])
       const existing = await tx.query<{ id: string, repeat_count: number }>(
         `SELECT "id", "repeat_count"
@@ -207,24 +241,6 @@ export async function submitAgentDocFeedback(
         )
         return { id: row.id, deduplicated: true, repeatCount }
       }
-      // Authoritative backstop for the cache counter: the cache API is neither atomic nor
-      // guaranteed readable, so new rows per identity are capped under a per-identity lock.
-      const limit = identity.apikeyId !== null ? API_KEY_RATE_LIMIT : IP_RATE_LIMIT
-      const identityFilter = identity.apikeyId !== null
-        ? { lockKey: `apikey:${identity.apikeyId}`, where: '"apikey_id" = $2', params: [identity.apikeyId] }
-        : ipHash
-          ? { lockKey: `ip:${ipHash}`, where: '"apikey_id" IS NULL AND "ip_hash" = $2', params: [ipHash] }
-          : { lockKey: `ip:${UNKNOWN_IP_BUCKET}`, where: '"apikey_id" IS NULL AND "ip_hash" IS NULL', params: [] }
-      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent_doc_feedback_rl:${identityFilter.lockKey}`])
-      const recent = await tx.query<{ count: number | string }>(
-        `SELECT count(*) AS "count"
-         FROM "public"."agent_doc_feedback"
-         WHERE "created_at" > now() - make_interval(secs => $1)
-           AND ${identityFilter.where}`,
-        [limit.ttlSeconds, ...identityFilter.params],
-      )
-      if (Number(recent.rows[0]?.count ?? 0) >= limit.max)
-        throw new Error(DOC_FEEDBACK_RATE_LIMITED)
       const inserted = await tx.query<{ id: string }>(
         `INSERT INTO "public"."agent_doc_feedback" (
           "page_path", "page_url", "kind", "message", "message_hash", "context",

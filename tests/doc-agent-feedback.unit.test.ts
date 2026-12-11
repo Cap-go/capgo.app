@@ -55,6 +55,7 @@ import {
   isDocFeedbackRateLimited,
   scrubDocFeedbackText,
 } from '../supabase/functions/_backend/utils/doc_agent_feedback.ts'
+import { isSecretBodyRoute } from '../supabase/functions/_backend/utils/sensitive_url.ts'
 
 function fakeContext(headers: Record<string, string> = {}) {
   return { req: { url: 'https://api.capgo.app/private/docs/feedback', header: (name: string) => headers[name.toLowerCase()] } } as never
@@ -91,6 +92,9 @@ describe('doc agent feedback helpers', () => {
     ['quoted JSON api_key with spaces', '{ "api_key" : "example secret 2" }', 'example secret 2'],
     ['single quoted token', "token: 'example-secret-3'", 'example-secret-3'],
     ['plain assignment', 'password=example-secret-4', 'example-secret-4'],
+    ['escaped quote inside JSON password', '{"password":"abc\\"example-secret-5"}', 'example-secret-5'],
+    ['env style AWS secret', 'AWS_SECRET_ACCESS_KEY=abcd1234EFGH5678ijkl9012MNOP3456qrst', 'abcd1234EFGH5678ijkl9012MNOP3456qrst'],
+    ['env style GitHub token', 'export GITHUB_TOKEN=example-secret-6', 'example-secret-6'],
   ])('scrubs %s', (_label, raw, secret) => {
     const scrubbed = scrubDocFeedbackText(raw)
     expect(scrubbed).not.toContain(secret)
@@ -123,6 +127,20 @@ describe('doc agent feedback helpers', () => {
     const fromHash = normalizeDocFeedbackPage('https://www.capgo.app/docs/cli#access_token=capgo_00000000-0000-4000-8000-000000000000')
     expect(fromHash.pageUrl).toBe('https://capgo.app/docs/cli')
     expect(JSON.stringify(fromHash)).not.toContain('capgo_0000')
+    for (const hash of ['#capgo_00000000-0000-4000-8000-00000000aaaa', '#00000000-0000-4000-8000-00000000aaaa', '#abcdefghijklmnopqrstuvwxyz0123'])
+      expect(normalizeDocFeedbackPage(`/docs/cli${hash}`).pageUrl).toBe('https://capgo.app/docs/cli')
+    expect(normalizeDocFeedbackPage('/docs/cli#install-the-cli').pageUrl).toBe('https://capgo.app/docs/cli#install-the-cli')
+  })
+
+  it.concurrent('treats doc feedback bodies as secret in error reports', () => {
+    expect(isSecretBodyRoute('https://api.capgo.app/private/docs/feedback')).toBe(true)
+    expect(isSecretBodyRoute('/private/docs/feedback-other')).toBe(false)
+  })
+
+  it.concurrent('accepts version strings only', () => {
+    const base = { page: '/docs/x', kind: 'question', message: 'ok' }
+    expect(docFeedbackInputSchema.safeParse({ ...base, cliVersion: '7.12.0', sdkVersion: '8.0.0-beta.1+build' }).success).toBe(true)
+    expect(docFeedbackInputSchema.safeParse({ ...base, sdkVersion: 'token: abc' }).success).toBe(false)
   })
 
   it.concurrent('validates MCP payload bounds', () => {
@@ -228,9 +246,15 @@ describe('POST /private/docs/feedback', () => {
 describe('POST /private/docs/feedback identity and errors', () => {
   const inserted: unknown[][] = []
   let recentRowCount = 0
+  let dedupeHash = ''
+  const quotaCalls: unknown[][] = []
   pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('count(*)'))
-      return { rows: [{ count: String(recentRowCount) }] }
+    if (sql.includes('agent_doc_feedback_quota')) {
+      quotaCalls.push(params)
+      return { rows: [{ request_count: recentRowCount + 1 }] }
+    }
+    if (sql.includes('SELECT "id", "repeat_count"') && String(params[1]) === dedupeHash)
+      return { rows: [{ id: '55555555-5555-4555-8555-555555555555', repeat_count: 2 }] }
     if (sql.includes('INSERT INTO')) {
       if (String(params[3]).includes('storage boom'))
         throw new Error('connection reset')
@@ -274,6 +298,27 @@ describe('POST /private/docs/feedback identity and errors', () => {
   it('routes storage failures through quickError as a 500', async () => {
     const response = await post({ message: 'storage boom' }, { 'cf-connecting-ip': '198.51.100.2' })
     expect(response.status).toBe(500)
+  })
+
+  it('counts deduplicated submissions in the Postgres quota', async () => {
+    dedupeHash = await hashDocFeedbackMessage('dedupe quota note')
+    const before = quotaCalls.length
+    const response = await post({ message: 'dedupe quota note' }, { 'cf-connecting-ip': '198.51.100.5' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ deduplicated: true, repeatCount: 3 })
+    expect(quotaCalls.length).toBe(before + 1)
+    expect(String(quotaCalls.at(-1)?.[0])).toMatch(/^ip:/)
+  })
+
+  it('rejects deduplicated submissions over the Postgres quota too', async () => {
+    recentRowCount = 30
+    try {
+      const response = await post({ message: 'dedupe quota note' }, { 'cf-connecting-ip': '198.51.100.6' })
+      expect(response.status).toBe(429)
+    }
+    finally {
+      recentRowCount = 0
+    }
   })
 
   it('rejects inserts over the Postgres backstop limit even when the cache admits them', async () => {

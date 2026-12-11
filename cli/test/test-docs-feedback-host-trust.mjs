@@ -71,5 +71,34 @@ await check('invalid input is rejected before any request', async () => {
   assert.equal(requests.length, 0)
 })
 
+await check('a stalled response body is released when the caller cancels', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input)
+    if (url.endsWith('/private/config'))
+      return realFetch(input, init)
+    // Headers arrive, then the body never finishes until the signal aborts it.
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"id":'))
+        init.signal?.addEventListener('abort', () => controller.error(init.signal.reason))
+      },
+    })
+    return new Response(stream, { status: 200 })
+  }
+  try {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 50)
+    const started = Date.now()
+    const result = await postDocFeedbackApi({ ...base, apiHost: 'https://stalled.example' }, controller.signal)
+    assert.equal(result.ok, false)
+    assert.equal(result.data?.error, 'cancelled')
+    assert.ok(Date.now() - started < 5000, 'returned promptly after cancellation')
+  }
+  finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 if (failed)
   process.exit(1)
