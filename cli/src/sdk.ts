@@ -73,6 +73,7 @@ import { deleteBundleInternal } from './bundle/delete'
 import { encryptZipInternal } from './bundle/encrypt'
 import { uploadBundleInternal } from './bundle/upload'
 import { zipBundleInternal } from './bundle/zip'
+import type { ChannelAddOutcome } from './channel/add'
 import { addChannelInternal } from './channel/add'
 import { currentBundleInternal } from './channel/currentBundle'
 import { deleteChannelInternal } from './channel/delete'
@@ -926,18 +927,19 @@ export class CapgoSDK {
    * })
    * ```
    */
-  async addChannel(options: AddChannelOptions): Promise<SDKResult> {
+  async addChannel(options: AddChannelOptions): Promise<SDKResult<Record<string, unknown> & { name: string, outcome: ChannelAddOutcome }>> {
     try {
       const internalOptions = {
         apikey: options.apikey || this.apikey || findSavedKey(true),
         apiHost: this.resolveApiHost(options),
         default: options.default,
         selfAssign: options.selfAssign,
+        createOnly: options.createOnly,
       }
 
-      await addChannelInternal(options.channelId, options.appId, internalOptions, true)
+      const data = await addChannelInternal(options.channelId, options.appId, internalOptions, true)
 
-      return { success: true }
+      return { success: true, data }
     }
     catch (error) {
       return createErrorResult(error)
@@ -1832,7 +1834,7 @@ export async function listBundles(
  * })
  * ```
  */
-export async function addChannel(options: AddChannelOptions): Promise<SDKResult> {
+export async function addChannel(options: AddChannelOptions): Promise<SDKResult<Record<string, unknown> & { name: string, outcome: ChannelAddOutcome }>> {
   const sdk = new CapgoSDK({
     apikey: options.apikey,
     apiHost: options.apiHost,

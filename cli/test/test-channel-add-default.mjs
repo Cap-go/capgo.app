@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { addChannelInternal } from '../src/channel/add.ts'
+import { CapgoSDK } from '../src/sdk.ts'
 
 console.log('🧪 Testing channel add --default permission handling...\n')
 
@@ -131,6 +132,38 @@ try {
   const createOnlyStaleRead = await addChannelInternal('gamma', appId, { ...options, createOnly: true }, true)
   assert.equal(createOnlyStaleRead.name, 'gamma')
   assert.equal(createOnlyStaleRead.outcome, 'exists')
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].create_only, true)
+
+  // --default --create-only skips client-side app.update_settings preflight even when findChannel cannot see an existing private channel.
+  deniedPermissions.add('app.update_settings')
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  const createOnlyHiddenDefault = await addChannelInternal('gamma', appId, { ...options, default: true, createOnly: true }, true)
+  assert.equal(createOnlyHiddenDefault.name, 'gamma')
+  assert.equal(createOnlyHiddenDefault.outcome, 'exists')
+  assert.deepEqual(preflightPermissions, ['app.create_channel'])
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].create_only, true)
+
+  // --default --create-only on a brand new channel still enforces app.update_settings server-side.
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  await assert.rejects(
+    () => addChannelInternal('brand-new-default', appId, { ...options, default: true, createOnly: true }, true),
+    /app\.update_settings/,
+  )
+  assert.deepEqual(preflightPermissions, ['app.create_channel'])
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].create_only, true)
+  deniedPermissions.clear()
+
+  // SDK addChannel forwards createOnly and surfaces outcome.
+  channelPosts.length = 0
+  const sdk = new CapgoSDK({ apikey: options.apikey, apiHost })
+  const sdkExisting = await sdk.addChannel({ channelId: 'gamma', appId, createOnly: true })
+  assert.equal(sdkExisting.success, true)
+  assert.equal(sdkExisting.data?.outcome, 'exists')
   assert.equal(channelPosts.length, 1)
   assert.equal(channelPosts[0].create_only, true)
 

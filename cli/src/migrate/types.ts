@@ -90,7 +90,7 @@ export interface ParsedAppflowExport {
 
 export interface CapgoUpdaterSuggestedConfig {
   appId?: string
-  autoUpdate: boolean
+  autoUpdate: boolean | 'off' | 'atBackground' | 'atInstall' | 'onLaunch' | 'always' | 'onlyDownload'
   defaultChannel?: string
   directUpdate?: 'atInstall' | 'always' | 'onLaunch' | boolean
   autoDeleteFailed?: boolean

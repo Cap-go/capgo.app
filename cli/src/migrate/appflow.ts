@@ -22,8 +22,20 @@ export interface MigrateAppflowDeps {
   addChannel?: typeof addChannelInternal
   listChannels?: (appId: string, options: { apikey: string, apiHost?: string }) => Promise<Array<{ name: string }>>
   findSavedKey?: (quiet?: boolean) => string | undefined
-  checkRemoteConfig?: (options: { silent: boolean, apikey?: string, apiHost?: string }) => Promise<unknown>
+  checkRemoteConfig?: (options: { silent: boolean, apikey?: string, apiHost?: string, timeoutMs?: number }) => Promise<unknown>
+  remoteConfigTimeoutMs?: number
 }
+
+const DEFAULT_REMOTE_CONFIG_TIMEOUT_MS = 10_000
+
+const ALLOWED_REPORT_CORDOVA_VARIABLES = new Set([
+  'APP_ID',
+  'CHANNEL_NAME',
+  'UPDATE_METHOD',
+  'MAX_STORE',
+  'MIN_BACKGROUND_DURATION',
+  'UPDATE_API',
+])
 
 function defaultLookupSavedKey(quiet = false): string | undefined {
   if (quiet)
@@ -31,12 +43,17 @@ function defaultLookupSavedKey(quiet = false): string | undefined {
   return findSavedKeySilent() ? findSavedKey(false) : undefined
 }
 
-async function defaultCheckRemoteConfig(options: { silent: boolean, apikey?: string, apiHost?: string }): Promise<void> {
+async function defaultCheckRemoteConfig(options: { silent: boolean, apikey?: string, apiHost?: string, timeoutMs?: number }): Promise<void> {
   await getRemoteConfig(
     options.silent,
     undefined,
     options.apikey,
-    options.apiHost ? { apiHost: options.apiHost } : undefined,
+    {
+      ...(options.apiHost ? { apiHost: options.apiHost } : {}),
+      fresh: true,
+      strict: true,
+      timeoutMs: options.timeoutMs ?? DEFAULT_REMOTE_CONFIG_TIMEOUT_MS,
+    },
   )
 }
 
@@ -53,6 +70,15 @@ export function hasMigrateAppflowApplyFailure(result: MigrateAppflowResult): boo
   return result.channelResults.some(outcome => outcome.status === 'failed' || outcome.status === 'skipped')
 }
 
+function sanitizeCordovaPluginVariables(variables: Record<string, string>): Record<string, string> {
+  const sanitized: Record<string, string> = {}
+  for (const [key, value] of Object.entries(variables)) {
+    if (ALLOWED_REPORT_CORDOVA_VARIABLES.has(key))
+      sanitized[key] = redactSensitiveConfigText(value)
+  }
+  return sanitized
+}
+
 function sanitizeResultForReport(result: MigrateAppflowResult): MigrateAppflowResult {
   const { originalContent: _orig, updatedContent: _upd, ...restPatch } = result.plan.configPatch
   const sanitizedExistingUpdater = result.plan.detected.existingCapgoUpdaterConfig
@@ -64,6 +90,7 @@ function sanitizeResultForReport(result: MigrateAppflowResult): MigrateAppflowRe
       ...result.plan,
       detected: {
         ...result.plan.detected,
+        cordovaPluginVariables: sanitizeCordovaPluginVariables(result.plan.detected.cordovaPluginVariables),
         ...(sanitizedExistingUpdater ? { existingCapgoUpdaterConfig: sanitizedExistingUpdater } : {}),
       },
       configPatch: {
@@ -109,6 +136,7 @@ export async function runMigrateAppflow(
         silent: Boolean(parsedOptions.json),
         apikey: parsedOptions.apikey,
         apiHost: resolvedApiHost,
+        ...(deps.remoteConfigTimeoutMs !== undefined ? { timeoutMs: deps.remoteConfigTimeoutMs } : {}),
       })
     }
 

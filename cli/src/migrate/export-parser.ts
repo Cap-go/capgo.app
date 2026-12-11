@@ -256,24 +256,52 @@ function ingestDocument(acc: Accumulator, payload: unknown, hintPath = '') {
     return
 
   const orgObj = asRecord(rec.organization ?? rec.org)
-  const orgName = asNonEmptyString(orgObj?.name) ?? (lowerHint.includes('org') ? asNonEmptyString(rec.name) : undefined)
+  const appsList = asArray(rec.apps)
+  const singleApp = asRecord(rec.app)
+
+  const hasAppIdField = Boolean(asNonEmptyString(rec.id) || asNonEmptyString(rec.app_id) || asNonEmptyString(rec.appId))
+  const hasExplicitBundleMetadata = Boolean(
+    asNonEmptyString(rec.bundle_id)
+    || asNonEmptyString(rec.bundleId)
+    || asNonEmptyString(rec.package_name)
+    || asNonEmptyString(rec.identifier),
+  )
+  const hasExplicitAppCollections = Array.isArray(rec.channels)
+    || Array.isArray(rec.deploy_channels)
+    || Array.isArray(rec.deployments)
+    || Array.isArray(rec.environments)
+    || Array.isArray(rec.native_configs)
+    || Array.isArray(rec.nativeConfigs)
+    || Array.isArray(rec.destinations)
+    || Array.isArray(rec.store_destinations)
+  // Recognize a standalone app export object by explicit app metadata before
+  // falling back to filename hints (e.g. a single app saved as org-export.json).
+  const isStandaloneAppByContent = appsList.length === 0
+    && !singleApp
+    && !orgObj
+    && hasAppIdField
+    && (
+      (hasExplicitBundleMetadata && (hasExplicitAppCollections || !lowerHint.includes('native')))
+      || (Boolean(asNonEmptyString(rec.app_id) || asNonEmptyString(rec.appId)) && hasExplicitAppCollections)
+    )
+
+  const orgName = asNonEmptyString(orgObj?.name)
+    ?? (lowerHint.includes('org') && !isStandaloneAppByContent ? asNonEmptyString(rec.name) : undefined)
   const orgId = asNonEmptyString(orgObj?.id) ?? asNonEmptyString(rec.org_id) ?? asNonEmptyString(rec.orgId)
   if (orgName && !acc.orgName)
     acc.orgName = orgName
 
   // Wrapper object with top-level collections
-  const appsList = asArray(rec.apps)
   if (appsList.length > 0) {
     for (const app of appsList)
       ingestAppRecord(acc, app, orgId)
   }
 
-  const singleApp = asRecord(rec.app)
   if (singleApp)
     ingestAppRecord(acc, singleApp, orgId)
 
   const appIdHint = asNonEmptyString(rec.app_id) ?? asNonEmptyString(rec.appId)
-    ?? (appsList.length === 0 && !orgObj && !lowerHint.includes('org') ? asNonEmptyString(rec.id) : undefined)
+    ?? (appsList.length === 0 && !orgObj && (isStandaloneAppByContent || !lowerHint.includes('org')) ? asNonEmptyString(rec.id) : undefined)
 
   for (const item of asArray(rec.channels ?? rec.deploy_channels))
     addChannel(acc, item, appIdHint)
@@ -286,15 +314,18 @@ function ingestDocument(acc: Accumulator, payload: unknown, hintPath = '') {
 
   // Standalone app JSON object (e.g. { id: "a1b2c3d4", name: "MyApp", bundle_id: "com.example.app", ... })
   if (
-    appsList.length === 0
-    && !singleApp
-    && !orgObj
-    && !lowerHint.includes('org')
-    && !lowerHint.includes('channel')
-    && !lowerHint.includes('environment')
-    && !lowerHint.includes('native')
-    && !lowerHint.includes('destination')
-    && (asNonEmptyString(rec.id) || asNonEmptyString(rec.app_id) || asNonEmptyString(rec.appId))
+    isStandaloneAppByContent
+    || (
+      appsList.length === 0
+      && !singleApp
+      && !orgObj
+      && !lowerHint.includes('org')
+      && !lowerHint.includes('channel')
+      && !lowerHint.includes('environment')
+      && !lowerHint.includes('native')
+      && !lowerHint.includes('destination')
+      && hasAppIdField
+    )
   ) {
     ingestAppRecord(acc, rec, orgId)
   }

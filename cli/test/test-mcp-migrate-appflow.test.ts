@@ -100,6 +100,7 @@ async function withMcpClient<T>(
 interface MockApiState {
   minCliVersion?: string
   minCliVersionReason?: string
+  configStatus?: number
   existingChannels: Array<{ id: number, name: string, public?: boolean }>
   conflictChannels: Set<string>
   failCreateChannels: Set<string>
@@ -118,6 +119,11 @@ async function startMockCapgoApi(state: MockApiState) {
     res.setHeader('Content-Type', 'application/json')
 
     if (url.startsWith('/private/config')) {
+      if (state.configStatus && state.configStatus >= 400) {
+        res.statusCode = state.configStatus
+        res.end(JSON.stringify({ error: 'service_unavailable' }))
+        return
+      }
       res.end(JSON.stringify({
         ...(state.minCliVersion ? { minCliVersion: state.minCliVersion } : {}),
         ...(state.minCliVersionReason ? { minCliVersionReason: state.minCliVersionReason } : {}),
@@ -801,6 +807,178 @@ export default {
 
       expect(apiState.requests.some(r => r.url.startsWith('/private/config'))).toBe(true)
       expect(apiState.channelPosts.map(p => p.channel)).toEqual(['Production'])
+    }
+    finally {
+      await api.close()
+    }
+  })
+
+  it('emits zero Capgo API requests on dry-run even with a saved key and telemetry enabled, while keeping telemetry and createOnly working for later MCP calls', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-notel-')
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const { projectDir } = createAppflowProjectFixture(root)
+
+    // Add a custom Cordova variable containing a secret to verify exclusion from MCP output
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'example-appflow-mcp-cordova',
+      version: '1.0.0',
+      dependencies: {
+        '@capacitor/core': '^7.1.0',
+        '@capacitor/live-updates': '^0.4.0',
+      },
+      cordova: {
+        plugins: {
+          'cordova-plugin-ionic': {
+            APP_ID: 'abc12345',
+            CHANNEL_NAME: 'Production',
+            SECRET_TOKEN: 'raw-cordova-secret-mcp-value',
+          },
+        },
+      },
+    }, null, 2))
+
+    const apiState: MockApiState = {
+      existingChannels: [{ id: 1, name: 'Production', public: false }],
+      conflictChannels: new Set(['Production']),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+
+    try {
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: 'ck_saved_mcp_test_key',
+          CAPGO_API_HOST: api.baseUrl,
+          CAPGO_DISABLE_TELEMETRY: '',
+          CAPGO_DISABLE_POSTHOG: '',
+        },
+      }, async (client) => {
+        // Wait briefly for any MCP Server Started startup telemetry to flush, then reset request log
+        await new Promise(resolveWait => setTimeout(resolveWait, 150))
+        apiState.requests.length = 0
+
+        const dryRun = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir },
+        })
+        expect(dryRun.isError).toBeFalsy()
+        const dryJsonText = (dryRun.content[1] as { type: string, text: string }).text
+        expect(dryJsonText).not.toContain('raw-cordova-secret-mcp-value')
+        expect(dryJsonText).not.toContain('SECRET_TOKEN')
+
+        // Wait briefly to confirm no async telemetry or owner-lookup requests fire after dry-run
+        await new Promise(resolveWait => setTimeout(resolveWait, 150))
+        expect(apiState.requests).toEqual([])
+
+        // Subsequent MCP tool call (capgo_add_channel with createOnly: true) still forwards createOnly and emits telemetry
+        const addRes = await client.callTool({
+          name: 'capgo_add_channel',
+          arguments: {
+            projectDir,
+            appId: 'com.example.appflowmcp',
+            channelId: 'Production',
+            createOnly: true,
+          },
+        })
+        expect(addRes.isError).toBeFalsy()
+        expect((addRes.content[0] as { type: string, text: string }).text).toContain('already exists')
+        expect(apiState.channelPosts).toEqual([
+          expect.objectContaining({
+            app_id: 'com.example.appflowmcp',
+            channel: 'Production',
+            create_only: true,
+          }),
+        ])
+
+        // Wait briefly for MCP Tool Invoked telemetry event
+        await new Promise(resolveWait => setTimeout(resolveWait, 150))
+        expect(apiState.requests.some(r => r.url.startsWith('/private/events'))).toBe(true)
+      })
+    }
+    finally {
+      await api.close()
+    }
+  })
+
+  it('refuses apply on /private/config 503 and catches a raised minCliVersion on a second apply in the same MCP server process', async () => {
+    const root = makeTempDir('capgo-mcp-migrate-fresh-floor-')
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    const { projectDir } = createAppflowProjectFixture(root)
+    const projectDir2 = join(root, 'mobile-app-2')
+    mkdirSync(projectDir2, { recursive: true })
+    writeFileSync(join(projectDir2, 'package.json'), JSON.stringify({
+      name: 'example-appflow-mcp-2',
+      version: '1.0.0',
+      dependencies: { '@capacitor/core': '^7.1.0', '@capacitor/live-updates': '^0.4.0' },
+    }, null, 2))
+    const secondConfigBefore = JSON.stringify({
+      appId: 'com.example.appflowmcp2',
+      appName: 'AppflowMcp2',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'def67890', channel: 'Production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2)
+    writeFileSync(join(projectDir2, 'capacitor.config.json'), secondConfigBefore)
+
+    const apiState: MockApiState = {
+      configStatus: 503,
+      existingChannels: [],
+      conflictChannels: new Set(),
+      failCreateChannels: new Set(),
+      channelPosts: [],
+      requests: [],
+    }
+    const api = await startMockCapgoApi(apiState)
+    const firstConfigBefore = readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8')
+
+    try {
+      await withMcpClient({
+        cwd: root,
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          CAPGO_TOKEN: '',
+          CAPGO_API_HOST: api.baseUrl,
+        },
+      }, async (client) => {
+        // 1. 503 on /private/config must refuse apply before writing config
+        const failed503 = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, apply: true },
+        })
+        expect(failed503.isError).toBe(true)
+        expect(readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8')).toBe(firstConfigBefore)
+
+        // 2. Backend recovers with no floor -> first apply succeeds
+        apiState.configStatus = undefined
+        const firstOk = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir, apply: true },
+        })
+        expect(firstOk.isError).toBeFalsy()
+        expect(JSON.parse(readFileSync(join(projectDir, 'capacitor.config.json'), 'utf8')).plugins.CapacitorUpdater).toBeDefined()
+
+        // 3. Backend raises minCliVersion while the SAME MCP server process stays alive -> second apply MUST be blocked (no stale cache!)
+        apiState.minCliVersion = '99.0.0'
+        apiState.minCliVersionReason = 'Raised floor mid-session'
+        const secondBlocked = await client.callTool({
+          name: 'capgo_migrate_appflow',
+          arguments: { projectDir: projectDir2, apply: true },
+        })
+        expect(secondBlocked.isError).toBe(true)
+        const errText = (secondBlocked.content[0] as { type: string, text: string }).text
+        expect(errText).toContain('Raised floor mid-session')
+        expect(errText).toContain('npx @capgo/cli@latest')
+        expect(readFileSync(join(projectDir2, 'capacitor.config.json'), 'utf8')).toBe(secondConfigBefore)
+      })
     }
     finally {
       await api.close()

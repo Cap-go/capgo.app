@@ -145,7 +145,10 @@ function formatTsUpdaterEntries(config: CapgoUpdaterSuggestedConfig, indent: str
   const lines: string[] = [`${indent}CapacitorUpdater: {`]
   if (config.appId)
     lines.push(`${inner}appId: ${serializeTsStringLiteral(config.appId)},`)
-  lines.push(`${inner}autoUpdate: ${String(config.autoUpdate)},`)
+  const renderedAutoUpdate = typeof config.autoUpdate === 'string'
+    ? serializeTsStringLiteral(config.autoUpdate)
+    : String(config.autoUpdate)
+  lines.push(`${inner}autoUpdate: ${renderedAutoUpdate},`)
   if (config.defaultChannel)
     lines.push(`${inner}defaultChannel: ${serializeTsStringLiteral(config.defaultChannel)},`)
   if (config.directUpdate !== undefined) {
@@ -520,7 +523,28 @@ export async function buildConfigPatchPlan(
 
   if (kind === 'json') {
     try {
-      const parsed = JSON.parse(originalContent) as Record<string, unknown>
+      const parsedRaw = JSON.parse(originalContent) as unknown
+      if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+        return {
+          targetPath: filePath,
+          kind,
+          canAutoApply: false,
+          reason: `Expected ${fileLabel} to contain a top-level JSON object before auto-applying CapacitorUpdater config. Repair ${fileLabel} manually and re-run.`,
+          originalContent,
+          diff: buildJsonConfigSnippetPreview(suggested),
+        }
+      }
+      const parsed = parsedRaw as Record<string, unknown>
+      if (Object.hasOwn(parsed, 'plugins') && parsed.plugins !== undefined && (typeof parsed.plugins !== 'object' || parsed.plugins === null || Array.isArray(parsed.plugins))) {
+        return {
+          targetPath: filePath,
+          kind,
+          canAutoApply: false,
+          reason: `Expected "plugins" in ${fileLabel} to be a JSON object before auto-applying CapacitorUpdater config. Repair ${fileLabel} manually and re-run.`,
+          originalContent,
+          diff: buildJsonConfigSnippetPreview(suggested),
+        }
+      }
       const existingPlugins = parsed.plugins && typeof parsed.plugins === 'object' && !Array.isArray(parsed.plugins)
         ? { ...(parsed.plugins as Record<string, unknown>) }
         : {}
@@ -725,10 +749,22 @@ export async function buildAppflowMigrationPlan(params: {
     warnings.push('Could not determine a Capacitor bundle appId (e.g. com.example.app). Pass --app-id <id> or set appId in capacitor.config.*.')
   }
 
-  // Collect deduplicated channels (preserving order), scoped to the matched exported app
+  // Collect deduplicated channels (preserving order), scoped to the matched exported app.
+  // When --app-id explicitly selects a different exported Appflow app than the local
+  // project, do not mix the local project's channel into the selected app's channels.
+  const selectedDifferentExportApp = Boolean(
+    overrideTrimmed
+    && matchedExportId
+    && (
+      (detected.appflowAppId && matchedExportId.toLowerCase() !== detected.appflowAppId.toLowerCase())
+      || (localCapgoAppId && exportBundleId && localCapgoAppId.toLowerCase() !== exportBundleId.toLowerCase())
+    ),
+  )
+  const localChannelForSelectedApp = selectedDifferentExportApp ? undefined : detected.channel
+
   const channelSet = new Set<string>()
-  if (detected.channel)
-    channelSet.add(detected.channel)
+  if (localChannelForSelectedApp)
+    channelSet.add(localChannelForSelectedApp)
   if (exportData && !exportScope.ambiguous) {
     if (exportScope.matchedApp) {
       const matchedLower = exportScope.matchedApp.id.toLowerCase()
@@ -767,12 +803,15 @@ export async function buildAppflowMigrationPlan(params: {
     }
   }
   const channels = [...channelSet]
-  const defaultChannel = detected.channel
+  const defaultChannel = localChannelForSelectedApp
     ?? channels.find(ch => /^prod(uction)?$/i.test(ch))
     ?? channels[0]
 
   // Map Appflow update method -> @capgo/capacitor-updater config
   const rawMethod = detected.updateMethod?.trim().toLowerCase()
+  const usesV9AutoUpdateMode = detected.capacitorMajor === undefined
+    ? LATEST_CAPACITOR_MAJOR >= 9
+    : detected.capacitorMajor >= 9
   const suggestedUpdaterConfig: CapgoUpdaterSuggestedConfig = {
     ...(capgoAppId && capgoAppId !== detected.appId ? { appId: capgoAppId } : {}),
     autoUpdate: true,
@@ -791,9 +830,15 @@ export async function buildAppflowMigrationPlan(params: {
     mappingNotes.push('Mapped Appflow updateMethod="none" -> CapacitorUpdater.autoUpdate = false (manual JS control via CapacitorUpdater.download/set).')
   }
   else if (rawMethod === 'auto' || rawMethod === 'force') {
-    suggestedUpdaterConfig.autoUpdate = true
-    suggestedUpdaterConfig.directUpdate = 'atInstall'
-    mappingNotes.push(`Mapped Appflow updateMethod="${detected.updateMethod}" -> CapacitorUpdater.autoUpdate = true, directUpdate = "atInstall" (downloads & applies updates immediately on fresh installs/launches).`)
+    if (usesV9AutoUpdateMode) {
+      suggestedUpdaterConfig.autoUpdate = 'atInstall'
+      mappingNotes.push(`Mapped Appflow updateMethod="${detected.updateMethod}" -> CapacitorUpdater.autoUpdate = "atInstall" (downloads & applies updates immediately on fresh installs/launches).`)
+    }
+    else {
+      suggestedUpdaterConfig.autoUpdate = true
+      suggestedUpdaterConfig.directUpdate = 'atInstall'
+      mappingNotes.push(`Mapped Appflow updateMethod="${detected.updateMethod}" -> CapacitorUpdater.autoUpdate = true, directUpdate = "atInstall" (downloads & applies updates immediately on fresh installs/launches).`)
+    }
   }
   else if (rawMethod === 'background') {
     suggestedUpdaterConfig.autoUpdate = true

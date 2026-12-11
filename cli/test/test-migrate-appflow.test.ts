@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
 import { assertMinCliVersion } from '../src/api/min-cli-version'
+import { withCwd } from '../src/build/cwd'
 import { loadConfigTarget } from '../src/config'
 import { getUpdaterVersionToInstall } from '../src/init/command'
 import { hasMigrateAppflowApplyFailure, runMigrateAppflow } from '../src/migrate/appflow'
@@ -529,9 +530,8 @@ describe('migrate appflow dry-run, apply, and channel creation', () => {
     expect(result.configWritten).toBe(false)
     expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(original)
     expect(result.plan.suggestedUpdaterConfig).toEqual({
-      autoUpdate: true,
+      autoUpdate: 'atInstall',
       defaultChannel: 'production',
-      directUpdate: 'atInstall',
       autoDeleteFailed: true,
       autoDeletePrevious: true,
     })
@@ -574,6 +574,7 @@ describe('migrate appflow dry-run, apply, and channel creation', () => {
         apikey: 'fake-test-key',
       },
       {
+        ...offlineDeps,
         listChannels: async () => [],
         addChannel: async (channelId, appId, opts) => {
           createdCalls.push({ channel: channelId, appId, isDefault: opts.default })
@@ -621,7 +622,7 @@ export default config;
 `
     await writeFile(join(dir, 'capacitor.config.ts'), tsSource)
 
-    const result = await runMigrateAppflow({ dir, apply: true })
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
     expect(result.configWritten).toBe(true)
     const updated = await readFile(join(dir, 'capacitor.config.ts'), 'utf8')
     expect(updated).toContain('// Custom user comment preserved')
@@ -639,7 +640,7 @@ export default config;
     const dynamicTs = `export default () => ({ appId: 'com.example.dynamic', plugins: { LiveUpdates: { appId: '1234', channel: 'prod' } } });\n`
     await writeFile(join(dir, 'capacitor.config.ts'), dynamicTs)
 
-    const result = await runMigrateAppflow({ dir, apply: true })
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
     expect(result.configWritten).toBe(false)
     expect(await readFile(join(dir, 'capacitor.config.ts'), 'utf8')).toBe(dynamicTs)
     expect(result.plan.configPatch.canAutoApply).toBe(false)
@@ -769,6 +770,7 @@ export default config;
         apikey: 'fake-key',
       },
       {
+        ...offlineDeps,
         listChannels: async () => [],
         addChannel: async (channelId, appId) => {
           createdCalls.push({ channel: channelId, appId })
@@ -803,6 +805,7 @@ export default config;
         apikey: 'fake-key',
       },
       {
+        ...offlineDeps,
         addChannel: async (channelId) => {
           unmatchedCreated.push(channelId)
           return { name: channelId }
@@ -851,7 +854,7 @@ export default config;
     }))
     await writeFile(join(dir, 'capacitor.config.json'), originalConfig)
 
-    const result = await runMigrateAppflow({ dir, apply: true })
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
     expect(result.configWritten).toBe(false)
     expect(result.plan.configPatch.canAutoApply).toBe(false)
     expect(result.plan.configPatch.reason).toContain('already contains a CapacitorUpdater block')
@@ -911,7 +914,7 @@ export default config;
       dir: jsonDir,
       appId: 'com.override.app',
       apply: true,
-    })
+    }, offlineDeps)
     expect(jsonResult.configWritten).toBe(true)
     expect(jsonResult.plan.capgoAppId).toBe('com.override.app')
     expect(jsonResult.plan.suggestedUpdaterConfig).toEqual({
@@ -950,7 +953,7 @@ export default config;
       dir: tsDir,
       appId: 'com.override.tsapp',
       apply: true,
-    })
+    }, offlineDeps)
     expect(tsResult.configWritten).toBe(true)
     const writtenTs = await readFile(join(tsDir, 'capacitor.config.ts'), 'utf8')
     expect(writtenTs).toContain(`appId: 'com.override.tsapp',`)
@@ -999,7 +1002,7 @@ export default config;
 `
     await writeFile(join(dir, 'capacitor.config.ts'), tsWithCommentedPlugins)
 
-    const result = await runMigrateAppflow({ dir, apply: true })
+    const result = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
     expect(result.plan.configPatch.canAutoApply).toBe(true)
     expect(result.configWritten).toBe(true)
 
@@ -1047,7 +1050,7 @@ export default config;
 `
     await writeFile(join(commentOnlyDir, 'capacitor.config.ts'), commentOnlySource)
 
-    const commentOnlyResult = await runMigrateAppflow({ dir: commentOnlyDir, apply: true })
+    const commentOnlyResult = await runMigrateAppflow({ dir: commentOnlyDir, apply: true }, offlineDeps)
     expect(commentOnlyResult.plan.configPatch.canAutoApply).toBe(false)
     expect(commentOnlyResult.configWritten).toBe(false)
     expect(await readFile(join(commentOnlyDir, 'capacitor.config.ts'), 'utf8')).toBe(commentOnlySource)
@@ -1073,7 +1076,7 @@ export default process.env.PROD ? prodConfig : devConfig;
 `
     await writeFile(join(multiDir, 'capacitor.config.ts'), multiPluginsSource)
 
-    const multiResult = await runMigrateAppflow({ dir: multiDir, apply: true })
+    const multiResult = await runMigrateAppflow({ dir: multiDir, apply: true }, offlineDeps)
     expect(multiResult.plan.configPatch.canAutoApply).toBe(false)
     expect(multiResult.configWritten).toBe(false)
     expect(multiResult.plan.configPatch.reason).toContain('multiple active plugins blocks')
@@ -1109,6 +1112,7 @@ export default process.env.PROD ? prodConfig : devConfig;
         apikey: 'fake-key',
       },
       {
+        ...offlineDeps,
         listChannels: async () => [{ name: 'production' }],
         addChannel: async (channelId, appId, opts) => {
           createdCalls.push({ channel: channelId, appId, isDefault: opts.default })
@@ -1142,6 +1146,7 @@ export default process.env.PROD ? prodConfig : devConfig;
         apikey: 'fake-key',
       },
       {
+        ...offlineDeps,
         listChannels: async () => {
           throw new Error('Cannot list channels. Missing app.read_channels permission.')
         },
@@ -1182,6 +1187,7 @@ export default process.env.PROD ? prodConfig : devConfig;
         json: true,
       },
       {
+        ...offlineDeps,
         findSavedKey: (quiet) => {
           quietArgs.push(quiet)
           return 'saved-token'
@@ -1208,6 +1214,7 @@ export default process.env.PROD ? prodConfig : devConfig;
         createChannels: true,
       },
       {
+        ...offlineDeps,
         findSavedKey: (quiet) => {
           nonJsonQuietArgs.push(quiet)
           return 'saved-token'
@@ -1315,7 +1322,7 @@ export default {
 `
     await writeFile(join(helperDir, 'capacitor.config.ts'), helperSource)
 
-    const helperResult = await runMigrateAppflow({ dir: helperDir, apply: true })
+    const helperResult = await runMigrateAppflow({ dir: helperDir, apply: true }, offlineDeps)
     expect(helperResult.plan.configPatch.canAutoApply).toBe(false)
     expect(helperResult.configWritten).toBe(false)
     expect(await readFile(join(helperDir, 'capacitor.config.ts'), 'utf8')).toBe(helperSource)
@@ -1341,7 +1348,7 @@ export default {
 `
     await writeFile(join(dynamicReplaceDir, 'capacitor.config.ts'), dynamicReplaceSource)
 
-    const dynamicReplaceResult = await runMigrateAppflow({ dir: dynamicReplaceDir, apply: true })
+    const dynamicReplaceResult = await runMigrateAppflow({ dir: dynamicReplaceDir, apply: true }, offlineDeps)
     expect(dynamicReplaceResult.plan.configPatch.canAutoApply).toBe(false)
     expect(dynamicReplaceResult.configWritten).toBe(false)
     expect(await readFile(join(dynamicReplaceDir, 'capacitor.config.ts'), 'utf8')).toBe(dynamicReplaceSource)
@@ -1362,7 +1369,7 @@ export default config;
 `
     await writeFile(join(mutatedDir, 'capacitor.config.ts'), mutatedSource)
 
-    const mutatedResult = await runMigrateAppflow({ dir: mutatedDir, apply: true })
+    const mutatedResult = await runMigrateAppflow({ dir: mutatedDir, apply: true }, offlineDeps)
     expect(mutatedResult.plan.configPatch.canAutoApply).toBe(false)
     expect(mutatedResult.configWritten).toBe(false)
     expect(await readFile(join(mutatedDir, 'capacitor.config.ts'), 'utf8')).toBe(mutatedSource)
@@ -1384,7 +1391,7 @@ export default config;
 `
     await writeFile(join(nestedDir, 'capacitor.config.ts'), nestedSource)
 
-    const nestedResult = await runMigrateAppflow({ dir: nestedDir, apply: true })
+    const nestedResult = await runMigrateAppflow({ dir: nestedDir, apply: true }, offlineDeps)
     expect(nestedResult.plan.configPatch.canAutoApply).toBe(false)
     expect(nestedResult.configWritten).toBe(false)
     expect(await readFile(join(nestedDir, 'capacitor.config.ts'), 'utf8')).toBe(nestedSource)
@@ -1411,7 +1418,7 @@ export default {
 `
     await writeFile(join(directExportDir, 'capacitor.config.ts'), directExportSource)
 
-    const directResult = await runMigrateAppflow({ dir: directExportDir, apply: true })
+    const directResult = await runMigrateAppflow({ dir: directExportDir, apply: true }, offlineDeps)
     expect(directResult.plan.configPatch.canAutoApply).toBe(true)
     expect(directResult.configWritten).toBe(true)
     const directUpdated = await readFile(join(directExportDir, 'capacitor.config.ts'), 'utf8')
@@ -1445,7 +1452,7 @@ export default config;
 `
     await writeFile(join(helperAndExportDir, 'capacitor.config.ts'), helperAndExportSource)
 
-    const helperAndExportResult = await runMigrateAppflow({ dir: helperAndExportDir, apply: true })
+    const helperAndExportResult = await runMigrateAppflow({ dir: helperAndExportDir, apply: true }, offlineDeps)
     expect(helperAndExportResult.plan.configPatch.canAutoApply).toBe(true)
     expect(helperAndExportResult.configWritten).toBe(true)
     const helperAndExportUpdated = await readFile(join(helperAndExportDir, 'capacitor.config.ts'), 'utf8')
@@ -3626,5 +3633,400 @@ module.exports = {
     finally {
       server.stop(true)
     }
+  })
+
+  it('refuses --apply when /private/config returns 503 or stalls past the timeout, and releases withCwd queue', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/core': '^8.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    const originalConfig = JSON.stringify({
+      appId: 'com.example.strictprobe',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: { appId: 'a1b2c3d4', channel: 'production', autoUpdateMethod: 'background' },
+      },
+    }, null, 2)
+    await writeFile(join(dir, 'capacitor.config.json'), originalConfig)
+
+    let mode: '503' | 'stall-headers' | 'stall-body' | 'ok' = '503'
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === '/private/config') {
+          if (mode === '503')
+            return new Response(JSON.stringify({ error: 'service_unavailable' }), { status: 503 })
+          if (mode === 'stall-headers')
+            return await new Promise<Response>(() => {})
+          if (mode === 'stall-body') {
+            return new Response(new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"minCliVersion":'))
+              },
+            }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          return Response.json({})
+        }
+        return Response.json({})
+      },
+    })
+
+    try {
+      // 1. HTTP 503 blocks --apply without writing config
+      await expect(
+        runMigrateAppflow({ dir, apply: true, apiHost: server.url.origin, json: true }),
+      ).rejects.toThrow(/Could not verify minimum Capgo CLI version/)
+      expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(originalConfig)
+
+      // 2. Stalled headers abort within timeoutMs and release the withCwd queue
+      mode = 'stall-headers'
+      const startedHeaders = Date.now()
+      const stalledHeadersPromise = runMigrateAppflow(
+        { dir, apply: true, apiHost: server.url.origin, json: true },
+        { remoteConfigTimeoutMs: 120 },
+      )
+      const queuedAfterHeaders = withCwd(dir, async () => 'queue-released-headers')
+      await expect(stalledHeadersPromise).rejects.toThrow(/Timed out|Could not verify/)
+      expect(await queuedAfterHeaders).toBe('queue-released-headers')
+      expect(Date.now() - startedHeaders).toBeLessThan(3000)
+      expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(originalConfig)
+
+      // 3. Stalled response body after 200 headers also aborts within timeoutMs and releases the queue
+      mode = 'stall-body'
+      const startedBody = Date.now()
+      const stalledBodyPromise = runMigrateAppflow(
+        { dir, apply: true, apiHost: server.url.origin, json: true },
+        { remoteConfigTimeoutMs: 120 },
+      )
+      const queuedAfterBody = withCwd(dir, async () => 'queue-released-body')
+      await expect(stalledBodyPromise).rejects.toThrow(/Timed out|Could not verify/)
+      expect(await queuedAfterBody).toBe('queue-released-body')
+      expect(Date.now() - startedBody).toBeLessThan(3000)
+      expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(originalConfig)
+
+      // 4. HTTP 200 with no published floor succeeds
+      mode = 'ok'
+      const okResult = await runMigrateAppflow(
+        { dir, apply: true, apiHost: server.url.origin, json: true },
+        { remoteConfigTimeoutMs: 2000 },
+      )
+      expect(okResult.configWritten).toBe(true)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('excludes arbitrary custom Cordova plugin variables from serialized migration reports', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'cordova-secret-var-app',
+      dependencies: { 'cordova-plugin-ionic': '^5.5.0' },
+      cordova: {
+        plugins: {
+          'cordova-plugin-ionic': {
+            APP_ID: '11223344',
+            CHANNEL_NAME: 'Production',
+            UPDATE_METHOD: 'background',
+            SECRET_TOKEN: 'raw-pkg-secret-token-value',
+            CUSTOM_INTERNAL_KEY: 'raw-custom-internal-value',
+          },
+        },
+      },
+    }, null, 2))
+    await writeFile(join(dir, 'config.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<widget id="com.example.cordovasecret" version="1.0.0">
+  <plugin name="cordova-plugin-ionic" spec="5.5.0">
+    <variable name="MIN_BACKGROUND_DURATION" value="45" />
+    <variable name="XML_SECRET_TOKEN" value="raw-xml-secret-token-value" />
+  </plugin>
+</widget>`)
+
+    const result = await runMigrateAppflow({ dir, json: true })
+    const serialized = JSON.stringify(result)
+    expect(serialized).not.toContain('raw-pkg-secret-token-value')
+    expect(serialized).not.toContain('raw-custom-internal-value')
+    expect(serialized).not.toContain('raw-xml-secret-token-value')
+    expect(serialized).not.toContain('SECRET_TOKEN')
+    expect(serialized).not.toContain('CUSTOM_INTERNAL_KEY')
+    expect(serialized).not.toContain('XML_SECRET_TOKEN')
+    expect(result.plan.detected.cordovaPluginVariables).toEqual({
+      APP_ID: '11223344',
+      CHANNEL_NAME: 'Production',
+      UPDATE_METHOD: 'background',
+      MIN_BACKGROUND_DURATION: '45',
+    })
+  })
+
+  it('decodes XML entities in Cordova config.xml attributes while keeping package.json overrides and ignoring comments', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      name: 'cordova-entities',
+      dependencies: { 'cordova-plugin-ionic': '^5.5.0' },
+      cordova: {
+        plugins: {
+          'cordova-plugin-ionic': {
+            UPDATE_METHOD: 'none',
+          },
+        },
+      },
+    }, null, 2))
+    await writeFile(join(dir, 'config.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<widget id="com.example.entities" version="1.0.0">
+  <!--
+  <plugin name="cordova-plugin-ionic" spec="5.5.0">
+    <variable name="CHANNEL_NAME" value="Commented &amp; Ignored" />
+  </plugin>
+  -->
+  <plugin name="cordova-plugin-ionic" spec="5.5.0">
+    <variable name="APP_ID" value="deadbeef" />
+    <variable name="CHANNEL_NAME" value="QA &amp; West &#x26; &amp;lt;1&gt;" />
+    <variable value="background" name="UPDATE_METHOD" />
+  </plugin>
+</widget>`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.appId).toBe('com.example.entities')
+    expect(detected.appflowAppId).toBe('deadbeef')
+    expect(detected.channel).toBe('QA & West & &lt;1>')
+    // package.json still wins over config.xml
+    expect(detected.updateMethod).toBe('none')
+
+    const planResult = await runMigrateAppflow({ dir })
+    expect(planResult.plan.defaultChannel).toBe('QA & West & &lt;1>')
+    expect(planResult.plan.channels).toEqual(['QA & West & &lt;1>'])
+  })
+
+  it('recognizes standalone app exports saved as org-export.json by content while preserving org metadata hints', async () => {
+    const dir = await makeTempDir()
+    const standaloneOrgNamedPath = join(dir, 'org-export.json')
+    await writeFile(standaloneOrgNamedPath, JSON.stringify({
+      id: 'app12345',
+      name: 'Standalone App',
+      bundle_id: 'com.acme.standalone',
+      channels: [{ name: 'production' }, { name: 'staging' }],
+    }, null, 2))
+
+    const parsedStandalone = await parseAppflowExport(standaloneOrgNamedPath)
+    expect(parsedStandalone.orgName).toBeUndefined()
+    expect(parsedStandalone.apps).toHaveLength(1)
+    expect(parsedStandalone.apps[0]).toEqual({
+      id: 'app12345',
+      name: 'Standalone App',
+      bundleId: 'com.acme.standalone',
+      orgId: undefined,
+      channels: ['production', 'staging'],
+    })
+    expect(parsedStandalone.channels.map(c => c.name)).toEqual(['production', 'staging'])
+
+    // Ambiguous org-only object with only id and name still uses the org filename hint
+    const orgOnlyDir = await makeTempDir()
+    const orgOnlyPath = join(orgOnlyDir, 'org-export.json')
+    await writeFile(orgOnlyPath, JSON.stringify({
+      id: 'org_999',
+      name: 'Acme Org',
+    }, null, 2))
+    const parsedOrgOnly = await parseAppflowExport(orgOnlyPath)
+    expect(parsedOrgOnly.orgName).toBe('Acme Org')
+    expect(parsedOrgOnly.apps).toEqual([])
+  })
+
+  it('rejects non-object JSON roots in capacitor.config.json before marking a patch safe', async () => {
+    for (const invalidRoot of ['[]', '"scalar-string"', '123', 'null', '{"appId":"com.example.bad","plugins":[]}']) {
+      const dir = await makeTempDir()
+      await writeFile(join(dir, 'package.json'), JSON.stringify({
+        dependencies: { '@capacitor/live-updates': '^0.4.0' },
+      }))
+      await writeFile(join(dir, 'capacitor.config.json'), invalidRoot)
+
+      const result = await runMigrateAppflow(
+        { dir, apply: true, apiHost: 'https://api.capgo.app' },
+        offlineDeps,
+      )
+      expect(result.plan.configPatch.canAutoApply).toBe(false)
+      expect(result.configWritten).toBe(false)
+      expect(result.plan.configPatch.reason).toContain('manual')
+      expect(await readFile(join(dir, 'capacitor.config.json'), 'utf8')).toBe(invalidRoot)
+    }
+
+    // A valid JSON object without a plugins property stays eligible for auto-apply
+    const validDir = await makeTempDir()
+    await writeFile(join(validDir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(validDir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.example.noplugins',
+      webDir: 'dist',
+    }, null, 2))
+
+    const validResult = await runMigrateAppflow({ dir: validDir, apply: true }, offlineDeps)
+    expect(validResult.plan.configPatch.canAutoApply).toBe(true)
+    expect(validResult.configWritten).toBe(true)
+  })
+
+  it('does not copy Alpha local channel to an explicitly selected Beta export app while keeping local preference on matching app', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/core': '^8.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.json'), JSON.stringify({
+      appId: 'com.acme.alpha',
+      webDir: 'dist',
+      plugins: {
+        LiveUpdates: {
+          appId: 'aaaa1111',
+          channel: 'alpha-prod',
+          autoUpdateMethod: 'background',
+        },
+      },
+    }, null, 2))
+    const exportPath = join(dir, 'org-export.json')
+    await writeFile(exportPath, JSON.stringify({
+      apps: [
+        {
+          id: 'aaaa1111',
+          name: 'Alpha',
+          bundle_id: 'com.acme.alpha',
+          channels: [{ name: 'alpha-prod' }, { name: 'alpha-staging' }],
+        },
+        {
+          id: 'bbbb2222',
+          name: 'Beta',
+          bundle_id: 'com.acme.beta',
+          channels: [{ name: 'beta-staging' }, { name: 'beta-prod' }],
+        },
+      ],
+    }, null, 2))
+
+    // Selecting Beta by Appflow ID must not copy alpha-prod
+    const betaByAppflowId = await runMigrateAppflow({ dir, export: exportPath, appId: 'bbbb2222' })
+    expect(betaByAppflowId.plan.capgoAppId).toBe('com.acme.beta')
+    expect(betaByAppflowId.plan.channels).toEqual(['beta-staging', 'beta-prod'])
+    expect(betaByAppflowId.plan.defaultChannel).toBe('beta-staging')
+    expect(betaByAppflowId.plan.channels).not.toContain('alpha-prod')
+
+    // Selecting Beta by bundle ID must also not copy alpha-prod
+    const betaByBundleId = await runMigrateAppflow({ dir, export: exportPath, appId: 'com.acme.beta' })
+    expect(betaByBundleId.plan.capgoAppId).toBe('com.acme.beta')
+    expect(betaByBundleId.plan.channels).toEqual(['beta-staging', 'beta-prod'])
+    expect(betaByBundleId.plan.channels).not.toContain('alpha-prod')
+
+    // Selecting Alpha (matches local) preserves alpha-prod as defaultChannel
+    const alphaSelected = await runMigrateAppflow({ dir, export: exportPath, appId: 'aaaa1111' })
+    expect(alphaSelected.plan.capgoAppId).toBe('com.acme.alpha')
+    expect(alphaSelected.plan.channels).toEqual(['alpha-prod', 'alpha-staging'])
+    expect(alphaSelected.plan.defaultChannel).toBe('alpha-prod')
+  })
+
+  it('emits v9 autoUpdate string mode for Capacitor 9+ and legacy directUpdate for Capacitor 8', async () => {
+    // Capacitor 8 -> legacy autoUpdate: true + directUpdate: 'atInstall'
+    const cap8Dir = await makeTempDir()
+    await writeFile(join(cap8Dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/core': '^8.1.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(cap8Dir, 'capacitor.config.ts'), `export default {
+  appId: 'com.example.cap8',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'cap81234',
+      channel: 'production',
+      autoUpdateMethod: 'auto',
+    },
+  },
+};
+`)
+
+    const cap8Result = await runMigrateAppflow({ dir: cap8Dir, apply: true }, offlineDeps)
+    expect(cap8Result.plan.suggestedUpdaterConfig).toEqual({
+      autoUpdate: true,
+      defaultChannel: 'production',
+      directUpdate: 'atInstall',
+    })
+    const cap8Written = await readFile(join(cap8Dir, 'capacitor.config.ts'), 'utf8')
+    expect(cap8Written).toContain('autoUpdate: true,')
+    expect(cap8Written).toContain(`directUpdate: 'atInstall',`)
+
+    // Capacitor 9 -> v9 autoUpdate: 'atInstall' and NO directUpdate
+    const cap9Dir = await makeTempDir()
+    await writeFile(join(cap9Dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/core': '^9.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(cap9Dir, 'capacitor.config.ts'), `export default {
+  appId: 'com.example.cap9',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: 'cap91234',
+      channel: 'production',
+      autoUpdateMethod: 'auto',
+    },
+  },
+};
+`)
+
+    const cap9Result = await runMigrateAppflow({ dir: cap9Dir, apply: true }, offlineDeps)
+    expect(cap9Result.plan.suggestedUpdaterConfig).toEqual({
+      autoUpdate: 'atInstall',
+      defaultChannel: 'production',
+    })
+    expect('directUpdate' in cap9Result.plan.suggestedUpdaterConfig).toBe(false)
+    const cap9Written = await readFile(join(cap9Dir, 'capacitor.config.ts'), 'utf8')
+    expect(cap9Written).toContain(`autoUpdate: 'atInstall',`)
+    expect(cap9Written).not.toContain('directUpdate')
+  })
+
+  it('treats / after control-statement headers as regex literals while preserving division after calls and groupings', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'package.json'), JSON.stringify({
+      dependencies: { '@capacitor/core': '^9.0.0', '@capacitor/live-updates': '^0.4.0' },
+    }))
+    await writeFile(join(dir, 'capacitor.config.ts'), `const debug = false;
+const text = 'sample';
+const items = ['a'];
+function getCount() { return 10; }
+if (debug) /{/.test(text);
+while (false) /{/.test(text);
+for (const item of items) /{/.test(item);
+const half = getCount() / 2;
+const grouped = (1 + 3) / 2;
+
+export default {
+  appId: 'com.example.controlregex',
+  webDir: 'dist',
+  plugins: {
+    LiveUpdates: {
+      appId: '1234abcd',
+      channel: 'production',
+      autoUpdateMethod: 'background',
+    },
+  },
+};
+`)
+
+    const detected = await detectAppflowProject(dir)
+    expect(detected.hasUnresolvedApiHost).toBe(false)
+    expect(detected.appId).toBe('com.example.controlregex')
+    expect(detected.channel).toBe('production')
+
+    const applied = await runMigrateAppflow({ dir, apply: true }, offlineDeps)
+    expect(applied.plan.configPatch.canAutoApply).toBe(true)
+    expect(applied.configWritten).toBe(true)
+
+    // Verify division after getCount() / 2 does not eat following code as a regex literal
+    const divConfig = extractStaticCapacitorConfig(`
+const a = getCount() / 2;
+const b = (1 + 2) / 3;
+export default {
+  appId: 'com.example.division',
+  plugins: {
+    LiveUpdates: { appId: 'div12345', channel: 'staging' },
+  },
+};
+`)
+    expect(divConfig.appId).toBe('com.example.division')
+    expect(divConfig.hasUnresolvedApiHost).toBe(false)
+    expect(divConfig.liveUpdates?.channel).toBe('staging')
   })
 })

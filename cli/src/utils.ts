@@ -987,9 +987,10 @@ interface CapgoConfig {
   minCliVersion?: string
   minCliVersionReason?: string
 }
-// Remote config is per API host: concurrent clients on different backends never share it.
-const cachedRemoteConfig = new Map<string, CapgoConfig>()
-const remoteConfigInFlight = new Map<string, Promise<CapgoConfig>>()
+// Remote config metadata is cached per API host; caller-resolved hosts are
+// overlaid on every read so filesHost overrides never leak across clients.
+const cachedRemoteConfig = new Map<string, Partial<CapgoConfig>>()
+const remoteConfigInFlight = new Map<string, Promise<Partial<CapgoConfig>>>()
 
 /**
  * `/private/config` and `/files/config` only use the key for usage attribution.
@@ -1006,20 +1007,16 @@ export async function getRemoteConfig(
   silent = false,
   signal?: AbortSignal,
   apikey?: string,
-  options?: { apiHost?: string, filesHost?: string },
+  options?: { apiHost?: string, filesHost?: string, fresh?: boolean, strict?: boolean, timeoutMs?: number },
 ) {
   // call host + /api/get_config and parse the result as json using fetch
-  // Always return a shallow copy so callers cannot mutate the process-wide cache.
-  /**
-   * Return a defensive copy after enforcing the API-published minimum CLI version.
-   */
-  const finish = (config: CapgoConfig) => {
-    const copy = { ...config }
-    assertMinCliVersion(copy, undefined, silent)
-    return copy
-  }
+  // Always overlay the caller's resolved hosts onto a defensive copy so
+  // callers cannot mutate the cache and filesHost overrides stay isolated.
   const explicitApiHost = options?.apiHost ? normalizeCapgoApiHost(options.apiHost) : undefined
   const explicitFilesHost = options?.filesHost ? normalizeCapgoApiHost(options.filesHost) : undefined
+  const fresh = Boolean(options?.fresh)
+  const strict = Boolean(options?.strict)
+  const timeoutMs = options?.timeoutMs
   const localConfig: CapgoConfig = explicitApiHost
     ? {
         host: defaultHost,
@@ -1032,43 +1029,90 @@ export async function getRemoteConfig(
         hostApi: explicitApiHost,
       }
     : await getLocalConfig(silent)
+  /**
+   * Return a defensive copy after enforcing the API-published minimum CLI version.
+   */
+  const finish = (remoteData: Partial<CapgoConfig>) => {
+    const copy = { ...remoteData, ...localConfig } as CapgoConfig
+    assertMinCliVersion(copy, undefined, silent)
+    return copy
+  }
   const host = localConfig.hostApi
   // A cached config needs no request, so callers with an abort signal (telemetry) reuse it too.
-  const cached = cachedRemoteConfig.get(host)
-  if (cached)
-    return finish(cached)
-  const inFlight = remoteConfigInFlight.get(host)
-  if (!signal && inFlight)
-    return inFlight.then(finish)
+  if (!fresh) {
+    const cached = cachedRemoteConfig.get(host)
+    if (cached)
+      return finish(cached)
+    const inFlight = remoteConfigInFlight.get(host)
+    if (!signal && !strict && timeoutMs === undefined && inFlight)
+      return inFlight.then(finish)
+  }
 
-  const run = (async () => {
+  const shouldShareInFlight = !fresh && !signal && !strict && timeoutMs === undefined
+  const run = (async (): Promise<Partial<CapgoConfig>> => {
+    const timeoutController = timeoutMs !== undefined ? new AbortController() : undefined
+    const effectiveSignal = timeoutController
+      ? (signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal)
+      : signal
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let activeResponse: Response | undefined
     try {
       const key = configProbeKey(host, apikey)
-      const response = await fetch(`${host}/private/config`, {
-        ...(signal ? { signal } : {}),
-        redirect: 'manual',
-        headers: buildCliRequestHeaders(key ? { capgkey: key } : undefined),
-      })
-      if (!response.ok)
-        throw new Error(`HTTP error! status: ${response.status}`)
-      const data = await response.json() as CapgoConfig
-      const merged = { ...data, ...localConfig } as CapgoConfig
-      cachedRemoteConfig.set(host, merged)
-      return { ...merged }
+      const fetchAndParse = async (): Promise<Partial<CapgoConfig>> => {
+        const response = await fetch(`${host}/private/config`, {
+          ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+          redirect: 'manual',
+          headers: buildCliRequestHeaders(key ? { capgkey: key } : undefined),
+        })
+        activeResponse = response
+        if (!response.ok)
+          throw new Error(`HTTP error! status: ${response.status}`)
+        const parsed = await response.json() as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          throw new Error('Invalid remote config response')
+        return parsed as Partial<CapgoConfig>
+      }
+
+      const data = timeoutMs !== undefined
+        ? await Promise.race([
+            fetchAndParse(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                const err = new Error(`Timed out after ${timeoutMs}ms waiting for ${host}/private/config`)
+                err.name = 'TimeoutError'
+                timeoutController?.abort(err)
+                void activeResponse?.body?.cancel().catch(() => {})
+                reject(err)
+              }, timeoutMs)
+              timer.unref?.()
+            }),
+          ])
+        : await fetchAndParse()
+
+      cachedRemoteConfig.set(host, { ...data })
+      return data
     }
-    catch {
+    catch (error) {
+      if (strict) {
+        const message = `Could not verify minimum Capgo CLI version from ${host}/private/config (${formatError(error)}). Refusing to continue without confirming backend compatibility.`
+        if (!silent)
+          log.error(message)
+        throw new CliUserError(message)
+      }
       if (!silent)
         log.info(`Local config ${formatError(localConfig)}`)
       // Do not cache fallbacks — a later call can recover after a transient failure.
-      return { ...localConfig }
+      return {}
     }
     finally {
-      if (!signal)
+      if (timer)
+        clearTimeout(timer)
+      if (shouldShareInFlight)
         remoteConfigInFlight.delete(host)
     }
   })()
 
-  if (!signal)
+  if (shouldShareInFlight)
     remoteConfigInFlight.set(host, run)
   return run.then(finish)
 }

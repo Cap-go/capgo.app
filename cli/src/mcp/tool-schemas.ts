@@ -88,6 +88,7 @@ export const mcpAddChannelInputSchema = z.object({
   channelId: z.string().describe('Channel name to create'),
   default: z.boolean().describe('Set as default channel').optional(),
   selfAssign: z.boolean().describe('Allow devices to self-assign to this channel').optional(),
+  createOnly: z.boolean().describe('Only create the channel if it does not already exist; preserve existing channels').optional(),
 })
 
 export const mcpUpdateChannelInputSchema = z.object({

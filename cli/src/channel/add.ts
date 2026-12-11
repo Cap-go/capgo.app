@@ -113,15 +113,13 @@ export async function addChannelInternal(
   // missing or still private so the key owner gets the missing permission,
   // not a bare cannot_access_app. POST /channel is an upsert and skips that
   // guard when the channel is already public, so match that boundary. If
-  // this key cannot read the channel, skip the preflight and let the
-  // backend name the permission.
-  if (options.default) {
+  // this key cannot read the channel, or when createOnly is set (where an
+  // unreadable existing private channel should return channel_exists instead
+  // of failing an update preflight), skip the client-side preflight and let
+  // the backend verify creation/update permissions authoritatively.
+  if (options.default && !options.createOnly) {
     const existing = await findChannel(client, appId, channelId)
-    const skipDefaultPreflight = !existing.error && (
-      existing.data?.public === true
-      || (options.createOnly === true && Boolean(existing.data))
-    )
-    if (!existing.error && !skipDefaultPreflight) {
+    if (!existing.error && existing.data?.public !== true) {
       try {
         await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'app.update_settings', silent, true)
       }

@@ -15,6 +15,12 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'do',
 ])
 
+const CONTROL_HEADER_KEYWORDS = new Set([
+  'if',
+  'while',
+  'with',
+])
+
 const FOR_OF_NON_LHS_KEYWORDS = new Set([
   'let',
   'const',
@@ -58,7 +64,7 @@ interface MaskTsJsOptions {
 }
 
 interface ParenContext {
-  kind: 'for-head' | 'for-body' | 'other'
+  kind: 'for-head' | 'for-body' | 'control-head' | 'other'
   braceDepth: number
   bracketDepth: number
   templateDepth: number
@@ -312,6 +318,8 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
           prevKeyword = 'for'
         else if (word === 'await' && prevKeyword === 'for')
           prevKeyword = 'for'
+        else if (CONTROL_HEADER_KEYWORDS.has(word))
+          prevKeyword = word
         else
           prevKeyword = ''
       }
@@ -337,9 +345,15 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
       const topParen = parenContextStack[parenContextStack.length - 1]
       const inCurrentForHead = topParen?.kind === 'for-head'
         && templateExprBraceStack.length === topParen.templateDepth
+      let closedParen: ParenContext | undefined
       if (ch === '(') {
+        const parenKind: ParenContext['kind'] = prevKeyword === 'for'
+          ? 'for-head'
+          : CONTROL_HEADER_KEYWORDS.has(prevKeyword)
+            ? 'control-head'
+            : 'other'
         parenContextStack.push({
-          kind: prevKeyword === 'for' ? 'for-head' : 'other',
+          kind: parenKind,
           braceDepth: 0,
           bracketDepth: 0,
           templateDepth: templateExprBraceStack.length,
@@ -347,7 +361,7 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         prevTokenKind = 'other'
       }
       else if (ch === ')') {
-        parenContextStack.pop()
+        closedParen = parenContextStack.pop()
         prevTokenKind = 'lhs-end'
       }
       else if (ch === '[') {
@@ -384,7 +398,9 @@ function maskTsJsSource(source: string, options: MaskTsJsOptions): string {
         prevNonWsChar = next
         continue
       }
-      canStartRegex = REGEX_PRECEDING_PUNCTUATION.has(ch) || ch === '/'
+      const closedControlHeader = ch === ')'
+        && (closedParen?.kind === 'control-head' || closedParen?.kind === 'for-head' || closedParen?.kind === 'for-body')
+      canStartRegex = closedControlHeader || REGEX_PRECEDING_PUNCTUATION.has(ch) || ch === '/'
       prevNonWsChar = ch
     }
     i += 1

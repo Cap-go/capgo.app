@@ -2,6 +2,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tryParse, tryParseRange } from '@std/semver'
+import { DOMParser } from '@xmldom/xmldom'
 import type {
   CapacitorConfigKind,
   DetectedAppflowProject,
@@ -658,11 +659,79 @@ export function stripXmlComments(xml: string): string {
   }
 }
 
+const XML_PREDEFINED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: '\'',
+}
+
+function decodeXmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos);/gi, (match, entity: string) => {
+    if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      const codePoint = Number.parseInt(entity.slice(2), 16)
+      return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10FFFF
+        ? String.fromCodePoint(codePoint)
+        : match
+    }
+    if (entity.startsWith('#')) {
+      const codePoint = Number.parseInt(entity.slice(1), 10)
+      return Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10FFFF
+        ? String.fromCodePoint(codePoint)
+        : match
+    }
+    return XML_PREDEFINED_ENTITIES[entity.toLowerCase()] ?? match
+  })
+}
+
 function parseCordovaConfigXml(xml: string): { widgetId?: string, variables: Record<string, string> } {
   const variables: Record<string, string> = {}
+
+  try {
+    let hadFatalError = false
+    const doc = new DOMParser({
+      onError: (level) => {
+        if (level === 'fatalError')
+          hadFatalError = true
+      },
+    }).parseFromString(xml, 'text/xml')
+
+    const root = doc.documentElement
+    if (!hadFatalError && root) {
+      const widgetId = root.nodeName.toLowerCase() === 'widget'
+        ? (root.getAttribute('id')?.trim() || undefined)
+        : undefined
+
+      const allElements = doc.getElementsByTagName('*')
+      for (let i = 0; i < allElements.length; i++) {
+        const el = allElements[i]
+        if (el.nodeName.toLowerCase() !== 'plugin')
+          continue
+        if (el.getAttribute('name')?.trim().toLowerCase() !== 'cordova-plugin-ionic')
+          continue
+        const pluginChildren = el.getElementsByTagName('*')
+        for (let j = 0; j < pluginChildren.length; j++) {
+          const child = pluginChildren[j]
+          if (child.nodeName.toLowerCase() !== 'variable')
+            continue
+          const key = child.getAttribute('name')?.trim()
+          const value = child.getAttribute('value')?.trim() ?? ''
+          if (key && !(key in variables))
+            variables[key] = value
+        }
+      }
+
+      return { widgetId, variables }
+    }
+  }
+  catch {
+    // Fall back to comment-stripped regex parsing for malformed XML files.
+  }
+
   const activeXml = stripXmlComments(xml)
   const widgetMatch = /<widget\b[^>]*\bid\s*=\s*["']([^"']+)["']/i.exec(activeXml)
-  const widgetId = widgetMatch?.[1]?.trim()
+  const widgetId = widgetMatch?.[1] ? decodeXmlEntities(widgetMatch[1]).trim() : undefined
 
   const pluginMatch = /<plugin\b[^>]*\bname\s*=\s*["']cordova-plugin-ionic["'][^>]*>([\s\S]*?)<\/plugin>/i.exec(activeXml)
   if (pluginMatch) {
@@ -670,8 +739,8 @@ function parseCordovaConfigXml(xml: string): { widgetId?: string, variables: Rec
     const varRegex = /<variable\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*\bvalue\s*=\s*["']([^"']*)["'][^>]*\/?>/gi
     let match = varRegex.exec(block)
     while (match) {
-      const key = match[1].trim()
-      const value = match[2].trim()
+      const key = decodeXmlEntities(match[1]).trim()
+      const value = decodeXmlEntities(match[2]).trim()
       if (key)
         variables[key] = value
       match = varRegex.exec(block)
@@ -679,8 +748,8 @@ function parseCordovaConfigXml(xml: string): { widgetId?: string, variables: Rec
     const reverseRegex = /<variable\b[^>]*\bvalue\s*=\s*["']([^"']*)["'][^>]*\bname\s*=\s*["']([^"']+)["'][^>]*\/?>/gi
     match = reverseRegex.exec(block)
     while (match) {
-      const value = match[1].trim()
-      const key = match[2].trim()
+      const value = decodeXmlEntities(match[1]).trim()
+      const key = decodeXmlEntities(match[2]).trim()
       if (key && !(key in variables))
         variables[key] = value
       match = reverseRegex.exec(block)
