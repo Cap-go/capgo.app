@@ -645,7 +645,7 @@ function isJwtLike(token: string): boolean {
   return parts.length === 3 && parts.every(part => part.length > 0)
 }
 
-function resolveAuthHeaders(c: Context) {
+function resolveAuthHeaders(c: Context, preferApiKey = false) {
   let jwt = readAuthorizationHeader(c)
   let capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key')
 
@@ -655,7 +655,7 @@ function resolveAuthHeaders(c: Context) {
     jwt = undefined
   }
 
-  return { jwt, capgkey }
+  return { jwt: capgkey && preferApiKey ? undefined : jwt, capgkey }
 }
 
 function resolveKeyHeaders(c: Context) {
@@ -873,8 +873,7 @@ async function foundJWT(c: Context, jwt: string) {
 export function middlewareAuth(options: { preferApiKey?: boolean } = {}) {
   return honoFactory.createMiddleware(async (c, next) => {
     setFailedAuthRateLimitPolicyHeader(c)
-    const { jwt, capgkey } = resolveAuthHeaders(c)
-    const jwtToken = capgkey && options.preferApiKey ? undefined : jwt
+    const { jwt: jwtToken, capgkey } = resolveAuthHeaders(c, options.preferApiKey)
 
     // JWT-shaped tokens are checked against the IP limit only if verification fails.
     // The MCP entry point already checked the IP for internally verified keys.
