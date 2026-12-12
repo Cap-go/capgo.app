@@ -109,6 +109,9 @@ export async function isDirectOfferUser(c: Context, admin: DirectOfferAdminClien
  * rethrown so callers fail (and retry) instead of persisting a trial for a
  * direct-offer user.
  */
-export async function resolveNewOrgTrialEnd(c: Context, admin: DirectOfferAdminClient, creatorId: string | null | undefined): Promise<Date> {
-  return computeNewOrgTrialEnd(await isDirectOfferUser(c, admin, creatorId), new Date(), newOrgTrialDays(c))
+export async function resolveNewOrgTrialEnd(c: Context, admin: DirectOfferAdminClient, creatorId: string | null | undefined, orgCreatedAt?: string | null): Promise<Date> {
+  const cardRequired = await isDirectOfferUser(c, admin, creatorId)
+  // Deferred provisioning must keep zero-length trials anchored to signup.
+  const start = cardRequired && orgCreatedAt ? new Date(orgCreatedAt) : new Date()
+  return computeNewOrgTrialEnd(cardRequired, start, newOrgTrialDays(c))
 }
