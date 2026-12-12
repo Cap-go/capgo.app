@@ -65,6 +65,16 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
     const name = node.arguments[0]
     return name && ts.isStringLiteralLike(name) ? ['"' + name.text.replaceAll('"', '""') + '"'] : []
   }
+  // One element of a mapped list is enough to check its SQL shape.
+  if (ts.isCallExpression(node) && node.expression.getText() === 'sql.join') {
+    const list = node.arguments[0]
+    if (list && ts.isCallExpression(list) && ts.isPropertyAccessExpression(list.expression) && list.expression.name.text === 'map') {
+      const mapper = list.arguments[0]
+      if (mapper && ts.isArrowFunction(mapper) && ts.isTaggedTemplateExpression(mapper.body))
+        return variants(mapper.body, true, constants)
+    }
+    return []
+  }
   if (!ts.isTemplateExpression(node))
     return ts.isStringLiteralLike(node) ? [node.text] : []
 
