@@ -22,10 +22,11 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { readRelocatableConfig, writeWranglerConfig } from './lib/cloudflare-config.ts'
 
 interface PackageBytes {
   [key: string]: number
@@ -167,16 +168,16 @@ function classifyPath(path: string): string {
   return `other:${path.replace(/^.*\//, '')}`
 }
 
-function buildPluginBundle(outDir: string): BundleReport {
-  mkdirSync(outDir, { recursive: true })
+async function buildPluginBundle(outDir: string): Promise<BundleReport> {
+  // Wrangler is the only one to write a metafile.
+  const configPath = writeWranglerConfig(outDir, await readRelocatableConfig('plugin', 'alpha'))
   const metaPath = join(outDir, 'metafile.json')
   const stdout = run([
     'bunx',
     'wrangler',
     'deploy',
     '--config',
-    'cloudflare_workers/plugin/wrangler.jsonc',
-    '--env=local',
+    configPath,
     '--dry-run',
     '--minify',
     `--outdir=${outDir}`,
@@ -478,11 +479,11 @@ function compareReports(baseline: BenchReport, current: BenchReport) {
   }
 }
 
-function main() {
+async function main() {
   const args = parseArgs(process.argv.slice(2))
   const outDir = args.outDir || join(tmpdir(), `capgo-plugin-bench-${Date.now()}`)
   console.log(`Building plugin worker into ${outDir} ...`)
-  const bundle = buildPluginBundle(outDir)
+  const bundle = await buildPluginBundle(outDir)
   const importCosts = HEAVY_IMPORTS.map(measureImport)
   const microBenches = runMicroBenches()
   const report: BenchReport = {
@@ -508,5 +509,5 @@ function main() {
   }
 }
 
-main()
+await main()
 

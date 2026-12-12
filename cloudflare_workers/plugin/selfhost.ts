@@ -1,4 +1,4 @@
-// Plugin Worker entry for self-hosted workerd (`env.selfhost` in wrangler.jsonc). Capgo Cloud
+// Plugin Worker entry for self-hosted workerd (mode `selfhost` in cloudflare.config.ts). Capgo Cloud
 // deploys index.ts and never loads this file.
 // - Self-host has no Analytics Engine, so device, version, bandwidth and log stats go to Postgres
 //   through the same writers the Supabase runtime registers (index.ts never imports them:

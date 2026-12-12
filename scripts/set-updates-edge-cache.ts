@@ -14,7 +14,7 @@
  *   bun run updates-edge-cache:set 10% preprod
  *   bun run updates-edge-cache:set off --dry-run
  *
- * Envs come from cloudflare_workers/plugin/wrangler.jsonc.
+ * Envs are the modes of cloudflare_workers/plugin/cloudflare.config.ts.
  *
  * The snippet edge answers switch (SNIPPET_EDGE_ANSWER, see
  * plugin_runtime/utils/snippetEdgeAnswer.ts) takes the same values:
@@ -47,7 +47,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import process from 'node:process'
 import { parse as parseEnv } from 'dotenv'
-import { parseJsonc, WRANGLER_PATH as WRANGLER_CONFIG } from './generate-plugin-route-hosts.ts'
+import { readWorkerConfig, workerModes } from './lib/cloudflare-config.ts'
 
 const SECRET_NAMES = ['UPDATES_EDGE_CACHE', 'SNIPPET_EDGE_ANSWER', 'SNIPPET_EDGE_CHANNEL_SELF', 'PLUGIN_STATE_KV', 'PLUGIN_STATE_TIMING'] as const
 /** Secrets whose change also purges the stored snippet answers (they only stop new fills). */
@@ -80,10 +80,6 @@ export function normalizeEdgeCacheValue(raw: string): string | null {
   if (bps === 10_000)
     return 'on'
   return `${bps / 100}%`
-}
-
-export function pluginEnvs(config: unknown) {
-  return Object.keys((config as { env?: Record<string, unknown> }).env ?? {})
 }
 
 export function resolveTargetEnvs(requested: string[], available: string[], secret: typeof SECRET_NAMES[number] = 'UPDATES_EDGE_CACHE') {
@@ -161,7 +157,7 @@ async function main() {
     process.exit(1)
   }
 
-  const envs = resolveTargetEnvs(requestedEnvs, pluginEnvs(parseJsonc(readFileSync(WRANGLER_CONFIG, 'utf8'))), SECRET_NAME)
+  const envs = resolveTargetEnvs(requestedEnvs, await workerModes('plugin'), SECRET_NAME)
   console.log(`${SECRET_NAME}=${value} -> ${envs.join(', ')}${dryRun ? ' (dry run)' : ''}`)
   if (dryRun) {
     if (SNIPPET_SECRETS.includes(SECRET_NAME))
@@ -171,8 +167,11 @@ async function main() {
 
   const failed: string[] = []
   for (const env of envs) {
+    const { name } = await readWorkerConfig('plugin', env)
+    if (!name)
+      throw new Error(`The plugin worker has no name in mode ${env}`)
     // The value goes through stdin, as with an interactive `wrangler secret put`.
-    const child = spawnSync('bunx', ['wrangler', 'secret', 'put', SECRET_NAME, '--config', WRANGLER_CONFIG, '--env', env], {
+    const child = spawnSync('bunx', ['wrangler', 'secret', 'put', SECRET_NAME, '--name', name], {
       input: value,
       stdio: ['pipe', 'inherit', 'inherit'],
     })

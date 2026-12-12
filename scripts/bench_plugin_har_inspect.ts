@@ -2,7 +2,7 @@
 /**
  * HAR + CPU inspection for plugin endpoints using real test payloads.
  *
- * Builds the Cloudflare plugin worker (wrangler dry-run), boots ONE Miniflare
+ * Builds the Cloudflare plugin worker (scripts/cloudflare.ts), boots ONE Miniflare
  * isolate, replays /ok + /updates + /stats + /channel_self bodies shaped like
  * tests/test-utils getBaseData(), captures:
  * - HAR 1.2 entries (timings / sizes / status)
@@ -14,12 +14,12 @@
  *   bun scripts/bench_plugin_har_inspect.ts --har scripts/bench/plugin_endpoints.har
  */
 
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { Miniflare } from 'miniflare'
+import { buildPluginBundle } from './lib/plugin-worker-bundle.ts'
 
 const ROOT = resolve(import.meta.dirname, '..')
 
@@ -98,28 +98,11 @@ function withMutedConsole<T>(enabled: boolean, fn: () => Promise<T>): Promise<T>
 
 function buildPlugin(outDir: string) {
   mkdirSync(outDir, { recursive: true })
-  const result = spawnSync('bunx', [
-    'wrangler',
-    'deploy',
-    '--config',
-    'cloudflare_workers/plugin/wrangler.jsonc',
-    '--env=local',
-    '--dry-run',
-    '--minify',
-    `--outdir=${outDir}`,
-  ], {
-    cwd: ROOT,
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-  })
-  if (result.status !== 0)
-    throw new Error(`wrangler dry-run failed:\n${result.stdout}\n${result.stderr}`)
-  const uploadMatch = result.stdout.match(/Total Upload:\s*([\d.]+)\s*KiB\s*\/\s*gzip:\s*([\d.]+)\s*KiB/)
-  return {
-    uploadKiB: uploadMatch ? Number.parseFloat(uploadMatch[1]) : null,
-    gzipKiB: uploadMatch ? Number.parseFloat(uploadMatch[2]) : null,
-    scriptPath: join(outDir, 'index.js'),
-  }
+  const { scriptPath, uploadBytes, gzipBytes } = buildPluginBundle()
+  // Keep a copy: the next build replaces the output folder.
+  const copy = join(outDir, 'index.js')
+  copyFileSync(scriptPath, copy)
+  return { uploadKiB: uploadBytes / 1024, gzipKiB: gzipBytes / 1024, scriptPath: copy }
 }
 
 function createMiniflare(scriptPath: string) {

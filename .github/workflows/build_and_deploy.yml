@@ -471,6 +471,9 @@ jobs:
           ref: ${{ needs.changes.outputs.deploy_sha }}
           # Only the target commit: a full blobless history cost a few seconds per job.
           fetch-depth: 1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - name: Setup bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -493,7 +496,7 @@ jobs:
             echo "::error::BOAT_API_KEY is not set; the cloud terminal cannot start sandboxes without it."
             exit 1
           fi
-          printf '%s' "$BOAT_API_KEY" | bunx wrangler secret put BOAT_API_KEY --config cloudflare_workers/terminal/wrangler.jsonc --env prod
+          printf '%s' "$BOAT_API_KEY" | bunx wrangler secret put BOAT_API_KEY --name capgo_terminal-prod
       - name: Deploy CF Worker Terminal
         run: bun run deploy:cloudflare:terminal:prod
         env:
@@ -595,6 +598,9 @@ jobs:
           ref: ${{ needs.changes.outputs.deploy_sha }}
           # Only the target commit: a full blobless history cost a few seconds per job.
           fetch-depth: 1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - name: Setup bun
         uses: oven-sh/setup-bun@v2
         with:

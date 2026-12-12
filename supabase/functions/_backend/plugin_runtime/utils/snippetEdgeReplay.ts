@@ -1047,7 +1047,7 @@ export interface SnippetEdgeStatsEnv {
 export const SNIPPET_EDGE_STATS_CONSUME_PATH = '/snippet_edge_stats/consume'
 export const SNIPPET_EDGE_FILES_QUEUE = 'capgo-snippet-edge-stats-files'
 export const SNIPPET_EDGE_REPLAY_QUEUE = 'capgo-snippet-edge-stats-replay'
-/** Cloudflare Queues delivers 1 initial attempt + max_retries retries (wrangler.jsonc: files=3, replay=2). */
+/** Cloudflare Queues delivers 1 initial attempt + max_retries retries (cloudflare.config.ts: files=3, replay=2). */
 export const SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS = 4
 export const SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS = 3
 

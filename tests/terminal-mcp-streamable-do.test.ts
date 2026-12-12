@@ -1,7 +1,7 @@
 /**
  * agents@0.34.0 McpAgent.serve streamable handler against a real Miniflare DO.
- * Worker is built with wrangler.miniflare.jsonc (no container image). Sandbox I/O
- * is not exercised on tools/list after init() tool registration.
+ * Worker is built with the `miniflare` mode of its cloudflare.config.ts (no container image).
+ * Sandbox I/O is not exercised on tools/list after init() tool registration.
  *
  * Runs in the Cloudflare Workers vitest shard, not the fast `tests/*.unit.test.ts` job.
  */
@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path'
 import { createTestHarness, type TestHarness } from 'wrangler'
 import type { ExecutionContext } from '@cloudflare/workers-types'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { readRelocatableConfig, writeWranglerConfig } from '../scripts/lib/cloudflare-config.ts'
 import { buildSessionKey } from '../cloudflare_workers/terminal/lib/security.ts'
 
 const noopExecutionContext = {
@@ -47,6 +48,7 @@ async function readSseJson(response: Response): Promise<{ sessionId: string | nu
 describe('terminal mcp agents.serve durable object', () => {
   let server: TestHarness
   let prebuiltDir: string
+  let configDir: string
   let terminalModules: {
     handleTerminalMcpRequest: typeof import('../cloudflare_workers/terminal/lib/mcp_serve.ts').handleTerminalMcpRequest
     getAgentByName: typeof import('../cloudflare_workers/terminal/lib/agent_routing.ts').getAgentByName
@@ -83,9 +85,11 @@ describe('terminal mcp agents.serve durable object', () => {
     }
 
     prebuiltDir = mkdtempSync(join(tmpdir(), 'capgo-terminal-mcp-do-'))
+    configDir = mkdtempSync(join(tmpdir(), 'capgo-terminal-mcp-config-'))
+    const configPath = writeWranglerConfig(configDir, await readRelocatableConfig('terminal', 'miniflare'))
     const build = spawnSync('bunx', [
       'wrangler', 'deploy',
-      '--config', 'cloudflare_workers/terminal/wrangler.miniflare.jsonc',
+      '--config', configPath,
       '--dry-run',
       `--outdir=${prebuiltDir}`,
     ], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
@@ -94,7 +98,7 @@ describe('terminal mcp agents.serve durable object', () => {
 
     server = createTestHarness({
       workers: [{
-        configPath: join(ROOT, 'cloudflare_workers/terminal/wrangler.miniflare.jsonc'),
+        configPath,
         prebuiltWorkerDir: prebuiltDir,
       }],
     })
@@ -104,8 +108,10 @@ describe('terminal mcp agents.serve durable object', () => {
 
   afterAll(async () => {
     await server?.close()
-    if (prebuiltDir)
-      rmSync(prebuiltDir, { recursive: true, force: true })
+    for (const dir of [prebuiltDir, configDir]) {
+      if (dir)
+        rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('streamable MCP: init, tools/list, tool refused after end, DELETE pins session id', async () => {

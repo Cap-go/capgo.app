@@ -283,7 +283,7 @@ max_frequency = "5s"
 # verify_enabled = true
 
 # Passkey sign-in (/auth/v1/passkeys/*) for the local console. Production sets the
-# same on our GoTrue (cloudflare_workers/gotrue/wrangler.jsonc) with RP ID capgo.app.
+# same on our GoTrue (cloudflare_workers/gotrue/cloudflare.config.ts) with RP ID capgo.app.
 [auth.passkey]
 enabled = true
 

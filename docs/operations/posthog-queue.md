@@ -72,7 +72,7 @@ feature flag, hold queue, generic analytics ingress, or Supabase fallback.
    read/verification phase is needed. This fails if resources, retention, or the
    DLQ consumer differ and never creates/updates resources.
 4. Deploy with `bun run deploy:cloudflare:api:prod`. This command **also runs the
-   provisioning/verification gate and stops on failure before Wrangler deploy**.
+   provisioning/verification gate and stops on failure before the Worker deploy**.
    CI invokes this same guarded command. Do not bypass it with a direct Wrangler
    deployment. Deployment attaches the main consumer and switches the producer
    immediately. Keep current `POSTHOG_API_KEY` and `POSTHOG_API_HOST` Worker

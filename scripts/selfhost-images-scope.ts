@@ -51,7 +51,7 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
       /^selfhost\/capgo-workers\//,
       /^selfhost\/r2-shim\/src\//,
       /^scripts\/selfhost\//,
-      /^scripts\/generate-plugin-route-hosts\.ts$/,
+      /^scripts\/(cloudflare|lib\/cloudflare-config)\.ts$/,
       // The smoke test prepares its database like capgo-setup, then loads the seed.
       ...setupMatchers.slice(1),
       /^supabase\/seed\.sql$/,

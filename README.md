@@ -153,7 +153,7 @@ If you're self-hosting, the key pieces live in a few top-level directories:
   - `supabase/seed.sql` - Local seed data for tests/dev
 - `supabase/schemas/prod.sql` - Production schema dump (reference only)
 - `cloudflare_workers/` - **Required** Cloudflare Workers: `api/`, `plugin/`,
-  `files/` (entry points and `wrangler.jsonc` deploy config)
+  `files/` (entry points and `cloudflare.config.ts` deploy config)
   - `cloudflare_workers/snippet/` - Geo routing for replicas ([automatic deployment of all snippets](docs/snippets-deployment.md))
   - Worker entry points and deploy config live here
 - `src/` - Frontend Vue 3 web console (Vite + Tailwind + DaisyUI)
@@ -530,11 +530,12 @@ https://supabase.com/docs/reference/cli/supabase-seed-buckets
 ### Deploy the Cloudflare Workers (API, plugin, files)
 
 Every endpoint runs on three workers configured in
-`cloudflare_workers/{api,plugin,files}/wrangler.jsonc`. Add your own
-environment to each one, upload its secrets with `wrangler secret bulk` (the
-same values as `supabase/functions/.env`, plus
-`CLOUDFLARE_FUNCTION_URL` and `FILES_PUBLIC_URL`), and deploy with
-`bunx wrangler deploy -c cloudflare_workers/<worker>/wrangler.jsonc --env <env>`.
+`cloudflare_workers/{api,plugin,files}/cloudflare.config.ts`. Add your own mode
+(an entry of `modes`) to each one, deploy it with
+`bun scripts/cloudflare.ts deploy <worker> <mode>`, and upload its secrets with
+`bunx wrangler secret bulk <env file> --name <worker name>` (the same values as
+`supabase/functions/.env`, plus `CLOUDFLARE_FUNCTION_URL` and
+`FILES_PUBLIC_URL`). Add `--dry-run` to check a deploy without uploading it.
 Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 `BENTO_SECRET_KEY`, `BENTO_SITE_UUID` in the API worker secrets).
 
