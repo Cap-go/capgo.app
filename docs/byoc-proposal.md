@@ -27,10 +27,10 @@ In BYOC the customer does three things: grant access to an AWS account, point a 
 
 1. **Connect, free.** One command links an existing install to the Capgo console, on any host. It shows the installed version, missing security fixes, health and the age of the last backup, and sends an alert when something is wrong. It only reports; it cannot change the install.
 2. **See the offer when it matters.** When an install is behind on security fixes, has no recent backup or is running out of disk, the alert offers "Let Capgo manage this" next to the steps to fix it yourself. The offer also appears at the end of setup and in the self-hosting docs. It can be dismissed for good.
-3. **Move, keeping the domain.** We create the BYOC install and copy [everything the install stores](#what-a-move-or-a-restore-must-cover) while the old server keeps running. Then we stop writes on the old server, copy what changed, compare every store, and switch the domain. From that point the old server only forwards requests to the new one, so a device or CLI with an old DNS answer cannot write to the wrong place. It is kept until the customer confirms. Shipped apps call the customer's own domain, so apps that already use a bundle encryption key need no new release. Apps without one need a release first (see [Security rules](#security-rules)).
+3. **Move, keeping the domain.** We create the BYOC install and copy [everything the install stores](#what-a-move-or-a-restore-must-cover) while the old server keeps running. Then we stop writes on the old server, copy what changed, compare every store, and ask the customer to point the domain at the new install, the one DNS change we cannot make for them. From that point the old server only forwards requests to the new one, so a device or CLI with an old DNS answer cannot write to the wrong place. It is kept until the customer confirms. Shipped apps call the customer's own domain, so apps that already use a bundle encryption key need no new release. Apps without one need a release first (see [Security rules](#security-rules)).
 4. **Pay.** The managed service starts with a trial, then a monthly price.
 
-The same move could end in Capgo Cloud for teams that decide they no longer need their own account, using [custom domains](custom-domains.md), an Enterprise feature today.
+The same move could end in Capgo Cloud for teams that decide they no longer need their own account, using [custom domains](custom-domains.md), an Enterprise feature today. Those serve only [a few update paths](snippets-deployment.md#custom-domain-routing), such as `/updates`, while self-host also answers on `/api/updates` and `/functions/v1/updates`. Apps set up with those longer paths would need Cloud to accept them first.
 
 **Leaving is as easy as joining.** A customer who cancels keeps a normal, working self-host install with all its data. That promise is what makes an open source user willing to try it, so it must be tested like any other feature.
 
@@ -58,7 +58,7 @@ flowchart LR
   cloud -->|"limited AWS role: replace server, grow disk, restore"| customer
 ```
 
-- **The operator** handles daily work from inside: upgrades, restarts, backups, health and diagnostics. It only connects out to us and only runs a fixed list of actions.
+- **The operator** handles daily work from inside: upgrades, restarts, backups, health and diagnostics. It only connects out to us and only runs a fixed list of actions. The one exception is a support session the customer has allowed (see [Security rules](#security-rules)).
 - **A limited AWS role** handles the infrastructure from outside: create the install, replace a dead server, grow a disk or machine, and restore a backup. The customer creates it from a template we publish and can delete it at any moment.
 
 We ask for an AWS account used only for Capgo, inside the customer's own organization. The role then cannot reach their other systems, and the bill is easy to read.
@@ -89,10 +89,11 @@ An install stores more than its database. A move and a restore use this same lis
 
 Full management gives us real power over an install that can push code to the customer's users. A first draft of this proposal avoided that by taking no access at all, which also meant we could not manage it. These rules are the replacement, and they are requirements:
 
-- **The AWS role is narrow.** Only the Capgo account, only the resources we created, no right to create users or widen its own permissions, short-lived credentials, and every use recorded in the customer's own AWS log.
+- **The AWS role is narrow.** Only the Capgo control plane can use it, with an ID unique to each customer so that one customer cannot trick us into acting on another's account. It covers only the AWS account used for Capgo, only the resources we created, no right to create users or widen its own permissions, short-lived credentials, and every use recorded in the customer's own AWS log.
+- **The role cannot destroy the way back.** It can replace servers and restore backups, but it cannot delete backups or old bundle versions, or shorten how long they are kept. Expired ones are removed by rules in the customer's account.
 - **Customer data stays in the account.** The role gets no direct permission to read the buckets or the database, and backups are restored there, never copied to ours. We must also be honest about the limit: whoever can replace the server could, with effort, reach its data. The narrow role and the customer's log make misuse hard and visible, not impossible.
 - **Support sessions are the exception, and visible.** They are opened by a named engineer for a stated reason, through the operator's outbound connection, expire on their own, and leave a recording the customer can read. The customer chooses between approving each one and allowing them in advance.
-- **A breach of Capgo must not ship code to devices.** Managed installs use [end-to-end encrypted bundles](customer-key-custody.md) with a key only the customer holds. Before launch we must prove that devices refuse a bundle not made with that key. Our own releases are signed with a key kept apart from the control plane.
+- **A breach of Capgo must not ship code to devices.** Managed installs use [end-to-end encrypted bundles](customer-key-custody.md) with a key only the customer holds. Before launch we must prove that devices refuse a bundle not made with that key. This stops forged bundles, not every attack: a breached install could still offer an older bundle the customer really made, or hold back updates. Phase 2 must decide whether to add protection against old bundles. Our own releases are signed with a key kept apart from the control plane.
 - **No key, no move.** The key is built into the app, so an app shipped without one cannot check who made a bundle. Such an app must first ship a store release that contains the key; until then it stays on self-host. App versions without the key cannot open encrypted bundles either, so the move plan must say how users who have not updated are handled. The move tool checks this before it starts.
 - **Little leaves the account.** Check-ins carry the install ID, version, health, queue depth, disk use, backup age and a monthly active device count. They never carry app IDs, device IDs, emails, bundle names or logs.
 - **The customer can stop us at once.** Deleting the role and removing the operator ends all access. The install keeps serving updates, also if Capgo is unreachable.
@@ -111,7 +112,7 @@ Already there: [`selfhost/compose.yml`](../selfhost/compose.yml) runs the produc
 | Backups | The customer's job | Backup of [every store](#what-a-move-or-a-restore-must-cover), and full restores tested on a schedule |
 | Moving an install | Nothing | Copy of every store to a new install, with writes stopped for the final sync, forwarding from the old server, and a key check per app; tested both ways |
 | Bucket names | Fixed to `capgo` and `capgo-plugin-state-pointers` | Configurable: S3 bucket names are normally shared across all AWS accounts |
-| S3 credentials | Static keys only; the [R2 shim](../selfhost/r2-shim/README.md) has no session-token setting | Support for the machine's IAM role |
+| S3 credentials | Static keys only, with no session token, in both the [R2 shim](../selfhost/r2-shim/README.md) and the API code that signs S3 links ([`s3.ts`](../supabase/functions/_backend/utils/s3.ts)) | Support for the machine's IAM role in both, including signed links that expire with the temporary credentials |
 | Real S3 | Shim tested on RustFS, SeaweedFS, MinIO and Garage | Run the same conformance suite on AWS S3 |
 | SAML | Enabled for Cloud's GoTrue, not configured in the compose stack | Enabled and tested |
 | Capacity | No published load figures | Requests per second and device count per machine size |
