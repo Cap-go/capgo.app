@@ -92,7 +92,7 @@ function toAppIdSegment(value: string, fallback: string): string {
 
   if (!cleaned || !REVERSE_DOMAIN_SEGMENT_RE.test(cleaned))
     return fallback
-  return cleaned
+  return /^\d/.test(cleaned) ? `app${cleaned}` : cleaned
 }
 
 function titleCaseRepoName(value: string): string {

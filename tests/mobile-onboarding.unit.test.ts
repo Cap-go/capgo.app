@@ -13,6 +13,8 @@ import {
 const mocks = vi.hoisted(() => ({
   invokeCapgoApi: vi.fn(),
   checkPermissions: vi.fn(),
+  appLookup: vi.fn(),
+  appFilter: vi.fn().mockReturnThis(),
   createOnboardingAppWithFallbackIds: vi.fn(),
   requestConsoleCaptchaFallbackEmail: vi.fn(),
   sendOnboardingEvent: vi.fn(),
@@ -67,7 +69,11 @@ vi.mock('~/services/capgoApi', () => ({
 
 vi.mock('~/services/console', () => ({
   PROD_API_URL: 'https://api.capgo.app',
-  useConsole: () => ({}),
+  useConsole: () => ({
+    from: () => ({
+      select: () => ({ eq: mocks.appFilter, maybeSingle: mocks.appLookup }),
+    }),
+  }),
 }))
 
 vi.mock('~/services/consoleApiHost', () => ({
@@ -140,6 +146,8 @@ describe('mobileOnboarding helpers', () => {
       appId: 'com.acmestudio.pocketnotes',
       repository: null,
     })
+    expect(deriveAppFromGithubOrName('42studio/123')?.appId).toBe('com.app42studio.app123')
+    expect(deriveAppFromGithubOrName('123 Notes', '42')?.appId).toBe('com.app42.app123notes')
     expect(deriveAppFromGithubOrName('   ')).toBeNull()
   })
 
@@ -204,6 +212,7 @@ describe('OnboardingMobilePathChoice component', () => {
     mainState.user.onboarding = {}
     orgState.organizations = []
     orgState.currentOrganization = null
+    mocks.appLookup.mockResolvedValue({ data: { app_id: 'com.acme.notes' }, error: null })
     mocks.checkPermissions.mockResolvedValue(true)
     mocks.replaceUserOnboardingWithRetry.mockImplementation(async (_uid, current, update) => ({
       status: 'persisted',
@@ -278,6 +287,24 @@ describe('OnboardingMobilePathChoice component', () => {
     open.click()
     await flush()
     expect(mocks.routerPush).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the saved app on errors and clears it when no longer owned by the workspace', async () => {
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_org_id: 'org-123', mobile_path_app_id: 'com.acme.notes' }
+    mocks.appLookup.mockResolvedValueOnce({ error: new Error('offline'), data: null })
+      .mockResolvedValueOnce({ error: null, data: null })
+    const container = mountComponent()
+    await flush()
+    expect(mocks.appFilter).toHaveBeenCalledWith('owner_org', 'org-123')
+    expect(mocks.appFilter).toHaveBeenCalledWith('app_id', 'com.acme.notes')
+    expect(mainState.user.onboarding.mobile_path_app_id).toBe('com.acme.notes')
+    const form = container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(mainState.user.onboarding.mobile_path_app_id).toBeNull()
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).toBeNull()
   })
 
   it('clears an unavailable workspace only after refresh and lets the user create a replacement', async () => {

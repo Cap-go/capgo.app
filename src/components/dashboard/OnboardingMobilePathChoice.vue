@@ -52,14 +52,14 @@ const organizationStore = useOrganizationStore()
 let savedState = readMobileOnboardingState(main.user?.onboarding)
 const selectableOrganizations = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)))
 
-const hasSavedApp = Boolean(
+const hasSavedOrganization = Boolean(
   savedState.appId
   && savedState.orgId
   && selectableOrganizations.value.some(org => org.gid === savedState.orgId),
 )
 
 const screen = ref<MobileScreen>(savedState.path === 'vibe_coded' && !savedState.completedAt ? 'vibe_coded' : 'choice')
-const vibeStep = ref<VibeStep>(hasSavedApp ? 'github' : 'workspace')
+const vibeStep = ref<VibeStep>('workspace')
 const scrollSection = ref<HTMLElement | null>(null)
 const isSending = ref(false)
 const isProvisioning = ref(false)
@@ -76,8 +76,8 @@ const customAppIdInput = ref('')
 const editingAppId = ref(false)
 const hasEditedOrgName = ref(false)
 const orgNameInput = ref('')
-const vibeOrgId = ref<string | null>(hasSavedApp ? savedState.orgId : null)
-const vibeAppId = ref<string | null>(hasSavedApp ? savedState.appId : null)
+const vibeOrgId = ref<string | null>(hasSavedOrganization ? savedState.orgId : null)
+const vibeAppId = ref<string | null>(null)
 const vibeAppName = ref<string | null>(savedState.appName)
 const vibeRepository = ref<string>(savedState.repository ?? '')
 const codeSyncStatus = ref<CodeSyncStatus | null>(null)
@@ -114,14 +114,8 @@ async function resolveReusableOrganization() {
   isCheckingOrgs.value = true
   try {
     lookupFailed.value = false
-    if (savedState.appId && savedState.orgId) {
-      if (!selectableOrganizations.value.some(org => org.gid === savedState.orgId))
-        throw new Error('Saved organization unavailable')
-      vibeOrgId.value = savedState.orgId
-      vibeAppId.value = savedState.appId
-      vibeStep.value = 'github'
+    if (savedState.appId && savedState.orgId && await restoreSavedApp(token))
       return
-    }
     const eligible = await findEligibleOrganization()
     if (!unmounted && token === orgCheckGeneration && !vibeAppId.value)
       vibeOrgId.value = eligible
@@ -138,11 +132,32 @@ async function resolveReusableOrganization() {
   }
 }
 
-async function clearUnavailableSelection() {
+async function restoreSavedApp(token: number) {
   const { appId, orgId } = savedState
-  if (!appId || !orgId || selectableOrganizations.value.some(org => org.gid === orgId))
-    return
+  if (!appId || !orgId || !selectableOrganizations.value.some(org => org.gid === orgId))
+    throw new Error('Saved organization unavailable')
 
+  const userId = main.user?.id
+  const { data, error } = await capgo.from('apps')
+    .select('app_id')
+    .eq('owner_org', orgId)
+    .eq('app_id', appId)
+    .maybeSingle()
+  if (unmounted || token !== orgCheckGeneration || main.user?.id !== userId)
+    return true
+  if (error)
+    throw error
+  if (!data) {
+    await clearUnavailableSelection(appId, orgId)
+    return false
+  }
+  vibeOrgId.value = orgId
+  vibeAppId.value = appId
+  vibeStep.value = 'github'
+  return true
+}
+
+async function clearUnavailableSelection(appId: string, orgId: string) {
   const saved = await rememberMobileOnboarding((current) => {
     const selection = readMobileOnboardingState(current)
     if (selection.orgId !== orgId || selection.appId !== appId)
@@ -173,7 +188,9 @@ async function refreshOrganizations() {
     if (unmounted || !userId || main.user?.id !== userId)
       return
     // Only a successful refresh distinguishes lost membership from a network failure.
-    await clearUnavailableSelection()
+    const { appId, orgId } = savedState
+    if (appId && orgId && !selectableOrganizations.value.some(org => org.gid === orgId))
+      await clearUnavailableSelection(appId, orgId)
     await resolveReusableOrganization()
   }
   catch {
@@ -187,7 +204,7 @@ async function refreshOrganizations() {
 }
 
 onMounted(() => {
-  if (screen.value === 'vibe_coded' && savedState.appId && !hasSavedApp)
+  if (screen.value === 'vibe_coded' && savedState.appId && !hasSavedOrganization)
     void refreshOrganizations()
   else
     void resolveReusableOrganization()
