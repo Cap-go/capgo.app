@@ -68,7 +68,7 @@ export async function activateTrialOnce(
   }
   catch (error) {
     const refusal = await getCapgoApiErrorName(error)
-    if (refusal === 'trial_price_changed' || refusal === 'billing_currency_quote_changed')
+    if (refusal === 'trial_price_changed' || refusal === 'billing_currency_quote_changed' || refusal === 'invalid_currency')
       return 'price_changed' as const
     if (refusal && ['missing_payment_method', 'invalid_trial_plan', 'trial_card_ineligible', 'not_authorized'].includes(refusal))
       return 'declined' as const

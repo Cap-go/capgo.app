@@ -1340,6 +1340,30 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     await expect(lookup()).resolves.toBe(false)
   })
 
+  it.each(['ee', 'us'] as const)('quotes the effective billing address before activating a new %s card', async (billingAccount) => {
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount, publishableKey: 'pk_test_1', stripe }
+    const c = cardTrialContext()
+    c.req.raw = { cf: { country: 'IN' } }
+    vi.mocked(stripe.customers.retrieve).mockResolvedValue({
+      id: 'cus_1', currency: 'inr', address: null,
+      invoice_settings: { default_payment_method: {
+        id: 'pm_new', type: 'card', card: { country: 'IN', exp_month: 12, exp_year: 2100 },
+        billing_details: { address: { country: 'US' } },
+      } },
+    } as any)
+    vi.mocked(stripe.prices.retrieve).mockResolvedValue({ currency: 'inr', unit_amount: 2000 } as any)
+    const regional = { p50: { price_m_id: 'discount', price_m_id_us: 'discount_us' } }
+    adminRows.override = sql => sql.includes('FROM public.plans')
+      ? [{ row: { ...planRow, regional_price_ids: regional } }]
+      : [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+    await expect(getTrialPriceTier(c, ctx)).resolves.toBe('p100')
+    const product = billingAccount === 'us' ? planRow.stripe_id_us : planRow.stripe_id
+    await expect(startTrialWithCard(c, ctx, 'org-1', {}, product, 'month', { currency: 'inr', amount: 1000 })).rejects.toThrow('latest price')
+    expect(stripe.prices.retrieve).toHaveBeenCalledWith(billingAccount === 'us' ? planRow.price_m_id_us : planRow.price_m_id, expect.anything())
+    expect(createSchedule).not.toHaveBeenCalled()
+  })
+
   it.each(['bank', 'expired default', 'expired attached'])('rejects a %s method before scheduling or granting access', async (kind) => {
     const { stripe, createSchedule } = cardTrialStripe('month')
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }

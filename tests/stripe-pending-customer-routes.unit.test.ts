@@ -189,6 +189,18 @@ describe('pending_ customer_id handling across private billing routes', () => {
     expect(mocks.scheduleAffonsoSignup).not.toHaveBeenCalled()
   })
 
+  it.each([undefined, 42, '   '])('rejects an invalid card trial product %j before provisioning', async (productId) => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+    const response = await stripeBillingApp.request('http://localhost/trial-plan/start-with-card', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID, currency: 'usd', amount: 1000, productId, affonsoReferral: 'example' }),
+    })
+    expect(await response.json()).toMatchObject({ error: 'invalid_trial_plan' })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.scheduleAffonsoSignup).not.toHaveBeenCalled()
+  })
+
   it('preserves the legacy start-now request without a quote', async () => {
     mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
     mocks.startTrialPlanNow.mockResolvedValue({ status: 'ok' })

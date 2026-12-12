@@ -70,7 +70,7 @@ it.each(['scheduled', 'pending', 'missing', 'unavailable'])('checks billing once
   expect(result).toEqual(status === 'scheduled' ? { plan, trialEndsAt: plan.startsAt } : null)
 })
 
-it.each(['trial_price_changed', 'billing_currency_quote_changed', 'missing_payment_method'])('preserves a definitive %s refusal', async (error) => {
+it.each(['trial_price_changed', 'billing_currency_quote_changed', 'invalid_currency', 'missing_payment_method'])('preserves a definitive %s refusal', async (error) => {
   const start = vi.fn().mockRejectedValue(new FunctionsHttpError(Response.json({ error }, { status: 400 })))
   const read = vi.fn()
   expect(await activateTrialOnce(start, read)).toBe(error === 'missing_payment_method' ? 'declined' : 'price_changed')

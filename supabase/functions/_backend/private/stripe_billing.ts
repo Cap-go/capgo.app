@@ -247,13 +247,16 @@ app.post('/trial-plan/start-with-card', middlewareAuth, async (c) => {
   if (typeof body.amount !== 'number' || !Number.isSafeInteger(body.amount) || body.amount <= 0)
     throw simpleError('invalid_trial_price', 'Confirm the trial plan price')
   const currency = trialCurrency(body.currency)
+  const productId = optionalString(body.productId)?.trim()
+  if (!productId)
+    throw simpleError('invalid_trial_plan', 'Choose a plan before starting your trial')
   const ctx = await provisionBillingContext(c, body.orgId!, existing)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialWithCard(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId), interval, { currency, amount: body.amount, standardPrice: body.standardPrice === true }))
+  }, productId, interval, { currency, amount: body.amount, standardPrice: body.standardPrice === true }))
 })
 
 // Start the trial plan today and charge the saved card instead of waiting for the trial end.
