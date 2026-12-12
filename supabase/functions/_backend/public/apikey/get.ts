@@ -80,7 +80,7 @@ app.get('/:id', middlewareAuth(), async (c) => {
 
   await ensureApiKeyManagementAllowed(c, auth, authApikey, 'cannot_get_apikey')
 
-  const id = c.req.param('id')
+  const id = c.req.param('id')?.trim() ?? ''
   if (!id) {
     throw simpleError('api_key_id_required', 'API key ID is required')
   }
@@ -91,8 +91,11 @@ app.get('/:id', middlewareAuth(), async (c) => {
   }
 
   const { data: fetchedApikey, error } = await selectOwnedApiKeyByIdentifier<ApiKeyPublicSelectRow>(c, auth, id, APIKEY_PUBLIC_COLUMNS)
-  if (error || !fetchedApikey) {
-    throw quickError(404, 'failed_to_get_apikey', 'Failed to get API key', { supabaseError: error })
+  if (error) {
+    throw quickError(500, 'failed_to_get_apikey', 'Failed to get API key', { supabaseError: error })
+  }
+  if (!fetchedApikey) {
+    throw quickError(404, 'failed_to_get_apikey', 'Failed to get API key')
   }
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, fetchedApikey.rbac_id ? await getApiKeyBindingOrgIds(c, fetchedApikey.rbac_id) : [], 'cannot_get_apikey')
   const [apikeyWithPermissions] = await withGlobalPermissions(c, [toApiKeyPublicRow(fetchedApikey)])
