@@ -275,17 +275,19 @@ describe('pooled PostgreSQL transaction access modes', () => {
 })
 
 describe('standalone PostgreSQL driver', () => {
-  it('keeps quoted claims intact and clears role and timeout settings on rollback', async () => {
+  it.each([true, false])('keeps quoted claims intact and clears role and timeouts on rollback (pipelined setup: %s)', async (pipelined) => {
     const pool = new Pool({ connectionString, max: 1 })
     const headers = { capgkey: "x'; SET LOCAL ROLE postgres; --\\☃" }
     try {
       const setup = consoleRoleSetupSql({ role: 'anon', headers })
       await expect(withPgTransaction(pool, async (client) => {
+        if (!pipelined)
+          await client.query(setup)
         const { rows } = await client.query(`SELECT current_user AS role, current_setting('request.headers')::json AS headers,
           current_setting('statement_timeout') AS timeout, current_setting('row_security') AS rls`)
         expect(rows[0]).toEqual({ role: 'anon', headers, timeout: '10s', rls: 'on' })
         throw new Error('abort test transaction')
-      }, { appendSql: setup })).rejects.toThrow('abort test transaction')
+      }, { appendSql: pipelined ? setup : undefined })).rejects.toThrow('abort test transaction')
       const { rows } = await pool.query(`SELECT current_user = session_user AS restored,
         nullif(current_setting('request.headers', true), '') AS headers, current_setting('statement_timeout') AS timeout`)
       expect(rows[0]).toEqual({ restored: true, headers: null, timeout: '0' })

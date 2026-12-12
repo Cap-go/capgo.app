@@ -32,6 +32,8 @@ function settings(config: ClientConfig): ConnectConfig {
   }
 }
 
+const consoleSetupPrefix = ['SELECT', '    pg_catalog.set_config('].join('\n')
+
 // Extended protocol accepts one statement per Parse. Only separate the fixed
 // transaction prologue and role suffix. Never split a literal containing claims.
 function setupStatements(text: string) {
@@ -59,7 +61,7 @@ function setupStatements(text: string) {
 
 export class Client extends EventEmitter {
   protected connection?: Connection
-  private config: ClientConfig
+  private readonly config: ClientConfig
   private pending = 0
   private ended = false
 
@@ -94,7 +96,7 @@ export class Client extends EventEmitter {
       throw new Error('PostgreSQL connection is not active')
     this.pending++
     try {
-      if (!values.length && (text.startsWith('BEGIN ') || /^SELECT\n    pg_catalog\.set_config\(/.test(text)) && text.includes(';')) {
+      if (!values.length && (text.startsWith('BEGIN ') || text.startsWith(consoleSetupPrefix)) && text.includes(';')) {
         const results = await Promise.allSettled(setupStatements(text).map(sql => connection.query(sql, [], { mode: 'object' })))
         for (const result of results) {
           if (result.status === 'rejected')
@@ -138,9 +140,9 @@ interface PoolOptions extends ClientConfig {
 }
 
 export class Pool extends EventEmitter {
-  private pool: ReturnType<typeof createPool>
-  private expiry = new WeakMap<Connection, number>()
-  private lifetime: number
+  private readonly pool: ReturnType<typeof createPool>
+  private readonly expiry = new WeakMap<Connection, number>()
+  private readonly lifetime: number
 
   constructor({ max, idleTimeoutMillis, maxLifetimeSeconds, ...config }: PoolOptions = {}) {
     super()
