@@ -6,9 +6,11 @@
  * An explicit --apikey is the caller's choice and goes to the resolved host.
  */
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const SAVED_KEY = 'capgo_00000000-0000-4000-8000-00000000aaaa'
 const EXPLICIT_KEY = 'capgo_00000000-0000-4000-8000-00000000bbbb'
@@ -232,6 +234,31 @@ await check('a local capacitor config that never settles is released by cancella
   finally {
     process.chdir(previousCwd)
     process.env.CAPGO_API_HOST = previousHost
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+await check('the deadline keeps the CLI process alive and reports a timeout on a stalled local config', async () => {
+  const project = mkdtempSync(join(tmpdir(), 'capgo-doc-feedback-deadline-'))
+  writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'stalled-config-deadline', private: true }))
+  writeFileSync(join(project, 'capacitor.config.js'), 'module.exports = () => new Promise(() => {})\n')
+  // Run under Node, which the published CLI uses: AbortSignal.timeout alone does not keep a Node
+  // process alive, so without a referenced deadline timer the child exits with no result.
+  const bundle = join(project, 'feedback.mjs')
+  const build = spawnSync(process.execPath, ['build', join(dirname(fileURLToPath(import.meta.url)), '../src/docs/feedback.ts'), '--target', 'node', '--format', 'esm', '--outfile', bundle], { encoding: 'utf8' })
+  assert.equal(build.status, 0, build.stderr)
+  const script = `const { postDocFeedbackApi } = await import(${JSON.stringify(pathToFileURL(bundle).href)})
+const result = await postDocFeedbackApi({ page: '/docs/cli', message: 'deadline test' }, undefined, 300)
+console.log(JSON.stringify(result.data))
+process.exitCode = result.ok ? 0 : 1`
+  try {
+    const env = { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' }
+    delete env.CAPGO_API_HOST
+    const child = spawnSync('node', ['--input-type=module', '-e', script], { cwd: project, env, encoding: 'utf8', timeout: 20000 })
+    assert.equal(child.status, 1, `exit ${child.status}, stdout: ${child.stdout}, stderr: ${child.stderr}`)
+    assert.match(child.stdout, /"error":"timeout"/)
+  }
+  finally {
     rmSync(project, { recursive: true, force: true })
   }
 })

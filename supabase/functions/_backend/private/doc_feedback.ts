@@ -8,7 +8,8 @@ import {
   isDocFeedbackRateLimited,
   submitAgentDocFeedback,
 } from '../utils/doc_agent_feedback.ts'
-import { BRES, parseBody, quickError, simpleError, simpleRateLimit, useCors } from '../utils/hono.ts'
+import { readBodyWithinBytes } from '../utils/body_limit.ts'
+import { BRES, quickError, simpleError, simpleRateLimit, useCors } from '../utils/hono.ts'
 import { setApiKeyAuthContext } from '../utils/hono_middleware.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { checkKey } from '../utils/supabase.ts'
@@ -18,6 +19,27 @@ export const app = new Hono<MiddlewareKeyVariables>()
 app.use('/', useCors)
 
 const DOC_PAGE_ERRORS = new Set(['invalid_doc_page', 'invalid_doc_page_host', 'invalid_doc_page_path'])
+
+/**
+ * The largest valid payload is about 8200 characters (page, message, context, versions, orgId).
+ * Even if every character were JSON escaped as \uXXXX (6 bytes) that stays under 64 KiB, so
+ * anything larger is refused before it is read in full or parsed.
+ */
+const DOC_FEEDBACK_MAX_BODY_BYTES = 64 * 1024
+
+async function readDocFeedbackBody(c: Context<MiddlewareKeyVariables>): Promise<unknown> {
+  // Read the original stream: a tee'd clone could not be cancelled early, and error reporters never
+  // copy this route's body anyway (isSecretBodyRoute).
+  const raw = await readBodyWithinBytes(c.req.raw, DOC_FEEDBACK_MAX_BODY_BYTES)
+  if (raw === null)
+    throw quickError(413, 'payload_too_large', `Doc feedback body must be at most ${DOC_FEEDBACK_MAX_BODY_BYTES} bytes.`, {}, undefined, { alert: false })
+  try {
+    return JSON.parse(raw)
+  }
+  catch (e) {
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body', { e })
+  }
+}
 
 async function resolveIdentity(c: Context<MiddlewareKeyVariables>, input: DocFeedbackInput): Promise<DocFeedbackSubmitIdentity> {
   const capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key') ?? undefined
@@ -37,7 +59,7 @@ async function resolveIdentity(c: Context<MiddlewareKeyVariables>, input: DocFee
 }
 
 app.post('/', async (c) => {
-  const parsed = docFeedbackInputSchema.safeParse(await parseBody(c))
+  const parsed = docFeedbackInputSchema.safeParse(await readDocFeedbackBody(c))
   if (!parsed.success)
     throw simpleError('invalid_body', 'Invalid doc feedback payload.', { issues: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message })) })
 

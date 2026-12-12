@@ -62,15 +62,19 @@ function isDocFeedbackAck(value: unknown): value is DocFeedbackAckPayload {
   return Boolean(value) && typeof value === 'object' && typeof (value as DocFeedbackAckPayload).id === 'string' && DOC_FEEDBACK_ID.test((value as DocFeedbackAckPayload).id)
 }
 
-export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelSignal?: AbortSignal): Promise<{ ok: boolean, data: DocFeedbackAckPayload | null, status: number }> {
+export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelSignal?: AbortSignal, timeoutMs = DOC_FEEDBACK_TIMEOUT_MS): Promise<{ ok: boolean, data: DocFeedbackAckPayload | null, status: number }> {
   const parsed = docFeedbackOptionsSchema.safeParse(options)
   if (!parsed.success) {
     const message = parsed.error.issues.map(issue => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ')
     return { ok: false, data: { id: '', error: 'invalid_input', message }, status: 400 }
   }
   const { apikey: explicitKey, apiHost, json: _json, ...payload } = parsed.data
-  const timeoutSignal = AbortSignal.timeout(DOC_FEEDBACK_TIMEOUT_MS)
-  const signal = cancelSignal ? anySignal([cancelSignal, timeoutSignal]) : timeoutSignal
+  // A referenced timer (not AbortSignal.timeout, which is unreferenced) keeps the CLI process
+  // alive until the deadline fires, even when nothing else is pending, such as a never settling
+  // capacitor.config.js export.
+  const timeoutController = new AbortController()
+  const deadline = setTimeout(() => timeoutController.abort(new DOMException('Doc feedback request timed out', 'TimeoutError')), timeoutMs)
+  const signal = cancelSignal ? anySignal([cancelSignal, timeoutController.signal]) : timeoutController.signal
   try {
     // Do not start the config lookup at all for a caller that already cancelled.
     signal.throwIfAborted()
@@ -120,10 +124,13 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelS
       data: {
         id: '',
         error: cancelled ? 'cancelled' : 'timeout',
-        message: cancelled ? 'Doc feedback request was cancelled.' : `Doc feedback request timed out after ${DOC_FEEDBACK_TIMEOUT_MS / 1000}s.`,
+        message: cancelled ? 'Doc feedback request was cancelled.' : `Doc feedback request timed out after ${timeoutMs / 1000}s.`,
       },
       status: 0,
     }
+  }
+  finally {
+    clearTimeout(deadline)
   }
 }
 

@@ -84,6 +84,38 @@ export function scrubDocFeedbackText(value: string): string {
     .replace(EMAIL_PATTERN, '[redacted-email]'))
 }
 
+/**
+ * End index (exclusive) of the JSON-like object or array starting at `start`, skipping brackets
+ * inside quoted strings. One linear pass. An unbalanced container runs to the end of the text,
+ * which redacts everything after the secret field rather than leaving part of it.
+ */
+function findContainerEnd(text: string, start: number): number {
+  let depth = 0
+  let quote: string | null = null
+  for (let i = start; i < text.length; i++) {
+    const char = text[i]
+    if (quote) {
+      if (char === '\\')
+        i++
+      else if (char === quote)
+        quote = null
+      continue
+    }
+    if (char === '"' || char === '\'') {
+      quote = char
+    }
+    else if (char === '{' || char === '[') {
+      depth++
+    }
+    else if (char === '}' || char === ']') {
+      depth--
+      if (depth === 0)
+        return i + 1
+    }
+  }
+  return text.length
+}
+
 function redactSecretAssignments(text: string): string {
   let output = ''
   let copiedUntil = 0
@@ -95,12 +127,21 @@ function redactSecretAssignments(text: string): string {
     if (!SECRET_FIELD_NAME.test(field))
       continue
     const valueStart = head.index + whole.length
-    ASSIGNMENT_VALUE.lastIndex = valueStart
-    const value = ASSIGNMENT_VALUE.exec(text)
-    if (!value)
-      continue
+    let valueEnd: number
+    if (text[valueStart] === '{' || text[valueStart] === '[') {
+      // A secret field holding an object or array (`"credentials": {...}`) is redacted whole,
+      // so nothing nested inside it survives.
+      valueEnd = findContainerEnd(text, valueStart)
+    }
+    else {
+      ASSIGNMENT_VALUE.lastIndex = valueStart
+      const value = ASSIGNMENT_VALUE.exec(text)
+      if (!value)
+        continue
+      valueEnd = valueStart + value[0].length
+    }
     output += `${text.slice(copiedUntil, head.index)}${quote}${field}${quote}: [redacted]`
-    copiedUntil = valueStart + value[0].length
+    copiedUntil = valueEnd
     ASSIGNMENT_HEAD.lastIndex = copiedUntil
   }
   return output + text.slice(copiedUntil)

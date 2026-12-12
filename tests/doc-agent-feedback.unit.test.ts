@@ -137,6 +137,24 @@ describe('doc agent feedback helpers', () => {
     expect(largeMs).toBeLessThan(500)
   })
 
+  it.concurrent.each([
+    ['object under a secret field', '{"credentials":{"password":"demo secret tail"}}', 'secret tail'],
+    ['array under a secret field', '{"tokens":["first-secret","second-secret"]}', 'second-secret'],
+    ['quoted bracket inside the secret object', '{"credentials":{"note":"}","password":"after-bracket"}}', 'after-bracket'],
+    ['unbalanced secret object', 'credentials: {"password":"open-ended-secret"', 'open-ended-secret'],
+  ])('redacts a whole %s', (_label, raw, secret) => {
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain(secret)
+    expect(scrubbed).toContain('[redacted]')
+  })
+
+  it.concurrent('scrubs nested secret containers in linear time', () => {
+    const message = '"token":{'.repeat(444)
+    const started = performance.now()
+    scrubDocFeedbackText(message)
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
   it.concurrent('still scrubs a secret assignment nested in a non secret field', () => {
     const scrubbed = scrubDocFeedbackText('config="password=example-secret-7" other=1')
     expect(scrubbed).not.toContain('example-secret-7')
@@ -417,6 +435,16 @@ describe('POST /private/docs/feedback identity and errors', () => {
     finally {
       recentRowCount = 0
     }
+  })
+
+  it('refuses bodies over the size limit with 413 before parsing or quota', async () => {
+    const quotaBefore = quotaCalls.length
+    const response = await post({ message: 'x'.repeat(70 * 1024) }, { 'cf-connecting-ip': '198.51.100.11' })
+    expect(response.status).toBe(413)
+    expect(quotaCalls.length).toBe(quotaBefore)
+    const fullSize = await post({ message: '\u0001'.repeat(4000), context: '\u0001'.repeat(2000) }, { 'cf-connecting-ip': '198.51.100.12' })
+    // The largest valid fields, fully JSON escaped, still fit under the limit (and only fail scrubbing or validation rules, not size).
+    expect(fullSize.status).not.toBe(413)
   })
 
   it('rejects NUL characters in message or context with a 400 before storage', async () => {
