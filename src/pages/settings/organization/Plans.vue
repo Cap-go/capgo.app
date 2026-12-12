@@ -1358,9 +1358,9 @@ function buttonStyle(p: Plan) {
       v-if="trialCardCheckout"
       :org-id="trialCardCheckout.orgId"
       mode="setup"
-      :custom-title="t('trial-card-modal-title', { plan: trialCardCheckout.planName })"
-      :custom-description="t('trial-card-modal-desc', { plan: trialCardCheckout.planName, price: trialCardCheckout.priceLabel, period: t(trialCardCheckout.interval === 'year' ? 'trial-card-period-year' : 'trial-card-period-month') })"
-      :custom-submit-label="t('trial-card-start-cta')"
+      :custom-title="t('trial-card-setup-title', { plan: trialCardCheckout.planName })"
+      :custom-description="t('trial-card-setup-desc', { plan: trialCardCheckout.planName, price: trialCardCheckout.priceLabel, period: t(trialCardCheckout.interval === 'year' ? 'trial-card-period-year' : 'trial-card-period-month') })"
+      :custom-submit-label="t('trial-card-setup-cta')"
       @close="trialCardCheckout = null"
       @saved="onTrialCardSaved"
     />
