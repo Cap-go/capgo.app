@@ -34,11 +34,17 @@ const GENERIC_JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
 // Plain `password=x` / `token: x`, quoted JSON fields such as `"password": "x"` (escaped quotes
 // included), and env-style names such as AWS_SECRET_ACCESS_KEY or GITHUB_TOKEN.
-const PASSWORD_LIKE = /(["']?)([\w-]*?(?:password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credentials?)[\w-]*)\1\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+)/gi
+// Assignments are found in one left-to-right pass: a field name can only start where no word
+// character precedes it, so a long run such as 'token'.repeat(800) is scanned in linear time.
+// The field name is then checked for a secret keyword, instead of nesting repeated prefixes and
+// suffixes around the keyword (which backtracked catastrophically).
+const ASSIGNMENT_HEAD = /(?<![\w-])(["']?)([\w-]+)\1\s*[:=]\s*/g
+const SECRET_FIELD_NAME = /password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credential/i
+const ASSIGNMENT_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+/y
 // Only plain heading anchors are kept in the stored page URL.
 // Docs heading slugs are lowercase words joined by hyphens.
 const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
-const SECRET_SHAPED_ANCHOR = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
+const SECRET_SHAPED_URL_PART = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
 const VERSION_PATTERN = /^[\w.+-]{1,64}$/
 
 export const docFeedbackInputSchema = z.object({
@@ -67,12 +73,33 @@ export interface DocFeedbackAck {
 }
 
 export function scrubDocFeedbackText(value: string): string {
-  return value
+  return redactSecretAssignments(value
     .replace(CAPGO_API_KEY, '[redacted-api-key]')
     .replace(BEARER_TOKEN, 'Bearer [redacted-token]')
     .replace(GENERIC_JWT, '[redacted-jwt]')
-    .replace(EMAIL_PATTERN, '[redacted-email]')
-    .replace(PASSWORD_LIKE, (_match, quote: string, field: string) => `${quote}${field}${quote}: [redacted]`)
+    .replace(EMAIL_PATTERN, '[redacted-email]'))
+}
+
+function redactSecretAssignments(text: string): string {
+  let output = ''
+  let copiedUntil = 0
+  ASSIGNMENT_HEAD.lastIndex = 0
+  for (let head = ASSIGNMENT_HEAD.exec(text); head; head = ASSIGNMENT_HEAD.exec(text)) {
+    const [whole, quote, field] = head
+    // Non secret fields are skipped past their delimiter only, so a secret assignment nested
+    // in their value is still found.
+    if (!SECRET_FIELD_NAME.test(field))
+      continue
+    const valueStart = head.index + whole.length
+    ASSIGNMENT_VALUE.lastIndex = valueStart
+    const value = ASSIGNMENT_VALUE.exec(text)
+    if (!value)
+      continue
+    output += `${text.slice(copiedUntil, head.index)}${quote}${field}${quote}: [redacted]`
+    copiedUntil = valueStart + value[0].length
+    ASSIGNMENT_HEAD.lastIndex = copiedUntil
+  }
+  return output + text.slice(copiedUntil)
 }
 
 function collapseWhitespace(value: string): string {
@@ -85,6 +112,24 @@ export function normalizeDocFeedbackMessageForHash(message: string): string {
 
 export async function hashDocFeedbackMessage(message: string): Promise<string> {
   return sha256Hex(normalizeDocFeedbackMessageForHash(message))
+}
+
+const REDACTED_PATH_SEGMENT = 'redacted'
+
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  }
+  catch {
+    return segment
+  }
+}
+
+function isSecretShapedPathSegment(segment: string): boolean {
+  if (!segment)
+    return false
+  const decoded = decodePathSegment(segment)
+  return [segment, decoded].some(value => SECRET_SHAPED_URL_PART.test(value) || scrubDocFeedbackText(value) !== value)
 }
 
 export function normalizeDocFeedbackPage(page: string): { pagePath: string, pageUrl: string } {
@@ -105,10 +150,13 @@ export function normalizeDocFeedbackPage(page: string): { pagePath: string, page
     pathname = pathname.slice(0, -1)
   if (pathname !== '/docs' && !pathname.startsWith('/docs/'))
     throw new Error('invalid_doc_page_path')
+  // Path segments that look like a credential, an email or a token are replaced, so a key pasted
+  // into the page path (for example /docs/cli/capgo_<uuid>) never reaches page_path or page_url.
+  pathname = pathname.split('/').map(segment => isSecretShapedPathSegment(segment) ? REDACTED_PATH_SEGMENT : segment).join('/')
   // The query string is dropped and only plain anchors are kept, so tokens or emails pasted
   // into the page URL are never stored.
   const hash = parsed.hash.length <= 101 ? parsed.hash : ''
-  const anchor = SAFE_PAGE_ANCHOR.test(hash) && !SECRET_SHAPED_ANCHOR.test(hash) && scrubDocFeedbackText(hash) === hash ? hash : ''
+  const anchor = SAFE_PAGE_ANCHOR.test(hash) && !SECRET_SHAPED_URL_PART.test(hash) && scrubDocFeedbackText(hash) === hash ? hash : ''
   const pageUrl = `https://${DOC_FEEDBACK_PAGE_HOST}${pathname}${anchor}`
   return { pagePath: pathname, pageUrl }
 }
@@ -197,8 +245,19 @@ async function consumeDocFeedbackQuota(tx: PgQueryClient, identity: DocFeedbackS
   if (Number(quota.rows[0]?.request_count ?? 0) > limit.max)
     throw new Error(DOC_FEEDBACK_RATE_LIMITED)
   // Keep the quota table small: occasionally drop identities idle for more than a day.
-  if (Math.random() < QUOTA_CLEANUP_PROBABILITY)
-    await tx.query(`DELETE FROM "public"."agent_doc_feedback_quota" WHERE "window_started_at" < now() - interval '1 day'`)
+  // SKIP LOCKED leaves rows held by concurrent submissions alone, so two cleanups cannot wait on
+  // each other's quota rows and deadlock. Unlocked idle rows stay eligible.
+  if (Math.random() < QUOTA_CLEANUP_PROBABILITY) {
+    await tx.query(
+      `DELETE FROM "public"."agent_doc_feedback_quota"
+       WHERE "identity_key" IN (
+         SELECT "identity_key" FROM "public"."agent_doc_feedback_quota"
+         WHERE "window_started_at" < now() - interval '1 day'
+         LIMIT 1000
+         FOR UPDATE SKIP LOCKED
+       )`,
+    )
+  }
 }
 
 export async function submitAgentDocFeedback(

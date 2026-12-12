@@ -3,8 +3,12 @@
  * `docs feedback` and the local capgo_submit_doc_feedback tool must not send the saved
  * API key to a host chosen by project config or env (`localApi`, CAPGO_API_HOST).
  * The saved key only goes to Capgo cloud or to a host passed explicitly with --api-host.
+ * An explicit --apikey is the caller's choice and goes to the resolved host.
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const SAVED_KEY = 'capgo_00000000-0000-4000-8000-00000000aaaa'
 const EXPLICIT_KEY = 'capgo_00000000-0000-4000-8000-00000000bbbb'
@@ -64,9 +68,15 @@ await check('saved key is sent to a self-hosted host passed explicitly with --ap
   assert.equal(feedback?.capgkey, SAVED_KEY)
 })
 
-await check('an explicit --apikey is not sent to an env or project configured host', async () => {
+await check('an explicit --apikey is sent to the env or project configured host, the saved key is not', async () => {
   await postDocFeedbackApi({ ...base, apikey: EXPLICIT_KEY })
-  assert.ok(requests.every(r => r.capgkey !== EXPLICIT_KEY), `explicit key leaked: ${JSON.stringify(requests)}`)
+  // The remote config for this host may already be cached; any probe carries the explicit key.
+  for (const config of requests.filter(r => r.url.endsWith('/private/config')))
+    assert.equal(config.capgkey, EXPLICIT_KEY)
+  const feedback = requests.find(r => r.url.endsWith('/private/docs/feedback'))
+  assert.equal(feedback?.url, `${UNTRUSTED_ORIGIN}/private/docs/feedback`)
+  assert.equal(feedback?.capgkey, EXPLICIT_KEY)
+  assert.ok(requests.every(r => r.capgkey !== SAVED_KEY), `saved key leaked: ${JSON.stringify(requests)}`)
 })
 
 await check('--apikey with --api-host probes and posts only the confirmed host', async () => {
@@ -114,6 +124,77 @@ await check('a stalled response body is released when the caller cancels', async
   }
   finally {
     globalThis.fetch = realFetch
+  }
+})
+
+await check('a cancel signal works without AbortSignal.any (Node 20.0 to 20.2)', async () => {
+  const realAny = AbortSignal.any
+  AbortSignal.any = undefined
+  try {
+    const result = await postDocFeedbackApi({ ...base, apiHost: 'https://api.capgo.app' }, new AbortController().signal)
+    assert.equal(result.ok, true)
+    const controller = new AbortController()
+    controller.abort()
+    const cancelled = await postDocFeedbackApi({ ...base, apiHost: 'https://api.capgo.app' }, controller.signal)
+    assert.equal(cancelled.data?.error, 'cancelled')
+  }
+  finally {
+    AbortSignal.any = realAny
+  }
+})
+
+await check('an HTTP 200 without a feedback id is a failure', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    if (String(input).endsWith('/private/config'))
+      return realFetch(input, init)
+    return new Response('<html>proxy login</html>', { status: 200, headers: { 'content-type': 'text/html' } })
+  }
+  try {
+    const result = await postDocFeedbackApi({ ...base, apiHost: 'https://proxy.example' })
+    assert.equal(result.ok, false)
+    assert.equal(result.data?.error, 'invalid_response')
+    globalThis.fetch = async (input, init = {}) => String(input).endsWith('/private/config')
+      ? realFetch(input, init)
+      : new Response(JSON.stringify({ id: '' }), { status: 200 })
+    const empty = await postDocFeedbackApi({ ...base, apiHost: 'https://proxy.example' })
+    assert.equal(empty.ok, false)
+    assert.equal(empty.data?.error, 'invalid_response')
+  }
+  finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await check('a local capacitor config that never settles is released by cancellation and sends nothing', async () => {
+  const project = mkdtempSync(join(tmpdir(), 'capgo-doc-feedback-stalled-'))
+  const previousCwd = process.cwd()
+  const previousHost = process.env.CAPGO_API_HOST
+  writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'stalled-config', private: true }))
+  writeFileSync(join(project, 'capacitor.config.js'), 'module.exports = () => new Promise(() => {})\n')
+  delete process.env.CAPGO_API_HOST
+  process.chdir(project)
+  try {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 100)
+    const started = Date.now()
+    let guard
+    const result = await Promise.race([
+      postDocFeedbackApi(base, controller.signal),
+      new Promise((_, reject) => {
+        guard = setTimeout(() => reject(new Error('feedback stayed pending on a stalled local config')), 3000)
+      }),
+    ]).finally(() => clearTimeout(guard))
+    assert.equal(result.ok, false)
+    assert.equal(result.data?.error, 'cancelled')
+    assert.ok(Date.now() - started < 3000, 'returned promptly after cancellation')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(requests.length, 0, `no request after cancellation: ${JSON.stringify(requests)}`)
+  }
+  finally {
+    process.chdir(previousCwd)
+    process.env.CAPGO_API_HOST = previousHost
+    rmSync(project, { recursive: true, force: true })
   }
 })
 

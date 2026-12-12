@@ -100,10 +100,18 @@ export class CacheHelper {
   async matchJsonForQuota<T>(key: Request, options?: { timeoutMs?: number }): Promise<T | null | typeof CACHE_QUOTA_READ_UNAVAILABLE> {
     const timeoutMs = options?.timeoutMs ?? CACHE_MATCH_TIMEOUT_MS
     try {
-      const cache = await this.ensureCache()
-      if (!cache)
-        return CACHE_QUOTA_READ_UNAVAILABLE
-      const result = await withTimeout(this.matchJsonUnbound<T>(key), timeoutMs)
+      // Read here (not through matchJsonUnbound, which fails open), so a missing cache or a thrown
+      // match() or json() is reported as unavailable instead of a miss. A genuine miss stays null.
+      const read = (async (): Promise<T | null | typeof CACHE_QUOTA_READ_UNAVAILABLE> => {
+        const cache = await this.ensureCache()
+        if (!cache)
+          return CACHE_QUOTA_READ_UNAVAILABLE
+        const cachedResponse = await cache.match(key)
+        return cachedResponse ? await cachedResponse.json<T>() : null
+      })()
+      // A read that rejects after the timeout already won must not become an unhandled rejection.
+      read.catch(() => {})
+      const result = await withTimeout(read, timeoutMs)
       if (result === TIMEOUT)
         return CACHE_QUOTA_READ_UNAVAILABLE
       return result

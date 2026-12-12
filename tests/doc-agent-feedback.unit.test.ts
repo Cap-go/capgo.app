@@ -108,6 +108,41 @@ describe('doc agent feedback helpers', () => {
     expect(scrubbed).toContain('[redacted')
   })
 
+  it.concurrent.each([
+    ['token run', 'token'.repeat(800)],
+    ['password run with spaces', 'password '.repeat(440)],
+    ['quoted token run', '"token'.repeat(660)],
+    ['env name run', 'AWS_SECRET_ACCESS_KEY_'.repeat(180)],
+    ['hyphenated api-key run', 'api-key-'.repeat(500)],
+  ])('scrubs a 4000 character %s without catastrophic backtracking', (_label, raw) => {
+    const message = raw.slice(0, 4000)
+    const started = performance.now()
+    for (let i = 0; i < 5; i++)
+      scrubDocFeedbackText(message)
+    // The old nested field pattern took over a second for one 2000 character run.
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
+  it.concurrent('scrubs a large input in linear time', () => {
+    const small = 'token'.repeat(800)
+    const large = 'token'.repeat(8000)
+    const time = (value: string) => {
+      const started = performance.now()
+      scrubDocFeedbackText(value)
+      return performance.now() - started
+    }
+    time(small)
+    const largeMs = time(large)
+    // 40000 characters must stay far below what quadratic backtracking needs (minutes).
+    expect(largeMs).toBeLessThan(500)
+  })
+
+  it.concurrent('still scrubs a secret assignment nested in a non secret field', () => {
+    const scrubbed = scrubDocFeedbackText('config="password=example-secret-7" other=1')
+    expect(scrubbed).not.toContain('example-secret-7')
+    expect(scrubbed).toContain('other=1')
+  })
+
   it.concurrent('keeps MCP tool names readable', () => {
     const raw = 'capgo_submit_doc_feedback and capgo_search_docs were unclear'
     expect(scrubDocFeedbackText(raw)).toBe(raw)
@@ -137,6 +172,22 @@ describe('doc agent feedback helpers', () => {
     for (const hash of ['#capgo_00000000-0000-4000-8000-00000000aaaa', '#00000000-0000-4000-8000-00000000aaaa', '#abcdefghijklmnopqrstuvwxyz0123'])
       expect(normalizeDocFeedbackPage(`/docs/cli${hash}`).pageUrl).toBe('https://capgo.app/docs/cli')
     expect(normalizeDocFeedbackPage('/docs/cli#install-the-cli').pageUrl).toBe('https://capgo.app/docs/cli#install-the-cli')
+  })
+
+  it.concurrent.each([
+    ['capgo key', '/docs/cli/capgo_00000000-0000-4000-8000-00000000aaaa'],
+    ['bare uuid', '/docs/cli/00000000-0000-4000-8000-00000000aaaa'],
+    ['long token', '/docs/cli/abcdefghijklmnopqrstuvwxyz0123'],
+    ['email', '/docs/cli/agent@example.com'],
+    ['encoded assignment', '/docs/cli/token%3Dexample-secret-8'],
+  ])('redacts a secret-shaped %s path segment from page_path and page_url', (_label, page) => {
+    const { pagePath, pageUrl } = normalizeDocFeedbackPage(`${page}/install`)
+    expect(pagePath).toBe('/docs/cli/redacted/install')
+    expect(pageUrl).toBe('https://capgo.app/docs/cli/redacted/install')
+  })
+
+  it.concurrent('keeps ordinary docs path segments', () => {
+    expect(normalizeDocFeedbackPage('/docs/plugins/capacitor-updater/api').pagePath).toBe('/docs/plugins/capacitor-updater/api')
   })
 
   it.concurrent('treats doc feedback bodies as secret in error reports', () => {
@@ -274,10 +325,13 @@ describe('POST /private/docs/feedback identity and errors', () => {
   let dedupeHash = ''
   const quotaCalls: unknown[][] = []
   pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('agent_doc_feedback_quota')) {
+    // Only the quota upsert counts; the optional 1% cleanup DELETE is handled separately.
+    if (sql.includes('INSERT INTO "public"."agent_doc_feedback_quota"')) {
       quotaCalls.push(params)
       return { rows: [{ request_count: recentRowCount + 1 }] }
     }
+    if (sql.includes('DELETE FROM "public"."agent_doc_feedback_quota"'))
+      return { rows: [] }
     if (sql.includes('SELECT "id", "repeat_count"') && String(params[1]) === dedupeHash)
       return { rows: [{ id: '55555555-5555-4555-8555-555555555555', repeat_count: 2 }] }
     if (sql.includes('INSERT INTO')) {

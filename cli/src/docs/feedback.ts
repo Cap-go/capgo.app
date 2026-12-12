@@ -15,8 +15,50 @@ export interface DocFeedbackAckPayload {
   message?: string
 }
 
-/** Covers the config lookup, the POST and reading the response body. */
+/** Covers the local and remote config lookup, the POST and reading the response body. */
 const DOC_FEEDBACK_TIMEOUT_MS = 15_000
+const DOC_FEEDBACK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * `AbortSignal.any` needs Node 20.3 while the CLI supports Node 20.0, so combine signals by hand.
+ */
+function anySignal(signals: AbortSignal[]): AbortSignal {
+  const controller = new AbortController()
+  const alreadyAborted = signals.find(signal => signal.aborted)
+  if (alreadyAborted) {
+    controller.abort(alreadyAborted.reason)
+    return controller.signal
+  }
+  const cleanup = () => {
+    for (const signal of signals)
+      signal.removeEventListener('abort', onAbort)
+  }
+  function onAbort(this: AbortSignal) {
+    cleanup()
+    controller.abort(this.reason)
+  }
+  for (const signal of signals)
+    signal.addEventListener('abort', onAbort, { once: true })
+  return controller.signal
+}
+
+/**
+ * Settles as soon as the signal aborts, even when the work never does (for example a
+ * `capacitor.config.js` that exports a promise that never resolves).
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted)
+    return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
+function isDocFeedbackAck(value: unknown): value is DocFeedbackAckPayload {
+  return Boolean(value) && typeof value === 'object' && typeof (value as DocFeedbackAckPayload).id === 'string' && DOC_FEEDBACK_ID.test((value as DocFeedbackAckPayload).id)
+}
 
 export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelSignal?: AbortSignal): Promise<{ ok: boolean, data: DocFeedbackAckPayload | null, status: number }> {
   const parsed = docFeedbackOptionsSchema.safeParse(options)
@@ -26,14 +68,16 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelS
   }
   const { apikey: explicitKey, apiHost, json: _json, ...payload } = parsed.data
   const timeoutSignal = AbortSignal.timeout(DOC_FEEDBACK_TIMEOUT_MS)
-  const signal = cancelSignal ? AbortSignal.any([cancelSignal, timeoutSignal]) : timeoutSignal
+  const signal = cancelSignal ? anySignal([cancelSignal, timeoutSignal]) : timeoutSignal
   try {
-    const config = await getRemoteConfig(true, signal, explicitKey, apiHost ? { apiHost } : undefined)
+    const config = await untilAborted(getRemoteConfig(true, signal, explicitKey, apiHost ? { apiHost } : undefined), signal)
+    // A config lookup that finishes after the deadline must not start the POST.
+    signal.throwIfAborted()
     const host = apiHost ? normalizeCapgoApiHost(apiHost) : config.hostApi
-    const trustedForKeys = Boolean(apiHost) || isCapgoCloudApiHost(host)
-    // Project config (`localApi`) is untrusted: keys only go to Capgo cloud or to --api-host.
-    const apikey = (explicitKey && trustedForKeys ? explicitKey : undefined)
-      || (trustedForKeys ? findSavedKeySilent() : undefined)
+    // An explicit --apikey is the caller's choice and goes to the resolved host. The saved key
+    // only goes to Capgo cloud or a host passed with --api-host, never to a project or env
+    // configured host (`localApi`, CAPGO_API_HOST) it was not issued for.
+    const apikey = explicitKey || (apiHost || isCapgoCloudApiHost(host) ? findSavedKeySilent() : undefined)
     const body = { ...payload, cliVersion: payload.cliVersion ?? pack.version }
     const response = await fetch(`${host.replace(/\/+$/, '')}/private/docs/feedback`, {
       method: 'POST',
@@ -47,11 +91,20 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelS
     })
     // Reading the body is bounded by the same signal, so a stalled stream cannot hang the caller.
     const text = await response.text()
-    let ack: DocFeedbackAckPayload = { id: '' }
+    let parsedBody: unknown = null
     try {
-      ack = JSON.parse(text) as DocFeedbackAckPayload
+      parsedBody = JSON.parse(text)
     }
     catch {}
+    if (response.ok && !isDocFeedbackAck(parsedBody)) {
+      // A 200 from a proxy or HTML page is not a stored submission.
+      return {
+        ok: false,
+        data: { id: '', error: 'invalid_response', message: `Doc feedback host answered HTTP ${response.status} without a feedback id.` },
+        status: response.status,
+      }
+    }
+    const ack = parsedBody && typeof parsedBody === 'object' ? parsedBody as DocFeedbackAckPayload : { id: '' }
     return { ok: response.ok, data: ack, status: response.status }
   }
   catch (error) {
