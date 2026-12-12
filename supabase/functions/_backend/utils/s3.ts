@@ -409,6 +409,9 @@ async function checkIfExist(c: Context, fileId: string | null) {
     const url = await client.getPresignedUrl('HEAD', fileId)
     const response = await fetch(url, {
       method: 'HEAD',
+      headers: {
+        'Accept-Encoding': 'identity',
+      },
     })
     const contentLengthHeader = response.headers.get('content-length')
     const contentLength = Number.parseInt(contentLengthHeader || '0')
@@ -456,20 +459,21 @@ async function getSignedUrl(c: Context, fileId: string, expirySeconds: number) {
   return url
 }
 
-function parseObjectSizeFromHeaders(contentRange: string | null, contentLength: string | null): number {
-  if (contentRange?.includes('/')) {
-    const total = Number.parseInt(contentRange.split('/').at(1) ?? '0', 10)
-    if (Number.isFinite(total) && total > 0)
-      return total
+function parseObjectSizeFromHeaders(status: number, contentRange: string | null, contentLength: string | null): number {
+  // The fallback requests exactly byte zero. A partial length or a numeric
+  // prefix in a malformed header cannot establish the object's billable size.
+  if (status === 206) {
+    if (!contentRange || (contentLength !== null && !/^0*1$/.test(contentLength)))
+      return 0
   }
-
-  if (contentLength) {
-    const len = Number.parseInt(contentLength, 10)
-    if (Number.isFinite(len) && len > 0)
-      return len
+  else if (status !== 200 || contentRange !== null) {
+    return 0
   }
-
-  return 0
+  const raw = contentRange === null ? contentLength : /^bytes 0-0\/(\d+)$/i.exec(contentRange)?.[1]
+  if (!raw || !/^\d+$/.test(raw))
+    return 0
+  const size = Number(raw)
+  return Number.isSafeInteger(size) && size > 0 ? size : 0
 }
 
 function serializeStorageError(error: unknown) {
@@ -487,6 +491,7 @@ function serializeStorageError(error: unknown) {
 }
 
 interface SizeRangeDiagnostic {
+  lastModified?: string
   contentLength?: string | null
   contentRange?: string | null
   error?: ReturnType<typeof serializeStorageError>
@@ -580,14 +585,15 @@ async function getSizeFromRangeFallback(
       return diagnostic
     }
 
-    const size = res.status === 206 && contentRange
-      ? parseObjectSizeFromHeaders(contentRange, null)
-      : res.status === 200
-        ? parseObjectSizeFromHeaders(null, contentLength)
-        : 0
+    const size = parseObjectSizeFromHeaders(res.status, contentRange, contentLength)
     await res.body?.cancel()
 
-    const diagnostic = { contentLength, contentRange, reason, size, status: res.status, statusText: res.statusText }
+    const header = res.headers.get('last-modified')
+    const modified = new Date(header ?? '')
+    const lastModified = Number.isFinite(modified.getTime()) && modified.toUTCString() === header
+      ? modified.toISOString()
+      : undefined
+    const diagnostic = { contentLength, contentRange, lastModified, reason, size, status: res.status, statusText: res.statusText }
     cloudlog({
       requestId: c.get('requestId'),
       message: 'getSize range fallback result',
@@ -693,7 +699,8 @@ async function getSizeDiagnostics(c: Context, fileId: string): Promise<StorageSi
     if (candidate.finalSize > 0) {
       diagnostics.selectedCandidateKey = candidateKey
       diagnostics.size = candidate.finalSize
-      diagnostics.lastModified = candidate.head.lastModified ?? null
+      // The object can change between requests. Use the response that supplied the size.
+      diagnostics.lastModified = (candidate.usedFallback ? candidate.range : candidate.head)?.lastModified ?? null
       if (candidateKey !== fileId) {
         cloudlog({
           requestId: c.get('requestId'),
