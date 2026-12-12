@@ -1,12 +1,12 @@
 import type { Tab } from '~/components/comp_def'
-import IconCompatibility from '~icons/heroicons/check-circle'
-import IconHistory from '~icons/heroicons/clock'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconError from '~icons/heroicons/exclamation-triangle'
-import IconPuzzle from '~icons/heroicons/puzzle-piece'
-import IconRocket from '~icons/heroicons/rocket-launch'
-import IconShield from '~icons/heroicons/shield-check'
-import IconTable from '~icons/heroicons/table-cells'
+import IconError from '~icons/capgo/alert-triangle'
+import IconCompatibility from '~icons/capgo/check-circle'
+import IconHistory from '~icons/capgo/clock'
+import IconPuzzle from '~icons/capgo/puzzle'
+import IconRocket from '~icons/capgo/rocket'
+import IconShield from '~icons/capgo/shield-check'
+import IconDevice from '~icons/capgo/smartphone'
+import IconTable from '~icons/capgo/table'
 
 // Keys are relative to the app root: Live release is the Observe landing page.
 // Grouped by the question each tab answers: did my OTA release land, what is

@@ -43,14 +43,14 @@ vi.mock('~/services/console', async (importOriginal) => {
     useConsole: () => ({ from: consoleFromMock }),
   }
 })
-vi.mock('~icons/lucide/alert-circle', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/arrow-left', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/check-circle-2', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/circle', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/download', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/loader-2', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/rotate-ccw', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/sparkles', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/alert-circle', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/arrow-left', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/check-circle', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/circle', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/download', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/loader', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/rotate-ccw', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/sparkles', () => ({ default: { setup: () => () => null } }))
 
 describe('BuildLiveProgress CLI copy on China console', () => {
   let container: HTMLDivElement

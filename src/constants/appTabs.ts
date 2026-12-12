@@ -1,11 +1,11 @@
 import type { Tab } from '~/components/comp_def'
-import IconBell from '~icons/heroicons/bell-alert'
-import IconCog from '~icons/heroicons/cog-6-tooth'
-import IconCube from '~icons/heroicons/cube'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconObserve from '~icons/heroicons/eye'
-import IconChannel from '~icons/heroicons/signal'
-import IconBuild from '~icons/heroicons/wrench-screwdriver'
+import IconBell from '~icons/capgo/bell'
+import IconObserve from '~icons/capgo/eye'
+import IconCube from '~icons/capgo/package'
+import IconCog from '~icons/capgo/settings'
+import IconChannel from '~icons/capgo/signal'
+import IconDevice from '~icons/capgo/smartphone'
+import IconBuild from '~icons/capgo/wrench'
 
 // Tabs follow the release workflow and the product groups used on capgo.app:
 // observe first (the app overview is its landing sub-tab), then ship

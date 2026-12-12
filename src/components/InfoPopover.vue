@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onClickOutside } from '@vueuse/core'
 import { ref, useId, useTemplateRef } from 'vue'
-import IconInfo from '~icons/lucide/info'
+import IconInfo from '~icons/capgo/info'
 
 // Long explanations used to sit in full-width notes above the data. This keeps
 // them one click away so the data stays above the fold.

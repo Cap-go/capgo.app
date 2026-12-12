@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconCheck from '~icons/lucide/check'
-import IconSparkles from '~icons/lucide/sparkles'
+import IconArrowLeft from '~icons/capgo/arrow-left'
+import IconCheck from '~icons/capgo/check'
+import IconSparkles from '~icons/capgo/sparkles'
 
 const props = withDefaults(defineProps<{
   title: string

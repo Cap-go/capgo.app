@@ -1,7 +1,7 @@
 import type { Tab } from '~/components/comp_def'
-import IconChart from '~icons/heroicons/chart-bar'
-import IconCog from '~icons/heroicons/cog-6-tooth'
-import IconShield from '~icons/heroicons/shield-check'
+import IconChart from '~icons/capgo/chart-bar'
+import IconCog from '~icons/capgo/settings'
+import IconShield from '~icons/capgo/shield-check'
 
 export const appSettingsTabs: Tab[] = [
   { label: 'general', icon: IconCog, key: '' },

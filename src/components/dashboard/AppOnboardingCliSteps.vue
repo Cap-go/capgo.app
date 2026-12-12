@@ -2,9 +2,9 @@
 import type { AppOnboardingStepStatus } from '~/services/appOnboarding'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconMinus from '~icons/lucide/minus'
+import IconCheck from '~icons/capgo/check'
+import IconChevronDown from '~icons/capgo/chevron-down'
+import IconMinus from '~icons/capgo/minus'
 import { useAppOnboardingCliProgress } from '~/composables/useAppOnboardingCliProgress'
 import { APP_ONBOARDING_OTA_V1_STEP_IDS, getAppOnboardingStepIds } from '~/services/appOnboarding'
 

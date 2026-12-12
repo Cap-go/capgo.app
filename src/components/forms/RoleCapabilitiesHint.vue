@@ -2,7 +2,7 @@
 import { onClickOutside } from '@vueuse/core'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconInformation from '~icons/heroicons/information-circle'
+import IconInformation from '~icons/capgo/info'
 import { getRoleCapabilityKeys, splitCapabilityList } from '~/services/roleCapabilities'
 
 const props = withDefaults(defineProps<{

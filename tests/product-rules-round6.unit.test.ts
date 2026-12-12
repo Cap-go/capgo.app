@@ -90,9 +90,9 @@ vi.mock('pinia', async (importOriginal) => {
   }
 })
 
-vi.mock('~icons/lucide/alert-circle', () => ({ default: { name: 'IconAlertCircle', setup: () => () => null } }))
-vi.mock('~icons/lucide/settings', () => ({ default: { name: 'IconSettings', setup: () => () => null } }))
-vi.mock('~icons/lucide/mail', () => ({ default: { name: 'IconMail', setup: () => () => null } }))
+vi.mock('~icons/capgo/alert-circle', () => ({ default: { name: 'IconAlertCircle', setup: () => () => null } }))
+vi.mock('~icons/capgo/settings', () => ({ default: { name: 'IconSettings', setup: () => () => null } }))
+vi.mock('~icons/capgo/mail', () => ({ default: { name: 'IconMail', setup: () => () => null } }))
 vi.mock('~icons/lucide/shield-alert', () => ({ default: { name: 'IconShieldAlert', setup: () => () => null } }))
 
 vi.mock('~/components/dashboard/AppPageNotFound.vue', () => ({

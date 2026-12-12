@@ -3,7 +3,7 @@ import type { SectionSubNavGroup, SectionSubNavItem } from '~/utils/sectionSubNa
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconBilling from '~icons/mingcute/bill-fill'
+import IconBilling from '~icons/capgo/receipt'
 import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { accountTabs } from '~/constants/accountTabs'
 import { organizationTabs as baseOrgTabs } from '~/constants/organizationTabs'

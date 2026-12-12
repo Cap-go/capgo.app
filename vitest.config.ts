@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { cwd } from 'node:process'
 import vue from '@vitejs/plugin-vue'
+import { FileSystemIconLoader } from 'unplugin-icons/loaders'
 import Icons from 'unplugin-icons/vite'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
@@ -40,7 +41,7 @@ export default defineConfig(({ mode }) => ({
       },
     },
     vue(),
-    Icons({ compiler: 'vue3' }),
+    Icons({ compiler: 'vue3', customCollections: { capgo: FileSystemIconLoader('./src/icons') } }),
   ],
   resolve: {
     // Bun keeps a stale nested Vue next to Pinia/vue-i18n. A second Vue copy

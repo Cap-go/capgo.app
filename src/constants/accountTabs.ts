@@ -1,8 +1,8 @@
 import type { Tab } from '~/components/comp_def'
-import IconBell from '~icons/heroicons/bell'
-import IconInfo from '~icons/heroicons/information-circle'
-import IconLock from '~icons/heroicons/lock-closed'
-import IconShieldCheck from '~icons/heroicons/shield-check'
+import IconBell from '~icons/capgo/bell'
+import IconInfo from '~icons/capgo/info'
+import IconLock from '~icons/capgo/lock'
+import IconShieldCheck from '~icons/capgo/shield-check'
 
 export const accountTabs: Tab[] = [
   { label: 'general', key: '/settings/account', icon: IconInfo },

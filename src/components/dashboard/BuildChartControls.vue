@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import BanknotesIcon from '~icons/heroicons/banknotes'
-import CalendarDaysIcon from '~icons/heroicons/calendar-days'
-import ChartBarIcon from '~icons/heroicons/chart-bar'
+import BanknotesIcon from '~icons/capgo/banknotes'
+import CalendarDaysIcon from '~icons/capgo/calendar'
+import ChartBarIcon from '~icons/capgo/chart-bar'
 import RefreshButton from '~/components/RefreshButton.vue'
 
 const props = defineProps({

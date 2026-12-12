@@ -2,7 +2,7 @@
 import type { ChangelogProduct } from '~/services/changelog'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconSparkles from '~icons/lucide/sparkles'
+import IconSparkles from '~icons/capgo/sparkles'
 import { changelogLocation, cleanVersion, fetchLatestVersion, isNewerVersion } from '~/services/changelog'
 
 // "vX available · What's new" next to a version the user runs (CLI, updater, plugin).

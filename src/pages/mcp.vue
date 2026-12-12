@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconClipboard from '~icons/heroicons/clipboard-document'
+import IconClipboard from '~icons/capgo/clipboard'
 import McpConnectCard from '~/components/McpConnectCard.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { sendEvent } from '~/services/tracking'

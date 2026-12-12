@@ -3,8 +3,8 @@ import type { ReleaseLiveDeployment, ReleaseLiveRollout } from '~/composables/us
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconCheckCircle from '~icons/lucide/check-circle'
-import IconTrendingUp from '~icons/lucide/trending-up'
+import IconCheckCircle from '~icons/capgo/check-circle'
+import IconTrendingUp from '~icons/capgo/trending-up'
 import { formatDistanceToNow } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 

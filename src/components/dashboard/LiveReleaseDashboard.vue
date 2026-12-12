@@ -2,7 +2,7 @@
 import type { ReleaseLiveResponse } from '~/composables/useReleaseLive'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
+import IconArrowRight from '~icons/capgo/arrow-right'
 import BundleInstallStatsPanel from '~/components/dashboard/BundleInstallStatsPanel.vue'
 import ChannelVersionChart from '~/components/dashboard/ChannelVersionChart.vue'
 import { provideChartCardCompact } from '~/components/dashboard/chartCardDensity'

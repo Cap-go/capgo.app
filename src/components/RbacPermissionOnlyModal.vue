@@ -2,7 +2,7 @@
 import type { Permission } from '~/services/permissions'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconUserCircle from '~icons/heroicons/user-circle'
+import IconUserCircle from '~icons/capgo/user-circle'
 import { userHasPermissionsBatch } from '~/services/permissions'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCompass from '~icons/lucide/compass'
+import IconArrowRight from '~icons/capgo/arrow-right'
+import IconCompass from '~icons/capgo/compass'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
 
 const props = defineProps<{

@@ -1,9 +1,9 @@
 import type { Tab } from '~/components/comp_def'
-import IconManifest from '~icons/heroicons/clipboard-document-list'
-import IconHistory from '~icons/heroicons/clock'
-import IconEye from '~icons/heroicons/eye'
-import IconInfo from '~icons/heroicons/information-circle'
-import IconPuzzle from '~icons/heroicons/puzzle-piece'
+import IconManifest from '~icons/capgo/clipboard-list'
+import IconHistory from '~icons/capgo/clock'
+import IconEye from '~icons/capgo/eye'
+import IconInfo from '~icons/capgo/info'
+import IconPuzzle from '~icons/capgo/puzzle'
 
 export const bundleTabs: Tab[] = [
   { label: 'info', icon: IconInfo, key: '' },

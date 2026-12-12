@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId, useTemplateRef } from 'vue'
-import IconSearch from '~icons/heroicons/magnifying-glass'
-import IconX from '~icons/lucide/x'
+import IconSearch from '~icons/capgo/search'
+import IconX from '~icons/capgo/x'
 
 interface Props {
   modelValue: string

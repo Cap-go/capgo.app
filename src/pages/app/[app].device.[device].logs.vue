@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconAlertCircle from '~icons/lucide/alert-circle'
+import IconAlertCircle from '~icons/capgo/alert-circle'
 import EmptyState from '~/components/EmptyState.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceSubpage } from '~/composables/useDeviceSubpage'

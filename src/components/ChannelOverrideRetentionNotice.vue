@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconExternalLink from '~icons/heroicons/arrow-top-right-on-square'
-import IconInformationCircle from '~icons/heroicons/information-circle'
+import IconExternalLink from '~icons/capgo/external-link'
+import IconInformationCircle from '~icons/capgo/info'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
 
 withDefaults(defineProps<{

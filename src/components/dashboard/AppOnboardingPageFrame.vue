@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconLoader from '~icons/lucide/loader-2'
-import IconLogOut from '~icons/lucide/log-out'
-import IconX from '~icons/lucide/x'
+import IconLoader from '~icons/capgo/loader'
+import IconLogOut from '~icons/capgo/log-out'
+import IconX from '~icons/capgo/x'
 
 const props = defineProps<{ canCancel?: boolean, isLoggingOut?: boolean, disabled?: boolean }>()
 const emit = defineEmits<{ cancel: [], logout: [] }>()

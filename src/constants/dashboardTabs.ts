@@ -1,9 +1,9 @@
 import type { RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
-import IconBell from '~icons/heroicons/bell'
-import IconChart from '~icons/heroicons/chart-bar'
-import IconHammer from '~icons/lucide/hammer'
-import IconTimer from '~icons/lucide/timer'
+import IconBell from '~icons/capgo/bell'
+import IconChart from '~icons/capgo/chart-bar'
+import IconHammer from '~icons/capgo/hammer'
+import IconTimer from '~icons/capgo/timer'
 
 export type DashboardTab = 'usage' | 'builds' | 'delivery' | 'notifications'
 

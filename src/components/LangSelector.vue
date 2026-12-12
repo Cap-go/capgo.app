@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import IconCheck from '~icons/lucide/check'
-import IconDown from '~icons/lucide/chevron-down'
+import IconCheck from '~icons/capgo/check'
+import IconDown from '~icons/capgo/chevron-down'
 import { availableLocales, i18n, languages } from '~/modules/i18n'
 import { changeLanguage, getEmoji } from '~/services/i18n'
 

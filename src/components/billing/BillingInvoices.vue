@@ -3,7 +3,7 @@ import type { BillingInvoice } from '~/services/stripe'
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconDownload from '~icons/heroicons/arrow-down-tray'
+import IconDownload from '~icons/capgo/download'
 import { formatLocalDate } from '~/services/date'
 import { formatStripeAmount, getInvoiceDocument } from '~/services/stripe'
 

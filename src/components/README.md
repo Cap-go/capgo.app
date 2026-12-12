@@ -12,6 +12,4 @@ Before creating a new component, check **[docs/frontend-ui-components.md](../../
 
 ### Icons
 
-You can use icons from almost any icon sets by the power of [Iconify](https://iconify.design/).
-
-It will only bundle the icons you use. Check out [`unplugin-icons`](https://github.com/antfu/unplugin-icons) for more details.
+Import console icons from `~icons/capgo/<name>`. The SVGs in `src/icons` use a 24 × 24 viewBox, rounded 1.85-unit strokes and `currentColor` for contrast. Use Capgo blue (`#119eff`) for one distinguishing detail. Keep status indicators and small controls monochrome so they inherit their context. Reserve external collections for third-party logos.

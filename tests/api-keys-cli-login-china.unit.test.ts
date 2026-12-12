@@ -62,15 +62,15 @@ vi.mock('~/services/console', () => ({
 vi.mock('vue-router', () => ({
   RouterLink: { template: '<a><slot /></a>' },
 }))
-vi.mock('~icons/heroicons/arrow-path', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/calendar', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/clipboard-document', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/command-line', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/lock-closed', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/pencil', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/shield-check', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/trash', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/x-mark', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/refresh', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/calendar', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/clipboard', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/terminal', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/lock', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/pencil', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/shield-check', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/trash', () => ({ default: { setup: () => () => null } }))
+vi.mock('~icons/capgo/x', () => ({ default: { setup: () => () => null } }))
 
 function setChinaConsoleLocation() {
   Object.defineProperty(window, 'location', {
