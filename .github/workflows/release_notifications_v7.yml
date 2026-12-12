@@ -61,8 +61,8 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p "require('./packages/capacitor-notifications/package.json').version")"
-          if [[ "$version" != 7.* ]]; then
-            echo "::error::notifications-v7 publishes 7.x only, but the package version is $version"
+          if [[ ! "$version" =~ ^7\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::notifications-v7 publishes stable 7.x versions only, but the package version is $version"
             exit 1
           fi
           tag="notifications-$version"
