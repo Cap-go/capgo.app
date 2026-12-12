@@ -341,15 +341,17 @@ app.get(`${MCP_OAUTH_PATH}/authorize`, async (c) => {
   return c.redirect(`${webAppUrl}${CONSENT_PAGE_PATH}?request=${encodeURIComponent(requestId)}`, 302)
 })
 
+type ApiKeyTimestamp = Date | string | null
+
 /** Seconds until the access token should be refreshed, a little before the key actually expires. */
-function accessTokenExpiresIn(apikeyExpiresAt: Date | string | null): number | undefined {
+function accessTokenExpiresIn(apikeyExpiresAt: ApiKeyTimestamp): number | undefined {
   if (!apikeyExpiresAt)
     return undefined
   const remaining = Math.floor((new Date(apikeyExpiresAt).getTime() - Date.now()) / 1000)
   return Math.max(0, remaining > ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS * 2 ? remaining - ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS : remaining)
 }
 
-function tokenResponse(c: McpContext, accessToken: string, scope: string | null, apikeyExpiresAt: Date | string | null, refreshToken: string | null) {
+function tokenResponse(c: McpContext, accessToken: string, scope: string | null, apikeyExpiresAt: ApiKeyTimestamp, refreshToken: string | null) {
   const expiresIn = accessTokenExpiresIn(apikeyExpiresAt)
   c.header('Cache-Control', 'no-store')
   c.header('Pragma', 'no-cache')
@@ -366,7 +368,7 @@ function tokenResponse(c: McpContext, accessToken: string, scope: string | null,
  * Store a refresh token for an exchanged authorization request. Only keys with an expiry get one: the refresh
  * extends that expiry by the lifetime the user picked at consent. Failure only means no refresh token.
  */
-async function issueRefreshToken(c: McpContext, requestId: string, accessToken: string, apikeyCreatedAt: Date | string | null, apikeyExpiresAt: Date | string | null): Promise<string | null> {
+async function issueRefreshToken(c: McpContext, requestId: string, accessToken: string, apikeyCreatedAt: ApiKeyTimestamp, apikeyExpiresAt: ApiKeyTimestamp): Promise<string | null> {
   if (!apikeyCreatedAt || !apikeyExpiresAt)
     return null
   const lifetime = Math.floor((new Date(apikeyExpiresAt).getTime() - new Date(apikeyCreatedAt).getTime()) / 1000)
@@ -414,7 +416,7 @@ interface RefreshedGrant {
   accessToken: string
   clientId: string
   scope: string | null
-  apikeyExpiresAt: Date | string | null
+  apikeyExpiresAt: ApiKeyTimestamp
 }
 
 /**

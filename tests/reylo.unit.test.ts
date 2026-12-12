@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { checkGeneratedTypes, extractQueries, uniqueSlots } from '../scripts/reylo.ts'
+import { checkGeneratedTypes, extractQueries, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('shares repeated enum types without depending on analysis order or losing nullability', () => {
+    const status = '"pending" | "active" | "disabled"'
+    const rows = new Map<string, Record<string, string>>([
+      ['second', { status }],
+      ['first', { status, other: status + ' | null' }],
+    ])
+    const output = renderRows(rows)
+    expect(output).toBe(renderRows(new Map([...rows].reverse())))
+    expect(output).toContain('type ReyloFirstStatus = ' + status)
+    expect(output.match(/"status": ReyloFirstStatus/g)).toHaveLength(2)
+    expect(output).toContain('"other": ' + status + ' | null')
+  })
+
   it('shows the first changed row and column when generated types drift', () => {
     const row = "  'example': {\n    id: string\n  }\n"
     expect(() => checkGeneratedTypes(row, row)).not.toThrow()

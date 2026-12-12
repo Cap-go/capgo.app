@@ -55,15 +55,16 @@ export async function lockRbacOrgs(
 ): Promise<void> {
   const sortedOrgIds = [...new Set(orgIds.filter((orgId): orgId is string => Boolean(orgId)))].sort((left, right) => left.localeCompare(right))
 
+  // Acquire transaction locks in sorted order to prevent deadlocks. Neither call consumes a row.
   for (let index = 0; index < sortedOrgIds.length; index += 2) {
     const firstOrgId = sortedOrgIds[index]!
     const secondOrgId = sortedOrgIds[index + 1]
 
     if (secondOrgId) {
-      await drizzle.execute<ReyloRows['lockRbacOrgs']>(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid, ${secondOrgId}::uuid)`)
+      await drizzle.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid, ${secondOrgId}::uuid)`)
     }
     else {
-      await drizzle.execute<ReyloRows['lockRbacOrgs.2']>(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid)`)
+      await drizzle.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid)`)
     }
   }
 }
