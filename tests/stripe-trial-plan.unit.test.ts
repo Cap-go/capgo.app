@@ -728,7 +728,15 @@ describe('sync pending trial plan schedule with trial end', () => {
         throw new Error('delete failed')
       return []
     }
-    effects.event.mockResolvedValueOnce('accepted').mockResolvedValueOnce('rejected').mockResolvedValueOnce('accepted')
+    let rejected = false
+    const deliver = async (_context: unknown, email: string) => {
+      if (email === 'admin@example.com' && !rejected) {
+        rejected = true
+        return 'rejected'
+      }
+      return 'accepted'
+    }
+    effects.event.mockImplementationOnce(deliver).mockImplementationOnce(deliver).mockImplementationOnce(deliver)
     const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
     expect(await sync()).toBe('failed')
     expect(claimed.size).toBe(1)
@@ -737,7 +745,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(claimed.size).toBe(2)
     expect(await sync()).toBe('unchanged')
     expect(deletes).toBe(2)
-    expect(effects.event.mock.calls.map(call => call[1])).toEqual(['org@example.com', 'admin@example.com', 'admin@example.com'])
+    expect(effects.event.mock.calls.map(call => call[1]).sort()).toEqual(['admin@example.com', 'admin@example.com', 'org@example.com'])
   })
 
   it('commits the recipient claim before sending and skips a replay after losing the response', async () => {

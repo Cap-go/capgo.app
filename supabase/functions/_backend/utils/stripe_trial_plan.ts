@@ -384,13 +384,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
             await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: lockedStart.toISOString() }, { customerId, activation: recovery.activation })
           }
           else if (lockedStart && recovery.active_product) {
-            const { data: plan, error } = await findPlanByProductId(c, recovery.active_product)
-            if (error)
-              throw error
-            const emails = await getTrialPlanBentoEmails(c, orgId, userId, true)
-            const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : [])]
-            if (await syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] }))) === false)
-              throw new Error('Trial subscriber tag sync failed')
+            await restoreActiveTrialTags(c, orgId, userId, recovery.active_product)
           }
         }
         await adminQuery(c, client => client.query(
@@ -662,6 +656,16 @@ async function getTrialPlanBentoEmails(c: Context, orgId: string, userId: string
 
 type TrialPlanBentoChange = 'scheduled' | 'canceled' | 'started_now'
 
+async function restoreActiveTrialTags(c: Context, orgId: string, userId: string | undefined, productId: string) {
+  const { data: plan, error } = await findPlanByProductId(c, productId)
+  if (error)
+    throw error
+  const emails = await getTrialPlanBentoEmails(c, orgId, userId, true)
+  const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : [])]
+  if (await syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] }))) === false)
+    throw new Error('Trial subscriber tag sync failed')
+}
+
 async function notifyBento(
   c: Context,
   orgId: string,
@@ -700,8 +704,9 @@ async function notifyBento(
     // Reserve before delivery. A crash or lost provider response can leave an
     // event unsent, but must never trigger an automatic duplicate confirmation.
     const { customerId, activation } = recovery
-    let deliveryFailed = false
-    for (const email of emails) {
+    // At most two recipients (organization and user). Keep the lock until both
+    // attempts settle, even when one claim or delivery fails.
+    const deliveries = await Promise.allSettled(emails.map(async (email) => {
       const recipient = await hashEmailSha256(email)
       const params = [customerId, activation.scheduleId, recipient]
       const claim = await adminQuery(c, client => client.query(
@@ -713,7 +718,7 @@ async function notifyBento(
         params,
       ))
       if (!claim.rows.length)
-        continue
+        return
       const delivery = await sendClaimedBentoEvent(c, email, data, event)
       if (delivery === 'unknown') {
         cloudlogErr({ requestId: c.get('requestId'), message: 'trial event outcome unknown, suppressing replay', orgId, scheduleId: activation.scheduleId })
@@ -725,11 +730,12 @@ async function notifyBento(
            WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
           params,
         ))
-        deliveryFailed = true
+        throw new Error('Trial event delivery failed')
       }
-    }
-    if (deliveryFailed)
-      throw new Error('Trial event delivery failed')
+    }))
+    const failed = deliveries.find(result => result.status === 'rejected')
+    if (failed)
+      throw failed.reason
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'trial plan bento sync failed', orgId, change, error })
