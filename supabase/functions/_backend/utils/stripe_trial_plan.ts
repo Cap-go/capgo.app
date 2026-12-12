@@ -5,7 +5,7 @@ import type Stripe from 'stripe'
 import type { InAppBillingContext } from './stripe_in_app.ts'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { hashEmailSha256 } from './accountProvisioning.ts'
-import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
+import { sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
 import { resolveCardTrialEligibility, TRIAL_CARD_DAYS } from './direct_offer.ts'
@@ -689,27 +689,35 @@ async function notifyBento(
       await Promise.all(emails.map(email => trackBentoEvent(c, email, data, event)))
       return
     }
-    // Checkpoint each accepted recipient before moving on to the next. The
-    // recovery row survives partial delivery and a failed final DELETE.
+    // Reserve before delivery. A crash or lost provider response can leave an
+    // event unsent, but must never trigger an automatic duplicate confirmation.
     const { customerId, activation } = recovery
     let deliveryFailed = false
     for (const email of emails) {
       const recipient = await hashEmailSha256(email)
-      if (activation.delivered?.includes(recipient))
+      const params = [customerId, activation.scheduleId, recipient]
+      const claim = await adminQuery(c, client => client.query(
+        `UPDATE public.trial_schedule_recovery
+         SET activation = jsonb_set(activation, '{claimed}', COALESCE(activation->'claimed', '[]'::jsonb) || to_jsonb($3::text))
+         WHERE customer_id = $1 AND activation->>'scheduleId' = $2
+           AND NOT (COALESCE(activation->'claimed', '[]'::jsonb) ? $3::text)
+         RETURNING customer_id`,
+        params,
+      ))
+      if (!claim.rows.length)
         continue
-      const sent = await trackBentoEvent(c, email, data, event)
-      if (sent === false)
-        deliveryFailed = true
-      if (sent) {
-        const recorded = await adminQuery(c, client => client.query(
+      const delivery = await sendClaimedBentoEvent(c, email, data, event)
+      if (delivery === 'unknown') {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'trial event outcome unknown, suppressing replay', orgId, scheduleId: activation.scheduleId })
+      }
+      if (delivery === 'rejected') {
+        await adminQuery(c, client => client.query(
           `UPDATE public.trial_schedule_recovery
-           SET activation = jsonb_set(activation, '{delivered}', COALESCE(activation->'delivered', '[]'::jsonb) || to_jsonb($3::text))
-           WHERE customer_id = $1 AND activation->>'scheduleId' = $2
-           RETURNING customer_id`,
-          [customerId, activation.scheduleId, recipient],
+           SET activation = jsonb_set(activation, '{claimed}', (activation->'claimed') - $3::text)
+           WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
+          params,
         ))
-        if (!recorded.rows.length)
-          throw new Error('Trial event delivery checkpoint unavailable')
+        deliveryFailed = true
       }
     }
     if (deliveryFailed)
@@ -725,7 +733,6 @@ async function notifyBento(
 interface TrialActivation {
   orgId: string
   scheduleId: string
-  delivered?: string[]
   userId?: string
   summary: TrialPlanSummary
 }
