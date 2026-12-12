@@ -2,7 +2,7 @@
 import type { Webhook, WebhookDeliveryVersion } from '~/stores/webhooks'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconX from '~icons/capgo/x'
+import IconX from '~icons/heroicons/x-mark'
 import { WEBHOOK_EVENT_TYPES } from '~/stores/webhooks'
 
 const props = defineProps<{

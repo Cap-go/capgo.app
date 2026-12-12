@@ -1,9 +1,9 @@
 import type { RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
-import IconBell from '~icons/capgo/bell'
-import IconChart from '~icons/capgo/chart-bar'
-import IconHammer from '~icons/capgo/hammer'
-import IconTimer from '~icons/capgo/timer'
+import IconHammer from '~icons/capgo/build'
+import IconTimer from '~icons/capgo/delivery'
+import IconBell from '~icons/capgo/notifications'
+import IconUsage from '~icons/capgo/usage'
 
 export type DashboardTab = 'usage' | 'builds' | 'delivery' | 'notifications'
 
@@ -12,7 +12,7 @@ export const DASHBOARD_TAB_KEYS: readonly DashboardTab[] = ['usage', 'builds', '
 export type DashboardTabItem = Tab & { key: DashboardTab }
 
 export const dashboardTabs: DashboardTabItem[] = [
-  { label: 'dashboard-tab-usage', icon: IconChart, key: 'usage' },
+  { label: 'dashboard-tab-usage', icon: IconUsage, key: 'usage' },
   { label: 'native-builds', icon: IconHammer, key: 'builds' },
   { label: 'update-delivery-latency', icon: IconTimer, key: 'delivery', badge: 'beta' },
   { label: 'notifications', icon: IconBell, key: 'notifications', badge: 'beta' },

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import IconX from '~icons/capgo/x'
+import IconX from '~icons/lucide/x'
 
 defineProps<{
   label: string
