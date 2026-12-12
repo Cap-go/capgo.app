@@ -1,19 +1,13 @@
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
+import { getEnv } from './utils.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient } from './pg.ts'
-import { getEnv } from './utils.ts'
+import { getPurgeToken, resolvePurgeZoneIds } from './cloudflare_purge_zones.ts'
 
 const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4'
 /** Cloudflare purge_cache by tags accepts at most 100 tags per request. */
 const CF_PURGE_TAG_BATCH_SIZE = 100
-
-function parseZoneIds(raw: string): string[] {
-  return raw
-    .split(',')
-    .map(zoneId => zoneId.trim())
-    .filter(Boolean)
-}
 
 export function buildOnPremCacheTag(appId: string) {
   return `app-onprem-v2:${appId}`
@@ -27,22 +21,17 @@ async function purgeByTags(c: Context, tags: string[], signal?: AbortSignal) {
   // Only run on Cloudflare Workers runtime
   if (getRuntimeKey() !== 'workerd') {
     cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purge skipped (not running on Cloudflare Workers)' })
-    return
+    return 'disabled' as const
   }
 
-  const token = getEnv(c, 'CF_CACHE_PURGE_TOKEN')
-  const zoneIdsRaw = getEnv(c, 'CF_CACHE_PURGE_ZONE_IDS')
-
-  if (!token || !zoneIdsRaw) {
-    cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purge skipped (missing env)', hasToken: Boolean(token), hasZoneIds: Boolean(zoneIdsRaw) })
-    return
-  }
-
-  const zoneIds = parseZoneIds(zoneIdsRaw)
-  if (!zoneIds.length) {
-    cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purge skipped (no zone IDs)', zoneIdsRaw })
-    return
-  }
+  const token = getPurgeToken(c)
+  // Hosted workers and explicit zone overrides require a working token.
+  // Local/self-hosted workers without a Cloudflare cache have neither.
+  if (!token)
+    return c.env?.HYPERDRIVE_CAPGO_DIRECT_EU || getEnv(c, 'CF_CACHE_PURGE_ZONE_IDS') ? false : 'disabled' as const
+  const zoneIds = await resolvePurgeZoneIds(c, token, signal)
+  if (!zoneIds.length)
+    return false
 
   const headers = {
     'Authorization': `Bearer ${token}`,

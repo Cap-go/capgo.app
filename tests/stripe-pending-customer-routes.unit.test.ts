@@ -149,6 +149,14 @@ describe('pending_ customer_id handling across private billing routes', () => {
     mocks.queryJson.mockResolvedValue([])
   })
 
+  it.each(['null', '{}', '{"orgId":42}'])('rejects invalid eligibility input %s before billing lookup', async (body) => {
+    const response = await stripeBillingApp.request('http://localhost/trial-eligibility', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+    })
+    expect(await response.json()).toMatchObject({ error: 'invalid_body' })
+    expect(mocks.queryJsonOne).not.toHaveBeenCalled()
+  })
+
   it('lets billing readers check eligibility without exposing cards or authorizing activation', async () => {
     mocks.queryJsonOne.mockResolvedValue({ customer_id: 'cus_finalized_123' })
     mocks.checkPermission.mockImplementation(async (_, permission) => permission === 'org.read_billing')
@@ -160,6 +168,10 @@ describe('pending_ customer_id handling across private billing routes', () => {
     const eligibility = await request('trial-eligibility')
     expect(eligibility.status).toBe(200)
     expect(await eligibility.json()).toEqual({ requiresCardForTrial: true })
+    mocks.queryJsonOne.mockResolvedValueOnce({ customer_id: PENDING_CUSTOMER_ID })
+    expect(await (await request('trial-eligibility')).json()).toEqual({ requiresCardForTrial: true })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.getInAppBillingContext).not.toHaveBeenCalled()
     expect(mocks.getSavedCards).not.toHaveBeenCalled()
     expect(await (await request('trial-plan/start-with-card')).json()).toMatchObject({ error: 'not_authorized' })
     mocks.checkPermission.mockResolvedValue(false)

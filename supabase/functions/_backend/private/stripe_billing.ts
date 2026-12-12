@@ -97,8 +97,8 @@ interface CancelOfferBody extends OrgBody {
 
 type AppContext = Context<MiddlewareKeyVariables>
 
-async function resolveBillingContext(c: AppContext, orgId: string | undefined, permission: Permission) {
-  if (!orgId)
+async function authorizedCustomerId(c: AppContext, orgId: string | undefined, permission: Permission) {
+  if (typeof orgId !== 'string' || !orgId.trim())
     throw simpleError('invalid_body', 'Missing orgId')
   const authorization = c.get('authorization')
   if (!authorization || !c.get('auth')?.userId)
@@ -121,7 +121,12 @@ async function resolveBillingContext(c: AppContext, orgId: string | undefined, p
   if (!org.customer_id)
     throw simpleError('no_customer', 'No customer')
 
-  const customerId = await ensureOrgStripeCustomerId(c, orgId, org.customer_id)
+  return org.customer_id
+}
+
+async function resolveBillingContext(c: AppContext, orgId: string | undefined, permission: Permission) {
+  const existing = await authorizedCustomerId(c, orgId, permission)
+  const customerId = await ensureOrgStripeCustomerId(c, orgId!, existing)
   if (!customerId)
     throw quickError(503, 'customer_provisioning', 'Billing account setup is still in progress. Please try again in a moment.', { retryAfterSeconds: 5 })
 
@@ -191,8 +196,8 @@ function trialCurrency(value: unknown) {
 
 app.post('/trial-eligibility', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
-  const ctx = await resolveBillingContext(c, body.orgId, 'org.read_billing')
-  return c.json({ requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!) })
+  const customerId = await authorizedCustomerId(c, body?.orgId, 'org.read_billing')
+  return c.json({ requiresCardForTrial: await isOrgRequiringCardForTrial(c, { customerId }, body.orgId!) })
 })
 
 app.post('/trial-plan', middlewareAuth, async (c) => {

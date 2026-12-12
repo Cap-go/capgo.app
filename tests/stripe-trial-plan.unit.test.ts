@@ -20,8 +20,8 @@ import {
 } from '../supabase/functions/_backend/utils/stripe_trial_plan.ts'
 
 const effects = vi.hoisted(() => ({
-  plan: vi.fn(),
-  onPrem: vi.fn(),
+  plan: vi.fn(async (..._args: any[]) => true),
+  onPrem: vi.fn(async (..._args: any[]) => true),
   tags: vi.fn(),
   event: vi.fn(),
 }))
@@ -97,6 +97,7 @@ function fakeStripe(schedules: Array<Partial<Stripe.SubscriptionSchedule>>) {
   const cancel = vi.fn(async (id: string) => ({ id }))
   const list = vi.fn(async (_params: Stripe.SubscriptionScheduleListParams) => ({ data: schedules }))
   const stripe = {
+    subscriptions: { list: vi.fn(async () => ({ data: [] })) },
     subscriptionSchedules: { list, cancel },
   } as unknown as Stripe
   return { stripe, cancel, list }
@@ -659,6 +660,75 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  it('purges late cache fills without replaying trial events after Start Now', async () => {
+    vi.clearAllMocks()
+    const { stripe } = fakeStripe([])
+    vi.mocked(stripe.subscriptions.list).mockResolvedValue({ data: [{ status: 'active' }] } as any)
+    const activation = { orgId: 'org_1', scheduleId: 'old_schedule', summary: { planName: 'Maker' }, purgeAfter: undefined as unknown }
+    const deleted = vi.fn()
+    adminRows.override = (sql, params) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation, active_product: 'prod_maker' }]
+      if (sql.includes('SELECT app_id FROM public.apps'))
+        return [{ app_id: 'com.example.demo' }]
+      if (sql.includes('SET activation = (activation -'))
+        activation.purgeAfter = params?.[2]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        deleted()
+      return []
+    }
+    const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    expect(await sync()).toBe('no_schedule')
+    expect(activation.purgeAfter).toBe(fixedNow + 90_000)
+    expect(await sync()).toBe('no_schedule')
+    expect(effects.plan).toHaveBeenCalledOnce()
+    expect(deleted).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(90_001)
+    expect(await sync()).toBe('no_schedule')
+    expect(effects.plan).toHaveBeenCalledTimes(2)
+    expect(deleted).toHaveBeenCalledOnce()
+    expect(effects.tags).not.toHaveBeenCalled()
+    expect(effects.event).not.toHaveBeenCalled()
+  })
+
+  it('allows cancellation during the purge and rechecks the schedule before delivery', async () => {
+    vi.clearAllMocks()
+    const schedules = [pendingSchedule(newStartUnix)]
+    const { stripe, cancel } = fakeStripe(schedules)
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<boolean>()
+    effects.plan.mockImplementationOnce(() => {
+      started.resolve()
+      return pending.promise
+    })
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo' } } }]
+      if (sql.includes('SELECT app_id FROM public.apps'))
+        return [{ app_id: 'com.example.demo' }]
+      if (sql.includes('SELECT management_email'))
+        return [{ management_email: 'org@example.com' }]
+      if (sql.includes('jsonb_set'))
+        return [{ customer_id: 'cus_1' }]
+      return []
+    }
+    const { releasePgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const sync = syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    await started.promise
+    expect(releasePgClient).toHaveBeenCalledOnce()
+    await cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, 'org_1')
+    expect(cancel).toHaveBeenCalledOnce()
+    schedules.length = 0
+    effects.event.mockClear()
+    pending.resolve(true)
+    await sync
+    expect(effects.event).not.toHaveBeenCalled()
+  })
+
   it('resumes a 301-app purge after the deadline and then confirms the trial', async () => {
     vi.clearAllMocks()
     const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
@@ -672,13 +742,13 @@ describe('sync pending trial plan schedule with trial end', () => {
         return [{ activation: { purgedThrough: cursor, orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
       if (sql.includes('SELECT app_id FROM public.apps'))
         return ids.filter(id => id > String(params?.[1])).slice(0, 101).map(app_id => ({ app_id }))
-      if (sql.includes('purgedThrough'))
+      if (sql.includes("'{purgedThrough}'"))
         cursor = String(params?.[2])
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
-      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+      if (sql.includes('SET activation = (activation -'))
         acknowledged()
       return []
     }
@@ -717,11 +787,11 @@ describe('sync pending trial plan schedule with trial end', () => {
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
-      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+      if (sql.includes('SET activation = (activation -'))
         acknowledged()
       return []
     }
-    effects[stage].mockImplementationOnce((_c, _data, signal: AbortSignal) => new Promise(resolve => {
+    effects[stage].mockImplementationOnce((_c, _data, signal: AbortSignal) => new Promise<boolean>(resolve => {
       signal.addEventListener('abort', () => resolve(false), { once: true })
     }))
     const sync = syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
@@ -750,7 +820,7 @@ describe('sync pending trial plan schedule with trial end', () => {
         return [{ email: 'admin@example.com' }]
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
-      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+      if (sql.includes('SET activation = (activation -'))
         acknowledged()
       return []
     }
@@ -773,11 +843,12 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(acknowledged.mock.invocationCallOrder[0]).toBeGreaterThan(effects.event.mock.invocationCallOrder[1]!)
   })
 
-  it('skips accepted recipients after a partial Bento failure and a failed recovery delete', async () => {
+  it('skips accepted recipients after a partial Bento failure and a failed finalization checkpoint', async () => {
     vi.clearAllMocks()
     const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
     const claimed = new Set<string>()
-    let deletes = 0
+    let checkpoints = 0
+    let releases = 0
     adminRows.override = (sql, params) => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
@@ -792,6 +863,8 @@ describe('sync pending trial plan schedule with trial end', () => {
         expect(params?.[2]).toMatch(/^[a-f0-9]{64}$/)
         const recipient = String(params?.[2])
         if (sql.includes('- $3::text')) {
+          if (++releases === 1)
+            throw new Error('claim release failed before commit')
           claimed.delete(recipient)
           return []
         }
@@ -800,8 +873,8 @@ describe('sync pending trial plan schedule with trial end', () => {
         claimed.add(recipient)
         return [{ customer_id: 'cus_1' }]
       }
-      if (sql.includes('DELETE FROM public.trial_schedule_recovery') && ++deletes === 1)
-        throw new Error('delete failed')
+      if (sql.includes('SET activation = (activation -') && ++checkpoints === 1)
+        throw new Error('checkpoint failed')
       return []
     }
     let rejected = false
@@ -816,11 +889,12 @@ describe('sync pending trial plan schedule with trial end', () => {
     const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
     expect(await sync()).toBe('failed')
     expect(claimed.size).toBe(1)
-    expect(deletes).toBe(0)
+    expect(checkpoints).toBe(0)
+    expect(releases).toBe(2)
     expect(await sync()).toBe('failed')
     expect(claimed.size).toBe(2)
     expect(await sync()).toBe('unchanged')
-    expect(deletes).toBe(2)
+    expect(checkpoints).toBe(2)
     expect(effects.event.mock.calls.map(call => call[1]).sort()).toEqual(['admin@example.com', 'admin@example.com', 'org@example.com'])
   })
 
@@ -873,7 +947,7 @@ describe('sync pending trial plan schedule with trial end', () => {
         return [{ row: { name: 'Solo' } }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
-      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+      if (sql.includes('SET activation = (activation -'))
         acknowledged()
       return []
     }

@@ -123,7 +123,7 @@ export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: Bil
   return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
 }
 
-async function readTrialEligibility(c: Context, ctx: InAppBillingContext, orgId: string) {
+async function readTrialEligibility(c: Context, ctx: Pick<InAppBillingContext, 'customerId'>, orgId: string) {
   const result = await adminQuery(c, client => client.query<CardTrialEligibilityRow>(
     `SELECT o.created_at, s.trial_at, s.paid_at, s.canceled_at, s.subscription_id, s.status, o.created_by, s.created_at AS provisioned_at
      FROM public.orgs o
@@ -136,7 +136,7 @@ async function readTrialEligibility(c: Context, ctx: InAppBillingContext, orgId:
   return { row, eligible: !!row && await resolveCardTrialEligibility(c, row) }
 }
 
-export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string, scheduledStart?: string): Promise<boolean> {
+export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBillingContext, 'customerId'>, orgId: string, scheduledStart?: string): Promise<boolean> {
   const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
   // A pending Stripe schedule alone does not prove access was granted. The
   // offer endpoint must not report activation until the stored trial matches.
@@ -342,6 +342,19 @@ async function loadStripeInfoTrialAt(c: Context, customerId: string): Promise<st
   )))?.trial_at ?? null
 }
 
+async function readTrialRecovery(c: Context, customerId: string) {
+  const result = await adminQuery(c, client => client.query<{ activation: TrialActivation | null, attempt_id: string, active_product: string | null }>(
+    `SELECT r.activation, r.attempt_id, CASE WHEN s.paid_at IS NULL AND s.subscription_id IS NULL
+       AND s.status IS DISTINCT FROM 'succeeded' AND s.status IS DISTINCT FROM 'deleted'
+       THEN s.product_id END AS active_product
+     FROM public.trial_schedule_recovery r
+     LEFT JOIN public.stripe_info s ON s.customer_id = r.customer_id
+     WHERE r.customer_id = $1`,
+    [customerId],
+  ))
+  return result.rows[0]
+}
+
 // Moves a pending trial-end subscription schedule to match stripe_info.trial_at.
 // stripe_info.trial_at is the only source of truth under the advisory lock; queue payloads are not authoritative.
 // Stripe failures leave stripe_info unchanged and return failed (queue retries).
@@ -350,21 +363,13 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
   stripe: Stripe,
   customerId: string,
 ): Promise<SyncPendingTrialPlanScheduleResult> {
+  let committed: TrialActivation | undefined
   let outcome: SyncPendingTrialPlanScheduleResult = 'no_schedule'
   try {
     await withTrialPlanLockForScheduleSync(c, customerId, async () => {
       const trialAtNow = await loadStripeInfoTrialAt(c, customerId)
       const lockedStart = getTrialPlanStartDate(trialAtNow)
-      const result = await adminQuery(c, client => client.query<{ activation: TrialActivation | null, attempt_id: string, active_product: string | null }>(
-        `SELECT r.activation, r.attempt_id, CASE WHEN s.paid_at IS NULL AND s.subscription_id IS NULL
-           AND s.status IS DISTINCT FROM 'succeeded' AND s.status IS DISTINCT FROM 'deleted'
-           THEN s.product_id END AS active_product
-         FROM public.trial_schedule_recovery r
-         LEFT JOIN public.stripe_info s ON s.customer_id = r.customer_id
-         WHERE r.customer_id = $1`,
-        [customerId],
-      ))
-      const recovery = result.rows[0]
+      const recovery = await readTrialRecovery(c, customerId)
       // A later trial extension is not proof that this card activation committed.
       // Cancel only the schedule from the failed attempt, never a separate renewal.
       const pending = await listPendingTrialPlanSchedules(stripe, customerId)
@@ -372,20 +377,12 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
       const orphans = uncommitted ? pending.filter(item => item.metadata?.trial_activation_id === uncommitted) : []
       await cancelSchedules(c, stripe, customerId, orphans, 'uncommitted trial activation canceled')
       const schedules = pending.filter(item => !orphans.includes(item))
-      // A committed trial grants access even if the customer has since
-      // canceled or replaced renewal. Never replay the old schedule event.
-      const acknowledge = async (remaining?: Stripe.SubscriptionSchedule) => {
+      const acknowledge = async () => {
         if (!recovery)
           return
         if (recovery.activation) {
-          const { orgId, userId, summary, scheduleId } = recovery.activation
-          await purgeTrialAccess(c, customerId, recovery.activation)
-          if (lockedStart && remaining?.id === scheduleId) {
-            await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: lockedStart.toISOString() }, { customerId, activation: recovery.activation })
-          }
-          else if (lockedStart && recovery.active_product) {
-            await restoreActiveTrialTags(c, orgId, userId, recovery.active_product)
-          }
+          committed = recovery.activation
+          return
         }
         await adminQuery(c, client => client.query(
           `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
@@ -416,7 +413,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           primary.id,
           'duplicate trial plan schedule canceled during trial end sync',
         )
-        await acknowledge(primary)
+        await acknowledge()
         outcome = 'unchanged'
         return
       }
@@ -448,7 +445,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         primary.id,
         'duplicate trial plan schedule canceled during trial end sync',
       )
-      await acknowledge(primary)
+      await acknowledge()
       outcome = 'updated'
       cloudlog({
         requestId: c.get('requestId'),
@@ -458,6 +455,8 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         startsAt: lockedStart.toISOString(),
       })
     })
+    if (committed)
+      await finalizeTrial(c, stripe, customerId, committed)
   }
   catch (error) {
     cloudlogErr({
@@ -669,11 +668,10 @@ async function withTrialProviderDeadline<T>(run: (signal: AbortSignal) => Promis
   }
 }
 
-async function restoreActiveTrialTags(c: Context, orgId: string, userId: string | undefined, productId: string) {
+async function restoreActiveTrialTags(c: Context, emails: string[], productId: string) {
   const { data: plan, error } = await findPlanByProductId(c, productId)
   if (error)
     throw error
-  const emails = await getTrialPlanBentoEmails(c, orgId, userId, true)
   const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : [])]
   const synced = await withTrialProviderDeadline(signal => syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] })), signal))
   if (synced === false)
@@ -686,10 +684,10 @@ async function notifyBento(
   userId: string | undefined,
   change: TrialPlanBentoChange,
   summary: TrialPlanSummary,
-  recovery?: { customerId: string, activation: TrialActivation },
+  recovery?: { customerId: string, activation: TrialActivation, emails: string[] },
 ) {
   try {
-    const emails = await getTrialPlanBentoEmails(c, orgId, userId, !!recovery)
+    const emails = recovery?.emails ?? await getTrialPlanBentoEmails(c, orgId, userId, false)
     const activeTrialSegments = recovery
       ? ['trial', ...(summary.planName ? [`trial-plan:${summary.planName}`] : [])]
       : []
@@ -738,12 +736,15 @@ async function notifyBento(
         cloudlogErr({ requestId: c.get('requestId'), message: 'trial event outcome unknown, suppressing replay', orgId, scheduleId: activation.scheduleId })
       }
       if (delivery === 'rejected') {
-        await adminQuery(c, client => client.query(
+        const release = () => adminQuery(c, client => client.query(
           `UPDATE public.trial_schedule_recovery
            SET activation = jsonb_set(activation, '{claimed}', (activation->'claimed') - $3::text)
            WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
           params,
         ))
+        // A confirmed rejection is safe to release twice even if the first
+        // write committed but its acknowledgement was lost.
+        await release().catch(release)
         throw new Error('Trial event delivery failed')
       }
     }))
@@ -759,11 +760,52 @@ async function notifyBento(
 }
 
 interface TrialActivation {
+  purgeAfter?: number
   purgedThrough?: string
   orgId: string
   scheduleId: string
   userId?: string
   summary: TrialPlanSummary
+}
+
+// Keep app pagination, HTTP purges and recipient lookups outside the lock.
+async function finalizeTrial(c: Context, stripe: Stripe, customerId: string, activation: TrialActivation) {
+  const { orgId, userId, scheduleId, summary, purgeAfter } = activation
+  if (purgeAfter && Date.now() < purgeAfter)
+    return
+  await purgeTrialAccess(c, customerId, activation)
+  if (purgeAfter) {
+    await adminQuery(c, client => client.query(
+      `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
+       AND activation->>'scheduleId' = $2 AND activation ? 'purgeAfter'`,
+      [customerId, scheduleId],
+    ))
+    return
+  }
+  const emails = await getTrialPlanBentoEmails(c, orgId, userId, true)
+  await withTrialPlanLockForScheduleSync(c, customerId, async () => {
+    const current = await readTrialRecovery(c, customerId)
+    if (current?.activation?.scheduleId !== scheduleId || current.activation.purgeAfter)
+      return
+    // Cancellation, replacement or Start Now can win while purges run.
+    const end = getTrialPlanStartDate(await loadStripeInfoTrialAt(c, customerId))
+    if (end && !await findLiveSubscription(stripe, customerId)) {
+      const remaining = await findPendingTrialPlanSchedule(stripe, customerId)
+      if (remaining?.id === scheduleId)
+        await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: end.toISOString() }, { customerId, activation, emails })
+      else if (current.active_product)
+        await restoreActiveTrialTags(c, emails, current.active_product)
+    }
+    // A denial already in flight at activation can refill the edge after
+    // the first purge. The sweeper performs a second pass without sending mail.
+    await adminQuery(c, client => client.query(
+      `UPDATE public.trial_schedule_recovery
+       SET activation = (activation - 'purgedThrough') || jsonb_build_object('purgeAfter', $3::bigint),
+           retry_at = pg_catalog.now() + interval '90 seconds'
+       WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
+      [customerId, scheduleId, Date.now() + 90_000],
+    ))
+  })
 }
 
 // Checkpoint only batches accepted by both caches. The next bounded attempt
@@ -785,7 +827,7 @@ async function purgeTrialPage(c: Context, customerId: string, activation: TrialA
     purgePlanCacheForApps(c, ids, signal),
     purgeOnPremCacheForApps(c, ids, signal),
   ])
-  if (purges.some(result => result.status === 'rejected' || result.value === false))
+  if (purges.some(result => result.status === 'rejected' || (result.value !== true && result.value !== 'disabled')))
     throw new Error('Trial activation cache purge failed')
   if (result.rows.length <= 100)
     return
@@ -793,8 +835,9 @@ async function purgeTrialPage(c: Context, customerId: string, activation: TrialA
   const saved = await adminQuery(c, client => client.query(
     `UPDATE public.trial_schedule_recovery
      SET activation = jsonb_set(activation, '{purgedThrough}', to_jsonb($3::text))
-     WHERE customer_id = $1 AND activation->>'scheduleId' = $2 RETURNING customer_id`,
-    [customerId, activation.scheduleId, cursor],
+     WHERE customer_id = $1 AND activation->>'scheduleId' = $2
+       AND (activation ? 'purgeAfter') = $4::boolean RETURNING customer_id`,
+    [customerId, activation.scheduleId, cursor, !!activation.purgeAfter],
   ))
   if (!saved.rows.length)
     throw new Error('Trial cache purge checkpoint unavailable')
@@ -1035,22 +1078,15 @@ export async function startTrialWithCard(
     return activation
   }
 
-  return withTrialPlanLock(c, ctx.customerId, async () => {
-    const activation = await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate)
-    try {
-      await purgeTrialAccess(c, ctx.customerId, activation)
-      await notifyBento(c, orgId, activation.userId, 'scheduled', activation.summary, { customerId: ctx.customerId, activation })
-      await adminQuery(c, client => client.query(
-        `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
-        [ctx.customerId, activation.scheduleId],
-      ))
-    }
-    catch (error) {
-      // Access already committed. The sweeper will retry under this same lock.
-      cloudlogErr({ requestId: c.get('requestId'), message: 'trial activation finalization pending', orgId, error })
-    }
-    return { plan: activation.summary, trialEndsAt: activation.summary.startsAt }
-  })
+  const activation = await withTrialPlanLock(c, ctx.customerId, () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate))
+  try {
+    await finalizeTrial(c, ctx.stripe, ctx.customerId, activation)
+  }
+  catch (error) {
+    // Access already committed. The durable recovery sweep retries finalization.
+    cloudlogErr({ requestId: c.get('requestId'), message: 'trial activation finalization pending', orgId, error })
+  }
+  return { plan: activation.summary, trialEndsAt: activation.summary.startsAt }
 }
 
 export interface StartNowSubscriptionInput {
