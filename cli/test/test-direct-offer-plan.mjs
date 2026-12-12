@@ -120,7 +120,11 @@ async function run(fn) {
 describe('isZeroLengthTrial', () => {
   test('trial ending at org creation is a direct offer', () => {
     assert.equal(isZeroLengthTrial(createdAt, createdAt), true)
-    assert.equal(isZeroLengthTrial(createdAt, at(DAY)), true)
+    assert.equal(isZeroLengthTrial(createdAt, at(1000)), true)
+  })
+  test('a one-day standard trial is not a skipped trial', () => {
+    assert.equal(isZeroLengthTrial(createdAt, at(DAY - 1000)), false)
+    assert.equal(isZeroLengthTrial(createdAt, at(DAY)), false)
   })
   test('15-day trial is a normal trial', () => {
     assert.equal(isZeroLengthTrial(createdAt, at(15 * DAY)), false)

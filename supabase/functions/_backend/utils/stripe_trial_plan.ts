@@ -850,8 +850,8 @@ export async function startTrialWithCard(
          AND s.status IS DISTINCT FROM 'deleted'
          AND s.status IS DISTINCT FROM 'succeeded'
          AND (s.canceled_at IS NULL OR (s.status = 'canceled' AND s.canceled_at = s.trial_at))
-         AND (ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
-           OR (o.created_by = $5 AND s.trial_at = $6 AND s.trial_at > o.created_at + interval '24 hours'
+         AND (ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 300
+           OR (o.created_by = $5 AND s.trial_at = $6 AND s.trial_at > o.created_at + interval '5 minutes'
              AND s.trial_at BETWEEN s.created_at - interval '5 minutes' AND s.created_at))
        RETURNING s.customer_id`,
       [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at],

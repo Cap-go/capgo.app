@@ -7,7 +7,7 @@ export const TRIAL_CARD_OFFER = 'trial_card'
 export const DIRECT_OFFER = 'direct'
 
 /** Zero-length trial window threshold (paid-ads orgs start with trial_at ~= created_at). */
-const ZERO_LENGTH_TRIAL_MAX_MS = 24 * 60 * 60 * 1000
+const ZERO_LENGTH_TRIAL_MAX_MS = 5 * 60 * 1000
 
 /** Normalize `'trial_card'` and legacy `'direct'` to the canonical card-required trial offer. */
 export function normalizeAdOffer(offer: unknown): typeof TRIAL_CARD_OFFER | null {
@@ -21,7 +21,7 @@ export function isDirectOfferMetadata(metadata: Record<string, unknown> | null |
   return normalizeAdOffer(metadata?.offer) !== null
 }
 
-/** True when an org was created without a free trial (`trial_at` within 24h of `created_at`). */
+/** True when an org was created without a free trial (`trial_at` within five minutes of `created_at`). */
 export function isZeroLengthTrial(orgCreatedAt: string | null | undefined, trialAt: string | null | undefined): boolean {
   if (!orgCreatedAt || !trialAt)
     return false
@@ -71,5 +71,5 @@ export function isDelayedTrialCandidate(row: CardTrialEligibilityRow): boolean {
     return false
   const trial = new Date(row.trial_at).getTime()
   const delay = new Date(row.provisioned_at).getTime() - trial
-  return trial - new Date(row.created_at).getTime() > ZERO_LENGTH_TRIAL_MAX_MS && delay >= 0 && delay <= 5 * 60 * 1000
+  return trial - new Date(row.created_at).getTime() > ZERO_LENGTH_TRIAL_MAX_MS && delay >= 0 && delay <= ZERO_LENGTH_TRIAL_MAX_MS
 }
