@@ -4,6 +4,23 @@ import { describe, expect, it } from 'vitest'
 import { compileSql, sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 
 describe('PostgreSQL statements', () => {
+  it('preserves pause instants in live reads and serialized plugin snapshots', async () => {
+    const { readChannel, selectPluginStateChannels } = await import('../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts')
+    const { pgExecutor } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_executor.ts')
+    const { Client } = await import('pg')
+    const { vi } = await import('vitest')
+    const client = new Client()
+    const timestamp = '2026-05-10T12:00:00.123456+02:00'
+    vi.spyOn(client, 'query').mockImplementation(async () => ({
+      rows: [{ channels: { paused_at: timestamp, rollout_paused_at: null }, version_ref: null }],
+    }))
+    const db = pgExecutor(client)
+    const row = await readChannel(db, 'test', { kind: 'id', channelId: 1 }, false, false)
+    expect(row?.channels.paused_at).toEqual(new Date('2026-05-10T10:00:00.123Z'))
+    const [snapshot] = await selectPluginStateChannels(db, 'test')
+    expect(snapshot.channels).toEqual({ paused_at: '2026-05-10T10:00:00.123Z', rollout_paused_at: null })
+  })
+
   it('binds nested fragments in order without trusting SQL-shaped JSON', () => {
     const data = { strings: ['DELETE FROM apps'], values: [] }
     const values = ['a', 'b']

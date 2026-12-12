@@ -82,9 +82,24 @@ type ChannelResult = Pick<PluginStateChannelRow, 'channels' | 'version'> & {
   manifestEntries?: { file_name: string, file_hash: string, s3_path: string }[]
 }
 
+// JSON construction turns timestamptz into strings with microseconds. Live
+// reads used Date objects, while the serialized KV document uses UTC milliseconds.
+function decodePauseTimes(channel: ChannelResult['channels'], snapshot: boolean) {
+  for (const key of ['paused_at', 'rollout_paused_at']) {
+    const value = channel[key]
+    if (typeof value === 'string') {
+      const date = new Date(value)
+      channel[key] = snapshot ? date.toISOString() : date
+    }
+  }
+}
+
 export async function readChannel(db: Reader, appId: string, lookup: Exclude<Lookup, { kind: 'snapshot' }>, rollout: boolean, metadata: boolean, manifest = false) {
   const { rows } = await db.execute<ChannelResult>(channelSql(appId, lookup, rollout, metadata, manifest))
-  return rows.at(0)
+  const row = rows.at(0)
+  if (row?.channels)
+    decodePauseTimes(row.channels, false)
+  return row
 }
 
 export function ownerSql(appId: string, plan?: SQL, trial?: SQL, regions = true) {
@@ -116,6 +131,8 @@ export async function selectPluginStateChannels(db: Reader, appId: string): Prom
   const { rows } = await db.execute<Omit<PluginStateChannelRow, 'version_ref'> & { version_ref: string | null }>(
     channelSql(appId, { kind: 'snapshot' }, true, true, false),
   )
+  for (const row of rows)
+    decodePauseTimes(row.channels, true)
   return rows.map(row => ({ ...row, version_ref: row.version_ref === null ? null : Number(row.version_ref) }))
 }
 
