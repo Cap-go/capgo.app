@@ -307,7 +307,7 @@ async function resolveTrialPlanProduct(c: Context, ctx: InAppBillingContext, pro
   return { productChanged: true, planName: plan.name!, productId: nextProductId, priceId, startsAt: state.startsAt, tier, currency: state.currency, interval }
 }
 
-async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string) {
+async function listTrialPlanSchedules(stripe: Stripe, customerId: string) {
   // Read every page so cancellation is exhaustive.
   const all: Stripe.SubscriptionSchedule[] = []
   let startingAfter: string | undefined
@@ -317,8 +317,30 @@ async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string)
     startingAfter = page.has_more ? page.data.at(-1)?.id : undefined
   } while (startingAfter)
   return all
-    .filter(schedule => schedule.status === 'not_started' && schedule.metadata?.[TRIAL_PLAN_SCHEDULE_METADATA_KEY] === 'true')
+    .filter(schedule => schedule.metadata?.[TRIAL_PLAN_SCHEDULE_METADATA_KEY] === 'true')
     .sort((a, b) => a.created - b.created)
+}
+
+async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string) {
+  return (await listTrialPlanSchedules(stripe, customerId)).filter(schedule => schedule.status === 'not_started')
+}
+
+// Cancellation can cross the schedule start while Stripe is unavailable.
+// An active schedule owns its subscription, a released one no longer does.
+async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule) {
+  const noInvoice = { invoice_now: false, prorate: false }
+  if (schedule.status === 'not_started' || schedule.status === 'active')
+    await stripe.subscriptionSchedules.cancel(schedule.id, noInvoice, billingRequestOptions)
+  const subscription = schedule.subscription ?? schedule.released_subscription
+  const id = typeof subscription === 'string' ? subscription : subscription?.id
+  if (!id)
+    return
+  const current = await stripe.subscriptions.retrieve(id)
+  if (current.status !== 'canceled' && current.status !== 'incomplete_expired') {
+    if (current.schedule || current.metadata?.trial_activation_id !== schedule.metadata?.trial_activation_id)
+      throw new Error('Cannot verify ownership of orphan trial subscription')
+    await stripe.subscriptions.cancel(id, noInvoice, billingRequestOptions)
+  }
 }
 
 export async function findPendingTrialPlanSchedule(stripe: Stripe, customerId: string) {
@@ -372,11 +394,11 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
       const recovery = await readTrialRecovery(c, customerId)
       // A later trial extension is not proof that this card activation committed.
       // Cancel only the schedule from the failed attempt, never a separate renewal.
-      const pending = await listPendingTrialPlanSchedules(stripe, customerId)
+      const all = await listTrialPlanSchedules(stripe, customerId)
       const uncommitted = recovery && !recovery.activation ? recovery.attempt_id : null
-      const orphans = uncommitted ? pending.filter(item => item.metadata?.trial_activation_id === uncommitted) : []
-      await cancelSchedules(c, stripe, customerId, orphans, 'uncommitted trial activation canceled')
-      const schedules = pending.filter(item => !orphans.includes(item))
+      const orphans = uncommitted ? all.filter(item => item.metadata?.trial_activation_id === uncommitted) : []
+      await Promise.all(orphans.map(schedule => cancelUncommittedSchedule(stripe, schedule)))
+      const schedules = all.filter(item => item.status === 'not_started' && !orphans.includes(item))
       const acknowledge = async () => {
         if (!recovery)
           return
@@ -387,7 +409,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         await adminQuery(c, client => client.query(
           `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
            AND attempt_id = $3 AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
-          [customerId, uncommitted ? orphans.length === 0 : pending.length === 0, recovery.attempt_id],
+          [customerId, orphans.length === 0, recovery.attempt_id],
         ))
       }
       if (schedules.length === 0) {
@@ -1022,7 +1044,7 @@ export async function startTrialWithCard(
       phases: [{
         currency,
         items: [{ price: priceId, quantity: 1 }],
-        metadata: { ...metadata, org_id: orgId, [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true' },
+        metadata: { ...metadata, org_id: orgId, [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', trial_activation_id: attemptId },
       }],
       metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId, trial_activation_id: attemptId },
     }, billingRequestOptions)
@@ -1427,6 +1449,16 @@ const COLLECTIBLE_SUBSCRIPTION_STATUSES = new Set<Stripe.Subscription.Status>(['
 export async function settleTrialPlanFirstInvoice(c: Context, stripe: Stripe, eventSubscription: Stripe.Subscription): Promise<TrialPlanFirstInvoiceState> {
   // Work from the live subscription, not the webhook snapshot.
   const subscription = await stripe.subscriptions.retrieve(eventSubscription.id)
+  const attemptId = subscription.metadata?.trial_activation_id
+  if (attemptId) {
+    const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id
+    const recovery = await readTrialRecovery(c, customerId)
+    if (recovery?.attempt_id === attemptId && !recovery.activation) {
+      // Stop automatic collection too, even if the ordinary sweep is delayed.
+      await syncPendingTrialPlanScheduleWithTrialAt(c, stripe, customerId)
+      return 'unpaid'
+    }
+  }
   const invoiceId = typeof subscription.latest_invoice === 'string' ? subscription.latest_invoice : subscription.latest_invoice?.id
   if (!invoiceId)
     return 'unpaid'

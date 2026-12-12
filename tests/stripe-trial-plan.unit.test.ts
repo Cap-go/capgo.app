@@ -983,6 +983,37 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
   })
 
+  it.each(['active', 'released'] as const)('reconciles an uncommitted %s schedule before collecting its first invoice', async (status) => {
+    const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const deleted = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: null, attempt_id: 'lost' }]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        deleted()
+      return []
+    }
+    const schedule = { id: 'orphan', status, metadata, subscription: status === 'active' ? 'sub_1' : null, released_subscription: status === 'released' ? 'sub_1' : null }
+    stripe.subscriptionSchedules.list = vi.fn(async () => ({ data: [schedule] })) as any
+    const cancelSchedule = vi.fn()
+    const cancelSubscription = vi.fn()
+    stripe.subscriptionSchedules.cancel = cancelSchedule
+    stripe.subscriptions.cancel = cancelSubscription
+    vi.mocked(stripe.subscriptions.retrieve)
+      .mockResolvedValueOnce({ ...trialSubscription, metadata, customer: 'cus_1', status: 'active' } as any)
+      .mockResolvedValue({ id: 'sub_1', metadata, status: status === 'active' ? 'canceled' : 'active' } as any)
+    const cancel = status === 'active' ? cancelSchedule : cancelSubscription
+    cancel.mockRejectedValueOnce(new Error('Stripe unavailable')).mockResolvedValue({})
+    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('unpaid')
+    expect(finalizeInvoice).not.toHaveBeenCalled()
+    expect(pay).not.toHaveBeenCalled()
+    expect(deleted).not.toHaveBeenCalled()
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
+    expect(cancel).toHaveBeenCalledWith(status === 'active' ? 'orphan' : 'sub_1', { invoice_now: false, prorate: false }, expect.anything())
+    expect(deleted).toHaveBeenCalledOnce()
+  })
+
   it.each([false, true])('cancels a lost create after an independent trial extension (separate renewal %s)', async (separate) => {
     const orphan = pendingSchedule()
     orphan.metadata!.trial_activation_id = 'lost'
@@ -999,7 +1030,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       return []
     }
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe(separate ? 'unchanged' : 'canceled')
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(orphan.id, {}, expect.anything())
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(orphan.id, { invoice_now: false, prorate: false }, expect.anything())
     expect(update).not.toHaveBeenCalled()
   })
 
@@ -1022,7 +1053,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('no_schedule')
     expect(recoveryPending).toBe(true)
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
-    expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
+    expect(cancel).toHaveBeenCalledWith('sub_sched_trial', { invoice_now: false, prorate: false }, expect.anything())
     expect(recoveryPending).toBe(false)
     expect(effects.plan).not.toHaveBeenCalled()
     expect(effects.onPrem).not.toHaveBeenCalled()
@@ -1270,6 +1301,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
         expect(attemptId).toEqual(expect.any(String))
         expect(params?.[7]).toBe(attemptId)
         expect(createSchedule.mock.calls[0][0].metadata.trial_activation_id).toBe(attemptId)
+        expect(createSchedule.mock.calls[0][0].phases[0].metadata.trial_activation_id).toBe(attemptId)
         persistedTrialEnd = params?.[2]
         expect(text).toContain('UPDATE public.trial_schedule_recovery')
         expect(JSON.parse(String(params?.[6]))).toMatchObject({
