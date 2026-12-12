@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { CreateBindingParams } from '../../private/role_bindings.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
@@ -90,7 +89,7 @@ async function assertCanManageApiKeyBindingsPg(
   const appUuids = [...new Set(appFallbackBindings.map(binding => binding.app_id as string))]
   const appIdByUuidAndOrg = new Map<string, string>()
   if (appUuids.length > 0) {
-    const apps = await drizzle.execute<ReyloRows['assertCanManageApiKeyBindingsPg.apps']>(sql`
+    const apps = await drizzle.execute<{ id: string, app_id: string, owner_org: string }>(sql`
       SELECT id::text AS id, app_id, owner_org::text AS owner_org
       FROM public.apps
       WHERE id = ANY(${`{${appUuids.join(',')}}`}::uuid[])
@@ -139,7 +138,10 @@ async function assertExpirationMatchesOrgPoliciesPg(
     return
   }
 
-  const result = await db.execute<ReyloRows['assertExpirationMatchesOrgPoliciesPg']>(sql`
+  const result = await db.execute<{
+    require_apikey_expiration: boolean | null
+    max_apikey_expiration_days: number | null
+  }>(sql`
     SELECT require_apikey_expiration, max_apikey_expiration_days
     FROM public.orgs
     WHERE id IN (${sql.join(orgIds.map(orgId => sql`${orgId}::uuid`), sql`, `)})

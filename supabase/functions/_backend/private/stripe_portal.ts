@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PortalFlow } from '../utils/stripe.ts'
 import { Hono } from 'hono/tiny'
@@ -43,7 +42,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated context - RLS will enforce access based on JWT
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<ReyloRows['json.private_stripe_portal']>(
+    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
       client,
       'SELECT customer_id FROM public.orgs WHERE id = $1',
       [body.orgId],

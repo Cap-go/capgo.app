@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { TrackEventBody } from '../../private/events.ts'
 import type { NativePackage } from '../../utils/bundle_compatibility.ts'
@@ -873,13 +872,13 @@ async function claimSession(c: UploadContext, claims: UploadSessionClaims, versi
   try {
     claimed = await withRlsContext(c, servicePrincipal, async (client) => {
       const result = state === 'open'
-        ? await client.query<ReyloRows['claimSession']>(
+        ? await client.query(
             `UPDATE public.app_versions SET r2_path = NULL
             WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path = $2
             RETURNING id`,
             [claims.version_id, claims.bundle_path],
           )
-        : await client.query<ReyloRows['claimSession.2']>(
+        : await client.query(
             `UPDATE public.app_versions SET r2_path = NULL
             WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL AND updated_at = $2::timestamptz
             RETURNING id`,
@@ -1350,7 +1349,7 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
     const setChecksum = !version.checksum
     const setMinUpdateVersion = minUpdateVersion !== (version.min_update_version ?? null)
     finalized = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<ReyloRows['finishClaimedUpload']>(
+      const result = await client.query(
         `UPDATE public.app_versions SET
           storage_provider = 'r2',
           r2_path = $2,
@@ -1371,7 +1370,7 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
     let still = false
     try {
       still = await withRlsContext(c, servicePrincipal, async client =>
-        (await client.query<ReyloRows['finishClaimedUpload.2']>('SELECT id FROM public.app_versions WHERE id = $1', [claims.version_id])).rows.length === 1)
+        (await client.query('SELECT id FROM public.app_versions WHERE id = $1', [claims.version_id])).rows.length === 1)
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'finalize version recheck failed', version_id: claims.version_id, error })

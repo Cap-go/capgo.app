@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { quickError } from '../../utils/hono.ts'
@@ -156,7 +155,7 @@ async function fillEmptyStoreUrls(c: Context<MiddlewareKeyVariables>, appId: str
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['fillEmptyStoreUrls']>(
+    const result = await pgClient.query<{ ios_store_url: string | null, android_store_url: string | null }>(
       `UPDATE public.apps
        SET ios_store_url = COALESCE(NULLIF(ios_store_url, ''), $2),
            android_store_url = COALESCE(NULLIF(android_store_url, ''), $3)

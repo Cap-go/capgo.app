@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -139,7 +138,7 @@ async function checkVersionExists(c: Context, appId: string, apikey: Database['p
   let existingVersion = false
   try {
     existingVersion = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (client) => {
-      const result = await client.query<ReyloRows['checkVersionExists']>('SELECT id FROM public.app_versions WHERE app_id = $1 AND name = $2 AND deleted = false', [appId, version])
+      const result = await client.query('SELECT id FROM public.app_versions WHERE app_id = $1 AND name = $2 AND deleted = false', [appId, version])
       return result.rows.length === 1
     })
   }

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../../utils/hono.ts'
 import type { Database } from '../../../utils/supabase.types.ts'
@@ -87,7 +86,7 @@ export async function post(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
     await beginWriteTransaction(dbClient)
     transactionStarted = true
     await setRequestApikeyHeader(dbClient, effectiveApikey)
-    const result = await dbClient.query<ReyloRows['post.2']>(
+    const result = await dbClient.query<{ invite_user_to_org_rbac: string }>(
       'SELECT public.invite_user_to_org_rbac($1::varchar, $2::uuid, $3::text) AS invite_user_to_org_rbac',
       [body.email, body.orgId, rbacRoleName],
     )

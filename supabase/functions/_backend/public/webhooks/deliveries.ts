@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { WebhookDeliveryPayload } from '../../utils/webhook.ts'
@@ -48,7 +47,7 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
   const pg = await getPgClient(c)
   try {
     // Verify webhook belongs to org
-    const webhook = await pg.query<ReyloRows['getDeliveries.webhook']>('SELECT id, org_id FROM public.webhooks WHERE id = $1', [body.webhookId])
+    const webhook = await pg.query<{ id: string, org_id: string }>('SELECT id, org_id FROM public.webhooks WHERE id = $1', [body.webhookId])
       .then(result => result.rows[0] ?? null)
       .catch(() => null)
 
@@ -164,7 +163,7 @@ export async function retryDelivery(c: Context<MiddlewareKeyVariables>, bodyRaw:
   const pg = await getPgClient(c)
   let updatedCount = 0
   try {
-    const result = await pg.query<ReyloRows['retryDelivery']>(
+    const result = await pg.query<{ id: string }>(
       `UPDATE public.webhook_deliveries
        SET status = 'pending', attempt_count = 0, response_status = NULL, response_body = NULL, completed_at = NULL, duration_ms = NULL, next_retry_at = NULL
        WHERE id = $1 AND org_id = $2 AND status = 'failed'

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { z } from 'zod'
@@ -40,7 +39,7 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
   // Use authenticated client for DB read (RLS-enforced)
   let provider: { id: string, org_id: string, domain: string, provider_id: string | null, status: string } | null = null
   try {
-    provider = await withRlsContext(c, authPrincipal(c, auth), client => queryJsonOne<ReyloRows['json.sso_prelink']>(
+    provider = await withRlsContext(c, authPrincipal(c, auth), client => queryJsonOne<{ id: string, org_id: string, domain: string, provider_id: string | null, status: string }>(
       client,
       'SELECT id, org_id, domain, provider_id, status FROM public.sso_providers WHERE id = $1',
       [provider_id],

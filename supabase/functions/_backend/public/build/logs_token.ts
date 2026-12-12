@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo } from '../../utils/hono.ts'
 import { simpleError } from '../../utils/hono.ts'
@@ -18,7 +17,7 @@ export async function getBuildLogsToken(c: Context, jobId: string): Promise<Resp
   const auth = c.get('auth') as AuthInfo
   let rows: { app_id: string }[]
   try {
-    rows = await withRlsContext(c, authPrincipal(c, auth), client => queryJson<ReyloRows['json.getBuildLogsToken']>(
+    rows = await withRlsContext(c, authPrincipal(c, auth), client => queryJson<{ app_id: string }>(
       client,
       'SELECT app_id FROM public.build_requests WHERE builder_job_id = $1 LIMIT 2',
       [jobId],

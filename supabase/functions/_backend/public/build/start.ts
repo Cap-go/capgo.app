@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
@@ -138,7 +137,7 @@ async function markBuildAsFailedWithClient(
   let row: FailedBuildRow | null = null
   let selectError: Error | null = null
   try {
-    const rows = await queryJson<ReyloRows['json.markBuildAsFailedWithClient']>(
+    const rows = await queryJson<FailedBuildRow>(
       pg,
       `SELECT status, platform, build_mode, owner_org, requested_by
       FROM public.build_requests
@@ -167,7 +166,7 @@ async function markBuildAsFailedWithClient(
     let platform: string | undefined
     let updateError: unknown = null
     try {
-      const result = await pg.query<ReyloRows['markBuildAsFailedWithClient']>(
+      const result = await pg.query<{ platform: string }>(
         `UPDATE public.build_requests
         SET status = 'failed', last_error = $3, updated_at = $4
         WHERE builder_job_id = $1 AND app_id = $2 AND NOT (status = ANY($5::text[]))
@@ -197,7 +196,7 @@ async function markBuildAsFailedWithClient(
   // the affected-row set is empty and we skip both the log and the emission.
   let updatedCount: number
   try {
-    const result = await pg.query<ReyloRows['markBuildAsFailedWithClient.2']>(
+    const result = await pg.query(
       `UPDATE public.build_requests
       SET status = 'failed', last_error = $3, updated_at = $4
       WHERE builder_job_id = $1 AND app_id = $2 AND status = $5
@@ -283,7 +282,7 @@ export async function startBuild(
     type StartBuildRow = Pick<Database['public']['Tables']['build_requests']['Row'], 'id' | 'app_id' | 'owner_org' | 'requested_by' | 'status' | 'platform' | 'build_mode' | 'uses_stored_credentials'>
     let buildRequest: StartBuildRow | null
     try {
-      const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.startBuild']>(
+      const rows = await withRlsContext(c, principal, client => queryJson<StartBuildRow>(
         client,
         `SELECT id, app_id, owner_org, requested_by, status, platform, build_mode, uses_stored_credentials
         FROM public.build_requests
@@ -403,7 +402,7 @@ export async function startBuild(
     try {
       pg = await getPgClient(c)
       // started_at is set later from the builder-reported run start (status/reconcile).
-      const result = await pg.query<ReyloRows['startBuild']>(
+      const result = await pg.query(
         `UPDATE public.build_requests
         SET status = $4, updated_at = $5
         WHERE builder_job_id = $1 AND app_id = $2 AND status = $3

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -38,7 +37,7 @@ async function resolveBundleAccessDeniedStatus(
   let appRow: { app_id: string } | null = null
   try {
     appRow = await withRlsContext(c, apikeyPrincipal(c, apikey.key), client =>
-      queryJsonOne<ReyloRows['json.resolveBundleAccessDeniedStatus']>(client, 'SELECT app_id FROM public.apps WHERE app_id = $1 LIMIT 2', [appId]))
+      queryJsonOne<{ app_id: string }>(client, 'SELECT app_id FROM public.apps WHERE app_id = $1 LIMIT 2', [appId]))
   }
   catch (appLookupError) {
     quickError(500, 'cannot_get_bundle', 'Cannot get bundle', { supabaseError: appLookupError })

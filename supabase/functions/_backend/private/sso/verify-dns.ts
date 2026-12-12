@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import { z } from 'zod'
 import { verifyDnsTxtRecord } from '../../utils/dns-verification.ts'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
@@ -38,7 +37,7 @@ app.post('/', middlewareAuth, async (c) => {
   let providerError: unknown = null
   const providerClient = await getPgClient(c)
   try {
-    const providerResult = await providerClient.query<ReyloRows['sso_verify-dns.providerResult']>(
+    const providerResult = await providerClient.query<{ id: string, org_id: string, domain: string, dns_verification_token: string, status: string }>(
       'SELECT id, org_id, domain, dns_verification_token, status FROM public.sso_providers WHERE id = $1',
       [provider_id],
     )
@@ -73,7 +72,7 @@ app.post('/', middlewareAuth, async (c) => {
   if (result.verified) {
     const pgClient = await getPgClient(c)
     try {
-      const updateResult = await pgClient.query<ReyloRows['sso_verify-dns.updateResult']>(
+      const updateResult = await pgClient.query(
         `UPDATE sso_providers 
          SET status = 'verified', dns_verified_at = NOW() 
          WHERE id = $1 AND status = 'pending_verification'

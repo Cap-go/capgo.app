@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
@@ -122,9 +121,9 @@ async function requireMappingTargetsInOrg(c: Context<MiddlewareKeyVariables>, or
   const pgPool = await getPgClient(c)
   try {
     if (groupIds.length)
-      groupCount = (await pgPool.query<ReyloRows['requireMappingTargetsInOrg']>('select id from public.groups where org_id = $1 and id = any($2::uuid[])', [orgId, groupIds])).rows.length
+      groupCount = (await pgPool.query('select id from public.groups where org_id = $1 and id = any($2::uuid[])', [orgId, groupIds])).rows.length
     if (appIds.length)
-      appCount = (await pgPool.query<ReyloRows['requireMappingTargetsInOrg.2']>('select id from public.apps where owner_org = $1 and id = any($2::uuid[])', [orgId, appIds])).rows.length
+      appCount = (await pgPool.query('select id from public.apps where owner_org = $1 and id = any($2::uuid[])', [orgId, appIds])).rows.length
   }
   catch {
     quickError(500, 'role_mapping_lookup_failed', 'Failed to validate role mapping targets')
@@ -158,7 +157,7 @@ async function isOrgSuperAdmin(c: Context<MiddlewareKeyVariables>, orgId: string
     const callerRank = auth.authType === 'apikey'
       ? await getCallerMaxPriorityRank(drizzle, 'apikey', auth.apikey!.rbac_id!, orgId)
       : await getCallerMaxPriorityRank(drizzle, 'jwt', auth.userId, orgId)
-    const { rows } = await pgPool.query<ReyloRows['isOrgSuperAdmin']>(
+    const { rows } = await pgPool.query<{ priority_rank: number }>(
       'select priority_rank from public.roles where name = public.rbac_role_org_super_admin() and scope_type = public.rbac_scope_org()',
     )
     const superAdminRank = rows[0]?.priority_rank
@@ -219,7 +218,7 @@ function buildAuthAttributeMapping(attributeMapping: Record<string, string>, rol
 }
 
 async function loadLinkedRoleMappings(client: PgQueryClient | Awaited<ReturnType<typeof getPgClient>>, providerId: string, excludedOrgId: string | null = null): Promise<(SsoRoleMapping | null)[]> {
-  const { rows } = await client.query<ReyloRows['loadLinkedRoleMappings']>(
+  const { rows } = await client.query<{ role_mapping: unknown }>(
     'select role_mapping from public.sso_provider_org_links where sso_provider_id = $1 and role_mapping is not null and org_id is distinct from $2',
     [providerId, excludedOrgId],
   )
@@ -277,7 +276,7 @@ async function applyProviderUpdate(
       // this transaction sits idle holding the row lock: stay above that worst
       // case so the session is not killed mid-update.
       await client.query('SET LOCAL idle_in_transaction_session_timeout = 30000')
-      const locked = await client.query<ReyloRows['applyProviderUpdate.locked']>(
+      const locked = await client.query<{ unchanged: boolean, updated_at: string }>(
         'select updated_at = $2::timestamptz as unchanged, updated_at::text as updated_at from public.sso_providers where id = $1 for update',
         [id, expectedUpdatedAt],
       )
@@ -330,7 +329,7 @@ async function restoreAuthIfRolledBack(
 ) {
   try {
     await withPgTransaction(pgPool, async (client) => {
-      const { rows } = await client.query<ReyloRows['restoreAuthIfRolledBack']>(
+      const { rows } = await client.query<{ updated_at: string }>(
         'select updated_at::text as updated_at from public.sso_providers where id = $1 for update',
         [id],
       )
@@ -376,7 +375,7 @@ interface ProviderForLink {
 
 async function getProviderForLink(c: Context<MiddlewareKeyVariables>, id: string): Promise<ProviderForLink> {
   const provider = await withPgPool(c, async (pool) => {
-    const { rows } = await pool.query<ReyloRows['getProviderForLink.provider']>(
+    const { rows } = await pool.query<ProviderForLink>(
       'select id, org_id, domain from public.sso_providers where id = $1',
       [id],
     )
@@ -438,7 +437,7 @@ app.post('/', async (c) => {
   let error: { code?: string } | null = null
   const pgPool = await getPgClient(c)
   try {
-    data = await queryJsonOne<ReyloRows['json.sso_providers']>(
+    data = await queryJsonOne<Record<string, unknown>>(
       pgPool,
       `insert into public.sso_providers (org_id, domain, status, dns_verification_token, metadata_url, metadata_xml, attribute_mapping)
       values ($1, $2, 'pending_verification', $3, $4, $5, $6::jsonb)
@@ -479,7 +478,7 @@ app.get('/:orgId', async (c) => {
   let data: Record<string, unknown>[] = []
   try {
     // PostgREST capped this read at max_rows (1000).
-    data = await withRlsContext(c, authPrincipal(c, auth), client => queryJson<ReyloRows['json.sso_providers.2']>(
+    data = await withRlsContext(c, authPrincipal(c, auth), client => queryJson<Record<string, unknown>>(
       client,
       'select * from public.sso_providers where org_id = $1 order by created_at desc limit 1000',
       [orgId],
@@ -760,7 +759,7 @@ app.get('/:orgId/links', async (c) => {
 
   const result = await withPgPool(c, async (pool) => {
     const [shared, linked] = await Promise.all([
-      pool.query<ReyloRows['sso_providers']>(
+      pool.query(
         `
           select l.sso_provider_id as provider_id, l.org_id, o.name as org_name, l.role_mapping is not null as has_role_mapping, l.created_at
           from public.sso_provider_org_links l
@@ -771,7 +770,7 @@ app.get('/:orgId/links', async (c) => {
         `,
         [orgId],
       ),
-      pool.query<ReyloRows['sso_providers.2']>(
+      pool.query(
         `
           select p.id as provider_id, p.domain, p.status, p.org_id as owner_org_id, o.name as owner_org_name, l.role_mapping, l.created_at
           from public.sso_provider_org_links l
@@ -803,14 +802,14 @@ app.get('/:orgId/managed', async (c) => {
     let scopedAppUuid: string | null = null
     if (!await checkPermission(c, 'org.read_members', { orgId })) {
       const ownedApp = appId
-        ? await pool.query<ReyloRows['sso_providers.ownedApp']>('select id from public.apps where app_id = $1 and owner_org = $2', [appId, orgId])
+        ? await pool.query<{ id: string }>('select id from public.apps where app_id = $1 and owner_org = $2', [appId, orgId])
         : null
       if (!ownedApp?.rowCount || !await checkPermission(c, 'app.update_user_roles', { appId }))
         quickError(403, 'not_authorized', 'Not authorized')
       scopedAppUuid = ownedApp!.rows[0].id
     }
 
-    const { rows } = await pool.query<ReyloRows['sso_providers.3']>(
+    const { rows } = await pool.query<{ provider_id: string, role_mapping: unknown }>(
       `
         select p.provider_id, p.role_mapping
         from public.sso_providers p
@@ -835,7 +834,7 @@ app.get('/:orgId/managed', async (c) => {
     if (targetsByProvider.size === 0)
       return { users }
 
-    const identities = await pool.query<ReyloRows['sso_providers.identities']>(
+    const identities = await pool.query<{ user_id: string, provider: string }>(
       `
         select distinct ou.user_id, i.provider
         from public.org_users ou
@@ -878,7 +877,7 @@ app.post('/:id/links', async (c) => {
   const auth = c.get('auth')!
   try {
     const link = await withPgPool(c, async (pool) => {
-      const { rows } = await pool.query<ReyloRows['sso_providers.link']>(
+      const { rows } = await pool.query(
         `
           insert into public.sso_provider_org_links (sso_provider_id, org_id, linked_by)
           values ($1, $2, $3)
@@ -921,7 +920,7 @@ app.put('/:id/links/:orgId', async (c) => {
       await client.query('SET LOCAL idle_in_transaction_session_timeout = 30000')
       // Same lock as a provider PATCH: the Auth attribute mapping is the union
       // of every org's mapping, so writes to it are serialized per provider.
-      const locked = await client.query<ReyloRows['sso_providers.locked'] & { attribute_mapping: Record<string, string> | null }>(
+      const locked = await client.query<{ provider_id: string | null, attribute_mapping: Record<string, string> | null, role_mapping: unknown }>(
         'select provider_id, attribute_mapping, role_mapping from public.sso_providers where id = $1 for update',
         [id],
       )
@@ -955,7 +954,7 @@ app.put('/:id/links/:orgId', async (c) => {
         }
       }
 
-      const { rows } = await client.query<ReyloRows['sso_providers.link.2']>(
+      const { rows } = await client.query(
         `
           update public.sso_provider_org_links
           set role_mapping = $3, updated_at = now()

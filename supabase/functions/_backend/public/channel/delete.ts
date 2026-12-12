@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -39,6 +38,15 @@ interface PreviewChannelRow {
   rollout_version: number | null
 }
 
+interface PreviewVersionRow {
+  id: number
+  created_by_apikey_rbac_id: string | null
+}
+
+interface OwnerOrgRow {
+  owner_org: string
+}
+
 function getEffectiveApikey(c: Context<MiddlewareKeyVariables>, apikey: Database['public']['Tables']['apikeys']['Row']) {
   const effectiveApikey = apikey.key ?? c.get('capgkey')
   if (!effectiveApikey) {
@@ -61,7 +69,7 @@ async function loadPreviewChannelForUpdate(dbClient: PgQueryClient, body: Channe
 }
 
 async function loadPreviewChannelOwner(dbClient: PgQueryClient, body: ChannelSet) {
-  const result = await dbClient.query<ReyloRows['loadPreviewChannelOwner']>(
+  const result = await dbClient.query<OwnerOrgRow>(
     `SELECT owner_org
      FROM public.channels
      WHERE app_id = $1
@@ -73,7 +81,7 @@ async function loadPreviewChannelOwner(dbClient: PgQueryClient, body: ChannelSet
 }
 
 async function loadPreviewAppForUpdate(dbClient: PgQueryClient, appId: string) {
-  const result = await dbClient.query<ReyloRows['loadPreviewAppForUpdate']>(
+  const result = await dbClient.query<OwnerOrgRow>(
     `SELECT owner_org
      FROM public.apps
      WHERE app_id = $1
@@ -112,7 +120,7 @@ async function assertPreviewChannelDeletePermission(
     throw simpleError('cannot_access_app', 'You can\'t access this app', { app_id: body.app_id, channel_id: channel.id })
   }
 
-  const permission = await dbClient.query<ReyloRows['assertPreviewChannelDeletePermission.permission']>(
+  const permission = await dbClient.query<{ allowed: boolean }>(
     `SELECT public.rbac_check_permission_direct(
        public.rbac_perm_channel_delete(),
        $1::uuid,
@@ -211,7 +219,7 @@ async function deletePreviewChannelAndBundle(
     await lockPreviewBundleLifecycle(dbClient, versionIds)
     const versions = versionIds.length === 0
       ? []
-      : (await dbClient.query<ReyloRows['deletePreviewChannelAndBundle.versions']>(
+      : (await dbClient.query<PreviewVersionRow>(
           `SELECT id, created_by_apikey_rbac_id
            FROM public.app_versions
            WHERE id = ANY($1::bigint[])
@@ -229,7 +237,7 @@ async function deletePreviewChannelAndBundle(
 
     const activeVersionIds = versions.map(version => version.id)
     if (activeVersionIds.length > 0) {
-      const linkedElsewhere = await dbClient.query<ReyloRows['deletePreviewChannelAndBundle.linkedElsewhere']>(
+      const linkedElsewhere = await dbClient.query(
         `SELECT 1
          FROM public.channels
          WHERE app_id = $1
@@ -248,7 +256,7 @@ async function deletePreviewChannelAndBundle(
 
     await setRequestApikeyHeader(dbClient, effectiveApikey)
 
-    const deletedChannel = await dbClient.query<ReyloRows['deletePreviewChannelAndBundle.deletedChannel']>(
+    const deletedChannel = await dbClient.query<{ id: number }>(
       `DELETE FROM public.channels
        WHERE id = $1
          AND app_id = $2
@@ -260,7 +268,7 @@ async function deletePreviewChannelAndBundle(
     }
 
     if (activeVersionIds.length > 0) {
-      const deletedVersions = await dbClient.query<ReyloRows['deletePreviewChannelAndBundle.deletedVersions']>(
+      const deletedVersions = await dbClient.query<{ id: number }>(
         `UPDATE public.app_versions
          SET deleted = true
          WHERE id = ANY($1::bigint[])
@@ -320,7 +328,7 @@ export async function deleteChannel(c: Context<MiddlewareKeyVariables>, body: Ch
   let dataChannel: { id: number } | null = null
   let dbError: unknown = null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.deleteChannel']>(
+    const rows = await withRlsContext(c, principal, client => queryJson<{ id: number }>(
       client,
       'SELECT id FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
       [body.app_id, body.channel],
@@ -342,7 +350,7 @@ export async function deleteChannel(c: Context<MiddlewareKeyVariables>, body: Ch
   let deletedChannels: { id: number }[] | null = null
   let deleteError: unknown = null
   try {
-    deletedChannels = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.deleteChannel.2']>(
+    deletedChannels = await withRlsContext(c, principal, client => queryJson<{ id: number }>(
       client,
       'DELETE FROM public.channels WHERE id = $1 AND app_id = $2 AND name = $3 RETURNING id',
       [channelId, body.app_id, body.channel],

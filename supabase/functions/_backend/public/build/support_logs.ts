@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -76,7 +75,7 @@ async function appExists(c: Context, appId: string): Promise<boolean> {
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<ReyloRows['appExists']>(
+    const result = await drizzleClient.execute<{ exists?: boolean }>(
       sql`SELECT EXISTS (
         SELECT 1
         FROM public.apps
@@ -107,7 +106,7 @@ async function hasCurrentWriteCapableOrgBinding(c: Context, apikey: Database['pu
   try {
     pgClient = await getPgClient(c)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<ReyloRows['hasCurrentWriteCapableOrgBinding']>(
+    const result = await drizzleClient.execute<{ allowed?: boolean }>(
       sql`SELECT public.apikey_has_current_org_create_capability(${apikey.rbac_id}::uuid) AS allowed`,
     )
     return result.rows[0]?.allowed === true
@@ -146,7 +145,7 @@ async function getSupportUploadEmail(c: Context, userId: string): Promise<string
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['getSupportUploadEmail']>('SELECT email FROM public.users WHERE id = $1', [userId])
+    const result = await pgClient.query<{ email: string | null }>('SELECT email FROM public.users WHERE id = $1', [userId])
     return result.rows[0]?.email?.trim() || undefined
   }
   catch (error) {
@@ -169,7 +168,7 @@ async function getSupportUploadPlatform(c: Context, body: SupportLogsBody, userI
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['getSupportUploadPlatform']>(
+    const result = await pgClient.query<{ platform: string }>(
       `SELECT platform FROM public.build_requests
       WHERE builder_job_id = $1 AND requested_by = $2 AND ($3::text IS NULL OR app_id = $3)
       LIMIT 2`,

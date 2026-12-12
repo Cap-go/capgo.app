@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -103,7 +102,7 @@ export async function put(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   const pg = await getPgClient(c)
   try {
     // Verify webhook belongs to org
-    const existingWebhook = await pg.query<ReyloRows['put.existingWebhook']>(
+    const existingWebhook = await pg.query<{ id: string, org_id: string, source: string | null }>(
       'SELECT id, org_id, source FROM public.webhooks WHERE id = $1',
       [body.webhookId],
     )

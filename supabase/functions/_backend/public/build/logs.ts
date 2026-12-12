@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
 import { explainBuildLogs } from '../../utils/buildDiagnostics.ts'
@@ -85,7 +84,7 @@ export async function streamBuildLogs(
   const principal = apikeyPrincipal(c, apikey.key)
   let buildRequest: { app_id: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.streamBuildLogs']>(
+    const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string }>(
       client,
       'SELECT app_id FROM public.build_requests WHERE builder_job_id = $1 LIMIT 2',
       [jobId],

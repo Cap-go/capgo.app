@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../../utils/hono.ts'
 import type { Database } from '../../../utils/supabase.types.ts'
@@ -49,7 +48,7 @@ async function resolveMemberRemovalTargetUserId(
   if (canManageRoles) {
     let rows: { id: string }[]
     try {
-      rows = (await pgPool.query<ReyloRows['resolveMemberRemovalTargetUserId']>('SELECT id FROM public.users WHERE email = $1 LIMIT 2', [body.email])).rows
+      rows = (await pgPool.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 2', [body.email])).rows
     }
     catch (error) {
       throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user', { orgId: body.orgId }, error)
@@ -66,7 +65,7 @@ async function resolveMemberRemovalTargetUserId(
 
   let callerData: { id: string, email: string | null } | null
   try {
-    callerData = (await pgPool.query<ReyloRows['resolveMemberRemovalTargetUserId.2']>('SELECT id, email FROM public.users WHERE id = $1', [auth.userId])).rows[0] ?? null
+    callerData = (await pgPool.query<{ id: string, email: string | null }>('SELECT id, email FROM public.users WHERE id = $1', [auth.userId])).rows[0] ?? null
   }
   catch (error) {
     throw quickError(500, 'error_deleting_user_from_organization', 'Error verifying caller account', { orgId: body.orgId }, error)
@@ -84,7 +83,7 @@ async function getMemberRemovalRanks(
   orgId: string,
   targetUserId: string,
 ): Promise<MemberRemovalRanks> {
-  const result = await pgClient.query<ReyloRows['getMemberRemovalRanks']>(
+  const result = await pgClient.query<MemberRemovalRanks>(
     `
     WITH active_caller_bindings AS (
       SELECT role_bindings.role_id, role_bindings.scope_type
@@ -206,7 +205,7 @@ export async function deleteMember(c: Context<MiddlewareKeyVariables>, bodyRaw: 
 
     let existingMembership: { org_id: string, user_id: string } | null = null
     try {
-      existingMembership = (await pgPool.query<ReyloRows['deleteMember']>(
+      existingMembership = (await pgPool.query<{ org_id: string, user_id: string }>(
         `SELECT org_id, user_id
          FROM public.org_users
          WHERE user_id = $1::uuid
@@ -250,7 +249,7 @@ async function removeMember(c: Context<MiddlewareKeyVariables>, pgPool: PgClient
 
     // The base-row AFTER DELETE trigger atomically revokes direct/group/key access,
     // channel overrides, and any remaining scoped org_users rows in this org.
-    const deletedMembership = await dbClient.query<ReyloRows['removeMember.deletedMembership']>(
+    const deletedMembership = await dbClient.query(
       `
       DELETE FROM public.org_users
       WHERE user_id = $1::uuid

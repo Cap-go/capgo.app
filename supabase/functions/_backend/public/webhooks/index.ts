@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -26,7 +25,7 @@ async function apiKeyHasAppScopedBinding(
 
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<ReyloRows['apiKeyHasAppScopedBinding']>(
+    const result = await pgClient.query<{ has_app_scope: boolean }>(
       `
       SELECT EXISTS (
         SELECT 1

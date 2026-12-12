@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -81,7 +80,7 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
     pgClient = await getPgClient(c)
     const storedCreator = auth.claims?.email
       ? undefined
-      : await pgClient.query<ReyloRows['post.storedCreator']>('SELECT email FROM public.users WHERE id = $1 LIMIT 1', [auth.userId])
+      : await pgClient.query<{ email: string }>('SELECT email FROM public.users WHERE id = $1 LIMIT 1', [auth.userId])
     const creatorEmail = resolveAppCreatorEmail(auth.claims?.email, storedCreator?.rows[0]?.email)
     if (!creatorEmail)
       throw new Error(`Cannot resolve email for app creator ${auth.userId}`)

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { OpenSubscriptionInvoiceSummary } from '../utils/stripe.ts'
 import { Hono } from 'hono/tiny'
@@ -38,7 +37,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated client: RLS only returns orgs the caller belongs to.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<ReyloRows['json.private_stripe_past_due']>(
+    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
       client,
       'SELECT customer_id FROM public.orgs WHERE id = $1',
       [body.orgId],
@@ -59,7 +58,7 @@ app.post('/', middlewareAuth, async (c) => {
   let stripeInfoError: unknown = null
   const pg = await getPgClient(c)
   try {
-    stripeInfo = await queryJsonOne<ReyloRows['json.private_stripe_past_due.2']>(
+    stripeInfo = await queryJsonOne<{ status: string | null, past_due_at: string | null, billing_account: string | null }>(
       pg,
       'SELECT status, past_due_at, billing_account FROM public.stripe_info WHERE customer_id = $1',
       [org.customer_id],

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import {
   nativeBuildQueueTierFromPriority,
@@ -22,7 +21,10 @@ export async function readOrgNativeBuildQueuePriority(
   client: PgClient,
   orgId: string,
 ): Promise<OrgNativeBuildQueuePriority> {
-  const result = await client.query<ReyloRows['readOrgNativeBuildQueuePriority']>(
+  const result = await client.query<{
+    plan_name: string | null
+    native_build_queue_priority: number | string | null
+  }>(
     `
       SELECT
         COALESCE(current_plan.name, solo_plan.name) AS plan_name,

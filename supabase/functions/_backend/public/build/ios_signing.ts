@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AscApp, AscClient, AscFetch } from './apple_connect.ts'
 import type { AuditActor } from './credentials.ts'
@@ -82,7 +81,7 @@ export function storedAscKey(credentials: Record<string, string> | null): { keyI
 }
 
 async function loadDevices(c: Context, appId: string): Promise<DeviceRow[]> {
-  return withAdminPg(c, async pg => (await pg.query<ReyloRows['loadDevices']>(
+  return withAdminPg(c, async pg => (await pg.query<DeviceRow>(
     'SELECT id, udid, name, status, apple_device_id FROM public.build_ios_devices WHERE app_id = $1 ORDER BY created_at',
     [appId],
   )).rows)
@@ -425,7 +424,7 @@ export async function setupIosSigning(c: Context, input: {
           actor,
           verifyInTx: distribution === 'ad_hoc'
             ? async (client) => {
-                const currentRows = (await client.query<ReyloRows['setupIosSigning.currentRows']>(
+                const currentRows = (await client.query<{ status: string, apple_device_id: string | null }>(
                   'SELECT status, apple_device_id FROM public.build_ios_devices WHERE app_id = $1',
                   [appId],
                 )).rows

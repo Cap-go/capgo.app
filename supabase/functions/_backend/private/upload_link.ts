@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
@@ -41,11 +40,11 @@ app.post('/', middlewareKey(), async (c) => {
 
   // Both reads run as the API key; a failed read ends the lookup (nothing is written here).
   const lookup = await withRlsContext(c, apikeyPrincipal(c, capgkey), async (client) => {
-    const apps = await queryJson<ReyloRows['json.private_upload_link.apps']>(client, 'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [body.app_id])
+    const apps = await queryJson<{ app_id: string, owner_org: string }>(client, 'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [body.app_id])
       .catch((error: unknown) => ({ error }))
     if ('error' in apps || apps.length !== 1)
       return { errorApp: 'error' in apps ? apps.error : singleRowError(apps.length) }
-    const versions = await queryJson<ReyloRows['json.private_upload_link.versions']>(
+    const versions = await queryJson<{ id: number, name: string }>(
       client,
       `SELECT id, name FROM public.app_versions
       WHERE name = $1 AND app_id = $2 AND storage_provider = 'r2-direct' AND user_id = $3

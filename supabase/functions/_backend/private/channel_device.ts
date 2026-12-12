@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
@@ -79,7 +78,7 @@ async function getWritableChannel(c: Context<MiddlewareKeyVariables>, body: SetC
   let channel: ChannelRow | null = null
   let error: unknown = null
   try {
-    channel = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ReyloRows['json.getWritableChannel']>(
+    channel = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ChannelRow>(
       client,
       'SELECT id, app_id, owner_org, public FROM public.channels WHERE app_id = $1 AND id = $2',
       [body.app_id, body.channel_id],
@@ -108,7 +107,7 @@ async function getExistingChannelDeviceOverride(c: Context<MiddlewareKeyVariable
   assertValidAppId(body.app_id)
 
   try {
-    return await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ReyloRows['json.getExistingChannelDeviceOverride']>(
+    return await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ChannelDeviceRow>(
       client,
       'SELECT app_id, channel_id, owner_org FROM public.channel_devices WHERE device_id = $1 AND app_id = $2',
       [body.device_id.toLowerCase(), body.app_id],

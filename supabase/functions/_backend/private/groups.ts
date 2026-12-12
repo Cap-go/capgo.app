@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { AuthInfo } from '../utils/hono.ts'
 import { sValidator } from '@hono/standard-validator'
 import { and, eq, sql } from 'drizzle-orm'
@@ -64,7 +63,7 @@ async function canManageGroupRank(
   if (!principal)
     return false
 
-  const result = await drizzle.execute<ReyloRows['canManageGroupRank']>(sql`
+  const result = await drizzle.execute<{ allowed?: boolean }>(sql`
     SELECT public.principal_can_manage_group_rank(
       ${principal.principalType}::text,
       ${principal.principalId}::uuid,

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
 import {
@@ -141,7 +140,7 @@ export async function getBuildStatus(
   >
   let buildRequest: StatusBuildRow | null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.getBuildStatus']>(
+    const rows = await withRlsContext(c, principal, client => queryJson<StatusBuildRow>(
       client,
       `SELECT app_id, owner_org, requested_by, platform, status, build_mode, queue_priority, created_at
       FROM public.build_requests
@@ -178,7 +177,7 @@ export async function getBuildStatus(
   let appSettings: AppTimeoutRow | null = null
   let appSettingsError: string | undefined
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.getBuildStatus.2']>(
+    const rows = await withRlsContext(c, principal, client => queryJson<AppTimeoutRow>(
       client,
       'SELECT build_timeout_seconds, build_timeout_updated_at FROM public.apps WHERE app_id = $1 LIMIT 2',
       [buildRequest.app_id],
@@ -331,7 +330,7 @@ export async function getBuildStatus(
     pg = await getPgClient(c)
     // Null builder timestamps/xcode leave the stored value untouched, as the omitted
     // supabase-js update fields did.
-    const result = await pg.query<ReyloRows['getBuildStatus']>(
+    const result = await pg.query(
       `UPDATE public.build_requests
       SET status = $4,
         last_error = $5,

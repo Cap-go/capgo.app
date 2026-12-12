@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { BillingAccount } from '../../utils/stripe_billing.ts'
@@ -108,7 +107,7 @@ async function getOwnerEmail(c: Context<MiddlewareKeyVariables>, auth: AuthInfo)
     let self: { email: string | null } | null = null
     let error: unknown = null
     try {
-      self = await withRlsContext(c, principal, client => queryJsonOne<ReyloRows['json.getOwnerEmail']>(
+      self = await withRlsContext(c, principal, client => queryJsonOne<{ email: string | null }>(
         client,
         'SELECT email FROM public.users WHERE id = $1',
         [auth.userId],
@@ -128,7 +127,7 @@ async function getOwnerEmail(c: Context<MiddlewareKeyVariables>, auth: AuthInfo)
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['getOwnerEmail']>(
+    const result = await pgClient.query<{ email: string }>(
       'SELECT email FROM public.users WHERE id = $1::uuid LIMIT 1',
       [auth.userId],
     )
@@ -159,7 +158,7 @@ async function ensureApiKeyCanCreateOrganization(c: Context<MiddlewareKeyVariabl
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['ensureApiKeyCanCreateOrganization']>(
+    const result = await pgClient.query<{ allowed: boolean }>(
       'SELECT public.apikey_has_global_permission($1::text, public.rbac_perm_org_create()) AS allowed',
       [apikeyString],
     )
@@ -203,7 +202,7 @@ async function insertOrgForApiKey(
   try {
     pgPool = await getPgClient(c)
     dbClient = await checkoutPgClient(pgPool) as PgTransactionClient
-    const capabilityResult = await dbClient.query<ReyloRows['insertOrgForApiKey.capabilityResult']>(
+    const capabilityResult = await dbClient.query<{ allowed: boolean }>(
       'SELECT public.apikey_has_current_org_create_capability($1::uuid) AS allowed',
       [apikeyRbacId],
     )
@@ -215,7 +214,7 @@ async function insertOrgForApiKey(
     transactionStarted = true
     await setRequestApikeyHeader(dbClient, apikeyValue)
 
-    const roleResult = await dbClient.query<ReyloRows['insertOrgForApiKey.roleResult']>(
+    const roleResult = await dbClient.query<{ id: string }>(
       'SELECT id FROM public.roles WHERE name = public.rbac_role_org_super_admin() AND scope_type = public.rbac_scope_org() LIMIT 1',
     )
     const orgSuperAdminRoleId = roleResult.rows[0]?.id

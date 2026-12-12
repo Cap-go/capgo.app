@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -36,7 +35,7 @@ async function withGlobalPermissions<T extends { rbac_id: string | null }>(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const { rows } = await pgClient.query<ReyloRows['withGlobalPermissions']>(
+    const { rows } = await pgClient.query<{ apikey_rbac_id: string, permission_key: string }>(
       `SELECT apikey_rbac_id::text, permission_key
        FROM public.apikey_global_permissions
        WHERE apikey_rbac_id = ANY($1::uuid[])`,
@@ -60,7 +59,7 @@ app.get('/', middlewareAuth(), async (c) => {
   let apikeys: ApiKeyPublicSelectRow[]
   try {
     // LIMIT keeps the PostgREST max_rows cap the old query had
-    apikeys = await withRlsContext(c, apiKeyManagerPrincipal(c, auth), client => queryJson<ReyloRows['json.apikey_get']>(
+    apikeys = await withRlsContext(c, apiKeyManagerPrincipal(c, auth), client => queryJson<ApiKeyPublicSelectRow>(
       client,
       'SELECT created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id FROM public.apikeys WHERE user_id = $1::uuid LIMIT 1000',
       [auth.userId],

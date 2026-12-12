@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { getDrizzleClient } from '../../utils/pg.ts'
@@ -58,7 +57,7 @@ async function loadApiKeyBindingOrgIdsForRbacIds(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const { rows } = await pgClient.query<ReyloRows['loadApiKeyBindingOrgIdsForRbacIds']>(
+    const { rows } = await pgClient.query<{ principal_id: string, org_id: string }>(
       `
       SELECT DISTINCT principal_id::text, org_id::text
       FROM public.role_bindings
@@ -222,7 +221,7 @@ async function loadApiKeyOrgRoleBindings(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const { rows } = await pgClient.query<ReyloRows['loadApiKeyOrgRoleBindings']>(
+    const { rows } = await pgClient.query<{ role_name: string, org_id: string }>(
       `
       SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id
       FROM public.role_bindings rb

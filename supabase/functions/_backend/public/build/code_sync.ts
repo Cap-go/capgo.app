@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { getBuildCredentialsKeyring, openBuildCredentials, sealBuildCredentials } from '../../utils/build_credentials_crypto.ts'
@@ -145,7 +144,7 @@ export async function verifyGithubAccess(input: { token: string, repository: str
 
 async function loadRow(c: Context, appId: string): Promise<CodeSyncRow | null> {
   // Cast updated_at::text so node-postgres does not truncate PostgreSQL microseconds into a JS Date.
-  return withAdminPg(c, async pg => (await pg.query<ReyloRows['loadRow']>(
+  return withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
     'SELECT app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at FROM public.app_code_sync WHERE app_id = $1',
     [appId],
   )).rows[0] ?? null)
@@ -252,13 +251,13 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
     // Update only the branch when the app owner and verified settings revision (`updated_at`) are
     // unchanged. Locking the app row serializes against concurrent app transfers.
     const updated = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
-      const appRow = (await client.query<ReyloRows['putCodeSync.appRow']>(
+      const appRow = (await client.query<{ owner_org: string }>(
         'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
         [appId],
       )).rows[0]
       if (!appRow || appRow.owner_org !== ownerOrg)
         return null
-      return (await client.query<ReyloRows['putCodeSync.updated']>(
+      return (await client.query<CodeSyncRow>(
         `UPDATE public.app_code_sync
          SET branch = $5, account_login = $6, updated_by = $7,
            updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
@@ -276,13 +275,13 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
     // Lock the app row and recheck its owner inside the same transaction as the upsert so a save
     // that paused during GitHub verification before an app transfer cannot overwrite the new owner's row.
     const saved = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
-      const appRow = (await client.query<ReyloRows['putCodeSync.appRow.2']>(
+      const appRow = (await client.query<{ owner_org: string }>(
         'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
         [appId],
       )).rows[0]
       if (!appRow || appRow.owner_org !== ownerOrg)
         return null
-      return (await client.query<ReyloRows['putCodeSync.saved']>(
+      return (await client.query<CodeSyncRow>(
         `INSERT INTO public.app_code_sync (app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, created_by, updated_by)
          VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
          ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
@@ -316,7 +315,7 @@ export async function deleteCodeSync(c: Context, userId: string, appIdInput: unk
   if (!appId)
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.update_settings', appId)
-  const deleted = await withAdminPg(c, async pg => (await pg.query<ReyloRows['deleteCodeSync.deleted']>(
+  const deleted = await withAdminPg(c, async pg => (await pg.query<{ row_owner_org: string, current_owner_org: string, repository: string, branch: string }>(
     // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
     `DELETE FROM public.app_code_sync AS cs WHERE cs.app_id = $1
      RETURNING cs.owner_org AS row_owner_org,
@@ -340,7 +339,7 @@ export async function deleteCodeSync(c: Context, userId: string, appIdInput: unk
 
 async function authorFor(c: Context, userId: string): Promise<{ name?: string, email?: string }> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<ReyloRows['authorFor.row']>(
+    const row = await withAdminPg(c, async pg => (await pg.query<{ first_name: string | null, last_name: string | null, email: string | null }>(
       'SELECT first_name, last_name, email FROM public.users WHERE id = $1',
       [userId],
     )).rows[0])

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { z } from 'zod'
@@ -47,7 +46,7 @@ export async function get(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
 
       // Get recent delivery stats for this webhook. Counts only the first 1000 rows, the
       // PostgREST max_rows this endpoint was bounded by.
-      const stats = await queryJsonOne<ReyloRows['json.get.stats']>(
+      const stats = await queryJsonOne<{ success: number, failed: number, pending: number }>(
         pg,
         `SELECT
            count(*) FILTER (WHERE status = 'success')::int AS success,

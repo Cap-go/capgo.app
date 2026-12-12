@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import { scheduleAffonsoSignup } from '../utils/affonso.ts'
 import { getInvoiceEmailPreferences, updateInvoiceEmailPreferences } from '../utils/invoice_email.ts'
 import { changeBillingCurrency, getBillingCurrencyState, getCurrencyTransitionPreview } from '../utils/stripe_billing_currency.ts'
@@ -103,7 +102,7 @@ async function resolveBillingContext(c: AppContext, orgId: string | undefined, p
   // Authenticated client: RLS only returns orgs the caller belongs to.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<ReyloRows['json.resolveBillingContext']>(
+    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
       client,
       'SELECT customer_id FROM public.orgs WHERE id = $1',
       [orgId],
