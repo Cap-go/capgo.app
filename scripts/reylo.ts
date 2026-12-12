@@ -1,6 +1,6 @@
 import type { Node } from 'typescript'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -22,6 +22,32 @@ interface Query {
 
 const dialect = new PgDialect()
 
+// Find an earlier local fragment without treating ordinary bound constants as SQL.
+function localFragment(node: Node): Node | undefined {
+  if (!ts.isIdentifier(node))
+    return
+  for (let scope: Node | undefined = node.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some(p => p.name.getText() === node.text))
+      return
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope))
+      continue
+    for (const statement of scope.statements) {
+      if (statement.end > node.pos)
+        break
+      if (!ts.isVariableStatement(statement))
+        continue
+      for (const declaration of statement.declarationList.declarations) {
+        if (declaration.name.getText() !== node.text)
+          continue
+        const value = declaration.initializer
+        if (value && (ts.isTaggedTemplateExpression(value) || (ts.isCallExpression(value) && /^sql\.(identifier|raw|join)$/.test(value.expression.getText()))))
+          return value
+        return
+      }
+    }
+  }
+}
+
 // Drizzle binds template values and composes SQL fragments. Keep both branches
 // of conditional fragments. Plain JS interpolation, by contrast, is SQL text.
 function variants(node: Node, tagged: boolean, constants: Map<string, string>): string[] {
@@ -35,6 +61,10 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
     return [...variants(node.whenTrue, tagged, constants), ...variants(node.whenFalse, tagged, constants)]
   if (ts.isCallExpression(node) && node.expression.getText() === 'sql.raw')
     return variants(node.arguments[0], false, constants)
+  if (ts.isCallExpression(node) && node.expression.getText() === 'sql.identifier') {
+    const name = node.arguments[0]
+    return name && ts.isStringLiteralLike(name) ? ['"' + name.text.replaceAll('"', '""') + '"'] : []
+  }
   if (!ts.isTemplateExpression(node))
     return ts.isStringLiteralLike(node) ? [node.text] : []
 
@@ -42,8 +72,11 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
   for (const { expression, literal: tail } of node.templateSpans) {
     const fragment = !tagged || ts.isTaggedTemplateExpression(expression)
       || (ts.isConditionalExpression(expression) && ts.isTaggedTemplateExpression(expression.whenTrue))
-      || (ts.isCallExpression(expression) && expression.expression.getText() === 'sql.raw')
+      || (ts.isCallExpression(expression) && /^sql\.(raw|identifier|join)$/.test(expression.expression.getText()))
     let values = fragment ? variants(expression, tagged, constants) : ['$1']
+    const local = tagged && localFragment(expression)
+    if (local)
+      values = variants(local, true, constants)
     if (ts.isIdentifier(expression) && !tagged && !values.length) {
       // Finite identifier choices (for example the IP rate limit tables).
       for (let scope: Node | undefined = expression.parent; scope; scope = scope.parent) {
@@ -146,15 +179,26 @@ export function extractQueries(file: string, text: string) {
 interface Column {
   name: string
   nullable?: boolean
-  type: { kind: string, label?: string, values?: { value: unknown }[], element?: Column }
+  type: { kind: string, type?: Column['type'], label?: string, values?: { value: unknown }[], element?: Column }
 }
 
 // Reylo describes the PostgreSQL types. Keep node-postgres's actual decoders,
 // including strings for int8/numeric and Date for timestamps.
-function pgType({ type, nullable }: Column, json = false): string {
+export function pgType({ type, nullable }: Column, json = false): string {
   let result: string
   switch (type.kind) {
-    case 'enum': result = type.values!.map(v => JSON.stringify(v.value)).join(' | '); break
+    case 'enum': {
+      // Even boolean and integer literals arrive as strings in the descriptor.
+      const base = type.type && pgType({ name: '', type: type.type }, json)
+      result = type.values!.map(({ value }) => {
+        if (base === 'boolean')
+          return String(value === 'true' || value === true)
+        if (base === 'number')
+          return Number.isFinite(Number(value)) ? String(Number(value)) : 'number'
+        return JSON.stringify(value)
+      }).join(' | ')
+      break
+    }
     case 'text':
     case 'uuid': result = 'string'; break
     case 'decimal': result = json ? 'number' : 'string'; break
@@ -284,7 +328,7 @@ export function checkGeneratedTypes(committed: string, generatedTypes: string) {
 
 async function main() {
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
-    .split('\0').filter(file => file.endsWith('.ts') && file !== generated).sort()
+    .split('\0').filter(file => file.endsWith('.ts') && file !== generated && existsSync(file)).sort()
   const queries: Query[] = []
   const dynamic: string[] = []
   for (const file of files) {

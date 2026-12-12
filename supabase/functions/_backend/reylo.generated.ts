@@ -470,7 +470,7 @@ export interface ReyloRows {
     "upload_in_progress": boolean | null
   }
   'pluginState.appExists': {
-    "found": "1"
+    "found": 1
   }
   'pluginState.bundle': {
     "id": string
@@ -535,7 +535,7 @@ export interface ReyloRows {
     "duration_months": number | null
   }
   'prepareCancelSaveOffer.3': {
-    "?column?": "1"
+    "?column?": 1
   }
   'prepareCancelSaveOffer.planRow': {
     "price_m": string
