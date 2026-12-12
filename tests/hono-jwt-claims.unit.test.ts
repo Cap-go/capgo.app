@@ -72,6 +72,17 @@ describe('getClaimsFromJWT ES256 (local verification)', () => {
     expect(headersOf(0).get('authorization')).toBe('Bearer anon-key-value')
   })
 
+  it('checks admission before a key fetch but skips it for a cached signing key', async () => {
+    const deny = vi.fn().mockResolvedValue(false)
+    const token = await es256(claims())
+    await expect(getClaimsFromJWT(context(), token, deny)).resolves.toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    await getClaimsFromJWT(context(), token)
+    await expect(getClaimsFromJWT(context(), await es256(claims({ sub: 'local' })), deny)).resolves.toMatchObject({ sub: 'local' })
+    expect(deny).toHaveBeenCalledTimes(1)
+    expect(urls()).toEqual([JWKS_URL])
+  })
+
   it('rejects expired tokens, tokens without exp and bad signatures', async () => {
     await expect(getClaimsFromJWT(context(), await es256(claims({ exp: now() - 1 })))).resolves.toBeNull()
     await expect(getClaimsFromJWT(context(), await es256({ sub: 'user-1' }))).resolves.toBeNull()

@@ -8,7 +8,9 @@ const {
   deleteObject,
   drizzleTransaction,
   getDrizzleClient,
+  getPath,
   getPgClient,
+  getSizeDiagnostics,
   manifestSelectWhere,
   moveObjectToTrash,
   pgQuery,
@@ -51,6 +53,12 @@ const {
     callOrder.push('r2_trash')
     return true
   })
+  const getSizeDiagnostics = vi.fn(async (): Promise<any> => ({
+    size: 4321,
+    selectedCandidateKey: 'bundle.zip',
+    lastModified: '2026-01-02T03:04:05.000Z',
+    attempts: [],
+  }))
   return {
     versionMeta,
     callOrder,
@@ -67,7 +75,9 @@ const {
       execute: drizzleExecute,
       transaction: drizzleTransaction,
     })),
+    getPath: vi.fn(),
     getPgClient: vi.fn(async () => ({ query: pgQuery })),
+    getSizeDiagnostics,
     manifestSelectWhere,
     moveObjectToTrash,
     pgQuery,
@@ -85,11 +95,11 @@ vi.mock('../supabase/functions/_backend/files/file_read_cache.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
-  getPath: vi.fn(),
+  getPath,
   s3: {
     deleteObject,
     moveObjectToTrash,
-    getSizeDiagnostics: vi.fn(async () => ({ size: 4321, selectedCandidateKey: 'bundle.zip', lastModified: '2026-01-02T03:04:05.000Z' })),
+    getSizeDiagnostics,
   },
 }))
 
@@ -284,5 +294,87 @@ describe('manifest finalization', () => {
     expect(manifestSelectWhere).not.toHaveBeenCalled()
     expect(moveObjectToTrash).not.toHaveBeenCalled()
     expect(deleteObject).not.toHaveBeenCalled()
+  })
+})
+
+describe('bundle size metadata reliability', () => {
+  it('guards upsertVersionMeta SQL against overwriting an existing positive size with zero', async () => {
+    pgQuery.mockImplementation(async () => ({ rows: [], rowCount: 1 }))
+    const version = createVersion({ storage_provider: 'r2-direct' })
+    await onVersionUpdateTestUtils.upsertVersionMeta({ query: pgQuery } as any, version, 'org-1', 0)
+
+    const insertCall = pgQuery.mock.calls.find(([sql]) => (sql as string).includes('INSERT INTO public.app_versions_meta'))
+    expect(insertCall).toBeDefined()
+    expect(insertCall?.[0]).toContain('WHEN EXCLUDED.size > 0 THEN EXCLUDED.size')
+    expect(insertCall?.[0]).toContain('WHEN public.app_versions_meta.size > 0 THEN public.app_versions_meta.size')
+    expect(insertCall?.[1]).toEqual([123, 'com.cleanup.test', 'org-1', 0, version.checksum])
+  })
+
+  it('reads finalized r2 bundle size via getSizeDiagnostics without gating on bare-HEAD getPath', async () => {
+    pgQuery.mockImplementation(async () => ({ rows: [], rowCount: 1 }))
+    getSizeDiagnostics.mockResolvedValueOnce({
+      size: 4_040_000,
+      selectedCandidateKey: 'orgs/org-1/apps/com.cleanup.test/1.0.0.zip',
+      lastModified: '2026-01-02T03:04:05.000Z',
+      candidates: [{
+        candidateKey: 'orgs/org-1/apps/com.cleanup.test/1.0.0.zip',
+        finalSize: 4_040_000,
+        usedFallback: false,
+        head: { success: true, size: 4_040_000 },
+      }],
+    })
+
+    const version = createVersion({ deleted: false, deleted_at: null, storage_provider: 'r2', manifest: null })
+    const response = await onVersionUpdateTestUtils.updateItWithClient(createContext(), { query: pgQuery } as any, version)
+    expect(response.status).toBe(200)
+    expect(getPath).not.toHaveBeenCalled()
+    expect(getSizeDiagnostics).toHaveBeenCalledWith(expect.anything(), version.r2_path)
+    const insertCall = pgQuery.mock.calls.find(([sql]) => (sql as string).includes('INSERT INTO public.app_versions_meta'))
+    expect(insertCall?.[1]).toEqual([123, 'com.cleanup.test', 'org-1', 4_040_000, version.checksum])
+    expect(createStatsMeta).toHaveBeenCalledWith(expect.anything(), 'com.cleanup.test', 123, 4_040_000, '2026-01-02T03:04:05.000Z')
+  })
+
+  it('throws retryable error on transient storage size lookup failures instead of silently ACKing', async () => {
+    pgQuery.mockImplementation(async () => ({ rows: [], rowCount: 0 }))
+    getSizeDiagnostics.mockResolvedValueOnce({
+      size: 0,
+      selectedCandidateKey: null,
+      lastModified: null,
+      candidates: [{
+        candidateKey: 'orgs/org-1/apps/com.cleanup.test/1.0.0.zip',
+        finalSize: 0,
+        usedFallback: true,
+        head: { success: false, error: { status: 503, message: 'ServiceUnavailable' } },
+        range: { status: 503 },
+      }],
+    })
+
+    const version = createVersion({ deleted: false, deleted_at: null, storage_provider: 'r2', manifest: null })
+    await expect(
+      onVersionUpdateTestUtils.v2PathSize(createContext(), { query: pgQuery } as any, version, version.r2_path),
+    ).rejects.toThrow('Cannot read bundle size from storage')
+    expect(createStatsMeta).not.toHaveBeenCalled()
+  })
+
+  it('ACKs cleanly when storage confirms every candidate key is missing (404)', async () => {
+    pgQuery.mockImplementation(async () => ({ rows: [], rowCount: 0 }))
+    getSizeDiagnostics.mockResolvedValueOnce({
+      size: 0,
+      selectedCandidateKey: null,
+      lastModified: null,
+      candidates: [{
+        candidateKey: 'orgs/org-1/apps/com.cleanup.test/1.0.0.zip',
+        finalSize: 0,
+        usedFallback: true,
+        head: { success: false, error: { status: 404, message: 'NotFound' } },
+        range: { status: 404 },
+      }],
+    })
+
+    const version = createVersion({ deleted: false, deleted_at: null, storage_provider: 'r2', manifest: null })
+    await expect(
+      onVersionUpdateTestUtils.v2PathSize(createContext(), { query: pgQuery } as any, version, version.r2_path),
+    ).resolves.toBe(true)
+    expect(createStatsMeta).not.toHaveBeenCalled()
   })
 })

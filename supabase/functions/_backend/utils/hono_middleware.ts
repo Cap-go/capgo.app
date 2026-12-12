@@ -12,7 +12,7 @@ import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
 import * as schema from './postgres_schema.ts'
-import { isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth, setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from './rate_limit.ts'
+import { getClientIP, isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth, setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from './rate_limit.ts'
 import { buildRateLimitInfo } from './rateLimitInfo.ts'
 import { checkKey, checkKeyById } from './supabase.ts'
 
@@ -640,7 +640,12 @@ function readAuthorizationHeader(c: Context) {
   return bearer && isApiKeyFormat(bearer[1]) ? bearer[1] : value
 }
 
-function resolveAuthHeaders(c: Context) {
+function isJwtLike(token: string): boolean {
+  const parts = token.split('.')
+  return parts.length === 3 && parts.every(part => part.length > 0)
+}
+
+function resolveAuthHeaders(c: Context, preferApiKey = false) {
   let jwt = readAuthorizationHeader(c)
   let capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key')
 
@@ -650,7 +655,7 @@ function resolveAuthHeaders(c: Context) {
     jwt = undefined
   }
 
-  return { jwt, capgkey }
+  return { jwt: capgkey && preferApiKey ? undefined : jwt, capgkey }
 }
 
 function resolveKeyHeaders(c: Context) {
@@ -835,12 +840,52 @@ async function foundAPIKey(c: Context, capgkeyString: string, verifiedApikey: Ap
   }
 }
 
+async function failedAuthLimitResponse(c: Context, known?: Awaited<ReturnType<typeof isIPRateLimited>>) {
+  const limit = known ?? await isIPRateLimited(c)
+  if (limit.limited)
+    return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(limit.resetAt) })
+}
+
+// Separate, short allowance for cold verification from already limited IPs.
+// Charge each network call synchronously within this isolate, including JWKS
+// misses. Cached claims and locally verifiable signatures need no allowance.
+const remoteWindows = new Map<string, { until: number, used: number }>()
+const remoteWindowMs = 10_000
+const maxRemoteCalls = 5
+const maxRemoteWindows = 1024
+
+function reserveRemoteCall(ip: string) {
+  const now = Date.now()
+  for (const [key, window] of remoteWindows) {
+    if (window.until > now)
+      break
+    remoteWindows.delete(key)
+  }
+  let counter = remoteWindows.get(ip)
+  if (!counter) {
+    if (remoteWindows.size >= maxRemoteWindows)
+      return false
+    counter = { until: now + remoteWindowMs, used: 0 }
+    remoteWindows.set(ip, counter)
+  }
+  if (counter.used >= maxRemoteCalls)
+    return false
+  counter.used++
+  return true
+}
+
 async function foundJWT(c: Context, jwt: string) {
   cloudlog({ requestId: c.get('requestId'), message: 'JWT provided', jwtPrefix: maskSecret(jwt) })
 
-  // Decode JWT claims via Supabase Auth `getClaims()`.
-  const claims = await getClaimsFromJWT(c, jwt)
+  let status: Awaited<ReturnType<typeof isIPRateLimited>> | undefined
+  const claims = await getClaimsFromJWT(c, jwt, async () => {
+    status ??= await isIPRateLimited(c)
+    return !status.limited || reserveRemoteCall(getClientIP(c))
+  })
   if (!claims?.sub) {
+    const limited = await failedAuthLimitResponse(c, status)
+    if (limited)
+      return limited
     cloudlog({ requestId: c.get('requestId'), message: 'Invalid JWT claims' })
     // Record failed auth attempt - await to ensure accurate counting
     await recordFailedAuth(c)
@@ -859,27 +904,29 @@ async function foundJWT(c: Context, jwt: string) {
 export function middlewareAuth(options: { preferApiKey?: boolean } = {}) {
   return honoFactory.createMiddleware(async (c, next) => {
     setFailedAuthRateLimitPolicyHeader(c)
-    const { jwt, capgkey } = resolveAuthHeaders(c)
-    const useJwt = !!jwt && !(capgkey && options.preferApiKey)
-    // The MCP entry point already ran the failed-auth IP check for this same client request.
-    const verifiedApikey = !useJwt && capgkey ? getInternalVerifiedApikey(c, capgkey) : null
-    if (!verifiedApikey) {
-      // Check if IP is rate limited due to failed auth attempts
-      const ipRateLimited = await isIPRateLimited(c)
-      if (ipRateLimited.limited) {
-        return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(ipRateLimited.resetAt) })
-      }
+    const { jwt: jwtToken, capgkey } = resolveAuthHeaders(c, options.preferApiKey)
+
+    // Local JWT verification can proceed even on a limited IP.
+    // The MCP entry point already checked the IP for internally verified keys.
+    const verifiedApikey = !jwtToken && capgkey ? getInternalVerifiedApikey(c, capgkey) : null
+    if (!verifiedApikey && !(jwtToken && isJwtLike(jwtToken))) {
+      const limited = await failedAuthLimitResponse(c)
+      if (limited)
+        return limited
     }
 
-    if (useJwt && jwt) {
-      const res = await foundJWT(c, jwt)
+    if (jwtToken) {
+      const res = await foundJWT(c, jwtToken)
       if (res) {
         return res
       }
       // JWT sessions are not covered by the failed-auth or API key quotas advertised for keys.
       c.header('RateLimit-Policy', undefined)
+      await next()
+      return
     }
-    else if (capgkey) {
+
+    if (capgkey) {
       const res = await foundAPIKey(c, capgkey, verifiedApikey)
       if (res) {
         return res

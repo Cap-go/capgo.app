@@ -409,6 +409,9 @@ async function checkIfExist(c: Context, fileId: string | null) {
     const url = await client.getPresignedUrl('HEAD', fileId)
     const response = await fetch(url, {
       method: 'HEAD',
+      headers: {
+        'Accept-Encoding': 'identity',
+      },
     })
     const contentLengthHeader = response.headers.get('content-length')
     const contentLength = Number.parseInt(contentLengthHeader || '0')
