@@ -762,7 +762,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       deleted: false,
       currency: 'usd',
       address: { country: 'US' },
-      invoice_settings: { default_payment_method: 'pm_123' },
+      invoice_settings: { default_payment_method: { id: 'pm_123', type: 'card', card: { country: 'US' } } },
     }))
     const listPaymentMethods = vi.fn(async () => ({ data: [{ id: 'pm_123', card: { country: 'US' } }] }))
     const retrievePrice = vi.fn(async (priceId: string) => ({
@@ -801,6 +801,29 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     await expect(lookup()).rejects.toThrow('still being verified')
     trialAt = scheduled
     await expect(lookup()).resolves.toBe(false)
+  })
+
+  it('rejects a non-card default before scheduling or granting access', async () => {
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    vi.mocked(stripe.customers.retrieve).mockResolvedValue({
+      id: 'cus_1', invoice_settings: { default_payment_method: { id: 'pm_bank', type: 'sepa_debit' } },
+    } as any)
+    vi.mocked(stripe.paymentMethods.list).mockResolvedValue({ data: [] } as any)
+    const queries = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      queries(sql)
+      return []
+    }
+    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('Add a card')
+    expect(createSchedule).not.toHaveBeenCalled()
+    expect(stripe.customers.update).not.toHaveBeenCalled()
+    expect(queries).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'))
+    expect(queries).not.toHaveBeenCalledWith(expect.stringMatching(/INSERT|UPDATE|DELETE/i))
   })
 
   it('blocks a retry while an earlier Stripe create may still complete', async () => {

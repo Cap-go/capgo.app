@@ -576,17 +576,20 @@ async function ensureCustomerTaxAddress(ctx: InAppBillingContext, assertHeld: ()
 
 // Older customers can have a card attached without a default; the schedule charges the
 // default, so promote that card instead of failing.
-async function ensureDefaultPaymentMethod(ctx: InAppBillingContext) {
-  const customer = await ctx.stripe.customers.retrieve(ctx.customerId)
+async function ensureDefaultPaymentMethod(ctx: InAppBillingContext, cardTrial?: { assertHeld: () => Promise<void> }) {
+  const customer = await ctx.stripe.customers.retrieve(ctx.customerId, { expand: ['invoice_settings.default_payment_method'] }, billingRequestOptions)
   if (customer.deleted)
     return false
-  if (customer.invoice_settings?.default_payment_method)
-    return true
-  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 })
+  const method = customer.invoice_settings?.default_payment_method
+  // Never replace a chosen non-card default with a different saved method.
+  if (method)
+    return !cardTrial || (typeof method !== 'string' && method.type === 'card' && !!method.card)
+  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 }, billingRequestOptions)
   const card = cards.data[0]
   if (!card)
     return false
-  await ctx.stripe.customers.update(ctx.customerId, { invoice_settings: { default_payment_method: card.id } })
+  await cardTrial?.assertHeld()
+  await ctx.stripe.customers.update(ctx.customerId, { invoice_settings: { default_payment_method: card.id } }, billingRequestOptions)
   return true
 }
 
@@ -750,9 +753,6 @@ export async function startTrialWithCard(
   if (nextProductId !== productId)
     throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
 
-  if (!await ensureDefaultPaymentMethod(ctx))
-    throw simpleError('missing_payment_method', 'Add a card before starting the 14-day free trial')
-
   const { startsAt, summaryFallback } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
     await assertHeld()
     if (await findLiveSubscription(ctx.stripe, ctx.customerId))
@@ -761,6 +761,9 @@ export async function startTrialWithCard(
     const eligible = await isOrgRequiringCardForTrial(c, ctx, orgId)
     if (!eligible)
       throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
+
+    if (!await ensureDefaultPaymentMethod(ctx, { assertHeld }))
+      throw simpleError('missing_payment_method', 'Add a card before starting the 14-day free trial')
 
     const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
     const currency = billing.currency ?? quote.currency
