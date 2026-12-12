@@ -358,6 +358,23 @@ describe('updates cache purge trigger', () => {
     expect(pages).toEqual([1, 2, 3, 1, 2, 3])
   })
 
+  it('includes matching zones beyond page twenty with bounded concurrency', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
+    const { resolvePurgeZoneIds } = await import('../supabase/functions/_backend/utils/cloudflare_purge_zones.ts')
+    let active = 0
+    let peak = 0
+    vi.stubGlobal('fetch', async (url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'))
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      const name = page === 1 || page === 21 ? 'capgo.app' : 'unrelated.example'
+      return Response.json({ result: [{ id: `zone-${page}`, name }], result_info: { total_pages: 21 } })
+    })
+    await expect(resolvePurgeZoneIds(makeContext(), 'token')).resolves.toEqual(['zone-1', 'zone-21'])
+    expect(peak).toBe(4)
+  })
+
   it('shares one zone lookup between concurrent purges', async () => {
     vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')

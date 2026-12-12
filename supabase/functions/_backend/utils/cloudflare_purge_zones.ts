@@ -32,20 +32,31 @@ async function fetchPluginZoneIds(token: string, signal: AbortSignal): Promise<s
     if (!response.ok)
       throw new Error(`zone list HTTP ${response.status}`)
     const body = await response.json() as { result?: { id?: string, name?: string }[], result_info?: { total_pages?: number } }
-    const ids = (body.result ?? []).filter(zone => zone.id && zone.name && isPluginZone(zone.name)).map(zone => zone.id as string)
-    return { ids, totalPages: body.result_info?.total_pages ?? 1 }
+    const totalPages = body.result_info?.total_pages ?? 1
+    if (!Number.isSafeInteger(totalPages) || totalPages < 0 || !Array.isArray(body.result))
+      throw new Error('Invalid Cloudflare zone list')
+    const ids = body.result.filter(zone => zone.id && zone.name && isPluginZone(zone.name)).map(zone => zone.id as string)
+    return { ids, totalPages }
   }
 
   const first = await fetchPage(1)
-  // Drain all outstanding requests before the shared deadline is cleared.
-  const remaining = Math.min(first.totalPages, 20) - 1
-  const pages = await Promise.allSettled(Array.from({ length: remaining }, (_, index) => fetchPage(index + 2)))
   const ids = first.ids
-  for (const page of pages) {
-    if (page.status === 'rejected')
-      throw page.reason
-    ids.push(...page.value.ids)
+  async function fetchBatch(start: number): Promise<void> {
+    const length = Math.min(4, first.totalPages - start + 1)
+    // Drain every request in the batch before clearing the shared deadline.
+    const pages = await Promise.allSettled(Array.from({ length }, (_, index) => fetchPage(start + index)))
+    for (const page of pages) {
+      if (page.status === 'rejected')
+        throw page.reason
+      if (page.value.totalPages !== first.totalPages)
+        throw new Error('Cloudflare zone page count changed during discovery')
+      ids.push(...page.value.ids)
+    }
+    if (start + length <= first.totalPages)
+      await fetchBatch(start + length)
   }
+  if (first.totalPages > 1)
+    await fetchBatch(2)
   return ids
 }
 

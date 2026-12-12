@@ -157,6 +157,18 @@ describe('pending_ customer_id handling across private billing routes', () => {
     expect(mocks.queryJsonOne).not.toHaveBeenCalled()
   })
 
+  it('rejects malformed trial currency before starting provider lookups', async () => {
+    const response = await stripeBillingApp.request('http://localhost/trial-plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID, currency: 'invalid' }),
+    })
+    expect(await response.json()).toMatchObject({ error: 'invalid_currency' })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.getSavedCards).not.toHaveBeenCalled()
+    expect(mocks.getTrialPlanSummary).not.toHaveBeenCalled()
+  })
+
   it('lets billing readers check eligibility without exposing cards or authorizing activation', async () => {
     mocks.queryJsonOne.mockResolvedValue({ customer_id: 'cus_finalized_123' })
     mocks.checkPermission.mockImplementation(async (_, permission) => permission === 'org.read_billing')
