@@ -242,7 +242,7 @@ async function v2PathSize(c: Context, pg: PgClient, record: Database['public']['
     cloudlog({ requestId: c.get('requestId'), message: 'errorUpdate', error: errorUpdate, ...versionUpdateLogFields(record), size })
     throw simpleError('cannot_update_version_meta', 'Cannot record the bundle size', { id: record.id }, errorUpdate)
   }
-  // Dated when the upload completed (the object's Last-Modified, from the same HEAD as its size), not
+  // Dated when the upload completed (the object's Last-Modified, from HEAD or the range GET), not
   // when this job runs: a delayed or retried job would otherwise drop the hours in between.
   // upsert_version_meta caps it at now and falls back to now when it is unknown.
   const { error } = await createStatsMeta(c, record.app_id, record.id, size, diagnostics.lastModified ?? null)

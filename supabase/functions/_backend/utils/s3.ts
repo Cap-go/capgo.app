@@ -490,6 +490,7 @@ function serializeStorageError(error: unknown) {
 }
 
 interface SizeRangeDiagnostic {
+  lastModified?: string
   contentLength?: string | null
   contentRange?: string | null
   error?: ReturnType<typeof serializeStorageError>
@@ -590,7 +591,9 @@ async function getSizeFromRangeFallback(
         : 0
     await res.body?.cancel()
 
-    const diagnostic = { contentLength, contentRange, reason, size, status: res.status, statusText: res.statusText }
+    const modified = Date.parse(res.headers.get('last-modified') ?? '')
+    const lastModified = Number.isFinite(modified) ? new Date(modified).toISOString() : undefined
+    const diagnostic = { contentLength, contentRange, lastModified, reason, size, status: res.status, statusText: res.statusText }
     cloudlog({
       requestId: c.get('requestId'),
       message: 'getSize range fallback result',
@@ -696,7 +699,7 @@ async function getSizeDiagnostics(c: Context, fileId: string): Promise<StorageSi
     if (candidate.finalSize > 0) {
       diagnostics.selectedCandidateKey = candidateKey
       diagnostics.size = candidate.finalSize
-      diagnostics.lastModified = candidate.head.lastModified ?? null
+      diagnostics.lastModified = candidate.range?.lastModified ?? candidate.head.lastModified ?? null
       if (candidateKey !== fileId) {
         cloudlog({
           requestId: c.get('requestId'),
