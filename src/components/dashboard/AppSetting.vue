@@ -30,6 +30,7 @@ import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { getAppDeletionTrackingProperties, isAppDeletionConfirmationValid } from '~/utils/appDeletionFeedback'
+import { appTransferAvailableAt } from '~/utils/appTransfer'
 
 const props = defineProps<{ appId: string }>()
 const DOWNLOAD_PLATFORMS = ['ios', 'android', 'electron'] as const
@@ -1459,13 +1460,8 @@ function confirmTransferAppOwnership(org: Organization) {
 }
 
 async function transferAppOwnership() {
-  const transferHistory: { transferred_at: string }[] = ((appRef.value as any)?.transfer_history as any) ?? []
-  const lastTransfer = transferHistory.length > 0
-    ? transferHistory.sort((a, b) =>
-      new Date(b.transferred_at).getTime() - new Date(a.transferred_at).getTime(),
-    )[0]
-    : null
-  if (lastTransfer && new Date(lastTransfer.transferred_at).getTime() + 32 * 24 * 60 * 60 * 1000 > Date.now()) {
+  const availableAt = appTransferAvailableAt((appRef.value as unknown as { transfer_history: unknown } | null)?.transfer_history)
+  if (availableAt && availableAt.getTime() > Date.now()) {
     toast.error(t('transfer-app-ownership-too-soon'))
     return
   }

@@ -47,6 +47,7 @@ import IconTrash from '~icons/lucide/trash-2'
 import IconUsers from '~icons/lucide/users-round'
 import EmptyState from '~/components/EmptyState.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
+import { useAppIdConflict } from '~/composables/useAppIdConflict'
 import { checkAgentKeyAvailability } from '~/services/aiAgentKey'
 import { createDefaultApiKey, findUsablePlainApiKey, shareInFlightApiKeyLoad } from '~/services/apikeys'
 import {
@@ -594,6 +595,18 @@ const suggestedAppId = computed(() => {
 })
 const displaySuggestedAppId = computed(() => confirmedGeneratedAppId.value || suggestedAppId.value)
 const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || confirmedGeneratedAppId.value || suggestedAppId.value)
+const { conflictId, accessibleApp } = useAppIdConflict(generatedAppId, onboardingUserId)
+watch(conflictId, (id, previousId) => {
+  if (!id && previousId && appIdFeedback.value) {
+    appIdFeedback.value = ''
+    appIdSuggestions.value = []
+  }
+}, { flush: 'sync' })
+watch(appIdFeedback, (message) => {
+  if (!message)
+    conflictId.value = ''
+}, { flush: 'sync' })
+
 const appDetailsPrimaryActionLabel = computed(() => {
   if (appDetailsStep.value === 'icon')
     return iconPreview.value ? t('app-onboarding-continue') : t('app-onboarding-skip-icon')
@@ -2419,8 +2432,10 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
       : { iosStoreUrl: null, androidStoreUrl: null }
 
     let appId = generatedAppId.value
+    const ownerOrgId = currentOrg.value.gid
+    const userId = onboardingUserId.value
     const createResult = await createOnboardingAppWithFallbackIds(capgo, {
-      ownerOrgId: currentOrg.value.gid,
+      ownerOrgId,
       baseAppId: appId,
       appName: appName.value.trim(),
       existingApp: existingApp.value,
@@ -2435,6 +2450,8 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
 
     if (createResult.ok === false) {
       if (createResult.reason === 'conflict') {
+        if (onboardingFlowDisposed || currentOrg.value?.gid !== ownerOrgId || onboardingUserId.value !== userId || generatedAppId.value !== appId)
+          return null
         creationFailureTracked = true
         trackDetailsEvent('onboarding_app_creation_failed', {
           app_id_source: creationAppIdSource,
@@ -2442,6 +2459,7 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
           has_icon: creationIconSource !== 'none',
           icon_source: creationIconSource,
         })
+        conflictId.value = createResult.originalAppId
         appIdSuggestions.value = createResult.suggestions
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', {
           appId: createResult.originalAppId,
@@ -3290,6 +3308,7 @@ onMounted(async () => {
         && restoreDraftState()
         && manualAppId.value.trim()
       ) {
+        conflictId.value = manualAppId.value.trim()
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', { appId: manualAppId.value.trim() })
         appIdSuggestions.value = buildAlternativeAppIds(manualAppId.value.trim(), { orgName: currentOrg.value?.name })
       }
@@ -3691,6 +3710,34 @@ defineExpose({
                     <output v-if="appIdFeedback" id="app-onboarding-app-id-feedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
                       {{ appIdFeedback }}
                     </output>
+                    <div v-if="conflictId && appIdFeedback" class="mt-2 space-y-2 text-sm text-slate-600 dark:text-slate-300" aria-live="polite">
+                      <template v-if="accessibleApp">
+                        <p class="break-words">
+                          {{ t('app-id-conflict-owner', { organization: accessibleApp.organization }) }}
+                        </p>
+                        <button type="button" class="d-btn d-btn-primary d-btn-sm" data-test="open-existing-app" @click="router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`)">
+                          {{ t('app-id-conflict-open') }}
+                        </button>
+                        <p v-if="accessibleApp.transfer === 'denied'">
+                          {{ t('app-id-conflict-permission') }}
+                        </p>
+                        <p v-else-if="accessibleApp.transfer === 'error'">
+                          {{ t('app-id-conflict-check-transfer') }}
+                        </p>
+                        <p v-else-if="accessibleApp.transfer === 'allowed' && !accessibleApp.availableAt">
+                          {{ t('app-id-conflict-transfer') }}
+                        </p>
+                        <p v-if="accessibleApp.availableAt">
+                          {{ t('app-id-conflict-cooldown', { date: accessibleApp.availableAt.toLocaleString() }) }}
+                        </p>
+                      </template>
+                      <p v-else>
+                        {{ t('app-id-conflict-access') }}
+                      </p>
+                      <p v-if="appIdSuggestions.length">
+                        {{ t('app-id-conflict-alternatives') }}
+                      </p>
+                    </div>
                     <div v-if="appIdSuggestions.length > 0" class="mt-3 flex flex-wrap gap-2">
                       <button
                         v-for="suggestion in appIdSuggestions"
