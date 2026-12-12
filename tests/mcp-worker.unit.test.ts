@@ -114,6 +114,11 @@ describe('hosted MCP on mcp.capgo.app', () => {
     const response = await mcp(path)
     expect(response.status).toBe(404)
   })
+
+  it.each(['/ok', '/ko'])('does not register the POST %s probe on the MCP host', async (path) => {
+    const response = await mcp(path, { method: 'POST' })
+    expect(response.status).toBe(404)
+  })
 })
 
 describe('tool replay on capgo_api', () => {

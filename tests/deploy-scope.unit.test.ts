@@ -54,6 +54,7 @@ describe('deploy scope matching', () => {
     ['public API changes stay scoped to Supabase and API workers', ['supabase/functions/_backend/public/app/index.ts'], { api: true, supabase: true }],
     ['hosted MCP server changes deploy with the API worker', ['supabase/functions/_backend/mcp/tools.ts'], { api: true, supabase: true }],
     ['the dedicated MCP worker deploys with the API worker', ['cloudflare_workers/mcp/index.ts'], { api: true }],
+    ['the transaction mode helper shared by utils/pg.ts deploys the API and MCP workers', ['supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'], { api: true, plugins: true, supabase: true }],
     ['shared Hono utilities deploy to API/files workers but not isolated plugins', ['supabase/functions/_backend/utils/hono.ts'], { api: true, files: true, supabase: true }],
     ['plugin_runtime Hono changes deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { plugins: true, supabase: true }],
     ['the Deno-only plugin stats bridge stays off the Cloudflare plugin deploy', ['supabase/functions/shared/plugin_deno_stats_fallbacks.ts'], { supabase: true }],

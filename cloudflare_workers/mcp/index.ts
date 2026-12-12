@@ -40,7 +40,8 @@ export const dispatchToApi: McpDispatch = async (request, c) => {
 }
 
 const functionName = 'mcp'
-const app = createHono(functionName, version)
+// No POST /ok and /ko probes: this host serves only MCP routes.
+const app = createHono(functionName, version, { probeRoutes: false })
 // The bare host is what people type; send browsers to the setup page on the MCP endpoint.
 app.on(['GET', 'HEAD'], '/', c => c.redirect(MCP_PATH, 302))
 app.route('/', createMcpApp(dispatchToApi))
