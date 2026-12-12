@@ -205,4 +205,40 @@ describe('cloudflare snippet minified bundle in real workerd (Miniflare)', () =>
     expect(upstreamCalls[1].url).toBe('https://plugin.hk.capgo.app/updates')
     expect(upstreamCalls.every(call => call.forwardHeader === '1')).toBe(true)
   })
+
+  it('routes newly added colos and falls back to nearest hub coordinates for unknown colos in minified workerd bundle', async () => {
+    upstreamCalls = []
+    upstreamHandler = () => new MiniflareResponse(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+
+    const body = JSON.stringify({
+      app_id: 'com.workerd.colo.routing',
+      device_id: '66666666-6666-4666-8666-666666666666',
+      platform: 'android',
+      version_build: '1.0.0',
+    })
+
+    const resKnown = await mf.dispatchFetch('https://plugin.capgo.app/updates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      cf: { colo: 'JAI', asn: 64512 },
+    })
+    expect(resKnown.status).toBe(200)
+
+    const resUnknown = await mf.dispatchFetch('https://plugin.capgo.app/updates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      cf: { colo: 'ZZZ', latitude: '-33.86', longitude: '151.21', asn: 64512 },
+    })
+    expect(resUnknown.status).toBe(200)
+
+    expect(upstreamCalls.map(call => call.url)).toEqual([
+      'https://plugin.as.capgo.app/updates',
+      'https://plugin.oc.capgo.app/updates',
+    ])
+  })
 })
