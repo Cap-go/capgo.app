@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { extractQueries, uniqueSlots } from '../scripts/reylo.ts'
+import { checkGeneratedTypes, extractQueries, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('shows the first changed row and column when generated types drift', () => {
+    const row = "  'example': {\n    id: string\n  }\n"
+    expect(() => checkGeneratedTypes(row, row)).not.toThrow()
+    expect(() => checkGeneratedTypes(row, row.replace('string', 'number')))
+      .toThrow(/generated.ts:2 .*'example'.*\nCommitted: +id: string\nGenerated: +id: number/)
+    expect(() => checkGeneratedTypes(row, row.trimEnd())).toThrow('<end of file>')
+  })
+
   it('associates pg and Drizzle queries with their result types', () => {
     const { queries } = extractQueries('example.ts', [
       "pg.query<ReyloRows['byId']>('SELECT id FROM apps WHERE id = $1 OR owner = $1', [id])",

@@ -186,7 +186,7 @@ app.post(`${AGENT_IDENTITY_PATH}/claim`, async (c) => {
   const attempt = await newClaimAttempt()
   const result = await withPg(c, async (pg) => {
     const { rows } = await pg.query<ReyloRows['mcp_agent_identity']>(
-      `SELECT id, status, login_hint, expires_at <= now() AS expired
+      `SELECT id, status, login_hint, COALESCE(expires_at <= now(), true) AS expired
        FROM public.agent_identity_registrations WHERE claim_token_hash = $1`,
       [claimTokenHash],
     )

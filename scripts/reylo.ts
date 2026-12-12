@@ -221,6 +221,23 @@ async function consoleQueries(database: string): Promise<Query[]> {
   }
 }
 
+export function checkGeneratedTypes(committed: string, generatedTypes: string) {
+  if (committed === generatedTypes)
+    return
+  const before = committed.split('\n')
+  const after = generatedTypes.split('\n')
+  let index = 0
+  while (before[index] === after[index])
+    index++
+  const key = after.slice(0, index + 1).reverse().find(line => line.startsWith("  '"))
+  throw new Error([
+    generated + ':' + (index + 1) + ' Reylo types changed' + (key ? ' in ' + key.trim() : ''),
+    'Committed: ' + (before[index] ?? '<end of file>'),
+    'Generated: ' + (after[index] ?? '<end of file>'),
+    'Run bun run db:generate-queries and commit the result.',
+  ].join('\n'))
+}
+
 async function main() {
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
     .split('\0').filter(file => file.endsWith('.ts') && file !== generated).sort()
@@ -291,8 +308,8 @@ async function main() {
       console.log('Dynamic SQL templates:', dynamic.join('\n'))
     if (process.argv.includes('--write'))
       writeFileSync(generated, output)
-    else if (readFileSync(generated, 'utf8') !== output)
-      throw new Error('Reylo types changed. Run bun run db:generate-queries and commit the result.')
+    else
+      checkGeneratedTypes(readFileSync(generated, 'utf8'), output)
     console.log('Reylo checked', seen.size, 'statements and generated', rows.size, 'row types.', dynamic.length, 'dynamic templates.')
   }
   finally {
