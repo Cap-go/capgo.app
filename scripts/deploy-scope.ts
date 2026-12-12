@@ -57,6 +57,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
+    /^cloudflare_workers\/mcp\//,
     /^supabase\/functions\/_backend\/files\/util\.ts$/,
     /^supabase\/functions\/_backend\/mcp\//,
     /^supabase\/functions\/_backend\/private\//,

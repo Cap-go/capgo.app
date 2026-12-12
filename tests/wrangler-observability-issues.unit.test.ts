@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { experimental_readRawConfig, unstable_readConfig } from 'wrangler'
 
-const WORKERS = ['api', 'files', 'plugin', 'translation'] as const
+const WORKERS = ['api', 'files', 'mcp', 'plugin', 'translation'] as const
 
 function configPath(worker: string) {
   return fileURLToPath(new URL(`../cloudflare_workers/${worker}/wrangler.jsonc`, import.meta.url))
