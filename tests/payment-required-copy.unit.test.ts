@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { isDirectOfferMetadata, isZeroLengthTrial, onboardingPlanSubtitleKey, resolveBillingPaidAt, resolveUnpaidCopyVariant, shouldShowExpiredTrialCopy, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '../src/services/paymentRequired'
+import { canOfferTrialBankTransfer, isDirectOfferMetadata, isZeroLengthTrial, onboardingPlanSubtitleKey, resolveBillingPaidAt, resolveUnpaidCopyVariant, shouldShowExpiredTrialCopy, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '../src/services/paymentRequired'
 
 describe('payment required copy', () => {
+  it('withholds annual invoices during pending or failed history and for card-required trials', () => {
+    expect(canOfferTrialBankTransfer(undefined, false)).toBe(false)
+    expect(canOfferTrialBankTransfer(null, true)).toBe(false)
+    expect(canOfferTrialBankTransfer(null, false)).toBe(true)
+    expect(canOfferTrialBankTransfer('2026-10-01', false)).toBe(true)
+  })
+
   it.concurrent('shows expired-trial copy for a never-paid web organization', () => {
     expect(shouldShowExpiredTrialCopy(false, null)).toBe(true)
   })

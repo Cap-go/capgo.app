@@ -67,3 +67,9 @@ export function onboardingPlanSubtitleKey(options: {
     ? 'invite-onboarding-plan-subtitle'
     : 'ai-onboarding-plan-subtitle'
 }
+
+// An undefined paidAt means history is pending or failed. Neither permits
+// an invoice checkout that could bypass a card-required trial.
+export function canOfferTrialBankTransfer(paidAt: string | null | undefined, trialSkipped: boolean) {
+  return paidAt !== undefined && !trialSkipped
+}

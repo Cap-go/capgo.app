@@ -23,7 +23,7 @@ import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { organizationBillingKey } from '~/services/organizationWatchKeys'
-import { shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '~/services/paymentRequired'
+import { canOfferTrialBankTransfer, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '~/services/paymentRequired'
 import { checkPermissions } from '~/services/permissions'
 import { formatPlanAmount, usePlanPrices } from '~/services/planPrices'
 import { createPlansVisitTracker } from '~/services/plansVisitTracking'
@@ -548,7 +548,7 @@ async function openChangePlan(plan: Plan, index: number) {
 
     const checkoutIsYearly = isCheckoutYearly(plan)
     // Resolve eligibility before any immediate charge, even if billing history is still loading.
-    if (!currentOrganization.value.paying && (currentOrganization.value.trial_left ?? 0) <= 0 && isSchedulableTrialPlan(plan)) {
+    if (needsTrialCheck(plan)) {
       if (await handleCardTrial(orgId, plan, plan.stripe_id, checkoutIsYearly) || currentOrganization.value?.gid !== orgId)
         return
     }
@@ -567,8 +567,13 @@ async function openChangePlan(plan: Plan, index: number) {
   }
 }
 
+function needsTrialCheck(plan: Plan) {
+  const org = currentOrganization.value
+  return !org?.paying && (org?.trial_left ?? 0) <= 0 && isSchedulableTrialPlan(plan)
+}
+
 function showBankTransfer(plan: Plan) {
-  return isCheckoutYearly(plan) && !isMobile && !(showNoTrialState.value && isSchedulableTrialPlan(plan))
+  return isCheckoutYearly(plan) && !isMobile && (!needsTrialCheck(plan) || canOfferTrialBankTransfer(paidAt.value, trialSkipped.value))
 }
 
 function isBankTransferDisabled(plan: Plan) {
@@ -597,7 +602,7 @@ function bankTransferErrorMessage(code: string) {
 async function openBankTransfer(plan: Plan, index: number) {
   if (isSubscribeLoading.value[index])
     return
-  if (isBankTransferDisabled(plan))
+  if (!showBankTransfer(plan) || isBankTransferDisabled(plan))
     return
 
   isSubscribeLoading.value[index] = true
@@ -611,6 +616,16 @@ async function openBankTransfer(plan: Plan, index: number) {
     if (currentOrganization.value?.gid !== orgId)
       return
 
+    if (needsTrialCheck(plan)) {
+      const trial = await getTrialPlan(orgId)
+      if (currentOrganization.value?.gid !== orgId)
+        return
+      if (trial.requiresCardForTrial !== false || trial.plan?.scheduled) {
+        invalidateBillingPaidAtCache(orgId)
+        toast.error(t('billing-checkout-error'))
+        return
+      }
+    }
     const session = await startPlanCheckout(plan, true, 'bank_transfer')
     if (!session) {
       if (!checkoutAmountLimit.value)

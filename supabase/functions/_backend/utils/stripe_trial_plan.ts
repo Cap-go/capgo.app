@@ -802,31 +802,29 @@ export async function startTrialWithCard(
       metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId },
     }, billingRequestOptions)
 
-    try {
-      const updated = await adminQuery(c, client => client.query<{ customer_id: string }>(
-        `UPDATE public.stripe_info s
-         SET product_id = $2, trial_at = $3, canceled_at = NULL, status = NULL, is_good_plan = true
-         FROM public.orgs o
-         WHERE s.customer_id = $1
-           AND o.id = $4
-           AND o.customer_id = s.customer_id
-           AND s.paid_at IS NULL
-           AND s.subscription_id IS NULL
-           AND s.status IS DISTINCT FROM 'deleted'
-           AND s.status IS DISTINCT FROM 'succeeded'
-           AND (s.canceled_at IS NULL OR (s.status = 'canceled' AND s.canceled_at = s.trial_at))
-           AND ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
-         RETURNING s.customer_id`,
-        [ctx.customerId, nextProductId, trialStart.toISOString(), orgId],
-      ))
-      if (!updated.rows.length)
-        throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
-    }
-    catch (dbError) {
+    // A lost COMMIT acknowledgement can mean the trial is already active.
+    // Leave uncertain outcomes to locked reconciliation against stripe_info.
+    const updated = await adminQuery(c, client => client.query<{ customer_id: string }>(
+      `UPDATE public.stripe_info s
+       SET product_id = $2, trial_at = $3, canceled_at = NULL, status = NULL, is_good_plan = true
+       FROM public.orgs o
+       WHERE s.customer_id = $1
+         AND o.id = $4
+         AND o.customer_id = s.customer_id
+         AND s.paid_at IS NULL
+         AND s.subscription_id IS NULL
+         AND s.status IS DISTINCT FROM 'deleted'
+         AND s.status IS DISTINCT FROM 'succeeded'
+         AND (s.canceled_at IS NULL OR (s.status = 'canceled' AND s.canceled_at = s.trial_at))
+         AND ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
+       RETURNING s.customer_id`,
+      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId],
+    ))
+    if (!updated.rows.length) {
       await ctx.stripe.subscriptionSchedules.cancel(schedule.id, {}, billingRequestOptions).catch((cancelError) => {
         cloudlogErr({ requestId: c.get('requestId'), message: 'trial card schedule rollback failed', orgId, customerId: ctx.customerId, scheduleId: schedule.id, error: cancelError })
       })
-      throw dbError
+      throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
     }
 
     cloudlog({ requestId: c.get('requestId'), message: 'card-required trial started', orgId, scheduleId: schedule.id, startsAt: trialStart.toISOString(), productId: nextProductId, interval })

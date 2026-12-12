@@ -846,6 +846,29 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     expect(createSchedule).not.toHaveBeenCalled()
   })
 
+  it('leaves the schedule for reconciliation if the activation commit acknowledgement is lost', async () => {
+    const { stripe, createSchedule, cancelSchedule } = cardTrialStripe('month')
+    const writes: string[] = []
+    adminRows.override = (text) => {
+      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (text.includes('SELECT o.created_at, s.trial_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (text.includes('INSERT INTO public.trial_schedule_recovery'))
+        writes.push('recovery')
+      if (text.includes('UPDATE public.stripe_info')) {
+        writes.push('activation')
+        throw new Error('lost COMMIT acknowledgement')
+      }
+      return []
+    }
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('lost COMMIT acknowledgement')
+    expect(writes).toEqual(['recovery', 'activation'])
+    expect(createSchedule).toHaveBeenCalledOnce()
+    expect(cancelSchedule).not.toHaveBeenCalled()
+  })
+
   it('rolls back the newly created Stripe schedule when the DB eligibility guard updates 0 rows', async () => {
     const reqCtx = cardTrialContext()
     const { stripe, cancelSchedule } = cardTrialStripe('month')

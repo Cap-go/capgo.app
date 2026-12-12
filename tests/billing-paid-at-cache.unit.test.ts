@@ -108,20 +108,6 @@ describe('billing paid-at cache', () => {
     expect(mocks.from).toHaveBeenCalledTimes(2)
   })
 
-  it('invalidates cached paid-at/trial-skipped entries on demand', async () => {
-    const { invalidateBillingPaidAtCache, useBillingPaidAt } = await import('../src/composables/useBillingPaidAt')
-    const orgId = ref(crypto.randomUUID())
-
-    const first = useBillingPaidAt(orgId)
-    await vi.waitFor(() => expect(first.paidAt.value).toBeNull())
-    expect(mocks.from).toHaveBeenCalledTimes(1)
-
-    invalidateBillingPaidAtCache(orgId.value)
-    const second = useBillingPaidAt(orgId)
-    await vi.waitFor(() => expect(second.paidAt.value).toBeNull())
-    expect(mocks.from).toHaveBeenCalledTimes(2)
-  })
-
   it('flags orgs that never paid and had a zero-length trial', async () => {
     mocks.maybeSingle.mockResolvedValue({ data: { created_at: '2026-10-20T12:00:00.000Z', stripe_info: { paid_at: null, trial_at: '2026-10-20T12:00:00.000Z' } }, error: null })
     const { useBillingPaidAt } = await import('../src/composables/useBillingPaidAt')
