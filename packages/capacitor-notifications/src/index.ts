@@ -95,6 +95,7 @@ interface RuntimeState {
   handledUpdateNotifications: Set<string>
   updateNotificationChecks: Map<string, Promise<void>>
   listeners: ListenerState
+  pendingOpened?: CapgoNotificationOpenedEvent
   updater: Required<Pick<CapgoUpdaterIntegrationOptions, 'enabled'>> & {
     installMode: CapgoNotificationInstallMode
     channel?: string
@@ -894,7 +895,10 @@ async function ensureBridgeListeners() {
           applyBadgeFromNotification(event.notification),
           trackEvent('opened', eventFromNotification(event.notification, 'opened')),
         ])
-        notifyListeners(state.listeners.notificationOpened, event)
+        if (state.listeners.notificationOpened.size === 0)
+          state.pendingOpened = event
+        else
+          notifyListeners(state.listeners.notificationOpened, event)
       }))
       await addBridgeHandle(handles, NativeCapgoNotifications.addListener('backgroundNotification', (notification) => {
         const isUpdateCheck = isUpdateCheckNotification(notification)
@@ -1133,6 +1137,11 @@ export const CapgoNotifications: CapgoNotificationsPlugin = {
     if (eventName === 'notificationOpened') {
       const listener = listenerFunc as (event: CapgoNotificationOpenedEvent) => void
       state.listeners.notificationOpened.add(listener)
+      if (state.pendingOpened) {
+        const pending = state.pendingOpened
+        state.pendingOpened = undefined
+        notifyListeners(new Set([listener]), pending)
+      }
       return createListenerHandle(() => state.listeners.notificationOpened.delete(listener))
     }
 
