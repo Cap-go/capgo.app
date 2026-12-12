@@ -752,7 +752,7 @@ export async function scheduleTrialPlan(
 
   // Same lock as Start now: a schedule created next to a started-now subscription would
   // charge the org a second time when the trial ends.
-  const notifiedNewSchedule = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
+  const scheduleUnderLock = async (assertHeld: () => Promise<void>) => {
     const currency = (await getCustomerBilling(ctx.stripe, ctx.customerId)).currency ?? 'usd'
     if (currency !== state.currency)
       throw simpleError('billing_currency_quote_changed', 'Your billing currency changed. Review the plan and try again.')
@@ -804,14 +804,17 @@ export async function scheduleTrialPlan(
     // submits instead, on every call so a retry repairs a cleanup that failed earlier.
     await cancelDuplicateTrialPlanSchedules(c, ctx.stripe, ctx.customerId, assertHeld)
     return createsSchedule
-  }))
+  }
 
-  const summary = await getTrialPlanSummary(c, ctx)
-  if (!summary)
-    throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
-  if (notifiedNewSchedule)
-    await notifyBento(c, orgId, c.get('auth')?.userId, 'scheduled', summary)
-  return summary
+  return withTrialPlanLock(c, ctx.customerId, async () => {
+    const created = await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, scheduleUnderLock)
+    const summary = await getTrialPlanSummary(c, ctx)
+    if (!summary)
+      throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
+    if (created)
+      await notifyBento(c, orgId, c.get('auth')?.userId, 'scheduled', summary)
+    return summary
+  })
 }
 
 /**
@@ -1240,6 +1243,11 @@ export async function startTrialPlanNow(
 }
 
 export async function cancelTrialPlan(c: Context, ctx: InAppBillingContext, orgId: string) {
+  // Serialize the Stripe snapshot and notification with activation recovery.
+  return withTrialPlanLock(c, ctx.customerId, () => cancelTrialPlanUnderLock(c, ctx, orgId))
+}
+
+async function cancelTrialPlanUnderLock(c: Context, ctx: InAppBillingContext, orgId: string) {
   // Cancel before enriching the summary so a temporary Stripe/price error cannot leave the charge active.
   const schedule = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
   const canceled = await cancelAllPendingTrialPlanSchedules(c, ctx.stripe, ctx.customerId, 'trial plan schedule canceled')
@@ -1281,7 +1289,9 @@ export async function cancelTrialPlanScheduleForSubscription(c: Context, stripe:
   if (subscription.schedule || (isTrialPlanSubscription(subscription) && !isTrialPlanStartedNow(subscription)) || !REPLACING_SUBSCRIPTION_STATUSES.has(subscription.status))
     return
   const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id
-  await cancelAllPendingTrialPlanSchedules(c, stripe, customerId, `trial plan schedule replaced by subscription ${subscription.id}`)
+  await withTrialPlanLock(c, customerId, async () => {
+    await cancelAllPendingTrialPlanSchedules(c, stripe, customerId, `trial plan schedule replaced by subscription ${subscription.id}`)
+  })
 }
 
 // A trial plan subscription whose first invoice never got paid (e.g. Stripe gave up on it).

@@ -329,6 +329,31 @@ describe('pending schedule pagination', () => {
 })
 
 describe('cancel trial plan', () => {
+  it('waits for the recovery lock before inspecting or canceling a schedule', async () => {
+    const { checkoutPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const acquired = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
+    const query = vi.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) {
+        expect(params).toEqual(['trial_plan:cus_1'])
+        waiting.resolve()
+        await acquired.promise
+      }
+      return { rows: [] }
+    })
+    vi.mocked(checkoutPgClient).mockResolvedValueOnce({ query } as any)
+    const { stripe, cancel, list } = fakeStripe([{ id: 'pending', status: 'not_started', created: 1, metadata: { capgo_trial_plan: 'true' }, phases: [] }])
+    const pending = cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, 'org_1')
+    await waiting.promise
+    expect(list).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+    acquired.resolve()
+    await pending
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(query).toHaveBeenLastCalledWith('COMMIT')
+  })
+
+
   it('cancels the schedule even when price enrichment fails', async () => {
     const schedule = {
       id: 'sub_sched_trial',
