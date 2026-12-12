@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { checkConsoleRpcs, checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('inlines empty fragments and keeps unsupported SQL helpers dynamic', () => {
+    const source = 'const part = sql.empty(); db.execute<ReyloRows["row"]>(sql`SELECT ${part} id FROM apps`)'
+    expect(extractQueries('test.ts', source).queries[0].sql).toBe('SELECT  id FROM apps')
+    for (const fragment of ['sql.fromList(parts)', 'sql.empty().append(part)', 'sql`id`.mapWith(Number)'])
+      expect(() => extractQueries('test.ts', source.replace('sql.empty()', fragment))).toThrow('Cannot infer')
+  })
+
   it('expands local conditional fragments and rejects mixed bind and fragment choices', () => {
     const query = 'db.execute<ReyloRows["row"]>(sql`SELECT ${projection} FROM apps`)'
     const source = 'const col = flag ? sql`name` : sql`id`; const projection = (col); ' + query

@@ -66,8 +66,15 @@ function sqlFragment(node: Node): boolean {
   }
   if (ts.isConditionalExpression(node))
     return sqlFragment(node.whenTrue) || sqlFragment(node.whenFalse)
-  return (ts.isTaggedTemplateExpression(node) && node.tag.getText() === 'sql')
-    || (ts.isCallExpression(node) && /^sql\.(raw|identifier|join)$/.test(node.expression.getText()))
+  if (ts.isTaggedTemplateExpression(node))
+    return node.tag.getText() === 'sql'
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression.getText()
+    // Unrecognized SQL helpers must remain dynamic. Only param is a bind.
+    return callee !== 'sql.param' && (callee.startsWith('sql.') || callee.startsWith('sql[')
+      || (ts.isPropertyAccessExpression(node.expression) && sqlFragment(node.expression.expression)))
+  }
+  return false
 }
 
 // Drizzle binds template values and composes SQL fragments. Keep both branches
@@ -95,6 +102,8 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
     const no = variants(node.whenFalse, tagged, constants)
     return yes.length && no.length ? [...yes, ...no] : []
   }
+  if (ts.isCallExpression(node) && node.expression.getText() === 'sql.empty')
+    return ['']
   if (ts.isCallExpression(node) && node.expression.getText() === 'sql.raw')
     return variants(node.arguments[0], false, constants)
   if (ts.isCallExpression(node) && node.expression.getText() === 'sql.identifier') {
