@@ -6,7 +6,7 @@ import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
-import { computeNewOrgTrialEnd, TRIAL_CARD_DAYS } from './direct_offer.ts'
+import { TRIAL_CARD_DAYS } from './direct_offer.ts'
 import { isZeroLengthTrial } from './direct_offer_metadata.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
@@ -126,10 +126,6 @@ function toIsoStringOrNull(value: string | Date | null | undefined): string | nu
   return value instanceof Date ? value.toISOString() : value
 }
 
-function hasLiveStripeInfoSubscription(info: { subscription_id: string | null, status: string | null }): boolean {
-  return !!info.subscription_id && info.status !== 'canceled' && info.status !== 'deleted'
-}
-
 export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string): Promise<boolean> {
   const result = await adminQuery(c, client => client.query<{
     created_at: string | Date | null
@@ -147,7 +143,10 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingCo
     [orgId, ctx.customerId],
   ))
   const row = result.rows.length === 1 ? result.rows[0] : null
-  if (!row || row.paid_at || row.canceled_at || hasLiveStripeInfoSubscription(row))
+  if (!row || row.paid_at || row.subscription_id || row.status === 'deleted')
+    return false
+  // The expiry job marks a zero-length trial canceled at exactly trial_at.
+  if (row.canceled_at && (row.status !== 'canceled' || Date.parse(toIsoStringOrNull(row.canceled_at)!) !== Date.parse(toIsoStringOrNull(row.trial_at)!)))
     return false
   return isZeroLengthTrial(toIsoStringOrNull(row.created_at), toIsoStringOrNull(row.trial_at))
 }
@@ -223,7 +222,7 @@ function isSchedulableTrialPlanName(name: string | null | undefined): boolean {
 }
 
 // Monthly and yearly Solo/Maker/Team for the org's billing account so the prompt or Plans page can pick before scheduling.
-export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingContext): Promise<TrialPlanOption[]> {
+export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingContext, requestedCurrency?: string, standardPrice = false): Promise<TrialPlanOption[]> {
   const { billingAccount } = ctx
   const [plans, billing] = await Promise.all([
     adminQuery(c, client => queryJson<Pick<PlanRow, 'name' | 'price_m' | 'stripe_id' | 'price_m_id' | 'price_y_id' | 'stripe_id_us' | 'price_m_id_us' | 'price_y_id_us' | 'regional_price_ids'>>(
@@ -233,8 +232,8 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
     )),
     getCustomerBilling(ctx.stripe, ctx.customerId),
   ])
-  const tier = await trialPriceTierForBilling(c, ctx, billing)
-  const currency = billing.currency ?? 'usd'
+  const currency = billing.currency ?? requestedCurrency ?? 'usd'
+  const tier = standardPrice ? FULL_PRICE_TIER : await trialPriceTierForBilling(c, ctx, { ...billing, currency })
   const options = await Promise.all(plans.map(async (plan): Promise<TrialPlanOption | null> => {
     try {
       const productId = getPlanProductId(plan, billingAccount)
@@ -715,9 +714,10 @@ export async function startTrialWithCard(
   c: Context,
   ctx: InAppBillingContext,
   orgId: string,
-  attribution: TrialPlanAttribution = {},
-  productId?: string,
-  interval: TrialPlanInterval = 'month',
+  attribution: TrialPlanAttribution,
+  productId: string | undefined,
+  interval: TrialPlanInterval,
+  quote: { currency: string, amount: number, standardPrice?: boolean },
 ): Promise<{ plan: TrialPlanSummary, trialEndsAt: string }> {
   if (!productId)
     throw simpleError('invalid_trial_plan', 'Choose a plan before starting your trial')
@@ -747,8 +747,8 @@ export async function startTrialWithCard(
       throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
 
     const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
-    const currency = billing.currency ?? 'usd'
-    const tier = await trialPriceTierForBilling(c, ctx, billing)
+    const currency = billing.currency ?? quote.currency
+    const tier = quote.standardPrice ? FULL_PRICE_TIER : await trialPriceTierForBilling(c, ctx, { ...billing, currency })
     let priceId: string
     try {
       priceId = getTrialPlanPriceId(plan, ctx.billingAccount, tier, interval)
@@ -758,9 +758,11 @@ export async function startTrialWithCard(
     }
     const price = await priceInCurrency(ctx, priceId, currency)
 
-    const trialEndsAt = computeNewOrgTrialEnd(false, new Date(), TRIAL_CARD_DAYS)
-    const trialStart = getTrialPlanStartDate(trialEndsAt.toISOString(), Date.now() - 1000)
-      ?? new Date(Date.UTC(trialEndsAt.getUTCFullYear(), trialEndsAt.getUTCMonth(), trialEndsAt.getUTCDate()))
+    if (price.currency !== quote.currency || !price.unit_amount || price.unit_amount !== quote.amount)
+      throw simpleError('trial_price_changed', 'Confirm the latest price before starting the trial')
+
+    if (await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId))
+      throw simpleError('trial_already_scheduled', 'A trial plan is already scheduled')
 
     await ensureCustomerTaxAddress(ctx, assertHeld)
     const metadata = attributionMetadata(attribution)
@@ -770,6 +772,13 @@ export async function startTrialWithCard(
     }
 
     await assertHeld()
+    // Persist recovery before Stripe can accept a schedule, even if its response is lost.
+    // The consumer takes this same lock, then cancels on an expired trial or syncs a committed one.
+    await adminQuery(c, client => client.query('SELECT public.wake_sync_trial_plan_schedule($1, NULL)', [ctx.customerId]))
+    await assertHeld()
+    // Access ends at midnight UTC. Round up to guarantee at least 336 hours.
+    const day = 86_400_000
+    const trialStart = new Date((Math.ceil(Date.now() / day) + TRIAL_CARD_DAYS) * day)
     const schedule = await ctx.stripe.subscriptionSchedules.create({
       customer: ctx.customerId,
       start_date: Math.floor(trialStart.getTime() / 1000),
@@ -789,14 +798,15 @@ export async function startTrialWithCard(
     try {
       const updated = await adminQuery(c, client => client.query<{ customer_id: string }>(
         `UPDATE public.stripe_info s
-         SET product_id = $2, trial_at = $3
+         SET product_id = $2, trial_at = $3, canceled_at = NULL, status = NULL, is_good_plan = true
          FROM public.orgs o
          WHERE s.customer_id = $1
            AND o.id = $4
            AND o.customer_id = s.customer_id
            AND s.paid_at IS NULL
-           AND s.canceled_at IS NULL
-           AND (s.subscription_id IS NULL OR s.status IN ('canceled', 'deleted'))
+           AND s.subscription_id IS NULL
+           AND s.status IS DISTINCT FROM 'deleted'
+           AND (s.canceled_at IS NULL OR (s.status = 'canceled' AND s.canceled_at = s.trial_at))
            AND ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
          RETURNING s.customer_id`,
         [ctx.customerId, nextProductId, trialStart.toISOString(), orgId],
@@ -810,15 +820,6 @@ export async function startTrialWithCard(
       })
       throw dbError
     }
-
-    await cancelPendingTrialPlanSchedulesExcept(
-      c,
-      ctx.stripe,
-      ctx.customerId,
-      schedule.id,
-      'older trial plan schedule replaced by card-required trial start',
-      assertHeld,
-    )
 
     cloudlog({ requestId: c.get('requestId'), message: 'card-required trial started', orgId, scheduleId: schedule.id, startsAt: trialStart.toISOString(), productId: nextProductId, interval })
     return {
@@ -844,7 +845,7 @@ export async function startTrialWithCard(
     }),
   ])
 
-  const summary = (await getTrialPlanSummary(c, ctx)) ?? summaryFallback
+  const summary = summaryFallback
   await notifyBento(c, orgId, c.get('auth')?.userId, 'scheduled', summary, { includeActiveTrialTags: true })
   return { plan: summary, trialEndsAt: startsAt.toISOString() }
 }

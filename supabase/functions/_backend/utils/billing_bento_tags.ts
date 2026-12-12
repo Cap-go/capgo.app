@@ -65,10 +65,8 @@ export function applyDirectOfferBentoTags(
   if (isDirectOffer === false)
     return tags
   if (isDirectOffer === true && options?.trialActive) {
-    const deleteSegments = tags.deleteSegments.filter(tag => tag !== DIRECT_OFFER_BENTO_TAG)
-    const segments = tags.segments.includes(DIRECT_OFFER_BENTO_TAG)
-      ? tags.segments
-      : [...tags.segments, DIRECT_OFFER_BENTO_TAG]
+    const deleteSegments = tags.deleteSegments.filter(tag => tag !== DIRECT_OFFER_BENTO_TAG && tag !== 'trial')
+    const segments = [...new Set([...tags.segments, 'trial', DIRECT_OFFER_BENTO_TAG])]
     return { segments, deleteSegments }
   }
   const removedTrialSegments = tags.segments.filter(isTrialSegment)

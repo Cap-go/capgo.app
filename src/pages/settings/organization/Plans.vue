@@ -64,6 +64,8 @@ const trialCardCheckout = ref<{
   planName: string
   productId: string
   interval: 'month' | 'year'
+  currency: string
+  standardPrice: boolean
   priceLabel: string
 } | null>(null)
 
@@ -433,11 +435,46 @@ function handlePlanCheckoutSession(
   }
 }
 
-async function activateTrialWithCard(orgId: string, productId: string, interval: 'month' | 'year') {
-  const result = await startTrialWithCard(orgId, productId, interval)
+async function showActivatedTrial(orgId: string, plan: string, startsAt: string) {
   invalidateBillingPaidAtCache(orgId)
-  await organizationStore.fetchOrganizations()
-  toast.success(t('trial-card-started-toast', { plan: result.plan.planName, date: formatLocalDate(result.trialEndsAt) }))
+  toast.success(t('trial-card-started-toast', { plan, date: formatLocalDate(startsAt) }))
+  try {
+    await organizationStore.fetchOrganizations()
+  }
+  catch (error) {
+    console.error('Failed to refresh organizations after trial activation', error)
+  }
+}
+
+async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.value>) {
+  const { orgId, productId, interval, currency, standardPrice } = target
+  const state = await getTrialPlan(orgId, currency, standardPrice)
+  if (currentOrganization.value?.gid !== orgId)
+    return
+  if (state.plan?.scheduled)
+    return showActivatedTrial(orgId, state.plan.planName, state.plan.startsAt)
+  const option = state.plans.find(item => item.productId === productId)
+  const amount = interval === 'year' ? option?.yearlyAmount : option?.amount
+  if (!state.requiresCardForTrial || !state.card || !amount || option?.currency !== currency)
+    throw new Error('Trial quote unavailable')
+
+  // Card country can change regional pricing. Confirm the final quote before scheduling.
+  dialogStore.openDialog({
+    title: t('trial-card-modal-title', { plan: option.planName }),
+    description: t('trial-card-modal-desc', {
+      plan: option.planName,
+      price: formatStripeAmount(amount, currency),
+      period: t(interval === 'year' ? 'trial-card-period-year' : 'trial-card-period-month'),
+    }),
+    buttons: [
+      { text: t('cancel'), role: 'cancel' },
+      { text: t('trial-card-start-cta'), role: 'primary' },
+    ],
+  })
+  if (await dialogStore.onDialogDismiss() || currentOrganization.value?.gid !== orgId)
+    return
+  const result = await startTrialWithCard(orgId, productId, interval, { currency, amount, standardPrice })
+  await showActivatedTrial(orgId, result.plan.planName, result.trialEndsAt)
 }
 
 async function onTrialCardSaved() {
@@ -446,7 +483,7 @@ async function onTrialCardSaved() {
     return
   trialCardCheckout.value = null
   try {
-    await activateTrialWithCard(target.orgId, target.productId, target.interval)
+    await confirmCardTrial(target)
   }
   catch (error) {
     console.error('Failed to start card-required trial after saving card', error)
@@ -481,30 +518,37 @@ async function openChangePlan(plan: Plan, index: number) {
       && isSchedulableTrialPlan(plan)
     if (mayRequireCardForTrial) {
       const interval: 'month' | 'year' = checkoutIsYearly ? 'year' : 'month'
-      const trialState = await getTrialPlan(orgId)
+      const currency = planAmounts(plan).currency
+      const useStandardPrice = showsStandardPrice(plan.stripe_id)
+      const trialState = await getTrialPlan(orgId, currency, useStandardPrice)
       if (currentOrganization.value?.gid !== orgId)
         return
-      if (trialState.requiresCardForTrial) {
-        const matchedOption = trialState.plans.find(option => option.planName === plan.name)
-        const productId = matchedOption?.productId ?? plan.stripe_id
-        if (trialState.card) {
-          await activateTrialWithCard(orgId, productId, interval)
-          return
-        }
-        const optionAmount = checkoutIsYearly ? matchedOption?.yearlyAmount : matchedOption?.amount
-        const fallbackMajor = checkoutIsYearly ? planAmounts(plan).year : planAmounts(plan).month
-        const priceLabel = optionAmount !== undefined && matchedOption?.currency
-          ? formatStripeAmount(optionAmount, matchedOption.currency)
-          : formatPlanPrice(plan, fallbackMajor)
-        trialCardCheckout.value = {
-          orgId,
-          planName: plan.name,
-          productId,
-          interval,
-          priceLabel,
-        }
+      if (trialState.plan?.scheduled) {
+        await showActivatedTrial(orgId, trialState.plan.planName, trialState.plan.startsAt)
         return
       }
+      if (trialState.requiresCardForTrial) {
+        const option = trialState.plans.find(item => item.planName === plan.name)
+        const amount = checkoutIsYearly ? option?.yearlyAmount : option?.amount
+        if (!amount || option?.currency !== currency)
+          throw new Error('Trial quote unavailable')
+        const target = {
+          orgId,
+          planName: plan.name,
+          productId: option.productId,
+          interval,
+          currency,
+          standardPrice: useStandardPrice,
+          priceLabel: formatStripeAmount(amount, currency),
+        }
+        if (trialState.card)
+          await confirmCardTrial(target)
+        else
+          trialCardCheckout.value = target
+        return
+      }
+      if (showNoTrialState.value)
+        throw new Error('Unable to verify trial eligibility')
     }
 
     const session = await startPlanCheckout(plan, checkoutIsYearly)

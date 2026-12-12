@@ -57,6 +57,9 @@ interface RemovePaymentMethodBody extends OrgBody {
 }
 
 interface TrialPlanBody extends OrgBody {
+  currency?: unknown
+  amount?: unknown
+  standardPrice?: unknown
   affonsoReferral?: unknown
   datafastVisitorId?: unknown
   datafastSessionId?: unknown
@@ -179,13 +182,19 @@ app.post('/discounts', middlewareAuth, async (c) => {
 })
 
 // Trial card prompt: card on file and the onboarding plan that starts when the trial ends.
+function trialCurrency(value: unknown) {
+  if (typeof value === 'string' && /^[a-z]{3}$/.test(value))
+    return value
+  throw simpleError('invalid_currency', 'Choose a billing currency')
+}
+
 app.post('/trial-plan', middlewareAuth, async (c) => {
-  const body = await parseBody<OrgBody>(c)
+  const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
   const [cards, plan, plans, cardRequired] = await Promise.all([
     getSavedCards(c, ctx),
     getTrialPlanSummary(c, ctx),
-    listSchedulableTrialPlans(c, ctx),
+    listSchedulableTrialPlans(c, ctx, body.currency === undefined ? undefined : trialCurrency(body.currency), body.standardPrice === true),
     isOrgRequiringCardForTrial(c, ctx, body.orgId!),
   ])
   return c.json({
@@ -218,12 +227,14 @@ app.post('/trial-plan/start-with-card', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
   const interval = parseTrialPlanInterval(body.interval) ?? 'month'
+  if (typeof body.amount !== 'number' || !Number.isSafeInteger(body.amount) || body.amount <= 0)
+    throw simpleError('invalid_trial_price', 'Confirm the trial plan price')
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialWithCard(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId), interval))
+  }, optionalString(body.productId), interval, { currency: trialCurrency(body.currency), amount: body.amount, standardPrice: body.standardPrice === true }))
 })
 
 // Start the trial plan today and charge the saved card instead of waiting for the trial end.

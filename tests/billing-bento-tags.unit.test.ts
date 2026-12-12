@@ -46,6 +46,11 @@ describe('billing plan Bento tags', () => {
     })
   })
 
+  it.concurrent('restores the trial tag during an early billing profile resync', () => {
+    expect(applyDirectOfferBentoTags({ segments: [], deleteSegments: ['trial', 'trial7'] }, true, [], { trialActive: true }))
+      .toEqual({ segments: ['trial', 'offer=direct'], deleteSegments: ['trial7'] })
+  })
+
   it.concurrent('leaves standard users untouched', () => {
     const tags = buildBillingPlanBentoTags('Solo', 'trial')
     expect(applyDirectOfferBentoTags(tags, false)).toBe(tags)

@@ -684,6 +684,8 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
   const planRow = {
     name: 'Maker',
     stripe_id: 'prod_maker',
+    stripe_id_us: 'prod_maker_us',
+    price_m_id_us: 'price_maker_us_m',
     price_m_id: 'price_maker_m',
     price_y_id: 'price_maker_y',
     regional_price_ids: null,
@@ -766,7 +768,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    const result = await startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'year')
+    const result = await startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'year', { currency: 'usd', amount: 39600 })
     expect(updatedParams).toBe(true)
     expect(createSchedule).toHaveBeenCalledWith(expect.objectContaining({
       customer: 'cus_1',
@@ -778,8 +780,37 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     expect(result.plan.amount).toBe(39600)
     expect(result.plan.scheduled).toBe(true)
     const daysAhead = (Date.parse(result.trialEndsAt) - Date.now()) / (24 * 60 * 60 * 1000)
-    expect(daysAhead).toBeGreaterThan(12.5)
-    expect(daysAhead).toBeLessThan(14.5)
+    expect(daysAhead).toBeGreaterThanOrEqual(14 - 1 / 86400)
+    expect(daysAhead).toBeLessThanOrEqual(15)
+  })
+
+  it('honors an unpinned EUR quote on Stripe US after the expiry job and rejects price drift', async () => {
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount: 'us' as const, publishableKey: 'pk_test_1', stripe }
+    const customer = await stripe.customers.retrieve('cus_1')
+    vi.mocked(stripe.customers.retrieve).mockResolvedValue({ ...customer, currency: null } as any)
+    const price = await stripe.prices.retrieve('price_maker_us_m')
+    vi.mocked(stripe.prices.retrieve).mockResolvedValue({ ...price, currency_options: { eur: { unit_amount: 3500 } } } as any)
+    let recoveryQueued = false
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: now, subscription_id: null, status: 'canceled' }]
+      if (sql.includes('wake_sync_trial_plan_schedule')) {
+        expect(createSchedule).not.toHaveBeenCalled()
+        recoveryQueued = true
+      }
+      if (sql.includes('UPDATE public.stripe_info'))
+        return [{ customer_id: 'cus_1' }]
+      return []
+    }
+    const activate = (amount: number) => startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker_us', 'month', { amount, currency: 'eur' })
+    await expect(activate(2500)).rejects.toMatchObject({ status: 400 })
+    expect(createSchedule).not.toHaveBeenCalled()
+    await expect(activate(3500)).resolves.toMatchObject({ plan: { amount: 3500, currency: 'eur' } })
+    expect(recoveryQueued).toBe(true)
+    expect(createSchedule.mock.calls[0]?.[0].phases[0]).toMatchObject({ currency: 'eur', items: [{ price: 'price_maker_us_m', quantity: 1 }] })
   })
 
   it('rejects orgs that already had a trial or paid subscription', async () => {
@@ -796,7 +827,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
     await expect(isOrgRequiringCardForTrial(reqCtx, billingCtx, 'org-1')).resolves.toBe(false)
-    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month')).rejects.toMatchObject({ status: 400 })
+    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
     expect(createSchedule).not.toHaveBeenCalled()
   })
 
@@ -813,7 +844,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month')).rejects.toMatchObject({ status: 400 })
+    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
     expect(cancelSchedule).toHaveBeenCalledWith('sub_sched_card_trial', {}, expect.anything())
   })
 })

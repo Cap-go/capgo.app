@@ -356,8 +356,8 @@ export function getBillingOverview(orgId: string) {
   return callBilling<BillingOverview>('overview', { orgId })
 }
 
-export function getTrialPlan(orgId: string) {
-  return callBilling<TrialPlanResponse>('trial-plan', { orgId })
+export function getTrialPlan(orgId: string, currency?: string, standardPrice?: boolean) {
+  return callBilling<TrialPlanResponse>('trial-plan', { orgId, currency, standardPrice })
 }
 
 export async function scheduleTrialPlan(orgId: string, productId?: string, interval?: 'month' | 'year') {
@@ -373,10 +373,11 @@ export async function scheduleTrialPlan(orgId: string, productId?: string, inter
   })
 }
 
-export async function startTrialWithCard(orgId: string, productId: string, interval: 'month' | 'year' = 'month') {
+export async function startTrialWithCard(orgId: string, productId: string, interval: 'month' | 'year', quote: { currency: string, amount: number, standardPrice: boolean }) {
   const datafastAttribution = await getDatafastAttribution()
   const affonsoReferral = await getAffonsoReferral()
   return callBilling<{ plan: TrialPlan, trialEndsAt: string }>('trial-plan/start-with-card', {
+    ...quote,
     orgId,
     productId,
     interval,
