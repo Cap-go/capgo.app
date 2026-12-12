@@ -1,6 +1,6 @@
 import type { Client } from 'pg'
 import { describe, expect, it, vi } from 'vitest'
-import { recoverBundle, repairPage } from '../scripts/repair_bundle_sizes.ts'
+import { recoverBundle, repairPage, storageEndpoint } from '../scripts/repair_bundle_sizes.ts'
 
 const bundle = {
   id: 1,
@@ -15,6 +15,14 @@ const bundle = {
 }
 
 describe('historical bundle size repair', () => {
+  it('honors local storage settings and preserves explicit schemes', () => {
+    expect(storageEndpoint({ S3_ENDPOINT: 'localhost:9000', S3_SSL: 'false' }))
+      .toEqual({ endPoint: 'http://localhost:9000', region: 'us-east-1' })
+    expect(storageEndpoint({ S3_ENDPOINT: 'https://store.example', S3_SSL: 'false', S3_REGION: 'auto' }))
+      .toEqual({ endPoint: 'https://store.example', region: 'auto' })
+    expect(storageEndpoint({ S3_ENDPOINT: 'store.example' }).endPoint).toBe('https://store.example')
+  })
+
   it('uses an existing open lifetime without creating another charge', async () => {
     const head = vi.fn()
     const uploaded = '2025-01-31T12:00:01Z'

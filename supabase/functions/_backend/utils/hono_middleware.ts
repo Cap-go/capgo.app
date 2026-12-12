@@ -854,7 +854,7 @@ const remoteWindowMs = 10_000
 const maxRemoteCalls = 5
 const maxRemoteWindows = 1024
 
-function reserveRemoteCall(ip: string) {
+function reserveRemoteCall(ip: string): number | undefined {
   const now = Date.now()
   for (const [key, window] of remoteWindows) {
     if (window.until > now)
@@ -864,14 +864,14 @@ function reserveRemoteCall(ip: string) {
   let counter = remoteWindows.get(ip)
   if (!counter) {
     if (remoteWindows.size >= maxRemoteWindows)
-      return false
+      return remoteWindows.values().next().value?.until ?? now + remoteWindowMs
     counter = { until: now + remoteWindowMs, used: 0 }
     remoteWindows.set(ip, counter)
   }
   if (counter.used >= maxRemoteCalls)
-    return false
+    return counter.until
   counter.used++
-  return true
+  return undefined
 }
 
 async function foundJWT(c: Context, jwt: string) {
@@ -880,7 +880,13 @@ async function foundJWT(c: Context, jwt: string) {
   let status: Awaited<ReturnType<typeof isIPRateLimited>> | undefined
   const claims = await getClaimsFromJWT(c, jwt, async () => {
     status ??= await isIPRateLimited(c)
-    return !status.limited || reserveRemoteCall(getClientIP(c))
+    if (!status.limited)
+      return true
+    const retryAt = reserveRemoteCall(getClientIP(c))
+    if (retryAt === undefined)
+      return true
+    status = { ...status, resetAt: Math.min(status.resetAt ?? retryAt, retryAt) }
+    return false
   })
   if (!claims?.sub) {
     const limited = await failedAuthLimitResponse(c, status)

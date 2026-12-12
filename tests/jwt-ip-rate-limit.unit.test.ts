@@ -137,9 +137,17 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
     expect((await request(session)).status).toBe(200)
     expect(mocks.gotrueFetch).toHaveBeenCalledTimes(5)
 
+    vi.setSystemTime(start + 3000)
+    const coldSession = await token('cold')
+    const blocked = await request(coldSession)
+    expect(blocked.status).toBe(429)
+    expect(blocked.headers.get('Retry-After')).toBe('7')
+
     vi.setSystemTime(start + 10_000)
-    expect((await request(rejected)).status).toBe(429)
+    mocks.gotrueFetch.mockResolvedValueOnce(new Response('{}'))
+    expect((await request(coldSession)).status).toBe(200)
     expect(mocks.gotrueFetch).toHaveBeenCalledTimes(6)
+    expect((await request(rejected)).status).toBe(429)
   })
 
   it('still blocks unauthenticated requests from a rate-limited IP', async () => {

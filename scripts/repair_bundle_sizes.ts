@@ -184,12 +184,21 @@ function compareDays(expected: UsageDay[], actual: UsageDay[]) {
   return differences + values.size
 }
 
+export function storageEndpoint(env: Record<string, string | undefined>) {
+  const endpoint = env.S3_ENDPOINT?.trim()
+  if (!endpoint)
+    throw new Error('Missing S3_ENDPOINT')
+  const protocol = env.S3_SSL === 'false' ? 'http' : 'https'
+  return {
+    endPoint: endpoint.includes('://') ? endpoint : `${protocol}://${endpoint}`,
+    region: env.S3_REGION?.trim() || 'us-east-1',
+  }
+}
+
 function storageHead(): Head {
-  const endpoint = process.env.S3_ENDPOINT!
   const client = new S3Client({
-    endPoint: endpoint.includes('://') ? endpoint : `https://${endpoint}`,
+    ...storageEndpoint(process.env),
     pathStyle: true,
-    region: process.env.S3_REGION || 'auto',
     bucket: process.env.S3_BUCKET!,
     accessKey: process.env.S3_ACCESS_KEY_ID!,
     secretKey: process.env.S3_SECRET_ACCESS_KEY!,
