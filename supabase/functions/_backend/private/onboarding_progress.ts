@@ -11,6 +11,7 @@ import { getAppOnboardingStepIds, hasSupportedOtaTodoList, inferredAddCodeStep, 
 import { tryCompletePendingAppOnboarding } from '../utils/appOnboardingCompletion.ts'
 import { persistAuthorizedOnboardingMutation } from '../utils/appOnboardingMutation.ts'
 import { resolveCardTrialEligibility } from '../utils/direct_offer.ts'
+import { isDelayedTrialCandidate } from '../utils/direct_offer_metadata.ts'
 import { parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -51,6 +52,8 @@ async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPri
     ))
     if (!data?.stripe_info)
       return { status: 'unavailable' }
+    const row = { ...data.stripe_info, created_at: data.created_at, created_by: data.created_by }
+    const requiresCardForTrial = await resolveCardTrialEligibility(c, row)
     return {
       status: 'available',
       orgId,
@@ -59,8 +62,9 @@ async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPri
       trialEndsAt: data.stripe_info.trial_at,
       // Ever paid (stripe_info.paid_at set): a churned org is not a never-paid direct-offer org.
       hasPaid: !!data.stripe_info.paid_at,
-      requiresCardForTrial: await resolveCardTrialEligibility(c, { ...data.stripe_info, created_at: data.created_at, created_by: data.created_by }),
-      trialProvisionedAt: data.stripe_info.provisioned_at,
+      requiresCardForTrial,
+      // Only delayed legacy offers need a second timestamp for the CLI check.
+      ...(requiresCardForTrial && isDelayedTrialCandidate(row) ? { trialProvisionedAt: row.provisioned_at } : {}),
       // Match is_paying_org and has_usage_credits_org without extra RPCs.
       isPaying: data.stripe_info.status === 'succeeded',
       hasCredits: data.has_usage_credits ?? false,
