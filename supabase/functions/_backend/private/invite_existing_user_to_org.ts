@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { z } from 'zod'
@@ -90,7 +91,7 @@ app.post('/', middlewareAuth, async (c) => {
     cloudlog({ requestId, context: 'invite_existing_user_to_org fetch organization', orgId: body.org_id })
     let org: { id: string, name: string } | undefined
     try {
-      ({ rows: [org] } = await pgPool.query<{ id: string, name: string }>(
+      ({ rows: [org] } = await pgPool.query<ReyloRows['private_invite_existing_user_to_org']>(
         'SELECT id, name FROM public.orgs WHERE id = $1',
         [body.org_id],
       ))
@@ -111,7 +112,7 @@ app.post('/', middlewareAuth, async (c) => {
     })
     let invitedUser: { id: string, email: string, first_name: string | null, last_name: string | null } | undefined
     try {
-      ({ rows: [invitedUser] } = await pgPool.query<{ id: string, email: string, first_name: string | null, last_name: string | null }>(
+      ({ rows: [invitedUser] } = await pgPool.query<ReyloRows['private_invite_existing_user_to_org.2']>(
         'SELECT id, email, first_name, last_name FROM public.users WHERE email = $1 LIMIT 1',
         [body.email],
       ))
@@ -132,7 +133,7 @@ app.post('/', middlewareAuth, async (c) => {
     })
     let membership: { id: string, is_invite: boolean | null, rbac_role_name: string | null } | undefined
     try {
-      ({ rows: [membership] } = await pgPool.query<{ id: string, is_invite: boolean | null, rbac_role_name: string | null }>(
+      ({ rows: [membership] } = await pgPool.query<ReyloRows['private_invite_existing_user_to_org.3']>(
         'SELECT id, is_invite, rbac_role_name FROM public.org_users WHERE org_id = $1 AND user_id = $2 LIMIT 1',
         [body.org_id, invitedUser.id],
       ))
@@ -180,7 +181,7 @@ app.post('/', middlewareAuth, async (c) => {
 
     // In a transaction: a cached answer would report QUEUED (or COOLDOWN)
     // without running the function, so no email would be queued.
-    const { rows } = await withPgTransaction(pgPool, tx => tx.query<{ status: string }>(
+    const { rows } = await withPgTransaction(pgPool, tx => tx.query<ReyloRows['private_invite_existing_user_to_org.4']>(
       'SELECT public.queue_org_invitation_email($1, $2::bigint, $3::uuid) AS status',
       ['existing', membership.id, inviterId],
     ))

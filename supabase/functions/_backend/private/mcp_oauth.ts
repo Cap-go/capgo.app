@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../utils/hono.ts'
 import { z } from 'zod'
@@ -24,17 +25,6 @@ const MCP_OAUTH_KEY_MAX_LIFETIME_MS = (MCP_OAUTH_KEY_MAX_DAYS + 1) * 86_400_000
 const requestIdSchema = z.string().uuid()
 const approveSchema = z.object({ request: requestIdSchema, apikey: z.string().min(1).max(512) })
 const denySchema = z.object({ request: requestIdSchema })
-
-interface PendingRequestRow {
-  id: string
-  client_id: string
-  client_name: string
-  redirect_uri: string
-  state: string | null
-  scope: string | null
-  status: string
-  expires_at: string
-}
 
 export function requireUserSession(c: Context<MiddlewareKeyVariables>): AuthInfo {
   const auth = c.get('auth') as AuthInfo | undefined
@@ -74,7 +64,7 @@ app.get('/', middlewareAuth(), async (c) => {
     throw simpleError('invalid_request', 'Invalid authorization request id')
 
   const row = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<PendingRequestRow>(
+    const { rows } = await pg.query<ReyloRows['private_mcp_oauth.row']>(
       `SELECT id, client_id, client_name, redirect_uri, state, scope, status, expires_at
        FROM public.mcp_oauth_requests WHERE id = $1`,
       [parsed.data],
@@ -112,7 +102,7 @@ app.post('/approve', middlewareAuth(), async (c) => {
   const encryptedToken = await encryptWithCode(parsed.data.apikey, code)
 
   const row = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<{ redirect_uri: string, state: string | null, client_id: string, issuer: string }>(
+    const { rows } = await pg.query<ReyloRows['private_mcp_oauth.row.2']>(
       `UPDATE public.mcp_oauth_requests
        SET status = 'approved', user_id = $2, apikey_id = $3, code_hash = $4, encrypted_token = $5,
            code_expires_at = now() + make_interval(secs => $6)
@@ -139,7 +129,7 @@ app.post('/deny', middlewareAuth(), async (c) => {
     throw simpleError('invalid_request', 'Invalid deny body')
 
   const row = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<{ redirect_uri: string, state: string | null, issuer: string }>(
+    const { rows } = await pg.query<ReyloRows['private_mcp_oauth.row.3']>(
       `UPDATE public.mcp_oauth_requests SET status = 'denied'
        WHERE id = $1 AND status = 'pending'
        RETURNING redirect_uri, state, issuer`,

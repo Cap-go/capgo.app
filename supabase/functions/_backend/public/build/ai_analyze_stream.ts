@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 // supabase/functions/_backend/public/build/ai_analyze_stream.ts
 import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -52,7 +53,7 @@ export async function aiAnalyzeStreamBuild(
   const principal = apikeyPrincipal(c, apikey.key)
   let row: { app_id: string, status: string, owner_org: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string, status: string, owner_org: string }>(
+    const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.aiAnalyzeStreamBuild']>(
       client,
       'SELECT app_id, status, owner_org FROM public.build_requests WHERE builder_job_id = $1 AND app_id = $2 LIMIT 2',
       [jobId, appId],

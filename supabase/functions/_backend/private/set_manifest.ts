@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { ManifestPersistEntry } from '../utils/manifest_persist.ts'
 import type { Database } from '../utils/supabase.types.ts'
@@ -57,11 +58,11 @@ app.post('/', middlewareKey(), async (c) => {
 
   // Both reads run as the API key; a failed read ends the lookup (nothing is written here).
   const lookup = await withRlsContext(c, apikeyPrincipal(c, capgkey), async (client) => {
-    const apps = await queryJson<{ app_id: string, owner_org: string }>(client, 'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [body.app_id])
+    const apps = await queryJson<ReyloRows['json.private_set_manifest.apps']>(client, 'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [body.app_id])
       .catch((error: unknown) => ({ error }))
     if ('error' in apps || apps.length !== 1)
       return { errorApp: 'error' in apps ? apps.error : singleRowError(apps.length) }
-    const versions = await queryJson<{ id: number, app_id: string, name: string, storage_provider: string, deleted: boolean, owner_org: string }>(
+    const versions = await queryJson<ReyloRows['json.private_set_manifest.versions']>(
       client,
       `SELECT id, app_id, name, storage_provider, deleted, owner_org FROM public.app_versions
       WHERE name = $1 AND app_id = $2 AND deleted = false
@@ -113,7 +114,7 @@ app.post('/', middlewareKey(), async (c) => {
     let hasExistingEntries = false
     const pg = await getPgClient(c)
     try {
-      const existing = await pg.query('SELECT 1 FROM public.version_manifest WHERE app_version_id = $1 LIMIT 1', [version.id])
+      const existing = await pg.query<ReyloRows['private_set_manifest.existing']>('SELECT 1 FROM public.version_manifest WHERE app_version_id = $1 LIMIT 1', [version.id])
       hasExistingEntries = existing.rows.length > 0
     }
     catch (existingError) {

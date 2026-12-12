@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { z } from 'zod'
@@ -26,7 +27,7 @@ export async function deleteWebhook(c: Context<MiddlewareKeyVariables>, bodyRaw:
     // Atomic scoped delete: avoids stale Hyperdrive SELECT reads and cross-org races.
     let deleted: { id: string } | undefined
     try {
-      const result = await pg.query<{ id: string }>(
+      const result = await pg.query<ReyloRows['deleteWebhook']>(
         'DELETE FROM public.webhooks WHERE id = $1 AND org_id = $2 RETURNING id',
         [body.webhookId, body.orgId],
       )

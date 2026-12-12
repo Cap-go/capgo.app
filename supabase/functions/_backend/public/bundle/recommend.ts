@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -61,10 +62,10 @@ export async function recommendRelease(c: Context<MiddlewareKeyVariables>, raw: 
     throw quickError(403, 'not_authorized', 'You cannot access this app')
 
   const metadata = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (pg) => {
-    const app = await pg.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [body.appId])
+    const app = await pg.query<ReyloRows['recommendRelease.app']>('SELECT owner_org FROM public.apps WHERE app_id = $1', [body.appId])
     if (!app.rows[0])
       throw quickError(403, 'not_authorized', 'You cannot access this app')
-    const history = await pg.query<{ name: string, comment: string | null, min_update_version: string | null }>(
+    const history = await pg.query<ReyloRows['recommendRelease.history']>(
       'SELECT name, left(comment, 500) AS comment, min_update_version FROM public.app_versions WHERE app_id = $1 ORDER BY id DESC LIMIT 30', [body.appId],
     )
     return { orgId: app.rows[0].owner_org, history: history.rows }
