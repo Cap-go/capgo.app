@@ -10,7 +10,7 @@ let package = Package(
             targets: ["CapgoNotificationsPlugin"])
     ],
     dependencies: [
-        .package(url: "https://github.com/ionic-team/capacitor.git", from: "9.0.0")
+        .package(url: "https://github.com/ionic-team/capacitor.git", from: "9.2.0")
     ],
     targets: [
         .target(
