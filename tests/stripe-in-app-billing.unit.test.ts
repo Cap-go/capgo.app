@@ -221,6 +221,14 @@ describe('backup card', () => {
     expect(cards.backupCard?.id).toBe('pm_back')
   })
 
+  it('shows the newest current attached card when no primary was selected', async () => {
+    const stripe = createStripe()
+    mockSavedCards(stripe, null, [card('pm_expired', 'fp_old', 2020), card('pm_current', 'fp_current')])
+    const cards = await getSavedCards(createContext(), createBillingContext(stripe))
+    expect(cards.card?.id).toBe('pm_current')
+    expect(cards.backupCard).toBeNull()
+  })
+
   it('uses the subscription card as primary when the customer has no default', async () => {
     const stripe = createStripe()
     const main = card('pm_main', 'fp_main')

@@ -1,4 +1,4 @@
-import { isCurrentCard } from './card_expiry.ts'
+import { currentAttachedCard, isCurrentCard } from './card_expiry.ts'
 import { updateCurrencyDiscountSchedule } from './billing_currency_discounts.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
 import { clearCurrencyTransition, CURRENCY_REPLACES_KEY, CURRENCY_TRANSITION_KEY } from './billing_currency_transition.ts'
@@ -175,6 +175,7 @@ async function findSavedPaymentMethods(c: Context, stripe: Stripe, customerId: s
   // Very old customers only have the card Checkout saved, without any default.
   const defaultPaymentMethod = subscriptionDefault
     ?? (isCustomerDefault ? customerDefault : null)
+    ?? currentAttachedCard(cards.data, newCardId)
     ?? cards.data.find(paymentMethod => paymentMethod.id !== newCardId)
     ?? null
   const defaultFingerprint = defaultPaymentMethod?.card?.fingerprint

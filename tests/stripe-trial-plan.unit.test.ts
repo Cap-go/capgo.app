@@ -1347,15 +1347,32 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     const ctx = { customerId: 'cus_1', billingAccount, publishableKey: 'pk_test_1', stripe }
     const c = cardTrialContext()
     c.req.raw = { cf: { country: 'IN' } }
-    vi.mocked(stripe.customers.retrieve).mockResolvedValue({ id: 'cus_1', currency: 'inr', invoice_settings: {} } as any)
-    vi.mocked(stripe.paymentMethods.list).mockResolvedValue({ data: [{
-      id: 'pm_legacy', type: 'card', card: { country: 'US', exp_month: 12, exp_year: 2100 },
-    }] } as any)
+    const valid = { id: 'pm_legacy', type: 'card', card: { country: 'US', exp_month: 12, exp_year: 2100 } }
+    const expired = { id: 'pm_old', type: 'card', card: { country: 'IN', exp_month: 12, exp_year: 2000 } }
+    const customer = { id: 'cus_1', currency: 'inr', invoice_settings: {} }
+    vi.mocked(stripe.customers.retrieve).mockResolvedValue(customer as any)
+    vi.mocked(stripe.customers.update).mockImplementation(async () => {
+      customer.invoice_settings = { default_payment_method: valid }
+      return customer as any
+    })
+    vi.mocked(stripe.paymentMethods.list).mockResolvedValue({ data: [expired, valid] } as any)
     vi.mocked(stripe.prices.retrieve).mockResolvedValue({ currency: 'inr', unit_amount: 2000 } as any)
-    adminRows.override = () => [{ row: { ...planRow, regional_price_ids: { p50: { price_m_id: 'discount', price_m_id_us: 'discount_us' } } } }]
-    await expect(listSchedulableTrialPlans(c, ctx, 'inr')).resolves.toMatchObject([{ amount: 2000 }])
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: { ...planRow, regional_price_ids: { p50: { price_m_id: 'discount', price_m_id_us: 'discount_us' } } } }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (sql.includes('wake_sync_trial_plan_schedule') || sql.includes('UPDATE public.stripe_info'))
+        return [{ customer_id: 'cus_1' }]
+      return []
+    }
+    const options = await listSchedulableTrialPlans(c, ctx, 'inr')
+    expect(options).toMatchObject([{ amount: 2000 }])
     expect(stripe.prices.retrieve).toHaveBeenNthCalledWith(1, billingAccount === 'us' ? planRow.price_m_id_us : planRow.price_m_id, expect.anything())
     expect(stripe.customers.update).not.toHaveBeenCalled()
+    const option = options[0]!
+    await expect(startTrialWithCard(c, ctx, 'org-1', {}, option.productId, 'month', option)).resolves.toMatchObject({ plan: { scheduled: true } })
+    expect(stripe.customers.update).toHaveBeenCalledWith('cus_1', { invoice_settings: { default_payment_method: 'pm_legacy' } }, expect.anything())
   })
 
   it.each(['ee', 'us'] as const)('quotes the effective billing address before activating a new %s card', async (billingAccount) => {

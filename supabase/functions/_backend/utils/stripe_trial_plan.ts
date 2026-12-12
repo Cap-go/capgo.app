@@ -1,4 +1,4 @@
-import { isCurrentCard } from './card_expiry.ts'
+import { currentAttachedCard, isCurrentCard } from './card_expiry.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
@@ -658,8 +658,8 @@ function isUsableTrialCard(method: Stripe.PaymentMethod | string) {
 // Quote the same attached card that activation would promote, without
 // changing the Stripe customer until the user confirms the quote.
 async function firstAttachedCard(ctx: InAppBillingContext) {
-  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 }, billingRequestOptions)
-  return cards.data[0]
+  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 100 }, billingRequestOptions)
+  return currentAttachedCard(cards.data)
 }
 
 // Older customers can have a card attached without a default; the schedule charges the
