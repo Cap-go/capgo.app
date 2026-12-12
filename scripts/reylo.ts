@@ -176,6 +176,17 @@ export function extractQueries(file: string, text: string) {
     constants.set('webhookCreatedSelect', webhookCreatedSelect)
   }
   function visit(node: Node) {
+    // A const binding does not make a builder immutable. Refuse mutation
+    // through aliases too, even when it appears after the original template.
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const key = ts.isPropertyAccessExpression(node) ? node.name.text
+        : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined
+      if (key === 'append' && sqlFragment(node.expression)) {
+        const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1
+        throw new Error('Cannot infer a mutated SQL fragment at ' + file + ':' + line + '. Compose immutable templates instead.')
+      }
+    }
+
     if (ts.isTemplateExpression(node) || ts.isStringLiteralLike(node)) {
       const head = ts.isTemplateExpression(node) ? node.head.text : node.text
       const parent = node.parent

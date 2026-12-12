@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { checkConsoleRpcs, checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('refuses mutation of SQL fragments through local aliases', () => {
+    for (const mutation of ['col.append', 'alias.append', 'alias["append"]']) {
+      const source = 'const col = sql`id`; const alias = col; ' + mutation + '(sql`, name`); db.execute(sql`SELECT ${col} FROM apps`)'
+      expect(() => extractQueries('test.ts', source)).toThrow('mutated SQL fragment')
+    }
+    expect(extractQueries('test.ts', 'headers.append("key", "value")').queries).toEqual([])
+  })
+
   it('inlines empty fragments and keeps unsupported SQL helpers dynamic', () => {
     const source = 'const part = sql.empty(); db.execute<ReyloRows["row"]>(sql`SELECT ${part} id FROM apps`)'
     expect(extractQueries('test.ts', source).queries[0].sql).toBe('SELECT  id FROM apps')
