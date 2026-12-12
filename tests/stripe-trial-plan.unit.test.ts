@@ -762,9 +762,9 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       deleted: false,
       currency: 'usd',
       address: { country: 'US' },
-      invoice_settings: { default_payment_method: { id: 'pm_123', type: 'card', card: { country: 'US' } } },
+      invoice_settings: { default_payment_method: { id: 'pm_123', type: 'card', card: { country: 'US', exp_month: 12, exp_year: 2100 } } },
     }))
-    const listPaymentMethods = vi.fn(async () => ({ data: [{ id: 'pm_123', card: { country: 'US' } }] }))
+    const listPaymentMethods = vi.fn(async () => ({ data: [{ id: 'pm_123', type: 'card', card: { country: 'US', exp_month: 12, exp_year: 2100 } }] }))
     const retrievePrice = vi.fn(async (priceId: string) => ({
       id: priceId,
       product: 'prod_maker',
@@ -803,13 +803,15 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     await expect(lookup()).resolves.toBe(false)
   })
 
-  it('rejects a non-card default before scheduling or granting access', async () => {
+  it.each(['bank', 'expired default', 'expired attached'])('rejects a %s method before scheduling or granting access', async (kind) => {
     const { stripe, createSchedule } = cardTrialStripe('month')
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const expired = { id: 'pm_old', type: 'card', card: { exp_month: 12, exp_year: 2001 } }
+    const method = kind === 'bank' ? { id: 'pm_bank', type: 'sepa_debit' } : expired
     vi.mocked(stripe.customers.retrieve).mockResolvedValue({
-      id: 'cus_1', invoice_settings: { default_payment_method: { id: 'pm_bank', type: 'sepa_debit' } },
+      id: 'cus_1', invoice_settings: { default_payment_method: kind === 'expired attached' ? null : method },
     } as any)
-    vi.mocked(stripe.paymentMethods.list).mockResolvedValue({ data: [] } as any)
+    vi.mocked(stripe.paymentMethods.list).mockResolvedValue({ data: kind === 'expired attached' ? [expired] : [] } as any)
     const queries = vi.fn()
     adminRows.override = (sql) => {
       if (sql.includes('FROM public.plans'))

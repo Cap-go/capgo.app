@@ -1,3 +1,4 @@
+import { isCurrentCard } from './card_expiry.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
@@ -574,6 +575,12 @@ async function ensureCustomerTaxAddress(ctx: InAppBillingContext, assertHeld: ()
   })
 }
 
+function isUsableTrialCard(method: Stripe.PaymentMethod | string) {
+  if (typeof method === 'string' || method.type !== 'card' || !method.card)
+    return false
+  return isCurrentCard(method.card.exp_month, method.card.exp_year)
+}
+
 // Older customers can have a card attached without a default; the schedule charges the
 // default, so promote that card instead of failing.
 async function ensureDefaultPaymentMethod(ctx: InAppBillingContext, cardTrial?: { assertHeld: () => Promise<void> }) {
@@ -583,10 +590,10 @@ async function ensureDefaultPaymentMethod(ctx: InAppBillingContext, cardTrial?: 
   const method = customer.invoice_settings?.default_payment_method
   // Never replace a chosen non-card default with a different saved method.
   if (method)
-    return !cardTrial || (typeof method !== 'string' && method.type === 'card' && !!method.card)
+    return !cardTrial || isUsableTrialCard(method)
   const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 }, billingRequestOptions)
   const card = cards.data[0]
-  if (!card)
+  if (!card || (cardTrial && !isUsableTrialCard(card)))
     return false
   await cardTrial?.assertHeld()
   await ctx.stripe.customers.update(ctx.customerId, { invoice_settings: { default_payment_method: card.id } }, billingRequestOptions)

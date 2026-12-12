@@ -1,3 +1,4 @@
+import { isCurrentCard } from '../utils/card_expiry.ts'
 import { scheduleAffonsoSignup } from '../utils/affonso.ts'
 import { getInvoiceEmailPreferences, updateInvoiceEmailPreferences } from '../utils/invoice_email.ts'
 import { changeBillingCurrency, getBillingCurrencyState, getCurrencyTransitionPreview } from '../utils/stripe_billing_currency.ts'
@@ -197,7 +198,7 @@ app.post('/trial-plan', middlewareAuth, async (c) => {
     listSchedulableTrialPlans(c, ctx, body.currency === undefined ? undefined : trialCurrency(body.currency), body.standardPrice === true),
   ])
   return c.json({
-    card: cards.card,
+    card: cards.card && isCurrentCard(cards.card.expMonth, cards.card.expYear) ? cards.card : null,
     plan,
     plans,
     requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!, plan?.scheduled ? plan.startsAt : undefined),
