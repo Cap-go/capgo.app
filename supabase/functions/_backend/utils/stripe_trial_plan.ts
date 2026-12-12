@@ -140,7 +140,6 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBill
   const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
   // A pending Stripe schedule alone does not prove access was granted. The
   // offer endpoint must not report activation until the stored trial matches.
-  // Billing overview still exposes the schedule for cancellation during recovery.
   if (scheduledStart) {
     const trialAt = row?.trial_at
     const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt)
@@ -576,8 +575,24 @@ async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, sc
   }
 }
 
-export async function getTrialPlanSummary(c: Context, ctx: InAppBillingContext): Promise<TrialPlanSummary | null> {
+async function activationCommitted(c: Context, customerId: string, attemptId: string) {
+  const result = await adminQuery(c, client => client.query(
+    'SELECT 1 FROM public.trial_activation_receipts WHERE attempt_id = $1 AND customer_id = $2',
+    [attemptId, customerId],
+  ))
+  return result.rows.length === 1
+}
+
+async function confirmedSchedule(c: Context, ctx: InAppBillingContext) {
   const schedule = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
+  const attempt = schedule?.metadata?.trial_activation_id
+  if (attempt && !await activationCommitted(c, ctx.customerId, attempt))
+    throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
+  return schedule
+}
+
+export async function getTrialPlanSummary(c: Context, ctx: InAppBillingContext): Promise<TrialPlanSummary | null> {
+  const schedule = await confirmedSchedule(c, ctx)
   if (schedule)
     return summarizePendingSchedule(c, ctx, schedule)
   // Eligibility only gates offering a new plan.
@@ -706,7 +721,7 @@ async function notifyBento(
   userId: string | undefined,
   change: TrialPlanBentoChange,
   summary: TrialPlanSummary,
-  recovery?: { customerId: string, activation: TrialActivation, emails: string[] },
+  recovery?: { customerId: string, activation: TrialActivation, emails: string[], stripe: Stripe, schedule: Stripe.SubscriptionSchedule },
 ) {
   try {
     const emails = recovery?.emails ?? await getTrialPlanBentoEmails(c, orgId, userId, false)
@@ -742,14 +757,18 @@ async function notifyBento(
     // attempts settle, even when one claim or delivery fails.
     const deliveries = await Promise.allSettled(emails.map(async (email) => {
       const recipient = await hashEmailSha256(email)
-      const params = [customerId, activation.scheduleId, recipient]
+      // A rejection recorded on the schedule may replace only that exact
+      // delivery claim. Never expose addresses or a reusable email hash.
+      const key = `rejected_${(await hashEmailSha256(activation.scheduleId + recipient)).slice(0, 30)}`
+      const token = crypto.randomUUID()
+      const params = [customerId, activation.scheduleId, recipient, token]
       const claim = await adminQuery(c, client => client.query(
         `UPDATE public.trial_schedule_recovery
-         SET activation = jsonb_set(activation, '{claimed}', COALESCE(activation->'claimed', '[]'::jsonb) || to_jsonb($3::text))
+         SET activation = jsonb_set(activation, '{claimed}', COALESCE(activation->'claimed', '{}'::jsonb) || jsonb_build_object($3::text, $4::text))
          WHERE customer_id = $1 AND activation->>'scheduleId' = $2
-           AND NOT (COALESCE(activation->'claimed', '[]'::jsonb) ? $3::text)
+           AND (activation->'claimed'->>$3::text IS NULL OR activation->'claimed'->>$3::text = $5)
          RETURNING customer_id`,
-        params,
+        [...params, recovery.schedule.metadata?.[key] ?? null],
       ))
       if (!claim.rows.length)
         return
@@ -761,12 +780,18 @@ async function notifyBento(
         const release = () => adminQuery(c, client => client.query(
           `UPDATE public.trial_schedule_recovery
            SET activation = jsonb_set(activation, '{claimed}', (activation->'claimed') - $3::text)
-           WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
+           WHERE customer_id = $1 AND activation->>'scheduleId' = $2 AND activation->'claimed'->>$3::text = $4`,
           params,
         ))
         // A confirmed rejection is safe to release twice even if the first
         // write committed but its acknowledgement was lost.
-        await release().catch(release)
+        await release().catch(release).catch(async () => {
+          // Both database writes failed. Leave an independent retry marker
+          // on the existing schedule, scoped to this rejected attempt.
+          await recovery.stripe.subscriptionSchedules.update(activation.scheduleId, {
+            metadata: { [key]: token },
+          }, billingRequestOptions)
+        })
         throw new Error('Trial event delivery failed')
       }
     }))
@@ -814,7 +839,7 @@ async function finalizeTrial(c: Context, stripe: Stripe, customerId: string, act
     if (end && !await findLiveSubscription(stripe, customerId)) {
       const remaining = await findPendingTrialPlanSchedule(stripe, customerId)
       if (remaining?.id === scheduleId)
-        await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: end.toISOString() }, { customerId, activation, emails })
+        await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: end.toISOString() }, { customerId, activation, emails, stripe, schedule: remaining })
       else if (current.active_product)
         await restoreActiveTrialTags(c, emails, current.active_product)
     }
@@ -889,9 +914,9 @@ export async function scheduleTrialPlan(
     await assertHeld()
     if (await findLiveSubscription(ctx.stripe, ctx.customerId))
       throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
+    const existing = await confirmedSchedule(c, ctx)
     if (state.productChanged)
       await setStripeInfoProduct(c, ctx.customerId, state.productId)
-    const existing = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
     const existingPrice = existing?.phases[0]?.items[0]?.price
     const existingPriceId = typeof existingPrice === 'string' ? existingPrice : existingPrice?.id
     const needsReplacement = !!existing && !!existingPriceId && existingPriceId !== state.priceId
@@ -1083,9 +1108,12 @@ export async function startTrialWithCard(
              AND s.trial_at BETWEEN s.created_at - interval '5 minutes' AND s.created_at))
          AND EXISTS (SELECT 1 FROM public.trial_schedule_recovery WHERE customer_id = $1 AND attempt_id = $8 FOR UPDATE)
        RETURNING s.customer_id
+       ), receipt AS (
+         INSERT INTO public.trial_activation_receipts (customer_id, attempt_id)
+         SELECT customer_id, $8 FROM activated RETURNING customer_id
        )
        UPDATE public.trial_schedule_recovery r SET activation = $7::jsonb
-       FROM activated WHERE r.customer_id = activated.customer_id
+       FROM receipt WHERE r.customer_id = receipt.customer_id
        RETURNING r.customer_id`,
       [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at, JSON.stringify(activation), attemptId],
     ))
@@ -1263,9 +1291,9 @@ interface StartNowQuote {
 
 // Billing displays the pending phase, which can have a different currency or
 // regional price from a fresh quote. Read it again under both billing locks.
-async function startNowPrice(ctx: InAppBillingContext, state: TrialState, quote?: StartNowQuote) {
+async function startNowPrice(c: Context, ctx: InAppBillingContext, state: TrialState, quote?: StartNowQuote) {
   const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
-  const schedule = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
+  const schedule = await confirmedSchedule(c, ctx)
   const price = schedule ? await pendingSchedulePrice(ctx, schedule) : await priceInCurrency(ctx, state.priceId, state.currency)
   if (!price || (schedule && !matchesTrialPlan(price, state)))
     throw simpleError('trial_plan_unavailable', 'Review the latest trial plan before starting it')
@@ -1310,7 +1338,7 @@ export async function startTrialPlanNow(
     throw simpleError('missing_payment_method', 'Add a card before starting the plan')
 
   const { subscription, reused } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const confirmed = await startNowPrice(ctx, state, quote)
+    const confirmed = await startNowPrice(c, ctx, state, quote)
     state.priceId = confirmed.id
     state.currency = confirmed.currency
     await assertHeld()
@@ -1435,9 +1463,26 @@ export function isTrialPlanSubscription(subscription: Stripe.Subscription) {
   return subscription.metadata?.[TRIAL_PLAN_SCHEDULE_METADATA_KEY] === 'true'
 }
 
+// Duplicate and deletion events can outlive the temporary recovery record.
+export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscription: Stripe.Subscription) {
+  const attempt = subscription.metadata?.trial_activation_id
+  if (!attempt || !isTrialPlanSubscription(subscription))
+    return false
+  const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id
+  if (await activationCommitted(c, customerId, attempt))
+    return false
+  const recovery = await readTrialRecovery(c, customerId)
+  if (recovery?.attempt_id === attempt && !recovery.activation) {
+    const result = await syncPendingTrialPlanScheduleWithTrialAt(c, stripe, customerId)
+    if (result === 'failed')
+      throw new Error('Uncommitted trial cancellation failed')
+  }
+  return true
+}
+
 // first_paid: the first invoice is paid (convert). unpaid: still waiting for it.
 // renewal: a later invoice, handled by the normal subscription flow.
-export type TrialPlanFirstInvoiceState = 'first_paid' | 'unpaid' | 'renewal'
+export type TrialPlanFirstInvoiceState = 'orphan' | 'first_paid' | 'unpaid' | 'renewal'
 
 // A schedule-born subscription is active before its first invoice is paid (Stripe finalizes it
 // about an hour later). Charge it now and only let the org convert once it is paid; on failure
@@ -1449,16 +1494,8 @@ const COLLECTIBLE_SUBSCRIPTION_STATUSES = new Set<Stripe.Subscription.Status>(['
 export async function settleTrialPlanFirstInvoice(c: Context, stripe: Stripe, eventSubscription: Stripe.Subscription): Promise<TrialPlanFirstInvoiceState> {
   // Work from the live subscription, not the webhook snapshot.
   const subscription = await stripe.subscriptions.retrieve(eventSubscription.id)
-  const attemptId = subscription.metadata?.trial_activation_id
-  if (attemptId) {
-    const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id
-    const recovery = await readTrialRecovery(c, customerId)
-    if (recovery?.attempt_id === attemptId && !recovery.activation) {
-      // Stop automatic collection too, even if the ordinary sweep is delayed.
-      await syncPendingTrialPlanScheduleWithTrialAt(c, stripe, customerId)
-      return 'unpaid'
-    }
-  }
+  if (await reconcileOrphanTrial(c, stripe, subscription))
+    return 'orphan'
   const invoiceId = typeof subscription.latest_invoice === 'string' ? subscription.latest_invoice : subscription.latest_invoice?.id
   if (!invoiceId)
     return 'unpaid'

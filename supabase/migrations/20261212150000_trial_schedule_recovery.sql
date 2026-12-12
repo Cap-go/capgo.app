@@ -1,3 +1,15 @@
+-- The webhook may arrive after recovery has finished. Retain only proof of
+-- the committed activation, never addresses or the notification payload.
+CREATE TABLE public.trial_activation_receipts (
+  attempt_id uuid PRIMARY KEY,
+  customer_id text NOT NULL
+);
+ALTER TABLE public.trial_activation_receipts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY deny_direct_access ON public.trial_activation_receipts
+  AS RESTRICTIVE FOR ALL TO PUBLIC USING (false) WITH CHECK (false);
+REVOKE ALL ON public.trial_activation_receipts FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON public.trial_activation_receipts TO service_role;
+
 -- A schedule can outlive a failed activation and its five queue attempts.
 -- Keep one recovery record per customer until Stripe reconciliation succeeds.
 CREATE TABLE public.trial_schedule_recovery (

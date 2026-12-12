@@ -10,6 +10,7 @@ import {
   createStartNowSubscription,
   findPendingTrialPlanSchedule,
   getTrialPlanPriceId,
+  getTrialPlanSummary,
   getTrialPlanStartDate,
   getTrialPriceTier,
   holdTrialPlanLock,
@@ -843,10 +844,15 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(acknowledged.mock.invocationCallOrder[0]).toBeGreaterThan(effects.event.mock.invocationCallOrder[1]!)
   })
 
-  it('skips accepted recipients after a partial Bento failure and a failed finalization checkpoint', async () => {
+  it.each([1, 2])('retries only rejected recipients after %i failed releases and a failed checkpoint', async (failures) => {
     vi.clearAllMocks()
     const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
-    const claimed = new Set<string>()
+    const claimed = new Map<string, string>()
+    const marker = vi.fn(async (_id: string, update: Stripe.SubscriptionScheduleUpdateParams) => {
+      const schedule = (await stripe.subscriptionSchedules.list()).data[0]!
+      Object.assign(schedule.metadata!, update.metadata)
+    })
+    stripe.subscriptionSchedules.update = marker as any
     let checkpoints = 0
     let releases = 0
     adminRows.override = (sql, params) => {
@@ -863,14 +869,14 @@ describe('sync pending trial plan schedule with trial end', () => {
         expect(params?.[2]).toMatch(/^[a-f0-9]{64}$/)
         const recipient = String(params?.[2])
         if (sql.includes('- $3::text')) {
-          if (++releases === 1)
+          if (++releases <= failures)
             throw new Error('claim release failed before commit')
           claimed.delete(recipient)
           return []
         }
-        if (claimed.has(recipient))
+        if (claimed.has(recipient) && claimed.get(recipient) !== params?.[4])
           return []
-        claimed.add(recipient)
+        claimed.set(recipient, String(params?.[3]))
         return [{ customer_id: 'cus_1' }]
       }
       if (sql.includes('SET activation = (activation -') && ++checkpoints === 1)
@@ -888,7 +894,8 @@ describe('sync pending trial plan schedule with trial end', () => {
     effects.event.mockImplementationOnce(deliver).mockImplementationOnce(deliver).mockImplementationOnce(deliver)
     const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
     expect(await sync()).toBe('failed')
-    expect(claimed.size).toBe(1)
+    expect(claimed.size).toBe(failures)
+    expect(marker).toHaveBeenCalledTimes(failures - 1)
     expect(checkpoints).toBe(0)
     expect(releases).toBe(2)
     expect(await sync()).toBe('failed')
@@ -983,6 +990,15 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
   })
 
+  it('rejects an orphan schedule even when an independent extension matches its date', async () => {
+    const end = Math.ceil(Date.now() / 86400000 + 14) * 86400
+    const schedule = pendingSchedule(end)
+    schedule.metadata!.trial_activation_id = 'lost'
+    const { stripe } = fakeStripe([schedule])
+    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [] : [{ trial_at: new Date(end * 1000) }]
+    await expect(getTrialPlanSummary(context, { customerId: 'cus_1', stripe, billingAccount: 'ee', publishableKey: 'pk_test_1' })).rejects.toThrow('still being verified')
+  })
+
   it.each(['active', 'released'] as const)('reconciles an uncommitted %s schedule before collecting its first invoice', async (status) => {
     const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
@@ -1001,17 +1017,27 @@ describe('sync pending trial plan schedule with trial end', () => {
     stripe.subscriptionSchedules.cancel = cancelSchedule
     stripe.subscriptions.cancel = cancelSubscription
     vi.mocked(stripe.subscriptions.retrieve)
-      .mockResolvedValueOnce({ ...trialSubscription, metadata, customer: 'cus_1', status: 'active' } as any)
-      .mockResolvedValue({ id: 'sub_1', metadata, status: status === 'active' ? 'canceled' : 'active' } as any)
+      .mockResolvedValue({ id: 'sub_1', customer: 'cus_1', metadata, status: status === 'active' ? 'canceled' : 'active' } as any)
     const cancel = status === 'active' ? cancelSchedule : cancelSubscription
     cancel.mockRejectedValueOnce(new Error('Stripe unavailable')).mockResolvedValue({})
-    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('unpaid')
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    stripeClientMock.stripe = stripe
+    const webhook = (type: string) => stripeEventTestUtils.handleOrphanTrialEvent(
+      { ...context, json: (body: unknown) => body } as any,
+      { type, data: { object: { ...trialSubscription, metadata, customer: 'cus_1' } } } as any,
+    )
+    await expect(webhook('customer.subscription.created')).rejects.toThrow('Uncommitted trial cancellation failed')
+    expect(deleted).not.toHaveBeenCalled()
+    await expect(webhook('customer.subscription.updated')).resolves.toEqual({ status: 'ok' })
+    adminRows.override = () => []
+    await expect(webhook('customer.subscription.deleted')).resolves.toEqual({ status: 'ok' })
+    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('orphan')
     expect(finalizeInvoice).not.toHaveBeenCalled()
     expect(pay).not.toHaveBeenCalled()
-    expect(deleted).not.toHaveBeenCalled()
-    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
     expect(cancel).toHaveBeenCalledWith(status === 'active' ? 'orphan' : 'sub_1', { invoice_now: false, prorate: false }, expect.anything())
     expect(deleted).toHaveBeenCalledOnce()
+    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{}] : []
+    await expect(webhook('customer.subscription.created')).resolves.toBeNull()
   })
 
   it.each([false, true])('cancels a lost create after an independent trial extension (separate renewal %s)', async (separate) => {
@@ -1303,6 +1329,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
         expect(createSchedule.mock.calls[0][0].metadata.trial_activation_id).toBe(attemptId)
         expect(createSchedule.mock.calls[0][0].phases[0].metadata.trial_activation_id).toBe(attemptId)
         persistedTrialEnd = params?.[2]
+        expect(text).toContain('INSERT INTO public.trial_activation_receipts')
         expect(text).toContain('UPDATE public.trial_schedule_recovery')
         expect(JSON.parse(String(params?.[6]))).toMatchObject({
           orgId: 'org-1',

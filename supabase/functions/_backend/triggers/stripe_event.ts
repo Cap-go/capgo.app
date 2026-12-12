@@ -38,7 +38,7 @@ import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
 import { buildTransferInvoiceFooter, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
 import { invoiceRecordsSelfServeBankTransfer, invoicedSubscriptionGrantsAccessBeforePayment, isSelfServeBankTransfer } from '../utils/transfer_invoice.ts'
 import type { TrialPlanFirstInvoiceState } from '../utils/stripe_trial_plan.ts'
-import { cancelTrialPlanScheduleForSubscription, isTrialPlanFirstInvoiceUnpaid, isTrialPlanSubscription, settleTrialPlanFirstInvoice } from '../utils/stripe_trial_plan.ts'
+import { cancelTrialPlanScheduleForSubscription, isTrialPlanFirstInvoiceUnpaid, isTrialPlanSubscription, reconcileOrphanTrial, settleTrialPlanFirstInvoice } from '../utils/stripe_trial_plan.ts'
 import { checkPlanStatusOnly, refreshPlanStatusAfterCreditGrant } from '../utils/plans.ts'
 import { customerToSegmentOrg } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
@@ -3037,6 +3037,8 @@ async function handleSubscriptionStripeEvent(
     // Renewals (including a failed one reported as past_due) keep the normal flow.
     if (trialPlanPayment === 'first_paid' && customer.status !== 'succeeded' && stripeData.data.status !== 'past_due')
       stripeData.data.status = 'created'
+    if (trialPlanPayment === 'orphan')
+      return c.json(BRES)
     if (trialPlanPayment === 'unpaid')
       return persistUnpaidTrialPlanSubscription(c, stripeEvent, stripeData)
     const payment = await getSubscriptionPaymentState(c, stripeEvent, stripeData, customer, trialPlanPayment)
@@ -3055,6 +3057,15 @@ async function handleSubscriptionStripeEvent(
     if (response)
       return response
   }
+  return null
+}
+
+async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, event: Stripe.Event) {
+  if (event.type !== 'customer.subscription.created' && event.type !== 'customer.subscription.updated' && event.type !== 'customer.subscription.deleted')
+    return null
+  const subscription = event.data.object
+  if (subscription.metadata?.trial_activation_id && await reconcileOrphanTrial(c, getStripe(c, getWebhookBillingAccount(c)), subscription))
+    return c.json(BRES)
   return null
 }
 
@@ -3078,6 +3089,9 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
   const customer = await loadStripeCustomer(c, stripeData)
 
   await assertStripeBillingAccount(c, customer)
+  const orphanResponse = await handleOrphanTrialEvent(c, stripeEvent)
+  if (orphanResponse)
+    return orphanResponse
   if (stripeEvent.type === 'customer.subscription.deleted' && await completeCurrencyTransition(c, {
     customerId: stripeData.data.customer_id,
     currentSubscriptionId: customer.subscription_id,
@@ -3147,6 +3161,7 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
 }
 
 export const stripeEventTestUtils = {
+  handleOrphanTrialEvent,
   BENTO_CHARGE_SUCCEEDED_EVENT,
   BENTO_FAILED_PAYMENT_EVENT,
   BENTO_PAYMENT_ACTION_REQUIRED_EVENT,
