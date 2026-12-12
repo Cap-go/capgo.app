@@ -1,7 +1,7 @@
 {
   "name": "@capgo/cli",
   "type": "module",
-  "version": "8.127.0",
+  "version": "8.127.1",
   "mcpName": "app.capgo/cli",
   "description": "A CLI to upload to capgo servers",
   "author": "Martin martin@capgo.app",
