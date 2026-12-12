@@ -6,7 +6,7 @@ import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '.
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { sendNotifOrgWithResult } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersOnceWithResult } from '../utils/org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 
 const MAX_PLUGIN_NOTIFICATION_BATCH = 100
 
@@ -52,11 +52,11 @@ function getPluginNotificationItemResult(result: PluginNotificationSendResult): 
   return { status: 'failed' }
 }
 
-async function sendQueuedPluginNotification(c: Context, item: PluginNotificationQueueItem, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<PluginNotificationSendResult> {
+async function sendQueuedPluginNotification(c: Context, item: PluginNotificationQueueItem, pgDb: ReturnType<typeof getPgExecutor>): Promise<PluginNotificationSendResult> {
   if (item.type === 'org')
-    return await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
+    return await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, pgDb)
 
-  const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, drizzleClient, item.audience)
+  const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, pgDb, item.audience)
   if (result === 'sent')
     return true
   // Terminal outcomes (already claimed, no recipients, org gone) can never be
@@ -69,7 +69,7 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
 
 async function processPluginNotifications(c: Context, items: PluginNotificationQueueItem[]) {
   const pgClient = await getPgClient(c, true)
-  const drizzleClient = getDrizzleClient(pgClient)
+  const pgDb = getPgExecutor(pgClient)
   const results: PluginNotificationItemResult[] = []
   let processed = 0
   let failed = 0
@@ -78,7 +78,7 @@ async function processPluginNotifications(c: Context, items: PluginNotificationQ
   try {
     for (const item of items) {
       try {
-        const result = getPluginNotificationItemResult(await sendQueuedPluginNotification(c, item, drizzleClient))
+        const result = getPluginNotificationItemResult(await sendQueuedPluginNotification(c, item, pgDb))
         results.push(result)
         if (result.status === 'failed') {
           failed++

@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const checkPermissionPgMock = vi.fn()
 const closeClientMock = vi.fn()
-const getDrizzleClientMock = vi.fn()
+const getPgExecutorMock = vi.fn()
 const logPgErrorMock = vi.fn()
 const queryMock = vi.fn()
 const releaseMock = vi.fn()
 const connectMock = vi.fn()
 const pgClientMock = { connect: connectMock }
 const transactionClientMock = { query: queryMock, release: releaseMock }
-const transactionDrizzleMock = {}
+const transactionPgExecutorMock = {}
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPg: (...args: unknown[]) => checkPermissionPgMock(...args),
@@ -18,7 +18,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: (...args: unknown[]) => closeClientMock(...args),
-  getDrizzleClient: (...args: unknown[]) => getDrizzleClientMock(...args),
+  getPgExecutor: (...args: unknown[]) => getPgExecutorMock(...args),
   getPgClient: () => pgClientMock,
   logPgError: (...args: unknown[]) => logPgErrorMock(...args),
 }))
@@ -46,7 +46,7 @@ describe('bundle set channel RBAC guard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     checkPermissionPgMock.mockResolvedValue(true)
-    getDrizzleClientMock.mockReturnValue(transactionDrizzleMock)
+    getPgExecutorMock.mockReturnValue(transactionPgExecutorMock)
     queryMock.mockImplementation(async (text: string) => {
       if (text.includes('FROM public.channels')) {
         return { rowCount: 1, rows: [{ name: 'production', owner_org: '046a36ac-e03c-4590-9257-bd6c9dba9ee8' }] }
@@ -73,12 +73,12 @@ describe('bundle set channel RBAC guard', () => {
 
     expect(response.status).toBe(200)
     expect(checkPermissionPgMock).toHaveBeenCalledTimes(1)
-    expect(getDrizzleClientMock).toHaveBeenCalledWith(transactionClientMock)
+    expect(getPgExecutorMock).toHaveBeenCalledWith(transactionClientMock)
     expect(checkPermissionPgMock).toHaveBeenCalledWith(
       c,
       'channel.promote_bundle',
       { appId: 'com.example.app', channelId: 42 },
-      transactionDrizzleMock,
+      transactionPgExecutorMock,
       'user-test',
       'test-apikey',
     )

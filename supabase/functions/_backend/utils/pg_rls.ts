@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { AuthInfo, JWTClaims } from './hono.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import { simpleError } from './hono.ts'
-import { closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
 
 /**
@@ -164,12 +164,12 @@ export function withRlsTransaction<T>(pg: PgClient, principal: RlsPrincipal, run
 export async function withRlsContext<T>(
   c: Context,
   principal: RlsPrincipal,
-  run: (client: PgQueryClient, drizzle: ReturnType<typeof getDrizzleClient>) => Promise<T>,
+  run: (client: PgQueryClient, pgSession: ReturnType<typeof getPgExecutor>) => Promise<T>,
   options?: { readOnly?: boolean },
 ): Promise<T> {
   const pg = await getPgClient(c, options?.readOnly ?? false)
   try {
-    return await withRlsTransaction(pg, principal, client => run(client, getDrizzleClient(client)))
+    return await withRlsTransaction(pg, principal, client => run(client, getPgExecutor(client)))
   }
   catch (error) {
     if (isFreshPgClientRetryError(error))

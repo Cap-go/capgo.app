@@ -11,7 +11,7 @@ const {
   createRoleBindingForPrincipalMock,
   ensureApiKeyManagementAllowedMock,
   getApiKeyBindingOrgIdsMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
   lockRbacOrgsMock,
   parseApiKeyGlobalPermissionsMock,
@@ -30,7 +30,7 @@ const {
   createRoleBindingForPrincipalMock: vi.fn(),
   ensureApiKeyManagementAllowedMock: vi.fn(),
   getApiKeyBindingOrgIdsMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
   lockRbacOrgsMock: vi.fn(),
   parseApiKeyGlobalPermissionsMock: vi.fn(),
@@ -71,7 +71,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
 }))
 
@@ -140,7 +140,7 @@ describe('api key create postgres round trips', () => {
     assertExpirationMatchesOrgPoliciesMock.mockReturnValue(undefined)
     createRoleBindingForPrincipalMock.mockResolvedValue({ ok: true, data: { id: 'binding-1' } })
     replaceApiKeyGlobalPermissionsMock.mockResolvedValue(undefined)
-    getDrizzleClientMock.mockReturnValue({
+    getPgExecutorMock.mockReturnValue({
       transaction: async (callback: (tx: { execute: () => Promise<{ rows: unknown[] }> }) => Promise<unknown>) => await callback({
         execute: async () => ({
           rows: [{
@@ -261,7 +261,7 @@ describe('api key update authorization recheck', () => {
     })
     parseApiKeyGlobalPermissionsMock.mockReturnValue(['org.create'])
     checkPermissionPgMock.mockResolvedValue(false)
-    getDrizzleClientMock.mockReturnValue({
+    getPgExecutorMock.mockReturnValue({
       transaction: async (callback: (tx: unknown) => Promise<unknown>) => await callback({ id: 'tx' }),
     })
   })

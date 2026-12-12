@@ -3,16 +3,15 @@ import type { Context } from 'hono'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
 import type { APIKeyRateLimitScope } from './rate_limit.ts'
 import type { Database } from './supabase.types.ts'
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { honoFactory, quickError, simpleRateLimit } from './hono.ts'
 import { getClaimsFromJWT } from './hono_jwt.ts'
 import { cloudlog } from './logging.ts'
 import { getInternalVerifiedApikey } from './internal_dispatch_auth.ts'
-import { closeClient, getDrizzleClient, getPgClient, logPgError } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
-import * as schema from './postgres_schema.ts'
 import { isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth, setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from './rate_limit.ts'
 import { buildRateLimitInfo } from './rateLimitInfo.ts'
 import { checkKey, checkKeyById } from './supabase.ts'
@@ -44,13 +43,6 @@ function maskSecret(value?: string | null) {
   return `${value.slice(0, 8)}...`
 }
 
-/**
- * SQL condition for non-expired API keys: expires_at IS NULL OR expires_at > now()
- */
-const notExpiredCondition = or(
-  isNull(schema.apikeys.expires_at),
-  sql`${schema.apikeys.expires_at} > now()`,
-)
 
 // Type for the find_apikey_by_value result
 type FindApikeyByValueResult = {
@@ -66,7 +58,7 @@ type FindApikeyByValueResult = {
 } & Record<string, unknown>
 
 /**
- * Check API key using Postgres/Drizzle instead of Supabase SDK
+ * Check API key using Postgres instead of Supabase SDK
  * Uses find_apikey_by_value SQL function to look up both plain-text and hashed keys
  */
 type ApikeyRow = Database['public']['Tables']['apikeys']['Row']
@@ -88,10 +80,10 @@ function mapFindApikeyRow(apiKey: FindApikeyByValueResult): ApikeyRow {
 async function checkKeyPg(
   _c: Context,
   keyString: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<PgAuthLookupResult<ApikeyRow>> {
   try {
-    const result = await drizzleClient.execute<FindApikeyByValueResult>(
+    const result = await pgDb.execute<FindApikeyByValueResult>(
       sql`SELECT * FROM find_apikey_by_value(${keyString})`,
     )
 
@@ -115,30 +107,22 @@ async function checkKeyPg(
 }
 
 /**
- * Check API key by ID using Postgres/Drizzle instead of Supabase SDK
+ * Check API key by ID using Postgres instead of Supabase SDK
  * Expiration is checked directly in SQL query - no JS check needed
  */
 async function checkKeyByIdPg(
   _c: Context,
   id: number,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   expectedUserId?: string,
 ): Promise<PgAuthLookupResult<ApikeyRow>> {
   try {
-    const conditions = [
-      eq(schema.apikeys.id, id),
-      notExpiredCondition,
-    ]
-    if (expectedUserId) {
-      conditions.push(eq(schema.apikeys.user_id, expectedUserId))
-    }
-    const result = await drizzleClient
-      .select()
-      .from(schema.apikeys)
-      .where(and(
-        ...conditions,
-      ))
-      .limit(1)
+    const result = await pgDb.execute<ReyloRows['checkKeyByIdPg.result']>(sql`
+      SELECT id, created_at, user_id, key, key_hash, updated_at, name, expires_at, rbac_id
+      FROM public.apikeys
+      WHERE apikeys.id = ${id} AND (expires_at IS NULL OR expires_at > now()) AND (${expectedUserId || null}::uuid IS NULL OR user_id = ${expectedUserId || null}::uuid)
+      LIMIT 1
+    `).then(result => result.rows)
       .then(data => data[0])
 
     if (!result) {
@@ -148,7 +132,7 @@ async function checkKeyByIdPg(
     return {
       kind: 'ok',
       value: {
-        id: result.id,
+        id: Number(result.id),
         created_at: result.created_at?.toISOString() || null,
         user_id: result.user_id,
         key: result.key,
@@ -682,8 +666,8 @@ async function resolveApiKey(
     let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
     try {
       pgClient = await getPgClient(c, readOnly)
-      const drizzleClient = getDrizzleClient(pgClient)
-      const outcome = await checkKeyPg(c, key, drizzleClient)
+      const pgDb = getPgExecutor(pgClient)
+      const outcome = await checkKeyPg(c, key, pgDb)
       lastOutcome = outcome
       if (outcome.kind === 'db_error' && attempt === 0 && isFreshPgClientRetryError(outcome.error)) {
         await waitAuthPgRetryJitter()
@@ -742,8 +726,8 @@ async function resolveSubkey(
     let subkeyPgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
     try {
       subkeyPgClient = await getPgClient(c, readOnly)
-      const drizzleClient = getDrizzleClient(subkeyPgClient)
-      const outcome = await checkKeyByIdPg(c, subkeyId, drizzleClient, expectedUserId)
+      const pgDb = getPgExecutor(subkeyPgClient)
+      const outcome = await checkKeyByIdPg(c, subkeyId, pgDb, expectedUserId)
       lastOutcome = outcome
       if (outcome.kind === 'db_error' && attempt === 0 && isFreshPgClientRetryError(outcome.error)) {
         await waitAuthPgRetryJitter()

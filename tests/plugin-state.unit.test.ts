@@ -442,10 +442,10 @@ describe('state read failures and boundaries', () => {
       const session = await startPluginStateRequest(c, APP_ID, 'device')
       if (!session)
         throw new Error('Expected state session')
-      const { drizzle, lazy } = createPluginStateDatabase(c, session)
+      const { pgSession, lazy } = createPluginStateDatabase(c, session)
       // This helper deliberately has no state implementation. Its legacy
       // catch must not turn a prohibited connection into an empty success.
-      await expect(getAppVersionsByAppIdPg(c, APP_ID, '1.0.0', drizzle, ['mau'])).rejects.toMatchObject({ cause: expect.any(PluginStateMiss) })
+      await expect(getAppVersionsByAppIdPg(c, APP_ID, '1.0.0', pgSession, ['mau'])).rejects.toBeInstanceOf(PluginStateMiss)
       expect(lazy.isConnected()).toBe(false)
       await lazy.close()
       return c.json({ done: true })

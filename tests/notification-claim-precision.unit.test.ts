@@ -1,11 +1,11 @@
 import { PGlite } from '@electric-sql/pglite'
-import { drizzle } from 'drizzle-orm/pglite'
+import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Context } from 'hono'
 import { Client } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   getPgClient: vi.fn(),
   closeClient: vi.fn(),
   logPgError: vi.fn(),
@@ -13,13 +13,13 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getDrizzleClient: mocks.getDrizzleClient,
+  getPgExecutor: mocks.getPgExecutor,
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
 }))
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
-  getDrizzleClient: mocks.getDrizzleClient,
+  getPgExecutor: mocks.getPgExecutor,
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
@@ -29,7 +29,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/bento.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
 
-const { getDrizzleClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+const { getPgExecutor } = await import('../supabase/functions/_backend/utils/pg.ts')
 const api = await import('../supabase/functions/_backend/utils/notifications.ts')
 const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts')
 const orgId = '00000000-0000-4000-8000-000000000001'
@@ -57,7 +57,12 @@ afterEach(() => vi.useRealTimers())
 beforeEach(async () => {
   vi.resetAllMocks()
   mocks.getPgClient.mockResolvedValue(connection)
-  mocks.getDrizzleClient.mockReturnValue(drizzle({ client: database }))
+  mocks.getPgExecutor.mockReturnValue({
+    execute(statement: SQL) {
+      const { sql, params } = compileSql(statement)
+      return database.query(sql, params)
+    },
+  })
   mocks.closeClient.mockResolvedValue(undefined)
   mocks.trackBentoEvent.mockResolvedValue(true)
   await database.exec("SET TIME ZONE 'UTC'; TRUNCATE public.notifications")
@@ -80,7 +85,7 @@ async function current() {
 
 for (const [name, sendNotifOrg] of [['API', api.sendNotifOrg], ['plugin runtime', plugin.sendNotifOrg]] satisfies Array<[string, typeof api.sendNotifOrg]>) {
   describe(`${name} notification claims on PostgreSQL`, () => {
-    const send = () => sendNotifOrg(context, eventName, {}, orgId, uniqId, '0 0 * * *', 'notifications@example.com', getDrizzleClient(connection))
+    const send = () => sendNotifOrg(context, eventName, {}, orgId, uniqId, '0 0 * * *', 'notifications@example.com', getPgExecutor(connection))
 
     it.each([previousTimestamp, '2026-01-01 00:00:00.123+00'])('sends an unchanged due claim at %s', async (timestamp) => {
       await insert(timestamp)

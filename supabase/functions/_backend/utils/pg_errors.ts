@@ -1,3 +1,4 @@
+import { isQueryFailure } from '../plugin_runtime/utils/pg_executor.ts'
 const TRANSIENT_NODE_ERROR_CODES = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
@@ -213,6 +214,8 @@ export function isDatabaseOriginError(error: unknown, depth = 0): boolean {
     return false
 
   if (typeof error === 'object') {
+    if (isQueryFailure(error))
+      return true
     const name = readPgErrorField(error, 'name')
     if (typeof name === 'string' && DRIZZLE_ERROR_NAMES.has(name))
       return true

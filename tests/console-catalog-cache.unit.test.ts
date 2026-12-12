@@ -18,10 +18,6 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
     ...original,
     getPgClient: async () => ({ connect: async () => client }),
     closeClient: vi.fn(),
-    getDrizzleClient: (queryClient: unknown) => {
-      expect(queryClient).toBe(client)
-      return { execute: mocks.execute }
-    },
   }
 })
 
@@ -43,6 +39,8 @@ beforeEach(() => {
   mocks.transactionQuery.mockImplementation(async (text: string) => {
     if (text.includes('AS foreign_keys'))
       return mocks.catalog()
+    if (text.includes('FROM "public"."orgs"'))
+      return mocks.execute(text)
     mocks.events.push(text.startsWith('BEGIN') ? 'begin' : text.includes('SET LOCAL ROLE') ? 'role' : text)
     return { rows: [] }
   })
@@ -74,7 +72,7 @@ describe('console catalog caching and caller isolation', () => {
     await runConsoleQuery(c, request, other)
     expect(mocks.catalog).toHaveBeenCalledOnce()
     expect(mocks.execute).toHaveBeenCalledTimes(2)
-    const setup = mocks.transactionQuery.mock.calls[4][0] as string
+    const setup = mocks.transactionQuery.mock.calls[5][0] as string
     expect(setup).toContain(other.claims.sub)
     expect(setup).not.toContain(session.claims.sub)
   })

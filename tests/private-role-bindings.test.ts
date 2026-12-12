@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { validatePrincipalAccess, validateRoleScope } from '../supabase/functions/_backend/private/role_bindings.ts'
-import { getDrizzleClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, USER_ID, USER_ID_2, USER_PASSWORD, executeSQL, warmEdgeEndpoint } from './test-utils.ts'
 
 let authHeaders: Record<string, string>
@@ -1527,18 +1527,18 @@ describe('private role bindings helpers', () => {
 
   it('accepts active org members as assignment targets', async () => {
     const fixture = await createFixture('org_admin')
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, fixture.orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, fixture.orgId)
 
     expect(result).toEqual({ ok: true, data: null })
   })
 
   it('rejects pending invitees as assignment targets', async () => {
     const fixture = await createFixture('org_member', true)
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, fixture.orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, fixture.orgId)
 
     expect(result).toEqual({
       ok: false,
@@ -1550,7 +1550,7 @@ describe('private role bindings helpers', () => {
   it('accepts active scope-valid RBAC bindings as membership proof', async () => {
     const id = randomUUID()
     const orgId = randomUUID()
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
     await query(`
       INSERT INTO public.orgs (id, name, management_email, created_by)
@@ -1583,7 +1583,7 @@ describe('private role bindings helpers', () => {
       WHERE r.name = public.rbac_role_org_member()
     `, [USER_ID_2, orgId, USER_ID])
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, orgId)
 
     expect(result).toEqual({ ok: true, data: null })
   })
@@ -1591,7 +1591,7 @@ describe('private role bindings helpers', () => {
   it('ignores expired RBAC bindings as membership proof', async () => {
     const id = randomUUID()
     const orgId = randomUUID()
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
     await query(`
       INSERT INTO public.orgs (id, name, management_email, created_by)
@@ -1626,7 +1626,7 @@ describe('private role bindings helpers', () => {
       WHERE r.name = public.rbac_role_org_member()
     `, [USER_ID_2, orgId, USER_ID])
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, orgId)
 
     expect(result).toEqual({
       ok: false,

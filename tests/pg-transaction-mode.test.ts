@@ -1,10 +1,10 @@
 import type { Context } from 'hono'
 import { env } from 'node:process'
-import { sql } from 'drizzle-orm'
+import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Client, Pool } from 'pg'
 import { describe, expect, it, vi } from 'vitest'
-import { closeClient as closePluginClient, createLazyPgClient, getDrizzleClient as getPluginDrizzleClient, getPgClient as getPluginPgClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { BEGIN_WRITE_TRANSACTION_SQL, beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'
+import { closeClient as closePluginClient, createLazyPgClient, getPgExecutor as getPluginPgExecutor, getPgClient as getPluginPgClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { BEGIN_WRITE_TRANSACTION_SQL, beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'
 
 const runtime = vi.hoisted(() => ({ key: 'node' }))
 vi.mock('hono/adapter', async importOriginal => ({
@@ -62,11 +62,11 @@ describe('pooled PostgreSQL transaction access modes', () => {
       await withPgTransaction(reader, async (client) => {
         expect((await client.query('SHOW transaction_read_only')).rows[0].transaction_read_only).toBe('on')
       })
-      await getDrizzleClient(reader, { logger: false }).transaction(async (tx) => {
+      await getPgExecutor(reader, { logger: false }).transaction(async (tx) => {
         expect((await tx.execute<{ transaction_read_only: string }>(sql`SHOW transaction_read_only`)).rows[0]).toMatchObject({ transaction_read_only: 'on' })
       })
       const upgrade = vi.fn(async () => undefined)
-      await expect(getDrizzleClient(reader, { logger: false }).transaction(upgrade, { accessMode: 'read write' })).rejects.toThrow('read-only client')
+      await expect(getPgExecutor(reader, { logger: false }).transaction(upgrade, { accessMode: 'read write' })).rejects.toThrow('read-only client')
       expect(upgrade).not.toHaveBeenCalled()
       const client = await checkoutPgClient(reader)
       expect((await client.query('SELECT now() = statement_timestamp() AS autocommit')).rows[0].autocommit).toBe(true)
@@ -95,14 +95,14 @@ describe('pooled PostgreSQL transaction access modes', () => {
     }
   })
 
-  it('starts Drizzle writer transactions read-write on a contaminated backend', async () => {
+  it('starts PgExecutor writer transactions read-write on a contaminated backend', async () => {
     const client = new Client({ connectionString })
     await client.connect()
     try {
       await client.query('SET default_transaction_read_only = on')
-      await getDrizzleClient(client, { logger: false }).transaction(async (tx) => {
+      await getPgExecutor(client, { logger: false }).transaction(async (tx) => {
         expect((await tx.execute<{ transaction_read_only: string }>(sql`SHOW transaction_read_only`)).rows[0]).toMatchObject({ transaction_read_only: 'off' })
-        await tx.execute(sql`CREATE TEMP TABLE drizzle_writer (id int)`)
+        await tx.execute(sql`CREATE TEMP TABLE executor_writer (id int)`)
       })
       expect((await client.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
     }
@@ -124,18 +124,18 @@ describe('pooled PostgreSQL transaction access modes', () => {
       await writer.query('SET default_transaction_read_only = on')
       expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
 
-      // Autocommit write (both raw pg.query and Drizzle execute) must succeed and heal the session.
+      // Autocommit write (both raw pg.query and PgExecutor execute) must succeed and heal the session.
       await writer.query('CREATE TEMP TABLE autocommit_writer_raw (id int)')
       expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('off')
 
       await writer.query('SET default_transaction_read_only = on')
-      await getDrizzleClient(writer, { logger: false }).execute(sql`CREATE TEMP TABLE autocommit_writer_drizzle (id int)`)
+      await getPgExecutor(writer, { logger: false }).execute(sql`CREATE TEMP TABLE autocommit_writer_executor (id int)`)
       expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('off')
 
       // Explicit read-only transactions on a read-write client must still reject writes.
-      await expect(getDrizzleClient(writer, { logger: false }).transaction(async (tx) => {
+      await expect(getPgExecutor(writer, { logger: false }).transaction(async (tx) => {
         await tx.execute(sql`CREATE TEMP TABLE forbidden_ro_tx_write (id int)`)
-      }, { accessMode: 'read only' })).rejects.toMatchObject({ cause: { code: '25006' } })
+      }, { accessMode: 'read only' })).rejects.toMatchObject({ code: '25006' })
     }
     finally {
       await close(c, writer)
@@ -145,11 +145,11 @@ describe('pooled PostgreSQL transaction access modes', () => {
     }
   })
 
-  it('bounds idle time inside Drizzle transactions without leaking to the session', async () => {
+  it('bounds idle time inside PgExecutor transactions without leaking to the session', async () => {
     const client = new Client({ connectionString })
     await client.connect()
     try {
-      await getDrizzleClient(client, { logger: false }).transaction(async (tx) => {
+      await getPgExecutor(client, { logger: false }).transaction(async (tx) => {
         expect((await tx.execute<{ idle_in_transaction_session_timeout: string }>(sql`SHOW idle_in_transaction_session_timeout`)).rows[0]).toMatchObject({ idle_in_transaction_session_timeout: '15s' })
       })
       expect((await client.query('SHOW idle_in_transaction_session_timeout')).rows[0].idle_in_transaction_session_timeout).toBe('0')
@@ -196,7 +196,7 @@ describe('pooled PostgreSQL transaction access modes', () => {
     const admin = new Client({ connectionString })
     await admin.connect()
     try {
-      await expect(getDrizzleClient(pool, { logger: false }).transaction(async (tx) => {
+      await expect(getPgExecutor(pool, { logger: false }).transaction(async (tx) => {
         const { pid } = (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]
         await admin.query('SELECT pg_terminate_backend($1)', [pid])
         // Let the socket close while the transaction is idle, as the idle timeout would.
@@ -210,11 +210,11 @@ describe('pooled PostgreSQL transaction access modes', () => {
     }
   })
 
-  it('preserves explicitly read-only Drizzle transaction configuration', async () => {
+  it('preserves explicitly read-only PgExecutor transaction configuration', async () => {
     const client = new Client({ connectionString })
     await client.connect()
     try {
-      await getDrizzleClient(client, { logger: false }).transaction(async (tx) => {
+      await getPgExecutor(client, { logger: false }).transaction(async (tx) => {
         expect((await tx.execute<{ transaction_read_only: string }>(sql`SHOW transaction_read_only`)).rows[0]).toMatchObject({ transaction_read_only: 'on' })
       }, { accessMode: 'read only', isolationLevel: 'repeatable read' })
     }
@@ -223,14 +223,14 @@ describe('pooled PostgreSQL transaction access modes', () => {
     }
   })
 
-  it('preserves a lazy replica reader mode when starting a Drizzle transaction', async () => {
+  it('preserves a lazy replica reader mode when starting a PgExecutor transaction', async () => {
     const c = context()
     c.env.HYPERDRIVE_CAPGO_READ_EU = { connectionString }
     c.set('requireReadReplica', true)
     const lazy = createLazyPgClient(c, true)
     try {
       expect(lazy.isConnected()).toBe(false)
-      await getPluginDrizzleClient(lazy.client, { logger: false }).transaction(async (tx) => {
+      await getPluginPgExecutor(lazy.client, { logger: false }).transaction(async (tx) => {
         expect(c.get('databaseSource')).toBe('HYPERDRIVE_CAPGO_READ_EU')
         expect((await tx.execute<{ transaction_read_only: string }>(sql`SHOW transaction_read_only`)).rows[0]).toMatchObject({ transaction_read_only: 'on' })
       })
@@ -247,7 +247,7 @@ describe('pooled PostgreSQL transaction access modes', () => {
     const lazy = createLazyPgClient(c, true)
     const run = vi.fn(async () => undefined)
     try {
-      await expect(getPluginDrizzleClient(lazy.client, { logger: false }).transaction(run, { accessMode: 'read write' })).rejects.toThrow('read-only client')
+      await expect(getPluginPgExecutor(lazy.client, { logger: false }).transaction(run, { accessMode: 'read write' })).rejects.toThrow('read-only client')
       expect(run).not.toHaveBeenCalled()
     }
     finally {
@@ -260,7 +260,7 @@ describe('pooled PostgreSQL transaction access modes', () => {
     c.env.HYPERDRIVE_CAPGO_READ_EU = { connectionString }
     const lazy = createLazyPgClient(c, true)
     try {
-      await getPluginDrizzleClient(lazy.client, { logger: false }).transaction(async (tx) => {
+      await getPluginPgExecutor(lazy.client, { logger: false }).transaction(async (tx) => {
         expect((await tx.execute<{ transaction_read_only: string }>(sql`SHOW transaction_read_only`)).rows[0]).toMatchObject({ transaction_read_only: 'on' })
       })
       expect((await lazy.client.query('SELECT now() = statement_timestamp() AS autocommit')).rows[0].autocommit).toBe(true)

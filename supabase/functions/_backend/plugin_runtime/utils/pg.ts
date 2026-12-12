@@ -1,11 +1,14 @@
+import type { ReyloRows } from '../reylo.generated.ts'
+import { buildPlanValidationExpression, type PlanAction } from './plan_sql.ts'
+import type { SQL } from './pg_sql.ts'
+import { sql } from './pg_sql.ts'
+import { pgExecutor } from './pg_executor.ts'
+import { defaultFilter, ownerSql, platformFilter, readChannel } from './pluginStateSelects.ts'
 import { isRestrictedServingPolicy } from './servingRegions.ts'
 import { requestServingPolicy } from './servingPolicyAdmission.ts'
 import { quickError } from './hono.ts'
-import type { SQL } from 'drizzle-orm'
 import type { Context } from 'hono'
 import type { ServingRegion } from './servingRegions.ts'
-import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/node-postgres'
 import { getRuntimeKey } from 'hono/adapter'
 // @ts-types="npm:@types/pg"
 import { Client, Pool } from 'pg'
@@ -16,13 +19,10 @@ import { getClientDbRegionSB } from './geolocation.ts'
 import { freshQueryArgs } from './hyperdriveFreshRead.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isDatabaseOriginError, isReadOnlyPgConnectionRetryError } from './pg_errors.ts'
-import { configureTransactionAccessMode, inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from './pg_transaction_mode.ts'
+import { inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from './pg_transaction_mode.ts'
 import { serializePostgresError, serializePostgresLogValue } from './postgres_error.ts'
-import * as schema from './postgres_schema.ts'
 import { isPluginStateMiss, PluginStateMiss, pluginStateQueriesFor } from './pluginStateRegistry.ts'
 import { isPluginStateServed, isPluginStateStrict, readsUseEUReplica } from './pluginStateSwitch.ts'
-import { activeChannelVersionJoin, getAlias, getAppOwnerSelect, getOwnerOrgAlias, getSchemaUpdatesAlias } from './pluginStateSelects.ts'
-import { withOptionalManifestSelect } from './queryHelpers.ts'
 import { resolveRolloutDecision } from './rollout.ts'
 import type { ReplicationLagStatus, ReplicationStatus } from './replicaFreshness.ts'
 import { getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReplicaMeasuredCurrent, isReplicaTooFarBehind, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
@@ -122,7 +122,7 @@ function getClientReplicationLagCacheKey(c: Context, pool: PluginPgClient) {
 const REPLICATION_LAG_THRESHOLD_SECONDS = 180
 export interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
 // Bandwidth is unlimited on every plan: it is never a plan action.
-export type PlanAction = 'mau' | 'storage'
+export { buildPlanValidationExpression, type PlanAction } from './plan_sql.ts'
 type ReadReplicaHyperdriveBinding = 'HYPERDRIVE_CAPGO_READ_EU'
 
 // Scoped per request: awaiting a lag probe started by another request can
@@ -144,54 +144,7 @@ const READ_REPLICA_ROUTES: { region: ServingRegion, binding: ReadReplicaHyperdri
   { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
 ]
 
-const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
-  mau: 'mau_exceeded',
-  storage: 'storage_exceeded',
-}
-
-export function buildPlanValidationExpression(
-  actions: PlanAction[],
-  ownerColumn: typeof schema.app_versions.owner_org | typeof schema.apps.owner_org,
-) {
-  const extraConditions = actions.map(action => ` AND ${PLAN_EXCEEDED_COLUMNS[action]} = false`).join('')
-  const customerIdSubquery = sql<string | null>`(
-    SELECT ${schema.orgs.customer_id}
-    FROM ${schema.orgs}
-    WHERE ${schema.orgs.id} = ${ownerColumn}
-  )`
-  // IMPORTANT: read replicas replicate table data but not views/functions.
-  // Keep this expression replica-safe by relying on a replicated org flag.
-  // has_usage_credits means the org currently has positive, unexpired credits.
-  //
-  // Backward compatibility for replicas that haven't replicated the column yet:
-  // read via `to_jsonb(row)->>'has_usage_credits'` so the query still parses
-  // even if the column doesn't exist. Missing column fails closed.
-  //
-  // Keep the subscription branch action-specific. is_good_plan also includes
-  // build_time, which must not block update/upload paths when their own metrics fit.
-  const hasCreditsExpression = sql`EXISTS (
-    SELECT 1
-    FROM ${schema.orgs}
-    WHERE ${schema.orgs.id} = ${ownerColumn}
-      AND COALESCE((to_jsonb(orgs) ->> 'has_usage_credits')::boolean, false) = true
-  )`
-  return sql<boolean>`(${hasCreditsExpression}) OR EXISTS (
-    SELECT 1
-    FROM ${schema.stripe_info}
-    WHERE ${schema.stripe_info.customer_id} = (
-      ${customerIdSubquery}
-    )
-    AND (
-      (${schema.stripe_info.trial_at}::date > CURRENT_DATE)
-      OR ${schema.stripe_info.status} = 'succeeded'
-    )
-    -- A trial is limited to its plan like a subscription: exceeded flags apply to both.
-    ${sql.raw(extraConditions)}
-  ) OR (${customerIdSubquery} IS NULL)`
-}
-
 export function selectOne(pgClient: PluginPgClient) {
-  // Use pg Pool directly to avoid Drizzle's prepared statement handling
   // which doesn't work with Supabase pooler in transaction mode
   return pgClient.query('SELECT 1')
 }
@@ -720,21 +673,21 @@ export function createLazyPgClient(c: Context, readOnly = false, options: LazyPg
   }
 }
 
-export function getDrizzleClient(db: PluginPgClient, options?: { logger?: boolean }) {
+export function getPgExecutor(db: PluginPgClient, options?: { logger?: boolean }) {
   // Keep SQL logging on by default for API/trigger diagnostics.
   // Plugin hot paths pass `{ logger: false }` to avoid per-request log CPU/volume.
-  const database = configureTransactionAccessMode(drizzle({ client: db, logger: options?.logger ?? true }), db)
+  const database = pgExecutor(db, options?.logger === false ? undefined : { logQuery: text => cloudlog({ message: text }) })
   const resolve = lazyPgClients.get(db)
   if (resolve) {
     // Resolve only when a transaction is requested, then use the real handle's
     // access mode and Pool checkout. A lazy proxy has neither of those itself.
-    database.transaction = async (run, config) => getDrizzleClient(await resolve(), options).transaction(run, config)
+    database.transaction = async (run, config) => getPgExecutor(await resolve(), options).transaction(run, config)
   }
   return database
 }
 
 export interface ReadOnlyPgSession {
-  drizzle: ReturnType<typeof getDrizzleClient>
+  pgSession: ReturnType<typeof getPgExecutor>
   pgClient: PluginPgClient
   cleanup: () => Promise<void>
   /** When true, the caller owns closing the client after a successful run (lazy /updates edge cache). */
@@ -876,40 +829,14 @@ export function requestInfosChannelDevicePostgres(
   c: Context,
   app_id: string,
   device_id: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   includeManifest: boolean,
   includeMetadata = false,
 ) {
-  const state = pluginStateQueriesFor(drizzleClient, app_id)
+  const state = pluginStateQueriesFor(pgDb, app_id)
   if (state)
     return state.channelDevice(device_id, includeManifest, includeMetadata)
-  const { versionSelect, channelDevicesAlias, channelAlias, channelSelect, manifestSelect, versionAlias } = getSchemaUpdatesAlias(includeMetadata)
-  const baseSelect = {
-    channel_devices: {
-      device_id: channelDevicesAlias.device_id,
-      app_id: sql<string>`${channelDevicesAlias.app_id}`.as('cd_app_id'),
-    },
-    version: versionSelect,
-    channels: channelSelect,
-  }
-  const selectShape = withOptionalManifestSelect(baseSelect, includeManifest, manifestSelect)
-
-  const baseQuery = drizzleClient
-    .select(selectShape)
-    .from(channelDevicesAlias)
-    .innerJoin(channelAlias, eq(channelDevicesAlias.channel_id, channelAlias.id))
-    .leftJoin(versionAlias, activeChannelVersionJoin(channelAlias.version, versionAlias))
-
-  const channelDevice = baseQuery
-    .where(and(
-      eq(channelDevicesAlias.device_id, device_id),
-      eq(channelDevicesAlias.app_id, app_id),
-      or(isNull(channelAlias.version), isNotNull(versionAlias.id)),
-    ))
-    .groupBy(channelDevicesAlias.device_id, channelDevicesAlias.app_id, channelAlias.id, versionAlias.id)
-    .limit(1)
-
-  return channelDevice.then(data => data.at(0))
+  return readChannel(pgDb, app_id, { kind: 'device', deviceId: device_id }, false, includeMetadata, includeManifest)
 }
 
 export async function getEffectiveDeviceChannelNamePostgres(
@@ -919,15 +846,14 @@ export async function getEffectiveDeviceChannelNamePostgres(
   fallbackChannelName: string | null | undefined,
   platform: string,
   hasChannelDeviceOverrides: boolean,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   options: { edgeCache?: boolean, pluginVersion?: string | null } = {},
 ) {
   const fallback = typeof fallbackChannelName === 'string' && fallbackChannelName.trim() !== ''
     ? fallbackChannelName.trim()
     : null
-  const state = pluginStateQueriesFor(drizzleClient, app_id)
-  const { channelDevicesAlias, channelAlias } = getAlias()
-  const platformQuery = platform === 'android' ? channelAlias.android : platform === 'electron' ? channelAlias.electron : channelAlias.ios
+  const state = pluginStateQueriesFor(pgDb, app_id)
+
   // App-level lookups (channel by id / name, public default) can come from
   // the edge cache; per-device overrides below are always read live.
   const appLevel = <T>(lookup: string, params: Record<string, string>, load: () => Promise<T | null>) => options.edgeCache
@@ -939,21 +865,10 @@ export async function getEffectiveDeviceChannelNamePostgres(
       const channel = await state.effectiveChannelById(channelId, platform)
       return channel?.name ? channel : null
     }
-    const channelQuery = drizzleClient
-      .select({ id: channelAlias.id, name: channelAlias.name })
-      .from(channelAlias)
-      .where(and(
-        eq(channelAlias.app_id, app_id),
-        eq(channelAlias.id, channelId),
-        eq(platformQuery, true),
-        or(
-          eq(channelAlias.public, true),
-          eq(channelAlias.allow_device_self_set, true),
-        ),
-      ))
-      .limit(1)
-
-    const channel = await channelQuery.then(data => data.at(0))
+    const { rows: [channel] } = await pgDb.execute<ReyloRows['plugin.channelOverride']>(sql`
+      SELECT c.id::float8 AS id, c.name
+      FROM public.channels c WHERE c.app_id = ${app_id} AND c.id = ${channelId} AND ${platformFilter(platform)} AND (c.public OR c.allow_device_self_set) LIMIT 1
+    `)
     return channel?.name ? channel : null
   }
   const getChannelById = (channelId: number) => appLevel('effective_by_id', { id: String(channelId) }, () => loadChannelById(channelId))
@@ -968,18 +883,13 @@ export async function getEffectiveDeviceChannelNamePostgres(
   }
 
   if (hasChannelDeviceOverrides) {
-    const channelQuery = state
-      ? null
-      : drizzleClient
-          .select({ id: channelAlias.id, name: channelAlias.name })
-          .from(channelDevicesAlias)
-          .innerJoin(channelAlias, and(eq(channelDevicesAlias.channel_id, channelAlias.id), eq(channelAlias.app_id, app_id)))
-          .where(and(eq(channelDevicesAlias.device_id, device_id), eq(channelDevicesAlias.app_id, app_id)))
-          .limit(1)
-
     const channel = state
       ? await state.effectiveOverrideChannel(device_id)
-      : await channelQuery!.then(data => data.at(0))
+      : (await pgDb.execute<ReyloRows['plugin.channelDevice']>(sql`
+        SELECT c.id::float8 AS id, c.name FROM public.channel_devices d
+        JOIN public.channels c ON d.channel_id = c.id AND c.app_id = ${app_id}
+        WHERE d.device_id = ${device_id} AND d.app_id = ${app_id} LIMIT 1
+      `)).rows.at(0)
     if (channel?.name)
       return channel
   }
@@ -988,30 +898,10 @@ export async function getEffectiveDeviceChannelNamePostgres(
       const channel = await state.effectiveChannelByName(channelName, platform)
       return channel?.name ? channel : null
     }
-    const channelQuery = drizzleClient
-      .select({ id: channelAlias.id, name: channelAlias.name })
-      .from(channelAlias)
-      .where(
-        channelName
-          ? and(
-              eq(channelAlias.app_id, app_id),
-              eq(channelAlias.name, channelName),
-              eq(platformQuery, true),
-              or(
-                eq(channelAlias.public, true),
-                eq(channelAlias.allow_device_self_set, true),
-              ),
-            )
-          : and(
-              eq(channelAlias.public, true),
-              eq(channelAlias.app_id, app_id),
-              eq(platformQuery, true),
-            ),
-      )
-      .orderBy(channelAlias.name, channelAlias.id)
-      .limit(1)
-
-    const channel = await channelQuery.then(data => data.at(0))
+    const { rows: [channel] } = await pgDb.execute<ReyloRows['plugin.channelDefault']>(sql`
+      SELECT c.id::float8 AS id, c.name
+      FROM public.channels c WHERE c.app_id = ${app_id} AND ${defaultFilter(platform, channelName)} ORDER BY c.name, c.id LIMIT 1
+    `)
     return channel?.name ? channel : null
   }
   const getChannelByName = (channelName: string | null) => channelName
@@ -1031,34 +921,14 @@ export function requestInfosChannelByIdPostgres(
   c: Context,
   app_id: string,
   channelId: number,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   includeManifest: boolean,
   includeMetadata = false,
 ) {
-  const state = pluginStateQueriesFor(drizzleClient, app_id)
+  const state = pluginStateQueriesFor(pgDb, app_id)
   if (state)
     return state.channelById(channelId, includeManifest, includeMetadata)
-  const { versionSelect, channelAlias, channelSelect, manifestSelect, versionAlias } = getSchemaUpdatesAlias(includeMetadata)
-  const baseSelect = {
-    version: versionSelect,
-    channels: channelSelect,
-  }
-  const selectShape = withOptionalManifestSelect(baseSelect, includeManifest, manifestSelect)
-
-  const baseQuery = drizzleClient
-    .select(selectShape)
-    .from(channelAlias)
-    .innerJoin(versionAlias, activeChannelVersionJoin(channelAlias.version, versionAlias))
-
-  const channel = baseQuery
-    .where(and(
-      eq(channelAlias.app_id, app_id),
-      eq(channelAlias.id, channelId),
-    ))
-    .groupBy(channelAlias.id, versionAlias.id)
-    .limit(1)
-
-  return channel.then(data => data.at(0))
+  return readChannel(pgDb, app_id, { kind: 'id', channelId }, false, includeMetadata, includeManifest)
 }
 
 export function requestInfosChannelPostgres(
@@ -1066,55 +936,14 @@ export function requestInfosChannelPostgres(
   platform: string,
   app_id: string,
   defaultChannel: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   includeManifest: boolean,
   includeMetadata = false,
 ) {
-  const state = pluginStateQueriesFor(drizzleClient, app_id)
+  const state = pluginStateQueriesFor(pgDb, app_id)
   if (state)
     return state.defaultChannel(platform, defaultChannel, includeManifest, includeMetadata)
-  const { versionSelect, channelAlias, channelSelect, manifestSelect, versionAlias } = getSchemaUpdatesAlias(includeMetadata)
-  let platformQuery = channelAlias.ios
-  if (platform === 'android')
-    platformQuery = channelAlias.android
-  else if (platform === 'electron')
-    platformQuery = channelAlias.electron
-  const baseSelect = {
-    version: versionSelect,
-    channels: channelSelect,
-  }
-  const selectShape = withOptionalManifestSelect(baseSelect, includeManifest, manifestSelect)
-
-  const baseQuery = drizzleClient
-    .select(selectShape)
-    .from(channelAlias)
-    .leftJoin(versionAlias, activeChannelVersionJoin(channelAlias.version, versionAlias))
-
-  const channelQuery = baseQuery
-    .where(and(
-      defaultChannel
-        ? and(
-            eq(channelAlias.app_id, app_id),
-            eq(channelAlias.name, defaultChannel),
-            eq(platformQuery, true),
-            or(
-              eq(channelAlias.public, true),
-              eq(channelAlias.allow_device_self_set, true),
-            ),
-          )
-        : and(
-            eq(channelAlias.public, true),
-            eq(channelAlias.app_id, app_id),
-            eq(platformQuery, true),
-          ),
-      or(isNull(channelAlias.version), isNotNull(versionAlias.id)),
-    ))
-    .groupBy(channelAlias.id, versionAlias.id)
-    .orderBy(channelAlias.name, channelAlias.id)
-    .limit(1)
-  const channel = channelQuery.then(data => data.at(0))
-
-  return channel
+  return readChannel(pgDb, app_id, { kind: 'default', platform, name: defaultChannel }, false, includeMetadata, includeManifest)
 }
 
 /**
@@ -1156,10 +985,10 @@ interface ManifestRow { file_name: string, file_hash: string, s3_path: string }
 export async function requestManifestEntriesPostgres(
   c: Context,
   versionId: number,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   appId?: string,
 ): Promise<ManifestRow[]> {
-  const state = pluginStateQueriesFor(drizzleClient, appId)
+  const state = pluginStateQueriesFor(pgDb, appId)
   if (state)
     return state.manifestEntries(versionId)
   // Cache raw rows by version id (not final download URLs — those embed device_id).
@@ -1170,7 +999,7 @@ export async function requestManifestEntriesPostgres(
     return cached
 
   const rows = await retryOnRecoveryConflict(c, 'manifest_entries', async () => {
-    const result = await drizzleClient.execute<VersionManifestRow>(versionManifestRowsSql(sql`${versionId}::bigint`))
+    const result = await pgDb.execute<VersionManifestRow>(versionManifestRowsSql(sql`${versionId}::bigint`))
     return completeVersionManifest(result.rows)
   })
 
@@ -1187,61 +1016,26 @@ export function requestInfosChannelByIdPostgresRollout(
   c: Context,
   app_id: string,
   channelId: number,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   includeMetadata = false,
 ) {
-  const state = pluginStateQueriesFor(drizzleClient, app_id)
+  const state = pluginStateQueriesFor(pgDb, app_id)
   if (state)
     return state.channelByIdRollout(channelId, includeMetadata)
-  const { versionSelect, rolloutVersionSelect, channelAlias, channelSelect, versionAlias, rolloutVersionAlias } = getSchemaUpdatesAlias(includeMetadata)
-  const channel = drizzleClient
-    .select({
-      version: versionSelect,
-      rolloutVersion: rolloutVersionSelect,
-      channels: channelSelect,
-    })
-    .from(channelAlias)
-    .leftJoin(versionAlias, activeChannelVersionJoin(channelAlias.version, versionAlias))
-    .leftJoin(rolloutVersionAlias, activeChannelVersionJoin(channelAlias.rollout_version, rolloutVersionAlias, channelAlias.app_id))
-    .where(and(
-      eq(channelAlias.app_id, app_id),
-      eq(channelAlias.id, channelId),
-      or(isNull(channelAlias.version), isNotNull(versionAlias.id)),
-    ))
-    .limit(1)
-
-  return channel.then(data => data.at(0))
+  return readChannel(pgDb, app_id, { kind: 'id', channelId }, true, includeMetadata)
 }
 
 export function requestInfosChannelDevicePostgresRollout(
   c: Context,
   app_id: string,
   device_id: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   includeMetadata = false,
 ) {
-  const state = pluginStateQueriesFor(drizzleClient, app_id)
+  const state = pluginStateQueriesFor(pgDb, app_id)
   if (state)
     return state.channelDeviceRollout(device_id, includeMetadata)
-  const { versionSelect, rolloutVersionSelect, channelDevicesAlias, channelAlias, channelSelect, versionAlias, rolloutVersionAlias } = getSchemaUpdatesAlias(includeMetadata)
-  const channelDevice = drizzleClient
-    .select({
-      version: versionSelect,
-      rolloutVersion: rolloutVersionSelect,
-      channels: channelSelect,
-    })
-    .from(channelDevicesAlias)
-    .innerJoin(channelAlias, eq(channelDevicesAlias.channel_id, channelAlias.id))
-    .leftJoin(versionAlias, activeChannelVersionJoin(channelAlias.version, versionAlias))
-    .leftJoin(rolloutVersionAlias, activeChannelVersionJoin(channelAlias.rollout_version, rolloutVersionAlias, channelAlias.app_id))
-    .where(and(
-      eq(channelDevicesAlias.device_id, device_id),
-      eq(channelDevicesAlias.app_id, app_id),
-      or(isNull(channelAlias.version), isNotNull(versionAlias.id)),
-    ))
-    .limit(1)
-
-  return channelDevice.then(data => data.at(0))
+  return readChannel(pgDb, app_id, { kind: 'device', deviceId: device_id }, true, includeMetadata)
 }
 
 export function requestInfosChannelPostgresRollout(
@@ -1249,48 +1043,13 @@ export function requestInfosChannelPostgresRollout(
   platform: string,
   app_id: string,
   defaultChannel: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   includeMetadata = false,
 ) {
-  const state = pluginStateQueriesFor(drizzleClient, app_id)
+  const state = pluginStateQueriesFor(pgDb, app_id)
   if (state)
     return state.defaultChannelRollout(platform, defaultChannel, includeMetadata)
-  const { versionSelect, rolloutVersionSelect, channelAlias, channelSelect, versionAlias, rolloutVersionAlias } = getSchemaUpdatesAlias(includeMetadata)
-  const platformQuery = platform === 'android' ? channelAlias.android : platform === 'electron' ? channelAlias.electron : channelAlias.ios
-
-  const channelFilter = defaultChannel
-    ? and(
-        eq(channelAlias.app_id, app_id),
-        eq(channelAlias.name, defaultChannel),
-        eq(platformQuery, true),
-        or(
-          eq(channelAlias.public, true),
-          eq(channelAlias.allow_device_self_set, true),
-        ),
-      )
-    : and(
-        eq(channelAlias.public, true),
-        eq(channelAlias.app_id, app_id),
-        eq(platformQuery, true),
-      )
-
-  const channelQuery = drizzleClient
-    .select({
-      version: versionSelect,
-      rolloutVersion: rolloutVersionSelect,
-      channels: channelSelect,
-    })
-    .from(channelAlias)
-    .leftJoin(versionAlias, activeChannelVersionJoin(channelAlias.version, versionAlias))
-    .leftJoin(rolloutVersionAlias, activeChannelVersionJoin(channelAlias.rollout_version, rolloutVersionAlias, channelAlias.app_id))
-    .where(and(
-      channelFilter,
-      or(isNull(channelAlias.version), isNotNull(versionAlias.id)),
-    ))
-    .orderBy(channelAlias.name, channelAlias.id)
-    .limit(1)
-
-  return channelQuery.then(data => data.at(0))
+  return readChannel(pgDb, app_id, { kind: 'default', platform, name: defaultChannel }, true, includeMetadata)
 }
 
 async function resolveRolloutChannelDataPostgres(
@@ -1299,7 +1058,7 @@ async function resolveRolloutChannelDataPostgres(
   appId: string,
   deviceId: string,
   currentVersionName: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   includeManifest: boolean,
 ) {
   if (!channelData)
@@ -1330,7 +1089,7 @@ async function resolveRolloutChannelDataPostgres(
   }
 
   const manifestEntries = includeManifest && selectedVersion?.manifest_count > 0
-    ? await requestManifestEntriesPostgres(c, selectedVersion.id, drizzleClient, appId)
+    ? await requestManifestEntriesPostgres(c, selectedVersion.id, pgDb, appId)
     : []
 
   return {
@@ -1346,7 +1105,7 @@ interface RequestInfosPostgresOptions {
   app_id: string
   device_id: string
   defaultChannel: string
-  drizzleClient: ReturnType<typeof getDrizzleClient>
+  pgDb: ReturnType<typeof getPgExecutor>
   channelDeviceCount?: number | null
   manifestBundleCount?: number | null
   /**
@@ -1375,7 +1134,7 @@ export function requestInfosPostgres(options: RequestInfosPostgresOptions) {
     app_id,
     device_id,
     defaultChannel,
-    drizzleClient,
+    pgDb,
     channelDeviceCount,
     manifestBundleCount,
     includeManifest,
@@ -1394,8 +1153,8 @@ export function requestInfosPostgres(options: RequestInfosPostgresOptions) {
 
   if (!shouldUseRolloutPath) {
     const runPair = async (
-      deviceClient: typeof drizzleClient,
-      channelClient: typeof drizzleClient,
+      deviceClient: typeof pgDb,
+      channelClient: typeof pgDb,
     ) => {
       let channelDevice: ReturnType<typeof requestInfosChannelByIdPostgres> | ReturnType<typeof requestInfosChannelDevicePostgres> | Promise<null>
 
@@ -1420,13 +1179,13 @@ export function requestInfosPostgres(options: RequestInfosPostgresOptions) {
         // both override + default channel are needed so the two RTTs overlap.
         const needsParallelClients = shouldQueryChannelOverride || typeof channelSelfOverrideChannelId === 'number'
         // Answered by the KV plugin state: no second connection to open.
-        if (needsParallelClients && getRuntimeKey() === 'workerd' && !pluginStateQueriesFor(drizzleClient, app_id)) {
+        if (needsParallelClients && getRuntimeKey() === 'workerd' && !pluginStateQueriesFor(pgDb, app_id)) {
           try {
             if (loadDefaultChannel) {
               // Lazy: a default channel served from the edge cache never connects.
               const lazyParallelClient = createLazyPgClient(c, true)
               try {
-                return await runPair(drizzleClient, getDrizzleClient(lazyParallelClient.client, { logger: false }))
+                return await runPair(pgDb, getPgExecutor(lazyParallelClient.client, { logger: false }))
               }
               finally {
                 await lazyParallelClient.close()
@@ -1434,8 +1193,8 @@ export function requestInfosPostgres(options: RequestInfosPostgresOptions) {
             }
             const parallelClient = await getPgClient(c, true)
             try {
-              const drizzleParallel = getDrizzleClient(parallelClient, { logger: false })
-              return await runPair(drizzleClient, drizzleParallel)
+              const parallelDb = getPgExecutor(parallelClient, { logger: false })
+              return await runPair(pgDb, parallelDb)
             }
             finally {
               await closeClient(c, parallelClient)
@@ -1445,7 +1204,7 @@ export function requestInfosPostgres(options: RequestInfosPostgresOptions) {
             // Latency opt only — fall back to serial queries on the primary client.
           }
         }
-        return await runPair(drizzleClient, drizzleClient)
+        return await runPair(pgDb, pgDb)
       }
       catch (e) {
         logPgError(c, 'requestInfosPostgres', e)
@@ -1456,23 +1215,23 @@ export function requestInfosPostgres(options: RequestInfosPostgresOptions) {
 
   let channelDevice: ReturnType<typeof requestInfosChannelByIdPostgresRollout> | ReturnType<typeof requestInfosChannelDevicePostgresRollout> | Promise<null>
   if (typeof channelSelfOverrideChannelId === 'number') {
-    channelDevice = requestInfosChannelByIdPostgresRollout(c, app_id, channelSelfOverrideChannelId, drizzleClient, includeMetadata)
+    channelDevice = requestInfosChannelByIdPostgresRollout(c, app_id, channelSelfOverrideChannelId, pgDb, includeMetadata)
   }
   else if (shouldQueryChannelOverride) {
-    channelDevice = requestInfosChannelDevicePostgresRollout(c, app_id, device_id, drizzleClient, includeMetadata)
+    channelDevice = requestInfosChannelDevicePostgresRollout(c, app_id, device_id, pgDb, includeMetadata)
   }
   else {
     channelDevice = Promise.resolve(null)
   }
-  const loadRolloutChannel = () => requestInfosChannelPostgresRollout(c, platform, app_id, defaultChannel, drizzleClient, includeMetadata)
+  const loadRolloutChannel = () => requestInfosChannelPostgresRollout(c, platform, app_id, defaultChannel, pgDb, includeMetadata)
   const channel = loadDefaultChannel ? loadDefaultChannel('rollout', loadRolloutChannel) : loadRolloutChannel()
 
   return Promise.all([channelDevice, channel])
     .then(async ([channelOverride, channelData]) => {
-      const resolvedChannelOverride = await resolveRolloutChannelDataPostgres(c, channelOverride, app_id, device_id, currentVersionName, drizzleClient, shouldFetchManifest)
+      const resolvedChannelOverride = await resolveRolloutChannelDataPostgres(c, channelOverride, app_id, device_id, currentVersionName, pgDb, shouldFetchManifest)
       const resolvedChannelData = resolvedChannelOverride
         ? channelData
-        : await resolveRolloutChannelDataPostgres(c, channelData, app_id, device_id, currentVersionName, drizzleClient, shouldFetchManifest)
+        : await resolveRolloutChannelDataPostgres(c, channelData, app_id, device_id, currentVersionName, pgDb, shouldFetchManifest)
       return { channelOverride: resolvedChannelOverride, channelData: resolvedChannelData }
     })
     .catch((e) => {
@@ -1504,44 +1263,31 @@ export interface AppOwnerPostgresResult {
 export async function queryAppOwnerPostgres(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   actions: PlanAction[] = [],
   options: { includeTrialAt?: boolean } = {},
 ): Promise<AppOwnerPostgresResult | null> {
   if (actions.length === 0)
     return null
-  const state = pluginStateQueriesFor(drizzleClient, appId)
+  const state = pluginStateQueriesFor(pgDb, appId)
   if (state)
     return finishAppOwnerRow(c, appId, await state.appOwner(actions, options.includeTrialAt === true))
-  const orgAlias = getOwnerOrgAlias()
-  const { owner_org: ownerOrgColumn, ...ownerColumns } = getAppOwnerSelect(orgAlias)
-  const planExpression = buildPlanValidationExpression(actions, schema.apps.owner_org)
+  const planExpression = buildPlanValidationExpression(actions, sql`apps.owner_org`)
   // Only the edge cache needs it (a constant NULL keeps the plain query shape).
   const planTrialAt = options.includeTrialAt
     ? sql<string | null>`(
-        SELECT ${schema.stripe_info.trial_at}
-        FROM ${schema.stripe_info}
-        WHERE ${schema.stripe_info.customer_id} = (
-          SELECT ${schema.orgs.customer_id} FROM ${schema.orgs} WHERE ${schema.orgs.id} = ${schema.apps.owner_org}
+        SELECT stripe_info.trial_at
+        FROM public.stripe_info
+        WHERE stripe_info.customer_id = (
+          SELECT orgs.customer_id FROM public.orgs WHERE orgs.id = apps.owner_org
         )
       )`
     : sql<string | null>`NULL`
 
-  const appOwner = await drizzleClient
-    .select({
-      owner_org: ownerOrgColumn,
-      plan_valid: planExpression,
-      plan_trial_at: planTrialAt,
-      ...ownerColumns,
-    })
-    .from(schema.apps)
-    .where(eq(schema.apps.app_id, appId))
-    .leftJoin(orgAlias, eq(schema.apps.owner_org, orgAlias.id))
-    .limit(1)
-    .then(data => data[0])
+  const { rows: [appOwner] } = await pgDb.execute<AppOwnerPostgresResult>(ownerSql(appId, planExpression, planTrialAt))
 
   if (!appOwner)
-    recordMissingAppRead(c, appId, (drizzleClient as { $client?: object }).$client)
+    recordMissingAppRead(c, appId, (pgDb as { $client?: object }).$client)
   return finishAppOwnerRow(c, appId, appOwner)
 }
 
@@ -1610,12 +1356,12 @@ function finishAppOwnerRow(c: Context, appId: string, appOwner: any): AppOwnerPo
 export async function getAppOwnerPostgres(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   actions: PlanAction[] = [],
   options: { includeTrialAt?: boolean, rethrowReadOnlyConnectionErrors?: boolean } = {},
 ): Promise<AppOwnerPostgresResult | null> {
   try {
-    return await queryAppOwnerPostgres(c, appId, drizzleClient, actions, options)
+    return await queryAppOwnerPostgres(c, appId, pgDb, actions, options)
   }
   catch (e: unknown) {
     logPgError(c, 'getAppOwnerPostgres', e, {
@@ -1642,20 +1388,15 @@ export type AppBlockProviderInfraRequestsLookup
 export async function getAppBlockProviderInfraRequestsPostgres(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<AppBlockProviderInfraRequestsLookup> {
   try {
-    const state = pluginStateQueriesFor(drizzleClient, appId)
+    const state = pluginStateQueriesFor(pgDb, appId)
     if (state)
       return await state.blockProviderInfraRequests()
-    const app = await drizzleClient
-      .select({
-        block_provider_infra_requests: schema.apps.block_provider_infra_requests,
-      })
-      .from(schema.apps)
-      .where(eq(schema.apps.app_id, appId))
-      .limit(1)
-      .then(data => data[0])
+    const { rows: [app] } = await pgDb.execute<ReyloRows['plugin.providerBlock']>(sql`
+      SELECT block_provider_infra_requests FROM public.apps WHERE app_id = ${appId} LIMIT 1
+    `)
 
     if (!app)
       return { status: 'missing' }
@@ -1675,28 +1416,16 @@ export async function queryAppVersionPostgres(
   appId: string,
   versionName: string,
   allowedDeleted: boolean | undefined,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ id: number, owner_org: string } | null> {
-  const state = pluginStateQueriesFor(drizzleClient, appId)
+  const state = pluginStateQueriesFor(pgDb, appId)
   if (state)
     return state.appVersion(versionName, allowedDeleted)
-  const deletedConditions: ReturnType<typeof eq>[] = []
-  if (allowedDeleted !== undefined)
-    deletedConditions.push(eq(schema.app_versions.deleted, allowedDeleted))
-
-  const appVersion = await drizzleClient
-    .select({
-      id: schema.app_versions.id,
-      owner_org: schema.app_versions.owner_org,
-    })
-    .from(schema.app_versions)
-    .where(and(
-      eq(schema.app_versions.app_id, appId),
-      eq(schema.app_versions.name, versionName),
-      ...deletedConditions,
-    ))
-    .limit(1)
-    .then(data => data[0])
+  const { rows: [appVersion] } = await pgDb.execute<ReyloRows['plugin.appVersion']>(sql`
+    SELECT id::float8 AS id, owner_org FROM public.app_versions
+    WHERE app_id = ${appId} AND name = ${versionName}
+      ${allowedDeleted === undefined ? sql`` : sql`AND deleted = ${allowedDeleted}`} LIMIT 1
+  `)
   return appVersion ?? null
 }
 
@@ -1712,10 +1441,10 @@ export async function lookupAppVersionPostgres(
   appId: string,
   versionName: string,
   allowedDeleted: boolean | undefined,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<AppVersionLookup> {
   try {
-    return { value: await queryAppVersionPostgres(appId, versionName, allowedDeleted, drizzleClient), failed: false }
+    return { value: await queryAppVersionPostgres(appId, versionName, allowedDeleted, pgDb), failed: false }
   }
   catch (e: unknown) {
     logPgError(c, 'getAppVersionPostgres', e)
@@ -1730,35 +1459,26 @@ export async function getAppVersionPostgres(
   appId: string,
   versionName: string,
   allowedDeleted: boolean | undefined,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ id: number, owner_org: string } | null> {
-  return (await lookupAppVersionPostgres(c, appId, versionName, allowedDeleted, drizzleClient)).value
+  return (await lookupAppVersionPostgres(c, appId, versionName, allowedDeleted, pgDb)).value
 }
 
 export async function getAppVersionsByAppIdPg(
   c: Context,
   appId: string,
   versionName: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   actions: PlanAction[] = [],
 ): Promise<{ id: number, owner_org: string, name: string, plan_valid: boolean }[]> {
   try {
     if (actions.length === 0)
       return []
-    const planExpression = buildPlanValidationExpression(actions, schema.app_versions.owner_org)
-    const versions = await drizzleClient
-      .select({
-        id: schema.app_versions.id,
-        owner_org: schema.app_versions.owner_org,
-        name: schema.app_versions.name,
-        plan_valid: planExpression,
-      })
-      .from(schema.app_versions)
-      .where(and(
-        eq(schema.app_versions.app_id, appId),
-        or(eq(schema.app_versions.name, versionName), eq(schema.app_versions.name, 'builtin')),
-      ))
-      .limit(2)
+    const planExpression = buildPlanValidationExpression(actions, sql`app_versions.owner_org`)
+    const { rows: versions } = await pgDb.execute<ReyloRows['plugin.versionPlan']>(sql`
+      SELECT id::float8 AS id, owner_org, name, (${planExpression}) AS plan_valid
+      FROM public.app_versions WHERE app_id = ${appId} AND name IN (${versionName}, 'builtin') LIMIT 2
+    `)
     return versions
   }
   catch (e: unknown) {
@@ -1778,18 +1498,16 @@ export async function getAppVersionsByAppIdPg(
 export async function getOverriddenDeviceIdsPg(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   limit: number,
 ): Promise<string[] | null> {
   try {
-    const state = pluginStateQueriesFor(drizzleClient, appId)
+    const state = pluginStateQueriesFor(pgDb, appId)
     if (state)
       return await state.overriddenDeviceIds(limit)
-    const rows = await drizzleClient
-      .select({ device_id: schema.channel_devices.device_id })
-      .from(schema.channel_devices)
-      .where(eq(schema.channel_devices.app_id, appId))
-      .limit(limit + 1)
+    const { rows } = await pgDb.execute<ReyloRows['plugin.device']>(sql`
+      SELECT device_id FROM public.channel_devices WHERE app_id = ${appId} LIMIT ${limit + 1}
+    `)
     return rows.length > limit ? null : rows.map(row => row.device_id)
   }
   catch (e: unknown) {
@@ -1802,28 +1520,17 @@ export async function getChannelDeviceOverridePg(
   c: Context,
   appId: string,
   deviceId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ app_id: string, device_id: string, channel_id: { id: number, allow_device_self_set: boolean, name: string } } | null> {
   try {
-    const state = pluginStateQueriesFor(drizzleClient, appId)
+    const state = pluginStateQueriesFor(pgDb, appId)
     if (state)
       return await state.channelDeviceOverride(deviceId)
-    const result = await drizzleClient
-      .select({
-        app_id: schema.channel_devices.app_id,
-        device_id: schema.channel_devices.device_id,
-        channel_id: schema.channels.id,
-        allow_device_self_set: schema.channels.allow_device_self_set,
-        name: schema.channels.name,
-      })
-      .from(schema.channel_devices)
-      .leftJoin(schema.channels, eq(schema.channel_devices.channel_id, schema.channels.id))
-      .where(and(
-        eq(schema.channel_devices.app_id, appId),
-        eq(schema.channel_devices.device_id, deviceId),
-      ))
-      .limit(1)
-      .then(data => data[0])
+    const { rows: [result] } = await pgDb.execute<ReyloRows['plugin.channelInfo']>(sql`
+      SELECT d.app_id, d.device_id, c.id::float8 AS channel_id, c.allow_device_self_set, c.name
+      FROM public.channel_devices d LEFT JOIN public.channels c ON d.channel_id = c.id
+      WHERE d.app_id = ${appId} AND d.device_id = ${deviceId} LIMIT 1
+    `)
 
     if (!result)
       return null
@@ -1853,27 +1560,16 @@ export async function getChannelDeviceOverridePg(
 async function queryChannelByPg(
   appId: string,
   channelFilter: SQL,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   stateFilter: { name: string } | { id: number },
 ): Promise<ChannelLookupResult | null> {
-  const state = pluginStateQueriesFor(drizzleClient, appId)
+  const state = pluginStateQueriesFor(pgDb, appId)
   if (state)
     return state.channelLookup(stateFilter)
-  const channel = await drizzleClient
-    .select({
-      id: schema.channels.id,
-      name: schema.channels.name,
-      allow_device_self_set: schema.channels.allow_device_self_set,
-      public: schema.channels.public,
-      owner_org: schema.channels.owner_org,
-    })
-    .from(schema.channels)
-    .where(and(
-      eq(schema.channels.app_id, appId),
-      channelFilter,
-    ))
-    .limit(1)
-    .then(data => data[0])
+  const { rows: [channel] } = await pgDb.execute<ReyloRows['plugin.channelLookup']>(sql`
+      SELECT id::float8 AS id, name, allow_device_self_set, public, owner_org
+      FROM public.channels WHERE app_id = ${appId} AND ${channelFilter} LIMIT 1
+    `)
   return channel ?? null
 }
 
@@ -1881,21 +1577,21 @@ async function queryChannelByPg(
 export function queryChannelByNamePg(
   appId: string,
   channelName: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<ChannelLookupResult | null> {
-  return queryChannelByPg(appId, eq(schema.channels.name, channelName), drizzleClient, { name: channelName })
+  return queryChannelByPg(appId, sql`name = ${channelName}`, pgDb, { name: channelName })
 }
 
 async function getChannelByPg(
   c: Context,
   appId: string,
   channelFilter: SQL,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   logName: string,
   stateFilter: { name: string } | { id: number },
 ): Promise<ChannelLookupResult | null> {
   try {
-    return await queryChannelByPg(appId, channelFilter, drizzleClient, stateFilter)
+    return await queryChannelByPg(appId, channelFilter, pgDb, stateFilter)
   }
   catch (e: unknown) {
     logPgError(c, logName, e)
@@ -1907,41 +1603,32 @@ export async function getChannelByNamePg(
   c: Context,
   appId: string,
   channelName: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<ChannelLookupResult | null> {
-  return getChannelByPg(c, appId, eq(schema.channels.name, channelName), drizzleClient, 'getChannelByNamePg', { name: channelName })
+  return getChannelByPg(c, appId, sql`name = ${channelName}`, pgDb, 'getChannelByNamePg', { name: channelName })
 }
 
 export async function getChannelByIdPg(
   c: Context,
   appId: string,
   channelId: number,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<ChannelLookupResult | null> {
-  return getChannelByPg(c, appId, eq(schema.channels.id, channelId), drizzleClient, 'getChannelByIdPg', { id: channelId })
+  return getChannelByPg(c, appId, sql`id = ${channelId}`, pgDb, 'getChannelByIdPg', { id: channelId })
 }
 
 export async function getMainChannelsPg(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ name: string, ios: boolean, android: boolean, electron: boolean }[]> {
   try {
-    const state = pluginStateQueriesFor(drizzleClient, appId)
+    const state = pluginStateQueriesFor(pgDb, appId)
     if (state)
       return await state.mainChannels()
-    const channels = await drizzleClient
-      .select({
-        name: schema.channels.name,
-        ios: schema.channels.ios,
-        android: schema.channels.android,
-        electron: schema.channels.electron,
-      })
-      .from(schema.channels)
-      .where(and(
-        eq(schema.channels.app_id, appId),
-        eq(schema.channels.public, true),
-      ))
+    const { rows: channels } = await pgDb.execute<ReyloRows['plugin.platforms']>(sql`
+      SELECT name, ios, android, electron FROM public.channels WHERE app_id = ${appId} AND public
+    `)
     return channels
   }
   catch (e: unknown) {
@@ -1956,15 +1643,10 @@ export async function deleteChannelDevicePg(
   c: Context,
   appId: string,
   deviceId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<boolean> {
   try {
-    await drizzleClient
-      .delete(schema.channel_devices)
-      .where(and(
-        eq(schema.channel_devices.app_id, appId),
-        eq(schema.channel_devices.device_id, deviceId),
-      ))
+    await pgDb.execute(sql`DELETE FROM public.channel_devices WHERE app_id = ${appId} AND device_id = ${deviceId}`)
     return true
   }
   catch (e: unknown) {
@@ -1976,28 +1658,16 @@ export async function deleteChannelDevicePg(
 export async function upsertChannelDevicePg(
   c: Context,
   data: { device_id: string, channel_id: number, app_id: string, owner_org: string },
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<boolean> {
   try {
-    await drizzleClient
-      .insert(schema.channel_devices)
-      .values({
-        device_id: data.device_id,
-        channel_id: data.channel_id,
-        app_id: data.app_id,
-        owner_org: data.owner_org,
-        // Only /channel_self writes here: self-set overrides expire after 90 days
-        // without a refresh (cleanup_old_channel_devices), console/API ones never do.
-        is_self_set: true,
-      })
-      .onConflictDoUpdate({
-        target: [schema.channel_devices.device_id, schema.channel_devices.app_id],
-        set: {
-          channel_id: data.channel_id,
-          is_self_set: true,
-          updated_at: new Date(),
-        },
-      })
+    // Only self-set overrides expire after 90 days without a refresh.
+    await pgDb.execute(sql`
+      INSERT INTO public.channel_devices (device_id, channel_id, app_id, owner_org, is_self_set)
+      VALUES (${data.device_id}, ${data.channel_id}, ${data.app_id}, ${data.owner_org}, true)
+      ON CONFLICT (device_id, app_id) DO UPDATE
+      SET channel_id = excluded.channel_id, is_self_set = true, updated_at = ${new Date()}
+    `)
     return true
   }
   catch (e: unknown) {
@@ -2010,32 +1680,18 @@ export async function getChannelsPg(
   c: Context,
   appId: string,
   condition: { defaultChannel?: string } | { public: boolean },
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ id: number, name: string, ios: boolean, android: boolean, electron: boolean, public: boolean }[]> {
   try {
-    const state = pluginStateQueriesFor(drizzleClient, appId)
+    const state = pluginStateQueriesFor(pgDb, appId)
     if (state)
       return await state.channels(condition)
-    const whereConditions = [eq(schema.channels.app_id, appId)]
-
-    if ('defaultChannel' in condition && condition.defaultChannel) {
-      whereConditions.push(eq(schema.channels.name, condition.defaultChannel))
-    }
-    else if ('public' in condition) {
-      whereConditions.push(eq(schema.channels.public, condition.public))
-    }
-
-    const channels = await drizzleClient
-      .select({
-        id: schema.channels.id,
-        name: schema.channels.name,
-        ios: schema.channels.ios,
-        android: schema.channels.android,
-        electron: schema.channels.electron,
-        public: schema.channels.public,
-      })
-      .from(schema.channels)
-      .where(and(...whereConditions))
+    const filter = 'defaultChannel' in condition && condition.defaultChannel
+      ? sql`AND name = ${condition.defaultChannel}`
+      : 'public' in condition ? sql`AND public = ${condition.public}` : sql``
+    const { rows: channels } = await pgDb.execute<ReyloRows['plugin.channels']>(sql`
+      SELECT id::float8 AS id, name, ios, android, electron, public FROM public.channels WHERE app_id = ${appId} ${filter}
+    `)
     return channels
   }
   catch (e: unknown) {
@@ -2049,25 +1705,19 @@ export async function getChannelsPg(
 export async function getAppByIdPg(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   actions: PlanAction[] = [],
 ): Promise<{ owner_org: string, plan_valid: boolean } | null> {
   try {
     if (actions.length === 0)
       return null
-    const state = pluginStateQueriesFor(drizzleClient, appId)
+    const state = pluginStateQueriesFor(pgDb, appId)
     if (state)
       return (await state.appById(actions)) as { owner_org: string, plan_valid: boolean } | null
-    const planExpression = buildPlanValidationExpression(actions, schema.apps.owner_org)
-    const app = await drizzleClient
-      .select({
-        owner_org: schema.apps.owner_org,
-        plan_valid: planExpression,
-      })
-      .from(schema.apps)
-      .where(eq(schema.apps.app_id, appId))
-      .limit(1)
-      .then(data => data[0])
+    const planExpression = buildPlanValidationExpression(actions, sql`apps.owner_org`)
+    const { rows: [app] } = await pgDb.execute<ReyloRows['plugin.appPlan']>(sql`
+      SELECT owner_org, (${planExpression}) AS plan_valid FROM public.apps WHERE app_id = ${appId} LIMIT 1
+    `)
     return app
   }
   catch (e: unknown) {
@@ -2086,10 +1736,10 @@ export async function getCompatibleChannelsPg(
   platform: 'ios' | 'android' | 'electron',
   isEmulator: boolean,
   isProd: boolean,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<CompatibleChannelRow[]> {
   try {
-    return await queryCompatibleChannelsPg(appId, platform, isEmulator, isProd, drizzleClient)
+    return await queryCompatibleChannelsPg(appId, platform, isEmulator, isProd, pgDb)
   }
   catch (e: unknown) {
     logPgError(c, 'getCompatibleChannelsPg', e)
@@ -2105,43 +1755,16 @@ export async function queryCompatibleChannelsPg(
   platform: 'ios' | 'android' | 'electron',
   isEmulator: boolean,
   isProd: boolean,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<CompatibleChannelRow[]> {
-  const state = pluginStateQueriesFor(drizzleClient, appId)
+  const state = pluginStateQueriesFor(pgDb, appId)
   if (state)
     return state.compatibleChannels(platform, isEmulator, isProd)
-  const deviceCondition = isEmulator
-    ? eq(schema.channels.allow_emulator, true)
-    : eq(schema.channels.allow_device, true)
-  const buildCondition = isProd
-    ? eq(schema.channels.allow_prod, true)
-    : eq(schema.channels.allow_dev, true)
-  let platformColumn = schema.channels.android
-  if (platform === 'ios')
-    platformColumn = schema.channels.ios
-  else if (platform === 'electron')
-    platformColumn = schema.channels.electron
-  const channels = await drizzleClient
-    .select({
-      id: schema.channels.id,
-      name: schema.channels.name,
-      allow_device_self_set: schema.channels.allow_device_self_set,
-      allow_emulator: schema.channels.allow_emulator,
-      allow_device: schema.channels.allow_device,
-      allow_dev: schema.channels.allow_dev,
-      allow_prod: schema.channels.allow_prod,
-      ios: schema.channels.ios,
-      android: schema.channels.android,
-      electron: schema.channels.electron,
-      public: schema.channels.public,
-    })
-    .from(schema.channels)
-    .where(and(
-      eq(schema.channels.app_id, appId),
-      or(eq(schema.channels.allow_device_self_set, true), eq(schema.channels.public, true)),
-      deviceCondition,
-      buildCondition,
-      eq(platformColumn, true),
-    ))
+  const { rows: channels } = await pgDb.execute<ReyloRows['plugin.compatibleChannels']>(sql`
+    SELECT id::float8 AS id, name, allow_device_self_set, allow_emulator, allow_device, allow_dev, allow_prod, ios, android, electron, public
+    FROM public.channels c WHERE app_id = ${appId} AND (allow_device_self_set OR public)
+      AND ${isEmulator ? sql`allow_emulator` : sql`allow_device`}
+      AND ${isProd ? sql`allow_prod` : sql`allow_dev`} AND ${platformFilter(platform)}
+  `)
   return channels
 }

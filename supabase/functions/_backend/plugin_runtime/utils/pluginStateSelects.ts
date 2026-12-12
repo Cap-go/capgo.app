@@ -1,187 +1,125 @@
 import type { PluginStateChannelRow } from './pluginStateFormat.ts'
-import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
-import { alias } from 'drizzle-orm/pg-core'
-import * as schema from './postgres_schema.ts'
+import type { PgExecutor } from './pg_executor.ts'
+import type { SQL } from './pg_sql.ts'
+import { sql } from './pg_sql.ts'
 import { versionManifestJsonSql } from './version_manifest_sql.ts'
 
-/**
- * Select shapes of the plugin channel / bundle / owner queries. pg.ts builds
- * its request queries from them, and triggers/plugin_state_sync selects the
- * same shapes (without the per-request filters) to write the KV plugin state,
- * so both paths hand the endpoints the same row values.
- */
+type Reader = Pick<PgExecutor, 'execute'>
+type Lookup =
+  | { kind: 'device', deviceId: string }
+  | { kind: 'id', channelId: number }
+  | { kind: 'default', platform: string, name: string }
+  | { kind: 'snapshot' }
 
-/** Any Drizzle Postgres database (the plugin's request client or the sync's EU replica client). */
-type AnyPgDatabase = { select: (...args: any[]) => any }
-
-export function getAlias() {
-  const versionAlias = alias(schema.app_versions, 'version')
-  const rolloutVersionAlias = alias(schema.app_versions, 'rollout_version')
-  const channelDevicesAlias = alias(schema.channel_devices, 'channel_devices')
-  const channelAlias = alias(schema.channels, 'channels')
-  return { versionAlias, rolloutVersionAlias, channelDevicesAlias, channelAlias }
+export function platformFilter(platform: string) {
+  return platform === 'android' ? sql`c.android` : platform === 'electron' ? sql`c.electron` : sql`c.ios`
 }
 
-export function getVersionSelect(
-  versionAlias: any,
-  prefix: string,
-  includeMetadata = false,
-  channelVersionColumn?: any,
-) {
-  const versionSelect: any = {
-    id: sql<number | null>`${versionAlias.id}`.as(`${prefix}id`),
-    name: channelVersionColumn
-      ? sql<string>`CASE WHEN ${channelVersionColumn} IS NULL THEN 'builtin' ELSE ${versionAlias.name} END`.as(`${prefix}name`)
-      : sql<string>`${versionAlias.name}`.as(`${prefix}name`),
-    checksum: sql<string | null>`${versionAlias.checksum}`.as(`${prefix}checksum`),
-    session_key: sql<string | null>`${versionAlias.session_key}`.as(`${prefix}session_key`),
-    key_id: sql<string | null>`${versionAlias.key_id}`.as(`${prefix}key_id`),
-    storage_provider: sql<string>`COALESCE(${versionAlias.storage_provider}, 'r2')`.as(`${prefix}storage_provider`),
-    external_url: sql<string | null>`${versionAlias.external_url}`.as(`${prefix}external_url`),
-    min_update_version: sql<string | null>`${versionAlias.min_update_version}`.as(`${prefix}minUpdateVersion`),
-    manifest_count: sql<number>`${versionAlias.manifest_count}`.as(`${prefix}manifest_count`),
-    r2_path: sql`${versionAlias.r2_path}`.mapWith(versionAlias.r2_path).as(`${prefix}r2_path`),
-    deleted: sql<boolean>`COALESCE(${versionAlias.deleted}, false)`.as(`${prefix}deleted`),
-    deleted_at: sql<string | null>`${versionAlias.deleted_at}`.as(`${prefix}deleted_at`),
-  }
-
-  if (includeMetadata) {
-    versionSelect.link = sql<string | null>`${versionAlias.link}`.as(`${prefix}link`)
-    versionSelect.comment = sql<string | null>`${versionAlias.comment}`.as(`${prefix}comment`)
-  }
-
-  return versionSelect
+export function defaultFilter(platform: string, name: string | null) {
+  const visibility = name ? sql`c.name = ${name} AND (c.public OR c.allow_device_self_set)` : sql`c.public`
+  return sql`${platformFilter(platform)} AND ${visibility}`
 }
 
-export function getChannelSelect(channelAlias: ReturnType<typeof getAlias>['channelAlias']) {
-  return {
-    id: channelAlias.id,
-    name: channelAlias.name,
-    app_id: channelAlias.app_id,
-    allow_dev: channelAlias.allow_dev,
-    allow_prod: channelAlias.allow_prod,
-    allow_emulator: channelAlias.allow_emulator,
-    allow_device: channelAlias.allow_device,
-    disable_auto_update_under_native: channelAlias.disable_auto_update_under_native,
-    disable_auto_update: channelAlias.disable_auto_update,
-    update_package: channelAlias.update_package,
-    ios: channelAlias.ios,
-    android: channelAlias.android,
-    electron: channelAlias.electron,
-    allow_device_self_set: channelAlias.allow_device_self_set,
-    public: channelAlias.public,
-    rollout_version: channelAlias.rollout_version,
-    rollout_percentage_bps: channelAlias.rollout_percentage_bps,
-    rollout_enabled: channelAlias.rollout_enabled,
-    rollout_id: channelAlias.rollout_id,
-    rollout_paused_at: channelAlias.rollout_paused_at,
-    rollout_pause_reason: channelAlias.rollout_pause_reason,
-    rollout_cache_ttl_seconds: channelAlias.rollout_cache_ttl_seconds,
-    paused_at: channelAlias.paused_at,
-  }
+// Keep the nested wire shape shared by replica reads and KV snapshots. A null
+// channel version means builtin. A dangling/deleted version is not builtin.
+function versionFields(rollout: boolean, metadata: boolean) {
+  const v = rollout ? sql`rv` : sql`v`
+  const name = rollout ? sql`rv.name` : sql`CASE WHEN c.version IS NULL THEN 'builtin' ELSE v.name END`
+  const extra = metadata ? sql`, 'link', ${v}.link, 'comment', ${v}.comment` : sql``
+  return sql`json_build_object(
+    'id', ${v}.id::text, 'name', ${name}, 'checksum', ${v}.checksum,
+    'session_key', ${v}.session_key, 'key_id', ${v}.key_id,
+    'storage_provider', COALESCE(${v}.storage_provider, 'r2'), 'external_url', ${v}.external_url,
+    'min_update_version', ${v}.min_update_version, 'manifest_count', ${v}.manifest_count,
+    'r2_path', ${v}.r2_path, 'deleted', COALESCE(${v}.deleted, false),
+    'deleted_at', ${v}.deleted_at::text${extra})`
 }
 
-export function getSchemaUpdatesAlias(includeMetadata = false) {
-  const { versionAlias, rolloutVersionAlias, channelDevicesAlias, channelAlias } = getAlias()
-  const versionSelect = getVersionSelect(versionAlias, 'v', includeMetadata, channelAlias.version)
-  const rolloutVersionSelect = getVersionSelect(rolloutVersionAlias, 'rv', includeMetadata)
-  const channelSelect = getChannelSelect(channelAlias)
-  const manifestSelect = versionManifestJsonSql(versionAlias.id)
-  return { versionSelect, rolloutVersionSelect, channelDevicesAlias, channelAlias, channelSelect, manifestSelect, versionAlias, rolloutVersionAlias }
+const channelFields = sql`json_build_object(
+  'id', c.id, 'name', c.name, 'app_id', c.app_id, 'allow_dev', c.allow_dev,
+  'allow_prod', c.allow_prod, 'allow_emulator', c.allow_emulator, 'allow_device', c.allow_device,
+  'disable_auto_update_under_native', c.disable_auto_update_under_native,
+  'disable_auto_update', c.disable_auto_update, 'update_package', c.update_package,
+  'ios', c.ios, 'android', c.android, 'electron', c.electron,
+  'allow_device_self_set', c.allow_device_self_set, 'public', c.public,
+  'rollout_version', c.rollout_version, 'rollout_percentage_bps', c.rollout_percentage_bps,
+  'rollout_enabled', c.rollout_enabled, 'rollout_id', c.rollout_id,
+  'rollout_paused_at', c.rollout_paused_at, 'rollout_pause_reason', c.rollout_pause_reason,
+  'rollout_cache_ttl_seconds', c.rollout_cache_ttl_seconds, 'paused_at', c.paused_at)`
+
+export function channelSql(appId: string, lookup: Lookup, rollout: boolean, metadata: boolean, manifest: boolean) {
+  const snapshot = lookup.kind === 'snapshot'
+  const device = lookup.kind === 'device'
+  const filter = device
+    ? sql`d.app_id = ${appId} AND d.device_id = ${lookup.deviceId}`
+    : lookup.kind === 'id'
+      ? sql`c.app_id = ${appId} AND c.id = ${lookup.channelId}`
+      : lookup.kind === 'default'
+        ? sql`c.app_id = ${appId} AND ${defaultFilter(lookup.platform, lookup.name)}`
+        : sql`c.app_id = ${appId}`
+  const active = lookup.kind === 'id' && !rollout
+    ? sql`AND v.id IS NOT NULL`
+    : sql`AND (c.version IS NULL OR v.id IS NOT NULL)`
+  return sql`SELECT ${channelFields} AS channels, ${versionFields(false, metadata)} AS version
+      ${rollout ? sql`, ${versionFields(true, metadata)} AS "rolloutVersion"` : sql``}
+      ${snapshot ? sql`, c.version AS version_ref, c.owner_org` : sql``}
+      ${device && !rollout ? sql`, json_build_object('device_id', d.device_id, 'app_id', d.app_id) AS channel_devices` : sql``}
+      ${manifest ? sql`, ${versionManifestJsonSql(sql`v.id`)} AS "manifestEntries"` : sql``}
+    FROM public.channels c
+    ${device ? sql`JOIN public.channel_devices d ON d.channel_id = c.id` : sql``}
+    LEFT JOIN public.app_versions v ON c.version = v.id
+      AND ((v.deleted = false AND v.deleted_at IS NULL) OR v.name = 'builtin')
+    ${rollout ? sql`LEFT JOIN public.app_versions rv ON c.rollout_version = rv.id AND rv.app_id = c.app_id
+      AND ((rv.deleted = false AND rv.deleted_at IS NULL) OR rv.name = 'builtin')` : sql``}
+    WHERE ${filter} ${snapshot ? sql`` : active}
+    ${snapshot || lookup.kind === 'default' ? sql`ORDER BY c.name, c.id` : sql``}
+    ${snapshot ? sql`` : sql`LIMIT 1`}`
 }
 
-export function activeChannelVersionJoin(
-  channelVersionColumn: any,
-  versionAlias: any,
-  channelAppIdColumn?: any,
-) {
-  const conditions = [
-    eq(channelVersionColumn, versionAlias.id),
-    or(
-      and(eq(versionAlias.deleted, false), isNull(versionAlias.deleted_at)),
-      eq(versionAlias.name, 'builtin'),
-    ),
-  ]
-
-  if (channelAppIdColumn)
-    conditions.push(eq(versionAlias.app_id, channelAppIdColumn))
-
-  return and(...conditions)
+type ChannelResult = Pick<PluginStateChannelRow, 'channels' | 'version'> & {
+  rolloutVersion?: PluginStateChannelRow['rolloutVersion']
+  channel_devices?: { device_id: string, app_id: string }
+  manifestEntries?: { file_name: string, file_hash: string, s3_path: string }[]
 }
 
-/** Owner fields of queryAppOwnerPostgres (plan_valid / plan_trial_at are added by the caller). */
-export function getAppOwnerSelect(orgAlias: ReturnType<typeof getOwnerOrgAlias>) {
-  return {
-    serving_regions: sql<unknown>`CASE WHEN to_jsonb(${schema.apps}) ? 'serving_regions' THEN to_jsonb(${schema.apps})->'serving_regions' ELSE '["EU","NA","SA","OC","AS_INDIA","AS_JAPAN","HK","AF","ME"]'::jsonb END`,
-    serving_region_mode: sql<unknown>`CASE WHEN to_jsonb(${schema.apps}) ? 'serving_region_mode' THEN to_jsonb(${schema.apps})->'serving_region_mode' ELSE '"route"'::jsonb END`,
-    owner_org: schema.apps.owner_org,
-    channel_device_count: schema.apps.channel_device_count,
-    manifest_bundle_count: schema.apps.manifest_bundle_count,
-    rollout_channel_count: schema.apps.rollout_channel_count,
-    rollout_paused_version_names: schema.apps.rollout_paused_version_names,
-    expose_metadata: schema.apps.expose_metadata,
-    allow_device_custom_id: schema.apps.allow_device_custom_id,
-    block_provider_infra_requests: schema.apps.block_provider_infra_requests,
-    device_data_collection: schema.apps.device_data_collection,
-    orgs: {
-      created_by: orgAlias.created_by,
-      id: orgAlias.id,
-      management_email: orgAlias.management_email,
-    },
-  }
+export async function readChannel(db: Reader, appId: string, lookup: Exclude<Lookup, { kind: 'snapshot' }>, rollout: boolean, metadata: boolean, manifest = false) {
+  const { rows } = await db.execute<ChannelResult>(channelSql(appId, lookup, rollout, metadata, manifest))
+  return rows.at(0)
 }
 
-export function getOwnerOrgAlias() {
-  return alias(schema.orgs, 'orgs')
+export function ownerSql(appId: string, plan?: SQL, trial?: SQL, regions = true) {
+  return sql`SELECT apps.owner_org,
+    apps.channel_device_count::float8, apps.manifest_bundle_count::float8, apps.rollout_channel_count::float8,
+    apps.rollout_paused_version_names, apps.expose_metadata, apps.allow_device_custom_id,
+    apps.block_provider_infra_requests, apps.device_data_collection,
+    CASE WHEN orgs.id IS NULL THEN NULL ELSE json_build_object(
+      'created_by', orgs.created_by, 'id', orgs.id, 'management_email', orgs.management_email) END AS orgs
+    ${regions ? sql`, CASE WHEN to_jsonb(apps) ? 'serving_regions' THEN to_jsonb(apps)->'serving_regions' ELSE '["EU","NA","SA","OC","AS_INDIA","AS_JAPAN","HK","AF","ME"]'::jsonb END AS serving_regions,
+    CASE WHEN to_jsonb(apps) ? 'serving_region_mode' THEN to_jsonb(apps)->'serving_region_mode' ELSE '"route"'::jsonb END AS serving_region_mode` : sql``}
+    ${plan ? sql`, (${plan}) AS plan_valid` : sql``}
+    ${trial ? sql`, (${trial})::text AS plan_trial_at` : sql``}
+    FROM public.apps LEFT JOIN public.orgs ON apps.owner_org = orgs.id
+    WHERE apps.app_id = ${appId} LIMIT 1`
 }
 
-/** JSON round trip: the plugin state stores, and the edge caches serve, this form. */
 export function toPluginStateJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-/** Keep legacy list order separate from the sorted channel-selection rows. */
-export async function selectPluginStateChannelListIds(db: AnyPgDatabase, appId: string): Promise<number[]> {
-  // Read the row columns, as the legacy list queries do. Selecting only id
-  // can choose an index-only scan with a different order after row updates.
-  const rows: { id: number }[] = await db.select()
-    .from(schema.channels)
-    .where(eq(schema.channels.app_id, appId))
-  return rows.map(row => row.id)
+export async function selectPluginStateChannelListIds(db: Reader, appId: string): Promise<number[]> {
+  // Preserve legacy scan order. Selecting only id can choose an index-only scan.
+  const { rows } = await db.execute<{ id: string }>(sql`SELECT * FROM public.channels WHERE app_id = ${appId}`)
+  return rows.map(row => Number(row.id))
 }
 
-/**
- * Every channel of an app with its served and rollout bundles, in the order
- * of the plugin channel queries (name, id). The per-request filters
- * (platform, name, public / self-set, active bundle) are applied to these
- * rows by pluginStateEval.ts.
- */
-export async function selectPluginStateChannels(db: AnyPgDatabase, appId: string): Promise<PluginStateChannelRow[]> {
-  const { versionSelect, rolloutVersionSelect, channelAlias, channelSelect, versionAlias, rolloutVersionAlias } = getSchemaUpdatesAlias(true)
-  const rows = await db
-    .select({
-      version: versionSelect,
-      rolloutVersion: rolloutVersionSelect,
-      channels: channelSelect,
-      version_ref: channelAlias.version,
-      owner_org: channelAlias.owner_org,
-    })
-    .from(channelAlias)
-    .leftJoin(versionAlias, activeChannelVersionJoin(channelAlias.version, versionAlias))
-    .leftJoin(rolloutVersionAlias, activeChannelVersionJoin(channelAlias.rollout_version, rolloutVersionAlias, channelAlias.app_id))
-    .where(eq(channelAlias.app_id, appId))
-    .orderBy(asc(channelAlias.name), asc(channelAlias.id))
-  return toPluginStateJson(rows) as PluginStateChannelRow[]
+export async function selectPluginStateChannels(db: Reader, appId: string): Promise<PluginStateChannelRow[]> {
+  const { rows } = await db.execute<Omit<PluginStateChannelRow, 'version_ref'> & { version_ref: string | null }>(
+    channelSql(appId, { kind: 'snapshot' }, true, true, false),
+  )
+  return rows.map(row => ({ ...row, version_ref: row.version_ref === null ? null : Number(row.version_ref) }))
 }
 
-/** queryAppOwnerPostgres row of an app without its plan fields, or null when the app does not exist. */
-export async function selectPluginStateOwner(db: AnyPgDatabase, appId: string) {
-  const orgAlias = getOwnerOrgAlias()
-  const rows = await db
-    .select(getAppOwnerSelect(orgAlias))
-    .from(schema.apps)
-    .where(eq(schema.apps.app_id, appId))
-    .leftJoin(orgAlias, eq(schema.apps.owner_org, orgAlias.id))
-    .limit(1)
-  return rows[0] ? toPluginStateJson(rows[0]) : null
+export async function selectPluginStateOwner(db: Reader, appId: string) {
+  const { rows } = await db.execute<{ owner_org: string }>(ownerSql(appId))
+  return rows[0] ?? null
 }

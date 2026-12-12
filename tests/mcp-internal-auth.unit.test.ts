@@ -32,9 +32,9 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
   ...await original<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => ({}),
   closeClient: () => {},
-  getDrizzleClient: () => ({
-    execute: async (query: { queryChunks?: unknown[] }) => {
-      const key = (query.queryChunks ?? []).find(chunk => typeof chunk === 'string') ?? null
+  getPgExecutor: () => ({
+    execute: async (query: { values?: unknown[] }) => {
+      const key = (query.values ?? []).find(chunk => typeof chunk === 'string') ?? null
       const row = await mocks.lookup(key)
       return { rows: row ? [row] : [] }
     },

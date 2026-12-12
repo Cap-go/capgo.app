@@ -29,7 +29,7 @@ describe('cron_stat_org resilience', () => {
     }))
     vi.doMock('../supabase/functions/_backend/utils/pg.ts', () => ({
       closeClient: vi.fn(),
-      getDrizzleClient: vi.fn((client: { id: number }) => ({ client })),
+      getPgExecutor: vi.fn((client: { id: number }) => ({ client })),
       getPgClient: vi.fn(async () => ({ id: ++clientSeq })),
       withPgTransaction,
     }))

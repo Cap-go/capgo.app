@@ -27,7 +27,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => Promise.resolve(),
   getAppOwnerPostgres: vi.fn(),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getPgClient: getPgClientMock,
 }))
 

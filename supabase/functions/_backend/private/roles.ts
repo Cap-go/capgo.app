@@ -1,10 +1,10 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { sValidator } from '@hono/standard-validator'
-import { and, eq } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { version } from '../utils/version.ts'
 import { invalidScopeTypeHook, roleScopeParamSchema } from './rbac_validation.ts'
 
@@ -23,21 +23,20 @@ app.get('/', async (c) => {
 
   try {
     const pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     // Récupérer tous les rôles assignables
-    const roles = await drizzle
-      .select({
-        id: schema.roles.id,
-        name: schema.roles.name,
-        scope_type: schema.roles.scope_type,
-        description: schema.roles.description,
-        priority_rank: schema.roles.priority_rank,
-        is_assignable: schema.roles.is_assignable,
-      })
-      .from(schema.roles)
-      .where(eq(schema.roles.is_assignable, true))
-      .orderBy(schema.roles.priority_rank)
+    const roles = await pgSession.execute<ReyloRows['roles.roles']>(sql`
+      SELECT roles.id,
+             roles.name,
+             roles.scope_type,
+             roles.description,
+             roles.priority_rank,
+             roles.is_assignable
+      FROM public.roles
+      WHERE roles.is_assignable = true
+      ORDER BY roles.priority_rank
+    `).then(result => result.rows)
 
     return c.json(roles)
   }
@@ -63,26 +62,20 @@ app.get('/:scope_type', sValidator('param', roleScopeParamSchema, invalidScopeTy
 
   try {
     const pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     // Récupérer les rôles pour ce scope
-    const roles = await drizzle
-      .select({
-        id: schema.roles.id,
-        name: schema.roles.name,
-        scope_type: schema.roles.scope_type,
-        description: schema.roles.description,
-        priority_rank: schema.roles.priority_rank,
-        is_assignable: schema.roles.is_assignable,
-      })
-      .from(schema.roles)
-      .where(
-        and(
-          eq(schema.roles.scope_type, scopeType),
-          eq(schema.roles.is_assignable, true),
-        ),
-      )
-      .orderBy(schema.roles.priority_rank)
+    const roles = await pgSession.execute<ReyloRows['roles.roles2']>(sql`
+      SELECT roles.id,
+             roles.name,
+             roles.scope_type,
+             roles.description,
+             roles.priority_rank,
+             roles.is_assignable
+      FROM public.roles
+      WHERE (roles.scope_type = ${scopeType} AND roles.is_assignable = true)
+      ORDER BY roles.priority_rank
+    `).then(result => result.rows)
 
     return c.json(roles)
   }

@@ -1,9 +1,11 @@
+import { buildPlanValidationExpression } from '../supabase/functions/_backend/plugin_runtime/utils/plan_sql.ts'
 import type { Node } from 'typescript'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { channelSql, defaultFilter, ownerSql, platformFilter } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts'
+import { compileSql, sql as pgSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import ts from 'typescript'
 import { versionManifestRowsSql as pluginManifestRows, versionManifestRowsWithSizeSql } from '../supabase/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
 import { webhookCreatedSelect, webhookPublicSelect } from '../supabase/functions/_backend/public/webhooks/response.ts'
@@ -11,6 +13,7 @@ import { deltaFileS3PathSql, deltaSessionJoinSql, versionManifestRowsSql } from 
 import { getLocalDbConfig, localDbUrl } from './local-db'
 
 const generated = 'supabase/functions/_backend/reylo.generated.ts'
+const pluginGenerated = 'supabase/functions/_backend/plugin_runtime/reylo.generated.ts'
 const statement = /^\s*(?:--[^\n]*\n\s*)*(?:select\s+|insert\s+into\s+|update\s+[\w".]+\s+(?:(?:as\s+)?\w+\s+)?set\b|delete\s+from\s+|with\s+(?:recursive\s+)?\w+(?:\s*\([\w,\s"]+\))?\s+as\b)/i
 
 interface Query {
@@ -20,7 +23,6 @@ interface Query {
   json?: boolean
 }
 
-const dialect = new PgDialect()
 
 // A runtime parameter or a mutable declaration shadows any outer constant.
 function binds(name: ts.BindingName, text: string): boolean {
@@ -49,7 +51,7 @@ function localValue(node: Node): Node | null | undefined {
   }
 }
 
-// Drizzle binds template values and composes SQL fragments. Keep both branches
+// The SQL helper binds template values and composes SQL fragments. Keep both branches
 // of conditional fragments. Plain JS interpolation, by contrast, is SQL text.
 function variants(node: Node, tagged: boolean, constants: Map<string, string>): string[] {
   if (ts.isIdentifier(node)) {
@@ -122,10 +124,22 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
           values = [deltaSessionJoinSql(a.text, b.text)]
       }
     }
+    if (tagged && local && ts.isConditionalExpression(local) && (ts.isTaggedTemplateExpression(local.whenTrue) || ts.isTaggedTemplateExpression(local.whenFalse)))
+      values = variants(local, true, constants)
     if (tagged && expression.getText() === 'rangeList' && node.getSourceFile().fileName.endsWith('/legacy_channel_self.ts'))
       values = ['($1::int, $2::int)']
     if (tagged && expression.getText().startsWith('versionManifestRowsWithSizeSql('))
-      values = [dialect.sqlToQuery(versionManifestRowsWithSizeSql(1)).sql]
+      values = [compileSql(versionManifestRowsWithSizeSql(1)).sql]
+    if (tagged && expression.getText() === 'planExpression' && local && ts.isCallExpression(local) && local.expression.getText() === 'buildPlanValidationExpression') {
+      const owner = local.arguments[1].getText() === 'sql`app_versions.owner_org`' ? pgSql`app_versions.owner_org` : pgSql`apps.owner_org`
+      values = [compileSql(buildPlanValidationExpression(['mau', 'storage'], owner)).sql]
+    }
+    if (tagged && expression.getText() === 'platformFilter(platform)')
+      values = ['ios', 'android', 'electron'].map(platform => compileSql(platformFilter(platform)).sql)
+    if (tagged && expression.getText() === 'defaultFilter(platform, channelName)')
+      values = [null, 'test'].map(name => compileSql(defaultFilter('ios', name)).sql)
+    if (tagged && expression.getText() === 'channelFilter' && node.getSourceFile().fileName.endsWith('/pg.ts'))
+      values = ['id = $1', 'name = $1']
     if (tagged && expression.getText() === 'query' && node.getSourceFile().fileName.endsWith('/plans.ts'))
       return []
     if (!values.length || parts.length * values.length > 128)
@@ -172,6 +186,9 @@ export function extractQueries(file: string, text: string) {
           return
         if (file.endsWith('/version_manifest_sql.ts') && head.includes('SELECT delta_file.file_name,'))
           return
+        // The complete composed statements are analyzed in pluginQueries below.
+        if (file.endsWith('/pluginStateSelects.ts') && ts.isReturnStatement(call))
+          return
         const sql = variants(node, !!tag, constants)
         if (!sql.length) {
           if (key)
@@ -213,6 +230,7 @@ export function pgType({ type, nullable }: Column, json = false): string {
     }
     case 'text':
     case 'uuid': result = 'string'; break
+    case 'float': result = 'number'; break
     case 'decimal': result = json ? 'number' : 'string'; break
     case 'integer': result = type.label === 'int8' && !json ? 'string' : 'number'; break
     case 'boolean': result = 'boolean'; break
@@ -230,7 +248,7 @@ async function manifestQueries(): Promise<Query[]> {
   const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts')
   const queries = [versionManifestRowsSql, pluginManifestRows, versionManifestRowsWithSizeSql].map(build => ({
     location: build.name,
-    sql: dialect.sqlToQuery(build(1)).sql,
+    sql: compileSql(build(1)).sql,
   }))
   const file = { file_name: null, file_hash: 'example', download_url: null, version_id: null }
   for (const { buildManifestSizeLookupQuery: build } of [api, plugin]) {
@@ -338,9 +356,28 @@ export function checkGeneratedTypes(committed: string, generatedTypes: string) {
   ].join('\n'))
 }
 
+function pluginQueries(): Query[] {
+  const app = 'com.example.test'
+  const lookups: Parameters<typeof channelSql>[1][] = [
+    { kind: 'device', deviceId: 'test' },
+    { kind: 'id', channelId: 1 },
+    ...['ios', 'android', 'electron'].flatMap(platform => ['', 'test'].map(name => ({ kind: 'default' as const, platform, name }))),
+  ]
+  const plan = buildPlanValidationExpression(['mau', 'storage'], pgSql`apps.owner_org`)
+  const statements = [ownerSql(app), ownerSql(app, plan, undefined, false), ownerSql(app, plan, pgSql`NULL`), channelSql(app, { kind: 'snapshot' }, true, true, false)]
+  for (const lookup of lookups) {
+    for (const metadata of [false, true]) {
+      statements.push(channelSql(app, lookup, true, metadata, false))
+      for (const manifest of [false, true])
+        statements.push(channelSql(app, lookup, false, metadata, manifest))
+    }
+  }
+  return statements.map((statement, index) => ({ location: 'pluginStateSelects:' + index, sql: compileSql(statement).sql }))
+}
+
 async function main() {
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
-    .split('\0').filter(file => file.endsWith('.ts') && file !== generated && existsSync(file)).sort()
+    .split('\0').filter(file => file.endsWith('.ts') && file !== generated && file !== pluginGenerated && existsSync(file)).sort()
   const queries: Query[] = []
   const dynamic: string[] = []
   for (const file of files) {
@@ -356,6 +393,7 @@ async function main() {
   const { occupiedBuilderSlotsSql } = await import('../supabase/functions/_backend/public/build/concurrency.ts')
   const { buildChannelInsertOrExistingSql } = await import('../supabase/functions/_backend/utils/channel_insert.ts')
   queries.push(
+    ...pluginQueries(),
     ...await manifestQueries(),
     ...await consoleQueries(database),
     { location: 'DEPLOY_REPORT_SELECT_SQL', sql: DEPLOY_REPORT_SELECT_SQL },
@@ -398,13 +436,16 @@ async function main() {
     }
     if (result.status !== 0 || seen.size !== queries.length)
       throw new Error(result.stderr || 'Incomplete Reylo analysis')
-    const output = renderRows(rows)
     if (process.argv.includes('--verbose'))
       console.log('Dynamic SQL templates:', dynamic.join('\n'))
-    if (process.argv.includes('--write'))
-      writeFileSync(generated, output)
-    else
-      checkGeneratedTypes(readFileSync(generated, 'utf8'), output)
+    for (const target of [generated, pluginGenerated]) {
+      const scoped = new Map([...rows].filter(([key]) => key.startsWith('plugin.') === (target === pluginGenerated)))
+      const output = renderRows(scoped)
+      if (process.argv.includes('--write'))
+        writeFileSync(target, output)
+      else
+        checkGeneratedTypes(readFileSync(target, 'utf8'), output)
+    }
     console.log('Reylo checked', seen.size, 'statements and generated', rows.size, 'row types.', dynamic.length, 'dynamic templates.')
   }
   finally {

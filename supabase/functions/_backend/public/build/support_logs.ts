@@ -2,11 +2,11 @@ import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { CacheHelper } from '../../utils/cache.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
 
@@ -75,8 +75,8 @@ async function appExists(c: Context, appId: string): Promise<boolean> {
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<ReyloRows['appExists']>(
+    const pgDb = getPgExecutor(pgClient)
+    const result = await pgDb.execute<ReyloRows['appExists']>(
       sql`SELECT EXISTS (
         SELECT 1
         FROM public.apps
@@ -106,8 +106,8 @@ async function hasCurrentWriteCapableOrgBinding(c: Context, apikey: Database['pu
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<ReyloRows['hasCurrentWriteCapableOrgBinding']>(
+    const pgDb = getPgExecutor(pgClient)
+    const result = await pgDb.execute<ReyloRows['hasCurrentWriteCapableOrgBinding']>(
       sql`SELECT public.apikey_has_current_org_create_capability(${apikey.rbac_id}::uuid) AS allowed`,
     )
     return result.rows[0]?.allowed === true

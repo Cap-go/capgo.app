@@ -3,12 +3,12 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import type { ListedObject } from '../utils/s3.ts'
-import type { SQL } from 'drizzle-orm'
-import { sql } from 'drizzle-orm'
+import type { SQL } from '../plugin_runtime/utils/pg_sql.ts'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { s3 } from '../utils/s3.ts'
 
 /**
@@ -59,7 +59,7 @@ export const DELTA_GC_DELETE_TIMEOUT_MS = 1_200
 export const DELTA_GC_BUDGET_MS = 9_000
 export const DELTA_GC_STORAGE_TIMEOUT_MS = 2_000
 
-type Database = ReturnType<typeof getDrizzleClient>
+type Database = ReturnType<typeof getPgExecutor>
 
 /**
  * Every delta_gc_* function but delta_gc_unreferenced_paths writes (claims,
@@ -74,8 +74,8 @@ interface GcDb {
 
 function gcDb(pool: PgClient): GcDb {
   return {
-    read: getDrizzleClient(pool),
-    write: <T extends Record<string, unknown>>(query: SQL) => withPgTransaction(pool, async client => ({ rows: (await getDrizzleClient(client).execute<Record<string, unknown>>(query)).rows as T[] })),
+    read: getPgExecutor(pool),
+    write: <T extends Record<string, unknown>>(query: SQL) => withPgTransaction(pool, async client => ({ rows: (await getPgExecutor(client).execute<Record<string, unknown>>(query)).rows as T[] })),
   }
 }
 
@@ -146,7 +146,7 @@ async function forEachBounded<T>(items: T[], concurrency: number, shouldStart: (
 async function unreferencedPaths(db: GcDb, paths: string[]) {
   if (paths.length === 0)
     return []
-  const result = await db.read.execute<ReyloRows['unreferencedPaths']>(sql`SELECT public.delta_gc_unreferenced_paths(${sql.param(paths)}::text[]) AS paths`)
+  const result = await db.read.execute<ReyloRows['unreferencedPaths']>(sql`SELECT public.delta_gc_unreferenced_paths(${paths}::text[]) AS paths`)
   return result.rows[0]?.paths?.filter(path => path !== null) ?? []
 }
 
@@ -159,7 +159,7 @@ interface DeleteTarget {
 
 function appTarget(appId: string): DeleteTarget {
   return {
-    begin: paths => sql`SELECT public.delta_gc_begin_delete(${appId}, ${sql.param(paths)}::text[], ${DELTA_GC_LEASE_MS}) AS paths`,
+    begin: paths => sql`SELECT public.delta_gc_begin_delete(${appId}, ${paths}::text[], ${DELTA_GC_LEASE_MS}) AS paths`,
     end: sql`SELECT public.delta_gc_end_delete(${appId})`,
     label: appId,
   }
@@ -167,7 +167,7 @@ function appTarget(appId: string): DeleteTarget {
 
 function orphanTarget(prefix: string): DeleteTarget {
   return {
-    begin: paths => sql`SELECT public.delta_gc_begin_orphan_delete(${prefix}, ${sql.param(paths)}::text[], ${DELTA_GC_LEASE_MS}) AS paths`,
+    begin: paths => sql`SELECT public.delta_gc_begin_orphan_delete(${prefix}, ${paths}::text[], ${DELTA_GC_LEASE_MS}) AS paths`,
     end: sql`SELECT public.delta_gc_end_orphan_delete(${prefix})`,
     label: prefix,
   }
@@ -216,7 +216,7 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   if (confirmed.length === allowed.length)
     await db.write(target.end)
   if (confirmed.length > 0)
-    await db.write(sql`SELECT public.delta_gc_confirm_deleted(${sql.param(confirmed)}::text[])`)
+    await db.write(sql`SELECT public.delta_gc_confirm_deleted(${confirmed}::text[])`)
   if (confirmed.length < allowed.length)
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc deletes left for the next pass', target: target.label, allowed: allowed.length, deleted: confirmed.length })
   return { deleted: confirmed.length, complete: confirmed.length === allowed.length && copyComplete }

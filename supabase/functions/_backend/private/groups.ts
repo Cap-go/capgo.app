@@ -1,13 +1,12 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { AuthInfo } from '../utils/hono.ts'
 import { sValidator } from '@hono/standard-validator'
-import { and, eq, sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import {
@@ -31,7 +30,7 @@ export const app = createHono('', version)
 
 app.use('*', useCors)
 app.use('*', middlewareAuth())
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 interface GroupRankPrincipal {
   principalType: 'user' | 'apikey'
@@ -56,7 +55,7 @@ function getGroupRankPrincipal(auth: AuthInfo): GroupRankPrincipal | null {
 }
 
 async function canManageGroupRank(
-  drizzle: DrizzleClient,
+  pgSession: PgSession,
   auth: AuthInfo,
   groupId: string,
 ): Promise<boolean> {
@@ -64,7 +63,7 @@ async function canManageGroupRank(
   if (!principal)
     return false
 
-  const result = await drizzle.execute<ReyloRows['canManageGroupRank']>(sql`
+  const result = await pgSession.execute<ReyloRows['canManageGroupRank']>(sql`
     SELECT public.principal_can_manage_group_rank(
       ${principal.principalType}::text,
       ${principal.principalId}::uuid,
@@ -77,7 +76,7 @@ async function canManageGroupRank(
 
 async function canManageGroupRoles(
   c: Parameters<typeof checkPermission>[0],
-  drizzle: DrizzleClient,
+  pgSession: PgSession,
   orgId: string,
 ): Promise<boolean> {
   const auth = c.get('auth')
@@ -89,47 +88,49 @@ async function canManageGroupRoles(
     c,
     'org.update_user_roles',
     { orgId },
-    drizzle,
+    pgSession,
     auth.userId,
     auth.apikey?.key ?? c.get('capgkey') ?? null,
   )
 }
 
-type GroupRecord = typeof schema.groups.$inferSelect
+type GroupRecord = ReyloRows['groups.group2']
 
 async function loadGroupLockOrgId(
-  drizzle: DrizzleClient,
+  pgSession: PgSession,
   groupId: string,
 ): Promise<string | null> {
-  const [group] = await drizzle
-    .select({ orgId: schema.groups.org_id })
-    .from(schema.groups)
-    .where(eq(schema.groups.id, groupId))
-    .limit(1)
+  const [group] = await pgSession.execute<ReyloRows['loadGroupLockOrgId.group']>(sql`
+    SELECT groups.org_id AS "orgId"
+    FROM public.groups
+    WHERE groups.id = ${groupId}
+    LIMIT 1
+  `).then(result => result.rows)
 
   return group?.orgId ?? null
 }
 
 async function withLockedGroup<T>(
-  drizzle: DrizzleClient,
+  pgSession: PgSession,
   groupId: string,
-  operation: (txDrizzle: DrizzleClient, group: GroupRecord) => Promise<T>,
+  operation: (txPgSession: PgSession, group: GroupRecord) => Promise<T>,
 ): Promise<T | null> {
-  const lockOrgId = await loadGroupLockOrgId(drizzle, groupId)
+  const lockOrgId = await loadGroupLockOrgId(pgSession, groupId)
   if (!lockOrgId)
     return null
 
-  return await drizzle.transaction(async (tx) => {
-    const txDrizzle = tx as unknown as DrizzleClient
-    await lockRbacOrgs(txDrizzle, [lockOrgId])
-    const [group] = await txDrizzle
-      .select()
-      .from(schema.groups)
-      .where(eq(schema.groups.id, groupId))
-      .limit(1)
+  return await pgSession.transaction(async (tx) => {
+    const txPgSession = tx as unknown as PgSession
+    await lockRbacOrgs(txPgSession, [lockOrgId])
+    const [group] = await txPgSession.execute<ReyloRows['withLockedGroup.group']>(sql`
+      SELECT id, org_id, name, description, is_system, created_by, created_at
+      FROM public.groups
+      WHERE groups.id = ${groupId}
+      LIMIT 1
+    `).then(result => result.rows)
     if (!group)
       return null
-    return await operation(txDrizzle, group)
+    return await operation(txPgSession, group)
   })
 }
 
@@ -167,20 +168,19 @@ app.get('/:org_id', sValidator('param', orgIdParamSchema, invalidOrgIdHook), asy
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     // Fetch groups
-    const groups = await drizzle
-      .select({
-        id: schema.groups.id,
-        name: schema.groups.name,
-        description: schema.groups.description,
-        is_system: schema.groups.is_system,
-        created_at: schema.groups.created_at,
-      })
-      .from(schema.groups)
-      .where(eq(schema.groups.org_id, orgId))
-      .orderBy(schema.groups.name)
+    const groups = await pgSession.execute<ReyloRows['groups.groups']>(sql`
+      SELECT groups.id,
+             groups.name,
+             groups.description,
+             groups.is_system,
+             groups.created_at
+      FROM public.groups
+      WHERE groups.org_id = ${orgId}
+      ORDER BY groups.name
+    `).then(result => result.rows)
 
     return c.json(groups)
   }
@@ -226,19 +226,14 @@ app.post(
     let pgClient
     try {
       pgClient = await getPgClient(c)
-      const drizzle = getDrizzleClient(pgClient)
+      const pgSession = getPgExecutor(pgClient)
 
       // Create the group
-      const [group] = await drizzle
-        .insert(schema.groups)
-        .values({
-          org_id: orgId,
-          name,
-          description: description || null,
-          created_by: userId,
-          is_system: false,
-        })
-        .returning()
+      const [group] = await pgSession.execute<ReyloRows['groups.group']>(sql`
+        INSERT INTO public.groups (org_id, name, description, created_by, is_system)
+        VALUES (${orgId}, ${name}, ${description || null}, ${userId}, false)
+        RETURNING id, org_id, name, description, is_system, created_by, created_at
+      `).then(result => result.rows)
 
       return c.json(group)
     }
@@ -275,17 +270,17 @@ app.put(
     let pgClient
     try {
       pgClient = await getPgClient(c)
-      const drizzle = getDrizzleClient(pgClient)
-      const result = await withLockedGroup(drizzle, groupId, async (txDrizzle, group) => {
+      const pgSession = getPgExecutor(pgClient)
+      const result = await withLockedGroup(pgSession, groupId, async (txPgSession, group) => {
         if (group.is_system) {
           return { ok: false as const, response: c.json({ error: 'Cannot modify system group' }, 403) }
         }
 
-        if (!(await canManageGroupRoles(c, txDrizzle, group.org_id))) {
+        if (!(await canManageGroupRoles(c, txPgSession, group.org_id))) {
           return { ok: false as const, response: c.json({ error: 'Forbidden - Admin rights required' }, 403) }
         }
 
-        if (!(await canManageGroupRank(txDrizzle, auth, groupId))) {
+        if (!(await canManageGroupRank(txPgSession, auth, groupId))) {
           return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
         }
 
@@ -295,14 +290,12 @@ app.put(
         }
 
         const { name, description } = bodyResult.data
-        const [updated] = await txDrizzle
-          .update(schema.groups)
-          .set({
-            name: name || group.name,
-            description: description !== undefined ? description : group.description,
-          })
-          .where(eq(schema.groups.id, groupId))
-          .returning()
+        const [updated] = await txPgSession.execute<ReyloRows['groups.updated']>(sql`
+          UPDATE public.groups
+          SET name = ${name || group.name}, description = ${description !== undefined ? description : group.description}
+          WHERE groups.id = ${groupId}
+          RETURNING id, org_id, name, description, is_system, created_by, created_at
+        `).then(result => result.rows)
 
         return { ok: true as const, data: updated }
       })
@@ -346,32 +339,29 @@ app.delete('/:group_id', sValidator('param', groupIdParamSchema, invalidGroupIdH
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
-    const result = await withLockedGroup(drizzle, groupId, async (txDrizzle, group) => {
+    const pgSession = getPgExecutor(pgClient)
+    const result = await withLockedGroup(pgSession, groupId, async (txPgSession, group) => {
       if (group.is_system) {
         return { ok: false as const, response: c.json({ error: 'Cannot delete system group' }, 403) }
       }
 
-      if (!(await canManageGroupRoles(c, txDrizzle, group.org_id))) {
+      if (!(await canManageGroupRoles(c, txPgSession, group.org_id))) {
         return { ok: false as const, response: c.json({ error: 'Forbidden - Admin rights required' }, 403) }
       }
 
-      if (!(await canManageGroupRank(txDrizzle, auth, groupId))) {
+      if (!(await canManageGroupRank(txPgSession, auth, groupId))) {
         return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
       }
 
-      await txDrizzle
-        .delete(schema.role_bindings)
-        .where(
-          and(
-            eq(schema.role_bindings.principal_type, 'group'),
-            eq(schema.role_bindings.principal_id, groupId),
-          ),
-        )
+      await txPgSession.execute(sql`
+        DELETE FROM public.role_bindings
+        WHERE (role_bindings.principal_type = 'group' AND role_bindings.principal_id = ${groupId})
+      `)
 
-      await txDrizzle
-        .delete(schema.groups)
-        .where(eq(schema.groups.id, groupId))
+      await txPgSession.execute(sql`
+        DELETE FROM public.groups
+        WHERE groups.id = ${groupId}
+      `)
 
       return { ok: true as const }
     })
@@ -416,49 +406,45 @@ app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGro
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     // Fetch the group and verify access
-    const [group] = await drizzle
-      .select()
-      .from(schema.groups)
-      .where(eq(schema.groups.id, groupId))
-      .limit(1)
+    const [group] = await pgSession.execute<ReyloRows['groups.group2']>(sql`
+      SELECT id, org_id, name, description, is_system, created_by, created_at
+      FROM public.groups
+      WHERE groups.id = ${groupId}
+      LIMIT 1
+    `).then(result => result.rows)
 
     if (!group) {
       return c.json({ error: 'Group not found' }, 404)
     }
     const isDirectMember = auth.authType === 'jwt'
-      && await drizzle
-        .select({ userId: schema.group_members.user_id })
-        .from(schema.group_members)
-        .where(
-          and(
-            eq(schema.group_members.group_id, groupId),
-            eq(schema.group_members.user_id, auth.userId),
-          ),
-        )
-        .limit(1)
+      && await pgSession.execute<ReyloRows['groups.isDirectMember']>(sql`
+        SELECT group_members.user_id AS "userId"
+        FROM public.group_members
+        WHERE (group_members.group_id = ${groupId} AND group_members.user_id = ${auth.userId})
+        LIMIT 1
+      `).then(result => result.rows)
         .then(rows => rows.length > 0)
 
     if (!isDirectMember) {
       const canManageGroup = await checkPermission(c, 'org.update_user_roles', { orgId: group.org_id })
-      if (!canManageGroup || !(await canManageGroupRank(drizzle, auth, groupId))) {
+      if (!canManageGroup || !(await canManageGroupRank(pgSession, auth, groupId))) {
         throw quickError(403, 'forbidden', 'Forbidden')
       }
     }
 
     // Fetch members with details
-    const members = await drizzle
-      .select({
-        user_id: schema.group_members.user_id,
-        email: schema.users.email,
-        added_at: schema.group_members.added_at,
-      })
-      .from(schema.group_members)
-      .innerJoin(schema.users, eq(schema.group_members.user_id, schema.users.id))
-      .where(eq(schema.group_members.group_id, groupId))
-      .orderBy(schema.users.email)
+    const members = await pgSession.execute<ReyloRows['groups.members']>(sql`
+      SELECT group_members.user_id,
+             users.email,
+             group_members.added_at
+      FROM public.group_members
+      INNER JOIN public.users ON group_members.user_id = users.id
+      WHERE group_members.group_id = ${groupId}
+      ORDER BY users.email
+    `).then(result => result.rows)
 
     return c.json(members)
   }
@@ -498,9 +484,9 @@ app.post(
     let targetUserId: string | undefined
     try {
       pgClient = await getPgClient(c)
-      const drizzle = getDrizzleClient(pgClient)
-      const result = await withLockedGroup(drizzle, groupId, async (txDrizzle, group) => {
-        if (!(await canManageGroupRoles(c, txDrizzle, group.org_id))) {
+      const pgSession = getPgExecutor(pgClient)
+      const result = await withLockedGroup(pgSession, groupId, async (txPgSession, group) => {
+        if (!(await canManageGroupRoles(c, txPgSession, group.org_id))) {
           return { ok: false as const, response: c.json({ error: 'Forbidden - Admin rights required' }, 403) }
         }
 
@@ -510,36 +496,27 @@ app.post(
         }
 
         targetUserId = bodyResult.data.user_id
-        const targetRbacAccess = await txDrizzle
-          .select({ id: schema.role_bindings.id })
-          .from(schema.role_bindings)
-          .where(
-            and(
-              eq(schema.role_bindings.principal_type, 'user'),
-              eq(schema.role_bindings.principal_id, targetUserId),
-              eq(schema.role_bindings.org_id, group.org_id),
-              sql`(${schema.role_bindings.expires_at} IS NULL OR ${schema.role_bindings.expires_at} > now())`,
-            ),
-          )
-          .limit(1)
+        const targetRbacAccess = await txPgSession.execute<ReyloRows['groups.targetRbacAccess']>(sql`
+          SELECT role_bindings.id
+          FROM public.role_bindings
+          WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${targetUserId} AND role_bindings.org_id = ${group.org_id} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
+          LIMIT 1
+        `).then(result => result.rows)
 
         if (!targetRbacAccess.length) {
           return { ok: false as const, response: c.json({ error: 'User is not a member of this org' }, 400) }
         }
 
-        if (!(await canManageGroupRank(txDrizzle, auth, groupId))) {
+        if (!(await canManageGroupRank(txPgSession, auth, groupId))) {
           return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
         }
 
-        const [member] = await txDrizzle
-          .insert(schema.group_members)
-          .values({
-            group_id: groupId,
-            user_id: targetUserId,
-            added_by: userId,
-          })
-          .onConflictDoNothing()
-          .returning()
+        const [member] = await txPgSession.execute<ReyloRows['groups.member']>(sql`
+          INSERT INTO public.group_members (group_id, user_id, added_by)
+          VALUES (${groupId}, ${targetUserId}, ${userId})
+          ON CONFLICT DO NOTHING
+          RETURNING group_id, user_id, added_by, added_at
+        `).then(result => result.rows)
 
         return { ok: true as const, data: member || { message: 'User already in group' } }
       })
@@ -584,24 +561,20 @@ app.delete('/:group_id/members/:user_id', sValidator('param', groupMemberParamSc
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
-    const result = await withLockedGroup(drizzle, groupId, async (txDrizzle, group) => {
-      if (!(await canManageGroupRoles(c, txDrizzle, group.org_id))) {
+    const pgSession = getPgExecutor(pgClient)
+    const result = await withLockedGroup(pgSession, groupId, async (txPgSession, group) => {
+      if (!(await canManageGroupRoles(c, txPgSession, group.org_id))) {
         return { ok: false as const, response: c.json({ error: 'Forbidden - Admin rights required' }, 403) }
       }
 
-      if (!(await canManageGroupRank(txDrizzle, auth, groupId))) {
+      if (!(await canManageGroupRank(txPgSession, auth, groupId))) {
         return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
       }
 
-      await txDrizzle
-        .delete(schema.group_members)
-        .where(
-          and(
-            eq(schema.group_members.group_id, groupId),
-            eq(schema.group_members.user_id, targetUserId),
-          ),
-        )
+      await txPgSession.execute(sql`
+        DELETE FROM public.group_members
+        WHERE (group_members.group_id = ${groupId} AND group_members.user_id = ${targetUserId})
+      `)
 
       return { ok: true as const }
     })

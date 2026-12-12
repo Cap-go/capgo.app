@@ -1,6 +1,7 @@
+import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bypassHyperdriveCache, freshQueryArgs, inFreshReads, withFreshReads } from '../supabase/functions/_backend/plugin_runtime/utils/hyperdriveFreshRead.ts'
-import { createLazyPgClient, getDrizzleClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { createLazyPgClient, getPgExecutor } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { getCachedAppOwner } from '../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
 
 /** SQL text each query reached the driver with (pg is mocked below). */
@@ -82,13 +83,13 @@ describe('edge cache refills', () => {
     sentQueries.length = 0
     const c = makeContext()
     const lazy = createLazyPgClient(c)
-    const db = getDrizzleClient(lazy.client, { logger: false })
+    const db = getPgExecutor(lazy.client, { logger: false })
     const load = async () => {
-      await db.execute('select 1 as refill')
+      await db.execute(sql`select 1 as refill`)
       return { owner_org: 'org-1', plan_valid: true }
     }
     await getCachedAppOwner(c, 'com.example.app', 'mau', load)
-    await db.execute('select 2 as live')
+    await db.execute(sql`select 2 as live`)
     await lazy.close()
 
     expect(sentQueries).toEqual([

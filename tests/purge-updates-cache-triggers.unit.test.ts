@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   pgQuery: vi.fn<(...args: unknown[]) => Promise<{ rows: unknown[], rowCount?: number }>>(async () => ({ rows: [], rowCount: 0 })),
   getPgClient: vi.fn(async () => ({ query: vi.fn() })),
   closeClient: vi.fn(),
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   shouldSkipVersionNotifications: vi.fn(async () => true),
   sendEventToTracking: vi.fn(),
 }))
@@ -22,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
-  getDrizzleClient: mocks.getDrizzleClient,
+  getPgExecutor: mocks.getPgExecutor,
   // Runs the body on the mocked client: tests see the same queries.
   withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))

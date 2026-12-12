@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { sendNotifToOrgMembers } from './org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { sendEventToTracking } from './tracking.ts'
 
 /** Bento event: the email template that explains why to leave CocoaPods lives in Bento. */
@@ -33,7 +33,7 @@ export async function notifyCocoaPodsDeprecation(c: Context, input: {
       trunk_read_only: COCOAPODS_TRUNK_READ_ONLY,
       ios_27_sdk_default: IOS_27_SDK_DEFAULT,
       migration_guide_url: MIGRATION_GUIDE_URL,
-    }, input.orgId, input.appId, REMINDER_CRON, getDrizzleClient(pgClient))
+    }, input.orgId, input.appId, REMINDER_CRON, getPgExecutor(pgClient))
     if (sent === true) {
       cloudlog({ requestId: c.get('requestId'), message: 'CocoaPods deprecation email sent', org_id: input.orgId, app_id: input.appId })
       await sendEventToTracking(c, {

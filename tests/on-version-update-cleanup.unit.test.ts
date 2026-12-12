@@ -6,8 +6,8 @@ const {
   closeClient,
   createStatsMeta,
   deleteObject,
-  drizzleTransaction,
-  getDrizzleClient,
+  pgTransaction,
+  getPgExecutor,
   getPgClient,
   manifestSelectWhere,
   moveObjectToTrash,
@@ -19,26 +19,24 @@ const {
   const manifestSelectWhere = vi.fn(async (): Promise<any[]> => [])
   // Every suite installs its SQL behavior through mockCleanupPg().
   const pgQuery = vi.fn(async (_sql: string, _params?: any[]): Promise<any> => ({ rows: [], rowCount: 0 }))
-  let dialectPromise: Promise<any> | undefined
-  const compileDrizzleQuery = async (query: any) => {
-    dialectPromise ??= import('drizzle-orm/pg-core').then(({ PgDialect }) => new PgDialect())
-    const dialect = await dialectPromise
-    return dialect.sqlToQuery(query)
+  const compilePgExecutorQuery = async (query: any) => {
+    const { compileSql } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts')
+    return compileSql(query)
   }
-  const drizzleExecute = async (query: any) => {
-    const { sql: queryText, params } = await compileDrizzleQuery(query)
+  const pgExecute = async (query: any) => {
+    const { sql: queryText, params } = await compilePgExecutorQuery(query)
     return pgQuery(queryText, params)
   }
-  const drizzleDelete = (_table: unknown) => ({
+  const pgDelete = (_table: unknown) => ({
     where: async (condition: any) => {
-      const { sql: whereSql, params } = await compileDrizzleQuery(condition)
+      const { sql: whereSql, params } = await compilePgExecutorQuery(condition)
       return pgQuery(`DELETE FROM public.manifest WHERE ${whereSql}`, params)
     },
   })
-  const drizzleTransaction = vi.fn(async (operation: (tx: { delete: typeof drizzleDelete, execute: typeof drizzleExecute }) => Promise<unknown>) => {
+  const pgTransaction = vi.fn(async (operation: (tx: { delete: typeof pgDelete, execute: typeof pgExecute }) => Promise<unknown>) => {
     callOrder.push('begin')
     try {
-      const result = await operation({ delete: drizzleDelete, execute: drizzleExecute })
+      const result = await operation({ delete: pgDelete, execute: pgExecute })
       callOrder.push('commit_entry')
       return result
     }
@@ -57,15 +55,15 @@ const {
     closeClient: vi.fn(),
     createStatsMeta: vi.fn(),
     deleteObject: vi.fn(),
-    drizzleTransaction,
-    getDrizzleClient: vi.fn(() => ({
+    pgTransaction,
+    getPgExecutor: vi.fn(() => ({
       select: vi.fn(() => ({
         from: vi.fn(() => ({
           where: manifestSelectWhere,
         })),
       })),
-      execute: drizzleExecute,
-      transaction: drizzleTransaction,
+      execute: pgExecute,
+      transaction: pgTransaction,
     })),
     getPgClient: vi.fn(async () => ({ query: pgQuery })),
     manifestSelectWhere,
@@ -99,7 +97,7 @@ vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient,
-  getDrizzleClient,
+  getPgExecutor,
   getPgClient,
   // Runs the body on the mocked client: tests see the same queries.
   withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
@@ -277,7 +275,7 @@ describe('deleted version storage boundaries', () => {
 describe('manifest finalization', () => {
   it('finalizes a deleted version in one transaction and one pool, making zero per-file R2 calls', async () => {
     await onVersionUpdateTestUtils.deleteManifest(createContext(), createVersion({ manifest_count: 5000 }))
-    expect(drizzleTransaction).toHaveBeenCalledTimes(1)
+    expect(pgTransaction).toHaveBeenCalledTimes(1)
     expect(callOrder.filter(value => value === 'finalize')).toHaveLength(1)
     expect(getPgClient).toHaveBeenCalledExactlyOnceWith(expect.anything(), false)
     expect(closeClient).toHaveBeenCalledTimes(1)

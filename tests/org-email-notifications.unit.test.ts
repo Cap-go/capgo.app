@@ -1,11 +1,11 @@
+import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import * as schema from '../supabase/functions/_backend/utils/postgres_schema.ts'
 
 const {
   claimNotifOrgOnceMock,
   closeClientMock,
   cloudlogMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
   hasNotifOrgClaimMock,
   isBentoConfiguredMock,
@@ -17,7 +17,7 @@ const {
   closeClientMock: vi.fn(),
   claimNotifOrgOnceMock: vi.fn(),
   cloudlogMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
   hasNotifOrgClaimMock: vi.fn(),
   isBentoConfiguredMock: vi.fn(),
@@ -53,7 +53,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
   return {
     ...actual,
     closeClient: closeClientMock,
-    getDrizzleClient: getDrizzleClientMock,
+    getPgExecutor: getPgExecutorMock,
     getPgClient: getPgClientMock,
     logPgError: logPgErrorMock,
   }
@@ -75,7 +75,7 @@ function createContext() {
   } as any
 }
 
-function createDrizzleStub(options?: {
+function createPgStub(options?: {
   adminUsers?: { id: string, email: string, email_preferences?: Record<string, boolean> }[]
   failTables?: string[]
   kind?: string
@@ -87,34 +87,34 @@ function createDrizzleStub(options?: {
   const managementEmail = options?.managementEmail ?? 'billing@example.com'
 
   const getRowsForTable = (table: any): any[] => {
-    if (table === schema.orgs && failTables.has('orgs'))
+    if (table === 'orgs' && failTables.has('orgs'))
       throw new Error('orgs lookup failed')
-    if (table === schema.org_users && failTables.has('org_users'))
+    if (table === 'org_users' && failTables.has('org_users'))
       throw new Error('org_users lookup failed')
-    if (table === schema.role_bindings && failTables.has('role_bindings'))
+    if (table === 'role_bindings' && failTables.has('role_bindings'))
       throw new Error('role_bindings lookup failed')
-    if (table === schema.group_members && failTables.has('group_members'))
+    if (table === 'group_members' && failTables.has('group_members'))
       throw new Error('group_members lookup failed')
-    if (table === schema.users && failTables.has('users'))
+    if (table === 'users' && failTables.has('users'))
       throw new Error('users lookup failed')
 
-    if (table === schema.orgs) {
+    if (table === 'orgs') {
       return [{ management_email: managementEmail, email_preferences: { onboarding: true } }]
     }
-    if (table === schema.org_users) {
+    if (table === 'org_users') {
       return adminUsers.map(user => ({ user_id: user.id }))
     }
     if (
-      table === schema.role_bindings
+      table === 'role_bindings'
     ) {
       return adminUsers.map(user => ({ principal_id: user.id, expires_at: null }))
     }
     if (
-      table === schema.group_members
+      table === 'group_members'
     ) {
       return []
     }
-    if (table === schema.users) {
+    if (table === 'users') {
       return adminUsers.map(user => ({
         id: user.id,
         email: user.email,
@@ -127,30 +127,11 @@ function createDrizzleStub(options?: {
 
   return {
     kind,
-    select() {
-      const query = {
-        currentTable: undefined as any,
-        from(table: any) {
-          this.currentTable = table
-          return this
-        },
-        innerJoin() {
-          return this
-        },
-        where() {
-          return this
-        },
-        limit(limitCount: number) {
-          const rows = getRowsForTable(this.currentTable)
-          return Promise.resolve(rows.slice(0, limitCount))
-        },
-        then(resolve: (value: unknown[]) => unknown, reject?: (reason: unknown) => unknown) {
-          const rows = getRowsForTable(this.currentTable)
-          return Promise.resolve(rows).then(resolve, reject)
-        },
-      }
-
-      return query
+    async execute(query: SQL) {
+      const table = /FROM public\.(\w+)/i.exec(compileSql(query).sql)?.[1]
+      if (!table)
+        throw new Error('Unexpected query')
+      return { rows: getRowsForTable(table) }
     },
   } as any
 }
@@ -228,26 +209,26 @@ describe('sendNotifToOrgMembersOnce', () => {
     isBentoConfiguredMock.mockReturnValue(true)
     hasNotifOrgClaimMock.mockResolvedValue(false)
     getPgClientMock.mockReturnValue({ id: 'owned-pg-client' } as any)
-    getDrizzleClientMock.mockReturnValue(createDrizzleStub({
+    getPgExecutorMock.mockReturnValue(createPgStub({
       adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
       kind: 'write-client',
     }))
   })
 
   it('closes its owned primary reader when recipient lookup returns no organization', async () => {
-    getDrizzleClientMock.mockReturnValue(createDrizzleStub({ failTables: ['orgs'] }))
+    getPgExecutorMock.mockReturnValue(createPgStub({ failTables: ['orgs'] }))
     await expect(sendEmailToOrgMembers(createContext(), 'user:need_onboarding', 'onboarding', {}, 'test-org')).resolves.toBe(0)
     expect(closeClientMock).toHaveBeenCalledWith(expect.anything(), { id: 'owned-pg-client' })
   })
 
   it('leaves an injected notification reader owned by its caller', async () => {
-    await sendEmailToOrgMembers(createContext(), 'user:need_onboarding', 'onboarding', {}, 'test-org', createDrizzleStub({ failTables: ['orgs'] }))
+    await sendEmailToOrgMembers(createContext(), 'user:need_onboarding', 'onboarding', {}, 'test-org', createPgStub({ failTables: ['orgs'] }))
     expect(getPgClientMock).not.toHaveBeenCalled()
     expect(closeClientMock).not.toHaveBeenCalled()
   })
 
   it.each(['orgs', 'role_bindings', 'users'])('strict report preparation rejects a failed %s lookup before any send', async (table) => {
-    getDrizzleClientMock.mockReturnValue(createDrizzleStub({
+    getPgExecutorMock.mockReturnValue(createPgStub({
       adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
       failTables: [table],
     }))
@@ -263,7 +244,7 @@ describe('sendNotifToOrgMembersOnce', () => {
   })
 
   it('prepares 24h report recipients without sending and respects their preferences', async () => {
-    getDrizzleClientMock.mockReturnValue(createDrizzleStub({
+    getPgExecutorMock.mockReturnValue(createPgStub({
       managementEmail: '',
       adminUsers: [
         { id: 'admin-1', email: 'enabled@example.com', email_preferences: { deploy_stats_24h: true } },
@@ -306,7 +287,7 @@ describe('sendNotifToOrgMembersOnce', () => {
   })
 
   it('keeps org lookup failures retryable instead of reporting a missing org', async () => {
-    getDrizzleClientMock.mockReturnValue(createDrizzleStub({ failTables: ['orgs'], kind: 'write-client' }))
+    getPgExecutorMock.mockReturnValue(createPgStub({ failTables: ['orgs'], kind: 'write-client' }))
 
     await expect(sendDowngradeOnceWithResult({})).resolves.toBe('failed')
     expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
@@ -316,7 +297,7 @@ describe('sendNotifToOrgMembersOnce', () => {
     hasNotifOrgClaimMock
       .mockResolvedValueOnce(false)
       .mockResolvedValue(true)
-    const send = () => sendDowngradeOnceWithResult(createDrizzleStub())
+    const send = () => sendDowngradeOnceWithResult(createPgStub())
 
     claimNotifOrgOnceMock.mockResolvedValue('failed')
     await expect(send()).resolves.toBe('failed')
@@ -350,7 +331,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       .mockResolvedValue(true)
     claimNotifOrgOnceMock.mockResolvedValue(true)
 
-    const sent = await sendOnboardingOnce(createDrizzleStub())
+    const sent = await sendOnboardingOnce(createPgStub())
 
     expect(sent).toBe(true)
     expect(sendNotifOrgOnceMock).not.toHaveBeenCalled()
@@ -377,7 +358,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       .mockResolvedValue(true)
     claimNotifOrgOnceMock.mockResolvedValue(false)
 
-    const sent = await sendOnboardingOnce(createDrizzleStub())
+    const sent = await sendOnboardingOnce(createPgStub())
 
     expect(sent).toBe(false)
     expect(sendNotifOrgOnceMock).not.toHaveBeenCalled()
@@ -398,7 +379,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(false)
 
-    const sent = await sendOnboardingOnce(createDrizzleStub({
+    const sent = await sendOnboardingOnce(createPgStub({
       adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
     }))
 
@@ -410,7 +391,7 @@ describe('sendNotifToOrgMembersOnce', () => {
   it('does not write the org-level claim when recipient cleanup fails', async () => {
     sendNotifOrgOnceMock.mockResolvedValue({ sent: false, cleanupFailed: true })
 
-    const sent = await sendOnboardingOnce(createDrizzleStub())
+    const sent = await sendOnboardingOnce(createPgStub())
 
     expect(sent).toBe(false)
     expect(hasNotifOrgClaimMock).toHaveBeenCalledTimes(3)
@@ -422,16 +403,16 @@ describe('sendNotifToOrgMembersOnce', () => {
   })
 
   it('reads one-time recipients from the primary client before finalizing the org claim', async () => {
-    const primaryClient = createDrizzleStub({
+    const primaryClient = createPgStub({
       adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
       managementEmail: '',
       kind: 'write-client',
     })
-    getDrizzleClientMock.mockReturnValue(primaryClient)
+    getPgExecutorMock.mockReturnValue(primaryClient)
     claimNotifOrgOnceMock.mockResolvedValue(true)
     sendNotifOrgOnceMock.mockResolvedValue({ sent: true, cleanupFailed: false })
 
-    const sent = await sendOnboardingOnce(createDrizzleStub())
+    const sent = await sendOnboardingOnce(createPgStub())
 
     expect(sent).toBe(true)
     expect(sendNotifOrgOnceMock).toHaveBeenCalledTimes(1)
@@ -456,14 +437,14 @@ describe('sendNotifToOrgMembersOnce', () => {
   })
 
   it('fails closed when recipient discovery is incomplete on the one-time path', async () => {
-    const primaryClient = createDrizzleStub({
+    const primaryClient = createPgStub({
       adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
       failTables: ['role_bindings'],
       kind: 'write-client',
     })
-    getDrizzleClientMock.mockReturnValue(primaryClient)
+    getPgExecutorMock.mockReturnValue(primaryClient)
 
-    const sent = await sendOnboardingOnce(createDrizzleStub())
+    const sent = await sendOnboardingOnce(createPgStub())
 
     expect(sent).toBe(false)
     expect(sendNotifOrgOnceMock).not.toHaveBeenCalled()
@@ -479,7 +460,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       sendNotifOrgOnceMock.mockResolvedValue({ sent: true, cleanupFailed: false })
       claimNotifOrgOnceMock.mockResolvedValue(true)
 
-      await expect(sendRetentionOnceWithResult(createDrizzleStub())).resolves.toBe('sent')
+      await expect(sendRetentionOnceWithResult(createPgStub())).resolves.toBe('sent')
 
       expect(sendNotifOrgOnceMock).toHaveBeenCalledTimes(2)
       for (const call of sendNotifOrgOnceMock.mock.calls)
@@ -502,7 +483,7 @@ describe('sendNotifToOrgMembersOnce', () => {
         return !uniqId.endsWith(':delivered')
       })
 
-      await expect(sendRetentionOnceWithResult(createDrizzleStub())).resolves.toBe('already_claimed')
+      await expect(sendRetentionOnceWithResult(createPgStub())).resolves.toBe('already_claimed')
 
       expect(sendNotifOrgOnceMock).not.toHaveBeenCalled()
       expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
@@ -513,7 +494,7 @@ describe('sendNotifToOrgMembersOnce', () => {
         uniqId !== 'retention:app_deletion_warning:2026-01-01T00:00:00Z')
       claimNotifOrgOnceMock.mockResolvedValue(true)
 
-      await expect(sendRetentionOnceWithResult(createDrizzleStub())).resolves.toBe('sent')
+      await expect(sendRetentionOnceWithResult(createPgStub())).resolves.toBe('sent')
 
       expect(sendNotifOrgOnceMock).not.toHaveBeenCalled()
       expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
@@ -532,15 +513,15 @@ describe('sendNotifToOrgMembersOnce', () => {
         return uniqId.endsWith(':delivered') ? null : true
       })
 
-      await expect(sendRetentionOnceWithResult(createDrizzleStub())).resolves.toBe('failed')
+      await expect(sendRetentionOnceWithResult(createPgStub())).resolves.toBe('failed')
       expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
     })
 
     it('claims a distinct no-recipient id so it never reads as a delivered warning', async () => {
-      getDrizzleClientMock.mockReturnValue(createDrizzleStub({ managementEmail: '', kind: 'write-client' }))
+      getPgExecutorMock.mockReturnValue(createPgStub({ managementEmail: '', kind: 'write-client' }))
       claimNotifOrgOnceMock.mockResolvedValue(true)
 
-      await expect(sendRetentionOnceWithResult(createDrizzleStub())).resolves.toBe('no_recipients')
+      await expect(sendRetentionOnceWithResult(createPgStub())).resolves.toBe('no_recipients')
 
       expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
         expect.anything(),

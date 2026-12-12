@@ -391,7 +391,7 @@ indexed parent that provides the app or org scope.
   (`src/services/consoleClient.ts`). Its `from`/`rpc`, storage, realtime and
   `functions.invoke` calls go to `/private/console/*`
   (`supabase/functions/_backend/private/console_data.ts`). Table and RPC calls
-  are compiled to SQL and run through Drizzle on the primary database as the
+  are compiled to SQL and run through node-postgres on the primary database as the
   caller's Postgres role with `row_security` on, so RLS still applies.
   Authenticated queries set the verified JWT claims. The pre-login
   `is_not_deleted` probe runs as `anon` with no claims.

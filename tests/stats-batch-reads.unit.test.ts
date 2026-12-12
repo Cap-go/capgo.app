@@ -12,10 +12,10 @@ const REPLICA_CLIENT = { kind: 'replica' }
 const getPgClientMock = vi.fn(async (_c: unknown, readOnly = false) => (
   readOnly ? REPLICA_CLIENT : PRIMARY_CLIENT
 ))
-const getDrizzleClientMock = vi.fn((client: { kind: string }) => client)
-const getAppOwnerPostgresMock = vi.fn(async (_c: unknown, _appId: string, drizzleClient: { kind: string }) => {
+const getPgExecutorMock = vi.fn((client: { kind: string }) => client)
+const getAppOwnerPostgresMock = vi.fn(async (_c: unknown, _appId: string, pgDb: { kind: string }) => {
   // The plugin path reads the replica only.
-  if (drizzleClient?.kind === 'replica') {
+  if (pgDb?.kind === 'replica') {
     return {
       allow_device_custom_id: true,
       block_provider_infra_requests: false,
@@ -73,7 +73,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts', 
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getEffectiveDeviceChannelNamePostgres: getEffectiveDeviceChannelNamePostgresMock,
   getPgClient: getPgClientMock,
   getReadReplicaBinding: vi.fn(() => null),

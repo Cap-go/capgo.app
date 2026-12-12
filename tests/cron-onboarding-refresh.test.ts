@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { sql } from 'drizzle-orm'
+import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { afterAll, describe, expect, it } from 'vitest'
 import { refreshAppOnboardingBatch } from '../supabase/functions/_backend/utils/app_onboarding_refresh.ts'
-import { getDrizzleClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { getPostgresClient } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())
@@ -136,7 +136,7 @@ describe('backend onboarding refresh', () => {
       released = true
       const queuedAt = new Date(Date.now() - 60000).toISOString()
       await pool.query('DELETE FROM public.app_onboarding WHERE app_id=ANY($1::varchar[])', [item.ids])
-      expect(await refreshAppOnboardingBatch(getDrizzleClient(pool), { appIds: item.ids, queuedAt })).toBe(2)
+      expect(await refreshAppOnboardingBatch(getPgExecutor(pool), { appIds: item.ids, queuedAt })).toBe(2)
       const row = (await pool.query('SELECT onboarding FROM public.apps WHERE app_id=$1', [appId])).rows[0].onboarding
       expect(row.setup).toEqual(onboarding.setup)
       expect(row.getting_started_dismissed_at).toBe(onboarding.getting_started_dismissed_at)
@@ -161,7 +161,7 @@ describe('backend onboarding refresh', () => {
       expect(refreshState.refreshed_at).toBeTruthy()
       const empty = (await pool.query('SELECT onboarding FROM public.apps WHERE app_id=$1', [emptyApp])).rows[0].onboarding
       expect(empty.features.ota.stage).toBe('no_device')
-      expect(await refreshAppOnboardingBatch(getDrizzleClient(pool), { appIds: item.ids, queuedAt })).toBe(0)
+      expect(await refreshAppOnboardingBatch(getPgExecutor(pool), { appIds: item.ids, queuedAt })).toBe(0)
     }
     finally {
       if (!released)
@@ -186,7 +186,7 @@ describe('backend onboarding refresh', () => {
       )
     }
     try {
-      const database = getDrizzleClient(pool)
+      const database = getPgExecutor(pool)
       const refreshWithAppUpdateCount = async (queuedAt: string) => {
         let appUpdates = 0
         const measuredDatabase: Pick<typeof database, 'transaction'> = {
@@ -252,7 +252,7 @@ describe('backend onboarding refresh', () => {
     try {
       const before = (await pool.query('SELECT onboarding FROM public.apps WHERE app_id=$1', [item.ids[0]])).rows[0].onboarding
       await pool.query('DELETE FROM public.app_onboarding WHERE app_id=$1', [item.ids[0]])
-      const database = getDrizzleClient(pool)
+      const database = getPgExecutor(pool)
       const failingDatabase: Pick<typeof database, 'transaction'> = {
         transaction: (operation, config) => database.transaction(async (tx) => {
           const result = await operation(tx)

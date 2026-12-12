@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { BRES, createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_jwt.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJson, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
 import { requireEnterprisePlan } from '../../utils/plan-gating.ts'
 import { checkPermission } from '../../utils/rbac.ts'
@@ -154,10 +154,10 @@ async function isOrgSuperAdmin(c: Context<MiddlewareKeyVariables>, orgId: string
     return false
   const pgPool = await getPgClient(c)
   try {
-    const drizzle = getDrizzleClient(pgPool)
+    const pgSession = getPgExecutor(pgPool)
     const callerRank = auth.authType === 'apikey'
-      ? await getCallerMaxPriorityRank(drizzle, 'apikey', auth.apikey!.rbac_id!, orgId)
-      : await getCallerMaxPriorityRank(drizzle, 'jwt', auth.userId, orgId)
+      ? await getCallerMaxPriorityRank(pgSession, 'apikey', auth.apikey!.rbac_id!, orgId)
+      : await getCallerMaxPriorityRank(pgSession, 'jwt', auth.userId, orgId)
     const { rows } = await pgPool.query<ReyloRows['isOrgSuperAdmin']>(
       'select priority_rank from public.roles where name = public.rbac_role_org_super_admin() and scope_type = public.rbac_scope_org()',
     )

@@ -9,7 +9,7 @@ import { buildChannelInsertOrExistingSql, ChannelAlreadyExistsError, resolveChan
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
 import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import type { PgClient } from '../../utils/pg.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { queryJson, queryJsonOne, setRequestApikeyHeader } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { updateOrCreateChannel } from '../../utils/supabase.ts'
@@ -166,7 +166,7 @@ function resolveVersion(c: Context, pg: PgClient, appID: string, version: string
     : findVersion(c, pg, appID, version, ownerOrg)
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 const channelInsertColumns = [
   'owner_org',
@@ -302,12 +302,12 @@ async function createAndPromoteChannelInTransaction(
     transactionStarted = true
     await setRequestApikeyHeader(dbClient, effectiveApikey)
 
-    const drizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+    const pgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
     const canCreateChannel = await checkPermissionPg(
       c,
       'app.create_channel',
       { appId: channel.app_id },
-      drizzle,
+      pgSession,
       apikey.user_id,
       effectiveApikey,
     )

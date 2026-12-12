@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
-import { sql } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/node-postgres'
+import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { pgExecutor } from '../supabase/functions/_backend/plugin_runtime/utils/pg_executor.ts'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildManifestSizeLookupQuery, normalizeManifestSizeFiles } from '../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts'
@@ -152,7 +152,7 @@ describe('delta storage v2 compatibility view', () => {
   })
 
   it('serves a version\'s files only once every delta_files row is visible', async () => {
-    const database = drizzle({ client: pool })
+    const database = pgExecutor(pool)
     const versionId = await insertVersion(pool)
     await insertLegacyRows(versionId, ['b.js', 'a.js'])
     const read = async () => {
@@ -722,7 +722,7 @@ describe('delta storage v2 compacted rows', () => {
       expect(sessions.rows[0].path_session_id !== null).toBe(sessionsEnabled)
       expect(sessions.rows[0].path_session === null).toBe(sessionsEnabled)
 
-      const database = drizzle({ client })
+      const database = pgExecutor(client)
       const rows = await database.execute<Record<string, unknown>>(versionManifestRowsSql(sql`${versionId}::bigint`))
       const json = await database.execute<{ entries: unknown }>(sql`SELECT ${versionManifestJsonSql(sql`${versionId}::bigint`)} AS entries`)
       expect(completeVersionManifest(rows.rows as never)).toEqual(entries)

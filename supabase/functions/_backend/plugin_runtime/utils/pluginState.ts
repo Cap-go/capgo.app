@@ -6,7 +6,7 @@ import type { PluginStateQueries } from './pluginStateRegistry.ts'
 import type { PluginStatePublication, PointerReadInfo } from './pluginStateStore.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { createLazyPgClient, getDrizzleClient } from './pg.ts'
+import { createLazyPgClient, getPgExecutor } from './pg.ts'
 import {
   evalAppById,
   evalAppOwner,
@@ -593,7 +593,7 @@ export function markPluginStateResponse(response: Response, value = 'kv') {
 }
 
 /**
- * Drizzle client for code served from the session: its queries are answered
+ * pg executor for code served from the session: its queries are answered
  * by the session (pluginStateRegistry.ts). The connection behind it only
  * opens if some query escaped the state: strict mode fails it, otherwise it
  * reads the replica and logs the escape.
@@ -604,9 +604,9 @@ export function createPluginStateDatabase(c: AnyContext, session: PluginStateSes
     forbidConnect: strict ? 'plugin state strict mode: a query escaped the KV state' : undefined,
     onConnect: () => cloudlog({ requestId: c.get('requestId'), message: 'plugin state query escaped to the database', app_id: session.appId }),
   })
-  const drizzle = getDrizzleClient(lazy.client, { logger: false })
-  bindPluginStateQueries(drizzle, session)
-  return { drizzle, lazy }
+  const pgSession = getPgExecutor(lazy.client, { logger: false })
+  bindPluginStateQueries(pgSession, session)
+  return { pgSession, lazy }
 }
 
 export class PluginStateSession implements PluginStateQueries {

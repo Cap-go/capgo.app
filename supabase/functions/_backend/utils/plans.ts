@@ -3,10 +3,10 @@ import type { Context } from 'hono'
 import type { SubscriptionSyncOutcome } from './stripe.ts'
 import type { PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { checkExpiringPaymentMethodForOrg } from './card_expiry_dunning.ts'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { sendNotifToOrgMembers, sendNotifToOrgMembersOnce } from './org_email_notifications.ts'
@@ -253,8 +253,8 @@ function terminalTimeIncluded(
 }
 
 /** Terminal seconds billed to the org in the cycle (ended sessions; see get_org_terminal_time_unit). */
-async function getOrgTerminalTimeUnit(c: Context, orgId: string, cycle: BillingCycleRange, drizzleClient: DrizzleClient): Promise<number> {
-  const rows = await executeJson<{ seconds: string | number | null }>(drizzleClient, sql`
+async function getOrgTerminalTimeUnit(c: Context, orgId: string, cycle: BillingCycleRange, pgDb: PgSession): Promise<number> {
+  const rows = await executeJson<{ seconds: string | number | null }>(pgDb, sql`
     SELECT public.get_org_terminal_time_unit(
       ${orgId}::uuid,
       ${cycle.subscription_anchor_start}::timestamptz,
@@ -269,9 +269,9 @@ async function getOrgTerminalTimeUnit(c: Context, orgId: string, cycle: BillingC
   return seconds
 }
 
-async function loadPlanByName(c: Context, planName: string | null | undefined, drizzleClient: DrizzleClient): Promise<Database['public']['Tables']['plans']['Row'] | null> {
+async function loadPlanByName(c: Context, planName: string | null | undefined, pgDb: PgSession): Promise<Database['public']['Tables']['plans']['Row'] | null> {
   try {
-    const plans = await executeJson<Database['public']['Tables']['plans']['Row']>(drizzleClient, sql`SELECT * FROM public.plans WHERE name = ${planName} LIMIT 2`)
+    const plans = await executeJson<Database['public']['Tables']['plans']['Row']>(pgDb, sql`SELECT * FROM public.plans WHERE name = ${planName} LIMIT 2`)
     if (plans.length === 1)
       return plans[0]
     cloudlogErr({ requestId: c.get('requestId'), message: 'currentPlanError', error: SINGLE_ROW_ERROR })
@@ -290,13 +290,13 @@ async function loadPlanByName(c: Context, planName: string | null | undefined, d
  * when the billing cycle or the plan is unknown: the caller then keeps the stored flag instead
  * of clearing it, and nothing is billed against a guessed cycle or a zero allowance.
  */
-async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInfo, 'has_usage_credits' | 'stripe_info'>, orgId: string, drizzleClient: DrizzleClient): Promise<boolean | null> {
-  const billingCycle = await getBillingCycleRange(c, orgId, drizzleClient)
+async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInfo, 'has_usage_credits' | 'stripe_info'>, orgId: string, pgDb: PgSession): Promise<boolean | null> {
+  const billingCycle = await getBillingCycleRange(c, orgId, pgDb)
   if (!billingCycle) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'applyTerminalTimeOverage skipped: billing cycle unavailable', orgId })
     return null
   }
-  const usage = await getOrgTerminalTimeUnit(c, orgId, billingCycle, drizzleClient)
+  const usage = await getOrgTerminalTimeUnit(c, orgId, billingCycle, pgDb)
   if (usage <= 0)
     return false
 
@@ -304,7 +304,7 @@ async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInf
   // A credit-only org has no allowance, except in the cycle its trial ended in.
   const trialCycle = creditOnlyMode && trialEndsInCycle(org.stripe_info, billingCycle)
   const noAllowance = creditOnlyMode && !trialCycle
-  const currentPlan = noAllowance ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId), drizzleClient)
+  const currentPlan = noAllowance ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId), pgDb)
   if (!noAllowance && !currentPlan) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'applyTerminalTimeOverage skipped: plan unavailable', orgId })
     return null
@@ -314,26 +314,26 @@ async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInf
   if (overage <= 0)
     return false
 
-  const creditResult = await applyCreditsForMetric(c, orgId, 'terminal_time', overage, currentPlan?.id, usage, limit, billingCycle, drizzleClient)
+  const creditResult = await applyCreditsForMetric(c, orgId, 'terminal_time', overage, currentPlan?.id, usage, limit, billingCycle, pgDb)
   return (creditResult?.overage_unpaid ?? overage) > 0
 }
 
 // Overage/credit application is keyed by billing_cycle_start/end, so it must
 // only ever use the SQL cycle (get_cycle_info_org). Never substitute a guessed
 // range here: a different key re-debits credits for the same period.
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 const SINGLE_ROW_ERROR = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
 
 /** Rows of `query` serialized like PostgREST (`to_json`): timestamps as ISO strings, bigint/numeric as numbers. */
-async function executeJson<T>(drizzleClient: Pick<DrizzleClient, 'execute'>, query: ReturnType<typeof sql>): Promise<T[]> {
-  const result = await drizzleClient.execute<{ row: T }>(sql`WITH q AS (${query}) SELECT pg_catalog.to_json(q.*) AS row FROM q`)
+async function executeJson<T>(pgDb: Pick<PgSession, 'execute'>, query: ReturnType<typeof sql>): Promise<T[]> {
+  const result = await pgDb.execute<{ row: T }>(sql`WITH q AS (${query}) SELECT pg_catalog.to_json(q.*) AS row FROM q`)
   return result.rows.map(r => r.row)
 }
 
-async function getBillingCycleRange(c: Context, orgId: string, drizzleClient: DrizzleClient): Promise<BillingCycleRange | null> {
+async function getBillingCycleRange(c: Context, orgId: string, pgDb: PgSession): Promise<BillingCycleRange | null> {
   try {
-    const rows = await executeJson<BillingCycleRange>(drizzleClient, sql`SELECT * FROM public.get_cycle_info_org(orgid => ${orgId}::uuid)`)
+    const rows = await executeJson<BillingCycleRange>(pgDb, sql`SELECT * FROM public.get_cycle_info_org(orgid => ${orgId}::uuid)`)
     if (rows.length !== 1) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'getBillingCycleRange error', orgId, error: SINGLE_ROW_ERROR })
       return null
@@ -365,7 +365,7 @@ async function applyCreditsForMetric(
   usage: number,
   limit: number | null | undefined,
   billingCycle: BillingCycleRange,
-  drizzleClient: DrizzleClient,
+  pgDb: PgSession,
 ): Promise<CreditApplicationResult | null> {
   if (overageAmount <= 0)
     return null
@@ -382,7 +382,7 @@ async function applyCreditsForMetric(
   try {
     // In a transaction: Hyperdrive can answer a bare SELECT of this writing
     // function from its query cache without running it.
-    const rows = await drizzleClient.transaction(tx => executeJson<{
+    const rows = await pgDb.transaction(tx => executeJson<{
       overage_amount: number | null
       credits_required: number | null
       credits_applied: number | null
@@ -492,7 +492,7 @@ async function userAbovePlan(c: Context, org: {
     created_at?: string | null
     subscription_anchor_end?: string | null
   } | null
-}, orgId: string, is_good_plan: boolean, drizzleClient: ReturnType<typeof getDrizzleClient>, forceCreditMode = false): Promise<UserAbovePlanResult> {
+}, orgId: string, is_good_plan: boolean, pgDb: ReturnType<typeof getPgExecutor>, forceCreditMode = false): Promise<UserAbovePlanResult> {
   const creditOnlyMode = forceCreditMode || isCreditOnlyBillingOrg(org)
   cloudlog({ requestId: c.get('requestId'), message: 'userAbovePlan', orgId, is_good_plan, creditOnlyMode })
   const hasActivePlan = hasActivePlanEntitlement(org)
@@ -502,9 +502,9 @@ async function userAbovePlan(c: Context, org: {
   }
 
   const currentPlanName = await getCurrentPlanNameOrg(c, orgId)
-  const currentPlan = await loadPlanByName(c, currentPlanName, drizzleClient)
+  const currentPlan = await loadPlanByName(c, currentPlanName, pgDb)
 
-  const billingCycle = await getBillingCycleRange(c, orgId, drizzleClient)
+  const billingCycle = await getBillingCycleRange(c, orgId, pgDb)
   const planId = currentPlan?.id
   // A credit-only org has no allowance, except in the cycle its trial ended in.
   const trialCycle = creditOnlyMode && trialEndsInCycle(org.stripe_info, billingCycle)
@@ -513,7 +513,7 @@ async function userAbovePlan(c: Context, org: {
   // Terminal usage is only known with the cycle, and its allowance only with the plan (a
   // credit-only org has none). Otherwise skip the metric and keep the stored flag.
   const terminalTimeKnown = billingCycle !== null && (noAllowance || currentPlan !== null)
-  const terminalTimeUsage = terminalTimeKnown && billingCycle ? await getOrgTerminalTimeUnit(c, orgId, billingCycle, drizzleClient) : 0
+  const terminalTimeUsage = terminalTimeKnown && billingCycle ? await getOrgTerminalTimeUnit(c, orgId, billingCycle, pgDb) : 0
 
   // Bandwidth is unlimited on every plan: it never creates an overage, debits
   // credits or sets bandwidth_exceeded.
@@ -555,7 +555,7 @@ async function userAbovePlan(c: Context, org: {
         cloudlogErr({ requestId: c.get('requestId'), message: 'userAbovePlan skipped overage: billing cycle unavailable', orgId, metric: metric.key, overage })
         throw new Error(`billing_cycle_unavailable for org ${orgId}`)
       }
-      const creditResult = await applyCreditsForMetric(c, orgId, metric.key, overage, planId, metric.usage, metric.limit, billingCycle, drizzleClient)
+      const creditResult = await applyCreditsForMetric(c, orgId, metric.key, overage, planId, metric.usage, metric.limit, billingCycle, pgDb)
       creditResults[metric.key] = creditResult
       const unpaid = creditResult?.overage_unpaid ?? overage
       exceededFlags[EXCEEDED_FLAG_BY_METRIC[metric.key]] = unpaid > 0
@@ -605,7 +605,7 @@ async function userAbovePlan(c: Context, org: {
     orgId,
     orgId,
     '0 0 * * 1',
-    drizzleClient,
+    pgDb,
     'admins_and_billing',
   )
   if (sent) {
@@ -626,7 +626,7 @@ function getConsolePlansUrl(c: Context, orgId: string) {
   return base ? `${base}/settings/organization/plans?oid=${encodeURIComponent(orgId)}` : null
 }
 
-async function userIsAtPlanUsage(c: Context, org: Pick<OrgWithCustomerInfo, 'stripe_info'>, orgId: string, percentUsage: PlanUsage, drizzleClient: ReturnType<typeof getDrizzleClient>) {
+async function userIsAtPlanUsage(c: Context, org: Pick<OrgWithCustomerInfo, 'stripe_info'>, orgId: string, percentUsage: PlanUsage, pgDb: ReturnType<typeof getPgExecutor>) {
   const alert = getPlanUsageAlert(percentUsage)
   if (!alert)
     return
@@ -639,7 +639,7 @@ async function userIsAtPlanUsage(c: Context, org: Pick<OrgWithCustomerInfo, 'str
     threshold: alert.threshold,
     plans_url: getConsolePlansUrl(c, orgId),
     ...getTrialEmailDetails(org.stripe_info),
-  }, orgId, orgId, '0 0 1 * *', drizzleClient, 'admins_and_billing')
+  }, orgId, orgId, '0 0 1 * *', pgDb, 'admins_and_billing')
   if (sent) {
     await sendEventToTracking(c, {
       channel: 'usage',
@@ -714,7 +714,7 @@ export async function calculatePlanStatusFresh(c: Context, orgId: string) {
 }
 
 // Handle notifications and events based on org status
-export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgId: string, is_good_plan: boolean, percentUsage: PlanUsage, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<PlanNotificationResult> {
+export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgId: string, is_good_plan: boolean, percentUsage: PlanUsage, pgDb: ReturnType<typeof getPgExecutor>): Promise<PlanNotificationResult> {
   const is_onboarded = await isOnboardedOrg(c, orgId)
   const is_onboarding_needed = await isOnboardingNeeded(c, orgId)
   // Paying orgs that only use native builds never upload a bundle, so they are never
@@ -725,12 +725,12 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
   let exceededFlags: PlanExceededFlags | null = null
 
   if (is_onboarded && isCreditOnlyBillingOrg(org)) {
-    const result = await userAbovePlan(c, org, orgId, is_good_plan, drizzleClient, true)
+    const result = await userAbovePlan(c, org, orgId, is_good_plan, pgDb, true)
     finalIsGoodPlan = !result.needsUpgrade
     exceededFlags = result.exceededFlags
   }
   else if (!is_good_plan && checksPlanUsage) {
-    const result = await userAbovePlan(c, org, orgId, is_good_plan, drizzleClient)
+    const result = await userAbovePlan(c, org, orgId, is_good_plan, pgDb)
     finalIsGoodPlan = !result.needsUpgrade
     exceededFlags = result.exceededFlags
   }
@@ -741,7 +741,7 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
       id: orgId,
       name: org.name ?? '',
       website: org.website ?? null,
-    }), orgId, orgId, drizzleClient)
+    }), orgId, orgId, pgDb)
     if (sent) {
       await sendEventToTracking(c, {
         channel: 'usage',
@@ -752,15 +752,15 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
     }
     // A paying build-only org gets both the onboarding nudge and its usage-threshold alerts.
     if (is_good_plan && checksPlanUsage)
-      await userIsAtPlanUsage(c, org, orgId, percentUsage, drizzleClient)
+      await userIsAtPlanUsage(c, org, orgId, percentUsage, pgDb)
   }
   else if (is_good_plan && checksPlanUsage) {
-    await userIsAtPlanUsage(c, org, orgId, percentUsage, drizzleClient)
+    await userIsAtPlanUsage(c, org, orgId, percentUsage, pgDb)
   }
 
   // userAbovePlan bills terminal overage with the other metrics. When it did not run, bill the
   // terminal minutes alone: they never change plan fit, so they must not depend on it.
-  const terminalTimeExceeded: boolean | null = exceededFlags ? false : await applyTerminalTimeOverage(c, org, orgId, drizzleClient)
+  const terminalTimeExceeded: boolean | null = exceededFlags ? false : await applyTerminalTimeOverage(c, org, orgId, pgDb)
 
   if (is_good_plan) {
     if (!(is_onboarded && isCreditOnlyBillingOrg(org)))
@@ -774,11 +774,11 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
   return exceededFlags || terminalTimeExceeded == null ? { exceededFlags, finalIsGoodPlan } : { exceededFlags, finalIsGoodPlan, standaloneTerminalExceeded: terminalTimeExceeded }
 }
 
-async function updateExceededFlags(customerId: string | null, flags: PlanExceededFlags, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {
+async function updateExceededFlags(customerId: string | null, flags: PlanExceededFlags, pgDb: ReturnType<typeof getPgExecutor>): Promise<void> {
   if (!customerId)
     return
 
-  await drizzleClient.execute(sql`
+  await pgDb.execute(sql`
     UPDATE public.stripe_info
     SET mau_exceeded = ${flags.mau_exceeded},
         storage_exceeded = ${flags.storage_exceeded},
@@ -802,7 +802,7 @@ export async function updatePlanStatus(
   result: PlanNotificationResult,
   isAbovePlan: boolean,
   percentUsage: PlanUsage,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   billingGuard?: PlanBillingGuard,
 ): Promise<void> {
   if (!org.customer_id)
@@ -811,7 +811,7 @@ export async function updatePlanStatus(
   const normalizedUsage = normalizePlanUsage(percentUsage)
   const planUsage = Math.round(normalizedUsage.total_percent)
   if (!result.exceededFlags) {
-    await drizzleClient.execute(sql`
+    await pgDb.execute(sql`
       UPDATE public.stripe_info
       SET is_above_plan = ${isAbovePlan},
           is_good_plan = ${result.finalIsGoodPlan},
@@ -829,7 +829,7 @@ export async function updatePlanStatus(
   }
 
   const flags = result.exceededFlags
-  await drizzleClient.execute(sql`
+  await pgDb.execute(sql`
     UPDATE public.stripe_info
     SET is_above_plan = ${isAbovePlan},
         is_good_plan = ${result.finalIsGoodPlan},
@@ -850,7 +850,7 @@ export async function updatePlanStatus(
 }
 
 // New function for cron_stat_org - handles is_good_plan + plan % + exceeded flags
-export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {
+export async function checkPlanStatusOnly(c: Context, orgId: string, pgDb: ReturnType<typeof getPgExecutor>): Promise<void> {
   // This cron task updates plan usage + exceeded flags based on DB state.
   // It must run even when Stripe is not configured (e.g. local tests / on-prem),
   // as it does not require Stripe API calls.
@@ -877,8 +877,8 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     // Credits can restore final plan eligibility, so retain the raw usage threshold separately.
     const isAbovePlan = percentUsage.total_percent > 100
     try {
-      const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, drizzleClient)
-      await updatePlanStatus(org, result, isAbovePlan, percentUsage, drizzleClient, billingGuard)
+      const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, pgDb)
+      await updatePlanStatus(org, result, isAbovePlan, percentUsage, pgDb, billingGuard)
       return undefined
     }
     catch (error) {
@@ -927,7 +927,7 @@ export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: strin
   try {
     const pgClient = await getPgClient(c, false)
     try {
-      await checkPlanStatusOnly(c, orgId, getDrizzleClient(pgClient))
+      await checkPlanStatusOnly(c, orgId, getPgExecutor(pgClient))
     }
     finally {
       closeClient(c, pgClient)
@@ -949,7 +949,7 @@ export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: strin
 }
 
 // New function for cron_sync_sub - handles subscription sync + events
-export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {
+export async function syncSubscriptionAndEvents(c: Context, orgId: string, pgDb: ReturnType<typeof getPgExecutor>): Promise<void> {
   if (!isStripeConfigured(c))
     return
   const staleOrg = await getOrgWithCustomerInfo(c, orgId)
@@ -963,17 +963,17 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)
 
   // Handle notifications and events
-  const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, drizzleClient)
+  const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, pgDb)
   if (result.exceededFlags)
-    await updateExceededFlags(org.customer_id, result.exceededFlags, drizzleClient)
+    await updateExceededFlags(org.customer_id, result.exceededFlags, pgDb)
   else if (result.standaloneTerminalExceeded != null && org.customer_id) {
-    await drizzleClient.execute(sql`
+    await pgDb.execute(sql`
       UPDATE public.stripe_info SET terminal_time_exceeded = ${result.standaloneTerminalExceeded}
       WHERE customer_id = ${org.customer_id} AND terminal_time_exceeded IS DISTINCT FROM ${result.standaloneTerminalExceeded}
     `)
   }
   // Persist the credit-adjusted eligibility too, so can_use_more does not lag until the next stats run.
-  await updateFinalIsGoodPlan(org, result.finalIsGoodPlan, drizzleClient)
+  await updateFinalIsGoodPlan(org, result.finalIsGoodPlan, pgDb)
 
   // Daily PaymentMethod card-expiry dunning (30, 20, 10, 5, 1 days before expiry) for active paying orgs.
   // Run after persisting plan status so transient delivery errors never block entitlement updates,
@@ -996,10 +996,10 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   }
 }
 
-async function updateFinalIsGoodPlan(org: any, finalIsGoodPlan: boolean, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {
+async function updateFinalIsGoodPlan(org: any, finalIsGoodPlan: boolean, pgDb: ReturnType<typeof getPgExecutor>): Promise<void> {
   if (!org.customer_id)
     return
-  await drizzleClient.execute(sql`
+  await pgDb.execute(sql`
     UPDATE public.stripe_info
     SET is_good_plan = ${finalIsGoodPlan}
     WHERE customer_id = ${org.customer_id}

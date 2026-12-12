@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
-import { getDrizzleClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { getPostgresClient } from './test-utils.ts'
 
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEventBatch: vi.fn(async () => true) }))
@@ -54,7 +54,7 @@ describe('queued onboarding todo refresh', () => {
         return { channel: new Set(newlyObserved), device: new Set(newlyObserved), bundle: new Set(newlyObserved), update: new Set(newlyObserved), errors: [] }
       })
       const body = { appIds, queuedAt: new Date().toISOString() }
-      const first = await refreshAppOnboardingTodoBatch(c, getDrizzleClient(pool), body, { gatherEvidence: gatherEvidence as any })
+      const first = await refreshAppOnboardingTodoBatch(c, getPgExecutor(pool), body, { gatherEvidence: gatherEvidence as any })
       expect(first.updated).toBe(5)
       expect(first.steps).toBe(11)
 
@@ -108,7 +108,7 @@ describe('queued onboarding todo refresh', () => {
 
       const beforeReplay = (await pool.query('SELECT app_id, onboarding FROM public.apps WHERE app_id=ANY($1::varchar[]) ORDER BY app_id', [appIds])).rows
       const replayEvidence = appIds.slice(0, 5)
-      const replay = await refreshAppOnboardingTodoBatch(c, getDrizzleClient(pool), body, { gatherEvidence: async () => ({ channel: new Set(replayEvidence), device: new Set(replayEvidence), bundle: new Set(replayEvidence), update: new Set(replayEvidence), errors: [] }) })
+      const replay = await refreshAppOnboardingTodoBatch(c, getPgExecutor(pool), body, { gatherEvidence: async () => ({ channel: new Set(replayEvidence), device: new Set(replayEvidence), bundle: new Set(replayEvidence), update: new Set(replayEvidence), errors: [] }) })
       expect(replay.updated).toBe(0)
       expect((await pool.query('SELECT app_id, onboarding FROM public.apps WHERE app_id=ANY($1::varchar[]) ORDER BY app_id', [appIds])).rows).toEqual(beforeReplay)
     }
@@ -158,7 +158,7 @@ describe('queued onboarding todo refresh', () => {
       const c = { get: (key: string) => key === 'APISecret' ? true : 'test-request', req: { header: () => 'true' } } as any
       const noTodoEvidence = async () => ({ channel: new Set<string>(), device: new Set<string>(), bundle: new Set<string>(), update: new Set<string>(), errors: [] })
       const body = { appIds: [appId], queuedAt: new Date().toISOString() }
-      expect(await refreshAppOnboardingTodoBatch(c, getDrizzleClient(pool), body, { gatherEvidence: noTodoEvidence })).toMatchObject({ updated: 1, steps: 2 })
+      expect(await refreshAppOnboardingTodoBatch(c, getPgExecutor(pool), body, { gatherEvidence: noTodoEvidence })).toMatchObject({ updated: 1, steps: 2 })
 
       const repaired = (await pool.query('SELECT onboarding FROM public.apps WHERE app_id=$1', [appId])).rows[0].onboarding
       expect(repaired.features).toEqual(onboarding.features)
@@ -175,7 +175,7 @@ describe('queued onboarding todo refresh', () => {
         update_history: [{ status: 'warning' }],
       })
 
-      expect(await refreshAppOnboardingTodoBatch(c, getDrizzleClient(pool), body, { gatherEvidence: noTodoEvidence })).toMatchObject({ updated: 0, steps: 0 })
+      expect(await refreshAppOnboardingTodoBatch(c, getPgExecutor(pool), body, { gatherEvidence: noTodoEvidence })).toMatchObject({ updated: 0, steps: 0 })
       expect((await pool.query('SELECT onboarding FROM public.apps WHERE app_id=$1', [appId])).rows[0].onboarding).toEqual(repaired)
     }
     finally {

@@ -1,5 +1,5 @@
-import type { SQL } from 'drizzle-orm'
-import { sql } from 'drizzle-orm'
+import type { SQL } from '../plugin_runtime/utils/pg_sql.ts'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 
 // Plugin reads run on read replicas: only tables, never SQL functions.
 // A version's list is served only when its version_files row and every one

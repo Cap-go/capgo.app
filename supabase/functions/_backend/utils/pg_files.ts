@@ -2,12 +2,11 @@ import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient, PlanAction } from './pg.ts'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
-import { eq, sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { cloudlog } from './logging.ts'
-import { buildPlanValidationExpression, closeClient, getDrizzleClient, getPgClient, logPgError } from './pg.ts'
+import { buildPlanValidationExpression, closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
-import * as schema from './postgres_schema.ts'
 
 /**
  * Get user_id from apikey using the existing Postgres function
@@ -24,7 +23,7 @@ export async function getUserIdFromApikey(
       apikeyPrefix: apikey?.substring(0, 15),
     })
 
-    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getDrizzleClient(client).execute<ReyloRows['getUserIdFromApikey']>(
+    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getPgExecutor(client).execute<ReyloRows['getUserIdFromApikey']>(
       sql`SELECT get_user_id(${apikey})`,
     ))
 
@@ -98,14 +97,13 @@ export async function getAppPlanStatePg(
     throw new Error('getAppPlanStatePg requires at least one plan action')
 
   try {
-    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getDrizzleClient(client)
-      .select({
-        owner_org: schema.apps.owner_org,
-        plan_valid: buildPlanValidationExpression(actions, schema.apps.owner_org),
-      })
-      .from(schema.apps)
-      .where(eq(schema.apps.app_id, appId))
-      .limit(1)
+    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getPgExecutor(client).execute<{ owner_org: string, plan_valid: boolean }>(sql`
+      SELECT apps.owner_org,
+             ${buildPlanValidationExpression(actions, sql`apps.owner_org`)} AS "plan_valid"
+      FROM public.apps
+      WHERE apps.app_id = ${appId}
+      LIMIT 1
+    `).then(result => result.rows)
       .then(data => data[0]))
     return app ? { kind: 'ok', value: app } : { kind: 'not_found' }
   }

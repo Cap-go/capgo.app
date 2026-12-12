@@ -1,7 +1,7 @@
 import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
-import type { getDrizzleClient } from '../../utils/pg.ts'
+import type { getPgExecutor } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { quickError } from '../../utils/hono.ts'
@@ -189,15 +189,15 @@ export async function assertApiKeyManagerCanAssignBindings(
   c: Parameters<typeof checkPermission>[0],
   auth: AuthInfo,
   bindings: Array<{ role_name: string, org_id: string }>,
-  drizzle?: ReturnType<typeof getDrizzleClient>,
+  pgSession?: ReturnType<typeof getPgExecutor>,
 ) {
   // API-key managers use JWT sessions to create keys. Determine whether the
   // caller can assign sensitive roles from RBAC permissions, not auth type.
   const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
   const orgIds = [...new Set(bindings.map(binding => binding.org_id))]
   const checks = orgIds.map(orgId => ({ permission: 'org.update_user_roles' as const, scope: { orgId } }))
-  const canUpdateUserRolesByOrg = drizzle
-    ? await checkPermissionsBatchPg(c, checks, drizzle, auth.userId, apikeyString)
+  const canUpdateUserRolesByOrg = pgSession
+    ? await checkPermissionsBatchPg(c, checks, pgSession, auth.userId, apikeyString)
     : await checkPermissionsBatch(c, checks)
   for (const [orgIdx, orgId] of orgIds.entries()) {
     if (canUpdateUserRolesByOrg[orgIdx]) {

@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import { DrizzleQueryError } from 'drizzle-orm/errors'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getPgClient, logPgError } from '../supabase/functions/_backend/utils/pg.ts'
 
@@ -51,14 +51,14 @@ describe('API/trigger PostgreSQL error logging', () => {
     vi.clearAllMocks()
   })
 
-  it('retains the original driver cause from a real Drizzle query error', () => {
+  it('retains the original driver cause from a wrapped query error', () => {
     const driverError = new Error('connection terminated unexpectedly')
     Object.defineProperties(driverError, {
       code: { value: '58000' },
       severity: { value: 'FATAL' },
       retryable: { value: true },
     })
-    const error = new DrizzleQueryError(
+    const error = wrappedQueryError(
       'select "management_email" from "orgs" where "id" = $1',
       ['test-org-id'],
       driverError,
@@ -86,7 +86,7 @@ describe('API/trigger PostgreSQL error logging', () => {
   })
 
   it('redacts parameters from the wrapper message, stack, and structured query', () => {
-    const error = new DrizzleQueryError('SELECT $1', ['test-secret'], new Error('query failed'))
+    const error = wrappedQueryError('SELECT $1', ['test-secret'], new Error('query failed'))
     Object.assign(error, { query: { text: 'SELECT $1', values: ['test-secret'] } })
 
     logPgError(createContext(), 'getOrgInfo', error)
@@ -122,7 +122,7 @@ describe('API/trigger PostgreSQL error logging', () => {
   })
 
   it('redacts multiline parameters while retaining the underlying cause and stack frames', () => {
-    const error = new DrizzleQueryError('SELECT $1', ['first-secret\nsecond-secret'], new Error('connection reset'))
+    const error = wrappedQueryError('SELECT $1', ['first-secret\nsecond-secret'], new Error('connection reset'))
     Object.defineProperty(error, 'stack', {
       value: `DrizzleQueryError: ${error.message}\n    at query.ts:1:1`,
     })
@@ -142,3 +142,7 @@ describe('API/trigger PostgreSQL error logging', () => {
     expect(() => JSON.stringify(cloudlogErrMock.mock.calls)).not.toThrow()
   })
 })
+
+function wrappedQueryError(query: string, params: unknown[], cause: Error) {
+  return Object.assign(new Error('Failed query: ' + query + '\nparams: ' + params.join(','), { cause }), { name: 'DrizzleQueryError', query, params })
+}

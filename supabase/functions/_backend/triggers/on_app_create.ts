@@ -1,8 +1,9 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import type { BentoTrackingPayload } from '../utils/tracking.ts'
-import { eq, or } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { buildAppCreatedTrackingIdentity, buildAppCreatorEventDetails } from '../utils/app_creator.ts'
 import { createIfNotExistStoreInfo } from '../utils/cloudflare.ts'
@@ -11,8 +12,7 @@ import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../uti
 import { cleanStoredImageMetadata } from '../utils/image.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '../utils/org_onboarding_intent.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import * as schema from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 
@@ -51,15 +51,16 @@ app.post('/', middlewareAPISecret, triggerValidator('apps', 'INSERT'), async (c)
   // from apps.app_id. If the app is deleted before this async trigger runs, inserting default
   // versions will fail with a NOT NULL violation. Always re-check that the app still exists.
   const pg = await getPgClient(c, true)
-  const drizzleClient = getDrizzleClient(pg)
+  const pgDb = getPgExecutor(pg)
   let appExists = false
   let ownerOrg: string | undefined
   try {
-    const rows = await drizzleClient
-      .select({ owner_org: schema.apps.owner_org })
-      .from(schema.apps)
-      .where(or(eq(schema.apps.id, record.id), eq(schema.apps.app_id, record.app_id)))
-      .limit(1)
+    const rows = await pgDb.execute<ReyloRows['on_app_create.rows']>(sql`
+      SELECT apps.owner_org
+      FROM public.apps
+      WHERE (apps.id = ${record.id} OR apps.app_id = ${record.app_id})
+      LIMIT 1
+    `).then(result => result.rows)
     appExists = rows.length > 0
     ownerOrg = rows[0]?.owner_org ?? undefined
   }

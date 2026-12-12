@@ -9,7 +9,7 @@ import { isCanonicalAppVersionR2Path } from '../utils/app_version_r2_path.ts'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { deleteVersionManifestBatch } from '../utils/manifest_cleanup.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { queryJsonOne } from '../utils/pg_rls.ts'
 import { getPath, s3 } from '../utils/s3.ts'
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
@@ -328,12 +328,12 @@ async function updateItWithClient(c: Context, pg: PgClient, record: Database['pu
  */
 async function deleteManifest(c: Context, record: Database['public']['Tables']['app_versions']['Row'], pg?: PgClient) {
   if (pg) {
-    await deleteVersionManifestBatch(getDrizzleClient(pg), record.id)
+    await deleteVersionManifestBatch(getPgExecutor(pg), record.id)
     return
   }
   const pool = await getPgClient(c, false)
   try {
-    await deleteVersionManifestBatch(getDrizzleClient(pool), record.id)
+    await deleteVersionManifestBatch(getPgExecutor(pool), record.id)
   }
   finally {
     await closeClient(c, pool)

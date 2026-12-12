@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { AppVersionLookup, ChannelLookupResult, CompatibleChannelRow, getDrizzleClient, PlanAction } from './pg.ts'
+import type { AppVersionLookup, ChannelLookupResult, CompatibleChannelRow, getPgExecutor, PlanAction } from './pg.ts'
 import { isLazyPgConnectError, logPgError, queryAppOwnerPostgres, queryAppVersionPostgres, queryChannelByNamePg, queryCompatibleChannelsPg } from './pg.ts'
 import { isDatabaseOriginError, isReadOnlyPgConnectionRetryError } from './pg_errors.ts'
 
@@ -17,7 +17,7 @@ import { getCachedAppOwner, getCachedAppVersion, getCachedChannelLookup } from '
  *   app (on-prem) or a missing bundle/channel.
  */
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 function rethrowConnectError(error: unknown) {
   if (isLazyPgConnectError(error))
@@ -33,12 +33,12 @@ function rethrowReadOnlyPgConnectionError(error: unknown) {
 export async function getAppOwnerWithEdgeCache(
   c: Context,
   appId: string,
-  drizzleClient: DrizzleClient,
+  pgDb: PgSession,
   actions: PlanAction[],
   options?: EdgeCacheOwnerOptions,
 ) {
   try {
-    return await getCachedAppOwner(c, appId, actions.join(','), () => queryAppOwnerPostgres(c, appId, drizzleClient, actions, { includeTrialAt: true }))
+    return await getCachedAppOwner(c, appId, actions.join(','), () => queryAppOwnerPostgres(c, appId, pgDb, actions, { includeTrialAt: true }))
   }
   catch (error: unknown) {
     rethrowConnectError(error)
@@ -60,10 +60,10 @@ export async function lookupAppVersionWithEdgeCache(
   c: Context,
   appId: string,
   versionName: string,
-  drizzleClient: DrizzleClient,
+  pgDb: PgSession,
 ): Promise<AppVersionLookup> {
   try {
-    const result = await getCachedAppVersion(c, appId, versionName, () => queryAppVersionPostgres(appId, versionName, undefined, drizzleClient))
+    const result = await getCachedAppVersion(c, appId, versionName, () => queryAppVersionPostgres(appId, versionName, undefined, pgDb))
     return { value: result.value, failed: false }
   }
   catch (error: unknown) {
@@ -78,9 +78,9 @@ export async function getAppVersionWithEdgeCache(
   c: Context,
   appId: string,
   versionName: string,
-  drizzleClient: DrizzleClient,
+  pgDb: PgSession,
 ) {
-  return (await lookupAppVersionWithEdgeCache(c, appId, versionName, drizzleClient)).value
+  return (await lookupAppVersionWithEdgeCache(c, appId, versionName, pgDb)).value
 }
 
 /** getChannelByNamePg through the edge cache. */
@@ -88,10 +88,10 @@ export async function getChannelByNameWithEdgeCache(
   c: Context,
   appId: string,
   channelName: string,
-  drizzleClient: DrizzleClient,
+  pgDb: PgSession,
 ): Promise<ChannelLookupResult | null> {
   try {
-    const result = await getCachedChannelLookup(c, appId, 'by_name', { name: channelName }, () => queryChannelByNamePg(appId, channelName, drizzleClient))
+    const result = await getCachedChannelLookup(c, appId, 'by_name', { name: channelName }, () => queryChannelByNamePg(appId, channelName, pgDb))
     return result.value
   }
   catch (error: unknown) {
@@ -108,14 +108,14 @@ export async function getCompatibleChannelsWithEdgeCache(
   platform: 'ios' | 'android' | 'electron',
   isEmulator: boolean,
   isProd: boolean,
-  drizzleClient: DrizzleClient,
+  pgDb: PgSession,
 ): Promise<CompatibleChannelRow[]> {
   try {
     const result = await getCachedChannelLookup(c, appId, 'compatible', {
       platform,
       emulator: isEmulator ? '1' : '0',
       prod: isProd ? '1' : '0',
-    }, () => queryCompatibleChannelsPg(appId, platform, isEmulator, isProd, drizzleClient))
+    }, () => queryCompatibleChannelsPg(appId, platform, isEmulator, isProd, pgDb))
     return result.value ?? []
   }
   catch (error: unknown) {

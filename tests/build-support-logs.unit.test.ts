@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { checkPermissionMock, pgQueryMock, drizzleExecuteMock } = vi.hoisted(() => ({
+const { checkPermissionMock, pgQueryMock, pgExecuteMock } = vi.hoisted(() => ({
   checkPermissionMock: vi.fn(),
   pgQueryMock: vi.fn(),
-  drizzleExecuteMock: vi.fn(),
+  pgExecuteMock: vi.fn(),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
@@ -12,7 +12,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(() => ({ id: 'pg-client', query: pgQueryMock })),
-  getDrizzleClient: vi.fn(() => ({ execute: drizzleExecuteMock })),
+  getPgExecutor: vi.fn(() => ({ execute: pgExecuteMock })),
   closeClient: vi.fn(),
 }))
 
@@ -58,7 +58,7 @@ beforeEach(() => {
   checkPermissionMock.mockReset()
   checkPermissionMock.mockResolvedValue(true)
   pgQueryMock.mockReset()
-  drizzleExecuteMock.mockReset()
+  pgExecuteMock.mockReset()
   vi.stubEnv('BUILDER_URL', 'https://builder.test')
   vi.stubEnv('BUILDER_API_KEY', 'builder-key')
 })
@@ -157,35 +157,35 @@ describe('support logs RBAC upload gate', () => {
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.test.app')).resolves.toBe(true)
 
     expect(checkPermissionMock).toHaveBeenCalledWith(expect.anything(), 'app.build_native', { appId: 'com.test.app' })
-    expect(drizzleExecuteMock).not.toHaveBeenCalled()
+    expect(pgExecuteMock).not.toHaveBeenCalled()
   })
 
   it('denies read-only keys for registered apps', async () => {
     checkPermissionMock.mockResolvedValueOnce(false)
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ exists: true }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ exists: true }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.test.app')).resolves.toBe(false)
 
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(1)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(1)
   })
 
   it('uses current org write capability only when the app is not registered yet', async () => {
     checkPermissionMock.mockResolvedValueOnce(false)
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ exists: false }] })
       .mockResolvedValueOnce({ rows: [{ allowed: true }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.new.app')).resolves.toBe(true)
 
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(2)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(2)
   })
 
   it('denies app-less uploads without a current write-capable org binding', async () => {
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ allowed: false }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ allowed: false }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any)).resolves.toBe(false)
 
     expect(checkPermissionMock).not.toHaveBeenCalled()
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(1)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(1)
   })
 })

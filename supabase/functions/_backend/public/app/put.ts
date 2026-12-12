@@ -4,7 +4,7 @@ import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
-import { eq, sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { buildAppCreatorEventDetails } from '../../utils/app_creator.ts'
 import { buildAppOnboardingStepPosthogEvent } from '../../utils/app_onboarding_posthog.ts'
@@ -18,9 +18,8 @@ import { DEVICE_DATA_COLLECTION_KEYS, mergeDeviceDataCollection } from '../../ut
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '../../utils/org_onboarding_intent.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, applyRlsContext, authPrincipal, queryJson, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { apps } from '../../utils/postgres_schema.ts'
 import { trackPosthogEvent } from '../../utils/posthog.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
@@ -69,16 +68,6 @@ function validateDeviceDataCollectionPatch(patch: unknown): Record<string, boole
   return patch as Record<string, boolean>
 }
 
-// applyRlsContext speaks node-postgres (`$n` placeholders); bind them through the Drizzle transaction.
-function drizzleQueryClient(tx: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>) {
-  return {
-    query: (text: string, values: unknown[] = []) => {
-      const parts = text.split(/\$(\d+)/)
-      return tx.execute(sql.join(parts.map((part, index) => index % 2 === 0 ? sql.raw(part) : sql`${values[Number(part) - 1]}`)))
-    },
-  }
-}
-
 type AppRow = Database['public']['Tables']['apps']['Row']
 
 async function updateAppSettings(client: PgQueryClient, appId: string, settings: AppSettings): Promise<{ data: AppRow | undefined, error: unknown }> {
@@ -114,8 +103,8 @@ export async function persistAppOnboarding(
 ) {
   const pool = transactionClient ? null : await getPgClient(c)
   try {
-    const drizzle = getDrizzleClient(transactionClient ?? pool!, { logger: false })
-    return await retryAppOnboardingWrite(drizzle, async (tx) => {
+    const pgSession = getPgExecutor(transactionClient ?? pool!, { logger: false })
+    return await retryAppOnboardingWrite(pgSession, async (tx) => {
       const current = await lockAppOnboardingForWrite(tx, appId)
       if (!current)
         return undefined
@@ -149,14 +138,12 @@ export async function persistAppOnboarding(
         const callerPrincipal: RlsPrincipal = auth?.authType === 'jwt'
           ? { kind: 'jwt', userId, claims: auth.claims }
           : key ? apikeyPrincipal(c, key) : { kind: 'anon' }
-        await applyRlsContext(drizzleQueryClient(tx), callerPrincipal)
-        const updated = await tx.update(apps).set(settings).where(eq(apps.app_id, appId)).returning({ app_id: apps.app_id })
-        if (!updated[0])
-          throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
-        const updatedApp = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-          SELECT * FROM public.apps WHERE app_id = ${appId}
-        `)
-        app = updatedApp.rows[0]
+        const connection = tx.$client as PgQueryClient
+        await applyRlsContext(connection, callerPrincipal)
+        const updated = await updateAppSettings(connection, appId, settings)
+        if (updated.error && !updated.data && (updated.error as { code?: string }).code !== 'PGRST116')
+          throw updated.error
+        app = updated.data
         if (!app)
           throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
         completed = current.need_onboarding && !app.need_onboarding

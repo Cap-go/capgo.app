@@ -1,0 +1,88 @@
+import type { Client, PoolClient, QueryResult, QueryResultRow } from 'pg'
+import { Pool } from 'pg'
+import type { SQL } from './pg_sql.ts'
+import { compileSql } from './pg_sql.ts'
+import { getPgAccessMode, inheritPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } from './pg_transaction_mode.ts'
+
+// Preserve driver error identity and SQLSTATE, including for failures
+// without protocol metadata such as a client-side statement timeout.
+const queryFailures = new WeakSet<object>()
+export function isQueryFailure(error: object) {
+  return queryFailures.has(error)
+}
+
+interface Logger {
+  logQuery: (text: string, params: unknown[]) => void
+}
+
+type Handle = Client | PoolClient | Pool
+type TransactionOptions = { accessMode?: 'read only' | 'read write', isolationLevel?: 'read committed' | 'repeatable read' | 'serializable' }
+
+export interface PgExecutor {
+  $client: Handle
+  execute: <R extends QueryResultRow = QueryResultRow>(statement: SQL) => Promise<QueryResult<R>>
+  transaction: <R>(run: (tx: PgTransaction) => Promise<R>, options?: TransactionOptions) => Promise<R>
+}
+export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
+  return {
+    $client: client,
+    async execute<R extends QueryResultRow = QueryResultRow>(statement: SQL) {
+      const { sql, params } = compileSql(statement)
+      logger?.logQuery(sql, params)
+      try {
+        return await client.query<R>(sql, params)
+      }
+      catch (error) {
+        if (error && typeof error === 'object')
+          queryFailures.add(error)
+        throw error
+      }
+    },
+    async transaction<R>(run: (tx: PgTransaction) => Promise<R>, options?: TransactionOptions): Promise<R> {
+      const mode = getPgAccessMode(client)
+      if (mode === 'read only' && options?.accessMode === 'read write')
+        throw new Error('Cannot start a read-write transaction on a read-only client')
+      const readOnly = mode === 'read only' || options?.accessMode === 'read only'
+      const pooled = client instanceof Pool ? await client.connect() : undefined
+      const connection = pooled ?? client as Client | PoolClient
+      let failure: Error | undefined
+      const onError = (error: Error) => { failure = error }
+      if (pooled) {
+        inheritPgAccessMode(client, pooled)
+        pooled.on('error', onError)
+      }
+      try {
+        const isolation = options?.isolationLevel
+        const prefix = isolation === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE'
+          : isolation === 'repeatable read' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ'
+            : isolation === 'read committed' ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'BEGIN'
+        const begin = prefix + (readOnly ? ' READ ONLY' : ' READ WRITE')
+        await connection.query(`${begin}; SET LOCAL idle_in_transaction_session_timeout = ${TRANSACTION_IDLE_TIMEOUT_MS}`)
+        const result = await run({ $client: connection, execute: pgExecutor(connection, logger).execute })
+        if (failure)
+          throw failure
+        await connection.query('COMMIT')
+        return result
+      }
+      catch (error) {
+        if (!failure) {
+          try {
+            await connection.query('ROLLBACK')
+          }
+          catch (rollbackError) {
+            failure = rollbackError instanceof Error ? rollbackError : new Error('Rollback failed')
+          }
+        }
+        throw error
+      }
+      finally {
+        if (pooled) {
+          pooled.off('error', onError)
+          pooled.release(failure)
+        }
+      }
+    },
+  }
+}
+
+type PgTransaction = Pick<PgExecutor, 'execute'> & { $client: Client | PoolClient }

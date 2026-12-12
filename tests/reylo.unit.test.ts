@@ -68,7 +68,7 @@ describe('Reylo inline PostgreSQL analysis', () => {
     expect(() => checkGeneratedTypes(row, row.trimEnd())).toThrow('<end of file>')
   })
 
-  it('associates pg and Drizzle queries with their result types', () => {
+  it('associates pg and PgExecutor queries with their result types', () => {
     const { queries } = extractQueries('example.ts', [
       "pg.query<ReyloRows['byId']>('SELECT id FROM apps WHERE id = $1 OR owner = $1', [id])",
       "db.execute<ReyloRows['byOrg']>(sql`SELECT id FROM apps WHERE org = ${org} AND id = ${id}`)",

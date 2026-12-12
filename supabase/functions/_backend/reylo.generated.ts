@@ -16,6 +16,72 @@ export interface ReyloRows {
     "app_id": string
     "owner_org": string
   }
+  'api.appVersion': {
+    "id": number
+    "owner_org": string
+  }
+  'api.channelDefault': {
+    "id": number
+    "name": string
+  }
+  'api.channelDevice': {
+    "id": number
+    "name": string
+  }
+  'api.channelInfo': {
+    "app_id": string
+    "device_id": string
+    "channel_id": number | null
+    "allow_device_self_set": boolean | null
+    "name": string | null
+  }
+  'api.channelLookup': {
+    "id": number
+    "name": string
+    "allow_device_self_set": boolean
+    "public": boolean
+    "owner_org": string
+  }
+  'api.channelOverride': {
+    "id": number
+    "name": string
+  }
+  'api.channels': {
+    "id": number
+    "name": string
+    "ios": boolean
+    "android": boolean
+    "electron": boolean
+    "public": boolean
+  }
+  'api.compatibleChannels': {
+    "id": number
+    "name": string
+    "allow_device_self_set": boolean
+    "allow_emulator": boolean
+    "allow_device": boolean
+    "allow_dev": boolean
+    "allow_prod": boolean
+    "ios": boolean
+    "android": boolean
+    "electron": boolean
+    "public": boolean
+  }
+  'api.platforms': {
+    "name": string
+    "ios": boolean
+    "android": boolean
+    "electron": boolean
+  }
+  'api.providerBlock': {
+    "block_provider_infra_requests": boolean
+  }
+  'api.versionPlan': {
+    "id": number
+    "owner_org": string
+    "name": string
+    "plan_valid": boolean
+  }
   'apiKeyHasAppScopedBinding': {
     "has_app_scope": boolean
   }
@@ -77,6 +143,10 @@ export interface ReyloRows {
   'canManageGroupRank': {
     "allowed": boolean | null
   }
+  'canManageRoleBindingScope.app': {
+    "publicAppId": string
+    "ownerOrg": string
+  }
   'canWriteAppImage': {
     "owner_org": string
     "need_onboarding": boolean
@@ -86,6 +156,17 @@ export interface ReyloRows {
   }
   'checkAppOwner': {
     "owned": boolean
+  }
+  'checkKeyByIdPg.result': {
+    "id": string
+    "created_at": Date | null
+    "user_id": string
+    "key": string | null
+    "key_hash": string | null
+    "updated_at": Date | null
+    "name": string
+    "expires_at": Date | null
+    "rbac_id": string
   }
   'checkOrgReadAccess': {
     "allowed": boolean | null
@@ -128,6 +209,9 @@ export interface ReyloRows {
   }
   'collectChannelEvidence': {
     "app_id": string
+  }
+  'collectOrgAudienceUserIds.groupMembers': {
+    "user_id": string
   }
   'consumeUploadToken': {
     "nonce": string
@@ -179,6 +263,26 @@ export interface ReyloRows {
     "name": string | null
     "owner_org": string
     "build_config": unknown
+  }
+  'createRoleBindingForPrincipal.binding': {
+    "id": string
+    "principal_type": string
+    "principal_id": string
+    "role_id": string
+    "scope_type": string
+    "org_id": string | null
+    "app_id": string | null
+    "bundle_id": number | null
+    "channel_id": string | null
+    "granted_by": string
+    "granted_at": Date
+    "expires_at": Date | null
+    "reason": string | null
+    "is_direct": boolean
+    "parent_binding_id": string | null
+  }
+  'create_device.appResult': {
+    "ownerOrg": string
   }
   'deleteBundle': {
     "id": string
@@ -300,6 +404,10 @@ export interface ReyloRows {
     "group_id": string
     "user_id": string
   }
+  'fetchOrgScopeRoleBindings.bindings': {
+    "principal_id": string
+    "expires_at": Date | null
+  }
   'fetchQueueMetrics': {
     "queue_table_exists": boolean
     "archive_table_exists": boolean
@@ -355,6 +463,9 @@ export interface ReyloRows {
   'getAppsFromSB.3': {
     "app_id": string
   }
+  'getAuthenticatedUserEmail.rows': {
+    "email": string
+  }
   'getBillingAccountForCustomer': {
     "billing_account": ReyloGetBillingAccountForCustomerBillingAccount
   }
@@ -365,6 +476,9 @@ export interface ReyloRows {
     "id": string
   }
   'getCallerMaxPriorityRank': {
+    "max_rank": number | null
+  }
+  'getCallerMaxPriorityRank.result': {
     "max_rank": number | null
   }
   'getCancelSaveAlternatives.targetPlan': {
@@ -390,6 +504,11 @@ export interface ReyloRows {
   'getDeniedChannelIdsForPermission': {
     "id": string
   }
+  'getEligibleOrgMemberEmails.users': {
+    "id": string
+    "email": string
+    "email_preferences": unknown
+  }
   'getExistingProviderSecretCiphertext': {
     "secret_ciphertext": string | null
   }
@@ -410,6 +529,11 @@ export interface ReyloRows {
     "caller_max_rank": number
     "target_max_rank": number
   }
+  'getNotification.notif': {
+    "last_send_at": Date
+    "last_send_at_exact": string
+    "total_send": string
+  }
   'getNotificationProviderConfigs': {
     "provider": ReyloGetNotificationProviderConfigsProvider
     "status": ReyloGetNotificationProviderConfigsStatus
@@ -423,11 +547,18 @@ export interface ReyloRows {
     "push_update_install_mode": ReyloGetNotificationSettingsPushUpdateInstallMode
     "push_update_channel": string | null
   }
+  'getOrgAdminMemberEmailsForTags.users': {
+    "email": string
+  }
   'getOrgExtraMau': {
     "extra_mau": string | null
   }
   'getOrgIdForApp': {
     "owner_org": string
+  }
+  'getOrgInfoWithClient.org': {
+    "management_email": string
+    "email_preferences": unknown
   }
   'getOrgOwner': {
     "user_id": string
@@ -484,6 +615,57 @@ export interface ReyloRows {
   'grantOfferCredits.2': {
     "id": string
   }
+  'groups.group': {
+    "id": string
+    "org_id": string
+    "name": string
+    "description": string | null
+    "is_system": boolean
+    "created_by": string | null
+    "created_at": Date
+  }
+  'groups.group2': {
+    "id": string
+    "org_id": string
+    "name": string
+    "description": string | null
+    "is_system": boolean
+    "created_by": string | null
+    "created_at": Date
+  }
+  'groups.groups': {
+    "id": string
+    "name": string
+    "description": string | null
+    "is_system": boolean
+    "created_at": Date
+  }
+  'groups.isDirectMember': {
+    "userId": string
+  }
+  'groups.member': {
+    "group_id": string
+    "user_id": string
+    "added_by": string | null
+    "added_at": Date
+  }
+  'groups.members': {
+    "user_id": string
+    "email": string
+    "added_at": Date
+  }
+  'groups.targetRbacAccess': {
+    "id": string
+  }
+  'groups.updated': {
+    "id": string
+    "org_id": string
+    "name": string
+    "description": string | null
+    "is_system": boolean
+    "created_by": string | null
+    "created_at": Date
+  }
   'handleAgentClaimGrant.exchanged': {
     "id": string
     "encrypted_token": string | null
@@ -514,6 +696,15 @@ export interface ReyloRows {
   }
   'incrementAttemptCount': {
     "attempt_count": number
+  }
+  'insertNotificationClaim.inserted': {
+    "created_at": Date | null
+    "updated_at": Date | null
+    "last_send_at": Date
+    "total_send": string
+    "owner_org": string
+    "event": string
+    "uniq_id": string
   }
   'insertOrgForApiKey.capabilityResult': {
     "allowed": boolean | null
@@ -849,6 +1040,16 @@ export interface ReyloRows {
     "role_name": string
     "org_id": string
   }
+  'loadAssignableRoleForBinding.role': {
+    "id": string
+    "name": string
+    "scope_type": string
+    "description": string | null
+    "priority_rank": number
+    "is_assignable": boolean
+    "created_at": Date
+    "created_by": string | null
+  }
   'loadBuildOwnerOrg.row': {
     "owner_org": string
   }
@@ -865,8 +1066,28 @@ export interface ReyloRows {
     "status": ReyloListIosDevicesDevicesStatus
     "apple_device_id": string | null
   }
+  'loadGroupLockOrgId.group': {
+    "orgId": string
+  }
   'loadLinkedRoleMappings': {
     "role_mapping": unknown
+  }
+  'loadManagedBinding.binding': {
+    "id": string
+    "principal_type": string
+    "principal_id": string
+    "role_id": string
+    "scope_type": string
+    "org_id": string | null
+    "app_id": string | null
+    "bundle_id": number | null
+    "channel_id": string | null
+    "granted_by": string
+    "granted_at": Date
+    "expires_at": Date | null
+    "reason": string | null
+    "is_direct": boolean
+    "parent_binding_id": string | null
   }
   'loadOrgForOnboardingCompletion': {
     "management_email": string
@@ -894,6 +1115,13 @@ export interface ReyloRows {
     "name": string | null
     "icon_url": string
     "owner_org": string
+  }
+  'loadRoleBindingApp.appRow': {
+    "publicAppId": string
+    "ownerOrg": string
+  }
+  'loadRoleBindingLockOrgId.binding': {
+    "orgId": string | null
   }
   'loadRow': {
     "app_id": string
@@ -930,6 +1158,12 @@ export interface ReyloRows {
   'lookupAttachmentVersionDeleted.queryResult': {
     "deleted": boolean
     "deleted_at": Date | null
+  }
+  'lookupOrgCreatorEmail.users': {
+    "email": string
+  }
+  'lookupUserEmail.users': {
+    "email": string
   }
   'magicLookup': {
     "future_uuid": string
@@ -1033,11 +1267,18 @@ export interface ReyloRows {
     "secret_ref": string | null
     "secret_ciphertext": string | null
   }
+  'notifyLegacyCliUpgrade.target': {
+    "email": string
+    "orgId": string
+  }
   'observeChannel.preset': {
     "preset": boolean
   }
   'observeChannel.row': {
     "proof": boolean
+  }
+  'on_app_create.rows': {
+    "owner_org": string
   }
   'parentCanDelegateToSubkey': {
     "can_delegate": boolean
@@ -1163,6 +1404,16 @@ export interface ReyloRows {
   }
   'post.storedCreator': {
     "email": string
+  }
+  'prefetchRolesForBindings.rows': {
+    "id": string
+    "name": string
+    "scope_type": string
+    "description": string | null
+    "priority_rank": number
+    "is_assignable": boolean
+    "created_at": Date
+    "created_by": string | null
   }
   'prepareCancelSaveOffer': {
     "available_credits": string
@@ -1470,8 +1721,22 @@ export interface ReyloRows {
     "org_id": string
     "user_id": string
   }
+  'replaceApiKeyBindings.result': {
+    "id": string
+  }
+  'replaceApiKeyGlobalPermissionsForExistingBindings.result': {
+    "id": string
+  }
   'replaceCycleStorageHourly': {
     "replace_app_storage_hourly": unknown
+  }
+  'request_manifest_upload.version': {
+    "id": string
+    "appId": string
+    "deleted": boolean
+    "deletedAt": Date | null
+    "storageProvider": string
+    "sessionKey": string | null
   }
   'requireMappingTargetsInOrg': {
     "id": string
@@ -1514,11 +1779,75 @@ export interface ReyloRows {
   'resolveOwnerOrg': {
     "owner_org": string
   }
+  'resolveRoleByName.role': {
+    "id": string
+    "name": string
+    "scope_type": string
+    "description": string | null
+    "priority_rank": number
+    "is_assignable": boolean
+    "created_at": Date
+    "created_by": string | null
+  }
   'restoreAuthIfRolledBack': {
     "updated_at": string
   }
   'retryDelivery': {
     "id": string
+  }
+  'role_bindings.bindings': {
+    "id": string
+    "principal_type": string
+    "principal_id": string
+    "role_id": string
+    "role_name": string
+    "role_description": string | null
+    "scope_type": string
+    "org_id": string
+    "app_id": string
+    "channel_id": string | null
+    "granted_at": Date
+    "granted_by": string
+    "expires_at": Date | null
+    "reason": string | null
+    "is_direct": boolean
+    "principal_name": string | null
+  }
+  'role_bindings.bindings2': {
+    "id": string
+    "principal_type": string
+    "principal_id": string
+    "role_id": string
+    "role_name": string
+    "role_description": string | null
+    "scope_type": string
+    "org_id": string
+    "app_id": string | null
+    "channel_id": string | null
+    "granted_at": Date
+    "granted_by": string
+    "expires_at": Date | null
+    "reason": string | null
+    "is_direct": boolean
+  }
+  'role_bindings.targetRole': {
+    "priority_rank": number
+  }
+  'roles.roles': {
+    "id": string
+    "name": string
+    "scope_type": string
+    "description": string | null
+    "priority_rank": number
+    "is_assignable": boolean
+  }
+  'roles.roles2': {
+    "id": string
+    "name": string
+    "scope_type": string
+    "description": string | null
+    "priority_rank": number
+    "is_assignable": boolean
   }
   'runDirectPermissionCheck': {
     "allowed": boolean | null
@@ -1574,6 +1903,15 @@ export interface ReyloRows {
   }
   'sendMonthlyCreateStats.2': {
     "count": number
+  }
+  'sendNotifOrgWithResult.updated': {
+    "created_at": Date | null
+    "updated_at": Date | null
+    "last_send_at": Date
+    "total_send": string
+    "owner_org": string
+    "event": string
+    "uniq_id": string
   }
   'servePhoneAppIcon': {
     "icon_url": string
@@ -1716,6 +2054,39 @@ export interface ReyloRows {
   'updateChannelVersion.updateResult': {
     "id": string
   }
+  'updateMemberRole.binding': {
+    "id": string
+    "principal_type": string
+    "principal_id": string
+    "role_id": string
+    "scope_type": string
+    "org_id": string
+    "app_id": string | null
+    "bundle_id": number | null
+    "channel_id": string | null
+    "granted_by": string
+    "granted_at": Date
+    "expires_at": Date | null
+    "reason": string | null
+    "is_direct": boolean
+    "parent_binding_id": string | null
+  }
+  'updateMemberRole.org': {
+    "created_by": string
+  }
+  'updateMemberRole.role': {
+    "id": string
+    "name": string
+    "scope_type": string
+    "description": string | null
+    "priority_rank": number
+    "is_assignable": boolean
+    "created_at": Date
+    "created_by": string | null
+  }
+  'updateMemberRole.targetUsers': {
+    "id": string
+  }
   'uploadCliAppIcon': {
     "app_id": string
     "owner_org": string
@@ -1732,10 +2103,28 @@ export interface ReyloRows {
   'validateAndClearPastDueOnPaidInvoice': {
     "status": ReyloJsonPrivateStripePastDue2Status
   }
+  'validateApiKeyPrincipalAccess.apiKey': {
+    "user_id": string
+  }
+  'validateApiKeyPrincipalAccess.ownerRbacAccess': {
+    "id": string
+  }
+  'validateApiKeyPrincipalAccess.pendingInvite': {
+    "id": string
+  }
   'validateExpirationAgainstOrgPolicies': {
     "id": string
     "require_apikey_expiration": boolean
     "max_apikey_expiration_days": number | null
+  }
+  'validateGroupPrincipalAccess.group': {
+    "id": string
+    "org_id": string
+    "name": string
+    "description": string | null
+    "is_system": boolean
+    "created_by": string | null
+    "created_at": Date
   }
   'validateInvite': {
     "count": number
@@ -1746,6 +2135,20 @@ export interface ReyloRows {
   'validatePlatformAdminOrApiSecret': {
     "is_admin": boolean | null
   }
+  'validateScopedAppOwnership.app': {
+    "id": string
+    "publicAppId": string
+  }
+  'validateScopedAppOwnership.channel': {
+    "rbacId": string
+    "legacyId": string
+  }
+  'validateUserPrincipalAccess.pendingInvite': {
+    "id": string
+  }
+  'validateUserPrincipalAccess.targetRbacAccess': {
+    "id": string
+  }
   'verifyEmailOtpAuthSession.verified': {
     "verified": boolean | null
   }
@@ -1755,5 +2158,14 @@ export interface ReyloRows {
   'withGlobalPermissions': {
     "apikey_rbac_id": string
     "permission_key": string
+  }
+  'withLockedGroup.group': {
+    "id": string
+    "org_id": string
+    "name": string
+    "description": string | null
+    "is_system": boolean
+    "created_by": string | null
+    "created_at": Date
   }
 }

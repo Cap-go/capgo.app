@@ -1,9 +1,7 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import type { Context } from 'hono'
 import { z } from 'zod'
-import { createInsertSchema, createUpdateSchema } from 'drizzle-orm/zod'
 import { simpleErrorWithStatus } from '../utils/hono.ts'
-import { schema } from '../utils/postgres_schema.ts'
 
 type ValidationIssue = StandardSchemaV1.Issue & { readonly code?: string }
 type ValidationIssues = readonly ValidationIssue[]
@@ -168,13 +166,15 @@ export const roleScopeParamSchema = z.object({
   scope_type: ROLE_SCOPE_TYPE_SCHEMA,
 })
 
-export const createGroupBodySchema = createInsertSchema(schema.groups, {
+export const createGroupBodySchema = z.object({
   name: z.string().min(1),
-}).pick({ name: true, description: true })
-
-export const updateGroupBodySchema = createUpdateSchema(schema.groups).pick({ name: true, description: true })
-
-export const addGroupMemberBodySchema = createInsertSchema(schema.group_members).pick({ user_id: true })
+  description: z.string().nullable().optional(),
+})
+export const updateGroupBodySchema = z.object({
+  name: z.string().optional(),
+  description: z.string().nullable().optional(),
+})
+export const addGroupMemberBodySchema = z.object({ user_id: z.uuid() })
 
 export const createRoleBindingBodySchema = z.object({
   principal_type: PRINCIPAL_TYPE_SCHEMA,

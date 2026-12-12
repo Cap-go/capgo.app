@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { CreateBindingParams } from '../../private/role_bindings.ts'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
@@ -5,15 +6,14 @@ import type { PgClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
 import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
-import { schema } from '../../utils/postgres_schema.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
 import { validateExpirationAgainstOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import { apiKeyBindingsAllowOrgCreate, assertApiKeyCanKeepOrgCreateGrant, parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
@@ -62,19 +62,6 @@ function parseBindingsForUpdate(body: ApiKeyPut, requestId: string): BindingInpu
   return sanitizeClientBindings(body.bindings)
 }
 
-function toDrizzleApiKeyUpdate(updateData: ApiKeyUpdateData): Partial<typeof schema.apikeys.$inferInsert> {
-  const drizzleUpdate: Partial<typeof schema.apikeys.$inferInsert> = {}
-
-  if (updateData.name !== undefined) {
-    drizzleUpdate.name = updateData.name
-  }
-  if (updateData.expires_at !== undefined) {
-    drizzleUpdate.expires_at = updateData.expires_at === null ? null : new Date(updateData.expires_at)
-  }
-
-  return drizzleUpdate
-}
-
 /**
  * 403 on the first org (in input order) where the caller lacks
  * org.update_user_roles. All orgs are checked with one batched statement.
@@ -82,11 +69,11 @@ function toDrizzleApiKeyUpdate(updateData: ApiKeyUpdateData): Partial<typeof sch
 async function assertCanUpdateUserRolesInOrgs(
   c: Context<MiddlewareKeyVariables>,
   orgIds: string[],
-  pg?: { drizzle: ReturnType<typeof getDrizzleClient>, userId: string },
+  pg?: { pgSession: ReturnType<typeof getPgExecutor>, userId: string },
 ) {
   const checks = orgIds.map(orgId => ({ permission: 'org.update_user_roles' as const, scope: { orgId } }))
   const allowed = pg
-    ? await checkPermissionsBatchPg(c, checks, pg.drizzle, pg.userId)
+    ? await checkPermissionsBatchPg(c, checks, pg.pgSession, pg.userId)
     : await checkPermissionsBatch(c, checks)
   const deniedOrgId = orgIds.find((_orgId, idx) => !allowed[idx])
   if (deniedOrgId !== undefined) {
@@ -122,35 +109,38 @@ async function replaceApiKeyBindings(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
     if (globalPermissions !== undefined) {
       validateApiKeyGlobalPermissionsForBindings(globalPermissions, bindings, c.get('requestId'))
     }
 
-    await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as ReturnType<typeof getDrizzleClient>
-      await lockRbacOrgs(txDrizzle, affectedOrgIds)
+    await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacOrgs(txPgSession, affectedOrgIds)
 
-      await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { drizzle: txDrizzle, userId: auth.userId })
+      await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
       if (updateData && Object.keys(updateData).length > 0) {
-        const result = await tx
-          .update(schema.apikeys)
-          .set(toDrizzleApiKeyUpdate(updateData))
-          .where(sql`${schema.apikeys.id} = ${apikey.id} AND ${schema.apikeys.user_id} = ${auth.userId}::uuid`)
-          .returning({ id: schema.apikeys.id })
+        const result = await tx.execute<ReyloRows['replaceApiKeyBindings.result']>(sql`
+          UPDATE public.apikeys
+          SET name = COALESCE(${updateData.name ?? null}, name),
+              expires_at = CASE WHEN ${updateData.expires_at !== undefined}::boolean THEN ${updateData.expires_at ?? null}::timestamptz ELSE expires_at END
+          WHERE apikeys.id = ${apikey.id} AND apikeys.user_id = ${auth.userId}::uuid
+          RETURNING apikeys.id
+        `).then(result => result.rows)
 
         if (result.length === 0) {
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
         }
       }
 
-      await tx
-        .delete(schema.role_bindings)
-        .where(sql`${schema.role_bindings.principal_type} = public.rbac_principal_apikey() AND ${schema.role_bindings.principal_id} = ${apikey.rbac_id}::uuid`)
+      await tx.execute(sql`
+        DELETE FROM public.role_bindings
+        WHERE role_bindings.principal_type = public.rbac_principal_apikey() AND role_bindings.principal_id = ${apikey.rbac_id}::uuid
+      `)
 
       // Resolve every role once for the whole binding set.
       const batchCache = createRoleBindingBatchCache()
-      await prefetchRolesForBindings(txDrizzle, batchCache, bindings.map(binding => binding.role_name))
+      await prefetchRolesForBindings(txPgSession, batchCache, bindings.map(binding => binding.role_name))
 
       for (const binding of bindings) {
         const bindingParams: CreateBindingParams = {
@@ -165,7 +155,7 @@ async function replaceApiKeyBindings(
         }
 
         const result = await createRoleBindingForPrincipal(
-          txDrizzle,
+          txPgSession,
           bindingParams,
           auth.userId,
           'jwt',
@@ -240,19 +230,21 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
-    await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as ReturnType<typeof getDrizzleClient>
-      await lockRbacOrgs(txDrizzle, currentBindingOrgIds)
+    await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacOrgs(txPgSession, currentBindingOrgIds)
 
-      await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { drizzle: txDrizzle, userId: auth.userId })
+      await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { pgSession: txPgSession, userId: auth.userId })
       if (updateData && Object.keys(updateData).length > 0) {
-        const result = await tx
-          .update(schema.apikeys)
-          .set(toDrizzleApiKeyUpdate(updateData))
-          .where(sql`${schema.apikeys.id} = ${apikey.id} AND ${schema.apikeys.user_id} = ${auth.userId}::uuid`)
-          .returning({ id: schema.apikeys.id })
+        const result = await tx.execute<ReyloRows['replaceApiKeyGlobalPermissionsForExistingBindings.result']>(sql`
+          UPDATE public.apikeys
+          SET name = COALESCE(${updateData.name ?? null}, name),
+              expires_at = CASE WHEN ${updateData.expires_at !== undefined}::boolean THEN ${updateData.expires_at ?? null}::timestamptz ELSE expires_at END
+          WHERE apikeys.id = ${apikey.id} AND apikeys.user_id = ${auth.userId}::uuid
+          RETURNING apikeys.id
+        `).then(result => result.rows)
 
         if (result.length === 0) {
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })

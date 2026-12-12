@@ -17,7 +17,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: vi.fn(),
   checkoutPgClient: vi.fn(),
   closeClient: closeClientMock,
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getPgClient: getPgClientMock,
   releasePgClient: vi.fn(),
   withPgTransaction: vi.fn(),

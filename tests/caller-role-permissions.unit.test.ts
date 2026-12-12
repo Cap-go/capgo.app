@@ -7,7 +7,7 @@ const { executeMock } = vi.hoisted(() => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgClient: vi.fn(),
-  getDrizzleClient: vi.fn(() => ({ execute: executeMock })),
+  getPgExecutor: vi.fn(() => ({ execute: executeMock })),
 }))
 
 const { callerHoldsAllRolePermissions } = await import('../supabase/functions/_backend/utils/rbac.ts')

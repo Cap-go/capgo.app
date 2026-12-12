@@ -4,13 +4,13 @@ import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
 
 const {
   closeClientMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
   sendEventToTrackingMock,
   sendNotifToOrgMembersMock,
 } = vi.hoisted(() => ({
   closeClientMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
   sendEventToTrackingMock: vi.fn(),
   sendNotifToOrgMembersMock: vi.fn(),
@@ -18,7 +18,7 @@ const {
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
 }))
 
@@ -38,7 +38,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 const TEST_API_SECRET = 'test-credit-usage-alerts-secret'
 const fakePgClient = { id: 'pg-client' }
-const fakeDrizzleClient = { id: 'drizzle-client' }
+const fakePgSession = { id: 'pgSession-client' }
 
 async function makeApp() {
   const { app } = await import('../supabase/functions/_backend/triggers/credit_usage_alerts.ts')
@@ -68,7 +68,7 @@ describe('triggers/credit_usage_alerts', () => {
     vi.clearAllMocks()
     vi.stubEnv('API_SECRET', TEST_API_SECRET)
     getPgClientMock.mockResolvedValue(fakePgClient)
-    getDrizzleClientMock.mockReturnValue(fakeDrizzleClient)
+    getPgExecutorMock.mockReturnValue(fakePgSession)
     sendNotifToOrgMembersMock.mockResolvedValue(true)
     sendEventToTrackingMock.mockResolvedValue(undefined)
   })
@@ -148,7 +148,7 @@ describe('triggers/credit_usage_alerts', () => {
       'org-test-123',
       `3:${threshold}`,
       '0 0 1 * *',
-      fakeDrizzleClient,
+      fakePgSession,
     )
     expect(sendEventToTrackingMock).toHaveBeenCalledWith(expect.anything(), {
       channel: 'usage',
@@ -189,7 +189,7 @@ describe('triggers/credit_usage_alerts', () => {
       'org-dedup',
       '1:75',
       '0 0 1 * *',
-      fakeDrizzleClient,
+      fakePgSession,
     )
     expect(sendEventToTrackingMock).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledTimes(1)

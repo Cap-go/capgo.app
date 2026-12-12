@@ -1,11 +1,11 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { eq } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { createStatsDevices } from '../utils/stats.ts'
@@ -46,12 +46,13 @@ app.post('/', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const appResult = await drizzleClient
-      .select({ ownerOrg: schema.apps.owner_org })
-      .from(schema.apps)
-      .where(eq(schema.apps.app_id, safeBody.app_id))
-      .limit(1)
+    const pgDb = getPgExecutor(pgClient)
+    const appResult = await pgDb.execute<ReyloRows['create_device.appResult']>(sql`
+      SELECT apps.owner_org AS "ownerOrg"
+      FROM public.apps
+      WHERE apps.app_id = ${safeBody.app_id}
+      LIMIT 1
+    `).then(result => result.rows)
     appOwnerOrg = appResult[0]?.ownerOrg ?? null
   }
   catch (error) {
