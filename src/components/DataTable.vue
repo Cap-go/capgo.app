@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TableColumn } from './comp_def'
-import { useDebounceFn } from '@vueuse/core'
+import { useDebounceFn, useTimeoutFn } from '@vueuse/core'
 import {
   computed,
   nextTick,
@@ -328,9 +328,8 @@ onMounted(() => {
   loadFromUrlParams()
 })
 
-const debouncedUpdateUrlParams = useDebounceFn(() => {
-  updateUrlParams()
-}, 1000)
+// Restart on changes and cancel on scope disposal so an old table cannot rewrite the next route.
+const { start: debouncedUpdateUrlParams } = useTimeoutFn(updateUrlParams, 1000, { immediate: false })
 
 const debouncedSearch = useDebounceFn(() => {
   emit('update:search', searchVal.value)
