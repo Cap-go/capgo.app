@@ -10,7 +10,7 @@ import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
 import { purgeOnPremCacheForApps, purgePlanCacheForApps } from './cloudflare_cache_purge.ts'
 import { resolveCardTrialEligibility, TRIAL_CARD_DAYS } from './direct_offer.ts'
 import type { CardTrialEligibilityRow } from './direct_offer_metadata.ts'
-import { simpleError } from './hono.ts'
+import { quickError, simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import type { PgQueryClient } from './pg.ts'
 import { checkoutPgClient, closeClient, getPgClient, releasePgClient, TRANSACTION_IDLE_TIMEOUT_MS } from './pg.ts'
@@ -133,7 +133,10 @@ async function readTrialEligibility(c: Context, ctx: Pick<InAppBillingContext, '
     [orgId, ctx?.customerId ?? null],
   ))
   const row = result.rows.length === 1 ? result.rows[0] : null
-  return { row, eligible: !!row && await resolveCardTrialEligibility(c, row) }
+  // Only a verified billing record may send the console to paid checkout.
+  if (!row)
+    throw quickError(503, 'trial_eligibility_unavailable', 'Billing setup is still being verified. Try again shortly.', { retryAfterSeconds: 5 })
+  return { row, eligible: await resolveCardTrialEligibility(c, row) }
 }
 
 export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBillingContext, 'customerId'> | null, orgId: string, scheduledStart?: string): Promise<boolean> {
@@ -141,9 +144,9 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBill
   // A pending Stripe schedule alone does not prove access was granted. The
   // offer endpoint must not report activation until the stored trial matches.
   if (scheduledStart) {
-    const trialAt = row?.trial_at
+    const trialAt = row.trial_at
     const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt)
-    if (!row || eligible || end?.getTime() !== Date.parse(scheduledStart))
+    if (eligible || end?.getTime() !== Date.parse(scheduledStart))
       throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
     return false
   }
@@ -1007,7 +1010,7 @@ export async function startTrialWithCard(
       throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
 
     const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
-    if (!eligible || !row)
+    if (!eligible)
       throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
 
     if (!await ensureDefaultPaymentMethod(ctx, { assertHeld }))

@@ -1262,6 +1262,15 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     }
   })
 
+  it.each([0, 2])('blocks checkout until exactly one billing row is verified (found %i)', async (count) => {
+    adminRows.override = () => Array.from({ length: count }, () => ({ trial_at: now }))
+    for (const ctx of [null, { customerId: 'cus_1' }]) {
+      await expect(isOrgRequiringCardForTrial(cardTrialContext(), ctx, 'org-1')).rejects.toMatchObject({
+        status: 503, cause: { error: 'trial_eligibility_unavailable' },
+      })
+    }
+  })
+
   it('reads the current organization relationship after pending customer provisioning', async () => {
     adminRows.override = (sql, params) => {
       expect(sql).toContain('JOIN public.stripe_info s ON s.customer_id = o.customer_id')
