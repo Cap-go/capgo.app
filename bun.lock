@@ -254,7 +254,7 @@
     },
     "cli": {
       "name": "@capgo/cli",
-      "version": "8.125.0",
+      "version": "8.127.1",
       "bin": {
         "capgo": "dist/index.js",
       },
@@ -330,15 +330,16 @@
     },
     "packages/capacitor-notifications": {
       "name": "@capgo/capacitor-notifications",
-      "version": "9.1.0",
+      "version": "7.1.1",
       "devDependencies": {
-        "@capacitor/android": "^9.1.1",
-        "@capacitor/ios": "^9.1.1",
+        "@capacitor/android": "^7.0.0",
+        "@capacitor/core": "^7.0.0",
+        "@capacitor/ios": "^7.0.0",
         "@typescript/native": "npm:typescript@7.1.0-beta",
       },
       "peerDependencies": {
-        "@capacitor/core": "^9.0.0",
-        "@capgo/capacitor-updater": "^9.0.0",
+        "@capacitor/core": "^7.0.0",
+        "@capgo/capacitor-updater": "^7.53.0",
       },
       "optionalPeers": [
         "@capgo/capacitor-updater",
@@ -3249,6 +3250,12 @@
     "@capacitor/cli/commander": ["commander@12.1.0", "", {}, "sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA=="],
 
     "@capacitor/cli/open": ["open@8.4.2", "", { "dependencies": { "define-lazy-prop": "^2.0.0", "is-docker": "^2.1.1", "is-wsl": "^2.2.0" } }, "sha512-7x81NCL719oNbsq/3mh+hVrAWmFuEYUqrq/Iw3kUzH8ReypT9QQ0BLoJS7/G9k6N81XjW4qHWtjWwe/9eLy1EQ=="],
+
+    "@capgo/capacitor-notifications/@capacitor/android": ["@capacitor/android@7.6.11", "", { "peerDependencies": { "@capacitor/core": "^7.6.0" } }, "sha512-ukNpc4yWUAn6p69kL6PbhtdyCc0bhA5+0RJ2P1wb+6HsBl0/p/YH3qI7bfjNLorSxPUm5eyqO80w/c4ylvkH6w=="],
+
+    "@capgo/capacitor-notifications/@capacitor/core": ["@capacitor/core@7.6.11", "", { "dependencies": { "tslib": "^2.1.0" } }, "sha512-A5nsGGrbne4G067p67H+wT0Nu46kIuWC8vMm0fButl8R7ia7x+j+pwAjEVfkz7ilPu6C0Ab3gwNhLIWp0kLXfQ=="],
+
+    "@capgo/capacitor-notifications/@capacitor/ios": ["@capacitor/ios@7.6.11", "", { "peerDependencies": { "@capacitor/core": "^7.6.0" } }, "sha512-VAXzFv5PtvRHLblVaLr2uQnPKEd/YPxsmy/jgDpCld6N0OLY9NhBGT9V1IxQxqUjT54DvyhKuKzz/1shtEoRXQ=="],
 
     "@capgo/cli/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

@@ -1,6 +1,6 @@
 {
   "name": "@capgo/capacitor-notifications",
-  "version": "9.1.1",
+  "version": "7.1.1",
   "description": "Capgo native push notifications, badge, and live-update trigger plugin for Capacitor apps.",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -31,8 +31,8 @@
     "prepublishOnly": "bun run typecheck && bun run build"
   },
   "peerDependencies": {
-    "@capacitor/core": "^9.0.0",
-    "@capgo/capacitor-updater": "^9.0.0"
+    "@capacitor/core": "^7.0.0",
+    "@capgo/capacitor-updater": "^7.53.0"
   },
   "peerDependenciesMeta": {
     "@capgo/capacitor-updater": {
@@ -40,8 +40,9 @@
     }
   },
   "devDependencies": {
-    "@capacitor/android": "^9.1.1",
-    "@capacitor/ios": "^9.1.1",
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/ios": "^7.0.0",
     "@typescript/native": "npm:typescript@7.1.0-beta"
   },
   "keywords": [

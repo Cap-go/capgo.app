@@ -1,0 +1,74 @@
+name: Release notifications plugin for Capacitor 7
+
+# This branch holds the Capacitor 7 release line of packages/capacitor-notifications.
+# A push tests the plugin and tags the version in its package.json. The tag starts
+# publish_notifications.yml, which publishes it to npm as lts-v7.
+on:
+  push:
+    branches:
+      - notifications-v7
+    paths:
+      - 'packages/capacitor-notifications/**'
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    name: Compile in a Capacitor 7 app
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '21'
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck notifications plugin
+        run: bun run --cwd packages/capacitor-notifications typecheck
+      - name: Compile for Android and iOS
+        run: bash scripts/check-notifications-v7.sh
+
+  tag:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Tag the release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # Tags pushed with the default token do not start the publish workflow.
+          token: "${{ secrets.PERSONAL_ACCESS_TOKEN }}"
+      - name: Tag the package version
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./packages/capacitor-notifications/package.json').version")"
+          if [[ "$version" != 7.* ]]; then
+            echo "::error::notifications-v7 publishes 7.x only, but the package version is $version"
+            exit 1
+          fi
+          tag="notifications-$version"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "::warning::$tag already exists. Raise the package version to publish this change."
+            exit 0
+          fi
+          git tag "$tag"
+          git push origin "refs/tags/$tag"
