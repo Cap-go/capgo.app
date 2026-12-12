@@ -30,12 +30,14 @@ const emit = defineEmits<{
   loaded: [status: CodeSyncStatus | null]
   saved: [status: CodeSyncStatus]
   removed: []
+  busy: [value: boolean]
 }>()
 
 const { t } = useI18n()
 const status = ref<CodeSyncStatus | null>(null)
 const loading = ref(true)
 const busy = ref(false)
+watch([busy, loading], () => emit('busy', busy.value || loading.value), { immediate: true, flush: 'sync' })
 const feedback = ref('')
 const feedbackIsError = ref(false)
 const errorDetail = ref('')
@@ -130,11 +132,12 @@ async function remove() {
     busy.value = false
     return
   }
+  status.value = null
+  emit('removed')
   try {
     await load()
     feedbackIsError.value = false
     feedback.value = 'code-sync-removed'
-    emit('removed')
   }
   catch (error) {
     feedbackIsError.value = true

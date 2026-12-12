@@ -13,6 +13,7 @@ export interface MobileOnboardingState {
   appId: string | null
   appName: string | null
   repository: string | null
+  githubSkipped: boolean
   completedAt: string | null
 }
 
@@ -55,6 +56,11 @@ export function parseGithubRepository(raw: string): ParsedGithubRepository | nul
   let value = raw.trim()
   if (!value)
     return null
+  if (/^https?:\/\/(?:www\.)?github\.com\//i.test(value)) {
+    const [, , , owner, repo, section, branch] = value.split(/[?#]/, 1)[0].split('/')
+    if (section === 'tree' && branch)
+      value = `${owner}/${repo}`
+  }
   value = value
     .replace(/^git@github\.com:/i, '')
     .replace(/^https?:\/\/(?:www\.)?github\.com\//i, '')
@@ -146,20 +152,14 @@ export function readMobileOnboardingState(onboarding: unknown): MobileOnboarding
     appId: readString(obj, 'mobile_path_app_id'),
     appName: readString(obj, 'mobile_path_app_name'),
     repository: readString(obj, 'mobile_path_repo'),
+    githubSkipped: obj.mobile_path_github_skipped === true,
     completedAt: readString(obj, 'mobile_path_completed_at'),
   }
 }
 
 export function withMobileOnboardingState(
   onboarding: Json,
-  patch: Partial<{
-    path: MobileOnboardingPath | null
-    orgId: string | null
-    appId: string | null
-    appName: string | null
-    repository: string | null
-    completedAt: string | null
-  }>,
+  patch: Partial<MobileOnboardingState>,
 ): Json {
   const next: Record<string, unknown> = { ...asObject(onboarding) }
   if ('path' in patch)
@@ -172,6 +172,8 @@ export function withMobileOnboardingState(
     next.mobile_path_app_name = patch.appName
   if ('repository' in patch)
     next.mobile_path_repo = patch.repository
+  if ('githubSkipped' in patch)
+    next.mobile_path_github_skipped = patch.githubSkipped
   if ('completedAt' in patch)
     next.mobile_path_completed_at = patch.completedAt
   return next as Json
@@ -209,5 +211,5 @@ export function buildMobileVibePrompt(options: {
     return `Use the Capgo MCP to turn my GitHub repository ${options.repository}${branchPart} into a native mobile app and install it on my phone using Capgo app ${appLabel}${orgPart}. Start a cloud terminal with capgo_start_terminal, pull my connected repository with capgo_terminal_git_pull, set up Capacitor and signing (capgo_setup_ios_signing or capgo_setup_android_signing), register my device if needed, build it, and give me the direct phone install link with capgo_get_build_install_link.`
   }
 
-  return `Use the Capgo MCP to turn my web app into a native mobile app and install it on my phone using Capgo app ${appLabel}${orgPart}. Guide me to connect my GitHub repository to Capgo code sync if it is not connected yet, then start a cloud terminal with capgo_start_terminal, pull the repository with capgo_terminal_git_pull, set up Capacitor and signing (capgo_setup_ios_signing or capgo_setup_android_signing), build it, and give me the direct phone install link with capgo_get_build_install_link.`
+  return `Use the Capgo MCP to turn my web app into a native mobile app and install it on my phone using Capgo app ${appLabel}${orgPart}. Guide me to connect my GitHub repository${options.repository ? ` ${options.repository}` : ''} to Capgo code sync if it is not connected yet, then start a cloud terminal with capgo_start_terminal, pull the repository with capgo_terminal_git_pull, set up Capacitor and signing (capgo_setup_ios_signing or capgo_setup_android_signing), build it, and give me the direct phone install link with capgo_get_build_install_link.`
 }

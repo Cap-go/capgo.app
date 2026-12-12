@@ -40,6 +40,7 @@ const mainState = reactive({
 const orgState = reactive({
   organizations: [] as Array<{ gid: string, name: string }>,
   currentOrganization: null as { gid: string, name: string } | null,
+  upsertOrganizationApp: vi.fn(),
   fetchOrganizations: mocks.fetchOrganizations,
   setCurrentOrganization: mocks.setCurrentOrganization,
 })
@@ -117,6 +118,7 @@ describe('mobileOnboarding helpers', () => {
     expect(parseGithubRepository('https://github.com/acme/my-app.git')).toEqual({ owner: 'acme', repo: 'my-app', fullName: 'acme/my-app' })
     expect(parseGithubRepository('git@github.com:acme/my_app.git')).toEqual({ owner: 'acme', repo: 'my_app', fullName: 'acme/my_app' })
     expect(parseGithubRepository('https://github.com/acme/my-app/')).toEqual({ owner: 'acme', repo: 'my-app', fullName: 'acme/my-app' })
+    expect(parseGithubRepository('https://github.com/acme/my-app/tree/feature/one')?.fullName).toBe('acme/my-app')
     expect(parseGithubRepository('just-an-app-name')).toBeNull()
     expect(parseGithubRepository('owner/repo/extra')).toBeNull()
     expect(parseGithubRepository('../evil')).toBeNull()
@@ -151,6 +153,7 @@ describe('mobileOnboarding helpers', () => {
       completedAt: null,
     })
     expect(readMobileOnboardingState(saved)).toEqual({
+      githubSkipped: false,
       path: 'vibe_coded',
       orgId: 'org-1',
       appId: 'com.acme.habit',
@@ -206,9 +209,7 @@ describe('OnboardingMobilePathChoice component', () => {
       status: 'persisted',
       onboarding: update(current),
     }))
-    mocks.fetchOrganizations.mockImplementation(async () => {
-      orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
-    })
+    mocks.fetchOrganizations.mockResolvedValue(undefined)
   })
 
   afterEach(() => {
@@ -228,9 +229,93 @@ describe('OnboardingMobilePathChoice component', () => {
 
   async function flush() {
     await nextTick()
-    await Promise.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
     await nextTick()
   }
+
+  it('retries a failed progress write without provisioning a second app', async () => {
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true, usedAppId: 'com.acme.notes', app: { app_id: 'com.acme.notes' },
+    })
+    mocks.invokeCapgoApi.mockResolvedValue({ data: { configured: false }, error: null })
+    mocks.replaceUserOnboardingWithRetry.mockResolvedValueOnce({ status: 'failed' })
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')!.click()
+    await flush()
+    const input = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    input.value = 'acme/notes'
+    input.dispatchEvent(new Event('input'))
+    const form = container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(mocks.toastError).toHaveBeenCalled()
+    expect(container.contains(form)).toBe(true)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledTimes(1)
+    expect(mainState.user.onboarding.mobile_path_app_id).toBe('com.acme.notes')
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).not.toBeNull()
+  })
+
+  it('waits for the saved organization after a failed load and retries completion before navigating', async () => {
+    mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_org_id: 'org-123', mobile_path_app_id: 'com.acme.notes' }
+    mocks.fetchOrganizations.mockRejectedValueOnce(new Error('offline'))
+    mocks.invokeCapgoApi.mockResolvedValue({ data: { configured: true, repository: 'acme/notes' }, error: null })
+    const container = mountComponent()
+    await flush()
+    expect(mocks.toastError).toHaveBeenCalled()
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    await flush()
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+    const open = container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-open-app"]')!
+    mocks.replaceUserOnboardingWithRetry.mockResolvedValueOnce({ status: 'failed' })
+    open.click()
+    await flush()
+    expect(mocks.routerPush).not.toHaveBeenCalled()
+    open.click()
+    await flush()
+    expect(mocks.routerPush).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks provisioning when permission checks are unavailable', async () => {
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mocks.checkPermissions.mockRejectedValue(new Error('offline'))
+    mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_repo: 'acme/notes' }
+    const container = mountComponent()
+    await flush()
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(mocks.fetchOrganizations).toHaveBeenCalled()
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalled()
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+  })
+
+  it('blocks navigation during removal and clears the connection even if refresh fails', async () => {
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_org_id: 'org-123', mobile_path_app_id: 'com.acme.notes' }
+    mocks.invokeCapgoApi.mockResolvedValue({ data: { configured: true, repository: 'acme/notes' }, error: null })
+    const container = mountComponent()
+    await flush()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-coded"] button:last-child.d-btn-ghost')!.click()
+    await flush()
+    let finish!: () => void
+    mocks.invokeCapgoApi.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ error: null })
+    })).mockResolvedValueOnce({ error: new Error('offline') })
+    container.querySelector<HTMLButtonElement>('[data-test="code-sync"] button[type="button"]')!.click()
+    await nextTick()
+    const skip = container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-skip-github"]')!
+    expect(skip.disabled).toBe(true)
+    expect(container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-github-next"]')?.disabled).toBe(true)
+    finish()
+    await flush()
+    expect(skip.disabled).toBe(false)
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github-next"]')).toBeNull()
+    expect(container.querySelector('[data-test="code-sync-status"]')).toBeNull()
+    expect(container.querySelector('output')?.textContent).toContain('code-sync-load-failed')
+  })
 
   it('provisions org and app, connects GitHub code sync, and shows tailored MCP prompt', async () => {
     mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
@@ -286,12 +371,20 @@ describe('OnboardingMobilePathChoice component', () => {
 
     // Step 2: embedded CodeSyncSettings
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).not.toBeNull()
+    expect(orgState.upsertOrganizationApp).toHaveBeenCalledWith(expect.objectContaining({ app_id: 'com.acme.pocketapp', owner_org: 'org-123' }))
+    expect(container.querySelector<HTMLInputElement>('input[name="repository"]')?.value).toBe('acme/pocket-app')
     const tokenInput = container.querySelector<HTMLInputElement>('input[name="token"]')!
     tokenInput.value = 'github_pat_test123'
     container.querySelector<HTMLFormElement>('[data-test="code-sync"] form')!
       .dispatchEvent(new Event('submit', { cancelable: true }))
+    await nextTick()
+    expect(container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-skip-github"]')?.disabled).toBe(true)
     await flush()
-    await flush()
+
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledWith('build/code-sync/session', expect.objectContaining({
+      method: 'PUT',
+      body: expect.objectContaining({ repository: 'acme/pocket-app' }),
+    }))
 
     // Step 3: MCP step with tailored prompt referencing app_id and repo
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
@@ -301,7 +394,7 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(promptText).toContain('capgo_start_terminal')
   })
 
-  it('allows skipping GitHub and resumes directly on GitHub step after reload', async () => {
+  it('restores the build step with the supplied repository after skipping GitHub', async () => {
     orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
     mainState.user.onboarding = withMobileOnboardingState({}, {
       path: 'vibe_coded',
@@ -328,6 +421,11 @@ describe('OnboardingMobilePathChoice component', () => {
 
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-connect-github-pill"]')).not.toBeNull()
+    app?.unmount()
+    container.remove()
+    const reloaded = mountComponent()
+    await flush()
+    expect(reloaded.querySelector('[data-test="onboarding-mobile-vibe-prompt-text"]')?.textContent).toContain('connect my GitHub repository acme/pocket-app')
     expect(mocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_mobile_vibe_github_skipped', {
       org_id: 'org-123',
       app_id: 'com.acme.pocketapp',
@@ -362,7 +460,7 @@ describe('OnboardingMobilePathChoice component', () => {
     await flush()
     await flush()
 
-    expect(mocks.checkPermissions).toHaveBeenCalledWith('org.create_app', { orgId: 'org-member-only' })
+    expect(mocks.checkPermissions).toHaveBeenCalledWith('org.create_app', { orgId: 'org-member-only' }, { throwOnError: true })
     expect(mocks.invokeCapgoApi).toHaveBeenCalledWith('organization', expect.objectContaining({ method: 'POST' }))
     expect(mocks.toastError).toHaveBeenCalledWith('cannot-create-org')
   })

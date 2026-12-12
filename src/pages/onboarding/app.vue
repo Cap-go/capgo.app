@@ -26,15 +26,16 @@ const isLoggingOut = ref(false)
 const isNewOrganization = route.query.new_org === '1'
 // Users pick AI or manual setup before the wizard, also when creating another organization.
 // A first-time user already inside the manual wizard (saved progress, resume link) keeps it.
+const explicitResume = typeof route.query.resume === 'string' || typeof route.query.step === 'string'
 const setupScreen = ref(initialOnboardingSetupScreen({
   onboarding: main.user?.onboarding,
   newOrganization: isNewOrganization,
-  resuming: typeof route.query.resume === 'string' || typeof route.query.step === 'string',
+  resuming: explicitResume,
 }))
 // First-time users on a phone pick between finishing on a computer and the phone-only path.
 // Users who already started the phone AI-builder path resume it across tab reloads.
 const savedMobileOnboarding = readMobileOnboardingState(main.user?.onboarding)
-const isResumingMobileVibe = !isNewOrganization && savedMobileOnboarding.path === 'vibe_coded' && !savedMobileOnboarding.completedAt
+const isResumingMobileVibe = !explicitResume && !isNewOrganization && savedMobileOnboarding.path === 'vibe_coded' && !savedMobileOnboarding.completedAt
 const showMobilePath = ref(
   isResumingMobileVibe
   || (!isNewOrganization && setupScreen.value === 'choice'
