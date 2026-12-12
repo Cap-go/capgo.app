@@ -191,17 +191,16 @@ function trialCurrency(value: unknown) {
 app.post('/trial-plan', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
-  const [cards, plan, plans, cardRequired] = await Promise.all([
+  const [cards, plan, plans] = await Promise.all([
     getSavedCards(c, ctx),
     getTrialPlanSummary(c, ctx),
     listSchedulableTrialPlans(c, ctx, body.currency === undefined ? undefined : trialCurrency(body.currency), body.standardPrice === true),
-    isOrgRequiringCardForTrial(c, ctx, body.orgId!),
   ])
   return c.json({
     card: cards.card,
     plan,
     plans,
-    requiresCardForTrial: plan?.scheduled ? false : cardRequired,
+    requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!, plan?.scheduled ? plan.startsAt : undefined),
     trialDays: TRIAL_CARD_DAYS,
   })
 })

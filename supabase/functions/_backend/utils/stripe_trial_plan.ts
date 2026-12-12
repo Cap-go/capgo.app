@@ -122,7 +122,7 @@ export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: Bil
   return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
 }
 
-export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string): Promise<boolean> {
+export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string, scheduledStart?: string): Promise<boolean> {
   const result = await adminQuery(c, client => client.query<CardTrialEligibilityRow>(
     `SELECT o.created_at, s.trial_at, s.paid_at, s.canceled_at, s.subscription_id, s.status
      FROM public.orgs o
@@ -132,6 +132,16 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingCo
     [orgId, ctx.customerId],
   ))
   const row = result.rows.length === 1 ? result.rows[0] : null
+  // A pending Stripe schedule alone does not prove access was granted. The
+  // offer endpoint must not report activation until the stored trial matches.
+  // Billing overview still exposes the schedule for cancellation during recovery.
+  if (scheduledStart) {
+    const trialAt = row?.trial_at
+    const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt)
+    if (!row || isCardTrialEligible(row) || end?.getTime() !== Date.parse(scheduledStart))
+      throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
+    return false
+  }
   return !!row && isCardTrialEligible(row)
 }
 

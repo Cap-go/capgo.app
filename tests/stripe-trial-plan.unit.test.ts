@@ -788,6 +788,21 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     adminRows.override = null
   })
 
+  it('does not confirm a pending Stripe schedule until the stored trial grants matching access', async () => {
+    const { stripe } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const scheduled = new Date(Date.now() + 15 * 86400000)
+    scheduled.setUTCHours(0, 0, 0, 0)
+    let trialAt: string | Date = now
+    adminRows.override = () => [{ created_at: now, trial_at: trialAt, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+    const lookup = () => isOrgRequiringCardForTrial(cardTrialContext(), ctx, 'org-1', scheduled.toISOString())
+    await expect(lookup()).rejects.toThrow('still being verified')
+    trialAt = new Date(scheduled.getTime() - 86400000)
+    await expect(lookup()).rejects.toThrow('still being verified')
+    trialAt = scheduled
+    await expect(lookup()).resolves.toBe(false)
+  })
+
   it('blocks a retry while an earlier Stripe create may still complete', async () => {
     const { stripe, createSchedule } = cardTrialStripe('month', true)
     let reserved = false
