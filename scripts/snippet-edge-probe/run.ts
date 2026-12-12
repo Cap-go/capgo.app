@@ -19,8 +19,10 @@
  *   6. Cache API keys on another hostname of the zone (IP limits shared by hosts)
  *
  * Env: CLOUDFLARE_API_TOKEN with, on capgo.app: Snippets Edit, DNS Edit,
- * Cache Purge, Logs Edit, Zone Read. Wrangler (Worker deploy, R2 bucket)
- * runs on the local wrangler login. Optional CLOUDFLARE_ACCOUNT_ID.
+ * Cache Purge, Logs Edit, Zone Read. Optional CLOUDFLARE_ACCOUNT_ID.
+ * The Worker deploy runs on the local cf login (`bunx cf auth login`), its
+ * secret, its removal and the R2 bucket on the local wrangler login
+ * (`bunx wrangler login`): log both in to the same account.
  *
  *   bun scripts/snippet-edge-probe/run.ts setup [--dry-run]
  *   bun scripts/snippet-edge-probe/run.ts test
@@ -42,6 +44,7 @@ const ORIGIN_HOST = 'snippet-edge-probe-origin.capgo.app'
 const PROBE_SNIPPET = 'capgo_edge_probe'
 const TEST_SNIPPET = 'capgo_edge_probe_real'
 const LOGPUSH_JOB = 'capgo-snippet-edge-probe'
+const ORIGIN_WORKER = 'capgo-snippet-edge-probe'
 const BUCKET = 'capgo-snippet-edge-probe'
 const STAT_HEADER = 'x-capgo-edge-stat'
 const HEADER_SIZES = [512, 2048, 4096, 8192, 12000, 16000, 32000]
@@ -90,6 +93,17 @@ function wrangler(args: string[], input?: string) {
   if (child.status !== 0 && !/already exists|already been taken|10004|not found|does not exist/i.test(output))
     throw new Error(output)
   return output
+}
+
+/** Same steps as scripts/cloudflare.ts: bundle with the folder's cloudflare.config.ts, then upload. */
+function deployOrigin() {
+  const { CLOUDFLARE_API_TOKEN: _zoneToken, ...env } = process.env
+  for (const [tool, ...args] of [['cf-wrangler', 'build'], ['cf', 'deploy', '--prebuilt']]) {
+    console.log(`$ ${tool} ${args.join(' ')}`)
+    const child = spawnSync(join(ROOT, 'node_modules/.bin', tool), args, { cwd: DIR, encoding: 'utf8', env })
+    if (child.status !== 0)
+      throw new Error(`${child.stdout}${child.stderr}`)
+  }
 }
 
 async function zoneId(state: State) {
@@ -231,8 +245,8 @@ async function setup(dryRun: boolean) {
     return
   }
   wrangler(['r2', 'bucket', 'create', BUCKET])
-  wrangler(['deploy'])
-  wrangler(['secret', 'put', 'PROBE_SECRET'], state.secret)
+  deployOrigin()
+  wrangler(['secret', 'put', 'PROBE_SECRET', '--name', ORIGIN_WORKER], state.secret)
   await ensureDns(zone, state)
   await uploadSnippet(zone, PROBE_SNIPPET, readFileSync(join(DIR, 'probe-snippet.js'), 'utf8'))
   await uploadSnippet(zone, TEST_SNIPPET, await buildTestSnippet())
@@ -405,7 +419,7 @@ async function teardown() {
       console.log(String(error))
     }
   }
-  wrangler(['delete', '--force'])
+  wrangler(['delete', '--force', '--name', ORIGIN_WORKER])
   console.log(`Left in place: custom log field ${STAT_HEADER} (additive, needed by the rollout) and R2 bucket ${BUCKET} (delete with: bunx wrangler r2 bucket delete ${BUCKET} after emptying it).`)
   saveState({ secret: state.secret })
 }

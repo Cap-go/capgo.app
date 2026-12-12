@@ -16,8 +16,8 @@
 # Same Bun version as scripts/setup-bun.sh.
 FROM oven/bun:1.3.11-slim AS bun
 
-# Bundles the Workers like the deploy does (wrangler needs Node), writes the plan and the
-# config template. Source maps and wrangler's README stay behind.
+# Bundles the Workers like the deploy does (cf and wrangler need Node), writes the plan and the
+# config template. Source maps stay behind.
 FROM node:24-slim AS build
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s /usr/local/bin/bun /usr/local/bin/bunx
@@ -30,13 +30,14 @@ RUN bun install --frozen-lockfile --ignore-scripts
 COPY cloudflare_workers/ cloudflare_workers/
 COPY supabase/functions/ supabase/functions/
 COPY cli/src/ cli/src/
-COPY scripts/generate-plugin-route-hosts.ts scripts/
+COPY scripts/cloudflare.ts scripts/
+COPY scripts/lib/cloudflare-config.ts scripts/lib/
 COPY scripts/selfhost/ scripts/selfhost/
 COPY selfhost/r2-shim/src/ selfhost/r2-shim/src/
 COPY selfhost/capgo-workers/render-config.ts selfhost/capgo-workers/
 RUN bun scripts/selfhost/workers-plan.ts /out/workers \
     && bun selfhost/capgo-workers/render-config.ts /out/workers/plan.json /out/workers/config.template.capnp \
-    && find /out/workers \( -name '*.map' -o -name README.md -o -name plan.json \) -delete
+    && find /out/workers \( -name '*.map' -o -name plan.json \) -delete
 
 # workerd's native binary for this architecture. The version is the one the R2 shim's
 # conformance suite pins (selfhost/r2-shim/README.md): upgrade both together.

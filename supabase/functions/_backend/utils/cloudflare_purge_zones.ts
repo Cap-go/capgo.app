@@ -75,7 +75,7 @@ let zoneListInflight: { token: string, promise: Promise<string[]> } | null = nul
 
 /**
  * Zone ids to purge: the explicit override, else the zones of the account
- * the plugin worker is routed on (from cloudflare_workers/plugin/wrangler.jsonc),
+ * the plugin worker is routed on (from cloudflare_workers/plugin/cloudflare.config.ts),
  * looked up once per hour. Concurrent callers share one lookup. A token scoped
  * to all zones purges only those.
  */

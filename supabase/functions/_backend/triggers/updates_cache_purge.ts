@@ -18,7 +18,7 @@
 //
 // Token: CF_CACHE_PURGE_TOKEN, else the existing CF_ANALYTICS_TOKEN once it is
 // granted Zone Read + Cache Purge. Zones are the plugin worker's own zones,
-// derived from cloudflare_workers/plugin/wrangler.jsonc (CF_CACHE_PURGE_ZONE_IDS
+// derived from cloudflare_workers/plugin/cloudflare.config.ts (CF_CACHE_PURGE_ZONE_IDS
 // only overrides that). A runtime without any token forwards the wake to the
 // Cloudflare API worker at CLOUDFLARE_FUNCTION_URL.
 
