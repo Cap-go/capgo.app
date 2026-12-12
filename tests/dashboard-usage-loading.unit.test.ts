@@ -133,6 +133,25 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it('ignores a pending refresh response after switching organizations', async () => {
+    let finish!: (result: { requested_at: string }) => void
+    mocks.refresh.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValue({ requested_at: null })
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const org = useOrganizationStore(mountUsage())
+    await flush()
+    expect(mocks.refresh).toHaveBeenCalledWith('org-first')
+    const organization = org.currentOrganization
+    assert(organization)
+    organization.gid = 'org-second'
+    await flush()
+    expect(mocks.refresh).toHaveBeenLastCalledWith('org-second')
+
+    finish({ requested_at: new Date().toISOString() })
+    await flush()
+    expect(organization.stats_refresh_requested_at ?? null).toBeNull()
+  })
+
   it('backs off failed automatic refreshes without delaying another organization', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

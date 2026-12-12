@@ -350,34 +350,34 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
 
+  const scopeKey = currentScopeKey.value
+  const appId = props.appId
+  const targetId = appId || effectiveOrganization.value?.gid
+  if (!targetId)
+    return false
+
   try {
-    if (props.appId) {
-      const result = await requestAppChartRefresh(props.appId)
+    const result = appId
+      ? await requestAppChartRefresh(appId)
+      : await requestOrgChartRefresh(targetId)
+    if (disposed || scopeKey !== currentScopeKey.value)
+      return false
+
+    if (appId) {
       localAppStatsRefreshRequestedAt.value = result.requested_at
       touchRefreshStateClock()
-
-      if (result.requested_at && isChartRefreshInProgress(result.requested_at, localAppStatsUpdatedAt.value, refreshStateClock.value)) {
-        refreshAppCatalogAfterPoll = !auto
-        startRefreshPolling()
-        return true
-      }
     }
     else {
-      const orgId = effectiveOrganization.value?.gid
-      if (!orgId)
-        return false
-
-      const result = await requestOrgChartRefresh(orgId)
       syncLocalOrgRefreshState({
         stats_updated_at: localOrgStatsUpdatedAt.value,
         stats_refresh_requested_at: result.requested_at,
       })
+    }
 
-      if (result.requested_at && isChartRefreshInProgress(result.requested_at, localOrgStatsUpdatedAt.value, refreshStateClock.value)) {
-        refreshAppCatalogAfterPoll = !auto
-        startRefreshPolling()
-        return true
-      }
+    if (isCurrentScopeRefreshing.value) {
+      refreshAppCatalogAfterPoll = !auto
+      startRefreshPolling()
+      return true
     }
 
     if (!auto) {
