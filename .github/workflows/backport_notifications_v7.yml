@@ -1,0 +1,55 @@
+name: Backport notifications plugin to Capacitor 7
+
+# Runs after each notifications release on main. The push to notifications-v7
+# starts release_notifications_v7.yml on that branch, which tests, tags and publishes.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/capacitor-notifications/package.json'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  backport:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore(release):')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Backport to notifications-v7
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v6
+        with:
+          path: main
+          persist-credentials: false
+      - name: Checkout notifications-v7
+        uses: actions/checkout@v6
+        with:
+          ref: notifications-v7
+          path: v7
+          # The default token would not start the release workflow on the branch.
+          token: "${{ secrets.PERSONAL_ACCESS_TOKEN }}"
+      - name: Setup bun
+        run: bash main/scripts/setup-bun.sh
+      - name: Copy the plugin sources
+        id: backport
+        run: bun main/scripts/backport-notifications-v7.ts main v7 | tee -a "$GITHUB_OUTPUT"
+      - name: Push to notifications-v7
+        if: ${{ steps.backport.outputs.version != '' }}
+        working-directory: v7
+        env:
+          VERSION: ${{ steps.backport.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A packages/capacitor-notifications
+          git commit -m "chore: backport notifications plugin $VERSION"
+          git push origin HEAD:notifications-v7

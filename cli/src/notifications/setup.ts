@@ -13,7 +13,7 @@ const notificationPackages = [
 ]
 
 /** First Capacitor major with a compatible `@capgo/capacitor-notifications` release. */
-const MIN_CAPACITOR_MAJOR = 8
+const MIN_CAPACITOR_MAJOR = 7
 
 interface NotificationSetupOptions {
   serverUrl?: string

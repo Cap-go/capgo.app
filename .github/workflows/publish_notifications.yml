@@ -44,7 +44,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          previous_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isDraft | jq -r --arg current "$GITHUB_REF_NAME" --arg prefix "notifications-" '[.[] | select(.isDraft == false and .tagName != $current and (.tagName | startswith($prefix)))] | first | .tagName // empty')
+          previous_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isDraft | jq -r --arg current "$GITHUB_REF_NAME" --arg prefix "notifications-" '
+            [.[] | select(.isDraft == false and .tagName != $current and (.tagName | startswith($prefix))) | .tagName]
+            # Compare with the same major first: Capacitor 7 releases come from their own branch.
+            | (map(select(split(".")[0] == ($current | split(".")[0]))) | first)
+              // (map(select(startswith("notifications-7.") | not)) | first)
+              // empty')
           if [ -z "$previous_tag" ]; then
             echo "::error::No previous successful notifications release found"
             exit 1
@@ -65,8 +70,16 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
       - name: Install npm CLI for staged publishing
         run: npm install -g npm@^11.15.0
+      - name: Stage notifications plugin to npm for Capacitor 7
+        if: ${{ startsWith(github.ref, 'refs/tags/notifications-7.') }}
+        working-directory: packages/capacitor-notifications
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm --version
+          npm stage publish --tag lts-v7 --provenance --access public --ignore-scripts
       - name: Stage notifications plugin to npm
-        if: ${{ !contains(github.ref, '-alpha.') }}
+        if: ${{ !contains(github.ref, '-alpha.') && !startsWith(github.ref, 'refs/tags/notifications-7.') }}
         working-directory: packages/capacitor-notifications
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -74,7 +87,7 @@ jobs:
           npm --version
           npm stage publish --tag latest --provenance --access public --ignore-scripts
       - name: Stage notifications plugin to npm with next tag
-        if: ${{ contains(github.ref, '-alpha.') }}
+        if: ${{ contains(github.ref, '-alpha.') && !startsWith(github.ref, 'refs/tags/notifications-7.') }}
         working-directory: packages/capacitor-notifications
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
