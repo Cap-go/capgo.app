@@ -256,6 +256,8 @@ export function isTransientDatabaseError(error: unknown): boolean {
 }
 
 const READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_PATTERNS = [
+  // Require database origin below. Other transports also report closed connections.
+  /^connection is closed$/i,
   /not queryable|encountered a connection error|connection terminated|timed out while creating a new server connection/i,
   PGBOUNCER_TRANSIENT_LOGIN_RETRY_RE,
   SERVER_CLOSED_UNEXPECTEDLY_RE,

@@ -1,5 +1,6 @@
 import type { ConnectConfig, Connection, QueryResult } from 'drizzle-orm/postgres/client'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { connect, createPool } from 'drizzle-orm/postgres/client'
 
 export type { QueryResult }
@@ -10,6 +11,48 @@ export interface ClientConfig extends Pick<ConnectConfig, 'host' | 'port' | 'use
   application_name?: string
   connectionTimeoutMillis?: number
   statement_timeout?: number
+}
+
+function certificateOptions(params: URLSearchParams) {
+  const root = params.get('sslrootcert')
+  const cert = params.get('sslcert')
+  const key = params.get('sslkey')
+  return {
+    ...(root && root !== 'system' && { ca: readFileSync(root, 'utf8') }),
+    ...(cert && { cert: readFileSync(cert, 'utf8') }),
+    ...(key && { key: readFileSync(key, 'utf8') }),
+  }
+}
+
+// Drizzle's true and 'require' encrypt without authenticating the server.
+// Preserve certificate and hostname checks unless explicitly opted out.
+function urlTls(params: URLSearchParams, ssl: ClientConfig['ssl']): ConnectConfig['ssl'] {
+  const mode = params.get('sslmode')
+  const flag = params.get('ssl')
+  if (mode === 'disable' || (!mode && flag === '0'))
+    return false
+  const options = { ...(typeof ssl === 'object' && ssl), ...certificateOptions(params) }
+  const libpq = params.get('uselibpqcompat') === 'true'
+  const skipVerification = libpq && (mode === 'prefer' || (mode === 'require' && !options.ca))
+  if (skipVerification || (mode || flag) === 'no-verify')
+    return { ...options, rejectUnauthorized: false }
+  if (libpq && (mode === 'verify-ca' || mode === 'require') && options.ca)
+    return { ...options, rejectUnauthorized: true, checkServerIdentity: () => undefined }
+  return { ...options, rejectUnauthorized: true }
+}
+
+export function postgresTls({ ssl, connectionString }: ClientConfig): ConnectConfig['ssl'] {
+  if (connectionString?.includes('?') && URL.canParse(connectionString)) {
+    const params = new URL(connectionString).searchParams
+    if (['sslmode', 'ssl', 'sslrootcert', 'sslcert', 'sslkey', 'sslnegotiation'].some(key => params.has(key)))
+      return urlTls(params, ssl)
+  }
+  if (ssl !== undefined)
+    return ssl === true ? 'verify-full' : ssl
+  const envMode = process.env.PGSSLMODE
+  if (envMode === 'no-verify')
+    return 'require'
+  return envMode && envMode !== 'disable' ? 'verify-full' : undefined
 }
 
 function settings(config: ClientConfig): ConnectConfig {
@@ -29,6 +72,7 @@ function settings(config: ClientConfig): ConnectConfig {
     decode: 'interpreted',
     encode: 'interpreted',
     ...rest,
+    ssl: postgresTls(config),
   }
 }
 

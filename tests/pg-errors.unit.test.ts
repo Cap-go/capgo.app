@@ -103,6 +103,10 @@ describe('pg_errors', () => {
 
     expect(isReadOnlyPgConnectionRetryError(drizzleError('Connection terminated unexpectedly', '57P01'))).toBe(true)
     expect(isReadOnlyPgConnectionRetryError(econnreset)).toBe(true)
+    for (const errors of [{ isReadOnlyPgConnectionRetryError }, pluginPgErrors]) {
+      expect(errors.isReadOnlyPgConnectionRetryError(drizzleError('connection is closed'))).toBe(true)
+      expect(errors.isReadOnlyPgConnectionRetryError(new Error('connection is closed'))).toBe(false)
+    }
     expect(isReadOnlyPgConnectionRetryError(statementTimeout)).toBe(false)
     expect(isReadOnlyPgConnectionRetryError(hyperdriveWait)).toBe(false)
     expect(isTransientDatabaseError(statementTimeout)).toBe(true)

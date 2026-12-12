@@ -53,3 +53,19 @@ describe('PostgreSQL statements', () => {
     }
   })
 })
+
+describe('PostgreSQL connection URL compatibility', () => {
+  it('preserves verified TLS by default and explicit plaintext and libpq options', async () => {
+    const { postgresTls } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const tls = (params: string) => postgresTls({ connectionString: `postgres://localhost/db?${params}` })
+    for (const mode of ['sslmode=require', 'sslmode=prefer', 'sslmode=verify-ca', 'sslmode=verify-full', 'ssl=true', 'ssl=1']) {
+      expect(tls(mode)).toEqual({ rejectUnauthorized: true })
+    }
+    expect(tls('ssl=0')).toBe(false)
+    expect(tls('sslmode=disable')).toBe(false)
+    expect(tls('sslmode=require&uselibpqcompat=true')).toEqual({ rejectUnauthorized: false })
+    expect(tls('sslmode=no-verify')).toEqual({ rejectUnauthorized: false })
+    expect(postgresTls({ ssl: true })).toBe('verify-full')
+    expect(postgresTls({ ssl: { ca: 'private CA' } })).toEqual({ ca: 'private CA' })
+  })
+})

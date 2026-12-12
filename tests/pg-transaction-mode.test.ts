@@ -6,7 +6,7 @@ import { env } from 'node:process'
 import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { closeClient as closePluginClient, createLazyPgClient, getPgExecutor as getPluginPgExecutor, getPgClient as getPluginPgClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { closeClient as closePluginClient, createLazyPgClient, getPgExecutor as getPluginPgExecutor, getPgClient as getPluginPgClient, withReadOnlyPgTransientRetry } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { BEGIN_WRITE_TRANSACTION_SQL, beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'
 
 const runtime = vi.hoisted(() => ({ key: 'node' }))
@@ -294,6 +294,32 @@ describe('standalone PostgreSQL driver', () => {
     }
     finally {
       await pool.end()
+    }
+  })
+
+  it('retries a read on a fresh connection when PostgreSQL closes the idle session', async () => {
+    const admin = new Client({ connectionString })
+    await admin.connect()
+    let attempts = 0
+    try {
+      const value = await withReadOnlyPgTransientRetry(context(), 'test', async () => {
+        const client = new Client({ connectionString })
+        await client.connect()
+        return { pgClient: client, pgSession: getPluginPgExecutor(client, { logger: false }), cleanup: () => client.end() }
+      }, async ({ pgSession, pgClient }) => {
+        attempts++
+        if (attempts === 1) {
+          const { rows } = await pgSession.execute(sql`SELECT pg_backend_pid() AS pid`)
+          await admin.query('SELECT pg_terminate_backend($1)', [rows[0].pid])
+          await vi.waitFor(() => expect((pgClient as Client).readyForQuery).toBe(false))
+        }
+        return (await pgSession.execute(sql`SELECT 42 AS value`)).rows[0].value
+      })
+      expect(value).toBe(42)
+      expect(attempts).toBe(2)
+    }
+    finally {
+      await admin.end()
     }
   })
 
