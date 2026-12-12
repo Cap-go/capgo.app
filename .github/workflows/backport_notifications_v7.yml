@@ -41,6 +41,8 @@ jobs:
         run: bash main/scripts/setup-bun.sh
       - name: Copy the plugin sources
         id: backport
+        # Explicit bash adds pipefail, so a failed backport fails the job instead of only skipping the push.
+        shell: bash
         run: bun main/scripts/backport-notifications-v7.ts main v7 | tee -a "$GITHUB_OUTPUT"
       - name: Push to notifications-v7
         if: ${{ steps.backport.outputs.version != '' }}

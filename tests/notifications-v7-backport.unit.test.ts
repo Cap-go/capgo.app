@@ -58,6 +58,9 @@ describe('notifications plugin backport to Capacitor 7', () => {
     const is7 = `startsWith(github.ref, 'refs/tags/notifications-7.')`
 
     expect(publish).toHaveLength(3)
+    const steps = workflow.jobs.publish_notifications.steps as Step[]
+    expect(steps[0].if).toContain(is7)
+    expect(steps[0].run).toContain(String.raw`^notifications-7\.[0-9]+\.[0-9]+$`)
     for (const step of publish)
       expect(step.if?.includes(`!${is7}`)).toBe(!step.run?.includes('--tag lts-v7'))
   })

@@ -99,4 +99,4 @@ Limits:
 
 The major version follows the Capacitor major it targets: `9.x.y` supports Capacitor 9 (`8.x.y` supports Capacitor 8, `7.x.y` supports Capacitor 7).
 
-Capacitor 7 releases use the npm tag `lts-v7`. They come from the `notifications-v7` branch, which receives every release of the current major with the same minor and patch numbers: `9.2.0` is also published as `7.2.0`.
+Capacitor 7 releases use the npm tag `lts-v7`. They come from the `notifications-v7` branch, which receives the plugin changes of each release of the current major. The minor and patch numbers normally match: `9.2.0` is also published as `7.2.0`. When that version is not newer than the last Capacitor 7 release, the next patch is used instead. A release that does not change the plugin code or README is not published for Capacitor 7.
