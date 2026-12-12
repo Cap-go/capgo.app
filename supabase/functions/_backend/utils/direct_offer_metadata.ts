@@ -41,6 +41,8 @@ function toIsoStringOrNull(value: TrialTimestamp): string | null {
 }
 
 export interface CardTrialEligibilityRow {
+  created_by?: string | null
+  provisioned_at?: TrialTimestamp
   created_at: TrialTimestamp
   trial_at: TrialTimestamp
   paid_at: TrialTimestamp
@@ -49,11 +51,25 @@ export interface CardTrialEligibilityRow {
   status: string | null
 }
 
-export function isCardTrialEligible(row: CardTrialEligibilityRow): boolean {
+function hasEligibleHistory(row: CardTrialEligibilityRow): boolean {
   if (row.paid_at || row.subscription_id || row.status === 'deleted' || row.status === 'succeeded')
     return false
   // The expiry job marks a zero-length trial canceled at exactly trial_at.
   if (row.canceled_at && (row.status !== 'canceled' || Date.parse(toIsoStringOrNull(row.canceled_at)!) !== Date.parse(toIsoStringOrNull(row.trial_at)!)))
     return false
-  return isZeroLengthTrial(toIsoStringOrNull(row.created_at), toIsoStringOrNull(row.trial_at))
+  return true
+}
+
+export function isCardTrialEligible(row: CardTrialEligibilityRow): boolean {
+  return hasEligibleHistory(row) && isZeroLengthTrial(toIsoStringOrNull(row.created_at), toIsoStringOrNull(row.trial_at))
+}
+
+// Legacy workers set trial_at immediately before creating the Stripe customer.
+// Only consider the provisioning window, and require server-side offer proof.
+export function isDelayedTrialCandidate(row: CardTrialEligibilityRow): boolean {
+  if (!hasEligibleHistory(row) || !row.created_at || !row.trial_at || !row.provisioned_at)
+    return false
+  const trial = new Date(row.trial_at).getTime()
+  const delay = new Date(row.provisioned_at).getTime() - trial
+  return trial - new Date(row.created_at).getTime() > ZERO_LENGTH_TRIAL_MAX_MS && delay >= 0 && delay <= 5 * 60 * 1000
 }

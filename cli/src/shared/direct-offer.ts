@@ -10,14 +10,17 @@ const ZERO_LENGTH_TRIAL_MAX_MS = 24 * 60 * 60 * 1000
 export const DIRECT_OFFER_PLAN_MESSAGE = `Start your 14-day free trial to begin using Capgo. ${DIRECT_OFFER_GUARANTEE_MESSAGE}`
 
 /** True when the org was created without a free trial (trial_at ~= org created_at). */
-export function isZeroLengthTrial(orgCreatedAt: string | null | undefined, trialAt: string | null | undefined): boolean {
+export function isZeroLengthTrial(orgCreatedAt: string | null | undefined, trialAt: string | null | undefined, provisionedAt?: unknown): boolean {
   if (!orgCreatedAt || !trialAt)
     return false
   const created = Date.parse(orgCreatedAt)
   const trialEnd = Date.parse(trialAt)
   if (Number.isNaN(created) || Number.isNaN(trialEnd))
     return false
-  return Math.abs(trialEnd - created) <= ZERO_LENGTH_TRIAL_MAX_MS
+  if (Math.abs(trialEnd - created) <= ZERO_LENGTH_TRIAL_MAX_MS)
+    return true
+  const delay = typeof provisionedAt === 'string' ? Date.parse(provisionedAt) - trialEnd : Number.NaN
+  return trialEnd > created && delay >= 0 && delay <= 5 * 60 * 1000
 }
 
 /** Copy shown when a metered action is blocked because the org has no usable plan. */

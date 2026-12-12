@@ -7,9 +7,8 @@ import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
-import { TRIAL_CARD_DAYS } from './direct_offer.ts'
+import { resolveCardTrialEligibility, TRIAL_CARD_DAYS } from './direct_offer.ts'
 import type { CardTrialEligibilityRow } from './direct_offer_metadata.ts'
-import { isCardTrialEligible } from './direct_offer_metadata.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import type { PgQueryClient } from './pg.ts'
@@ -123,9 +122,9 @@ export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: Bil
   return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
 }
 
-export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string, scheduledStart?: string): Promise<boolean> {
+async function readTrialEligibility(c: Context, ctx: InAppBillingContext, orgId: string) {
   const result = await adminQuery(c, client => client.query<CardTrialEligibilityRow>(
-    `SELECT o.created_at, s.trial_at, s.paid_at, s.canceled_at, s.subscription_id, s.status
+    `SELECT o.created_at, s.trial_at, s.paid_at, s.canceled_at, s.subscription_id, s.status, o.created_by, s.created_at AS provisioned_at
      FROM public.orgs o
      JOIN public.stripe_info s ON s.customer_id = o.customer_id
      WHERE o.id = $1 AND s.customer_id = $2
@@ -133,17 +132,22 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingCo
     [orgId, ctx.customerId],
   ))
   const row = result.rows.length === 1 ? result.rows[0] : null
+  return { row, eligible: !!row && await resolveCardTrialEligibility(c, row) }
+}
+
+export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string, scheduledStart?: string): Promise<boolean> {
+  const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
   // A pending Stripe schedule alone does not prove access was granted. The
   // offer endpoint must not report activation until the stored trial matches.
   // Billing overview still exposes the schedule for cancellation during recovery.
   if (scheduledStart) {
     const trialAt = row?.trial_at
     const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt)
-    if (!row || isCardTrialEligible(row) || end?.getTime() !== Date.parse(scheduledStart))
+    if (!row || eligible || end?.getTime() !== Date.parse(scheduledStart))
       throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
     return false
   }
-  return !!row && isCardTrialEligible(row)
+  return eligible
 }
 
 // Currencies the tier's regional price is sold in, so USD can stand in where Stripe lacks the local one.
@@ -765,8 +769,8 @@ export async function startTrialWithCard(
     if (await findLiveSubscription(ctx.stripe, ctx.customerId))
       throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
 
-    const eligible = await isOrgRequiringCardForTrial(c, ctx, orgId)
-    if (!eligible)
+    const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
+    if (!eligible || !row)
       throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
 
     if (!await ensureDefaultPaymentMethod(ctx, { assertHeld }))
@@ -846,9 +850,11 @@ export async function startTrialWithCard(
          AND s.status IS DISTINCT FROM 'deleted'
          AND s.status IS DISTINCT FROM 'succeeded'
          AND (s.canceled_at IS NULL OR (s.status = 'canceled' AND s.canceled_at = s.trial_at))
-         AND ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
+         AND (ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
+           OR (o.created_by = $5 AND s.trial_at = $6 AND s.trial_at > o.created_at + interval '24 hours'
+             AND s.trial_at BETWEEN s.created_at - interval '5 minutes' AND s.created_at))
        RETURNING s.customer_id`,
-      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId],
+      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at],
     ))
     if (!updated.rows.length) {
       await ctx.stripe.subscriptionSchedules.cancel(schedule.id, {}, billingRequestOptions).catch((cancelError) => {

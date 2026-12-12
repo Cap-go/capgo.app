@@ -1,6 +1,8 @@
 import type { Context } from 'hono'
 import type { GotrueAdmin } from './gotrue_admin.ts'
-import { isDirectOfferMetadata, TRIAL_CARD_OFFER } from './direct_offer_metadata.ts'
+import type { CardTrialEligibilityRow } from './direct_offer_metadata.ts'
+import { gotrueAdmin } from './gotrue_admin.ts'
+import { isCardTrialEligible, isDelayedTrialCandidate, isDirectOfferMetadata, TRIAL_CARD_OFFER } from './direct_offer_metadata.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 import { getEnv } from './utils.ts'
 
@@ -114,4 +116,8 @@ export async function resolveNewOrgTrialEnd(c: Context, admin: DirectOfferAdminC
   // Deferred provisioning must keep zero-length trials anchored to signup.
   const start = cardRequired && orgCreatedAt ? new Date(orgCreatedAt) : new Date()
   return computeNewOrgTrialEnd(cardRequired, start, newOrgTrialDays(c))
+}
+
+export async function resolveCardTrialEligibility(c: Context, row: CardTrialEligibilityRow): Promise<boolean> {
+  return isCardTrialEligible(row) || (isDelayedTrialCandidate(row) && !!row.created_by && await isDirectOfferUser(c, gotrueAdmin(c), row.created_by))
 }

@@ -788,6 +788,32 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     adminRows.override = null
   })
 
+  it('requires creator offer evidence when legacy provisioning ran two days late', async () => {
+    const { stripe } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const row = { created_by: 'creator', created_at: '2026-01-01T00:00:00Z', trial_at: '2026-01-03T00:00:00Z', provisioned_at: '2026-01-03T00:00:02Z', paid_at: null, canceled_at: '2026-01-03T00:00:00Z', subscription_id: null, status: 'canceled' }
+    adminRows.override = () => [row]
+    const lookup = () => isOrgRequiringCardForTrial(cardTrialContext(), ctx, 'org-1')
+    const getUserById = vi.fn()
+    vi.spyOn(await import('../supabase/functions/_backend/utils/gotrue_admin.ts'), 'gotrueAdmin').mockReturnValue({ getUserById } as any)
+    try {
+      getUserById.mockResolvedValueOnce({ data: { user: { app_metadata: { offer: 'direct' } } } })
+      await expect(lookup()).resolves.toBe(true)
+      getUserById.mockResolvedValueOnce({ data: { user: { app_metadata: {} } } })
+      await expect(lookup()).resolves.toBe(false)
+      getUserById.mockRejectedValueOnce(new Error('lookup unavailable'))
+      await expect(lookup()).rejects.toThrow('lookup unavailable')
+      row.canceled_at = '2026-01-04T00:00:00Z'
+      await expect(lookup()).resolves.toBe(false)
+      row.trial_at = row.canceled_at
+      await expect(lookup()).resolves.toBe(false)
+      expect(getUserById).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      vi.restoreAllMocks()
+    }
+  })
+
   it('does not confirm a pending Stripe schedule until the stored trial grants matching access', async () => {
     const { stripe } = cardTrialStripe('month')
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }

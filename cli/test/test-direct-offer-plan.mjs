@@ -299,6 +299,13 @@ describe('isDirectOfferApp', () => {
     org = orgs.expiredTrial
     assert.equal(await isDirectOfferApp(client, appId), false)
   })
+  test('requires server confirmation for delayed legacy provisioning', async () => {
+    for (const requiresCardForTrial of [true, false]) {
+      org = { ...orgs.directOffer, billing: { ...billing(at(2 * DAY)), trialProvisionedAt: at(2 * DAY + 500), requiresCardForTrial } }
+      assert.equal(await isDirectOfferApp(client, appId), requiresCardForTrial)
+    }
+  })
+
   test('does not promise a trial when the server rejects or cannot confirm eligibility', async () => {
     for (const requiresCardForTrial of [false, undefined]) {
       org = { ...orgs.directOffer, billing: { ...orgs.directOffer.billing, requiresCardForTrial } }

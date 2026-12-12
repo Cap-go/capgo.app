@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import { ref, shallowRef, watch } from 'vue'
 import { useConsole } from '~/services/console'
-import { isCardTrialEligible, resolveBillingPaidAt } from '~/services/paymentRequired'
+import { isCardTrialEligible, isDelayedTrialCandidate, resolveBillingPaidAt } from '~/services/paymentRequired'
 
 const BILLING_PAID_AT_CACHE_TTL_MS = 5 * 60 * 1000
 const BILLING_PAID_AT_CACHE_MAX_ENTRIES = 100
@@ -16,14 +16,22 @@ const invalidation = shallowRef<{ orgId?: string }>({})
 async function fetchBillingHistory(orgId: string): Promise<BillingHistoryResult> {
   const { data, error } = await useConsole()
     .from('orgs')
-    .select('created_at, stripe_info(paid_at, trial_at, canceled_at, status, subscription_id)')
+    .select('created_at, stripe_info(paid_at, trial_at, canceled_at, status, subscription_id, created_at)')
     .eq('id', orgId)
     .maybeSingle()
   if (error || !data)
     return { error }
   const paidAt = resolveBillingPaidAt(data.stripe_info)
   // Only orgs that never paid: a churned customer must not see "choose a plan to start".
-  const trialSkipped = !!data.stripe_info && isCardTrialEligible({ ...data.stripe_info, created_at: data.created_at })
+  const row = data.stripe_info && { ...data.stripe_info, created_at: data.created_at, provisioned_at: data.stripe_info.created_at }
+  if (row && isDelayedTrialCandidate(row)) {
+    const { getTrialPlan } = await import('~/services/stripe')
+    const { requiresCardForTrial } = await getTrialPlan(orgId)
+    if (typeof requiresCardForTrial !== 'boolean')
+      return { error: new Error('Missing trial eligibility') }
+    return { paidAt, trialSkipped: requiresCardForTrial }
+  }
+  const trialSkipped = !!row && isCardTrialEligible(row)
   return { paidAt, trialSkipped }
 }
 
