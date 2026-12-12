@@ -242,12 +242,16 @@ app.post('/trial-plan/start-now', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
   const interval = parseTrialPlanInterval(body.interval)
+  const hasQuote = body.amount !== undefined || body.currency !== undefined
+  if (hasQuote && (typeof body.amount !== 'number' || !Number.isSafeInteger(body.amount) || body.amount <= 0))
+    throw simpleError('invalid_trial_price', 'Confirm the plan price')
+  const quote = typeof body.amount === 'number' ? { currency: trialCurrency(body.currency), amount: body.amount } : undefined
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialPlanNow(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId), interval))
+  }, optionalString(body.productId), interval, quote))
 })
 
 app.post('/trial-plan/cancel', middlewareAuth, async (c) => {

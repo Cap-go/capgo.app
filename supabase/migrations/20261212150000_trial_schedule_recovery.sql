@@ -5,6 +5,8 @@ CREATE TABLE public.trial_schedule_recovery (
   retry_at timestamptz NOT NULL DEFAULT (pg_catalog.now() + interval '15 minutes')
 );
 ALTER TABLE public.trial_schedule_recovery ENABLE ROW LEVEL SECURITY;
+CREATE POLICY deny_direct_access ON public.trial_schedule_recovery
+  AS RESTRICTIVE FOR ALL TO PUBLIC USING (false) WITH CHECK (false);
 REVOKE ALL ON public.trial_schedule_recovery FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.trial_schedule_recovery TO service_role;
 CREATE INDEX trial_schedule_recovery_due ON public.trial_schedule_recovery (retry_at, customer_id);

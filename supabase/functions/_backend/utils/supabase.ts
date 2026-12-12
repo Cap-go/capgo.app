@@ -1166,6 +1166,12 @@ export async function customerToSegmentOrg(
   )
 }
 
+function billingPlanBentoState(paying: boolean, trialDaysLeft: number): BillingPlanBentoState {
+  if (paying)
+    return 'paying'
+  return trialDaysLeft > 0 ? 'trial' : 'none'
+}
+
 async function customerToSegmentOrgBase(
   c: Context,
   orgId: string,
@@ -1190,12 +1196,8 @@ async function customerToSegmentOrgBase(
   const trialDaysLeft = await isTrialOrg(c, orgId)
   const paying = await isPayingOrg(c, orgId)
   const canUseMore = await isGoodPlanOrg(c, orgId)
-  const trialActive = !paying && trialDaysLeft > 0
-  let billingPlanState: BillingPlanBentoState = 'none'
-  if (paying)
-    billingPlanState = 'paying'
-  else if (trialDaysLeft > 0)
-    billingPlanState = 'trial'
+  const billingPlanState = billingPlanBentoState(paying, trialDaysLeft)
+  const trialActive = billingPlanState === 'trial'
   const planTags = buildBillingPlanBentoTags(
     plan?.name,
     billingPlanState,

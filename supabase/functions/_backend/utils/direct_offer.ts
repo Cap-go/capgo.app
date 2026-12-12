@@ -1,10 +1,10 @@
 import type { Context } from 'hono'
 import type { GotrueAdmin } from './gotrue_admin.ts'
-import { DIRECT_OFFER, isDirectOfferMetadata, normalizeAdOffer, TRIAL_CARD_OFFER } from './direct_offer_metadata.ts'
+import { isDirectOfferMetadata, TRIAL_CARD_OFFER } from './direct_offer_metadata.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 import { getEnv } from './utils.ts'
 
-export { DIRECT_OFFER, isDirectOfferMetadata, normalizeAdOffer, TRIAL_CARD_OFFER }
+export { DIRECT_OFFER, isDirectOfferMetadata, normalizeAdOffer, TRIAL_CARD_OFFER } from './direct_offer_metadata.ts'
 
 /** Length of a normal trial when the signup is not a paid-ads card-required trial offer. */
 export const DEFAULT_TRIAL_DAYS = 15

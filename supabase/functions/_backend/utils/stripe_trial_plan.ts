@@ -7,6 +7,7 @@ import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
 import { TRIAL_CARD_DAYS } from './direct_offer.ts'
+import type { CardTrialEligibilityRow } from './direct_offer_metadata.ts'
 import { isCardTrialEligible } from './direct_offer_metadata.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
@@ -121,14 +122,7 @@ export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: Bil
 }
 
 export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string): Promise<boolean> {
-  const result = await adminQuery(c, client => client.query<{
-    created_at: string | Date | null
-    trial_at: string | Date | null
-    paid_at: string | Date | null
-    canceled_at: string | Date | null
-    subscription_id: string | null
-    status: string | null
-  }>(
+  const result = await adminQuery(c, client => client.query<CardTrialEligibilityRow>(
     `SELECT o.created_at, s.trial_at, s.paid_at, s.canceled_at, s.subscription_id, s.status
      FROM public.orgs o
      JOIN public.stripe_info s ON s.customer_id = o.customer_id
@@ -481,15 +475,22 @@ async function priceInCurrency(ctx: InAppBillingContext, priceId: string, curren
   return { ...price, currency, unit_amount: option.unit_amount }
 }
 
-// Describes the pending schedule as Stripe will bill it, whether or not the org would be
-// eligible to schedule a new one, so Billing always shows (and can cancel) a pending charge.
-async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule): Promise<TrialPlanSummary | null> {
+async function pendingSchedulePrice(ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule) {
   const phase = schedule.phases[0]
   const scheduledPrice = phase?.items[0]?.price
   const priceId = typeof scheduledPrice === 'string' ? scheduledPrice : scheduledPrice?.id
   if (!phase || !priceId)
     return null
-  const price = phase.currency ? await priceInCurrency(ctx, priceId, phase.currency) : await ctx.stripe.prices.retrieve(priceId)
+  return phase.currency ? priceInCurrency(ctx, priceId, phase.currency) : ctx.stripe.prices.retrieve(priceId)
+}
+
+// Describes the pending schedule as Stripe will bill it, whether or not the org would be
+// eligible to schedule a new one, so Billing always shows (and can cancel) a pending charge.
+async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule): Promise<TrialPlanSummary | null> {
+  const phase = schedule.phases[0]
+  const price = await pendingSchedulePrice(ctx, schedule)
+  if (!price)
+    return null
   const productId = typeof price.product === 'string' ? price.product : price.product.id
   const { data: plan } = await findPlanByProductId(c, productId)
   const interval: TrialPlanInterval = price.recurring?.interval === 'year' ? 'year' : 'month'
@@ -1002,6 +1003,32 @@ async function withTrialPlanLockForScheduleSync(c: Context, customerId: string, 
   }
 }
 
+interface StartNowQuote {
+  currency: string
+  amount: number
+}
+
+// Billing displays the pending phase, which can have a different currency or
+// regional price from a fresh quote. Read it again under both billing locks.
+async function startNowPrice(ctx: InAppBillingContext, state: TrialState, quote?: StartNowQuote) {
+  const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
+  const schedule = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
+  const price = schedule ? await pendingSchedulePrice(ctx, schedule) : await priceInCurrency(ctx, state.priceId, state.currency)
+  if (!price || (schedule && !matchesTrialPlan(price, state)))
+    throw simpleError('trial_plan_unavailable', 'Review the latest trial plan before starting it')
+  const currency = billing.currency ?? (schedule ? price.currency : 'usd')
+  if (currency !== price.currency)
+    throw simpleError('billing_currency_quote_changed', 'Your billing currency changed. Review the plan and try again.')
+  if (quote && (quote.currency !== price.currency || quote.amount !== price.unit_amount))
+    throw simpleError('trial_price_changed', 'Review the latest price before starting the plan')
+  return price
+}
+
+function matchesTrialPlan(price: Stripe.Price, state: TrialState) {
+  const productId = typeof price.product === 'string' ? price.product : price.product.id
+  return productId === state.productId && price.recurring?.interval === state.interval
+}
+
 // "Start now": begin the trial plan today instead of when the trial ends. Stripe's billing
 // period starts today and the billing cycle (subscription_anchor_start/end) follows it. Usage
 // is summed per UTC day from the cycle start date, so today's usage stays in the new cycle.
@@ -1012,6 +1039,7 @@ export async function startTrialPlanNow(
   attribution: TrialPlanAttribution = {},
   productId?: string,
   interval: TrialPlanInterval = 'month',
+  quote?: StartNowQuote,
 ) {
   const state = await applyTrialPlanProduct(c, ctx, productId, interval)
   if (!state)
@@ -1029,9 +1057,9 @@ export async function startTrialPlanNow(
     throw simpleError('missing_payment_method', 'Add a card before starting the plan')
 
   const { subscription, reused } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const currency = (await getCustomerBilling(ctx.stripe, ctx.customerId)).currency ?? 'usd'
-    if (currency !== state.currency)
-      throw simpleError('billing_currency_quote_changed', 'Your billing currency changed. Review the plan and try again.')
+    const confirmed = await startNowPrice(ctx, state, quote)
+    state.priceId = confirmed.id
+    state.currency = confirmed.currency
     await assertHeld()
     const created = await createStartNowSubscription(ctx.stripe, {
       customerId: ctx.customerId,

@@ -388,13 +388,15 @@ export async function startTrialWithCard(orgId: string, productId: string, inter
 }
 
 // Starts the trial plan today: charges the saved card now and restarts the billing cycle.
-export async function startTrialPlanNow(orgId: string, productId?: string, interval?: 'month' | 'year') {
+export async function startTrialPlanNow(orgId: string, plan: TrialPlan) {
   const datafastAttribution = await getDatafastAttribution()
   const affonsoReferral = await getAffonsoReferral()
   return callBilling<{ plan: TrialPlan, subscriptionId: string }>('trial-plan/start-now', {
     orgId,
-    ...(productId ? { productId } : {}),
-    ...(interval ? { interval } : {}),
+    productId: plan.productId || undefined,
+    interval: plan.interval,
+    currency: plan.currency,
+    amount: plan.amount,
     affonsoReferral,
     datafastVisitorId: datafastAttribution.visitorId,
     datafastSessionId: datafastAttribution.sessionId,

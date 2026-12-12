@@ -85,3 +85,35 @@ it.each([
     phases: [expect.objectContaining({ currency: billed, items: [{ price, quantity: 1 }] })],
   }), expect.anything())
 })
+
+function pendingEuroPlan() {
+  mocks.billing.mockResolvedValue({ currency: null, countries: ['US'] })
+  stripe.subscriptionSchedules.list.mockResolvedValue({ data: [{
+    id: 'sched_euro',
+    status: 'not_started',
+    metadata: { capgo_trial_plan: 'true' },
+    phases: [{ currency: 'eur', items: [{ price: 'price_scheduled' }] }],
+  }] })
+  stripe.prices.retrieve.mockImplementation(async (id: string) => ({
+    id, product: 'prod_solo', recurring: { interval: 'month' },
+    currency: 'usd', unit_amount: 1400, currency_options: { eur: { unit_amount: 1200 } },
+  }))
+  stripe.subscriptions.create.mockResolvedValue({ id: 'sub_euro', created: 1800000000, currency: 'eur' })
+}
+
+it('starts an unpinned customer on the scheduled EUR price, not a new USD quote', async () => {
+  pendingEuroPlan()
+  const result = await startTrialPlanNow(c, ctx, 'org_example', {}, 'prod_solo', 'month', { currency: 'eur', amount: 1200 })
+  expect(stripe.subscriptions.create).toHaveBeenCalledWith(expect.objectContaining({
+    currency: 'eur', items: [{ price: 'price_scheduled', quantity: 1 }],
+  }), expect.anything())
+  expect(result.plan).toMatchObject({ currency: 'eur', amount: 1200 })
+  expect(stripe.subscriptionSchedules.cancel).toHaveBeenCalledTimes(1)
+})
+
+it.each([{ currency: 'usd', amount: 1200 }, { currency: 'eur', amount: 1000 }])('refuses a stale start-now quote without losing the schedule: %j', async (quote) => {
+  pendingEuroPlan()
+  await expect(startTrialPlanNow(c, ctx, 'org_example', {}, 'prod_solo', 'month', quote)).rejects.toThrow('latest price')
+  expect(stripe.subscriptions.create).not.toHaveBeenCalled()
+  expect(stripe.subscriptionSchedules.cancel).not.toHaveBeenCalled()
+})

@@ -32,20 +32,24 @@ export function isZeroLengthTrial(orgCreatedAt: string | null | undefined, trial
   return Math.abs(trialEnd - created) <= ZERO_LENGTH_TRIAL_MAX_MS
 }
 
-function toIsoStringOrNull(value: string | Date | null | undefined): string | null {
+type TrialTimestamp = string | Date | null
+
+function toIsoStringOrNull(value: TrialTimestamp): string | null {
   if (!value)
     return null
   return value instanceof Date ? value.toISOString() : value
 }
 
-export function isCardTrialEligible(row: {
-  created_at: string | Date | null
-  trial_at: string | Date | null
-  paid_at: string | Date | null
-  canceled_at: string | Date | null
+export interface CardTrialEligibilityRow {
+  created_at: TrialTimestamp
+  trial_at: TrialTimestamp
+  paid_at: TrialTimestamp
+  canceled_at: TrialTimestamp
   subscription_id: string | null
   status: string | null
-}): boolean {
+}
+
+export function isCardTrialEligible(row: CardTrialEligibilityRow): boolean {
   if (row.paid_at || row.subscription_id || row.status === 'deleted' || row.status === 'succeeded')
     return false
   // The expiry job marks a zero-length trial canceled at exactly trial_at.

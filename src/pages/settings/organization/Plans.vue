@@ -491,6 +491,42 @@ async function onTrialCardSaved() {
   }
 }
 
+async function handleCardTrial(orgId: string, plan: Plan, stripeId: string, yearly: boolean): Promise<boolean> {
+  const currency = planAmounts(plan).currency
+  const useStandardPrice = showsStandardPrice(stripeId)
+  const trialState = await getTrialPlan(orgId, currency, useStandardPrice)
+  if (currentOrganization.value?.gid !== orgId)
+    return true
+  if (trialState.plan?.scheduled) {
+    await showActivatedTrial(orgId, trialState.plan.planName, trialState.plan.startsAt)
+    return true
+  }
+  if (!trialState.requiresCardForTrial) {
+    if (showNoTrialState.value)
+      throw new Error('Unable to verify trial eligibility')
+    return false
+  }
+
+  const option = trialState.plans.find(item => item.planName === plan.name)
+  const amount = yearly ? option?.yearlyAmount : option?.amount
+  if (!amount || option?.currency !== currency)
+    throw new Error('Trial quote unavailable')
+  const target: NonNullable<typeof trialCardCheckout.value> = {
+    orgId,
+    planName: plan.name,
+    productId: option.productId,
+    interval: yearly ? 'year' : 'month',
+    currency,
+    standardPrice: useStandardPrice,
+    priceLabel: formatStripeAmount(amount, currency),
+  }
+  if (trialState.card)
+    await confirmCardTrial(target)
+  else
+    trialCardCheckout.value = target
+  return true
+}
+
 async function openChangePlan(plan: Plan, index: number) {
   if (isSubscribeLoading.value[index])
     return
@@ -511,44 +547,10 @@ async function openChangePlan(plan: Plan, index: number) {
       return
 
     const checkoutIsYearly = isCheckoutYearly(plan)
-    // Always resolve card-required trial eligibility from the backend before falling back to
-    // immediately-charged checkout, even if useBillingPaidAt is still pending or failed.
-    const mayRequireCardForTrial = !currentOrganization.value?.paying
-      && (currentOrganization.value?.trial_left ?? 0) <= 0
-      && isSchedulableTrialPlan(plan)
-    if (mayRequireCardForTrial) {
-      const interval: 'month' | 'year' = checkoutIsYearly ? 'year' : 'month'
-      const currency = planAmounts(plan).currency
-      const useStandardPrice = showsStandardPrice(plan.stripe_id)
-      const trialState = await getTrialPlan(orgId, currency, useStandardPrice)
-      if (currentOrganization.value?.gid !== orgId)
+    // Resolve eligibility before any immediate charge, even if billing history is still loading.
+    if (!currentOrganization.value.paying && (currentOrganization.value.trial_left ?? 0) <= 0 && isSchedulableTrialPlan(plan)) {
+      if (await handleCardTrial(orgId, plan, plan.stripe_id, checkoutIsYearly) || currentOrganization.value?.gid !== orgId)
         return
-      if (trialState.plan?.scheduled) {
-        await showActivatedTrial(orgId, trialState.plan.planName, trialState.plan.startsAt)
-        return
-      }
-      if (trialState.requiresCardForTrial) {
-        const option = trialState.plans.find(item => item.planName === plan.name)
-        const amount = checkoutIsYearly ? option?.yearlyAmount : option?.amount
-        if (!amount || option?.currency !== currency)
-          throw new Error('Trial quote unavailable')
-        const target = {
-          orgId,
-          planName: plan.name,
-          productId: option.productId,
-          interval,
-          currency,
-          standardPrice: useStandardPrice,
-          priceLabel: formatStripeAmount(amount, currency),
-        }
-        if (trialState.card)
-          await confirmCardTrial(target)
-        else
-          trialCardCheckout.value = target
-        return
-      }
-      if (showNoTrialState.value)
-        throw new Error('Unable to verify trial eligibility')
     }
 
     const session = await startPlanCheckout(plan, checkoutIsYearly)
@@ -893,16 +895,19 @@ function isCurrentEnterpriseScale(p: Plan) {
   return isEnterprisePlan(p) && currentEnterpriseMau.value === enterpriseQuote.value?.targetMau
 }
 
+function enterpriseButtonName(plan: Plan, targetMau: number) {
+  if (isCurrentEnterpriseScale(plan) && isCurrentSubscription(plan))
+    return t('Current')
+  if (currentEnterpriseMau.value)
+    return t('enterprise-scale-change', { mau: formatMau(targetMau) })
+  return t('enterprise-scale-get', { mau: formatMau(targetMau) })
+}
+
 function buttonName(p: Plan) {
   if (isMobile)
     return t('check-on-web')
-  if (isEnterprisePlan(p) && enterpriseQuote.value) {
-    if (isCurrentEnterpriseScale(p) && isCurrentSubscription(p))
-      return t('Current')
-    if (currentEnterpriseMau.value)
-      return t('enterprise-scale-change', { mau: formatMau(enterpriseQuote.value.targetMau) })
-    return t('enterprise-scale-get', { mau: formatMau(enterpriseQuote.value.targetMau) })
-  }
+  if (isEnterprisePlan(p) && enterpriseQuote.value)
+    return enterpriseButtonName(p, enterpriseQuote.value.targetMau)
   if (currentPlan.value?.name === p.name && isCurrentSubscription(p)) {
     return t('Current')
   }
