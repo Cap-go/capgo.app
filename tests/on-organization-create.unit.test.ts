@@ -103,13 +103,15 @@ function createOrg(customerId: string | null) {
   }
 }
 
-function mockOrgReload(customerId: string | null) {
+function mockOrgReload(customerId: string | null, activated = false) {
   gotrueAdminMock.mockImplementation(() => ({
     getUserById: async () => creatorMetadata.value instanceof Error
       ? { data: { user: null }, error: creatorMetadata.value }
       : { data: { user: { app_metadata: creatorMetadata.value } }, error: null },
   }))
   pgQueryMock.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('trial_activation_receipts'))
+      return { rows: activated ? [{}] : [] }
     if (sql.includes('FROM public.orgs WHERE id = $1'))
       return { rows: [{ row: createOrg(customerId) }] }
     if (sql.startsWith('UPDATE public.orgs SET signup_plugin')) {
@@ -149,6 +151,21 @@ describe('on_organization_create stripe bootstrap', () => {
       email: 'owner@example.com',
       segments: ['trial-plan:Solo'],
       deleteSegments: [],
+    })
+  })
+
+  it('leaves current trial and card tags intact when provisioning follows activation', async () => {
+    creatorMetadata.value = { offer: 'trial_card' }
+    mockOrgReload('cus_active', true)
+    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const response = await app.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ table: 'orgs', type: 'INSERT', record: createOrg(null) }),
+    })
+    expect(response.status).toBe(200)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(expect.anything(), {
+      email: 'owner@example.com', segments: ['offer=direct'], deleteSegments: [],
     })
   })
 

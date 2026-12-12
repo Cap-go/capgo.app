@@ -1,3 +1,4 @@
+import type { PgClient } from './pg.ts'
 import { DIRECT_OFFER_BENTO_TAG } from './direct_offer.ts'
 
 // Trial org that saved a card: its onboarding plan starts when the trial ends.
@@ -77,4 +78,17 @@ export function applyDirectOfferBentoTags(
     segments: [...segments, DIRECT_OFFER_BENTO_TAG],
     deleteSegments: Array.from(new Set([...tags.deleteSegments, ...removedTrialSegments, ...directOfferTrialTagsToRemove(trialPlanNames)])).filter(tag => tag !== DIRECT_OFFER_BENTO_TAG),
   }
+}
+
+// Signup jobs can run after billing was activated on demand. Once any of
+// this creator's organizations has activated, only billing owns trial tags.
+// A canceled automatic renewal can still have an active trial.
+export async function hasProvisionedCardTrial(pg: PgClient, userId: string) {
+  const result = await pg.query(
+    `SELECT 1 FROM public.orgs o
+     JOIN public.trial_activation_receipts r ON r.customer_id = o.customer_id
+     WHERE o.created_by = $1 LIMIT 1`,
+    [userId],
+  )
+  return result.rows.length > 0
 }

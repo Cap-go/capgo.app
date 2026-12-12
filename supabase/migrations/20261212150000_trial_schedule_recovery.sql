@@ -4,6 +4,7 @@ CREATE TABLE public.trial_activation_receipts (
   attempt_id uuid PRIMARY KEY,
   customer_id text NOT NULL
 );
+CREATE INDEX trial_activation_receipts_customer ON public.trial_activation_receipts (customer_id);
 ALTER TABLE public.trial_activation_receipts ENABLE ROW LEVEL SECURITY;
 CREATE POLICY deny_direct_access ON public.trial_activation_receipts
   AS RESTRICTIVE FOR ALL TO PUBLIC USING (false) WITH CHECK (false);
