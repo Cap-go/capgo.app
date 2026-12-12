@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import { ref, shallowRef, watch } from 'vue'
 import { useConsole } from '~/services/console'
-import { isZeroLengthTrial, resolveBillingPaidAt } from '~/services/paymentRequired'
+import { isCardTrialEligible, resolveBillingPaidAt } from '~/services/paymentRequired'
 
 const BILLING_PAID_AT_CACHE_TTL_MS = 5 * 60 * 1000
 const BILLING_PAID_AT_CACHE_MAX_ENTRIES = 100
@@ -16,14 +16,14 @@ const invalidation = shallowRef<{ orgId?: string }>({})
 async function fetchBillingHistory(orgId: string): Promise<BillingHistoryResult> {
   const { data, error } = await useConsole()
     .from('orgs')
-    .select('created_at, stripe_info(paid_at, trial_at)')
+    .select('created_at, stripe_info(paid_at, trial_at, canceled_at, status, subscription_id)')
     .eq('id', orgId)
     .maybeSingle()
   if (error || !data)
     return { error }
   const paidAt = resolveBillingPaidAt(data.stripe_info)
   // Only orgs that never paid: a churned customer must not see "choose a plan to start".
-  const trialSkipped = paidAt === null && isZeroLengthTrial(data.created_at, data.stripe_info?.trial_at)
+  const trialSkipped = !!data.stripe_info && isCardTrialEligible({ ...data.stripe_info, created_at: data.created_at })
   return { paidAt, trialSkipped }
 }
 

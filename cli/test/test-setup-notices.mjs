@@ -97,14 +97,14 @@ test('agents get no trial line without an active trial, and no notice when nothi
     assert.equal(agentMessage(progress), nextSteps(...otaSetupLines))
     assert.equal(agentMessage(finish(progress, 'ota')), undefined)
   }
-  for (const patch of [{ trialEndsAt: null }, { trialEndsAt: '2025-12-01T00:00:00Z' }, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', hasPaid: false }]) {
+  for (const patch of [{ trialEndsAt: null }, { trialEndsAt: '2025-12-01T00:00:00Z' }, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', requiresCardForTrial: true, hasPaid: false }]) {
     const progress = fixture(['ota'])
     Object.assign(progress.billing, patch)
     assert.doesNotMatch(agentMessage(progress) ?? '', /payment method|trial/)
     assert.equal(agentMessage(finish(progress, 'ota')), undefined, 'a finished setup without a trial leaves no next step')
   }
   const directOffer = fixture(['ota'])
-  Object.assign(directOffer.billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', hasPaid: false })
+  Object.assign(directOffer.billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', requiresCardForTrial: true, hasPaid: false })
   assert.equal(getSetupNotice(appId, directOffer, 'https://console.example.com').kind, 'plan')
   assert.equal(agentMessage(directOffer), undefined)
   assert.equal(formatSetupNotice(undefined, now, true), undefined)
@@ -349,11 +349,18 @@ test('orgs created with a card-required ad offer show the 14-day trial card prom
   const progress = finish(fixture(['ota']), 'ota')
   progress.billing.trialEndsAt = '2025-12-01T00:00:05Z'
   progress.billing.orgCreatedAt = '2025-12-01T00:00:00Z'
+  progress.billing.requiresCardForTrial = true
   progress.billing.hasPaid = false
   const text = message(progress)
   assert.ok(text.includes('Start your 14-day free trial to begin using Capgo. Credit card required to start your 14-day free trial ($0 today, auto-starts after 14 days unless canceled).'), text)
   assert.doesNotMatch(text, /money-back|trial has ended|Your trial ends/i)
   assert.ok(text.includes('View plans: https://console.example.com/settings/organization/plans?oid='))
+})
+
+test('a never-paid organization with a separate cancellation gets no card trial offer', () => {
+  const progress = finish(fixture(['ota']), 'ota')
+  Object.assign(progress.billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', hasPaid: false, requiresCardForTrial: false })
+  assert.doesNotMatch(message(progress), /Start your 14-day free trial/)
 })
 
 test('a churned direct-offer org (paid before) or an older server without hasPaid keeps the trial wording', () => {
@@ -407,6 +414,7 @@ test('card-required ad offer orgs that never paid see the plan first, before set
   const progress = fixture(['ota'])
   progress.billing.trialEndsAt = '2025-12-01T00:00:05Z'
   progress.billing.orgCreatedAt = '2025-12-01T00:00:00Z'
+  progress.billing.requiresCardForTrial = true
   progress.billing.hasPaid = false
   const notice = getSetupNotice(appId, progress, 'https://console.example.com')
   assert.equal(notice?.kind, 'plan')
@@ -421,8 +429,8 @@ test('trial orgs, churned orgs, paying orgs and orgs with credits keep the setup
   const variants = [
     billing => billing,
     billing => Object.assign(billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', hasPaid: true }),
-    billing => Object.assign(billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', hasPaid: false, isPaying: true }),
-    billing => Object.assign(billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', hasPaid: false, hasCredits: true }),
+    billing => Object.assign(billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', requiresCardForTrial: true, hasPaid: false, isPaying: true }),
+    billing => Object.assign(billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', requiresCardForTrial: true, hasPaid: false, hasCredits: true }),
   ]
   for (const variant of variants) {
     const progress = fixture(['ota'])
@@ -433,7 +441,7 @@ test('trial orgs, churned orgs, paying orgs and orgs with credits keep the setup
 
 test('the plan-first notice keeps the unreliable-snapshot guards', () => {
   const direct = (progress) => {
-    Object.assign(progress.billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', hasPaid: false })
+    Object.assign(progress.billing, { trialEndsAt: '2025-12-01T00:00:05Z', orgCreatedAt: '2025-12-01T00:00:00Z', requiresCardForTrial: true, hasPaid: false })
     return progress
   }
   const withErrors = direct(fixture(['ota']))

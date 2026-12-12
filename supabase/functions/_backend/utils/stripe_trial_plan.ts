@@ -7,7 +7,7 @@ import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
 import { TRIAL_CARD_DAYS } from './direct_offer.ts'
-import { isZeroLengthTrial } from './direct_offer_metadata.ts'
+import { isCardTrialEligible } from './direct_offer_metadata.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import type { PgQueryClient } from './pg.ts'
@@ -120,12 +120,6 @@ export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: Bil
   return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
 }
 
-function toIsoStringOrNull(value: string | Date | null | undefined): string | null {
-  if (!value)
-    return null
-  return value instanceof Date ? value.toISOString() : value
-}
-
 export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string): Promise<boolean> {
   const result = await adminQuery(c, client => client.query<{
     created_at: string | Date | null
@@ -143,12 +137,7 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingCo
     [orgId, ctx.customerId],
   ))
   const row = result.rows.length === 1 ? result.rows[0] : null
-  if (!row || row.paid_at || row.subscription_id || row.status === 'deleted')
-    return false
-  // The expiry job marks a zero-length trial canceled at exactly trial_at.
-  if (row.canceled_at && (row.status !== 'canceled' || Date.parse(toIsoStringOrNull(row.canceled_at)!) !== Date.parse(toIsoStringOrNull(row.trial_at)!)))
-    return false
-  return isZeroLengthTrial(toIsoStringOrNull(row.created_at), toIsoStringOrNull(row.trial_at))
+  return !!row && isCardTrialEligible(row)
 }
 
 // Currencies the tier's regional price is sold in, so USD can stand in where Stripe lacks the local one.
@@ -354,16 +343,24 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
   let outcome: SyncPendingTrialPlanScheduleResult = 'no_schedule'
   try {
     await withTrialPlanLockForScheduleSync(c, customerId, async () => {
+      // Acknowledge only under the customer lock. A failed Stripe call leaves
+      // the recovery row for the sweeper even after the queue message expires.
+      const acknowledge = () => adminQuery(c, client => client.query(
+        'DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1',
+        [customerId],
+      ))
       const trialAtNow = await loadStripeInfoTrialAt(c, customerId)
       const lockedStart = getTrialPlanStartDate(trialAtNow)
       const schedules = await listPendingTrialPlanSchedules(stripe, customerId)
       if (schedules.length === 0) {
+        await acknowledge()
         outcome = 'no_schedule'
         return
       }
       const primary = schedules[0]!
       if (!lockedStart) {
         await cancelAllPendingTrialPlanSchedules(c, stripe, customerId, 'trial plan schedule canceled because trial ended')
+        await acknowledge()
         outcome = 'canceled'
         return
       }
@@ -376,6 +373,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           primary.id,
           'duplicate trial plan schedule canceled during trial end sync',
         )
+        await acknowledge()
         outcome = 'unchanged'
         return
       }
@@ -406,6 +404,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         primary.id,
         'duplicate trial plan schedule canceled during trial end sync',
       )
+      await acknowledge()
       outcome = 'updated'
       cloudlog({
         requestId: c.get('requestId'),
@@ -774,7 +773,14 @@ export async function startTrialWithCard(
     await assertHeld()
     // Persist recovery before Stripe can accept a schedule, even if its response is lost.
     // The consumer takes this same lock, then cancels on an expired trial or syncs a committed one.
-    await adminQuery(c, client => client.query('SELECT public.wake_sync_trial_plan_schedule($1, NULL)', [ctx.customerId]))
+    await adminQuery(c, client => client.query(
+      `WITH recovery AS (
+         INSERT INTO public.trial_schedule_recovery (customer_id) VALUES ($1)
+         ON CONFLICT (customer_id) DO UPDATE SET retry_at = EXCLUDED.retry_at
+         RETURNING customer_id
+       ) SELECT public.wake_sync_trial_plan_schedule(customer_id, NULL) FROM recovery`,
+      [ctx.customerId],
+    ))
     await assertHeld()
     // Access ends at midnight UTC. Round up to guarantee at least 336 hours.
     const day = 86_400_000
@@ -806,6 +812,7 @@ export async function startTrialWithCard(
            AND s.paid_at IS NULL
            AND s.subscription_id IS NULL
            AND s.status IS DISTINCT FROM 'deleted'
+           AND s.status IS DISTINCT FROM 'succeeded'
            AND (s.canceled_at IS NULL OR (s.status = 'canceled' AND s.canceled_at = s.trial_at))
            AND ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
          RETURNING s.customer_id`,

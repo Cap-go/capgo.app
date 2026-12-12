@@ -637,6 +637,21 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
   })
 
+  it('retains recovery across failed cancellations until a later sync succeeds', async () => {
+    const acknowledged = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        acknowledged()
+      return []
+    }
+    const cancel = vi.fn().mockRejectedValueOnce(new Error('Stripe unavailable')).mockResolvedValue({})
+    const stripe = { subscriptionSchedules: { list: async () => ({ data: [pendingSchedule()], has_more: false }), cancel } } as unknown as Stripe
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('failed')
+    expect(acknowledged).not.toHaveBeenCalled()
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
+    expect(acknowledged).toHaveBeenCalledOnce()
+  })
+
   it('ignores a stale queue trialAt when stripe_info still has a future trial end', async () => {
     const update = vi.fn(async () => pendingSchedule(newStartUnix))
     const list = vi.fn(async () => ({ data: [pendingSchedule()], has_more: false }))

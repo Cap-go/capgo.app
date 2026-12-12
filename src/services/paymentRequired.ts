@@ -1,4 +1,4 @@
-export { isDirectOfferMetadata, isZeroLengthTrial } from '../../supabase/functions/_backend/utils/direct_offer_metadata.ts'
+export { isCardTrialEligible, isDirectOfferMetadata, isZeroLengthTrial } from '../../supabase/functions/_backend/utils/direct_offer_metadata.ts'
 
 export function resolveBillingPaidAt(stripeInfo: { paid_at: string | null } | null): string | null {
   return stripeInfo?.paid_at ?? null

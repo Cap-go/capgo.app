@@ -25,7 +25,7 @@ const createdAt = '2026-10-20T10:00:00.000Z'
 const DAY = 24 * 60 * 60 * 1000
 const at = offsetMs => new Date(Date.parse(createdAt) + offsetMs).toISOString()
 
-const billing = trialEndsAt => ({ status: 'available', orgId, orgCreatedAt: createdAt, trialEndsAt, hasPaid: false, isPaying: false, hasCredits: false })
+const billing = trialEndsAt => ({ status: 'available', orgId, orgCreatedAt: createdAt, trialEndsAt, requiresCardForTrial: trialEndsAt === createdAt, hasPaid: false, isPaying: false, hasCredits: false })
 
 // What the backend returns for each kind of org when the CLI checks the plan.
 const orgs = {
@@ -299,6 +299,13 @@ describe('isDirectOfferApp', () => {
     org = orgs.expiredTrial
     assert.equal(await isDirectOfferApp(client, appId), false)
   })
+  test('does not promise a trial when the server rejects or cannot confirm eligibility', async () => {
+    for (const requiresCardForTrial of [false, undefined]) {
+      org = { ...orgs.directOffer, billing: { ...orgs.directOffer.billing, requiresCardForTrial } }
+      assert.equal(await isDirectOfferApp(client, appId), false)
+    }
+  })
+
   test('null or missing orgCreatedAt (older server) keeps the normal copy', async () => {
     org = { ...orgs.directOffer, billing: { ...orgs.directOffer.billing, orgCreatedAt: null } }
     assert.equal(await isDirectOfferApp(client, appId), false)

@@ -57,7 +57,7 @@ function readBilling(value: unknown, webHost: string): Billing | undefined {
     // `orgCreatedAt`/`hasPaid` are optional: older servers omit them and keep the
     // trial copy. Only never-paid orgs qualify: a churned org must not see
     // "choose a plan to start".
-    const trialSkipped = data.hasPaid === false && typeof data.orgCreatedAt === 'string' && isZeroLengthTrial(data.orgCreatedAt, trialEndsAt)
+    const trialSkipped = data.requiresCardForTrial === true && data.hasPaid === false && typeof data.orgCreatedAt === 'string' && isZeroLengthTrial(data.orgCreatedAt, trialEndsAt)
     return { orgId: data.orgId, trialEndsAt, ...(trialSkipped ? { trialSkipped } : {}), plansUrl: plansUrl.href }
   }
   catch {
