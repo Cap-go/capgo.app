@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -73,7 +74,7 @@ export async function uploadCliAppIcon(
   let existingApp: { app_id: string, owner_org: string } | null
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<{ app_id: string, owner_org: string }>(
+    const { rows } = await pg.query<ReyloRows['uploadCliAppIcon']>(
       'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1',
       [body.app_id],
     )

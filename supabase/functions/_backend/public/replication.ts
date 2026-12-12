@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { sql } from 'drizzle-orm'
 import { CacheHelper } from '../utils/cache.ts'
@@ -313,7 +314,7 @@ async function querySubscriptionHealth(
   thresholdSeconds: number,
 ): Promise<SubscriptionHealthResult> {
   const checkedAt = new Date().toISOString()
-  const result = await drizzleClient.execute<Record<string, unknown>>(sql`
+  const result = await drizzleClient.execute<ReyloRows['querySubscriptionHealth']>(sql`
     SELECT
       s.subname,
       s.subenabled,
@@ -343,7 +344,7 @@ async function querySubscriptionHealth(
 }
 
 async function countAppVersions(drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<number> {
-  const result = await drizzleClient.execute<{ count?: number | string | null }>(sql`
+  const result = await drizzleClient.execute<ReyloRows['countAppVersions']>(sql`
     SELECT COUNT(*)::bigint AS count
     FROM public.app_versions
   `)

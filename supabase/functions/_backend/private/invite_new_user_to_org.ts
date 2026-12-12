@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
@@ -107,7 +108,7 @@ async function validateInvite(c: Context, rawBody: any) {
     // Check if the user already exists
     try {
       existingUserCount = await withRlsTransaction(pg, principal, async (client) => {
-        const { rows } = await client.query<{ count: number }>('SELECT count(*)::int AS count FROM public.users WHERE email = $1', [body.email])
+        const { rows } = await client.query<ReyloRows['validateInvite']>('SELECT count(*)::int AS count FROM public.users WHERE email = $1', [body.email])
         return rows[0].count
       })
     }
@@ -123,7 +124,7 @@ async function validateInvite(c: Context, rawBody: any) {
     // Get org - RLS will block if user doesn't have access
     try {
       const orgRows = await withRlsTransaction(pg, principal, async (client) => {
-        const { rows } = await client.query<{ id: string }>('SELECT id FROM public.orgs WHERE id = $1 LIMIT 2', [body.org_id])
+        const { rows } = await client.query<ReyloRows['validateInvite.orgRows']>('SELECT id FROM public.orgs WHERE id = $1 LIMIT 2', [body.org_id])
         return rows
       })
       if (orgRows.length === 1)

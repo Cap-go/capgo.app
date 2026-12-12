@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -33,7 +34,7 @@ export async function deleteOrg(c: Context<MiddlewareKeyVariables>, body: Delete
   const principal = apikeyPrincipal(c, apikey.key)
   let deletedOrg: { id: string } | null = null
   try {
-    const deletedOrgs = await withRlsContext(c, principal, client => queryJson<{ id: string }>(
+    const deletedOrgs = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.deleteOrg.deletedOrgs']>(
       client,
       'DELETE FROM public.orgs WHERE id = $1 RETURNING id',
       [orgId],

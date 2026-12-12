@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
@@ -20,7 +21,7 @@ interface GetLatest {
 async function getLinkedChannelVersionIds(client: PgQueryClient, appId: string) {
   let rows: { version: string | null, rollout_version: string | null }[]
   try {
-    rows = (await client.query<{ version: string | null, rollout_version: string | null }>(
+    rows = (await client.query<ReyloRows['getLinkedChannelVersionIds']>(
       'SELECT version, rollout_version FROM public.channels WHERE app_id = $1',
       [appId],
     )).rows
@@ -102,7 +103,7 @@ async function deleteBundleByNameInTransaction(
   appId: string,
   name: string,
 ): Promise<DeleteByNameOutcome> {
-  const found = await dbClient.query<{ id: string | number }>(
+  const found = await dbClient.query<ReyloRows['deleteBundleByNameInTransaction.found']>(
     `SELECT id FROM public.app_versions
      WHERE app_id = $1 AND name = $2 AND deleted = false
      ORDER BY id DESC
@@ -115,11 +116,11 @@ async function deleteBundleByNameInTransaction(
 
   await lockBundleLifecycles(dbClient, [id])
   // Re-read under the lock: it may have been deleted while we waited.
-  const live = await dbClient.query('SELECT 1 FROM public.app_versions WHERE id = $1 AND deleted = false', [id])
+  const live = await dbClient.query<ReyloRows['deleteBundleByNameInTransaction.live']>('SELECT 1 FROM public.app_versions WHERE id = $1 AND deleted = false', [id])
   if (!live.rows.length)
     return { status: 'not_found' }
 
-  const channels = await dbClient.query<{ name: string }>(
+  const channels = await dbClient.query<ReyloRows['deleteBundleByNameInTransaction.channels']>(
     `SELECT name FROM public.channels
      WHERE app_id = $1 AND (version = $2 OR rollout_version = $2)
      ORDER BY name`,
@@ -193,7 +194,7 @@ export async function deleteBundle(c: Context<MiddlewareKeyVariables>, body: Get
   await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (client) => {
     let versionId: number | null = null
     try {
-      const found = await client.query<{ id: string }>(
+      const found = await client.query<ReyloRows['deleteBundle.found']>(
         'SELECT id FROM public.app_versions WHERE app_id = $1 AND name = $2 AND deleted = false',
         [body.app_id, body.version],
       )
@@ -212,7 +213,7 @@ export async function deleteBundle(c: Context<MiddlewareKeyVariables>, body: Get
 
     let updated = 0
     try {
-      updated = (await client.query('UPDATE public.app_versions SET deleted = true WHERE id = $1 RETURNING id', [versionId])).rows.length
+      updated = (await client.query<ReyloRows['deleteBundle']>('UPDATE public.app_versions SET deleted = true WHERE id = $1 RETURNING id', [versionId])).rows.length
     }
     catch (dbError) {
       throw simpleError('cannot_delete_version', 'Cannot delete version', { supabaseError: dbError })

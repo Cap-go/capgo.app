@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 /**
  * Stored native build credentials (per app, per platform).
  *
@@ -175,7 +176,7 @@ export async function getAppOwnerOrg(c: Context, appId: string): Promise<string>
   let data: { owner_org: string } | null = null
   let error: unknown = null
   try {
-    data = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).rows[0] ?? null)
+    data = await withAdminPg(c, async pg => (await pg.query<ReyloRows['getAppOwnerOrg']>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).rows[0] ?? null)
   }
   catch (err) {
     error = err
@@ -240,7 +241,7 @@ async function resealWithCurrentKey(c: Context, secret: string, appId: string, p
   try {
     const sealed = await sealBuildCredentials({ secret, appId, platform, credentials })
     try {
-      const updated = await withAdminPg(c, pg => pg.query<{ ciphertext: string }>(
+      const updated = await withAdminPg(c, pg => pg.query<ReyloRows['resealWithCurrentKey.updated']>(
         'UPDATE public.app_build_credentials SET ciphertext = $3, key_version = $4 WHERE id = $1 AND key_version = $2 AND ciphertext = $5 RETURNING ciphertext',
         [row.id, row.key_version, sealed.ciphertext, sealed.keyVersion, row.ciphertext],
       ))
@@ -491,7 +492,7 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
     }
     const rows = await withAdminPg(c, pg => input.verifyInTx
       ? withPgTransaction(pg, async (txClient) => {
-          const locked = await txClient.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE', [appId])
+          const locked = await txClient.query<ReyloRows['storeBuildCredentialsWithVersion.locked']>('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE', [appId])
           if (locked.rows[0]?.owner_org !== ownerOrg)
             quickError(409, 'build_credentials_conflict', 'The app moved to another organization while its credentials were saving; retry the save.', { app_id: appId, platform }, undefined, { alert: false })
           await input.verifyInTx!(txClient)
@@ -679,7 +680,7 @@ async function assertUploadTokenStillAuthorized(c: Context, claims: BuildCredent
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<{ user_id?: string, name?: string, expired?: boolean, allowed?: boolean }>(sql`
+    const result = await getDrizzleClient(pgClient).execute<ReyloRows['assertUploadTokenStillAuthorized']>(sql`
       SELECT
         k.user_id::text AS user_id,
         k.name AS name,
@@ -726,7 +727,7 @@ async function consumeUploadToken(c: Context, claims: BuildCredentialsUploadClai
   let consumed = false
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<{ nonce: string }>(sql`
+    const result = await getDrizzleClient(pgClient).execute<ReyloRows['consumeUploadToken']>(sql`
       WITH pruned AS (
         DELETE FROM public.build_credentials_upload_token_uses
         WHERE nonce IN (

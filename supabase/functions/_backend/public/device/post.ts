@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -41,7 +42,7 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     let dataChannel: { id: number, public: boolean, owner_org: string } | null = null
     let dbError: unknown = null
     try {
-      const rows = await withRlsContext(c, principal, client => queryJson<{ id: number, public: boolean, owner_org: string }>(
+      const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.post']>(
         client,
         'SELECT id, public, owner_org FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
         [body.app_id, body.channel],

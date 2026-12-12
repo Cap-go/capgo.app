@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { GotrueAdmin } from '../utils/gotrue_admin.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
@@ -102,7 +103,7 @@ async function getUserEmailByAuthEmail(c: Context<MiddlewareKeyVariables>, email
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<{ email: string | null }>(
+    const result = await pgClient.query<ReyloRows['getUserEmailByAuthEmail']>(
       `
         SELECT email
         FROM auth_cf.users
@@ -128,7 +129,7 @@ async function getOrgOwner(c: Context<MiddlewareKeyVariables>, orgId: string): P
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<{ user_id: string, email: string }>(
+    const result = await pgClient.query<ReyloRows['getOrgOwner']>(
       `
         WITH target_org AS (
           SELECT id, created_by
@@ -234,7 +235,7 @@ app.post('/', middlewareAuth, async (c) => {
   let isAdmin: boolean | null = null
   try {
     isAdmin = await withRlsContext(c, authPrincipal(c), async (client) => {
-      const { rows } = await client.query<{ is_admin: boolean | null }>('SELECT public.is_platform_admin() AS is_admin')
+      const { rows } = await client.query<ReyloRows['private_log_as']>('SELECT public.is_platform_admin() AS is_admin')
       return rows[0]?.is_admin ?? null
     })
   }
