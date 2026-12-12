@@ -148,6 +148,7 @@ describe('independent global usage loading', () => {
       await vi.advanceTimersByTimeAsync(110_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
 
+      assert.isDefined(org.currentOrganization)
       org.currentOrganization.gid = 'org-second'
       await flush()
       expect(mocks.refresh).toHaveBeenLastCalledWith('org-second')
