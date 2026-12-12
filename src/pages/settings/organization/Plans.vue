@@ -23,7 +23,7 @@ import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { organizationBillingKey } from '~/services/organizationWatchKeys'
-import { canOfferTrialBankTransfer, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '~/services/paymentRequired'
+import { canOfferTrialBankTransfer, requireTrialEligibility, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '~/services/paymentRequired'
 import { checkPermissions } from '~/services/permissions'
 import { formatPlanAmount, usePlanPrices } from '~/services/planPrices'
 import { createPlansVisitTracker } from '~/services/plansVisitTracking'
@@ -451,11 +451,12 @@ async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.val
   const state = await getTrialPlan(orgId, currency, standardPrice)
   if (currentOrganization.value?.gid !== orgId)
     return
+  const requiresCard = requireTrialEligibility(state)
   if (state.plan?.scheduled)
     return showActivatedTrial(orgId, state.plan.planName, state.plan.startsAt)
   const option = state.plans.find(item => item.productId === productId)
   const amount = interval === 'year' ? option?.yearlyAmount : option?.amount
-  if (!state.requiresCardForTrial || !state.card || !amount || option?.currency !== currency)
+  if (!requiresCard || !state.card || !amount || option?.currency !== currency)
     throw new Error('Trial quote unavailable')
 
   // Card country can change regional pricing. Confirm the final quote before scheduling.
@@ -497,11 +498,12 @@ async function handleCardTrial(orgId: string, plan: Plan, stripeId: string, year
   const trialState = await getTrialPlan(orgId, currency, useStandardPrice)
   if (currentOrganization.value?.gid !== orgId)
     return true
+  const requiresCard = requireTrialEligibility(trialState)
   if (trialState.plan?.scheduled) {
     await showActivatedTrial(orgId, trialState.plan.planName, trialState.plan.startsAt)
     return true
   }
-  if (!trialState.requiresCardForTrial) {
+  if (!requiresCard) {
     if (showNoTrialState.value)
       throw new Error('Unable to verify trial eligibility')
     return false

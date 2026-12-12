@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { canOfferTrialBankTransfer, isDirectOfferMetadata, isZeroLengthTrial, onboardingPlanSubtitleKey, resolveBillingPaidAt, resolveUnpaidCopyVariant, shouldShowExpiredTrialCopy, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '../src/services/paymentRequired'
+import { canOfferTrialBankTransfer, isDirectOfferMetadata, isZeroLengthTrial, onboardingPlanSubtitleKey, requireTrialEligibility, resolveBillingPaidAt, resolveUnpaidCopyVariant, shouldShowExpiredTrialCopy, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '../src/services/paymentRequired'
 
 describe('payment required copy', () => {
+  it.each([null, { scheduled: false }, { scheduled: true }])('rejects legacy billing responses before checkout or confirmation for %j', (plan) => {
+    expect(() => requireTrialEligibility({ plan })).toThrow('Unable to verify trial eligibility')
+  })
+
+  it('uses explicit trial verdicts and rejects a conflicting scheduled plan', () => {
+    expect(requireTrialEligibility({ plan: null, requiresCardForTrial: true })).toBe(true)
+    expect(requireTrialEligibility({ plan: null, requiresCardForTrial: false })).toBe(false)
+    expect(requireTrialEligibility({ plan: { scheduled: true }, requiresCardForTrial: false })).toBe(false)
+    expect(() => requireTrialEligibility({ plan: { scheduled: true }, requiresCardForTrial: true })).toThrow('Unable to verify trial eligibility')
+  })
+
   it('withholds annual invoices during pending or failed history and for card-required trials', () => {
     expect(canOfferTrialBankTransfer(undefined, false)).toBe(false)
     expect(canOfferTrialBankTransfer(null, true)).toBe(false)

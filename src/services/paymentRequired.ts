@@ -73,3 +73,11 @@ export function onboardingPlanSubtitleKey(options: {
 export function canOfferTrialBankTransfer(paidAt: string | null | undefined, trialSkipped: boolean) {
   return paidAt !== undefined && !trialSkipped
 }
+
+// Older billing servers return a card and plan without checking trial eligibility.
+// Neither an immediate checkout nor an activation confirmation is safe in that case.
+export function requireTrialEligibility(response: { requiresCardForTrial?: boolean, plan: { scheduled: boolean } | null }) {
+  if (typeof response.requiresCardForTrial !== 'boolean' || (response.plan?.scheduled && response.requiresCardForTrial))
+    throw new Error('Unable to verify trial eligibility')
+  return response.requiresCardForTrial
+}
