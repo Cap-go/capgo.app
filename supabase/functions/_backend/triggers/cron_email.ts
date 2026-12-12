@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { MonthlyCreateStatsBatchRow, WeeklyInstallStatsBatchRow, WeeklyInstallStatsInput } from '../utils/cron_email_stats.ts'
@@ -33,7 +34,7 @@ async function getOrgIdForApp(c: Context, appId: string, pg?: PgClient): Promise
   let appData: { owner_org: string | null } | null = null
   let appError: unknown = null
   try {
-    const result = await client.query<{ owner_org: string | null }>('SELECT owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [appId])
+    const result = await client.query<ReyloRows['getOrgIdForApp']>('SELECT owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [appId])
     if (result.rows.length === 1)
       appData = result.rows[0]
     else
@@ -218,7 +219,7 @@ async function sendMonthlyCreateStats(c: Context, pg: PgClient, appId: string) {
   // Fetch stats for bundle creation and publishing
   let bundleCount: number
   try {
-    const result = await pg.query<{ count: number }>(
+    const result = await pg.query<ReyloRows['sendMonthlyCreateStats']>(
       'SELECT count(*)::int AS count FROM public.app_versions WHERE app_id = $1 AND created_at >= $2 AND created_at < $3',
       [appId, startIso, endExclusiveIso],
     )
@@ -233,7 +234,7 @@ async function sendMonthlyCreateStats(c: Context, pg: PgClient, appId: string) {
 
   let publishCount: number
   try {
-    const result = await pg.query<{ count: number }>(
+    const result = await pg.query<ReyloRows['sendMonthlyCreateStats.2']>(
       'SELECT count(*)::int AS count FROM public.deploy_history WHERE app_id = $1 AND deployed_at >= $2 AND deployed_at < $3',
       [appId, startIso, endExclusiveIso],
     )
@@ -490,7 +491,7 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   let org: { id: string, name: string } | null = null
   let orgError: unknown = null
   try {
-    const result = await pg.query<{ id: string, name: string }>('SELECT id, name FROM public.orgs WHERE id = $1', [orgId])
+    const result = await pg.query<ReyloRows['sendBillingPeriodStats']>('SELECT id, name FROM public.orgs WHERE id = $1', [orgId])
     if (result.rows.length === 1)
       org = result.rows[0]
     else
@@ -589,7 +590,7 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   let creditsSum: string | number | null = null
   let creditsError: unknown = null
   try {
-    const result = await pg.query<{ credits: string | null }>(
+    const result = await pg.query<ReyloRows['sendBillingPeriodStats.2']>(
       'SELECT public.get_org_credits_used_in_period(p_org_id => $1, p_start => $2::timestamptz, p_end => $3::timestamptz) AS credits',
       [orgId, cycleStartTs, cycleEndTs],
     )

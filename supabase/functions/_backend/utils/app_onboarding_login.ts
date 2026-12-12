@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AppOnboardingState } from './appOnboarding.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
@@ -47,7 +48,7 @@ export async function markAppOnboardingLogin(
     // Discover candidates without holding locks, then mutate each app in its own
     // bounded transaction. A single multi-row FOR UPDATE previously kept the
     // Hyperdrive connection idle in transaction for 6-11s across permission work.
-    const candidates = await getDrizzleClient(pool, { logger: false }).execute<{ app_id: string, onboarding: unknown }>(sql`
+    const candidates = await getDrizzleClient(pool, { logger: false }).execute<ReyloRows['markAppOnboardingLogin.candidates']>(sql`
       SELECT app_id, onboarding
       FROM public.apps
       WHERE onboarding ->> 'created_by_user_id' = ${auth.userId}

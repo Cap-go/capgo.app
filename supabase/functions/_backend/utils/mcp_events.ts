@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
@@ -588,7 +589,7 @@ export async function unsubscribeMcpEvent(
   rbacId: string,
 ): Promise<boolean> {
   await assertMcpEventsAuth(c, orgId, userId, rbacId)
-  const result = await withAdminPg(c, pg => pg.query(
+  const result = await withAdminPg(c, pg => pg.query<ReyloRows['unsubscribeMcpEvent']>(
     'DELETE FROM public.webhooks WHERE id = $1 AND org_id = $2 AND source = \'mcp\' RETURNING id',
     [subscriptionId, orgId],
   ))

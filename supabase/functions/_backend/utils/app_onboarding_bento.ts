@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AppOnboardingStepHistoryChange } from './appOnboarding.ts'
 import type { AppOnboardingMutationResult } from './appOnboardingMutation.ts'
@@ -51,12 +52,7 @@ async function sendCommittedMilestones(c: Context<MiddlewareKeyVariables>, commi
   const pgClient = await getPgClient(c, true)
   let names
   try {
-    const { rows } = await getDrizzleClient(pgClient).execute<{
-      app_id: string
-      owner_org: string
-      app_name: string | null
-      org_name: string
-    }>(sql`
+    const { rows } = await getDrizzleClient(pgClient).execute<ReyloRows['sendCommittedMilestones']>(sql`
       SELECT app.app_id, app.owner_org, app.name AS app_name, org.name AS org_name
       FROM public.apps AS app JOIN public.orgs AS org ON org.id = app.owner_org
       WHERE app.app_id = ANY(${sql.param([...new Set(milestones.map(event => event.appId))])}::varchar[])

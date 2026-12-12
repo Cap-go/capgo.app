@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, JWTClaims, MiddlewareKeyVariables } from './hono.ts'
 import { quickError } from './hono.ts'
@@ -25,7 +26,7 @@ async function userHasVerifiedMfaFactors(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c, true)
-    const result = await pgClient.query<{ has_verified_mfa: boolean }>(
+    const result = await pgClient.query<ReyloRows['userHasVerifiedMfaFactors']>(
       `
       SELECT EXISTS (
         SELECT 1
@@ -57,7 +58,7 @@ async function isActivePlatformImpersonation(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c, true)
-    const result = await pgClient.query<{ is_active: boolean }>(
+    const result = await pgClient.query<ReyloRows['isActivePlatformImpersonation']>(
       `
       SELECT EXISTS (
         SELECT 1

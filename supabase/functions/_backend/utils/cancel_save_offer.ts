@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { CancelFeedback, InAppBillingContext } from './stripe_in_app.ts'
 import Stripe from 'stripe'
@@ -340,7 +341,7 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
       return toOffer(unfinished[0])
 
     const planRow = products.length > 0
-      ? (await pg.query<{ price_m: string | number, price_amounts: unknown, regional_price_ids: unknown }>(
+      ? (await pg.query<ReyloRows['prepareCancelSaveOffer.planRow']>(
           'SELECT price_m, price_amounts, regional_price_ids FROM public.plans WHERE stripe_id = ANY($1::text[]) OR stripe_id_us = ANY($1::text[]) ORDER BY price_m DESC LIMIT 1',
           [products],
         )).rows[0]
@@ -354,7 +355,7 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
 
     // Only skip save offers when leftover credits already cover at least one full month of the plan.
     // Orgs with small leftover balances (e.g. $1) still receive a save offer.
-    const { rows: balanceRows } = await pg.query<{ available_credits: string | number | null }>(
+    const { rows: balanceRows } = await pg.query<ReyloRows['prepareCancelSaveOffer']>(
       'SELECT COALESCE((SELECT available_credits FROM public.usage_credit_balances WHERE org_id = $1), 0) AS available_credits',
       [orgId],
     )
@@ -375,7 +376,7 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
     // its own subscription now (not trusted from the read above): found, it is recorded
     // as accepted; unreadable, it waits. Every accept attempt restarts the stale clock,
     // so no attempt still applying its discount is this old.
-    const { rows: stale } = await pg.query<{ id: string, subscription_id: string, offer_type: CancelSaveOfferType, duration_months: number | null }>(
+    const { rows: stale } = await pg.query<ReyloRows['prepareCancelSaveOffer.2']>(
       `SELECT id::text, subscription_id, offer_type, duration_months FROM public.cancel_save_offers
        WHERE customer_id = $1 AND outcome = 'accepting' AND discount_start IS NULL AND credit_grant_id IS NULL
          AND responded_at < now() - make_interval(mins => $2::int)`,
@@ -410,7 +411,7 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
       )
     }
 
-    const { rows: accepted } = await pg.query(
+    const { rows: accepted } = await pg.query<ReyloRows['prepareCancelSaveOffer.3']>(
       `SELECT 1 FROM public.cancel_save_offers WHERE customer_id = $1 AND outcome IN ('accepting', 'accepted') LIMIT 1`,
       [ctx.customerId],
     )
@@ -511,23 +512,14 @@ export async function getCancelSaveAlternatives(c: Context, ctx: InAppBillingCon
     return { pauseAvailable, downgradeOption: null }
 
   const targetPlan = await withPg(c, async (pg) => {
-    const { rows: currentRows } = await pg.query<{ name: string }>(
+    const { rows: currentRows } = await pg.query<ReyloRows['getCancelSaveAlternatives.targetPlan']>(
       'SELECT name FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 1',
       [currentProductId],
     )
     const targetName = currentRows[0]?.name ? DOWNGRADE_PLAN_TARGET[currentRows[0].name] : undefined
     if (!targetName)
       return null
-    const { rows: targetRows } = await pg.query<{
-      name: string
-      stripe_id: string
-      price_m_id: string
-      price_y_id: string
-      stripe_id_us: string | null
-      price_m_id_us: string | null
-      price_y_id_us: string | null
-      regional_price_ids: unknown
-    }>(
+    const { rows: targetRows } = await pg.query<ReyloRows['getCancelSaveAlternatives.targetPlan.2']>(
       'SELECT name, stripe_id, price_m_id, price_y_id, stripe_id_us, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans WHERE name = $1 LIMIT 1',
       [targetName],
     )
@@ -708,7 +700,7 @@ async function acceptDiscount(c: Context, ctx: InAppBillingContext, offer: Accep
  */
 async function grantOfferCredits(c: Context, offer: AcceptRow): Promise<number> {
   return await withPg(c, pg => withPgTransaction(pg, async (tx) => {
-    const { rows } = await tx.query<{ credit_grant_id: string | null, outcome: string, credits: string | number | null, granted: string | number | null }>(
+    const { rows } = await tx.query<ReyloRows['grantOfferCredits']>(
       `SELECT o.credit_grant_id::text, o.outcome, o.credits, g.credits_total AS granted
        FROM public.cancel_save_offers AS o
        LEFT JOIN public.usage_credit_grants AS g ON g.id = o.credit_grant_id
@@ -724,7 +716,7 @@ async function grantOfferCredits(c: Context, offer: AcceptRow): Promise<number> 
     const credits = Number(rows[0].credits)
     const notes = 'Cancel flow: credits instead of the monthly plan'
     const sourceRef = JSON.stringify({ cancelSaveOfferId: offer.id })
-    const { rows: grant } = await tx.query<{ id: string }>(
+    const { rows: grant } = await tx.query<ReyloRows['grantOfferCredits.2']>(
       `INSERT INTO public.usage_credit_grants (org_id, credits_total, credits_consumed, granted_at, expires_at, source, source_ref, notes)
        VALUES ($1, $2, 0, now(), now() + make_interval(months => $3::int), 'cancel_save_offer', $4::jsonb, $5)
        RETURNING id::text`,

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -42,7 +43,7 @@ async function resolveOwnerOrg(c: Context, pg: PgClient, record: Database['publi
     return null
 
   try {
-    const { rows } = await pg.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [record.app_id])
+    const { rows } = await pg.query<ReyloRows['resolveOwnerOrg']>('SELECT owner_org FROM public.apps WHERE app_id = $1', [record.app_id])
     return rows[0]?.owner_org ?? null
   }
   catch (error) {
@@ -411,7 +412,7 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
   // the business write. It writes, so it runs in a transaction: a bare SELECT
   // can be answered from Hyperdrive's query cache without running it.
   if (record.app_id)
-    await withPgTransaction(pg, tx => tx.query('SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)', [[record.app_id], 'files']))
+    await withPgTransaction(pg, tx => tx.query<ReyloRows['deleteVersionDatabaseState']>('SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)', [[record.app_id], 'files']))
 
   // Release only manifest database references before ACK; delta objects stay in R2.
   await deleteManifest(c, record, pg)

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient } from './pg.ts'
 import { buildInitialSignupABTestOnboarding } from './ab_tests.ts'
@@ -33,7 +34,7 @@ export async function hashEmailSha256(email: string) {
 export async function checkRegistrationEmail(c: Context, email: string) {
   const emailHash = await hashEmailSha256(email)
   return adminQuery(c, async (pg) => {
-    const result = await pg.query<{ not_deleted: boolean }>('SELECT public.is_not_deleted(email_check => $1::varchar) AS not_deleted', [emailHash])
+    const result = await pg.query<ReyloRows['checkRegistrationEmail']>('SELECT public.is_not_deleted(email_check => $1::varchar) AS not_deleted', [emailHash])
     return result.rows[0]?.not_deleted ?? null
   })
 }

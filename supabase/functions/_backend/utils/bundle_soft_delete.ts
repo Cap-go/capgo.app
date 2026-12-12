@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { PgClient } from './pg.ts'
@@ -37,7 +38,7 @@ export async function lockBundleLifecycles(tx: TxClient, ids: number[]) {
  */
 export async function softDeleteLockedBundles(tx: TxClient, effectiveApikey: string, appId: string, ids: number[], ignoreChannel: boolean): Promise<number[]> {
   await setRequestApikeyHeader(tx, effectiveApikey)
-  const result = await tx.query<{ id: string | number }>(
+  const result = await tx.query<ReyloRows['softDeleteLockedBundles']>(
     `UPDATE public.app_versions AS v
      SET deleted = true
      WHERE v.app_id = $1
@@ -155,7 +156,7 @@ export function softDeleteNextActiveBundles(
   logLabel: string,
 ): Promise<{ lastId: number | null, deleted: number[] }> {
   return inBundleWriteTransaction(c, pgClient, logLabel, async (tx) => {
-    const locked = await tx.query<{ id: string | number }>(
+    const locked = await tx.query<ReyloRows['softDeleteNextActiveBundles.locked']>(
       `SELECT t.id, public.lock_channel_bundle_lifecycle(t.id, NULL)
        FROM (
          SELECT id FROM public.app_versions

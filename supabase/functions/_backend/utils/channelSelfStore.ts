@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
@@ -132,7 +133,7 @@ function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string |
 async function getChannelSelfOverridePluginVersion(c: ChannelSelfContext, principal: RlsPrincipal, appId: string, deviceId: string) {
   try {
     return await withRlsContext(c, principal, async (client) => {
-      const result = await client.query<{ plugin_version: string | null }>(
+      const result = await client.query<ReyloRows['getChannelSelfOverridePluginVersion']>(
         'SELECT plugin_version FROM public.devices WHERE app_id = $1 AND device_id = $2 LIMIT 2',
         [appId, deviceId.toLowerCase()],
       )

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { InvoiceEmailPreferences } from '../../shared/invoice-email.ts'
@@ -12,7 +13,7 @@ export async function getInvoiceEmailPreferences(c: Context, orgId: string, ctx:
   const customer = await ctx.stripe.customers.retrieve(ctx.customerId, {}, { timeout: 3_000, maxNetworkRetries: 0 }).catch(() => null)
   const pool = await getPgClient(c)
   try {
-    const result = await pool.query<{ enabled: boolean, recipients: string[], management_email: string }>(`
+    const result = await pool.query<ReyloRows['getInvoiceEmailPreferences']>(`
       SELECT COALESCE(p.enabled, true) AS enabled, COALESCE(p.recipients, '{}') AS recipients, o.management_email
       FROM public.orgs o LEFT JOIN public.invoice_email_preferences p ON p.org_id = o.id WHERE o.id = $1
     `, [orgId])
@@ -58,7 +59,7 @@ export async function queueInvoiceEmail(c: Context, orgId: string, billingAccoun
     await withPgTransaction(pool, async (client) => {
       // Check ownership and snapshot recipients in the same write, including empty decisions.
       // Replay cannot pick up new recipients after an opt-out or missing mailbox.
-      const result = await client.query<{ id: string, recipients: string[] }>(`
+      const result = await client.query<ReyloRows['queueInvoiceEmail']>(`
         INSERT INTO public.invoice_email_deliveries (org_id, billing_account, customer_id, invoice_id, recipients)
         SELECT o.id, $2, $3, $4, CASE WHEN NOT COALESCE(p.enabled, true) THEN '{}'::text[]
           WHEN cardinality(p.recipients) > 0 THEN p.recipients

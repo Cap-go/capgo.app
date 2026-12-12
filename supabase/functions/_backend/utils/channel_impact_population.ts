@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { ChannelImpactDeviceGroup, ChannelImpactPlatform } from './channel_impact.ts'
 import type { ChannelDeviceOverrideIds } from './types.ts'
@@ -172,20 +173,6 @@ export async function readChannelDevicePopulationCF(c: Context, appId: string, c
   }
 }
 
-interface PopulationRowSB {
-  forced: boolean | null
-  key_id: string | null
-  platform: string | null
-  version_build: string | null
-  version_name: string | null
-  plugin_version: string | null
-  is_prod: boolean | null
-  is_emulator: boolean | null
-  device_count: number | string
-  sample_device_id: string | null
-  last_seen: string | Date | null
-}
-
 /** Same population from public.devices (self-host, local and test runtimes without Analytics Engine). */
 export async function readChannelDevicePopulationSB(c: Context, appId: string, channelName: string, overrides?: ChannelDeviceOverrideIds): Promise<ChannelDevicePopulation> {
   const windowStart = channelImpactWindowStart()
@@ -194,7 +181,7 @@ export async function readChannelDevicePopulationSB(c: Context, appId: string, c
   const into = overrides?.into ?? []
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<PopulationRowSB>(
+    const { rows } = await pg.query<ReyloRows['readChannelDevicePopulationSB']>(
       `SELECT
         d.platform::text AS platform,
         COALESCE(d.version_build, '') AS version_build,
@@ -238,7 +225,7 @@ export async function readChannelDevicePopulationSB(c: Context, appId: string, c
     const truncated = groups.length >= CHANNEL_IMPACT_MAX_GROUPS
     if (!truncated)
       return { groups, total_devices: sumDevices(groups), truncated }
-    const { rows: [count] } = await pg.query<{ total: number | string }>(
+    const { rows: [count] } = await pg.query<ReyloRows['readChannelDevicePopulationSB.2']>(
       `SELECT count(*)::int AS total
       FROM public.devices d
       WHERE d.app_id = $1

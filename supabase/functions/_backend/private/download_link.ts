@@ -1,5 +1,5 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { getBundleUrl, getManifestUrl } from '../utils/downloadUrl.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
@@ -39,13 +39,13 @@ app.post('/', middlewareAuth, async (c) => {
     throw simpleError('app_access_denied', 'You can\'t access this app', { app_id: body.app_id })
 
   // Authenticated context - RLS will enforce access based on JWT
-  type BundleRow = Omit<Database['public']['Tables']['app_versions']['Row'], 'owner_org'> & { owner_org: { created_by: string } }
+  type BundleRow = ReyloRows['downloadBundle']
   let bundle: BundleRow | null = null
   let getBundleError: unknown = null
   try {
-    const rows = await withRlsContext(c, authPrincipal(c), client => queryJson<BundleRow>(
+    const rows = await withRlsContext(c, authPrincipal(c), client => queryJson<ReyloRows['downloadBundle']>(
       client,
-      `SELECT av.*, (SELECT pg_catalog.json_build_object('created_by', o.created_by) FROM public.orgs o WHERE o.id = av.owner_org) AS owner_org
+      `SELECT av.id, av.r2_path, av.checksum, (SELECT o.created_by FROM public.orgs o WHERE o.id = av.owner_org) AS owner_created_by
       FROM public.app_versions av
       WHERE av.app_id = $1 AND av.id = $2
       LIMIT 2`,
@@ -59,7 +59,7 @@ app.post('/', middlewareAuth, async (c) => {
     getBundleError = error
   }
 
-  const ownerOrg = bundle?.owner_org.created_by
+  const ownerOrg = bundle?.owner_created_by
 
   if (getBundleError) {
     throw simpleError('cannot_get_bundle', 'Cannot get bundle', { getBundleError })

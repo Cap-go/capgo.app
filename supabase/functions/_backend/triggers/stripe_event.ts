@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { queueInvoiceEmail } from '../utils/invoice_email.ts'
 import { completeCurrencyTransition } from '../utils/billing_currency_transition.ts'
 import type { Context } from 'hono'
@@ -460,7 +461,7 @@ async function queueOrgPlanStatusRecompute(c: Context, orgId: string, customerId
   // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
   // from its query cache without running it.
   await withAdminPg(c, pg => withPgTransaction(pg, tx =>
-    tx.query('SELECT public.queue_cron_stat_org_for_org($1::uuid, $2::text)', [orgId, customerId]),
+    tx.query<ReyloRows['queueOrgPlanStatusRecompute']>('SELECT public.queue_cron_stat_org_for_org($1::uuid, $2::text)', [orgId, customerId]),
   ))
 }
 
@@ -1069,7 +1070,7 @@ async function wasBankTransferInvoiceCommitted(
 ): Promise<boolean> {
   if (!invoiceId)
     return false
-  const result = await withAdminPg(c, pg => pg.query<{ event_id: string }>(`
+  const result = await withAdminPg(c, pg => pg.query<ReyloRows['wasBankTransferInvoiceCommitted']>(`
     UPDATE public.processed_stripe_events
     SET customer_id = customer_id
     WHERE event_id = $1
@@ -1285,7 +1286,7 @@ async function validateAndClearPastDueOnPaidInvoice(
   eventOccurredAtIso: string,
   needsRecoveryValidation: boolean,
 ): Promise<LivePaidRenewalCheck> {
-  const result = await withAdminPg(c, pg => pg.query<{ status: string | null }>(`
+  const result = await withAdminPg(c, pg => pg.query<ReyloRows['validateAndClearPastDueOnPaidInvoice']>(`
     UPDATE public.stripe_info
     SET past_due_at = CASE
         WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= $3::timestamptz THEN NULL
@@ -2105,7 +2106,7 @@ async function syncOrgManagementEmailFromStripeCustomer(
   let updatedOrg: { id: string } | null = null
   let error: unknown = null
   try {
-    updatedOrg = await withAdminPg(c, async pg => singleRowOrNull((await pg.query<{ id: string }>(
+    updatedOrg = await withAdminPg(c, async pg => singleRowOrNull((await pg.query<ReyloRows['syncOrgManagementEmailFromStripeCustomer']>(
       'UPDATE public.orgs SET management_email = $1 WHERE id = $2 AND customer_id = $3 RETURNING id',
       [stripeEmail, org.id, customerId],
     )).rows))
@@ -2319,7 +2320,7 @@ async function scheduleOpenAIFirstPayment(c: Context, org: Org, paidAt: string, 
     planId,
     stripeEvent: c.get('stripeEvent'),
   }, {
-    loadUser: userId => withAdminPg(c, async pg => singleRowOrNull((await pg.query<{ id: string, email: string, first_name: string | null, last_name: string | null, country: string | null, oppref: unknown }>(
+    loadUser: userId => withAdminPg(c, async pg => singleRowOrNull((await pg.query<ReyloRows['scheduleOpenAIFirstPayment']>(
       `SELECT u.id, u.email, u.first_name, u.last_name, u.country, a.raw_user_meta_data->'oppref' AS oppref
        FROM public.users u LEFT JOIN auth_cf.users a ON a.id = u.id WHERE u.id = $1 LIMIT 2`,
       [userId],

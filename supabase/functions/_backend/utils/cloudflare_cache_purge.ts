@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
@@ -110,7 +111,7 @@ export async function purgePlanCache(c: Context, appId: string) {
 async function listOrgAppIds(c: Context, orgId: string): Promise<string[] | null> {
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query<{ app_id: string }>(
+    const result = await pg.query<ReyloRows['listOrgAppIds.2']>(
       'SELECT app_id FROM public.apps WHERE owner_org = $1::uuid ORDER BY app_id',
       [orgId],
     )

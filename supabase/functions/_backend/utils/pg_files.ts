@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient, PlanAction } from './pg.ts'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
@@ -23,7 +24,7 @@ export async function getUserIdFromApikey(
       apikeyPrefix: apikey?.substring(0, 15),
     })
 
-    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getDrizzleClient(client).execute<{ get_user_id: string }>(
+    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getDrizzleClient(client).execute<ReyloRows['getUserIdFromApikey']>(
       sql`SELECT get_user_id(${apikey})`,
     ))
 

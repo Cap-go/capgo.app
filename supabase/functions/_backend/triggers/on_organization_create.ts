@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -115,7 +116,7 @@ async function processOrgCreate(c: Context<MiddlewareKeyVariables>, pg: PgClient
   if (trialPlanName || directOffer === true) {
     let creator: { email: string } | undefined
     try {
-      creator = (await pg.query<{ email: string }>('SELECT email FROM public.users WHERE id = $1', [org.created_by])).rows[0]
+      creator = (await pg.query<ReyloRows['processOrgCreate']>('SELECT email FROM public.users WHERE id = $1', [org.created_by])).rows[0]
     }
     catch (creatorError) {
       cloudlog({ requestId: c.get('requestId'), message: 'trial plan Bento creator lookup failed', userId: org.created_by, error: creatorError })

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { cloudlog } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
@@ -36,7 +37,7 @@ export function recordCicdDeploy(
       try {
         // In a transaction: Hyperdrive can answer a bare SELECT of a writing
         // function from its query cache without running it.
-        const result = await withPgTransaction(pg, tx => tx.query<{ recorded: boolean }>(
+        const result = await withPgTransaction(pg, tx => tx.query<ReyloRows['recordCicdDeploy']>(
           'SELECT public.record_app_cicd_deploy($1, $2, $3::uuid, $4) AS recorded',
           [appId, input.product, input.apikeyRbacId ?? null, provider],
         ))

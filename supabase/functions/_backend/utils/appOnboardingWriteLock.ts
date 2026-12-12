@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { getDrizzleClient } from './pg.ts'
 import { sql } from 'drizzle-orm'
 import { quickError } from './hono.ts'
@@ -31,13 +32,13 @@ export async function lockAppOnboardingForWrite(
   tx: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
   appId: string,
 ) {
-  const scope = (await tx.execute<{ owner_org: string }>(sql`
+  const scope = (await tx.execute<ReyloRows['lockAppOnboardingForWrite.scope']>(sql`
     SELECT owner_org FROM public.apps WHERE app_id = ${appId}
   `)).rows[0]
   if (!scope)
     return null
-  await tx.execute(sql`SELECT public.lock_rbac_orgs(${scope.owner_org}::uuid)`)
-  const current = (await tx.execute<{ onboarding: unknown, owner_org: string, need_onboarding: boolean }>(sql`
+  await tx.execute<ReyloRows['lockAppOnboardingForWrite']>(sql`SELECT public.lock_rbac_orgs(${scope.owner_org}::uuid)`)
+  const current = (await tx.execute<ReyloRows['lockAppOnboardingForWrite.current']>(sql`
     SELECT onboarding, owner_org, need_onboarding FROM public.apps WHERE app_id = ${appId} FOR UPDATE
   `)).rows[0]
   // A concurrent organization transfer must be retried under its new lock.

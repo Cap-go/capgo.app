@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
@@ -44,12 +45,6 @@ type ValidationResult<T> = { ok: true, data: T } | { ok: false, status: number, 
 type RouteValidationResult<T> = { ok: true, data: T } | { ok: false, response: Response }
 type RoleBindingRecord = typeof schema.role_bindings.$inferSelect
 type RoleRecord = typeof schema.roles.$inferSelect
-interface AssignablePrincipal {
-  type: 'user' | 'group'
-  id: string
-  label: string
-  detail: string | null
-}
 const INVALID_APIKEY_ACCESS_ERROR = 'Invalid API key or access'
 type DrizzleClient = ReturnType<typeof getDrizzleClient>
 type DrizzleExecutor = Pick<DrizzleClient, 'execute'>
@@ -60,6 +55,7 @@ export async function lockRbacOrgs(
 ): Promise<void> {
   const sortedOrgIds = [...new Set(orgIds.filter((orgId): orgId is string => Boolean(orgId)))].sort((left, right) => left.localeCompare(right))
 
+  // Acquire transaction locks in sorted order to prevent deadlocks. Neither call consumes a row.
   for (let index = 0; index < sortedOrgIds.length; index += 2) {
     const firstOrgId = sortedOrgIds[index]!
     const secondOrgId = sortedOrgIds[index + 1]
@@ -519,7 +515,7 @@ export async function getCallerMaxPriorityRank(
     return result[0]?.max_rank ?? 0
   }
 
-  const result = await drizzle.execute<{ max_rank?: number | string | null }>(
+  const result = await drizzle.execute<ReyloRows['getCallerMaxPriorityRank']>(
     sql`
       WITH active_caller_bindings AS (
         SELECT role_bindings.role_id, role_bindings.scope_type
@@ -1022,7 +1018,7 @@ app.get('/app/:app_id/principals', requireAuthAndGuardLimitedKeys, sValidator('p
       return c.json({ error: 'Forbidden' }, 403)
     }
 
-    const principalResult = await pgClient.query<AssignablePrincipal>(`
+    const principalResult = await pgClient.query<ReyloRows['private_role_bindings.principalResult']>(`
       WITH active_users AS (
         SELECT DISTINCT
           'user'::text AS type,

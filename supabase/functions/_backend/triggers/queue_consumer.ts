@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
@@ -1169,7 +1170,7 @@ async function delete_queue_message_batch(c: Context, db: Awaited<ReturnType<typ
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await withPgTransaction(db, tx => tx.query(
+    await withPgTransaction(db, tx => tx.query<ReyloRows['delete_queue_message_batch']>(
       'SELECT pgmq.delete($1, $2::bigint[])',
       [queueName, msgIds],
     ))
@@ -1185,7 +1186,7 @@ async function archive_queue_messages(c: Context, db: Awaited<ReturnType<typeof 
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await withPgTransaction(db, tx => tx.query(
+    await withPgTransaction(db, tx => tx.query<ReyloRows['archive_queue_messages']>(
       'SELECT pgmq.archive($1, $2::bigint[])',
       [queueName, msgIds],
     ))

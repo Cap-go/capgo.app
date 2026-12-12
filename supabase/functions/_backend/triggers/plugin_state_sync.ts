@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { isRestrictedServingPolicy, parseServingPolicy, servingPolicyKey } from '../plugin_runtime/utils/servingRegions.ts'
 import { servingRegionReaderEpoch } from '../plugin_runtime/utils/servingRegionRollout.js'
 import { parseServingPolicyDocument } from '../plugin_runtime/utils/servingPolicy.ts'
@@ -267,7 +268,7 @@ export function createPluginStateSourceReader(c: SyncContext, deadline: number, 
                     AND source_table.relname = ANY (ARRAY['apps', 'orgs', 'stripe_info', 'channels', 'channel_devices',
                       'app_versions', 'version_files', 'delta_files', 'delta_sessions', 'read_replica_commit_marker']::text[])) = 10
             )`
-            const [marker] = await rows<{ ready: boolean }>(db, sql`
+            const [marker] = await rows<ReyloRows['pluginState.replicaReady']>(db, sql`
               SELECT committed_at >= ${requiredCommitAt}::timestamptz AND ${subscriptionReady} AS ready
               FROM public.read_replica_commit_marker WHERE id = 1`)
             if (marker?.ready !== true)
@@ -542,7 +543,7 @@ interface StripeRow {
 
 /** Plan inputs of buildPlanValidationExpression for the app owner. */
 async function readPlan(db: Db, ownerOrg: string): Promise<PluginStatePlan> {
-  const [org] = await rows<{ customer_id: string | null, has_credits: boolean }>(db, sql`
+  const [org] = await rows<ReyloRows['pluginState.organization']>(db, sql`
     SELECT o.customer_id, COALESCE((pg_catalog.to_jsonb(o) ->> 'has_usage_credits')::boolean, false) AS has_credits
     FROM public.orgs o
     WHERE o.id = ${ownerOrg}::uuid`)
@@ -561,7 +562,7 @@ async function readPlan(db: Db, ownerOrg: string): Promise<PluginStatePlan> {
 }
 
 async function readInlineOverrides(db: Db, appId: string): Promise<Record<string, number> | null> {
-  const overrides = await rows<{ device_id: string, channel_id: string | number }>(db, sql`
+  const overrides = await rows<ReyloRows['pluginState.channelOverrides']>(db, sql`
     SELECT cd.device_id, cd.channel_id
     FROM public.channel_devices cd
     WHERE cd.app_id = ${appId}
@@ -599,7 +600,7 @@ function manifestFallback(version: { id: string | number, app_id: string }, reas
 }
 
 async function buildManifestDocSnapshot(db: Db, versionId: number): Promise<PluginStateManifestDoc | PluginStateManifestFallbackDoc | null> {
-  const [version] = await rows<{ id: string | number, app_id: string, deleted: boolean | null, has_version_files?: boolean }>(db, sql`
+  const [version] = await rows<ReyloRows['pluginState.bundle']>(db, sql`
     SELECT av.id, av.app_id, av.deleted, vf.app_version_id IS NOT NULL AS has_version_files
     FROM public.app_versions av
     LEFT JOIN public.version_files vf ON vf.app_version_id = av.id
@@ -818,7 +819,7 @@ async function writeAppDoc(source: SourceReader, store: SyncStore, appId: string
 
 async function syncVersionNames(source: SourceReader, store: SyncStore, appId: string, names: string[], completed: (name: string) => void) {
   const unique = [...new Set(names)]
-  const found = await sourceRows<{ id: string | number, owner_org: string, name: string, deleted: boolean | null }>(source, sql`
+  const found = await sourceRows<ReyloRows['pluginState.matchingVersions']>(source, sql`
     SELECT av.id, av.owner_org, av.name, av.deleted
     FROM public.app_versions av
     WHERE av.app_id = ${appId} AND av.name = ANY (${sql.param(unique)}::text[])`)
@@ -837,7 +838,7 @@ async function syncVersionNames(source: SourceReader, store: SyncStore, appId: s
 
 async function syncDevices(source: SourceReader, store: SyncStore, appId: string, deviceIds: string[]) {
   const unique = [...new Set(deviceIds)]
-  const found = await sourceRows<{ device_id: string, channel_id: string | number }>(source, sql`
+  const found = await sourceRows<ReyloRows['pluginState.matchingDevices']>(source, sql`
     SELECT cd.device_id, cd.channel_id
     FROM public.channel_devices cd
     WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${sql.param(unique)}::text[])`)
@@ -901,7 +902,7 @@ function listedReferences(keys: ListedPointer[], prefix: string) {
  * A missing app only gets the cleanup and a tombstone.
  */
 async function fullSync(source: SourceReader, store: SyncStore, appId: string, ref: string, deadline: number): Promise<{ done: boolean, removed: boolean, cursor?: string }> {
-  const exists = (await sourceRows<{ found: number }>(source, sql`SELECT 1 AS found FROM public.apps WHERE app_id = ${appId} LIMIT 1`)).length > 0
+  const exists = (await sourceRows<ReyloRows['pluginState.appExists']>(source, sql`SELECT 1 AS found FROM public.apps WHERE app_id = ${appId} LIMIT 1`)).length > 0
   let cursor = parseCursor(ref)
   if (!exists && (cursor.p === 'versions' || cursor.p === 'devices'))
     cursor = { p: 'clean_versions', cursor: null }
@@ -910,7 +911,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
     try {
       switch (cursor.p) {
       case 'versions': {
-        const page = await sourceRows<{ id: string | number, owner_org: string, name: string, deleted: boolean | null }>(source, sql`
+        const page = await sourceRows<ReyloRows['pluginState.versionPage']>(source, sql`
           SELECT av.id, av.owner_org, av.name, av.deleted
           FROM public.app_versions av
           WHERE av.app_id = ${appId} AND (${cursor.after}::text IS NULL OR av.name > ${cursor.after}::text)
@@ -921,7 +922,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
         break
       }
       case 'devices': {
-        const page = await sourceRows<{ device_id: string, channel_id: string | number }>(source, sql`
+        const page = await sourceRows<ReyloRows['pluginState.devicePage']>(source, sql`
           SELECT cd.device_id, cd.channel_id
           FROM public.channel_devices cd
           WHERE cd.app_id = ${appId} AND (${cursor.after}::text IS NULL OR cd.device_id > ${cursor.after}::text)
@@ -937,7 +938,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
         const references = listedReferences(listed.keys, prefix)
         const names = references.map(entry => entry.ref)
         const kept = exists && names.length > 0
-          ? new Set((await sourceRows<{ name: string }>(source, sql`SELECT av.name FROM public.app_versions av WHERE av.app_id = ${appId} AND av.name = ANY (${sql.param(names)}::text[])`)).map(row => row.name))
+          ? new Set((await sourceRows<ReyloRows['pluginState.knownVersions']>(source, sql`SELECT av.name FROM public.app_versions av WHERE av.app_id = ${appId} AND av.name = ANY (${sql.param(names)}::text[])`)).map(row => row.name))
           : new Set<string>()
         await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
         cursor = listed.list_complete ? { p: 'clean_devices', cursor: null } : { p: 'clean_versions', cursor: listed.cursor }
@@ -949,7 +950,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
         const references = listedReferences(listed.keys, prefix)
         const deviceIds = references.map(entry => entry.ref)
         const kept = exists && deviceIds.length > 0
-          ? new Set((await sourceRows<{ device_id: string }>(source, sql`SELECT cd.device_id FROM public.channel_devices cd WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${sql.param(deviceIds)}::text[])`)).map(row => row.device_id))
+          ? new Set((await sourceRows<ReyloRows['pluginState.knownDevices']>(source, sql`SELECT cd.device_id FROM public.channel_devices cd WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${sql.param(deviceIds)}::text[])`)).map(row => row.device_id))
           : new Set<string>()
         await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
         cursor = listed.list_complete ? { p: 'manifests', after: null, revision: null } : { p: 'clean_devices', cursor: listed.cursor }
@@ -1105,14 +1106,14 @@ export async function inventoryPluginState(c: SyncContext, pg: Pg, deadline: num
   try {
     const source = createPluginStateSourceReader(c, deadline, page.required_commit_at)
     const limit = kind === 'policy' ? 100 : 25
-    const apps = await sourceRows<{ app_id: string }>(source, sql`
+    const apps = await sourceRows<ReyloRows['pluginState.inventory']>(source, sql`
       SELECT inventory.app_id FROM (
         (SELECT app_id FROM public.apps WHERE app_id > ${page.after ?? ''} ORDER BY app_id LIMIT ${limit})
         UNION SELECT known.app_id FROM pg_catalog.unnest(${sql.param(page.known_ids)}::text[]) AS known(app_id)
       ) inventory ORDER BY inventory.app_id LIMIT ${limit}`)
     // Let Postgres order the merged page using the cursor/index collation.
     const ids = apps.map(app => app.app_id)
-    await mutate(pg, db => db.execute(sql`SELECT public.commit_plugin_state_inventory(
+    await mutate(pg, db => db.execute<ReyloRows['inventoryPluginState']>(sql`SELECT public.commit_plugin_state_inventory(
       ${kind}, ${page.after}::text, ${page.required_commit_at}::timestamptz, ${page.epoch}::text, ${sql.param(ids)}::text[])`))
   }
   catch (error) {
@@ -1203,7 +1204,7 @@ async function drainPluginStateGarbage(pg: Pg, namespace: KvStore, pointers: Poi
   if (!lease)
     return
   const progress = await collectPluginStateGarbage(namespace, pointers, { budget, deadline, cursor: lease.cursor })
-  await mutate(pg, db => db.execute(sql`SELECT public.ack_plugin_state_gc(
+  await mutate(pg, db => db.execute<ReyloRows['drainPluginStateGarbage']>(sql`SELECT public.ack_plugin_state_gc(
     ${lease.lease_token}::uuid, ${progress.cursor}::text, ${progress.complete}::boolean
   )`))
 }
@@ -1247,7 +1248,7 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       budget.remaining -= POLICY_OPERATION_BUDGET - policyBudget.remaining
     }
     await inventoryPluginStateSafely(c, pg, deadline, 'policy', result)
-    const [switches] = await mutate(pg, db => rows<{ enabled: boolean }>(db, sql`SELECT public.plugin_state_sync_enabled() AS enabled`))
+    const [switches] = await mutate(pg, db => rows<ReyloRows['pluginState.enabled']>(db, sql`SELECT public.plugin_state_sync_enabled() AS enabled`))
     if (!switches?.enabled || !namespace)
       return result
     await inventoryPluginStateSafely(c, pg, deadline, 'payload', result)
@@ -1299,7 +1300,7 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       // ACK validates the lease and persists the next cursor atomically. A
       // stale drain must never enqueue an older continuation after replacement.
       const continuations = Object.fromEntries(done.filter(outcome => outcome.continuation !== undefined).map(outcome => [outcome.appId, outcome.continuation]))
-      await mutate(pg, db => db.execute(sql`SELECT public.ack_plugin_state_sync_progress(
+      await mutate(pg, db => db.execute<ReyloRows['drainPluginStateSync']>(sql`SELECT public.ack_plugin_state_sync_progress(
         p_lease_token => ${claimed.lease_token}::uuid,
         p_done => ${sql.param(done.map(outcome => outcome.appId))}::text[],
         p_failed => ${sql.param(failed.map(outcome => outcome.appId))}::text[],
@@ -1342,7 +1343,7 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
 /** True when the enforced policy changed and its cached copies must be purged. */
 async function publishClaimedServingPolicy(c: SyncContext, claim: ClaimedServingPolicy, pointers: PointerStore, budget: PublicationBudget, deadline: number): Promise<boolean> {
   const source = createPluginStateSourceReader(c, deadline, claim.required_commit_at)
-  const [row] = await sourceRows<{ serving_regions: unknown, serving_region_mode: unknown }>(source, sql`SELECT serving_regions, serving_region_mode FROM public.apps WHERE app_id = ${claim.app_id}`)
+  const [row] = await sourceRows<ReyloRows['pluginState.regions']>(source, sql`SELECT serving_regions, serving_region_mode FROM public.apps WHERE app_id = ${claim.app_id}`)
   if (!row)
     return false
   const publish = createServingPolicyPublisher(pointers, claim.generation, budget)
@@ -1381,11 +1382,11 @@ export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: Poi
       cloudlogErr({ message: 'serving policy sync failed', app_id: claim.app_id, error: serializeError(error) })
     }
     if (deferred)
-      await mutate(pg, db => db.execute(sql`SELECT public.defer_serving_policy_sync(${claim.token}::uuid)`))
+      await mutate(pg, db => db.execute<ReyloRows['drainServingPolicies']>(sql`SELECT public.defer_serving_policy_sync(${claim.token}::uuid)`))
     else
       // A changed policy queues its edge purge (with re-purges) in the same
       // transaction that settles the job: cached copies cannot outlive it.
-      await mutate(pg, db => db.execute(sql`SELECT public.ack_serving_policy_sync(${claim.token}::uuid, ${ok}, ${changed})`))
+      await mutate(pg, db => db.execute<ReyloRows['drainServingPolicies.2']>(sql`SELECT public.ack_serving_policy_sync(${claim.token}::uuid, ${ok}, ${changed})`))
     if (!ok)
       break
   }
@@ -1428,7 +1429,7 @@ app.post('/', middlewareAPISecret, async (c) => {
   if (apps.length > 0) {
     const pg = await getPgClient(c)
     try {
-      await mutate(pg, db => db.execute(sql`SELECT public.enqueue_plugin_state_full_sync(${sql.param(apps)}::text[])`))
+      await mutate(pg, db => db.execute<ReyloRows['triggers_plugin_state_sync']>(sql`SELECT public.enqueue_plugin_state_full_sync(${sql.param(apps)}::text[])`))
     }
     finally {
       closeClient(c, pg)

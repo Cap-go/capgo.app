@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -478,7 +479,7 @@ async function replaceCycleStorageHourly(
   // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
   // from its query cache without running it.
   await runSupabaseResultWithRetry(c, 'replace_daily_storage_hourly', async () => {
-    await withPgTransaction(pg, tx => tx.query(
+    await withPgTransaction(pg, tx => tx.query<ReyloRows['replaceCycleStorageHourly']>(
       `SELECT public.replace_app_storage_hourly(
          p_app_id => $1::varchar,
          p_owner_org => $2::uuid,
@@ -817,7 +818,7 @@ async function syncAppStatsRefresh(
 ): Promise<string> {
   const { data } = await runSupabaseResultWithRetry<string | null>(c, 'sync_app_stats_refresh', async () => {
     // In a transaction: a cached answer would skip the write and return an old timestamp.
-    const result = await withPgTransaction(pg, tx => tx.query<{ refreshed_at: string | null }>(
+    const result = await withPgTransaction(pg, tx => tx.query<ReyloRows['syncAppStatsRefresh'] & { refreshed_at: string | null }>(
       'SELECT pg_catalog.to_json(public.mark_app_stats_refreshed(p_app_id => $1)) AS refreshed_at',
       [appId],
     ))
@@ -904,7 +905,7 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
 
   // get the period of the billing of the organization
   const cycleInfoResult = await runSupabaseResultWithRetry<CycleInfo>(c, 'get_cycle_info_org', async () => {
-    const rows = await queryJson<CycleInfo>(pg, 'SELECT * FROM public.get_cycle_info_org(orgid => $1)', [orgId])
+    const rows = await queryJson<ReyloRows['json.saveAppStats']>(pg, 'SELECT * FROM public.get_cycle_info_org(orgid => $1)', [orgId])
     if (rows.length !== 1)
       return { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } }
     return { data: rows[0], error: null }
@@ -940,11 +941,11 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
     // a real bundle name of this app (bundles can be named "123").
     const [{ data: versions }, { data: numericNamedVersions }] = await Promise.all([
       runSupabaseResultWithRetry<VersionNameRow[]>(c, 'resolve_version_names', async () => ({
-        data: await queryJson<VersionNameRow>(pg, 'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND id = ANY($2::bigint[])', [appId, versionNamesToResolve]),
+        data: await queryJson<ReyloRows['json.saveAppStats.2']>(pg, 'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND id = ANY($2::bigint[])', [appId, versionNamesToResolve]),
         error: null,
       })),
       runSupabaseResultWithRetry<VersionNameRow[]>(c, 'resolve_numeric_version_names', async () => ({
-        data: await queryJson<VersionNameRow>(pg, 'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND name = ANY($2::varchar[])', [appId, versionNamesToResolve.map(String)]),
+        data: await queryJson<ReyloRows['json.saveAppStats.3']>(pg, 'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND name = ANY($2::varchar[])', [appId, versionNamesToResolve.map(String)]),
         error: null,
       })),
     ])

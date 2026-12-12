@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -90,7 +91,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     // get checksum from table app_versions
     let appVersion: { checksum: string | null }
     try {
-      const result = await pg.query<{ checksum: string | null }>(
+      const result = await pg.query<ReyloRows['clearVersion.2']>(
         'SELECT checksum FROM public.app_versions WHERE id = $1',
         [version.id],
       )
@@ -132,7 +133,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     // Ensure that the version is not linked anywhere
     let linkedChannels: { id: string }[]
     try {
-      const result = await pg.query<{ id: string }>('SELECT id FROM public.channels WHERE version = $1', [version.id])
+      const result = await pg.query<ReyloRows['clearVersion.3']>('SELECT id FROM public.channels WHERE version = $1', [version.id])
       linkedChannels = result.rows
     }
     catch (error) {
@@ -165,7 +166,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
   if (repairedSize) {
     try {
       // In a transaction so Hyperdrive never answers it from its query cache.
-      await withPgTransaction(pg, tx => tx.query(
+      await withPgTransaction(pg, tx => tx.query<ReyloRows['clearVersion.4']>(
         // At the upload's completion (the stored object's Last-Modified), not the repair: the hours
         // in between are billed. Not the version creation: an upload can start long after its row
         // exists, and the bundle was not stored before. Unknown: the repair time (never overbills).

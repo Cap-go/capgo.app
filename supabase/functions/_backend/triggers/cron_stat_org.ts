@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -83,7 +84,7 @@ app.post('/', middlewareAPISecret, async (c) => {
     // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
     // from its query cache without running it.
     await runStepWithFreshPgClientRetry(c, holder, client =>
-      withPgTransaction(client, tx => tx.query(
+      withPgTransaction(client, tx => tx.query<ReyloRows['triggers_cron_stat_org']>(
         'SELECT public.mark_org_stats_refreshed($1, $2::timestamp without time zone)',
         [body.orgId, body.statsTargetAt ?? null],
       )).then(() => undefined))

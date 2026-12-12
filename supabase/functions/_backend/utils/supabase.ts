@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 // @ts-types="npm:@types/pg"
 import type { BillingPlanBentoState } from './billing_bento_tags.ts'
@@ -338,8 +339,8 @@ export async function getAppsFromSB(c: Context, referenceDate?: Date): Promise<s
   try {
     try {
       const { rows } = createdBeforeIso
-        ? await pgClient.query<{ app_id: string }>('SELECT app_id FROM public.apps WHERE created_at < $1::timestamptz', [createdBeforeIso])
-        : await pgClient.query<{ app_id: string }>('SELECT app_id FROM public.apps')
+        ? await pgClient.query<ReyloRows['getAppsFromSB']>('SELECT app_id FROM public.apps WHERE created_at < $1::timestamptz', [createdBeforeIso])
+        : await pgClient.query<ReyloRows['getAppsFromSB.2']>('SELECT app_id FROM public.apps')
       apps = rows.map(row => row.app_id)
     }
     catch (error) {
@@ -350,7 +351,7 @@ export async function getAppsFromSB(c: Context, referenceDate?: Date): Promise<s
       try {
         let page = 0
         while (true) {
-          const { rows } = await pgClient.query<{ app_id: string }>(
+          const { rows } = await pgClient.query<ReyloRows['getAppsFromSB.3']>(
             `SELECT app_id
             FROM public.deleted_apps
             WHERE (
@@ -457,7 +458,7 @@ async function reconcileAndUpsertChannelDeviceInTx(
         [app_id, device_id, options.rawDeviceId],
       )
       await client.query('RESET ROLE')
-      const result = await client.query<{ has_legacy_conflict: boolean }>(
+      const result = await client.query<ReyloRows['reconcileAndUpsertChannelDeviceInTx']>(
         `WITH remaining_legacy AS (
           SELECT 1
           FROM public.channel_devices
@@ -551,7 +552,7 @@ export async function checkAppOwner(c: Context, userId: string | undefined, appI
   if (!appId || !userId)
     return false
   try {
-    const { rows } = await withAdminPg(c, pg => pg.query<{ owned: boolean }>(
+    const { rows } = await withAdminPg(c, pg => pg.query<ReyloRows['checkAppOwner']>(
       'SELECT EXISTS (SELECT 1 FROM public.apps WHERE user_id = $1 AND app_id = $2) AS owned',
       [userId, appId],
     ))
@@ -569,7 +570,7 @@ export async function apikeyHasOrgRight(c: Context, key: Database['public']['Tab
 
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ allowed: boolean }>(
+    const result = await pgClient.query<ReyloRows['apikeyHasOrgRight']>(
       `
       SELECT public.rbac_has_permission(
         public.rbac_principal_apikey(),
@@ -878,7 +879,7 @@ export async function set_build_time_exceeded(c: Context, orgId: string, disable
   try {
     // In a transaction: a bare SELECT of this writing function can be answered
     // from Hyperdrive's query cache without running it.
-    await withAdminPg(c, pg => withPgTransaction(pg, tx => tx.query('SELECT public.set_build_time_exceeded_by_org(org_id => $1::uuid, disabled => $2::boolean)', [orgId, disabled])))
+    await withAdminPg(c, pg => withPgTransaction(pg, tx => tx.query<ReyloRows['set_build_time_exceeded']>('SELECT public.set_build_time_exceeded_by_org(org_id => $1::uuid, disabled => $2::boolean)', [orgId, disabled])))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'set_build_time_exceeded error', orgId, error })
@@ -902,7 +903,7 @@ export async function recordBuildTime(
       let data: string | null
       try {
         // In a transaction so Hyperdrive never answers it from its query cache.
-        const { rows } = await withPgTransaction(pg, tx => tx.query<{ result: string | null }>(
+        const { rows } = await withPgTransaction(pg, tx => tx.query<ReyloRows['recordBuildTime']>(
           `SELECT public.record_build_time(
             p_org_id => $1::uuid,
             p_user_id => $2::uuid,
@@ -1037,7 +1038,7 @@ export async function createApiKey(c: Context, userId: string) {
     // on_user_update runs this for every profile change, and almost every user
     // already has keys. Bail out before locking the user row; the locked
     // recheck below still guards the rare first provisioning.
-    const existingKeys = await pgClient.query<{ has_keys: boolean }>(
+    const existingKeys = await pgClient.query<ReyloRows['createApiKey.existingKeys']>(
       'SELECT EXISTS (SELECT 1 FROM public.apikeys WHERE user_id = $1::uuid) AS has_keys',
       [userId],
     )
@@ -1051,7 +1052,7 @@ export async function createApiKey(c: Context, userId: string) {
     // KEY SHARE lock on public.users, which conflicts with this UPDATE lock.
     // The separate query below therefore gets a fresh READ COMMITTED snapshot
     // after any in-flight deletion transaction has finished.
-    const userLockResult = await pgClient.query(
+    const userLockResult = await pgClient.query<ReyloRows['createApiKey.userLockResult']>(
       'SELECT id FROM public.users WHERE id = $1::uuid FOR UPDATE',
       [userId],
     )
@@ -1061,7 +1062,7 @@ export async function createApiKey(c: Context, userId: string) {
       return
     }
 
-    const deletionResult = await pgClient.query<{ deletion_scheduled: boolean }>(
+    const deletionResult = await pgClient.query<ReyloRows['createApiKey.deletionResult']>(
       `SELECT EXISTS (
          SELECT 1
          FROM public.to_delete_accounts
@@ -1075,7 +1076,7 @@ export async function createApiKey(c: Context, userId: string) {
       return
     }
 
-    const totalResult = await pgClient.query<{ count: string }>(
+    const totalResult = await pgClient.query<ReyloRows['createApiKey.totalResult']>(
       'SELECT count(*)::text AS count FROM public.apikeys WHERE user_id = $1::uuid',
       [userId],
     )
@@ -1090,7 +1091,7 @@ export async function createApiKey(c: Context, userId: string) {
       return
     }
 
-    const orgResult = await pgClient.query<{ org_id: string }>(
+    const orgResult = await pgClient.query<ReyloRows['createApiKey.orgResult']>(
       `SELECT DISTINCT rb.org_id
        FROM public.role_bindings rb
        WHERE rb.principal_type = public.rbac_principal_user()
@@ -1735,8 +1736,8 @@ export async function readDeviceVersionCountsSB(
     let defaultChannelRows: DeviceVersionRow[]
     try {
       const result = channelName
-        ? await pgClient.query<DeviceVersionRow>('SELECT device_id, version_name FROM public.devices WHERE app_id = $1 AND default_channel = $2', [app_id, channelName])
-        : await pgClient.query<DeviceVersionRow>('SELECT device_id, version_name FROM public.devices WHERE app_id = $1', [app_id])
+        ? await pgClient.query<ReyloRows['readDeviceVersionCountsSB']>('SELECT device_id, version_name FROM public.devices WHERE app_id = $1 AND default_channel = $2', [app_id, channelName])
+        : await pgClient.query<ReyloRows['readDeviceVersionCountsSB.2']>('SELECT device_id, version_name FROM public.devices WHERE app_id = $1', [app_id])
       defaultChannelRows = result.rows
     }
     catch (error) {
@@ -1747,7 +1748,7 @@ export async function readDeviceVersionCountsSB(
     const defaultForPlatforms = channelName ? (overrides?.defaultForPlatforms ?? []) : []
     if (defaultForPlatforms.length) {
       try {
-        const { rows } = await pgClient.query<DeviceVersionRow>(
+        const { rows } = await pgClient.query<ReyloRows['readDeviceVersionCountsSB.3']>(
           `SELECT device_id, version_name FROM public.devices
            WHERE app_id = $1 AND (default_channel IS NULL OR default_channel = '') AND platform::text = ANY($2::text[])`,
           [app_id, defaultForPlatforms],
@@ -1763,7 +1764,7 @@ export async function readDeviceVersionCountsSB(
     const into = channelName ? (overrides?.into ?? []) : []
     if (into.length) {
       try {
-        forcedIntoRows = (await pgClient.query<DeviceVersionRow>(
+        forcedIntoRows = (await pgClient.query<ReyloRows['readDeviceVersionCountsSB.4']>(
           'SELECT device_id, version_name FROM public.devices WHERE app_id = $1 AND device_id = ANY($2::text[])',
           [app_id, into],
         )).rows
@@ -1989,7 +1990,7 @@ export async function readDevicesSB(c: Context, params: ReadDevicesParams, custo
 export async function countInstallSourcesSB(c: Context, app_id: string): Promise<Record<string, number>> {
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ install_source: string, total: string }>(`
+    const result = await pgClient.query<ReyloRows['countInstallSourcesSB']>(`
       SELECT install_source, COUNT(*)::text AS total
       FROM public.devices
       WHERE app_id = $1
@@ -2038,7 +2039,7 @@ const DEFAULT_PLAN_NAME = 'Solo'
 // Enterprise MAU slider: MAU bought on top of the plan allowance (part of the plan quota).
 export async function getOrgExtraMau(c: Context, orgId: string): Promise<number> {
   try {
-    const { rows } = await withAdminPg(c, pg => pg.query<{ extra_mau: number | string | null }>(
+    const { rows } = await withAdminPg(c, pg => pg.query<ReyloRows['getOrgExtraMau']>(
       `SELECT si.extra_mau
        FROM public.orgs o
        LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
@@ -2206,7 +2207,7 @@ export async function resolveApikeyPolicyOrgIds(
 
     let apps: { app_id: string | null, owner_org: string | null }[]
     try {
-      apps = await withRlsContext(c, lookupPrincipal, async client => (await client.query<{ app_id: string | null, owner_org: string | null }>(
+      apps = await withRlsContext(c, lookupPrincipal, async client => (await client.query<ReyloRows['addResolvedApps']>(
         'SELECT app_id, owner_org FROM public.apps WHERE app_id = ANY($1::text[])',
         [appIds],
       )).rows)
@@ -2287,7 +2288,7 @@ export async function validateExpirationAgainstOrgPolicies(
   // Fetch all org policies in a single query. Lookup errors were ignored (no policies to enforce).
   let orgs: ApiKeyExpirationPolicyRow[]
   try {
-    orgs = await withRlsContext(c, principal, async client => (await client.query<ApiKeyExpirationPolicyRow>(
+    orgs = await withRlsContext(c, principal, async client => (await client.query<ReyloRows['validateExpirationAgainstOrgPolicies']>(
       'SELECT id, require_apikey_expiration, max_apikey_expiration_days FROM public.orgs WHERE id = ANY($1::uuid[])',
       [orgIds],
     )).rows)

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
@@ -68,7 +69,7 @@ interface BuildRequestPatch {
 // Undefined optional fields keep the current column value, like an omitted PATCH key.
 async function updateBuildRequestIfStatus(pg: Awaited<ReturnType<typeof getPgClient>>, id: string, previousStatus: string, patch: BuildRequestPatch) {
   const hasRunnerWait = 'runner_wait_seconds' in patch
-  const result = await pg.query(
+  const result = await pg.query<ReyloRows['updateBuildRequestIfStatus']>(
     `UPDATE public.build_requests SET
       status = $3,
       last_error = $4,
@@ -146,7 +147,7 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
 
   let staleBuilds: StaleBuild[]
   try {
-    staleBuilds = await queryJson<StaleBuild>(
+    staleBuilds = await queryJson<ReyloRows['json.reconcileBuilds']>(
       pg,
       `SELECT id, builder_job_id, app_id, owner_org, requested_by, platform, build_mode, status, created_at
       FROM public.build_requests
@@ -205,7 +206,7 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
     const appIds = [...new Set(builderBuilds.map(build => build.app_id))]
     let appTimeoutRows: { app_id: string, build_timeout_seconds: number, build_timeout_updated_at: string }[]
     try {
-      appTimeoutRows = await queryJson<{ app_id: string, build_timeout_seconds: number, build_timeout_updated_at: string }>(
+      appTimeoutRows = await queryJson<ReyloRows['json.reconcileBuilds.2']>(
         pg,
         'SELECT app_id, build_timeout_seconds, build_timeout_updated_at FROM public.apps WHERE app_id = ANY($1::varchar[])',
         [appIds],

@@ -246,6 +246,20 @@ function provision(cfg: LocalDbConfig): number {
   const { history, applied, total } = bootstrapAndMigrate(run, resolve(cfg.repoRoot, 'supabase'))
   console.log(`Migrations: ${applied} applied, ${total - applied} already there.`)
 
+  // SELECT * views retain the column list from their creation. Refresh only
+  // the local auth stubs after upgrading a previously provisioned database.
+  run('postgres', `
+    DO $upgrade$
+    DECLARE stub text;
+    BEGIN
+      FOREACH stub IN ARRAY ARRAY['identities', 'sessions'] LOOP
+        IF EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('auth_cf.' || stub) AND relkind = 'v') THEN
+          EXECUTE format('CREATE OR REPLACE VIEW auth_cf.%I AS SELECT * FROM auth.%I', stub, stub);
+        END IF;
+      END LOOP;
+    END $upgrade$;
+  `, 'refresh local auth views', ['--single-transaction'])
+
   if (history.seeded) {
     console.log('Seed: already applied (`bun run db:down && bun run db:up` for a fresh database).')
   }

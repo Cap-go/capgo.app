@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { getDrizzleClient } from './pg.ts'
 import { sql } from 'drizzle-orm'
@@ -64,7 +65,7 @@ export function getTodoEvidenceNeeds(onboarding: unknown): TodoEvidenceNeeds {
 export async function loadTodoEvidenceCandidates(database: EvidenceDatabase, appIds: string[]): Promise<TodoEvidenceCandidate[]> {
   if (appIds.length === 0)
     return []
-  const { rows } = await database.execute<{ app_id: string, created_at: Date | string | null, onboarding: unknown, owner_org: string }>(sql`
+  const { rows } = await database.execute<ReyloRows['loadTodoEvidenceCandidates']>(sql`
     SELECT app_id, created_at, onboarding, owner_org
     FROM public.apps
     WHERE app_id = ANY(${sql.param(appIds)}::varchar[])
@@ -117,7 +118,7 @@ GROUP BY index1 LIMIT ${candidates.length}`
 async function collectChannelEvidence(database: EvidenceDatabase, candidates: TodoEvidenceCandidate[], result: TodoEvidenceResult) {
   if (!candidates.length)
     return
-  const { rows } = await database.execute<{ app_id: string }>(sql`
+  const { rows } = await database.execute<ReyloRows['collectChannelEvidence']>(sql`
     SELECT DISTINCT ch.app_id FROM public.channels ch
     LEFT JOIN public.orgs o ON o.id = ch.owner_org
     WHERE ch.app_id = ANY(${sql.param(candidates.map(candidate => candidate.appId))}::varchar[])
@@ -133,7 +134,7 @@ async function collectChannelEvidence(database: EvidenceDatabase, candidates: To
 async function collectBundleEvidence(database: EvidenceDatabase, candidates: TodoEvidenceCandidate[], result: TodoEvidenceResult) {
   if (!candidates.length)
     return
-  const { rows } = await database.execute<{ app_id: string }>(sql`
+  const { rows } = await database.execute<ReyloRows['collectBundleEvidence']>(sql`
     SELECT pending.app_id
     FROM pg_catalog.unnest(${sql.param(candidates.map(candidate => candidate.appId))}::varchar[]) AS pending(app_id)
     WHERE EXISTS (
@@ -150,7 +151,8 @@ async function collectBundleEvidence(database: EvidenceDatabase, candidates: Tod
     )
   `)
   for (const row of rows)
-    result.bundle.add(row.app_id)
+    if (row.app_id != null)
+      result.bundle.add(row.app_id)
 }
 
 async function queryCloudflare(runQuery: AnalyticsReader, query: string): Promise<AnalyticsRow[]> {

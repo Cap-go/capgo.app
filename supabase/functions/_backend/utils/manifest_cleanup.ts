@@ -1,6 +1,6 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { getDrizzleClient } from './pg.ts'
 import { sql } from 'drizzle-orm'
-
 
 /**
  * Finalizes a deleted version's manifest bookkeeping in one transaction.
@@ -16,14 +16,14 @@ export async function deleteVersionManifestBatch(database: ReturnType<typeof get
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
     // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
     // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
-    const version = await tx.execute<{ deleted: boolean, deleted_at: string | null }>(sql`
+    const version = await tx.execute<ReyloRows['deleteVersionManifestBatch.version']>(sql`
       SELECT deleted, deleted_at FROM public.app_versions WHERE id = ${versionId} FOR UPDATE
     `)
     await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(${versionId}::bigint)`)
     if (!version.rows[0] || (!version.rows[0].deleted && !version.rows[0].deleted_at))
       return { deleted: 0, complete: true }
 
-    await tx.execute(sql`
+    await tx.execute<ReyloRows['deleteVersionManifestBatch']>(sql`
       WITH prev AS (
         SELECT av.id, av.app_id, av.manifest_count,
           (av.manifest IS NOT NULL AND EXISTS (SELECT 1 FROM public.version_files AS vf WHERE vf.app_version_id = av.id)) AS clear_json

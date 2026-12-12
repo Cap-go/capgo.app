@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { McpContext } from './oauth_shared.ts'
@@ -138,7 +139,7 @@ app.post(AGENT_IDENTITY_PATH, async (c) => {
     await tx.query(`DELETE FROM public.agent_identity_registrations WHERE status <> 'exchanged' AND expires_at < now() - interval '1 day'`)
     // IP hashes only feed the hourly registration limit: drop them once they are a day old.
     await tx.query(`UPDATE public.agent_identity_registrations SET ip_hash = NULL WHERE ip_hash IS NOT NULL AND created_at < now() - interval '1 day'`)
-    const { rows } = await tx.query<{ id: string, expires_at: Date }>(
+    const { rows } = await tx.query<ReyloRows['mcp_agent_identity.created']>(
       `INSERT INTO public.agent_identity_registrations
          (login_hint, claim_token_hash, public_key, encrypted_private_key, claim_attempt_token_hash, user_code_hash,
           user_code_expires_at, ip_hash, expires_at)
@@ -184,8 +185,8 @@ app.post(`${AGENT_IDENTITY_PATH}/claim`, async (c) => {
   const claimTokenHash = await sha256Hex(claimToken)
   const attempt = await newClaimAttempt()
   const result = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<{ id: string, status: string, login_hint: string, expired: boolean }>(
-      `SELECT id, status, login_hint, expires_at <= now() AS expired
+    const { rows } = await pg.query<ReyloRows['mcp_agent_identity']>(
+      `SELECT id, status, login_hint, COALESCE(expires_at <= now(), true) AS expired
        FROM public.agent_identity_registrations WHERE claim_token_hash = $1`,
       [claimTokenHash],
     )
@@ -196,7 +197,7 @@ app.post(`${AGENT_IDENTITY_PATH}/claim`, async (c) => {
       return { error: 'claim_expired' as const }
     if (registration.status !== 'pending')
       return { error: 'claimed_or_in_flight' as const }
-    const updated = await pg.query<{ expires_at: Date }>(
+    const updated = await pg.query<ReyloRows['mcp_agent_identity.updated']>(
       `UPDATE public.agent_identity_registrations
        SET claim_attempt_token_hash = $2, user_code_hash = $3, user_code_attempts = 0, code_verified_by = NULL,
            user_code_expires_at = now() + make_interval(secs => $4)
@@ -246,7 +247,7 @@ export async function handleAgentClaimGrant(c: McpContext, params: Record<string
 
   const outcome = await withPg(c, async (pg) => {
     // Atomically take the approved key out: FOR UPDATE makes a concurrent poll re-check the status and miss.
-    const exchanged = await pg.query<{ id: string, encrypted_token: string, encrypted_private_key: string, apikey_expires_at: Date | null }>(
+    const exchanged = await pg.query<ReyloRows['handleAgentClaimGrant.exchanged']>(
       `WITH target AS (
          SELECT id, encrypted_token, encrypted_private_key, apikey_id
          FROM public.agent_identity_registrations
@@ -283,7 +284,7 @@ export async function handleAgentClaimGrant(c: McpContext, params: Record<string
   })
 
   if (outcome.kind === 'approved') {
-    const accessToken = await openWithClaimToken(outcome.row.encrypted_token, outcome.row.encrypted_private_key, claimToken)
+    const accessToken = await openWithClaimToken(outcome.row.encrypted_token ?? '', outcome.row.encrypted_private_key, claimToken)
     if (!accessToken) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'agent_identity_token_open_failed', registrationId: outcome.row.id })
       return oauthError(c, 400, 'invalid_grant', 'The claimed credential could not be opened. Register again.')

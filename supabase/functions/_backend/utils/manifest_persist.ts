@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { sql } from 'drizzle-orm'
 import { cloudlog } from './logging.ts'
@@ -90,7 +91,7 @@ async function persistDeltaStorageRows(
 
   if (!trustFileSizes) {
     // Without receipts, sizes come from one R2 lookup per new unsized file.
-    await tx.execute(sql`WITH queued AS MATERIALIZED (SELECT pgmq.send('on_manifest_create', pg_catalog.jsonb_build_object(
+    await tx.execute<ReyloRows['persistDeltaStorageRows']>(sql`WITH queued AS MATERIALIZED (SELECT pgmq.send('on_manifest_create', pg_catalog.jsonb_build_object(
       'function_name', 'on_manifest_create', 'function_type', 'cloudflare', 'payload', pg_catalog.jsonb_build_object('old_record', NULL,
       'record', pg_catalog.to_jsonb(df), 'type', 'INSERT', 'table', 'delta_files', 'schema', 'public'))) AS msg_id
       FROM public.delta_files AS df
@@ -161,7 +162,7 @@ export async function persistVersionManifestEntries(
       // Acquire app_versions FOR UPDATE before pg_advisory_xact_lock(id) to match
       // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
       // upload_in_progress mirrors delta_app_has_upload_in_progress (GC's view).
-      const version = await tx.execute<{ deleted: boolean, deleted_at: string | null, storage_provider: string, upload_in_progress: boolean }>(sql`
+      const version = await tx.execute<ReyloRows['persistVersionManifestEntries.version']>(sql`
         SELECT deleted, deleted_at, storage_provider,
           GREATEST(created_at, updated_at) > now() - interval '1 day' AS upload_in_progress
         FROM public.app_versions WHERE id = ${record.id} FOR UPDATE
@@ -171,7 +172,7 @@ export async function persistVersionManifestEntries(
       // Serialize with cleanup and recheck before inserting any references.
       if (!version.rows[0] || version.rows[0].deleted || version.rows[0].deleted_at)
         throw new Error('Deleted versions cannot receive manifest entries')
-      const existing = await tx.execute<{ present: boolean }>(sql`
+      const existing = await tx.execute<ReyloRows['persistVersionManifestEntries.existing']>(sql`
         SELECT EXISTS (SELECT 1 FROM public.version_files WHERE app_version_id = ${record.id}) AS present
       `)
       const alreadyPresent = existing.rows[0]?.present === true

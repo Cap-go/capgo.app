@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient } from '../utils/pg.ts'
 import type { RolloutChannelTotals, RolloutChannelWindow } from '../utils/cloudflare_rollout_stats.ts'
@@ -161,7 +162,7 @@ async function readChannelTotals(c: Context, windows: RolloutChannelWindow[], no
 async function stampCheckedChannels(pg: PgClient, channels: RolloutAutoPauseChannel[], now: Date) {
   if (channels.length === 0)
     return new Set<number>()
-  const result = await pg.query<{ id: number | string }>(
+  const result = await pg.query<ReyloRows['stampCheckedChannels']>(
     `UPDATE public.channels ch
     SET auto_pause_last_checked_at = $1::timestamptz
     FROM ROWS FROM (pg_catalog.unnest($2::bigint[]), pg_catalog.unnest($3::bigint[])) AS checked(id, rollout_version)

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
@@ -26,7 +27,7 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
   try {
     // Check if the channel is public
     try {
-      const { rows } = await pg.query<{ public: boolean }>('SELECT public FROM public.channels WHERE id = $1', [record.channel_id])
+      const { rows } = await pg.query<ReyloRows['triggers_on_deploy_history_create']>('SELECT public FROM public.channels WHERE id = $1', [record.channel_id])
       if (rows.length !== 1)
         throw new Error('Channel not found')
       channel = rows[0]
@@ -39,7 +40,7 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
     if (channel.public) {
       // Get version details for the event
       try {
-        const { rows } = await pg.query<{ name: string, owner_org: string }>('SELECT name, owner_org FROM public.app_versions WHERE id = $1', [record.version_id])
+        const { rows } = await pg.query<ReyloRows['triggers_on_deploy_history_create.2']>('SELECT name, owner_org FROM public.app_versions WHERE id = $1', [record.version_id])
         if (rows.length !== 1)
           throw new Error('Version not found')
         version = rows[0]

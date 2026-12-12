@@ -76,11 +76,11 @@ export async function applyRlsContext(client: QueryClient, principal: RlsPrincip
   const settings = rlsContextSettings(principal)
   await client.query(
     `SELECT
-      pg_catalog.set_config('request.jwt.claims', $1, true),
-      pg_catalog.set_config('request.jwt.claim.sub', $2, true),
-      pg_catalog.set_config('request.jwt.claim.role', $3, true),
-      pg_catalog.set_config('request.headers', $4, true)${settings.role ? `,
-      pg_catalog.set_config('role', $5, true)` : ''}`,
+      pg_catalog.set_config('request.jwt.claims', $1, true) AS claims,
+      pg_catalog.set_config('request.jwt.claim.sub', $2, true) AS sub,
+      pg_catalog.set_config('request.jwt.claim.role', $3, true) AS claim_role,
+      pg_catalog.set_config('request.headers', $4, true) AS headers${settings.role ? `,
+      pg_catalog.set_config('role', $5, true) AS role` : ''}`,
     settings.role
       ? [settings.claims, settings.sub, settings.claimRole, settings.headers, settings.role]
       : [settings.claims, settings.sub, settings.claimRole, settings.headers],

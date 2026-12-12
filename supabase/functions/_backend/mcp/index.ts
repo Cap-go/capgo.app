@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { JsonRpcResponse } from './protocol.ts'
@@ -225,7 +226,7 @@ export function hostedMcpToolEvent(message: unknown, response: JsonRpcResponse |
 
 /** Client name from the OAuth request that minted the key; never the user-editable key name. */
 async function hostedMcpClient(c: Context<MiddlewareKeyVariables>, apikeyId: number): Promise<string> {
-  const { rows } = await withPg(c, pg => pg.query<{ client_name: string }>(
+  const { rows } = await withPg(c, pg => pg.query<ReyloRows['hostedMcpClient']>(
     'SELECT client_name FROM public.mcp_oauth_requests WHERE apikey_id = $1 ORDER BY created_at DESC LIMIT 1',
     [apikeyId],
   ))

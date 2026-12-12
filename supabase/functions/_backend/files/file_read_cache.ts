@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
 import { quickError } from '../plugin_runtime/utils/hono.ts'
@@ -247,7 +248,7 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
         // to bypass Hyperdrive's query cache. Disabled releases keep the legacy path.
         if (!useReplica)
           await pgClient!.query(DELETED_LOOKUP_BEGIN)
-        const queryResult = await pgClient!.query<{ deleted: boolean | null, deleted_at: string | null }>(
+        const queryResult = await pgClient!.query<ReyloRows['lookupAttachmentVersionDeleted.queryResult']>(
           `
           SELECT deleted, deleted_at
           FROM public.app_versions

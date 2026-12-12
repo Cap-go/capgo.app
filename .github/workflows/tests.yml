@@ -192,6 +192,7 @@ jobs:
               - 'sql/**'
               - 'read_replicate/**'
               - 'scripts/local-db.ts'
+              - 'scripts/reylo.ts'
               - 'scripts/test-local-db-sql.sh'
               - 'scripts/check-read-replica-schema.sh'
               - 'scripts/write-read-replica-schema-catalog.ts'
@@ -517,6 +518,8 @@ jobs:
         run: bun run db:lint
       - name: Install dependencies
         run: bun install
+      - name: Check raw PostgreSQL queries with Reylo
+        run: bun run db:check-queries
       - name: Check read-replica schema snapshot
         # Reuse the already-pulled supabase/postgres:17.6.1.143 image for exact PG 17
         # psql/pg_dump/pg_restore binaries instead of apt-get installing postgresql-client-17.

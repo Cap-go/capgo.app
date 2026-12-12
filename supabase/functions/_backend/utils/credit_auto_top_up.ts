@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { getCreditQuote } from './credit_currency.ts'
 import type { Context } from 'hono'
 import type { PgQueryClient } from './pg.ts'
@@ -201,7 +202,7 @@ export async function grantCreditsFromAutoTopUpPayment(
   }
   let error: unknown = null
   try {
-    const result = await adminQuery(c, client => client.query(
+    const result = await adminQuery(c, client => client.query<ReyloRows['grantCreditsFromAutoTopUpPayment']>(
       `SELECT * FROM public.top_up_usage_credits(
         p_org_id => $1,
         p_amount => $2,

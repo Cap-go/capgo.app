@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
@@ -138,7 +139,7 @@ export async function persistAppOnboarding(
         }
         // Settings retain caller RLS inside this same transaction. Restore the
         // internal role/context before merging backend-owned progress fields.
-        const saved = (await tx.execute<{ role: string, claims: string | null, sub: string | null, claimRole: string | null, headers: string | null }>(sql`
+        const saved = (await tx.execute<ReyloRows['persistAppOnboarding.saved']>(sql`
           SELECT current_user AS role,
             pg_catalog.current_setting('request.jwt.claims', true) AS claims,
             pg_catalog.current_setting('request.jwt.claim.sub', true) AS sub,
@@ -161,10 +162,10 @@ export async function persistAppOnboarding(
         completed = current.need_onboarding && !app.need_onboarding
         await tx.execute(sql`SET LOCAL ROLE ${sql.identifier(saved.role)}`)
         await tx.execute(sql`SELECT
-          pg_catalog.set_config('request.jwt.claims', ${saved.claims ?? ''}, true),
-          pg_catalog.set_config('request.jwt.claim.sub', ${saved.sub ?? ''}, true),
-          pg_catalog.set_config('request.jwt.claim.role', ${saved.claimRole ?? ''}, true),
-          pg_catalog.set_config('request.headers', ${saved.headers ?? ''}, true)
+          pg_catalog.set_config('request.jwt.claims', ${saved.claims ?? ''}, true) AS request_jwt_claims,
+          pg_catalog.set_config('request.jwt.claim.sub', ${saved.sub ?? ''}, true) AS request_jwt_claim_sub,
+          pg_catalog.set_config('request.jwt.claim.role', ${saved.claimRole ?? ''}, true) AS request_jwt_claim_role,
+          pg_catalog.set_config('request.headers', ${saved.headers ?? ''}, true) AS request_headers
         `)
       }
       if (completePendingOnboarding) {
@@ -182,7 +183,7 @@ export async function persistAppOnboarding(
       if (!patch) {
         const refreshed = app
           ? null
-          : await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
+          : await tx.execute<ReyloRows['persistAppOnboarding.refreshed']>(sql`
               SELECT * FROM public.apps WHERE app_id = ${appId}
             `)
         app ??= refreshed?.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
@@ -192,7 +193,7 @@ export async function persistAppOnboarding(
       const currentOnboarding = current.onboarding
 
       patch = filterAppOnboardingReportedPatch(currentOnboarding, patch)
-      const mergeResult = await tx.execute<{ onboarding: unknown }>(sql`
+      const mergeResult = await tx.execute<ReyloRows['persistAppOnboarding.mergeResult']>(sql`
         SELECT public.merge_app_onboarding_setup(
           ${JSON.stringify(currentOnboarding)}::jsonb,
           ${JSON.stringify(patch)}::jsonb
@@ -213,7 +214,7 @@ export async function persistAppOnboarding(
       const row = result.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
       if (!row)
         throw new Error('App disappeared during onboarding progress update')
-      const completeResult = await tx.execute<{ completed: boolean }>(sql`
+      const completeResult = await tx.execute<ReyloRows['persistAppOnboarding.completeResult']>(sql`
         SELECT public.try_complete_pending_onboarding_if_setup_done(${appId}) AS completed
       `)
       completed ||= completeResult.rows[0]?.completed === true
@@ -236,7 +237,7 @@ export async function persistAppOnboarding(
 async function loadOrgForOnboardingCompletion(c: Context<MiddlewareKeyVariables>, orgId: string) {
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<Pick<Database['public']['Tables']['orgs']['Row'], 'management_email' | 'name' | 'website' | 'onboarding'>>(
+    const { rows } = await pg.query<ReyloRows['loadOrgForOnboardingCompletion']>(
       'SELECT management_email, name, website, onboarding FROM public.orgs WHERE id = $1',
       [orgId],
     )
