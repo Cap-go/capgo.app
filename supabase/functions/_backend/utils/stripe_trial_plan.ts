@@ -7,7 +7,7 @@ import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { hashEmailSha256 } from './accountProvisioning.ts'
 import { sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
-import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
+import { purgeOnPremCacheForApps, purgePlanCacheForApps } from './cloudflare_cache_purge.ts'
 import { resolveCardTrialEligibility, TRIAL_CARD_DAYS } from './direct_offer.ts'
 import type { CardTrialEligibilityRow } from './direct_offer_metadata.ts'
 import { simpleError } from './hono.ts'
@@ -379,7 +379,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           return
         if (recovery.activation) {
           const { orgId, userId, summary, scheduleId } = recovery.activation
-          await purgeTrialAccess(c, orgId)
+          await purgeTrialAccess(c, customerId, recovery.activation)
           if (lockedStart && remaining?.id === scheduleId) {
             await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: lockedStart.toISOString() }, { customerId, activation: recovery.activation })
           }
@@ -759,19 +759,46 @@ async function notifyBento(
 }
 
 interface TrialActivation {
+  purgedThrough?: string
   orgId: string
   scheduleId: string
   userId?: string
   summary: TrialPlanSummary
 }
 
-async function purgeTrialAccess(c: Context, orgId: string) {
-  const purges = await withTrialProviderDeadline(signal => Promise.allSettled([
-    purgePlanCacheForOrg(c, orgId, signal),
-    purgeOnPremCacheForOrg(c, orgId, signal),
-  ]))
+// Checkpoint only batches accepted by both caches. The next bounded attempt
+// resumes by app ID even if apps were removed while recovery was pending.
+async function purgeTrialAccess(c: Context, customerId: string, activation: TrialActivation) {
+  await withTrialProviderDeadline(signal => purgeTrialPage(c, customerId, activation, signal, activation.purgedThrough))
+}
+
+async function purgeTrialPage(c: Context, customerId: string, activation: TrialActivation, signal: AbortSignal, after?: string): Promise<void> {
+  signal.throwIfAborted()
+  const result = await adminQuery(c, client => client.query<{ app_id: string }>(
+    'SELECT app_id FROM public.apps WHERE owner_org = $1::uuid AND app_id > $2 ORDER BY app_id LIMIT 101',
+    [activation.orgId, after ?? ''],
+  ))
+  if (!result.rows.length)
+    return
+  const ids = result.rows.slice(0, 100).map(row => row.app_id)
+  const purges = await Promise.allSettled([
+    purgePlanCacheForApps(c, ids, signal),
+    purgeOnPremCacheForApps(c, ids, signal),
+  ])
   if (purges.some(result => result.status === 'rejected' || result.value === false))
     throw new Error('Trial activation cache purge failed')
+  if (result.rows.length <= 100)
+    return
+  const cursor = ids[ids.length - 1]!
+  const saved = await adminQuery(c, client => client.query(
+    `UPDATE public.trial_schedule_recovery
+     SET activation = jsonb_set(activation, '{purgedThrough}', to_jsonb($3::text))
+     WHERE customer_id = $1 AND activation->>'scheduleId' = $2 RETURNING customer_id`,
+    [customerId, activation.scheduleId, cursor],
+  ))
+  if (!saved.rows.length)
+    throw new Error('Trial cache purge checkpoint unavailable')
+  return purgeTrialPage(c, customerId, activation, signal, cursor)
 }
 
 export async function scheduleTrialPlan(
@@ -1011,7 +1038,7 @@ export async function startTrialWithCard(
   return withTrialPlanLock(c, ctx.customerId, async () => {
     const activation = await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate)
     try {
-      await purgeTrialAccess(c, orgId)
+      await purgeTrialAccess(c, ctx.customerId, activation)
       await notifyBento(c, orgId, activation.userId, 'scheduled', activation.summary, { customerId: ctx.customerId, activation })
       await adminQuery(c, client => client.query(
         `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,

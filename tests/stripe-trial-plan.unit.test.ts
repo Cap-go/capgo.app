@@ -26,8 +26,8 @@ const effects = vi.hoisted(() => ({
   event: vi.fn(),
 }))
 vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
-  purgePlanCacheForOrg: effects.plan,
-  purgeOnPremCacheForOrg: effects.onPrem,
+  purgePlanCacheForApps: effects.plan,
+  purgeOnPremCacheForApps: effects.onPrem,
 }))
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: effects.tags,
@@ -659,11 +659,60 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  it('resumes a 301-app purge after the deadline and then confirms the trial', async () => {
+    vi.clearAllMocks()
+    const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
+    const ids = Array.from({ length: 301 }, (_, i) => String(i).padStart(3, '0'))
+    let cursor = ''
+    const acknowledged = vi.fn()
+    adminRows.override = (sql, params) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: { purgedThrough: cursor, orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+      if (sql.includes('SELECT app_id FROM public.apps'))
+        return ids.filter(id => id > String(params?.[1])).slice(0, 101).map(app_id => ({ app_id }))
+      if (sql.includes('purgedThrough'))
+        cursor = String(params?.[2])
+      if (sql.includes('jsonb_set'))
+        return [{ customer_id: 'cus_1' }]
+      if (sql.includes('SELECT management_email'))
+        return [{ management_email: 'org@example.com' }]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        acknowledged()
+      return []
+    }
+    const slow = (_c: unknown, _ids: string[], signal: AbortSignal) => new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(true), 600)
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        resolve(false)
+      }, { once: true })
+    })
+    for (let i = 0; i < 5; i++)
+      effects.plan.mockImplementationOnce(slow)
+    const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    const first = sync()
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(await first).toBe('failed')
+    expect(cursor).toBe('299')
+    expect(acknowledged).not.toHaveBeenCalled()
+    expect(effects.event).not.toHaveBeenCalled()
+    const retry = sync()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(await retry).toBe('unchanged')
+    expect(effects.plan.mock.calls.map(call => call[1][0])).toEqual(['000', '100', '200', '300', '300'])
+    expect(effects.event).toHaveBeenCalledOnce()
+    expect(acknowledged).toHaveBeenCalledOnce()
+  })
+
   it.each(['plan', 'tags'] as const)('aborts a stalled %s request and releases recovery for cancellation', async (stage) => {
     vi.clearAllMocks()
     const { stripe, cancel } = fakeStripe([pendingSchedule(newStartUnix)])
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
+      if (sql.includes('SELECT app_id FROM public.apps'))
+        return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
@@ -689,6 +738,8 @@ describe('sync pending trial plan schedule with trial end', () => {
     const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
+      if (sql.includes('SELECT app_id FROM public.apps'))
+        return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
@@ -712,8 +763,8 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(acknowledged).not.toHaveBeenCalled()
     expect(effects.event).not.toHaveBeenCalled()
     expect(await sync()).toBe('unchanged')
-    expect(effects.plan).toHaveBeenCalledWith(context, 'org_1', expect.any(AbortSignal))
-    expect(effects.onPrem).toHaveBeenCalledWith(context, 'org_1', expect.any(AbortSignal))
+    expect(effects.plan).toHaveBeenCalledWith(context, ['com.example.demo'], expect.any(AbortSignal))
+    expect(effects.onPrem).toHaveBeenCalledWith(context, ['com.example.demo'], expect.any(AbortSignal))
     expect(effects.tags).toHaveBeenLastCalledWith(context, ['org@example.com', 'admin@example.com'].map(email => ({
       email, segments: ['trial-card-on-file', 'trial', 'trial-plan:Solo'], deleteSegments: [],
     })), expect.any(AbortSignal))
@@ -812,6 +863,8 @@ describe('sync pending trial plan schedule with trial end', () => {
     const { stripe } = fakeStripe(state === 'canceled' ? [] : [pendingSchedule(newStartUnix)])
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
+      if (sql.includes('SELECT app_id FROM public.apps'))
+        return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
