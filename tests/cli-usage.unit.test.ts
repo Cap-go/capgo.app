@@ -1,5 +1,4 @@
 import type { Context } from 'hono'
-import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import pack from '../cli/package.json'
 import {
@@ -7,7 +6,7 @@ import {
   setCurrentCliCommand,
 } from '../cli/src/analytics/cli-headers.ts'
 import { hasCliUsageIngest, resolveCliUsageIdentity, trackCliUsage } from '../supabase/functions/_backend/utils/cli_usage.ts'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
+import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
 
 const {
   cloudlogErrMock,
@@ -131,22 +130,21 @@ describe('resolveCliUsageIdentity', () => {
 })
 
 describe('api worker CLI usage bindings', () => {
-  const config = parseJsonc(readFileSync(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url), 'utf8')) as any
-
-  it('binds only prod to the admin dashboard CliUsageIngest RPC entrypoint', () => {
-    expect(config.env.prod.services).toContainEqual({
+  it('binds only prod to the admin dashboard CliUsageIngest RPC entrypoint', async () => {
+    const modes = await readWorkerConfigs('api')
+    expect(modes.prod.services).toContainEqual({
       binding: 'ADMIN_CLI_USAGE',
       service: 'capgo-admin-dashboard-api',
       entrypoint: 'CliUsageIngest',
     })
-    for (const [name, environment] of Object.entries(config.env) as Array<[string, { services?: Array<{ binding: string }> }]>) {
+    for (const [name, environment] of Object.entries(modes)) {
       if (name !== 'prod')
         expect(environment.services?.some(service => service.binding === 'ADMIN_CLI_USAGE') ?? false).toBe(false)
     }
   })
 
-  it('no longer writes the CLI_USAGE Analytics Engine dataset directly', () => {
-    for (const environment of [config, ...Object.values(config.env)] as Array<{ analytics_engine_datasets?: Array<{ binding: string }> }>)
+  it('no longer writes the CLI_USAGE Analytics Engine dataset directly', async () => {
+    for (const environment of Object.values(await readWorkerConfigs('api')))
       expect(environment.analytics_engine_datasets?.some(dataset => dataset.binding === 'CLI_USAGE') ?? false).toBe(false)
   })
 })
