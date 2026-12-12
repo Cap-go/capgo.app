@@ -1,5 +1,7 @@
 /* eslint-disable no-template-curly-in-string -- Tests assert literal GitHub Actions expressions. */
+import { spawnSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+import process from 'node:process'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 
@@ -287,12 +289,33 @@ describe('native-aware Capgo release workflow', () => {
 
   it.concurrent('keeps OTA bundles away from store binaries without their native code', async () => {
     const workflow = await readWorkflow(workflowPaths.deploy)
-    const ota = workflow.slice(workflow.indexOf('Deploy OTA bundle to Capgo'), workflow.indexOf('Create GitHub release'))
 
     expect(workflow).toContain('bun scripts/native-release.ts deploy "${{ env.CHANNEL }}"')
-    expect(ota).toContain('--min-update-version "$MIN_UPDATE_VERSION"')
-    expect(ota.indexOf('--disable-auto-update metadata')).toBeGreaterThan(-1)
-    expect(ota.indexOf('--disable-auto-update metadata')).toBeLessThan(ota.indexOf('bundle upload'))
+    expect(workflow).toContain('MIN_UPDATE_VERSION: ${{ needs.build_webapp.outputs.min_update_version }}')
+    expect(workflow).toContain('SET_METADATA_STRATEGY: ${{ needs.build_webapp.outputs.set_metadata_strategy }}')
+    expect(workflow).toContain('NATIVE_BUILD_NEEDED: ${{ needs.build_webapp.outputs.native_build_needed }}')
+  })
+
+  it.each([
+    { set: 'true', native: 'false', uploadExit: 0, calls: ['upload', 'set'], status: 0 },
+    { set: 'true', native: 'true', uploadExit: 0, calls: ['set', 'upload'], status: 0 },
+    { set: 'false', native: 'true', uploadExit: 0, calls: ['upload'], status: 0 },
+    // A failed upload must leave the live bundle available.
+    { set: 'true', native: 'false', uploadExit: 1, calls: ['upload'], status: 1 },
+  ])('switches the channel strategy safely (set=$set native=$native upload=$uploadExit)', async ({ set, native, uploadExit, calls, status }) => {
+    const deploy = parseWorkflow(await readWorkflow(workflowPaths.deploy))
+    const steps = (deploy.jobs?.deploy_webapp?.steps ?? []).flatMap(step => [step, ...((step as { parallel?: WorkflowStep[] }).parallel ?? [])])
+    const script = steps.find(step => step.name === 'Deploy OTA bundle to Capgo')?.run
+    const fakeBunx = `bunx() { echo "$*" >&2; case "$*" in *"bundle upload"*) return ${uploadExit};; esac; }`
+    const result = spawnSync('bash', ['-e', '-c', `${fakeBunx}\n${script}`], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, CHANNEL: 'production', MIN_UPDATE_VERSION: '28.0.0', SET_METADATA_STRATEGY: set, NATIVE_BUILD_NEEDED: native },
+    })
+    const lines = result.stderr.trim().split('\n')
+
+    expect(result.status).toBe(status)
+    expect(lines.map(line => line.includes('bundle upload') ? 'upload' : 'set')).toEqual(calls)
+    expect(lines.find(line => line.includes('bundle upload'))).toContain('--channel production --min-update-version 28.0.0')
   })
 
   it.concurrent('uploads OTA before creating the GitHub Release', async () => {
@@ -300,7 +323,8 @@ describe('native-aware Capgo release workflow', () => {
     const ota = getStep(workflow, 'Deploy OTA bundle to Capgo')
 
     expect(ota).toContain('bunx @capgo/cli@latest bundle upload')
-    expect(ota).not.toContain('native_build_needed')
+    // Native releases upload their OTA bundle too.
+    expect(ota).not.toMatch(/^\s+if:/m)
     expect(workflow.indexOf('Deploy OTA bundle to Capgo')).toBeLessThan(
       workflow.indexOf('Create GitHub release'),
     )
