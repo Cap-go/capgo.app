@@ -12,6 +12,7 @@ import { formatStripeAmount } from '~/services/stripe'
 const props = defineProps<{
   modelValue: string
   options: TrialPlanOption[]
+  interval?: 'month' | 'year'
   disabled?: boolean
 }>()
 
@@ -28,8 +29,18 @@ const selected = computed({
   set: (value: string) => emit('update:modelValue', value),
 })
 
+const useYearly = computed(() => props.interval === 'year')
+
+function optionAmount(option: TrialPlanOption) {
+  return useYearly.value && option.yearlyAmount ? option.yearlyAmount : option.amount
+}
+
+function optionRegularAmount(option: TrialPlanOption) {
+  return useYearly.value && option.yearlyAmount ? option.regularYearlyAmount : option.regularAmount
+}
+
 function priceLabel(option: TrialPlanOption) {
-  return formatStripeAmount(option.amount, option.currency)
+  return formatStripeAmount(optionAmount(option), option.currency)
 }
 
 function openPicker() {
@@ -81,10 +92,10 @@ function openPicker() {
             </span>
           </span>
           <span class="shrink-0 tabular-nums text-slate-600 dark:text-slate-300">
-            <span v-if="option.regularAmount" data-test="trial-plan-regular-price" class="mr-1 text-slate-400 line-through dark:text-slate-500" :title="t('plans-regional-discount-requirement-generic')">
-              {{ formatStripeAmount(option.regularAmount, option.currency) }}
+            <span v-if="optionRegularAmount(option)" data-test="trial-plan-regular-price" class="mr-1 text-slate-400 line-through dark:text-slate-500" :title="t('plans-regional-discount-requirement-generic')">
+              {{ formatStripeAmount(optionRegularAmount(option)!, option.currency) }}
             </span>
-            {{ priceLabel(option) }}/{{ t('mo') }}
+            {{ priceLabel(option) }}/{{ useYearly && option.yearlyAmount ? t('yr') : t('mo') }}
           </span>
         </label>
       </div>

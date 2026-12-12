@@ -228,6 +228,7 @@ Capgo continues to load the root config while writing only the selected source. 
     - [Push](#build-credentials-push)
     - [Remote-status](#build-credentials-remote-status)
     - [Remote-delete](#build-credentials-remote-delete)
+    - [Remote-setup](#build-credentials-remote-setup)
 - 🔹 [Notifications](#notifications)
   - [Setup](#notifications-setup)
 - 🔹 [Probe](#probe)
@@ -248,6 +249,8 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Get](#simulator-get)
   - [Command](#simulator-command)
   - [Stop](#simulator-stop)
+- 🔹 [Migrate](#migrate)
+  - [Appflow](#migrate-appflow)
 
 ## <a id="init"></a> 🚀 **Init**
 
@@ -1068,6 +1071,7 @@ npx @capgo/cli@latest channel add production com.example.app --default
 | -------------- | ------------- | -------------------- |
 | **-d** | <code>boolean</code> | Set the channel as default |
 | **--self-assign** | <code>boolean</code> | Allow device to self-assign to this channel |
+| **--create-only** | <code>boolean</code> | Only create the channel if it does not already exist; preserve existing channels |
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 | **--files-host** | <code>string</code> | Custom Capgo files API URL when it differs from --api-host (env: CAPGO_FILES_HOST) |
@@ -2699,6 +2703,34 @@ npx @capgo/cli@latest build credentials remote-delete com.example.app --platform
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 
+#### <a id="build-credentials-remote-setup"></a> ⚙️ **Remote-setup**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup
+```
+
+Set up signing credentials on Capgo without local key files.
+For iOS, uses the App Store Connect API key already stored on Capgo to create (or reuse)
+the distribution certificate and provisioning profile. For Android, generates a signing
+keystore if none is stored. Requires app admin rights (app settings permission).
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup --platform ios
+npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--platform** | <code>string</code> | Platform to set up: ios or android (required) |
+| **--distribution** | <code>string</code> | iOS: distribution mode (default: app_store) |
+| **--bundle-id** | <code>string</code> | iOS: bundle identifier to sign (auto-detected from Xcode project if omitted) |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+
 
 ## <a id="notifications"></a> 🔹 **Notifications**
 
@@ -3127,6 +3159,43 @@ Stop a simulator session and record its build minutes.
 | **--json** | <code>boolean</code> | Print the session JSON |
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+
+
+## <a id="migrate"></a> 🔹 **Migrate**
+
+🚀 Migrate an existing mobile app project to Capgo.
+
+### <a id="migrate-appflow"></a> 🔹 **Appflow**
+
+```bash
+npx @capgo/cli@latest migrate appflow
+```
+
+Inspect an Ionic Appflow project or export archive and generate a Capgo migration plan.
+Detects Appflow packages (cordova-plugin-ionic, @capacitor/live-updates, @ionic/appflow, @ionic-enterprise/*), extracts Live Updates settings from capacitor.config.* and ionic.config.json, and optionally parses an Appflow export (.zip or .json).
+Runs in safe dry-run mode by default. Pass --apply to write safe CapacitorUpdater config updates and --create-channels to create discovered channels in Capgo.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest migrate appflow
+npx @capgo/cli@latest migrate appflow --dir ./apps/mobile --export ./appflow-export.zip
+npx @capgo/cli@latest migrate appflow --apply --create-channels
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--dir** | <code>string</code> | Project directory to inspect (defaults to current working directory) |
+| **--export** | <code>string</code> | Path to an Ionic Appflow organization/app export (.zip or .json) |
+| **--dry-run** | <code>boolean</code> | Preview detected changes without modifying files or creating channels (default) |
+| **--apply** | <code>boolean</code> | Apply safe CapacitorUpdater config updates to capacitor.config.* |
+| **--create-channels** | <code>boolean</code> | Create discovered channels in Capgo when logged in (requires --apply) |
+| **--app-id** | <code>string</code> | Override the Capgo app ID (e.g. com.example.app) |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--json** | <code>boolean</code> | Output the migration report as JSON |
 
 
 

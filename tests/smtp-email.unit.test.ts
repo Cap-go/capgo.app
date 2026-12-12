@@ -20,7 +20,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
   getEnv: (_c: unknown, key: string) => env[key] ?? '',
 }))
 
-const { sendCloudflareEmail, isEmailDeliveryConfigured } = await import('../cloudflare_workers/api/email_templates/send.ts')
+const { sendCloudflareEmail, isEmailDeliveryConfigured, isRecipientSuppressedError } = await import('../cloudflare_workers/api/email_templates/send.ts')
 
 const content = { subject: 'Confirm your Capgo.app email', html: '<p>Hi</p>', text: 'Hi' }
 
@@ -131,5 +131,20 @@ describe('email delivery: Cloudflare binding first, SMTP fallback', () => {
     expect(isEmailDeliveryConfigured(context({ send: vi.fn() }))).toBe(true)
     setEnv({ SMTP_HOST: 'smtp.example.com' })
     expect(isEmailDeliveryConfigured(context())).toBe(true)
+  })
+
+  it('detects Cloudflare E_RECIPIENT_SUPPRESSED errors across code, message, and cause chains', () => {
+    expect(isRecipientSuppressedError(new Error('[pg:E_RECIPIENT_SUPPRESSED] Cannot send emails to this recipient.'))).toBe(true)
+    expect(isRecipientSuppressedError(Object.assign(new Error('suppressed'), { code: 'E_RECIPIENT_SUPPRESSED' }))).toBe(true)
+    expect(isRecipientSuppressedError(Object.assign(new Error('suppressed'), { code: 'pg:E_RECIPIENT_SUPPRESSED' }))).toBe(true)
+    expect(isRecipientSuppressedError(new Error('outer', { cause: new Error('[pg:E_RECIPIENT_SUPPRESSED] suppressed') }))).toBe(true)
+    expect(isRecipientSuppressedError('[pg:E_RECIPIENT_SUPPRESSED] suppressed')).toBe(true)
+
+    const cyclic: { message: string, cause?: unknown } = { message: 'other error' }
+    cyclic.cause = cyclic
+    expect(isRecipientSuppressedError(cyclic)).toBe(false)
+    expect(isRecipientSuppressedError(Object.assign(new Error('rate limited'), { code: 'E_RATE_LIMIT_EXCEEDED' }))).toBe(false)
+    expect(isRecipientSuppressedError(new Error('provider unavailable'))).toBe(false)
+    expect(isRecipientSuppressedError(null)).toBe(false)
   })
 })

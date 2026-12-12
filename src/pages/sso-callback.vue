@@ -95,26 +95,31 @@ async function completeSsoLogin() {
       return
     }
 
-    if (session) {
-      const { merged, alreadyMember } = await provisionUser(session)
-      if (merged) {
-        // The duplicate SSO user was merged into the existing account.
-        // The current session is now invalid — sign out and redirect to login.
-        await capgo.auth.signOut()
-        router.replace('/login?message=sso_account_linked')
-        return
-      }
-      if (provisionError.value) {
-        await capgo.auth.signOut()
-        isLoading.value = false
-        errorMessage.value = provisionError.value
-        toast.error(provisionError.value)
-        return
-      }
+    if (!session) {
+      isLoading.value = false
+      errorMessage.value = 'Failed to authenticate with SSO'
+      toast.error(errorMessage.value)
+      return
+    }
 
-      if (!alreadyMember) {
-        toast.success(t('sso-linked-success'))
-      }
+    const { merged, alreadyMember } = await provisionUser(session)
+    if (merged) {
+      // The duplicate SSO user was merged into the existing account.
+      // The current session is now invalid; sign out and redirect to login.
+      await capgo.auth.signOut()
+      router.replace('/login?message=sso_account_linked')
+      return
+    }
+    if (provisionError.value) {
+      await capgo.auth.signOut()
+      isLoading.value = false
+      errorMessage.value = provisionError.value
+      toast.error(provisionError.value)
+      return
+    }
+
+    if (!alreadyMember) {
+      toast.success(t('sso-linked-success'))
     }
 
     // Validate redirect path to prevent open redirect

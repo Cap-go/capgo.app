@@ -578,6 +578,45 @@ describe('send_email queue handler', () => {
     expect(response.status).toBe(500)
   })
 
+  it('acknowledges suppressed auth email recipients without retrying or logging the address', async () => {
+    sendMock.mockRejectedValueOnce(new Error('[pg:E_RECIPIENT_SUPPRESSED] Cannot send emails to this recipient. This email address has been suppressed due to repeated bounces or because it reported your emails as spam'))
+    const response = await postSendEmail(signupEvent)
+    expect(response.status).toBe(200)
+    expect(JSON.stringify(logMock.mock.calls)).toContain('recipient suppressed')
+    expect(JSON.stringify(logMock.mock.calls)).not.toContain('customer-onboarding@example.com')
+  })
+
+  it('still delivers the remaining email_change recipient when one recipient is suppressed', async () => {
+    sendMock
+      .mockRejectedValueOnce(Object.assign(new Error('suppressed'), { code: 'E_RECIPIENT_SUPPRESSED' }))
+      .mockResolvedValueOnce({ messageId: 'second-message-id' })
+    const response = await postSendEmail({
+      user: { email: 'suppressed@example.com', new_email: 'active@example.com' },
+      email_data: {
+        email_action_type: 'email_change',
+        token: '111111',
+        token_new: '222222',
+        token_hash: 'hash-new',
+        token_hash_new: 'hash-current',
+      },
+    })
+    expect(response.status).toBe(200)
+    expect(sendMock).toHaveBeenCalledTimes(2)
+    expect(sendMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ to: 'suppressed@example.com' }))
+    expect(sendMock).toHaveBeenNthCalledWith(2, expect.objectContaining({ to: 'active@example.com' }))
+  })
+
+  it('acknowledges suppressed organization invite recipients without marking sent_at or enrolling in Bento', async () => {
+    sendMock.mockRejectedValueOnce(new Error('[pg:E_RECIPIENT_SUPPRESSED] Cannot send emails to this recipient.'))
+    const response = await postSendEmail({ org_invitation_id: orgInvitationId })
+    expect(response.status).toBe(200)
+    expect(sqlIndex('SET sent_at')).toBe(-1)
+    expect(sqlIndex('SET bento_email')).toBe(-1)
+    expect(trackBentoEventsMock).not.toHaveBeenCalled()
+    expect(JSON.stringify(logMock.mock.calls)).toContain('recipient suppressed')
+    expect(JSON.stringify(logMock.mock.calls)).not.toContain('invitee@example.com')
+  })
+
   it('rejects unsupported auth email actions', async () => {
     const response = await postSendEmail({
       user: { email: 'customer-onboarding@example.com' },

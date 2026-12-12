@@ -24,6 +24,9 @@ const displayStore = useDisplayStore()
 const { tabs, menuTabs, openTab, tabLabel } = useAppNavigation()
 displayStore.NavTitle = t('more-menu')
 
+const rawAppVersion = String(import.meta.env.VITE_APP_VERSION ?? '').trim()
+const appVersionLabel = rawAppVersion ? (rawAppVersion.startsWith('v') ? rawAppVersion : `v${rawAppVersion}`) : ''
+
 const tabbarKeys: readonly string[] = TABBAR_KEYS
 const unspoofTab = computed(() => tabs.value.find(tab => tab.key === '#unspoof'))
 const sections = computed(() => [
@@ -107,6 +110,13 @@ async function signOut() {
           >
             <component :is="tab.icon" class="size-5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
             <span class="flex-1">{{ rowLabel(tab) }}</span>
+            <span
+              v-if="tab.key === '/changelog' && appVersionLabel"
+              data-test="more-version"
+              class="shrink-0 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400"
+            >
+              {{ appVersionLabel }}
+            </span>
             <IconExternal v-if="tab.redirect" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
             <IconChevronRight v-else class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
           </button>

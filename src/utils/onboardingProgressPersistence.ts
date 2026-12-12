@@ -24,10 +24,11 @@ interface OnboardingProgressTrackingInitializationState {
 export function createOnboardingProgressPersistence(options: CreateOnboardingProgressPersistenceOptions) {
   let chain: Promise<OnboardingPersistResult> = Promise.resolve('persisted')
   let aborted = false
+  let suspended = false
   let blocked = false
 
   function shouldSkip(status: UserOnboardingStatus) {
-    return aborted || (blocked && status !== 'completed')
+    return aborted || suspended || (blocked && status !== 'completed')
   }
 
   function persist(
@@ -63,10 +64,19 @@ export function createOnboardingProgressPersistence(options: CreateOnboardingPro
   return {
     abort() {
       aborted = true
+      suspended = false
     },
     isAborted: () => aborted,
     isBlocked: () => blocked,
+    isSuspended: () => !aborted && suspended,
     persist,
+    resume() {
+      suspended = false
+    },
+    suspend() {
+      if (!aborted)
+        suspended = true
+    },
   }
 }
 

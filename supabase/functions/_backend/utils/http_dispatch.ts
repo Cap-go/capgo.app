@@ -79,6 +79,29 @@ export function dispatchAllowedOrigins(urls: readonly (string | undefined)[]): s
   return [...new Set(urls.map(url => (url ? originOf(url) : null)).filter((origin): origin is string => origin !== null))]
 }
 
+// Wakeups whose handlers also run on the API Worker. The SQL writes the Supabase
+// Edge URL (get_db_url()), and the Edge copy only forwards to the API Worker or
+// drains against the database from Supabase's runtime.
+const SELF_TRIGGER_PATHS = new Set([
+  '/functions/v1/triggers/updates_cache_purge',
+  '/functions/v1/triggers/plugin_state_sync',
+])
+const SELF_TRIGGER_ORIGIN = 'https://api-self.capgo.internal'
+
+/** The API_SELF URL for a wakeup the API Worker handles itself, else null. */
+export function selfTriggerUrl(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  }
+  catch {
+    return null
+  }
+  if (!SELF_TRIGGER_PATHS.has(parsed.pathname))
+    return null
+  return `${SELF_TRIGGER_ORIGIN}${parsed.pathname.slice('/functions/v1'.length)}${parsed.search}`
+}
+
 function dispatchCallCount(row: HttpDispatchRow): number {
   return Math.min(Math.max(Math.trunc(row.calls), 1), HTTP_DISPATCH_MAX_CALLS_PER_ROW)
 }
