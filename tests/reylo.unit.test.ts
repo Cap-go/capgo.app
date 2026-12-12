@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('rejects partial conditional projections instead of checking just the known branch', () => {
+    for (const choice of ['flag ? "id" : runtime', 'flag ? runtime : "id"']) {
+      const query = 'db.query(`SELECT ${' + choice + '} FROM apps`)'
+      expect(extractQueries('test.ts', query)).toEqual({ queries: [], dynamic: ['test.ts:1'] })
+      expect(() => extractQueries('test.ts', query.replace('query(', "query<ReyloRows['app']>("))).toThrow('Cannot infer')
+    }
+  })
+
   it('does not infer an outer constant through a shadowing parameter', () => {
     const source = [
       'const projection = "id"',
