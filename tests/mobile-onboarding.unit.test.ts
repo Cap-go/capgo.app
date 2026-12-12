@@ -265,6 +265,8 @@ describe('OnboardingMobilePathChoice component', () => {
     const container = mountComponent()
     await flush()
     expect(mocks.toastError).toHaveBeenCalled()
+    expect(mainState.user.onboarding.mobile_path_app_id).toBe('com.acme.notes')
+    expect(mocks.replaceUserOnboardingWithRetry).not.toHaveBeenCalled()
     orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
     await flush()
     expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
@@ -276,6 +278,51 @@ describe('OnboardingMobilePathChoice component', () => {
     open.click()
     await flush()
     expect(mocks.routerPush).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears an unavailable workspace only after refresh and lets the user create a replacement', async () => {
+    mainState.user.onboarding = {
+      mobile_path: 'vibe_coded',
+      mobile_path_org_id: 'gone',
+      mobile_path_app_id: 'com.acme.old',
+      mobile_path_repo: 'acme/old',
+      mobile_path_github_skipped: true,
+      company: 'Acme',
+    }
+    mocks.fetchOrganizations.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        orgState.organizations = [{ gid: 'new-org', name: 'Acme' }]
+      })
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: { id: 'new-org' }, error: null })
+      .mockResolvedValue({ data: { configured: false }, error: null })
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true, usedAppId: 'com.acme.notes', app: { app_id: 'com.acme.notes' },
+    })
+    const container = mountComponent()
+    await flush()
+    expect(mainState.user.onboarding.mobile_path_org_id).toBe('gone')
+    const form = container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(mainState.user.onboarding).toMatchObject({
+      mobile_path_org_id: null,
+      mobile_path_app_id: null,
+      mobile_path_repo: null,
+      mobile_path_github_skipped: false,
+      company: 'Acme',
+    })
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalled()
+    const input = form.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    expect(input.value).toBe('')
+    input.value = 'acme/notes'
+    input.dispatchEvent(new Event('input'))
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(mainState.user.onboarding.mobile_path_org_id).toBe('new-org')
+    expect(mainState.user.onboarding.mobile_path_app_id).toBe('com.acme.notes')
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).not.toBeNull()
   })
 
   it('blocks provisioning when permission checks are unavailable', async () => {

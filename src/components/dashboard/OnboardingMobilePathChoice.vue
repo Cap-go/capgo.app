@@ -49,7 +49,7 @@ const capgo = useConsole()
 const main = useMainStore()
 const organizationStore = useOrganizationStore()
 
-const savedState = readMobileOnboardingState(main.user?.onboarding)
+let savedState = readMobileOnboardingState(main.user?.onboarding)
 const selectableOrganizations = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)))
 
 const hasSavedApp = Boolean(
@@ -82,6 +82,7 @@ const vibeAppName = ref<string | null>(savedState.appName)
 const vibeRepository = ref<string>(savedState.repository ?? '')
 const codeSyncStatus = ref<CodeSyncStatus | null>(null)
 const hasVisitedMcp = ref(false)
+let refreshingOrganizations = false
 let orgCheckGeneration = 0
 let unmounted = false
 
@@ -137,18 +138,52 @@ async function resolveReusableOrganization() {
   }
 }
 
+async function clearUnavailableSelection() {
+  const { appId, orgId } = savedState
+  if (!appId || !orgId || selectableOrganizations.value.some(org => org.gid === orgId))
+    return
+
+  const saved = await rememberMobileOnboarding((current) => {
+    const selection = readMobileOnboardingState(current)
+    if (selection.orgId !== orgId || selection.appId !== appId)
+      return current
+    return withMobileOnboardingState(current, {
+      orgId: null,
+      appId: null,
+      appName: null,
+      repository: null,
+      githubSkipped: false,
+      completedAt: null,
+    })
+  })
+  if (!saved)
+    throw new Error('Cannot reset unavailable mobile workspace')
+  savedState = readMobileOnboardingState(main.user?.onboarding)
+  vibeAppName.value = savedState.appName
+  vibeRepository.value = savedState.repository ?? ''
+  repoOrAppInput.value = savedState.repository ?? savedState.appName ?? ''
+}
+
 async function refreshOrganizations() {
+  const userId = main.user?.id
+  refreshingOrganizations = true
   isCheckingOrgs.value = true
   try {
     await organizationStore.fetchOrganizations({ loadImages: false })
+    if (unmounted || !userId || main.user?.id !== userId)
+      return
+    // Only a successful refresh distinguishes lost membership from a network failure.
+    await clearUnavailableSelection()
+    await resolveReusableOrganization()
   }
   catch {
     lookupFailed.value = true
-    isCheckingOrgs.value = false
     retryMessage()
-    return
   }
-  await resolveReusableOrganization()
+  finally {
+    refreshingOrganizations = false
+    isCheckingOrgs.value = false
+  }
 }
 
 onMounted(() => {
@@ -165,7 +200,7 @@ onBeforeUnmount(() => {
 watch(
   () => selectableOrganizations.value.map(org => org.gid).join(','),
   () => {
-    if (!isProvisioning.value)
+    if (!isProvisioning.value && !refreshingOrganizations)
       void resolveReusableOrganization()
   },
 )
