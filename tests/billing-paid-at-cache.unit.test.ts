@@ -63,6 +63,36 @@ describe('billing paid-at cache', () => {
     expect(mocks.from).toHaveBeenCalledTimes(2)
   })
 
+  it('invalidates cached paid-at/trial-skipped entries on demand', async () => {
+    const { invalidateBillingPaidAtCache, useBillingPaidAt } = await import('../src/composables/useBillingPaidAt')
+    const orgId = ref(crypto.randomUUID())
+
+    const first = useBillingPaidAt(orgId)
+    await vi.waitFor(() => expect(first.paidAt.value).toBeNull())
+    expect(mocks.from).toHaveBeenCalledTimes(1)
+
+    invalidateBillingPaidAtCache(orgId.value)
+    const second = useBillingPaidAt(orgId)
+    await vi.waitFor(() => expect(second.paidAt.value).toBeNull())
+    expect(mocks.from).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes mounted consumers and discards late results after activation', async () => {
+    const { invalidateBillingPaidAtCache, useBillingPaidAt } = await import('../src/composables/useBillingPaidAt')
+    const orgId = ref(crypto.randomUUID())
+    const old = Promise.withResolvers<unknown>()
+    mocks.maybeSingle.mockReturnValueOnce(old.promise)
+    const mounted = useBillingPaidAt(orgId)
+    invalidateBillingPaidAtCache(orgId.value)
+    await vi.waitFor(() => expect(mounted.paidAt.value).toBeNull())
+    const now = new Date().toISOString()
+    old.resolve({ data: { created_at: now, stripe_info: { paid_at: null, trial_at: now } }, error: null })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mounted.trialSkipped.value).toBe(false)
+    expect(useBillingPaidAt(orgId).trialSkipped.value).toBe(false)
+    expect(mocks.from).toHaveBeenCalledTimes(2)
+  })
+
   it('does not cache failed lookups', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.maybeSingle.mockResolvedValue({ data: null, error: { message: 'lookup failed' } })

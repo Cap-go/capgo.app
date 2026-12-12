@@ -9,24 +9,26 @@ import { toast } from 'vue-sonner'
 import IconArrowRight from '~icons/lucide/arrow-right'
 import IconCheckCircle from '~icons/lucide/check-circle'
 import CancelPlanModal from '~/components/billing/CancelPlanModal.vue'
+import CardFormModal from '~/components/billing/CardFormModal.vue'
 import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vue'
 import CreditsCta from '~/components/CreditsCta.vue'
 import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
-import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
+import { invalidateBillingPaidAtCache, useBillingPaidAt } from '~/composables/useBillingPaidAt'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
+import { formatLocalDate } from '~/services/date'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
 import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { organizationBillingKey } from '~/services/organizationWatchKeys'
-import { shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '~/services/paymentRequired'
+import { canOfferTrialBankTransfer, requireTrialEligibility, shouldShowExpiredTrialPlansState, shouldShowPlanFailureBanner } from '~/services/paymentRequired'
 import { checkPermissions } from '~/services/permissions'
 import { formatPlanAmount, usePlanPrices } from '~/services/planPrices'
 import { createPlansVisitTracker } from '~/services/plansVisitTracking'
 import { getSignupAttributionEventTags } from '~/services/signupAttribution'
-import { BankTransferCheckoutError, CheckoutAmountLimitError, startSubscriptionCheckout } from '~/services/stripe'
+import { BankTransferCheckoutError, CheckoutAmountLimitError, formatStripeAmount, getTrialPlan, startSubscriptionCheckout, startTrialWithCard } from '~/services/stripe'
 import { openSupport } from '~/services/support'
 import { sendEvent } from '~/services/tracking'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -57,6 +59,15 @@ const isMobile = isNativeAppStoreContext()
 const showAdminModal = ref(false)
 const showCancelModal = ref(false)
 const embeddedCheckout = ref<{ clientSecret: string, publishableKey: string, planName: string } | null>(null)
+const trialCardCheckout = ref<{
+  orgId: string
+  planName: string
+  productId: string
+  interval: 'month' | 'year'
+  currency: string
+  standardPrice: boolean
+  priceLabel: string
+} | null>(null)
 
 const { currentOrganization } = storeToRefs(organizationStore)
 const annualPaygTreatment = computed(() => hasPlansAnnualPaygClarityTreatment(main.user))
@@ -99,11 +110,17 @@ const { paidAt, billingLookupFailed, trialSkipped } = useBillingPaidAt(billingOr
 const showExpiredTrialState = computed(() => {
   return shouldShowExpiredTrialPlansState(organizationStore.currentOrganizationFailed, isMobile, paidAt.value)
 })
-// Direct-offer orgs never had a trial: invite them to start instead of saying it ended.
+// Paid-ads orgs start with 0 trial days until they add a card to unlock their 14-day free trial.
 const showNoTrialState = computed(() => showExpiredTrialState.value && trialSkipped.value)
 const showPlanFailureBanner = computed(() => {
   return shouldShowPlanFailureBanner(organizationStore.currentOrganizationFailed, isMobile, paidAt.value, billingLookupFailed.value)
 })
+
+const SCHEDULABLE_TRIAL_PLAN_NAMES = new Set(['Solo', 'Maker', 'Team'])
+
+function isSchedulableTrialPlan(plan: Plan) {
+  return SCHEDULABLE_TRIAL_PLAN_NAMES.has(plan.name)
+}
 
 interface PlanFeature {
   label: string
@@ -115,15 +132,14 @@ function planFeature(label: string, showCreditPricingLink = false): PlanFeature 
 }
 
 const planFeatureLabelKeysByPlan: Record<string, string[]> = {
-  solo: ['plan-feature-community-support-discord'],
-  maker: ['plan-feature-priority-plugin-bug-fixes'],
-  team: ['plan-feature-priority-plugin-bug-fixes', 'plan-feature-priority-email-support'],
+  solo: ['plan-feature-priority-plugin-bug-fixes', 'plan-feature-community-support-discord'],
+  maker: ['plan-feature-priority-plugin-bug-fixes', 'plan-feature-discord-email-support'],
+  team: ['plan-feature-priority-plugin-bug-fixes', 'plan-feature-priority-email-discord-support'],
   enterprise: [
     'plan-feature-priority-plugin-bug-fixes',
-    'plan-feature-priority-email-support',
-    'plan-feature-custom-domain',
-    'plan-feature-direct-chat-support',
+    'plan-feature-dedicated-slack-teams-support',
     'plan-feature-service-sla',
+    'plan-feature-custom-domain',
     'plan-feature-soc2-certified',
   ],
 }
@@ -419,6 +435,100 @@ function handlePlanCheckoutSession(
   }
 }
 
+async function showActivatedTrial(orgId: string, plan: string, startsAt: string) {
+  invalidateBillingPaidAtCache(orgId)
+  toast.success(t('trial-card-started-toast', { plan, date: formatLocalDate(startsAt) }))
+  try {
+    await organizationStore.fetchOrganizations()
+  }
+  catch (error) {
+    console.error('Failed to refresh organizations after trial activation', error)
+  }
+}
+
+async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.value>) {
+  const { orgId, productId, interval, currency, standardPrice } = target
+  const state = await getTrialPlan(orgId, currency, standardPrice)
+  if (currentOrganization.value?.gid !== orgId)
+    return
+  const requiresCard = requireTrialEligibility(state)
+  if (state.plan?.scheduled)
+    return showActivatedTrial(orgId, state.plan.planName, state.plan.startsAt)
+  const option = state.plans.find(item => item.productId === productId)
+  const amount = interval === 'year' ? option?.yearlyAmount : option?.amount
+  if (!requiresCard || !state.card || !amount || option?.currency !== currency)
+    throw new Error('Trial quote unavailable')
+
+  // Card country can change regional pricing. Confirm the final quote before scheduling.
+  dialogStore.openDialog({
+    title: t('trial-card-modal-title', { plan: option.planName }),
+    description: t('trial-card-modal-desc', {
+      plan: option.planName,
+      price: formatStripeAmount(amount, currency),
+      period: t(interval === 'year' ? 'trial-card-period-year' : 'trial-card-period-month'),
+    }),
+    buttons: [
+      { text: t('cancel'), role: 'cancel' },
+      { text: t('trial-card-start-cta'), role: 'primary' },
+    ],
+  })
+  if (await dialogStore.onDialogDismiss() || currentOrganization.value?.gid !== orgId)
+    return
+  const result = await startTrialWithCard(orgId, productId, interval, { currency, amount, standardPrice })
+  await showActivatedTrial(orgId, result.plan.planName, result.trialEndsAt)
+}
+
+async function onTrialCardSaved() {
+  const target = trialCardCheckout.value
+  if (!target)
+    return
+  trialCardCheckout.value = null
+  try {
+    await confirmCardTrial(target)
+  }
+  catch (error) {
+    console.error('Failed to start card-required trial after saving card', error)
+    toast.error(t('trial-card-start-error'))
+  }
+}
+
+async function handleCardTrial(orgId: string, plan: Plan, stripeId: string, yearly: boolean): Promise<boolean> {
+  const currency = planAmounts(plan).currency
+  const useStandardPrice = showsStandardPrice(stripeId)
+  const trialState = await getTrialPlan(orgId, currency, useStandardPrice)
+  if (currentOrganization.value?.gid !== orgId)
+    return true
+  const requiresCard = requireTrialEligibility(trialState)
+  if (trialState.plan?.scheduled) {
+    await showActivatedTrial(orgId, trialState.plan.planName, trialState.plan.startsAt)
+    return true
+  }
+  if (!requiresCard) {
+    if (showNoTrialState.value)
+      throw new Error('Unable to verify trial eligibility')
+    return false
+  }
+
+  const option = trialState.plans.find(item => item.planName === plan.name)
+  const amount = yearly ? option?.yearlyAmount : option?.amount
+  if (!amount || option?.currency !== currency)
+    throw new Error('Trial quote unavailable')
+  const target: NonNullable<typeof trialCardCheckout.value> = {
+    orgId,
+    planName: plan.name,
+    productId: option.productId,
+    interval: yearly ? 'year' : 'month',
+    currency,
+    standardPrice: useStandardPrice,
+    priceLabel: formatStripeAmount(amount, currency),
+  }
+  if (trialState.card)
+    await confirmCardTrial(target)
+  else
+    trialCardCheckout.value = target
+  return true
+}
+
 async function openChangePlan(plan: Plan, index: number) {
   if (isSubscribeLoading.value[index])
     return
@@ -439,6 +549,12 @@ async function openChangePlan(plan: Plan, index: number) {
       return
 
     const checkoutIsYearly = isCheckoutYearly(plan)
+    // Resolve eligibility before any immediate charge, even if billing history is still loading.
+    if (needsTrialCheck(plan)) {
+      if (await handleCardTrial(orgId, plan, plan.stripe_id, checkoutIsYearly) || currentOrganization.value?.gid !== orgId)
+        return
+    }
+
     const session = await startPlanCheckout(plan, checkoutIsYearly)
     handlePlanCheckoutSession(plan, checkoutIsYearly, session)
   }
@@ -453,8 +569,13 @@ async function openChangePlan(plan: Plan, index: number) {
   }
 }
 
+function needsTrialCheck(plan: Plan) {
+  const org = currentOrganization.value
+  return !org?.paying && (org?.trial_left ?? 0) <= 0 && isSchedulableTrialPlan(plan)
+}
+
 function showBankTransfer(plan: Plan) {
-  return isCheckoutYearly(plan) && !isMobile
+  return isCheckoutYearly(plan) && !isMobile && (!needsTrialCheck(plan) || canOfferTrialBankTransfer(paidAt.value, trialSkipped.value))
 }
 
 function isBankTransferDisabled(plan: Plan) {
@@ -480,10 +601,25 @@ function bankTransferErrorMessage(code: string) {
   }
 }
 
+async function canStartBankTransfer(orgId: string, plan: Plan) {
+  if (currentOrganization.value?.gid !== orgId || !showBankTransfer(plan))
+    return false
+  if (!needsTrialCheck(plan))
+    return true
+  const trial = await getTrialPlan(orgId)
+  if (currentOrganization.value?.gid !== orgId)
+    return false
+  if (trial.requiresCardForTrial === false && !trial.plan?.scheduled)
+    return true
+  invalidateBillingPaidAtCache(orgId)
+  toast.error(t('billing-checkout-error'))
+  return false
+}
+
 async function openBankTransfer(plan: Plan, index: number) {
   if (isSubscribeLoading.value[index])
     return
-  if (isBankTransferDisabled(plan))
+  if (!showBankTransfer(plan) || isBankTransferDisabled(plan))
     return
 
   isSubscribeLoading.value[index] = true
@@ -493,8 +629,7 @@ async function openBankTransfer(plan: Plan, index: number) {
       showAdminModal.value = true
       return
     }
-    // The organization can change while the permission check runs.
-    if (currentOrganization.value?.gid !== orgId)
+    if (!await canStartBankTransfer(orgId, plan) || currentOrganization.value?.gid !== orgId)
       return
 
     const session = await startPlanCheckout(plan, true, 'bank_transfer')
@@ -781,18 +916,24 @@ function isCurrentEnterpriseScale(p: Plan) {
   return isEnterprisePlan(p) && currentEnterpriseMau.value === enterpriseQuote.value?.targetMau
 }
 
+function enterpriseButtonName(plan: Plan, targetMau: number) {
+  if (isCurrentEnterpriseScale(plan) && isCurrentSubscription(plan))
+    return t('Current')
+  if (currentEnterpriseMau.value)
+    return t('enterprise-scale-change', { mau: formatMau(targetMau) })
+  return t('enterprise-scale-get', { mau: formatMau(targetMau) })
+}
+
 function buttonName(p: Plan) {
   if (isMobile)
     return t('check-on-web')
-  if (isEnterprisePlan(p) && enterpriseQuote.value) {
-    if (isCurrentEnterpriseScale(p) && isCurrentSubscription(p))
-      return t('Current')
-    if (currentEnterpriseMau.value)
-      return t('enterprise-scale-change', { mau: formatMau(enterpriseQuote.value.targetMau) })
-    return t('enterprise-scale-get', { mau: formatMau(enterpriseQuote.value.targetMau) })
-  }
+  if (isEnterprisePlan(p) && enterpriseQuote.value)
+    return enterpriseButtonName(p, enterpriseQuote.value.targetMau)
   if (currentPlan.value?.name === p.name && isCurrentSubscription(p)) {
     return t('Current')
+  }
+  if (showNoTrialState.value) {
+    return isSchedulableTrialPlan(p) ? t('trial-card-start-cta') : t('choose-plan-name', { plan: p.name })
   }
   if (showExpiredTrialState.value)
     return t('choose-plan-name', { plan: p.name })
@@ -870,8 +1011,8 @@ function buttonStyle(p: Plan) {
             {{ t('need-more-contact-us') }}
           </button>
         </template>
-        <p v-if="showNoTrialState" class="mt-1 text-sm font-medium text-gray-700 dark:text-gray-300" data-test="no-trial-money-back">
-          {{ t('no-trial-money-back-guarantee-description') }}
+        <p v-if="showNoTrialState" class="mt-1 text-sm font-medium text-gray-700 dark:text-gray-300" data-test="trial-card-required-note">
+          {{ t('trial-card-required-description') }}
         </p>
         <p v-if="!isMobile" class="mt-2 text-sm">
           <a class="font-medium text-blue-600 hover:underline dark:text-blue-300" href="https://capgo.app/pricing/#compare-plans">
@@ -1223,6 +1364,16 @@ function buttonStyle(p: Plan) {
       </section>
     </div>
 
+    <CardFormModal
+      v-if="trialCardCheckout"
+      :org-id="trialCardCheckout.orgId"
+      mode="setup"
+      :custom-title="t('trial-card-modal-title', { plan: trialCardCheckout.planName })"
+      :custom-description="t('trial-card-modal-desc', { plan: trialCardCheckout.planName, price: trialCardCheckout.priceLabel, period: t(trialCardCheckout.interval === 'year' ? 'trial-card-period-year' : 'trial-card-period-month') })"
+      :custom-submit-label="t('trial-card-start-cta')"
+      @close="trialCardCheckout = null"
+      @saved="onTrialCardSaved"
+    />
     <EmbeddedCheckoutModal
       v-if="embeddedCheckout"
       :title="t('billing-checkout-title', { plan: embeddedCheckout.planName })"

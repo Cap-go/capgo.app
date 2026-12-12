@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { scheduleTrialPlan, startTrialPlanNow } from '../supabase/functions/_backend/utils/stripe_trial_plan'
 
-const mocks = vi.hoisted(() => ({ billing: vi.fn(), assertHeld: vi.fn(), lockLost: false }))
+const mocks = vi.hoisted(() => ({ billing: vi.fn(), query: vi.fn(async () => ({ rows: [] })), assertHeld: vi.fn(), lockLost: false }))
 vi.mock('../supabase/functions/_backend/utils/regional_price.ts', async (original) => ({
   ...await original<typeof import('../supabase/functions/_backend/utils/regional_price')>(), getCustomerBilling: mocks.billing,
 }))
@@ -16,13 +16,13 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(), checkoutPgClient: async () => ({ query: async () => ({ rows: [] }) }), releasePgClient: vi.fn(), closeClient: vi.fn(),
 }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
-  servicePrincipal: {}, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({ query: async () => ({ rows: [] }) }),
+  servicePrincipal: {}, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({ query: mocks.query }),
   queryJson: async (_client: unknown, sql: string) => sql.includes('stripe_info') ? [{ product_id: 'prod_solo', trial_at: '2100-01-01', status: null, subscription_id: null }] : [],
 }))
 vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (original) => ({
   ...await original<typeof import('../supabase/functions/_backend/utils/stripe_billing')>(),
   getRequestCountry: () => 'IN',
-  findPlanByProductId: async () => ({ data: { name: 'Solo', stripe_id: 'prod_solo', price_m_id: 'price_full', regional_price_ids: { p50: { price_m_id: 'price_regional' } } } }),
+  findPlanByProductId: async (_c: unknown, productId: string) => ({ data: { name: productId === 'prod_maker' ? 'Maker' : 'Solo', stripe_id: productId, price_m_id: 'price_full', regional_price_ids: { p50: { price_m_id: 'price_regional' } } } }),
 }))
 const stripe = {
   customers: { retrieve: vi.fn(), update: vi.fn() },
@@ -84,4 +84,44 @@ it.each([
   expect(stripe.subscriptionSchedules.create).toHaveBeenCalledWith(expect.objectContaining({
     phases: [expect.objectContaining({ currency: billed, items: [{ price, quantity: 1 }] })],
   }), expect.anything())
+})
+
+function pendingEuroPlan() {
+  mocks.billing.mockResolvedValue({ currency: null, countries: ['US'] })
+  stripe.subscriptionSchedules.list.mockResolvedValue({ data: [{
+    id: 'sched_euro',
+    status: 'not_started',
+    metadata: { capgo_trial_plan: 'true' },
+    phases: [{ currency: 'eur', items: [{ price: 'price_scheduled' }] }],
+  }] })
+  stripe.prices.retrieve.mockImplementation(async (id: string) => ({
+    id, product: 'prod_solo', recurring: { interval: 'month' },
+    currency: 'usd', unit_amount: 1400, currency_options: { eur: { unit_amount: 1200 } },
+  }))
+  stripe.subscriptions.create.mockResolvedValue({ id: 'sub_euro', created: 1800000000, currency: 'eur' })
+}
+
+it('starts an unpinned customer on the scheduled EUR price, not a new USD quote', async () => {
+  pendingEuroPlan()
+  const result = await startTrialPlanNow(c, ctx, 'org_example', {}, 'prod_solo', 'month', { currency: 'eur', amount: 1200 })
+  expect(stripe.subscriptions.create).toHaveBeenCalledWith(expect.objectContaining({
+    currency: 'eur', items: [{ price: 'price_scheduled', quantity: 1 }],
+  }), expect.anything())
+  expect(result.plan).toMatchObject({ currency: 'eur', amount: 1200 })
+  expect(stripe.subscriptionSchedules.cancel).toHaveBeenCalledTimes(1)
+})
+
+it.each([{ currency: 'usd', amount: 1200 }, { currency: 'eur', amount: 1000 }])('refuses a stale start-now quote without losing the schedule: %j', async (quote) => {
+  pendingEuroPlan()
+  await expect(startTrialPlanNow(c, ctx, 'org_example', {}, 'prod_solo', 'month', quote)).rejects.toThrow('latest price')
+  expect(stripe.subscriptions.create).not.toHaveBeenCalled()
+  expect(stripe.subscriptionSchedules.cancel).not.toHaveBeenCalled()
+})
+
+it('keeps the selected product and schedule when another tab requests a different product', async () => {
+  pendingEuroPlan()
+  await expect(startTrialPlanNow(c, ctx, 'org_example', {}, 'prod_maker', 'month', { currency: 'eur', amount: 1200 })).rejects.toThrow('Review the latest trial plan')
+  expect(mocks.query).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE public.stripe_info'), expect.anything())
+  expect(stripe.subscriptions.create).not.toHaveBeenCalled()
+  expect(stripe.subscriptionSchedules.cancel).not.toHaveBeenCalled()
 })

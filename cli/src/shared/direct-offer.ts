@@ -1,13 +1,13 @@
 import { formatAgentPlanRequiredMessage } from './agent-notices'
 import { DIRECT_OFFER_GUARANTEE_MESSAGE } from './plan-copy'
 
-// Direct-offer (paid ads) orgs are created without a free trial: stripe_info.trial_at
-// equals the org creation time (Cap-go/capgo.app#3782). Normal trials last 15 days,
-// so a trial ending within a day of org creation means the org never had one.
+// Paid-ads orgs are created with a zero-length trial until a card is saved: stripe_info.trial_at
+// equals the org creation time. Normal trials last 15 days without a card, so a trial ending
+// within a day of org creation means the org still needs a card to unlock its 14-day trial.
 // Same rule as the console's isZeroLengthTrial.
 const ZERO_LENGTH_TRIAL_MAX_MS = 24 * 60 * 60 * 1000
 
-export const DIRECT_OFFER_PLAN_MESSAGE = `Choose a plan to start using Capgo. ${DIRECT_OFFER_GUARANTEE_MESSAGE}`
+export const DIRECT_OFFER_PLAN_MESSAGE = `Start your 14-day free trial to begin using Capgo. ${DIRECT_OFFER_GUARANTEE_MESSAGE}`
 
 /** True when the org was created without a free trial (trial_at ~= org created_at). */
 export function isZeroLengthTrial(orgCreatedAt: string | null | undefined, trialAt: string | null | undefined): boolean {

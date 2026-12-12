@@ -1,3 +1,4 @@
+import { isCurrentCard } from './card_expiry.ts'
 import { updateCurrencyDiscountSchedule } from './billing_currency_discounts.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
 import { clearCurrencyTransition, CURRENCY_REPLACES_KEY, CURRENCY_TRANSITION_KEY } from './billing_currency_transition.ts'
@@ -129,14 +130,6 @@ export interface SavedCards {
 
 export type PaymentMethodRole = 'default' | 'backup'
 
-function isExpired(paymentMethod: Stripe.PaymentMethod, now = new Date()) {
-  const card = paymentMethod.card
-  if (!card)
-    return true
-  const year = now.getUTCFullYear()
-  return card.exp_year < year || (card.exp_year === year && card.exp_month < now.getUTCMonth() + 1)
-}
-
 // known is false when the lookup failed: the subscription card is then unknown, not absent.
 async function getSubscriptionDefaultPaymentMethod(c: Context, stripe: Stripe, customerId: string) {
   try {
@@ -191,7 +184,7 @@ async function findSavedPaymentMethods(c: Context, stripe: Stripe, customerId: s
   // Without a known subscription default, another saved card might be the live subscription card.
   const backupPaymentMethod = subscriptionLookup.known
     ? cards.data.find(paymentMethod => !inUse.has(paymentMethod.id)
-      && !isExpired(paymentMethod)
+      && paymentMethod.card && isCurrentCard(paymentMethod.card.exp_month, paymentMethod.card.exp_year)
       && (!defaultFingerprint || paymentMethod.card?.fingerprint !== defaultFingerprint)) ?? null
     : null
   // Without the subscription card we cannot tell which cards are spare: detach nothing.

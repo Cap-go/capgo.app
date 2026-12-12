@@ -1,0 +1,40 @@
+-- A schedule can outlive a failed activation and its five queue attempts.
+-- Keep one recovery record per customer until Stripe reconciliation succeeds.
+CREATE TABLE public.trial_schedule_recovery (
+  customer_id text PRIMARY KEY,
+  -- A timed-out Stripe create may still complete after the initial sync.
+  verify_empty_after timestamptz NOT NULL DEFAULT (pg_catalog.now() + interval '15 minutes'),
+  retry_at timestamptz NOT NULL DEFAULT (pg_catalog.now() + interval '15 minutes')
+);
+ALTER TABLE public.trial_schedule_recovery ENABLE ROW LEVEL SECURITY;
+CREATE POLICY deny_direct_access ON public.trial_schedule_recovery
+  AS RESTRICTIVE FOR ALL TO PUBLIC USING (false) WITH CHECK (false);
+REVOKE ALL ON public.trial_schedule_recovery FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.trial_schedule_recovery TO service_role;
+CREATE INDEX trial_schedule_recovery_due ON public.trial_schedule_recovery (retry_at, customer_id);
+
+CREATE FUNCTION public.sweep_trial_schedule_recovery() RETURNS void
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  customer text;
+BEGIN
+  FOR customer IN
+    SELECT r.customer_id FROM public.trial_schedule_recovery AS r
+    WHERE r.retry_at <= pg_catalog.now()
+    ORDER BY r.retry_at, r.customer_id
+    LIMIT 20 FOR UPDATE SKIP LOCKED
+  LOOP
+    PERFORM public.wake_sync_trial_plan_schedule(customer, NULL);
+    UPDATE public.trial_schedule_recovery
+    SET retry_at = pg_catalog.now() + interval '15 minutes'
+    WHERE customer_id = customer;
+  END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.sweep_trial_schedule_recovery() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sweep_trial_schedule_recovery() TO service_role;
+
+INSERT INTO public.cron_tasks (name, description, task_type, target, minute_interval)
+VALUES ('sweep_trial_schedule_recovery', 'Reconcile interrupted card trial activations', 'function', 'public.sweep_trial_schedule_recovery()', 5);

@@ -5,7 +5,7 @@ import { invokeCliHttpFromClient } from '../utils'
 const DIRECT_OFFER_LOOKUP_TIMEOUT_MS = 5_000
 
 interface BillingProgress {
-  billing?: { status?: string, orgCreatedAt?: unknown, trialEndsAt?: unknown, hasPaid?: unknown }
+  billing?: { status?: string, orgCreatedAt?: unknown, trialEndsAt?: unknown, hasPaid?: unknown, requiresCardForTrial?: unknown }
 }
 
 /**
@@ -29,7 +29,7 @@ export async function isDirectOfferApp(client: CapgoApiTarget, appId: string | u
     const billing = data?.billing
     if (error || billing?.status !== 'available')
       return false
-    if (billing.hasPaid !== false || typeof billing.orgCreatedAt !== 'string' || typeof billing.trialEndsAt !== 'string')
+    if (billing.requiresCardForTrial !== true || billing.hasPaid !== false || typeof billing.orgCreatedAt !== 'string' || typeof billing.trialEndsAt !== 'string')
       return false
     return isZeroLengthTrial(billing.orgCreatedAt, billing.trialEndsAt)
   }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TableColumn } from './comp_def'
-import { useDebounceFn } from '@vueuse/core'
+import { useDebounceFn, useTimeoutFn } from '@vueuse/core'
 import {
   computed,
   nextTick,
@@ -234,7 +234,12 @@ function sortClick(key: number) {
   emit('update:columns', newColumns)
 }
 
+let originalUrl: string | undefined
+let lastTableUrl: string | undefined
+
 function updateUrlParams() {
+  if (window.location.href !== lastTableUrl)
+    originalUrl = window.location.href
   const params = new URLSearchParams(window.location.search)
   if (searchVal.value)
     params.set('search', searchVal.value)
@@ -255,11 +260,8 @@ function updateUrlParams() {
     else params.delete(`sort_${col.key}`)
   })
   const paramsString = params.toString() ? `?${params.toString()}` : ''
-  window.history.replaceState(
-    {},
-    '',
-    `${window.location.pathname}${paramsString}`,
-  )
+  window.history.replaceState(window.history.state, '', `${window.location.pathname}${paramsString}${window.location.hash}`)
+  lastTableUrl = window.location.href
 }
 
 const isSelectAllEnabled = computed(() => {
@@ -306,31 +308,19 @@ function loadFromUrlParams() {
   }
 }
 
-// Cleanup on unmount
+// Only undo this table's own writes. A temporary table must not erase
+// query parameters supplied by the page or a subsequent navigation.
 onUnmounted(() => {
-  const params = new URLSearchParams(window.location.search)
-  // Remove our specific parameters
-  params.delete('search')
-  params.delete('page')
-  params.delete('filter')
-  props.columns.forEach((col) => {
-    params.delete(`sort_${col.key}`)
-  })
-  const paramsString = params.toString() ? `?${params.toString()}` : ''
-  window.history.replaceState(
-    {},
-    '',
-    `${window.location.pathname}${paramsString}`,
-  )
+  if (originalUrl && window.location.href === lastTableUrl)
+    window.history.replaceState(window.history.state, '', originalUrl)
 })
 
 onMounted(() => {
   loadFromUrlParams()
 })
 
-const debouncedUpdateUrlParams = useDebounceFn(() => {
-  updateUrlParams()
-}, 1000)
+// Restart on changes and cancel on scope disposal so an old table cannot rewrite the next route.
+const { start: debouncedUpdateUrlParams } = useTimeoutFn(updateUrlParams, 1000, { immediate: false })
 
 const debouncedSearch = useDebounceFn(() => {
   emit('update:search', searchVal.value)

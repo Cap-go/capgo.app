@@ -1151,11 +1151,25 @@ export async function customerToSegmentOrg(
   plan?: Database['public']['Tables']['plans']['Row'] | null,
   trialPlanNamesToRemove?: readonly string[] | null,
 ): Promise<{ segments: string[], deleteSegments: string[] }> {
-  // Direct-offer (paid ads) orgs never had a trial: tag offer=direct and strip trial tags.
+  // Paid-ads orgs start with no free trial until a card is added; once a 14-day
+  // trial is active (`trialDaysLeft > 0`), preserve active trial & trial-plan tags
+  // while keeping offer=direct so legacy add-card drip workflows stay suppressed.
   // Callers already loaded the org, so reuse its created_by instead of re-reading it.
   // An unknown offer (lookup failed) only withholds trial tags until a later sync.
   const directOffer = await getDirectOfferStatus(c, gotrueAdmin(c), org.created_by)
-  return applyDirectOfferBentoTags(await customerToSegmentOrgBase(c, org.id, price_id, plan, trialPlanNamesToRemove), directOffer, trialPlanNamesToRemove)
+  const base = await customerToSegmentOrgBase(c, org.id, price_id, plan, trialPlanNamesToRemove)
+  return applyDirectOfferBentoTags(
+    { segments: base.segments, deleteSegments: base.deleteSegments },
+    directOffer,
+    trialPlanNamesToRemove,
+    { trialActive: base.trialActive },
+  )
+}
+
+function billingPlanBentoState(paying: boolean, trialDaysLeft: number): BillingPlanBentoState {
+  if (paying)
+    return 'paying'
+  return trialDaysLeft > 0 ? 'trial' : 'none'
 }
 
 async function customerToSegmentOrgBase(
@@ -1164,7 +1178,7 @@ async function customerToSegmentOrgBase(
   price_id?: string | null,
   plan?: Database['public']['Tables']['plans']['Row'] | null,
   trialPlanNamesToRemove?: readonly string[] | null,
-): Promise<{ segments: string[], deleteSegments: string[] }> {
+): Promise<{ segments: string[], deleteSegments: string[], trialActive: boolean }> {
   const segmentsObj = {
     capgo: true,
     onboarded: await isOnboardedOrg(c, orgId),
@@ -1182,11 +1196,8 @@ async function customerToSegmentOrgBase(
   const trialDaysLeft = await isTrialOrg(c, orgId)
   const paying = await isPayingOrg(c, orgId)
   const canUseMore = await isGoodPlanOrg(c, orgId)
-  let billingPlanState: BillingPlanBentoState = 'none'
-  if (paying)
-    billingPlanState = 'paying'
-  else if (trialDaysLeft > 0)
-    billingPlanState = 'trial'
+  const billingPlanState = billingPlanBentoState(paying, trialDaysLeft)
+  const trialActive = billingPlanState === 'trial'
   const planTags = buildBillingPlanBentoTags(
     plan?.name,
     billingPlanState,
@@ -1198,6 +1209,7 @@ async function customerToSegmentOrgBase(
     return {
       segments: [...segments.segments, ...planTags.segments],
       deleteSegments: [...segments.deleteSegments, ...planTags.deleteSegments],
+      trialActive,
     }
   }
 
@@ -1228,6 +1240,7 @@ async function customerToSegmentOrgBase(
   return {
     segments: [...segments.segments, ...planTags.segments],
     deleteSegments: [...segments.deleteSegments, ...planTags.deleteSegments],
+    trialActive,
   }
 }
 

@@ -157,13 +157,16 @@ describe('pOST /auth/register unit', () => {
     })
   })
 
-  it('stores offer=direct in server-only app metadata before creating the profile', async () => {
-    const response = await postRegister({ ...validBody, offer: 'direct' })
-    expect(response.status).toBe(200)
-    expect(updateUserByIdMock).toHaveBeenCalledWith('11111111-1111-1111-1111-111111111111', { app_metadata: { offer: 'direct' } })
-    expect(updateUserByIdMock.mock.invocationCallOrder[0]).toBeLessThan(usersUpsertMock.mock.invocationCallOrder[0])
-    const signUpOptions = (signUpMock.mock.calls[0] as unknown as [{ options: { data: Record<string, unknown> } }])[0].options
-    expect(signUpOptions.data).not.toHaveProperty('offer')
+  it('stores normalized offer=trial_card in server-only app metadata for trial_card and legacy direct', async () => {
+    for (const offer of ['trial_card', 'direct']) {
+      vi.clearAllMocks()
+      const response = await postRegister({ ...validBody, offer })
+      expect(response.status).toBe(200)
+      expect(updateUserByIdMock).toHaveBeenCalledWith('11111111-1111-1111-1111-111111111111', { app_metadata: { offer: 'trial_card' } })
+      expect(updateUserByIdMock.mock.invocationCallOrder[0]).toBeLessThan(usersUpsertMock.mock.invocationCallOrder[0])
+      const signUpOptions = (signUpMock.mock.calls[0] as unknown as [{ options: { data: Record<string, unknown> } }])[0].options
+      expect(signUpOptions.data).not.toHaveProperty('offer')
+    }
   })
 
   it('ignores any other offer value', async () => {

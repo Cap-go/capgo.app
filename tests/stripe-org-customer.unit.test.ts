@@ -135,6 +135,7 @@ function orgUpdateQuery(
 
 function mockSupabase(options: {
   orgCustomerId: string | null
+  createdAt?: string
   insertError?: { code?: string, message?: string } | null
   updateError?: { message?: string } | null
   deleteError?: { message?: string } | null
@@ -168,7 +169,7 @@ function mockSupabase(options: {
           select: () => ({
             eq: () => ({
               single: async () => ({
-                data: { ...createOrg(orgState.customer_id), creator_country: options.country ?? null },
+                data: { ...createOrg(orgState.customer_id), created_at: options.createdAt, creator_country: options.country ?? null },
                 error: null,
               }),
             }),
@@ -258,6 +259,15 @@ describe('createStripeCustomer', () => {
     const trialAt = Date.parse(inserted.trial_at)
     expect(trialAt).toBeGreaterThanOrEqual(before)
     expect(trialAt).toBeLessThanOrEqual(Date.now())
+  })
+
+  it.each(['direct', 'trial_card'])('preserves %s eligibility when pending provisioning is delayed by two days', async (offer) => {
+    const createdAt = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
+    const { stripeInfoInsert } = mockSupabase({ orgCustomerId: PENDING_ID, appMetadata: { offer }, createdAt })
+
+    await createStripeCustomer(createContext(), createOrg(PENDING_ID))
+
+    expect(stripeInfoInsert).toHaveBeenCalledWith(expect.objectContaining({ trial_at: createdAt }))
   })
 
   it('fails before creating a Stripe customer when the direct-offer lookup fails', async () => {

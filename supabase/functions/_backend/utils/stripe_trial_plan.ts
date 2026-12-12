@@ -1,3 +1,4 @@
+import { isCurrentCard } from './card_expiry.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
@@ -5,6 +6,10 @@ import type { InAppBillingContext } from './stripe_in_app.ts'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
+import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
+import { TRIAL_CARD_DAYS } from './direct_offer.ts'
+import type { CardTrialEligibilityRow } from './direct_offer_metadata.ts'
+import { isCardTrialEligible } from './direct_offer_metadata.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import type { PgQueryClient } from './pg.ts'
@@ -76,7 +81,7 @@ export interface TrialPlanOption {
   // Yearly price (2 months free) in the smallest currency unit, when available in this currency.
   yearlyAmount?: number
   currency: string
-  // Full price when a regional discount applies, for the strike-through.
+  // Full monthly price when a regional discount applies, for the strike-through.
   regularAmount?: number
   regularYearlyAmount?: number
 }
@@ -88,12 +93,13 @@ export interface TrialPlanAttribution {
 }
 
 interface TrialState {
+  productChanged?: boolean
   tier: PriceTier
   currency: string
-  interval: TrialPlanInterval
   planName: string
   productId: string
   priceId: string
+  interval: TrialPlanInterval
   startsAt: Date
 }
 
@@ -115,6 +121,29 @@ type TrialPlanPriceRow = Parameters<typeof getPlanPriceId>[0] & { regional_price
 // of the visitor, billing address and saved card countries (the card the trial will charge).
 export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: BillingAccount, tier: PriceTier, interval: TrialPlanInterval = 'month'): string {
   return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
+}
+
+export async function isOrgRequiringCardForTrial(c: Context, ctx: InAppBillingContext, orgId: string, scheduledStart?: string): Promise<boolean> {
+  const result = await adminQuery(c, client => client.query<CardTrialEligibilityRow>(
+    `SELECT o.created_at, s.trial_at, s.paid_at, s.canceled_at, s.subscription_id, s.status
+     FROM public.orgs o
+     JOIN public.stripe_info s ON s.customer_id = o.customer_id
+     WHERE o.id = $1 AND s.customer_id = $2
+     LIMIT 2`,
+    [orgId, ctx.customerId],
+  ))
+  const row = result.rows.length === 1 ? result.rows[0] : null
+  // A pending Stripe schedule alone does not prove access was granted. The
+  // offer endpoint must not report activation until the stored trial matches.
+  // Billing overview still exposes the schedule for cancellation during recovery.
+  if (scheduledStart) {
+    const trialAt = row?.trial_at
+    const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt)
+    if (!row || isCardTrialEligible(row) || end?.getTime() !== Date.parse(scheduledStart))
+      throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
+    return false
+  }
+  return !!row && isCardTrialEligible(row)
 }
 
 // Currencies the tier's regional price is sold in, so USD can stand in where Stripe lacks the local one.
@@ -187,8 +216,8 @@ function isSchedulableTrialPlanName(name: string | null | undefined): boolean {
   return !!name && (SCHEDULABLE_TRIAL_PLAN_NAMES as readonly string[]).includes(name)
 }
 
-// Monthly and yearly Solo/Maker/Team for the org's billing account so the prompt can switch before scheduling.
-export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingContext): Promise<TrialPlanOption[]> {
+// Monthly and yearly Solo/Maker/Team for the org's billing account so the prompt or Plans page can pick before scheduling.
+export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingContext, requestedCurrency?: string, standardPrice = false): Promise<TrialPlanOption[]> {
   const { billingAccount } = ctx
   const [plans, billing] = await Promise.all([
     adminQuery(c, client => queryJson<Pick<PlanRow, 'name' | 'price_m' | 'stripe_id' | 'price_m_id' | 'price_y_id' | 'stripe_id_us' | 'price_m_id_us' | 'price_y_id_us' | 'regional_price_ids'>>(
@@ -198,8 +227,8 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
     )),
     getCustomerBilling(ctx.stripe, ctx.customerId),
   ])
-  const tier = await trialPriceTierForBilling(c, ctx, billing)
-  const currency = billing.currency ?? 'usd'
+  const currency = billing.currency ?? requestedCurrency ?? 'usd'
+  const tier = standardPrice ? FULL_PRICE_TIER : await trialPriceTierForBilling(c, ctx, { ...billing, currency })
   const options = await Promise.all(plans.map(async (plan): Promise<TrialPlanOption | null> => {
     try {
       const productId = getPlanProductId(plan, billingAccount)
@@ -213,7 +242,6 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
       const regularAmount = regular.unit_amount ?? amount
       if (!Number.isFinite(amount) || amount <= 0)
         return null
-
       let yearlyAmount: number | undefined
       let regularYearlyAmount: number | undefined
       try {
@@ -248,8 +276,8 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
   return options.filter((option): option is TrialPlanOption => !!option).sort((a, b) => a.amount - b.amount)
 }
 
-// Persist a different onboarding product before scheduling so Billing and the schedule agree.
-async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, productId: string | undefined, interval: TrialPlanInterval = 'month'): Promise<TrialState | null> {
+// Resolve a candidate without changing the stored plan before validation.
+async function resolveTrialPlanProduct(c: Context, ctx: InAppBillingContext, productId: string | undefined, interval: TrialPlanInterval = 'month'): Promise<TrialState | null> {
   const state = await loadTrialState(c, ctx, interval)
   if (!state)
     return null
@@ -271,8 +299,7 @@ async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, produ
   }
   if (nextProductId !== productId)
     throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
-  await setStripeInfoProduct(c, ctx.customerId, nextProductId)
-  return { planName: plan.name!, productId: nextProductId, priceId, startsAt: state.startsAt, tier, currency: state.currency, interval }
+  return { productChanged: true, planName: plan.name!, productId: nextProductId, priceId, startsAt: state.startsAt, tier, currency: state.currency, interval }
 }
 
 async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string) {
@@ -321,16 +348,27 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
   let outcome: SyncPendingTrialPlanScheduleResult = 'no_schedule'
   try {
     await withTrialPlanLockForScheduleSync(c, customerId, async () => {
+      // Acknowledge only under the customer lock. A failed Stripe call leaves
+      // the recovery row for the sweeper even after the queue message expires.
+      const acknowledge = (empty = false) => adminQuery(c, client => client.query(
+        `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
+         AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
+        [customerId, empty],
+      ))
       const trialAtNow = await loadStripeInfoTrialAt(c, customerId)
       const lockedStart = getTrialPlanStartDate(trialAtNow)
       const schedules = await listPendingTrialPlanSchedules(stripe, customerId)
       if (schedules.length === 0) {
+        // A timed-out create can finish after this read. Keep the sweep armed
+        // until the grace period has elapsed, independent of retry_at resets.
+        await acknowledge(true)
         outcome = 'no_schedule'
         return
       }
       const primary = schedules[0]!
       if (!lockedStart) {
-        await cancelAllPendingTrialPlanSchedules(c, stripe, customerId, 'trial plan schedule canceled because trial ended')
+        await cancelSchedules(c, stripe, customerId, schedules, 'trial plan schedule canceled because trial ended')
+        await acknowledge()
         outcome = 'canceled'
         return
       }
@@ -343,6 +381,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           primary.id,
           'duplicate trial plan schedule canceled during trial end sync',
         )
+        await acknowledge()
         outcome = 'unchanged'
         return
       }
@@ -357,6 +396,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         : (typeof phaseMetadata.org_id === 'string' ? phaseMetadata.org_id : undefined)
       await stripe.subscriptionSchedules.update(primary.id, {
         phases: [{
+          ...(primaryPhase.currency ? { currency: primaryPhase.currency } : {}),
           items: [{ price: priceId, quantity: 1 }],
           start_date: lockedStartUnix,
           metadata: {
@@ -373,6 +413,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         primary.id,
         'duplicate trial plan schedule canceled during trial end sync',
       )
+      await acknowledge()
       outcome = 'updated'
       cloudlog({
         requestId: c.get('requestId'),
@@ -449,23 +490,31 @@ async function priceInCurrency(ctx: InAppBillingContext, priceId: string, curren
   return { ...price, currency, unit_amount: option.unit_amount }
 }
 
-// Describes the pending schedule as Stripe will bill it, whether or not the org would be
-// eligible to schedule a new one, so Billing always shows (and can cancel) a pending charge.
-async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule): Promise<TrialPlanSummary | null> {
+function pendingSchedulePrice(ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule) {
   const phase = schedule.phases[0]
   const scheduledPrice = phase?.items[0]?.price
   const priceId = typeof scheduledPrice === 'string' ? scheduledPrice : scheduledPrice?.id
   if (!phase || !priceId)
     return null
-  const price = phase.currency ? await priceInCurrency(ctx, priceId, phase.currency) : await ctx.stripe.prices.retrieve(priceId)
+  return phase.currency ? priceInCurrency(ctx, priceId, phase.currency) : ctx.stripe.prices.retrieve(priceId)
+}
+
+// Describes the pending schedule as Stripe will bill it, whether or not the org would be
+// eligible to schedule a new one, so Billing always shows (and can cancel) a pending charge.
+async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule): Promise<TrialPlanSummary | null> {
+  const phase = schedule.phases[0]
+  const price = await pendingSchedulePrice(ctx, schedule)
+  if (!price)
+    return null
   const productId = typeof price.product === 'string' ? price.product : price.product.id
   const { data: plan } = await findPlanByProductId(c, productId)
+  const interval: TrialPlanInterval = price.recurring?.interval === 'year' ? 'year' : 'month'
   return {
     planName: plan?.name ?? '',
     productId,
     amount: price.unit_amount ?? 0,
     currency: price.currency,
-    interval: price.recurring?.interval === 'year' ? 'year' : 'month',
+    interval,
     startsAt: new Date(phase.start_date * 1000).toISOString(),
     scheduled: true,
   }
@@ -526,19 +575,28 @@ async function ensureCustomerTaxAddress(ctx: InAppBillingContext, assertHeld: ()
   })
 }
 
+function isUsableTrialCard(method: Stripe.PaymentMethod | string) {
+  if (typeof method === 'string' || method.type !== 'card' || !method.card)
+    return false
+  return isCurrentCard(method.card.exp_month, method.card.exp_year)
+}
+
 // Older customers can have a card attached without a default; the schedule charges the
 // default, so promote that card instead of failing.
-async function ensureDefaultPaymentMethod(ctx: InAppBillingContext) {
-  const customer = await ctx.stripe.customers.retrieve(ctx.customerId)
+async function ensureDefaultPaymentMethod(ctx: InAppBillingContext, cardTrial?: { assertHeld: () => Promise<void> }) {
+  const customer = await ctx.stripe.customers.retrieve(ctx.customerId, { expand: ['invoice_settings.default_payment_method'] }, billingRequestOptions)
   if (customer.deleted)
     return false
-  if (customer.invoice_settings?.default_payment_method)
-    return true
-  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 })
+  const method = customer.invoice_settings?.default_payment_method
+  // Never replace a chosen non-card default with a different saved method.
+  if (method)
+    return !cardTrial || isUsableTrialCard(method)
+  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 }, billingRequestOptions)
   const card = cards.data[0]
-  if (!card)
+  if (!card || (cardTrial && !isUsableTrialCard(card)))
     return false
-  await ctx.stripe.customers.update(ctx.customerId, { invoice_settings: { default_payment_method: card.id } })
+  await cardTrial?.assertHeld()
+  await ctx.stripe.customers.update(ctx.customerId, { invoice_settings: { default_payment_method: card.id } }, billingRequestOptions)
   return true
 }
 
@@ -559,11 +617,21 @@ async function getTrialPlanBentoEmails(c: Context, orgId: string, userId: string
 
 type TrialPlanBentoChange = 'scheduled' | 'canceled' | 'started_now'
 
-async function notifyBento(c: Context, orgId: string, userId: string | undefined, change: TrialPlanBentoChange, summary: TrialPlanSummary) {
+async function notifyBento(
+  c: Context,
+  orgId: string,
+  userId: string | undefined,
+  change: TrialPlanBentoChange,
+  summary: TrialPlanSummary,
+  options: { includeActiveTrialTags?: boolean } = {},
+) {
   try {
     const emails = await getTrialPlanBentoEmails(c, orgId, userId)
+    const activeTrialSegments = options.includeActiveTrialTags
+      ? ['trial', ...(summary.planName ? [`trial-plan:${summary.planName}`] : [])]
+      : []
     const tags = change === 'scheduled'
-      ? { segments: [TRIAL_CARD_BENTO_TAG], deleteSegments: [] }
+      ? { segments: [TRIAL_CARD_BENTO_TAG, ...activeTrialSegments], deleteSegments: [] }
       : { segments: [], deleteSegments: [TRIAL_CARD_BENTO_TAG] }
     const event = {
       scheduled: TRIAL_CARD_ADDED_BENTO_EVENT,
@@ -593,7 +661,7 @@ export async function scheduleTrialPlan(
   productId?: string,
   interval: TrialPlanInterval = 'month',
 ) {
-  const state = await applyTrialPlanProduct(c, ctx, productId, interval)
+  const state = await resolveTrialPlanProduct(c, ctx, productId, interval)
   if (!state)
     throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
   if (!await ensureDefaultPaymentMethod(ctx))
@@ -608,6 +676,8 @@ export async function scheduleTrialPlan(
     await assertHeld()
     if (await findLiveSubscription(ctx.stripe, ctx.customerId))
       throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
+    if (state.productChanged)
+      await setStripeInfoProduct(c, ctx.customerId, state.productId)
     const existing = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
     const existingPrice = existing?.phases[0]?.items[0]?.price
     const existingPriceId = typeof existingPrice === 'string' ? existingPrice : existingPrice?.id
@@ -635,7 +705,7 @@ export async function scheduleTrialPlan(
         phases: [{ currency: state.currency, items: [{ price: state.priceId, quantity: 1 }], metadata: { ...metadata, org_id: orgId, [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true' } }],
         metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId },
       }, billingRequestOptions)
-      cloudlog({ requestId: c.get('requestId'), message: 'trial plan scheduled', orgId, scheduleId: schedule.id, startsAt: state.startsAt.toISOString(), productId: state.productId })
+      cloudlog({ requestId: c.get('requestId'), message: 'trial plan scheduled', orgId, scheduleId: schedule.id, startsAt: state.startsAt.toISOString(), productId: state.productId, interval })
       if (needsReplacement) {
         await cancelPendingTrialPlanSchedulesExcept(
           c,
@@ -659,6 +729,161 @@ export async function scheduleTrialPlan(
   if (notifiedNewSchedule)
     await notifyBento(c, orgId, c.get('auth')?.userId, 'scheduled', summary)
   return summary
+}
+
+/**
+ * Start a 14-day card-required free trial for a paid-ads organization whose initial trial window is 0 days.
+ * Saves the chosen plan + interval as a Stripe subscription schedule starting in 14 days ($0 today)
+ * and atomically extends `stripe_info.trial_at`, rolling back the Stripe schedule if the DB guard rejects.
+ */
+export async function startTrialWithCard(
+  c: Context,
+  ctx: InAppBillingContext,
+  orgId: string,
+  attribution: TrialPlanAttribution,
+  productId: string | undefined,
+  interval: TrialPlanInterval,
+  quote: { currency: string, amount: number, standardPrice?: boolean },
+): Promise<{ plan: TrialPlanSummary, trialEndsAt: string }> {
+  if (!productId)
+    throw simpleError('invalid_trial_plan', 'Choose a plan before starting your trial')
+  const { data: plan } = await findPlanByProductId(c, productId)
+  if (!plan || !isSchedulableTrialPlanName(plan.name))
+    throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
+  let nextProductId: string
+  try {
+    nextProductId = getPlanProductId(plan, ctx.billingAccount)
+  }
+  catch {
+    throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
+  }
+  if (nextProductId !== productId)
+    throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
+
+  const { startsAt, summaryFallback } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
+    await assertHeld()
+    if (await findLiveSubscription(ctx.stripe, ctx.customerId))
+      throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
+
+    const eligible = await isOrgRequiringCardForTrial(c, ctx, orgId)
+    if (!eligible)
+      throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
+
+    if (!await ensureDefaultPaymentMethod(ctx, { assertHeld }))
+      throw simpleError('missing_payment_method', 'Add a card before starting the 14-day free trial')
+
+    const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
+    const currency = billing.currency ?? quote.currency
+    const tier = quote.standardPrice ? FULL_PRICE_TIER : await trialPriceTierForBilling(c, ctx, { ...billing, currency })
+    let priceId: string
+    try {
+      priceId = getTrialPlanPriceId(plan, ctx.billingAccount, tier, interval)
+    }
+    catch {
+      throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
+    }
+    const price = await priceInCurrency(ctx, priceId, currency)
+
+    if (price.currency !== quote.currency || !price.unit_amount || price.unit_amount !== quote.amount)
+      throw simpleError('trial_price_changed', 'Confirm the latest price before starting the trial')
+
+    if (await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId))
+      throw simpleError('trial_already_scheduled', 'A trial plan is already scheduled')
+
+    await ensureCustomerTaxAddress(ctx, assertHeld)
+    const metadata = attributionMetadata(attribution)
+    if (Object.keys(metadata).length) {
+      await assertHeld()
+      await ctx.stripe.customers.update(ctx.customerId, { metadata }, billingRequestOptions)
+    }
+
+    await assertHeld()
+    // Persist recovery before Stripe can accept a schedule, even if its response is lost.
+    // The consumer takes this same lock, then cancels on an expired trial or syncs a committed one.
+    // Do not start a second create while the first might still arrive at Stripe.
+    // Only reconciliation may release this reservation, even after a timeout.
+    const reservation = await adminQuery(c, client => client.query(
+      `WITH recovery AS (
+         INSERT INTO public.trial_schedule_recovery (customer_id) VALUES ($1)
+         ON CONFLICT (customer_id) DO NOTHING
+         RETURNING customer_id
+       ) SELECT public.wake_sync_trial_plan_schedule(customer_id, NULL) FROM recovery`,
+      [ctx.customerId],
+    ))
+    if (!reservation.rows.length)
+      throw simpleError('trial_activation_pending', 'The previous trial request is still being verified. Try again later.')
+    await assertHeld()
+    // Access ends at midnight UTC. Round up to guarantee at least 336 hours.
+    const day = 86_400_000
+    const trialStart = new Date((Math.ceil(Date.now() / day) + TRIAL_CARD_DAYS) * day)
+    const schedule = await ctx.stripe.subscriptionSchedules.create({
+      customer: ctx.customerId,
+      start_date: Math.floor(trialStart.getTime() / 1000),
+      end_behavior: 'release',
+      default_settings: {
+        automatic_tax: { enabled: isAutomaticTaxEnabled(ctx.billingAccount) },
+        collection_method: 'charge_automatically',
+      },
+      phases: [{
+        currency,
+        items: [{ price: priceId, quantity: 1 }],
+        metadata: { ...metadata, org_id: orgId, [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true' },
+      }],
+      metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId },
+    }, billingRequestOptions)
+
+    // A lost COMMIT acknowledgement can mean the trial is already active.
+    // Leave uncertain outcomes to locked reconciliation against stripe_info.
+    const updated = await adminQuery(c, client => client.query<{ customer_id: string }>(
+      `UPDATE public.stripe_info s
+       SET product_id = $2, trial_at = $3, canceled_at = NULL, status = NULL, is_good_plan = true
+       FROM public.orgs o
+       WHERE s.customer_id = $1
+         AND o.id = $4
+         AND o.customer_id = s.customer_id
+         AND s.paid_at IS NULL
+         AND s.subscription_id IS NULL
+         AND s.status IS DISTINCT FROM 'deleted'
+         AND s.status IS DISTINCT FROM 'succeeded'
+         AND (s.canceled_at IS NULL OR (s.status = 'canceled' AND s.canceled_at = s.trial_at))
+         AND ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 86400
+       RETURNING s.customer_id`,
+      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId],
+    ))
+    if (!updated.rows.length) {
+      await ctx.stripe.subscriptionSchedules.cancel(schedule.id, {}, billingRequestOptions).catch((cancelError) => {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'trial card schedule rollback failed', orgId, customerId: ctx.customerId, scheduleId: schedule.id, error: cancelError })
+      })
+      throw simpleError('trial_card_ineligible', 'This organization is not eligible for a card-required free trial')
+    }
+
+    cloudlog({ requestId: c.get('requestId'), message: 'card-required trial started', orgId, scheduleId: schedule.id, startsAt: trialStart.toISOString(), productId: nextProductId, interval })
+    return {
+      startsAt: trialStart,
+      summaryFallback: {
+        planName: plan.name!,
+        productId: nextProductId,
+        amount: price.unit_amount ?? 0,
+        currency: price.currency,
+        interval,
+        startsAt: trialStart.toISOString(),
+        scheduled: true,
+      } satisfies TrialPlanSummary,
+    }
+  }))
+
+  await Promise.all([
+    purgePlanCacheForOrg(c, orgId).catch((error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'trial card plan cache purge failed', orgId, error })
+    }),
+    purgeOnPremCacheForOrg(c, orgId).catch((error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'trial card on-prem cache purge failed', orgId, error })
+    }),
+  ])
+
+  const summary = summaryFallback
+  await notifyBento(c, orgId, c.get('auth')?.userId, 'scheduled', summary, { includeActiveTrialTags: true })
+  return { plan: summary, trialEndsAt: startsAt.toISOString() }
 }
 
 export interface StartNowSubscriptionInput {
@@ -806,6 +1031,32 @@ async function withTrialPlanLockForScheduleSync(c: Context, customerId: string, 
   }
 }
 
+interface StartNowQuote {
+  currency: string
+  amount: number
+}
+
+// Billing displays the pending phase, which can have a different currency or
+// regional price from a fresh quote. Read it again under both billing locks.
+async function startNowPrice(ctx: InAppBillingContext, state: TrialState, quote?: StartNowQuote) {
+  const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
+  const schedule = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
+  const price = schedule ? await pendingSchedulePrice(ctx, schedule) : await priceInCurrency(ctx, state.priceId, state.currency)
+  if (!price || (schedule && !matchesTrialPlan(price, state)))
+    throw simpleError('trial_plan_unavailable', 'Review the latest trial plan before starting it')
+  const currency = billing.currency ?? (schedule ? price.currency : 'usd')
+  if (currency !== price.currency)
+    throw simpleError('billing_currency_quote_changed', 'Your billing currency changed. Review the plan and try again.')
+  if (quote && (quote.currency !== price.currency || quote.amount !== price.unit_amount))
+    throw simpleError('trial_price_changed', 'Review the latest price before starting the plan')
+  return price
+}
+
+function matchesTrialPlan(price: Stripe.Price, state: TrialState) {
+  const productId = typeof price.product === 'string' ? price.product : price.product.id
+  return productId === state.productId && price.recurring?.interval === state.interval
+}
+
 // "Start now": begin the trial plan today instead of when the trial ends. Stripe's billing
 // period starts today and the billing cycle (subscription_anchor_start/end) follows it. Usage
 // is summed per UTC day from the cycle start date, so today's usage stays in the new cycle.
@@ -816,8 +1067,9 @@ export async function startTrialPlanNow(
   attribution: TrialPlanAttribution = {},
   productId?: string,
   interval: TrialPlanInterval = 'month',
+  quote?: StartNowQuote,
 ) {
-  const state = await applyTrialPlanProduct(c, ctx, productId, interval)
+  const state = await resolveTrialPlanProduct(c, ctx, productId, interval)
   if (!state)
     throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
   if (!await ensureDefaultPaymentMethod(ctx))
@@ -833,10 +1085,12 @@ export async function startTrialPlanNow(
     throw simpleError('missing_payment_method', 'Add a card before starting the plan')
 
   const { subscription, reused } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const currency = (await getCustomerBilling(ctx.stripe, ctx.customerId)).currency ?? 'usd'
-    if (currency !== state.currency)
-      throw simpleError('billing_currency_quote_changed', 'Your billing currency changed. Review the plan and try again.')
+    const confirmed = await startNowPrice(ctx, state, quote)
+    state.priceId = confirmed.id
+    state.currency = confirmed.currency
     await assertHeld()
+    if (state.productChanged)
+      await setStripeInfoProduct(c, ctx.customerId, state.productId)
     const created = await createStartNowSubscription(ctx.stripe, {
       customerId: ctx.customerId,
       orgId,

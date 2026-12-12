@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   cancelDuplicateTrialPlanSchedules,
   cancelTrialPlan,
+  isOrgRequiringCardForTrial,
   isTrialPlanFirstInvoiceUnpaid,
   releaseTrialPlanSchedule,
   cancelTrialPlanScheduleForSubscription,
@@ -13,6 +14,7 @@ import {
   getTrialPriceTier,
   holdTrialPlanLock,
   settleTrialPlanFirstInvoice,
+  startTrialWithCard,
   syncPendingTrialPlanScheduleWithTrialAt,
   syncTrialPlanScheduleForCustomer,
 } from '../supabase/functions/_backend/utils/stripe_trial_plan.ts'
@@ -57,7 +59,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
 })
 
 // When set, answers the direct-Postgres reads (as the rows of each statement).
-const adminRows = vi.hoisted(() => ({ override: null as null | ((text: string) => unknown[]) }))
+const adminRows = vi.hoisted(() => ({ override: null as null | ((text: string, params?: unknown[]) => unknown[]) }))
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
@@ -68,7 +70,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
       if (!override)
         return original.withRlsContext(...args)
       const [, , run] = args
-      return run({ query: async (text: string) => ({ rows: override(text) }) } as any, {} as any)
+      return run({ query: async (text: string, params?: unknown[]) => ({ rows: override(text, params) }) } as any, {} as any)
     }) as typeof original.withRlsContext,
   }
 })
@@ -559,7 +561,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       status: 'not_started',
       created: 1,
       metadata: { capgo_trial_plan: 'true', org_id: 'org_1' },
-      phases: [{ start_date: startUnix, items: [{ price: 'price_solo_m' }], metadata: { capgo_trial_plan: 'true', org_id: 'org_1' } }],
+      phases: [{ currency: 'eur', start_date: startUnix, items: [{ price: 'price_solo_m' }], metadata: { capgo_trial_plan: 'true', org_id: 'org_1' } }],
     } as unknown as Stripe.SubscriptionSchedule
   }
 
@@ -571,6 +573,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('updated')
     expect(update).toHaveBeenCalledWith('sub_sched_trial', {
       phases: [{
+        currency: 'eur',
         items: [{ price: 'price_solo_m', quantity: 1 }],
         start_date: newStartUnix,
         metadata: { capgo_trial_plan: 'true', org_id: 'org_1' },
@@ -635,6 +638,41 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
   })
 
+  it('retains early empty results and cancels a schedule that appears after a timed-out create', async () => {
+    let recoveryPending = true
+    adminRows.override = (sql, params) => {
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery')) {
+        expect(sql).toContain('verify_empty_after <= pg_catalog.now()')
+        if (!params?.[1])
+          recoveryPending = false
+      }
+      return []
+    }
+    const list = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [pendingSchedule()] })
+    const cancel = vi.fn().mockResolvedValue({})
+    const stripe = { subscriptionSchedules: { list, cancel } } as unknown as Stripe
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('no_schedule')
+    expect(recoveryPending).toBe(true)
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
+    expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
+    expect(recoveryPending).toBe(false)
+  })
+
+  it('retains recovery across failed cancellations until a later sync succeeds', async () => {
+    const acknowledged = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        acknowledged()
+      return []
+    }
+    const cancel = vi.fn().mockRejectedValueOnce(new Error('Stripe unavailable')).mockResolvedValue({})
+    const stripe = { subscriptionSchedules: { list: async () => ({ data: [pendingSchedule()], has_more: false }), cancel } } as unknown as Stripe
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('failed')
+    expect(acknowledged).not.toHaveBeenCalled()
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
+    expect(acknowledged).toHaveBeenCalledOnce()
+  })
+
   it('ignores a stale queue trialAt when stripe_info still has a future trial end', async () => {
     const update = vi.fn(async () => pendingSchedule(newStartUnix))
     const list = vi.fn(async () => ({ data: [pendingSchedule()], has_more: false }))
@@ -675,5 +713,268 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(update).toHaveBeenCalled()
     expect(cancel).toHaveBeenCalledWith('sub_sched_dup', {}, expect.anything())
     expect(cancel).not.toHaveBeenCalledWith('sub_sched_trial')
+  })
+})
+
+describe('startTrialWithCard (card-required 14-day trial)', () => {
+  const planRow = {
+    name: 'Maker',
+    stripe_id: 'prod_maker',
+    stripe_id_us: 'prod_maker_us',
+    price_m_id_us: 'price_maker_us_m',
+    price_m_id: 'price_maker_m',
+    price_y_id: 'price_maker_y',
+    regional_price_ids: null,
+  }
+  const now = new Date().toISOString()
+
+  function cardTrialContext() {
+    const reqCtx = {
+      get: (key: string) => (key === 'requestId' ? 'req-1' : key === 'auth' ? { userId: 'user-1' } : undefined),
+      req: { header: () => undefined },
+    } as any
+    return reqCtx
+  }
+
+  function cardTrialStripe(interval: 'month' | 'year', failOnScheduleCreate = false) {
+    let createdSchedule: any = null
+    const createSchedule = vi.fn(async (params: any) => {
+      if (failOnScheduleCreate)
+        throw new Error('stripe error')
+      createdSchedule = {
+        id: 'sub_sched_card_trial',
+        status: 'not_started',
+        created: Math.floor(Date.now() / 1000),
+        metadata: params.metadata,
+        phases: [{
+          currency: params.phases[0].currency,
+          start_date: params.start_date,
+          items: [{ price: params.phases[0].items[0].price, quantity: 1 }],
+          metadata: params.phases[0].metadata,
+        }],
+      }
+      return createdSchedule
+    })
+    const cancelSchedule = vi.fn(async (id: string) => ({ id }))
+    const listSchedules = vi.fn(async () => ({ data: createdSchedule ? [createdSchedule] : [], has_more: false }))
+    const retrieveCustomer = vi.fn(async () => ({
+      id: 'cus_1',
+      deleted: false,
+      currency: 'usd',
+      address: { country: 'US' },
+      invoice_settings: { default_payment_method: { id: 'pm_123', type: 'card', card: { country: 'US', exp_month: 12, exp_year: 2100 } } },
+    }))
+    const listPaymentMethods = vi.fn(async () => ({ data: [{ id: 'pm_123', type: 'card', card: { country: 'US', exp_month: 12, exp_year: 2100 } }] }))
+    const retrievePrice = vi.fn(async (priceId: string) => ({
+      id: priceId,
+      product: 'prod_maker',
+      currency: 'usd',
+      unit_amount: priceId === 'price_maker_y' ? 39600 : 3900,
+      recurring: { interval: priceId === 'price_maker_y' ? 'year' : 'month' },
+      currency_options: {},
+    }))
+    const listSubscriptions = vi.fn(async () => ({ data: [] }))
+    const stripe = {
+      customers: { retrieve: retrieveCustomer, update: vi.fn(async () => ({})) },
+      paymentMethods: { list: listPaymentMethods },
+      prices: { retrieve: retrievePrice },
+      subscriptions: { list: listSubscriptions },
+      subscriptionSchedules: { create: createSchedule, cancel: cancelSchedule, list: listSchedules },
+    } as unknown as Stripe
+    return { stripe, createSchedule, cancelSchedule }
+  }
+
+  afterEach(() => {
+    adminRows.override = null
+  })
+
+  it('does not confirm a pending Stripe schedule until the stored trial grants matching access', async () => {
+    const { stripe } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const scheduled = new Date(Date.now() + 15 * 86400000)
+    scheduled.setUTCHours(0, 0, 0, 0)
+    let trialAt: string | Date = now
+    adminRows.override = () => [{ created_at: now, trial_at: trialAt, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+    const lookup = () => isOrgRequiringCardForTrial(cardTrialContext(), ctx, 'org-1', scheduled.toISOString())
+    await expect(lookup()).rejects.toThrow('still being verified')
+    trialAt = new Date(scheduled.getTime() - 86400000)
+    await expect(lookup()).rejects.toThrow('still being verified')
+    trialAt = scheduled
+    await expect(lookup()).resolves.toBe(false)
+  })
+
+  it.each(['bank', 'expired default', 'expired attached'])('rejects a %s method before scheduling or granting access', async (kind) => {
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const expired = { id: 'pm_old', type: 'card', card: { exp_month: 12, exp_year: 2001 } }
+    const method = kind === 'bank' ? { id: 'pm_bank', type: 'sepa_debit' } : expired
+    vi.mocked(stripe.customers.retrieve).mockResolvedValue({
+      id: 'cus_1', invoice_settings: { default_payment_method: kind === 'expired attached' ? null : method },
+    } as any)
+    vi.mocked(stripe.paymentMethods.list).mockResolvedValue({ data: kind === 'expired attached' ? [expired] : [] } as any)
+    const queries = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      queries(sql)
+      return []
+    }
+    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('Add a card')
+    expect(createSchedule).not.toHaveBeenCalled()
+    expect(stripe.customers.update).not.toHaveBeenCalled()
+    expect(queries).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'))
+    expect(queries).not.toHaveBeenCalledWith(expect.stringMatching(/INSERT|UPDATE|DELETE/i))
+  })
+
+  it('blocks a retry while an earlier Stripe create may still complete', async () => {
+    const { stripe, createSchedule } = cardTrialStripe('month', true)
+    let reserved = false
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (sql.includes('INSERT INTO public.trial_schedule_recovery')) {
+        expect(sql).toContain('ON CONFLICT (customer_id) DO NOTHING')
+        if (reserved)
+          return []
+        reserved = true
+        return [{}]
+      }
+      return []
+    }
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const activate = () => startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })
+    await expect(activate()).rejects.toThrow('stripe error')
+    await expect(activate()).rejects.toThrow('still being verified')
+    expect(createSchedule).toHaveBeenCalledOnce()
+  })
+
+  it('starts a 14-day card-required trial on yearly interval, updates trial_at, and schedules yearly charge', async () => {
+    const reqCtx = cardTrialContext()
+    const { stripe, createSchedule } = cardTrialStripe('year')
+    let updatedParams = false
+    adminRows.override = (text: string) => {
+      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (text.includes('SELECT o.created_at, s.trial_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (text.includes('wake_sync_trial_plan_schedule'))
+        return [{}]
+      if (text.includes('UPDATE public.stripe_info')) {
+        updatedParams = true
+        return [{ customer_id: 'cus_1' }]
+      }
+      return []
+    }
+    const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const result = await startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'year', { currency: 'usd', amount: 39600 })
+    expect(updatedParams).toBe(true)
+    expect(createSchedule).toHaveBeenCalledWith(expect.objectContaining({
+      customer: 'cus_1',
+      phases: [expect.objectContaining({
+        items: [{ price: 'price_maker_y', quantity: 1 }],
+      })],
+    }), expect.anything())
+    expect(result.plan.interval).toBe('year')
+    expect(result.plan.amount).toBe(39600)
+    expect(result.plan.scheduled).toBe(true)
+    const daysAhead = (Date.parse(result.trialEndsAt) - Date.now()) / (24 * 60 * 60 * 1000)
+    expect(daysAhead).toBeGreaterThanOrEqual(14 - 1 / 86400)
+    expect(daysAhead).toBeLessThanOrEqual(15)
+  })
+
+  it('honors an unpinned EUR quote on Stripe US after the expiry job and rejects price drift', async () => {
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount: 'us' as const, publishableKey: 'pk_test_1', stripe }
+    const customer = await stripe.customers.retrieve('cus_1')
+    vi.mocked(stripe.customers.retrieve).mockResolvedValue({ ...customer, currency: null } as any)
+    const price = await stripe.prices.retrieve('price_maker_us_m')
+    vi.mocked(stripe.prices.retrieve).mockResolvedValue({ ...price, currency_options: { eur: { unit_amount: 3500 } } } as any)
+    let recoveryQueued = false
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: now, subscription_id: null, status: 'canceled' }]
+      if (sql.includes('wake_sync_trial_plan_schedule')) {
+        expect(createSchedule).not.toHaveBeenCalled()
+        recoveryQueued = true
+        return [{}]
+      }
+      if (sql.includes('UPDATE public.stripe_info'))
+        return [{ customer_id: 'cus_1' }]
+      return []
+    }
+    const activate = (amount: number) => startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker_us', 'month', { amount, currency: 'eur' })
+    await expect(activate(2500)).rejects.toMatchObject({ status: 400 })
+    expect(createSchedule).not.toHaveBeenCalled()
+    await expect(activate(3500)).resolves.toMatchObject({ plan: { amount: 3500, currency: 'eur' } })
+    expect(recoveryQueued).toBe(true)
+    expect(createSchedule.mock.calls[0]?.[0].phases[0]).toMatchObject({ currency: 'eur', items: [{ price: 'price_maker_us_m', quantity: 1 }] })
+  })
+
+  it('rejects orgs that already had a trial or paid subscription', async () => {
+    const reqCtx = cardTrialContext()
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    const oldCreated = '2026-01-01T00:00:00.000Z'
+    const fifteenDayTrial = '2026-01-16T00:00:00.000Z'
+    adminRows.override = (text: string) => {
+      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (text.includes('SELECT o.created_at, s.trial_at'))
+        return [{ created_at: oldCreated, trial_at: fifteenDayTrial, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      return []
+    }
+    const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    await expect(isOrgRequiringCardForTrial(reqCtx, billingCtx, 'org-1')).resolves.toBe(false)
+    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
+    expect(createSchedule).not.toHaveBeenCalled()
+  })
+
+  it('leaves the schedule for reconciliation if the activation commit acknowledgement is lost', async () => {
+    const { stripe, createSchedule, cancelSchedule } = cardTrialStripe('month')
+    const writes: string[] = []
+    adminRows.override = (text) => {
+      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (text.includes('SELECT o.created_at, s.trial_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (text.includes('INSERT INTO public.trial_schedule_recovery')) {
+        writes.push('recovery')
+        return [{}]
+      }
+      if (text.includes('UPDATE public.stripe_info')) {
+        writes.push('activation')
+        throw new Error('lost COMMIT acknowledgement')
+      }
+      return []
+    }
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('lost COMMIT acknowledgement')
+    expect(writes).toEqual(['recovery', 'activation'])
+    expect(createSchedule).toHaveBeenCalledOnce()
+    expect(cancelSchedule).not.toHaveBeenCalled()
+  })
+
+  it('rolls back the newly created Stripe schedule when the DB eligibility guard updates 0 rows', async () => {
+    const reqCtx = cardTrialContext()
+    const { stripe, cancelSchedule } = cardTrialStripe('month')
+    adminRows.override = (text: string) => {
+      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (text.includes('SELECT o.created_at, s.trial_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (text.includes('wake_sync_trial_plan_schedule'))
+        return [{}]
+      if (text.includes('UPDATE public.stripe_info'))
+        return []
+      return []
+    }
+    const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
+    expect(cancelSchedule).toHaveBeenCalledWith('sub_sched_card_trial', {}, expect.anything())
   })
 })

@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
-import { ref, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { useConsole } from '~/services/console'
-import { isZeroLengthTrial, resolveBillingPaidAt } from '~/services/paymentRequired'
+import { isCardTrialEligible, resolveBillingPaidAt } from '~/services/paymentRequired'
 
 const BILLING_PAID_AT_CACHE_TTL_MS = 5 * 60 * 1000
 const BILLING_PAID_AT_CACHE_MAX_ENTRIES = 100
@@ -11,18 +11,19 @@ type BillingHistoryResult = { paidAt: string | null, trialSkipped: boolean } | {
 // for the same org at once: share one in-flight request per org.
 const billingPaidAtInFlight = new Map<string, Promise<BillingHistoryResult>>()
 
+const invalidation = shallowRef<{ orgId?: string }>({})
+
 async function fetchBillingHistory(orgId: string): Promise<BillingHistoryResult> {
   const { data, error } = await useConsole()
     .from('orgs')
-    .select('created_at, stripe_info(paid_at, trial_at)')
+    .select('created_at, stripe_info(paid_at, trial_at, canceled_at, status, subscription_id)')
     .eq('id', orgId)
     .maybeSingle()
   if (error || !data)
     return { error }
   const paidAt = resolveBillingPaidAt(data.stripe_info)
   // Only orgs that never paid: a churned customer must not see "choose a plan to start".
-  const trialSkipped = paidAt === null && isZeroLengthTrial(data.created_at, data.stripe_info?.trial_at)
-  cacheBillingPaidAt(orgId, paidAt, trialSkipped)
+  const trialSkipped = !!data.stripe_info && isCardTrialEligible({ ...data.stripe_info, created_at: data.created_at })
   return { paidAt, trialSkipped }
 }
 
@@ -32,7 +33,14 @@ function loadBillingHistory(orgId: string): Promise<BillingHistoryResult> {
     return pending
   const request = fetchBillingHistory(orgId)
     .catch((error: unknown) => ({ error }))
-    .finally(() => billingPaidAtInFlight.delete(orgId))
+    .then((result) => {
+      if (billingPaidAtInFlight.get(orgId) === request) {
+        billingPaidAtInFlight.delete(orgId)
+        if (!('error' in result))
+          cacheBillingPaidAt(orgId, result.paidAt, result.trialSkipped)
+      }
+      return result
+    })
   billingPaidAtInFlight.set(orgId, request)
   return request
 }
@@ -57,6 +65,19 @@ function cacheBillingPaidAt(orgId: string, paidAt: string | null, trialSkipped: 
   })
 }
 
+/** Clear cached billing-history / card-required-trial status so UI refreshes right after trial start. */
+export function invalidateBillingPaidAtCache(orgId?: string) {
+  if (orgId) {
+    billingPaidAtCache.delete(orgId)
+    billingPaidAtInFlight.delete(orgId)
+  }
+  else {
+    billingPaidAtCache.clear()
+    billingPaidAtInFlight.clear()
+  }
+  invalidation.value = { orgId }
+}
+
 export function useBillingPaidAt(orgId: Readonly<Ref<string | null | undefined>>, disabled = false) {
   const paidAt = ref<string | null | undefined>(undefined)
   const billingLookupFailed = ref(false)
@@ -65,7 +86,9 @@ export function useBillingPaidAt(orgId: Readonly<Ref<string | null | undefined>>
   const trialSkipped = ref(false)
   let billingLookupRun = 0
 
-  watch(orgId, async (nextOrgId) => {
+  watch([orgId, invalidation], async ([nextOrgId, event], [previousOrgId]) => {
+    if (previousOrgId === nextOrgId && event.orgId && event.orgId !== nextOrgId)
+      return
     const currentRun = ++billingLookupRun
     paidAt.value = undefined
     billingLookupFailed.value = false
@@ -97,7 +120,7 @@ export function useBillingPaidAt(orgId: Readonly<Ref<string | null | undefined>>
 
     paidAt.value = result.paidAt
     trialSkipped.value = result.trialSkipped
-  }, { immediate: true })
+  }, { immediate: true, flush: 'sync' })
 
   return { paidAt, billingLookupFailed, trialSkipped }
 }

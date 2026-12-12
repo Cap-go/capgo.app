@@ -77,7 +77,7 @@ const statusLabel = computed(() => {
 
 const statusDetail = computed(() => {
   if (showNoTrialStatus.value)
-    return t('no-trial-money-back-guarantee-description')
+    return t('trial-card-required-description')
   if (status.value.kind === 'near_limit') {
     const metric = t(`plan-usage-metric-${status.value.usageMetric}`)
     const percent = status.value.usagePercent ?? 0
