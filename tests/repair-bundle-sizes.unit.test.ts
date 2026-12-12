@@ -55,6 +55,23 @@ describe('historical repair transactions', () => {
     expect(query.mock.calls.slice(1).map(([sql]) => sql)).toEqual(['BEGIN ISOLATION LEVEL REPEATABLE READ', 'COMMIT'])
   })
 
+  it.each([false, true])('rejects missing coverage or overlapping legacy usage before writes (apply=%s)', async (apply) => {
+    const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T18:00:00Z') })
+    for (const [rows, reason] of [
+      [[], 'no-refresh-cutoff'],
+      [[{ calculated_until: '2025-01-31T17:00:00Z' }], 'no-refresh-cutoff'],
+      [[{ calculated_until: '2025-02-01T00:00:00Z', overlaps_legacy: true }], 'ambiguous-legacy-segment'],
+    ] as const) {
+      const query = vi.fn()
+        .mockResolvedValueOnce({ rows: [live] })
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({ rows })
+      await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, apply, head)).rejects.toThrow(reason)
+      expect(query).toHaveBeenLastCalledWith('ROLLBACK')
+      expect(query).toHaveBeenCalledTimes(4)
+    }
+  })
+
   it('rolls back before inserting a missing event if an intraday anchor shift changes stored totals', async () => {
     const query = vi.fn()
       .mockResolvedValueOnce({ rows: [live] })

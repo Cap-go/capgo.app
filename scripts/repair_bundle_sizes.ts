@@ -87,7 +87,15 @@ const writeSizes = `
 // Use the original segment and cutoff, never today's owner or a midnight approximation.
 const windows = `
   SELECT r.owner_org, r.segment_start::text AS segment, r.cycle_start, r.calculated_until,
-    c.cycle_start AS starts, c.cycle_end AS ends
+    c.cycle_start AS starts, c.cycle_end AS ends,
+    r.segment_start <> '-infinity'::timestamptz AND (
+      EXISTS (SELECT 1 FROM public.daily_storage_hourly d
+        WHERE d.app_id=r.app_id AND d.owner_org=r.owner_org AND d.cycle_start=r.cycle_start
+          AND d.segment_start='-infinity'::timestamptz)
+      OR EXISTS (SELECT 1 FROM public.daily_storage_hourly_refreshes legacy
+        WHERE legacy.app_id=r.app_id AND legacy.owner_org=r.owner_org AND legacy.cycle_start=r.cycle_start
+          AND legacy.segment_start='-infinity'::timestamptz)
+    ) AS overlaps_legacy
   FROM public.daily_storage_hourly_refreshes r
   JOIN public.orgs o ON o.id = r.owner_org
   LEFT JOIN public.stripe_info s ON s.customer_id = o.customer_id
@@ -115,12 +123,19 @@ const series = `
 export const replaceCycleSql = `SELECT public.replace_app_storage_hourly($1, $2, $3::date, $3::date + 1,
         ($5::timestamptz)::date + 1, $4, $6, transaction_timestamp(), false, NULL, $5::timestamptz, NULL)`
 
-export async function checkHistory(db: Client, app: string, since: string, rebuild: boolean) {
+async function checkHistory(db: Client, app: string, since: string, rebuild: boolean, latestUpload?: string) {
   const { rows } = await db.query(windows, [app, since])
   if (rows.length > 60)
     throw new Error('too-many-segments')
-  if (!rows.length && rebuild)
-    throw new Error('no-refresh-cutoff')
+  if (latestUpload) {
+    const cutoff = Date.parse(rows.at(-1)?.calculated_until)
+    if (!Number.isFinite(cutoff) || cutoff <= Date.parse(latestUpload))
+      throw new Error('no-refresh-cutoff')
+    // The live refresh RPC removes legacy rows when replacing a finite segment.
+    if (rows.some(row => row.overlaps_legacy))
+      throw new Error('ambiguous-legacy-segment')
+  }
+  const segments: { key: string[], expected: UsageDay[] }[] = []
   let covered = Date.parse(since)
   let days = 0
   let differences = 0
@@ -137,12 +152,16 @@ export async function checkHistory(db: Client, app: string, since: string, rebui
       await db.query(replaceCycleSql,
         [...key, w.calculated_until, JSON.stringify(expected.map(r => ({ ...r, cycle_start: w.cycle_start })))])
     }
+    segments.push({ key, expected })
+  }
+  // Verify only after every replacement, including later segments of the same owner.
+  for (const { key, expected } of segments) {
     const { rows: actual } = await db.query(`SELECT date, storage_byte_hours FROM public.daily_storage_hourly
       WHERE app_id=$1 AND owner_org=$2 AND cycle_start=$3 AND segment_start=$4 ORDER BY date`, key)
     days += expected.length
     const mismatches = compareDays(expected, actual)
     if (mismatches)
-      mismatchedCycles.push(w.cycle_start)
+      mismatchedCycles.push(key[2])
     differences += mismatches
   }
   return { days, differences, mismatchedCycles, through: rows.at(-1)?.calculated_until ?? null }
@@ -198,12 +217,13 @@ export async function repairPage(db: Client, app: string, after: number, until: 
   const { rows } = await db.query(scan, [app, after, until])
   const { repairs, failures } = await collectRepairs(rows, head)
   const events = repairs.filter(r => r.addEvent)
+  const latestUpload = events.map(r => r.uploaded).sort().at(-1)
   const since = repairs.map(r => new Date(r.uploaded).toISOString()).sort()[0]
   await db.query(apply ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN READ ONLY')
   try {
     // Reproduce stored days before adding any events. A changed intraday
     // anchor can still have the same date key but produce different totals.
-    let history = since ? await checkHistory(db, app, since, false) : null
+    let history = since ? await checkHistory(db, app, since, false, latestUpload) : null
     if (apply && history?.differences)
       throw new Error(`existing-history-mismatch ${history.mismatchedCycles.join(',')}`)
     if (apply && repairs.length) {
@@ -216,7 +236,7 @@ export async function repairPage(db: Client, app: string, after: number, until: 
         throw new Error('event-changed')
     }
     if (apply && events.length) {
-      history = await checkHistory(db, app, since, true)
+      history = await checkHistory(db, app, since, true, latestUpload)
       if (history.differences)
         throw new Error('rebuilt-history-mismatch')
     }
@@ -250,7 +270,7 @@ if (import.meta.main) {
     } while (cursor < until)
   }
   catch (error) {
-    const reason = error instanceof Error && error.message.startsWith('existing-history-mismatch ') ? error.message : 'page-failed'
+    const reason = error instanceof Error && /^(existing-history-mismatch |no-refresh-cutoff$|ambiguous-legacy-segment$)/.test(error.message) ? error.message : 'page-failed'
     appendFileSync(report, `${JSON.stringify({ after: cursor, failed: true, reason })}\n`, { mode: 0o600 })
     throw error
   }
