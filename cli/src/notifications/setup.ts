@@ -78,7 +78,9 @@ function runCommand(command: string, args: string[], failureMessage: string) {
  * Capacitor than the project has. Pin both packages to the project's major.
  */
 function getNotificationPackageSpecs(capacitorVersion: string | null): string[] {
-  const major = Number(/^[\^~>=v\s]*(\d+)(?:\.|\s|$)/.exec(capacitorVersion ?? '')?.[1])
+  // Without node_modules this is the declared range. Accept only forms that name
+  // a single major: `>8` or `^8.0.0 || ^9.0.0` would resolve to another one.
+  const major = Number(/^[\^~=v]*(\d+)(?:\.[\w.+*-]+)?$/.exec(capacitorVersion?.trim() ?? '')?.[1])
   if (!major)
     throw new Error('Cannot detect the @capacitor/core version. Install your project dependencies first, or install the notification packages yourself and re-run with --no-install.')
   if (major < MIN_CAPACITOR_MAJOR)

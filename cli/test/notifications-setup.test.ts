@@ -6,7 +6,7 @@ describe('getNotificationPackageSpecs', () => {
     ['8.6.2', 8],
     ['^8.4.2', 8],
     ['~8.4', 8],
-    ['>=8.4.2 <9', 8],
+    ['8.x', 8],
     ['8', 8],
     ['9.1.1', 9],
     ['9.0.0-beta.1', 9],
@@ -18,7 +18,7 @@ describe('getNotificationPackageSpecs', () => {
     ])
   })
 
-  test.each([null, '', 'latest', 'catalog:', 'workspace:*'])('fails instead of installing an unpinned version for %p', (version) => {
+  test.each([null, '', 'latest', 'catalog:', 'workspace:*', '*', '>8', '>=8.4.2', '<9', '>=8.4.2 <10', '8 - 9', '^8.0.0 || ^9.0.0', '^8.0.0||^9.0.0'])('fails instead of installing an unpinned version for %p', (version) => {
     expect(() => getNotificationPackageSpecs(version)).toThrow('Cannot detect the @capacitor/core version')
   })
 
