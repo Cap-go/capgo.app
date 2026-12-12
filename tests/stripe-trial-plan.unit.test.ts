@@ -611,6 +611,33 @@ describe('sync pending trial plan schedule with trial end', () => {
     } as unknown as Stripe.SubscriptionSchedule
   }
 
+  it.each([false, true])('keeps ordinary renewals readable during extension sync and verifies card activation dates (activation: %s)', async (activation) => {
+    const schedule = pendingSchedule()
+    if (activation)
+      schedule.metadata!.trial_activation_id = 'committed'
+    const { stripe } = fakeStripe([schedule])
+    stripe.prices = { retrieve: async () => ({ product: 'prod_solo', currency: 'eur', unit_amount: 1400 }) } as unknown as Stripe['prices']
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    let trialAt = new Date(newStartUnix * 1000)
+    adminRows.override = (sql) => {
+      if (sql.includes('trial_activation_receipts'))
+        return [{}]
+      if (sql.includes('FROM public.orgs'))
+        return [{ created_at: new Date(fixedNow).toISOString(), trial_at: trialAt, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      return []
+    }
+    const plan = await getTrialPlanSummary(context, ctx)
+    expect(plan?.startsAt).toBe(new Date(oldStartUnix * 1000).toISOString())
+    const lookup = () => isOrgRequiringCardForTrial(context, ctx, 'org_1', plan)
+    if (activation) {
+      await expect(lookup()).rejects.toThrow('still being verified')
+      trialAt = new Date(fixedNow)
+      await expect(lookup()).rejects.toThrow('still being verified')
+      trialAt = new Date(oldStartUnix * 1000)
+    }
+    await expect(lookup()).resolves.toBe(false)
+  })
+
   it('moves the schedule start when the trial is extended after picking a plan', async () => {
     const update = vi.fn(async () => pendingSchedule(newStartUnix))
     const list = vi.fn(async () => ({ data: [pendingSchedule()], has_more: false }))
@@ -1325,21 +1352,6 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
     }
     await expect(isOrgRequiringCardForTrial(cardTrialContext(), null, 'org-1')).resolves.toBe(true)
-  })
-
-  it('does not confirm a pending Stripe schedule until the stored trial grants matching access', async () => {
-    const { stripe } = cardTrialStripe('month')
-    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    const scheduled = new Date(Date.now() + 15 * 86400000)
-    scheduled.setUTCHours(0, 0, 0, 0)
-    let trialAt: string | Date = now
-    adminRows.override = () => [{ created_at: now, trial_at: trialAt, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
-    const lookup = () => isOrgRequiringCardForTrial(cardTrialContext(), ctx, 'org-1', scheduled.toISOString())
-    await expect(lookup()).rejects.toThrow('still being verified')
-    trialAt = new Date(scheduled.getTime() - 86400000)
-    await expect(lookup()).rejects.toThrow('still being verified')
-    trialAt = scheduled
-    await expect(lookup()).resolves.toBe(false)
   })
 
   it.each(['ee', 'us'] as const)('quotes a legacy attached card on %s without promoting it', async (billingAccount) => {

@@ -60,7 +60,11 @@ export function parseTrialPlanInterval(value: unknown): TrialPlanInterval | unde
   throw simpleError('invalid_trial_plan_interval', 'Interval must be month or year')
 }
 
+// Internal proof context only. Never serialize activation metadata into billing responses.
+const cardActivation = Symbol('cardActivation')
+
 export interface TrialPlanSummary {
+  [cardActivation]?: boolean
   planName: string
   // Stripe product id for this billing account; used when the user switches plan before scheduling.
   productId: string
@@ -139,14 +143,15 @@ async function readTrialEligibility(c: Context, ctx: Pick<InAppBillingContext, '
   return { row, eligible: await resolveCardTrialEligibility(c, row) }
 }
 
-export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBillingContext, 'customerId'> | null, orgId: string, scheduledStart?: string): Promise<boolean> {
+export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBillingContext, 'customerId'> | null, orgId: string, plan?: TrialPlanSummary | null): Promise<boolean> {
   const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
   // A pending Stripe schedule alone does not prove access was granted. The
   // offer endpoint must not report activation until the stored trial matches.
-  if (scheduledStart) {
+  // Ordinary schedules can still have the previous date while an extension syncs.
+  if (plan?.[cardActivation]) {
     const trialAt = row.trial_at
     const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt)
-    if (eligible || end?.getTime() !== Date.parse(scheduledStart))
+    if (eligible || end?.getTime() !== Date.parse(plan.startsAt))
       throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
     return false
   }
@@ -573,6 +578,7 @@ async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, sc
     amount: price.unit_amount ?? 0,
     currency: price.currency,
     interval,
+    [cardActivation]: !!schedule.metadata?.trial_activation_id,
     startsAt: new Date(phase.start_date * 1000).toISOString(),
     scheduled: true,
   }

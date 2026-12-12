@@ -217,7 +217,7 @@ app.post('/trial-plan', middlewareAuth, async (c) => {
     card: cards.card && isCurrentCard(cards.card.expMonth, cards.card.expYear) ? cards.card : null,
     plan,
     plans,
-    requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!, plan?.scheduled ? plan.startsAt : undefined),
+    requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!, plan),
     trialDays: TRIAL_CARD_DAYS,
   })
 })
