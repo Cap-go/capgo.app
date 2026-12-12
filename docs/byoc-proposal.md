@@ -27,7 +27,7 @@ In BYOC the customer does three things: grant access to an AWS account, point a 
 
 1. **Connect, free.** One command links an existing install to the Capgo console, on any host. It shows the installed version, missing security fixes, health and the age of the last backup, and sends an alert when something is wrong. It only reports; it cannot change the install.
 2. **See the offer when it matters.** When an install is behind on security fixes, has no recent backup or is running out of disk, the alert offers "Let Capgo manage this" next to the steps to fix it yourself. The offer also appears at the end of setup and in the self-hosting docs. It can be dismissed for good.
-3. **Move, without a new app release.** We create the BYOC install, copy the database, bundles and secrets, check it against the old one, then switch the domain. Shipped apps call the customer's own domain, so they keep working and nobody goes back through app review. The old server stays untouched until the customer confirms.
+3. **Move, keeping the domain.** We create the BYOC install and copy the database, bundles and secrets while the old server keeps running. Then we stop writes on the old server, copy what changed, compare the two, and switch the domain. From that point the old server only forwards requests to the new one, so a device or CLI with an old DNS answer cannot write to the wrong place. It is kept until the customer confirms. Shipped apps call the customer's own domain, so apps that already use a bundle encryption key need no new release. Apps without one need a release first (see [Security rules](#security-rules)).
 4. **Pay.** The managed service starts with a trial, then a monthly price.
 
 The same move could end in Capgo Cloud for teams that decide they no longer need their own account, using [custom domains](custom-domains.md), an Enterprise feature today.
@@ -73,6 +73,12 @@ We ask for an AWS account used only for Capgo, inside the customer's own organiz
 
 A normal rollback goes back to the previous images. If a release changed the database in a way the old version cannot read, our on-call engineer fixes it forward or restores the backup, and asks the customer first if a restore would lose data. Continuous database backups should keep that loss to a few minutes.
 
+**A restore covers more than the database.** It has three parts that must agree, and the scheduled restore test must check all of them:
+
+- **Postgres**, from the continuous backup.
+- **The Workers' own volume**, which holds [Durable Object, KV, queue and cron state](selfhost-workers.md#state-and-network). Phase 0 must decide, for each kind of state, whether it is backed up or safely rebuilt from Postgres.
+- **The plugin-state pointers in S3**, when plugin-state sync is on. They can be newer than the restored database and make valid writes look outdated, so the restore must stop all writers and follow the [recovery steps](plugin-state-kv.md) before starting them again.
+
 **If the install is down**, installed apps keep running the bundle they already have. Devices get no new updates and the CLI cannot publish until it is back. That makes one server acceptable for a first version.
 
 ## Security rules
@@ -82,7 +88,8 @@ Full management gives us real power over an install that can push code to the cu
 - **The AWS role is narrow.** Only the Capgo account, only the resources we created, no right to create users or widen its own permissions, short-lived credentials, and every use recorded in the customer's own AWS log.
 - **Customer data stays in the account.** The role gets no direct permission to read the buckets or the database, and backups are restored there, never copied to ours. We must also be honest about the limit: whoever can replace the server could, with effort, reach its data. The narrow role and the customer's log make misuse hard and visible, not impossible.
 - **Support sessions are the exception, and visible.** They are opened by a named engineer for a stated reason, through the operator's outbound connection, expire on their own, and leave a recording the customer can read. The customer chooses between approving each one and allowing them in advance.
-- **A breach of Capgo must not ship code to devices.** Managed installs use [end-to-end encrypted bundles](customer-key-custody.md) with a key only the customer holds. Before launch we must prove that devices refuse a bundle not made with that key. Releases are signed with a key kept apart from the control plane.
+- **A breach of Capgo must not ship code to devices.** Managed installs use [end-to-end encrypted bundles](customer-key-custody.md) with a key only the customer holds. Before launch we must prove that devices refuse a bundle not made with that key. Our own releases are signed with a key kept apart from the control plane.
+- **No key, no move.** The key is built into the app, so an app shipped without one cannot check who made a bundle. Such an app must first ship a store release that contains the key; until then it stays on self-host. App versions without the key cannot open encrypted bundles either, so the move plan must say how users who have not updated are handled. The move tool checks this before it starts.
 - **Little leaves the account.** Check-ins carry the install ID, version, health, queue depth, disk use, backup age and a monthly active device count. They never carry app IDs, device IDs, emails, bundle names or logs.
 - **The customer can stop us at once.** Deleting the role and removing the operator ends all access. The install keeps serving updates, also if Capgo is unreachable.
 - **An external security review** of the operator, the role and support sessions is required before general availability.
@@ -97,8 +104,8 @@ Already there: [`selfhost/compose.yml`](../selfhost/compose.yml) runs the produc
 | --- | --- | --- |
 | Images | Built on the customer's server; nothing is published | Signed, versioned amd64 and arm64 images in a registry |
 | Upgrade test | CI tests a fresh install | Also test the previous release, with data, upgraded to the new one |
-| Backups | The customer's job | Continuous database backups, and restores tested on a schedule |
-| Moving an install | Nothing | Copy of database, bundles and secrets to a new install, tested both ways |
+| Backups | The customer's job | Continuous database backups, the Workers' volume backed up or rebuilt, and full restores tested on a schedule |
+| Moving an install | Nothing | Copy to a new install with writes stopped for the final sync, forwarding from the old server, and a key check per app; tested both ways |
 | Bucket names | Fixed to `capgo` and `capgo-plugin-state-pointers` | Configurable: S3 bucket names are normally shared across all AWS accounts |
 | S3 credentials | Static keys only; the [R2 shim](../selfhost/r2-shim/README.md) has no session-token setting | Support for the machine's IAM role |
 | Real S3 | Shim tested on RustFS, SeaweedFS, MinIO and Garage | Run the same conformance suite on AWS S3 |
