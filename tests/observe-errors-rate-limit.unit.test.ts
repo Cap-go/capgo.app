@@ -188,7 +188,7 @@ describe('[app].observe.errors.vue rate-limit feedback', () => {
       status: 429,
       headers: {
         'content-type': 'application/json',
-        'Retry-After': '180',
+        'Retry-After': '420',
       },
     })
     mocks.invokeCapgoApi.mockResolvedValue({
@@ -201,6 +201,18 @@ describe('[app].observe.errors.vue rate-limit feedback', () => {
 
     expect(container?.textContent).toContain('Too many requests. Please wait about 3 min and try again.')
     expect(mocks.toastError).toHaveBeenCalledWith('Too many requests. Please wait about 3 min and try again.')
+  })
+
+  it.each([
+    ['invalid JSON', '45', 'Too many requests. Please wait 45s and try again.'],
+    [JSON.stringify({ rateLimitResetAt: new Date(Date.now() + 150_000).toISOString() }), '', 'Too many requests. Please wait about 3 min and try again.'],
+    ['{}', '', messages['failed-to-fetch-log-insights-rate-limited']],
+  ])('handles 429 body %s and Retry-After %s', async (body, header, expected) => {
+    const response = new Response(body, { status: 429, headers: { 'Retry-After': header } })
+    mocks.invokeCapgoApi.mockResolvedValue({ data: null, error: new FunctionsHttpError(response) })
+    mountPage()
+    await flushPromises()
+    expect(container?.textContent).toContain(expected)
   })
 
   it('falls back to generic error copy for non-429 failures', async () => {

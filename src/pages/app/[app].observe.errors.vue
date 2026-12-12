@@ -291,32 +291,31 @@ async function loadAppInfo() {
   }
 }
 
+interface RetryInfo {
+  retryAfterSeconds?: unknown
+  rateLimitResetAt?: unknown
+}
+
+async function getInsightsRetrySeconds(response: Response): Promise<number> {
+  const body = await response.clone().json().catch(() => null) as (RetryInfo & { moreInfo?: RetryInfo }) | null
+  const seconds = body?.moreInfo?.retryAfterSeconds ?? body?.retryAfterSeconds
+  if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0)
+    return Math.ceil(seconds)
+
+  const header = Number.parseInt(response.headers.get('retry-after') ?? '', 10)
+  if (Number.isFinite(header) && header > 0)
+    return header
+
+  const reset = body?.moreInfo?.rateLimitResetAt ?? body?.rateLimitResetAt
+  const resetMs = typeof reset === 'string' ? Date.parse(reset) : reset
+  if (typeof resetMs === 'number' && Number.isFinite(resetMs))
+    return Math.max(1, Math.ceil((resetMs - Date.now()) / 1000))
+  return 0
+}
+
 async function formatInsightsError(error: unknown): Promise<string> {
   if (error instanceof FunctionsHttpError && error.context instanceof Response && error.context.status === 429) {
-    const body = await error.context.clone().json().catch(() => null) as {
-      retryAfterSeconds?: unknown
-      rateLimitResetAt?: unknown
-      moreInfo?: {
-        retryAfterSeconds?: unknown
-        rateLimitResetAt?: unknown
-      }
-    } | null
-    const headerRetryAfter = Number.parseInt(error.context.headers.get('retry-after') ?? '', 10)
-    const rawBodyRetryAfter = body?.moreInfo?.retryAfterSeconds ?? body?.retryAfterSeconds
-    const bodyRetryAfter = typeof rawBodyRetryAfter === 'number' ? rawBodyRetryAfter : Number.NaN
-    const rawResetAt = body?.moreInfo?.rateLimitResetAt ?? body?.rateLimitResetAt
-    const resetAtMs = typeof rawResetAt === 'number'
-      ? rawResetAt
-      : typeof rawResetAt === 'string'
-        ? Date.parse(rawResetAt)
-        : Number.NaN
-    const retrySeconds = Number.isFinite(bodyRetryAfter) && bodyRetryAfter > 0
-      ? Math.ceil(bodyRetryAfter)
-      : Number.isFinite(headerRetryAfter) && headerRetryAfter > 0
-        ? headerRetryAfter
-        : Number.isFinite(resetAtMs)
-          ? Math.max(1, Math.ceil((resetAtMs - Date.now()) / 1000))
-          : 0
+    const retrySeconds = await getInsightsRetrySeconds(error.context)
     if (retrySeconds >= 60) {
       return t('failed-to-fetch-log-insights-rate-limited-minutes', { minutes: Math.ceil(retrySeconds / 60) })
     }

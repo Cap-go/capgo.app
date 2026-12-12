@@ -840,17 +840,21 @@ async function foundAPIKey(c: Context, capgkeyString: string, verifiedApikey: Ap
   }
 }
 
+async function failedAuthLimitResponse(c: Context) {
+  const limit = await isIPRateLimited(c)
+  if (limit.limited)
+    return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(limit.resetAt) })
+}
+
 async function foundJWT(c: Context, jwt: string) {
   cloudlog({ requestId: c.get('requestId'), message: 'JWT provided', jwtPrefix: maskSecret(jwt) })
 
   // Decode JWT claims via Supabase Auth `getClaims()`.
   const claims = await getClaimsFromJWT(c, jwt)
   if (!claims?.sub) {
-    // Reject already rate-limited IPs before counting another failed attempt.
-    const ipRateLimited = await isIPRateLimited(c)
-    if (ipRateLimited.limited) {
-      return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(ipRateLimited.resetAt) })
-    }
+    const limited = await failedAuthLimitResponse(c)
+    if (limited)
+      return limited
     cloudlog({ requestId: c.get('requestId'), message: 'Invalid JWT claims' })
     // Record failed auth attempt - await to ensure accurate counting
     await recordFailedAuth(c)
@@ -870,33 +874,19 @@ export function middlewareAuth(options: { preferApiKey?: boolean } = {}) {
   return honoFactory.createMiddleware(async (c, next) => {
     setFailedAuthRateLimitPolicyHeader(c)
     const { jwt, capgkey } = resolveAuthHeaders(c)
-    const useJwt = !!jwt && !(capgkey && options.preferApiKey)
+    const jwtToken = capgkey && options.preferApiKey ? undefined : jwt
 
-    if (useJwt && jwt && isJwtLike(jwt)) {
-      // Valid JWT sessions are not blocked by IP failed-auth limits triggered by
-      // bad API key attempts from the same IP (matching hono_jwt.ts).
-      const res = await foundJWT(c, jwt)
-      if (res) {
-        return res
-      }
-      // JWT sessions are not covered by the failed-auth or API key quotas advertised for keys.
-      c.header('RateLimit-Policy', undefined)
-      await next()
-      return
+    // JWT-shaped tokens are checked against the IP limit only if verification fails.
+    // The MCP entry point already checked the IP for internally verified keys.
+    const verifiedApikey = !jwtToken && capgkey ? getInternalVerifiedApikey(c, capgkey) : null
+    if (!verifiedApikey && !(jwtToken && isJwtLike(jwtToken))) {
+      const limited = await failedAuthLimitResponse(c)
+      if (limited)
+        return limited
     }
 
-    // The MCP entry point already ran the failed-auth IP check for this same client request.
-    const verifiedApikey = capgkey ? getInternalVerifiedApikey(c, capgkey) : null
-    if (!verifiedApikey) {
-      // Check if IP is rate limited due to failed auth attempts
-      const ipRateLimited = await isIPRateLimited(c)
-      if (ipRateLimited.limited) {
-        return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(ipRateLimited.resetAt) })
-      }
-    }
-
-    if (useJwt && jwt) {
-      const res = await foundJWT(c, jwt)
+    if (jwtToken) {
+      const res = await foundJWT(c, jwtToken)
       if (res) {
         return res
       }
