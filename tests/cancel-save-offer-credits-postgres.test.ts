@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { Pool } from 'pg'
+import type { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getPostgresClient, USER_ID } from './test-utils.ts'

@@ -7,11 +7,12 @@ describe('PostgreSQL statements', () => {
   it('preserves pause instants in live reads and serialized plugin snapshots', async () => {
     const { readChannel, selectPluginStateChannels } = await import('../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts')
     const { pgExecutor } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_executor.ts')
-    const { Client } = await import('pg')
+    const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     const { vi } = await import('vitest')
     const client = new Client()
     const timestamp = '2026-05-10T12:00:00.123456+02:00'
     vi.spyOn(client, 'query').mockImplementation(async () => ({
+      command: 'SELECT', columns: ['channels', 'version_ref'], rowCount: 1,
       rows: [{ channels: { paused_at: timestamp, rollout_paused_at: null }, version_ref: null }],
     }))
     const db = pgExecutor(client)
@@ -37,13 +38,16 @@ describe('PostgreSQL statements', () => {
     expect(compileSql(sql.join([]))).toEqual({ sql: '', params: [] })
   })
 
-  it('keeps ORM imports out of Workers and functions except the terminal driver', () => {
-    const files = execFileSync('git', ['ls-files', '-z', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
-    for (const file of files.split('\0').filter(file => file.endsWith('.ts'))) {
+  it('uses only the standalone PostgreSQL driver across runtime and tooling', () => {
+    const files = execFileSync('git', ['ls-files', '-z', 'supabase/functions', 'cloudflare_workers', 'tests', 'scripts', 'read_replicate'], { encoding: 'utf8' })
+    for (const file of files.split('\0').filter(file => /\.[cm]?[jt]s$/.test(file))) {
       const source = readFileSync(file, 'utf8')
+      expect(source).not.toMatch(/(?:from\s+|import\()['"](?:npm:)?pg(?:@[^'"]+)?['"]/)
+      if (!file.startsWith('supabase/functions/') && !file.startsWith('cloudflare_workers/'))
+        continue
       const imports = source.matchAll(/['"](drizzle-orm[^'"]*)['"]/g)
       for (const [, specifier] of imports) {
-        expect(file).toBe('cloudflare_workers/terminal/lib/apikey.ts')
+        expect(['cloudflare_workers/terminal/lib/apikey.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
         expect(specifier).toBe('drizzle-orm/postgres/client')
       }
     }

@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { GotrueAdmin, GotrueUser } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { cloudflareWorkerUrl } from '../scripts/cloudflare-test-config.ts'
 import { gotrueAdmin } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 

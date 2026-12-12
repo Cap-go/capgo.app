@@ -5,10 +5,9 @@ import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { pgExecutor } from '../plugin_runtime/utils/pg_executor.ts'
 import { defaultFilter, ownerSql, platformFilter, readChannel } from '../plugin_runtime/utils/pluginStateSelects.ts'
 import type { Context } from 'hono'
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../plugin_runtime/utils/pg_driver.ts'
 import { getRuntimeKey } from 'hono/adapter'
-// @ts-types="npm:@types/pg"
-import { Client, Pool } from 'pg'
+import { Client, Pool } from '../plugin_runtime/utils/pg_driver.ts'
 import { replicationLagSecondsFromQueryRow } from '../plugin_runtime/utils/replicaFreshness.ts'
 import { BEGIN_WRITE_TRANSACTION_SQL, getPgAccessMode, inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } from '../plugin_runtime/utils/pg_transaction_mode.ts'
 export { BEGIN_WRITE_TRANSACTION_SQL, TRANSACTION_IDLE_TIMEOUT_MS } from '../plugin_runtime/utils/pg_transaction_mode.ts'
@@ -68,7 +67,7 @@ function registerSharedPool(c: Context, key: string, pool: Pool) {
 }
 
 /**
- * On workerd, Hyperdrive wants a fresh `pg.Client` per request and never `end()`, so before this
+ * On workerd, Hyperdrive wants a fresh `Client` per request and never `end()`, so before this
  * every getPgClient call paid a new connection handshake. Within one request, a Client whose holder
  * called closeClient while it was idle outside a transaction goes back to an idle list and the next
  * getPgClient with the same key reuses it.
@@ -110,7 +109,7 @@ function leaseHyperdriveClient(c: Context, key: string, client: Client, connect:
           return (detached.query as (...queryArgs: unknown[]) => unknown).apply(detached, args)
         }
       }
-      // Methods run with the handle as `this`; pg.Client has no private fields and every
+      // Methods run with the handle as `this`; Client has no ECMAScript #private fields and every
       // property read or write goes through these traps to the Client.
       return Reflect.get(target, prop, target)
     },
@@ -147,7 +146,7 @@ function releaseHyperdriveLease(db: PgClient): boolean {
 /**
  * Postgres refuses new connections with 53300 when max_connections is reached. PostgREST queued
  * requests on its own fixed pool instead, so on a direct connection (no Hyperdrive or pooler in
- * front) back off and retry the checkout briefly rather than failing the request. pg-pool creates
+ * front) back off and retry the checkout briefly rather than failing the request. The pool creates
  * a fresh Client per attempt, and `pool.query` checks out through `connect`, so both are covered.
  */
 const TOO_MANY_CONNECTIONS_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1000]
@@ -587,7 +586,7 @@ export function getEUReadReplicaDatabaseURL(c: Context): string {
  *
  * Hyperdrive connection lifecycle (explicit Cloudflare contract):
  * @see https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/
- * - New `pg.Client` inside each request. Never create/cache Client/Pool in global scope.
+ * - New `Client` inside each request. Never create/cache Client/Pool in global scope.
  * - `await client.connect()`, then query.
  * - Do **not** call `client.end()` / `pool.end()`: Workers-to-Hyperdrive connections
  *   are automatically cleaned up when the request ends.
@@ -658,11 +657,7 @@ export async function getPgClient(c: Context, access: boolean | 'eu-replica' = f
     cloudlogErr({ requestId, message: 'PG Pool Error', databaseSource: dbName, error: serializePostgresError(err) })
   })
 
-  // pg-pool drops its idle error listener while a client is checked out. Keep a
-  // permanent one so a server-side kill (e.g. idle_in_transaction_session_timeout)
-  // during a transaction rejects the next query instead of crashing the worker.
-  // Idle-client errors are already logged as 'PG Pool Error', so only log here
-  // while the client is checked out.
+  // Attribute a broken connection to the active request only while it owns the lease.
   const checkedOut = new WeakSet<object>()
   pool.on('acquire', client => checkedOut.add(client))
   pool.on('release', (_err, client) => checkedOut.delete(client))
@@ -690,7 +685,7 @@ export async function beginWriteTransaction(client: { query: (queryText: string,
   await client.query(BEGIN_WRITE_TRANSACTION_SQL)
 }
 
-// One simple query: BEGIN plus the timeouts, and any trusted setup that must
+// One pipeline: BEGIN plus the timeouts, and any trusted setup that must
 // share that round trip. appendSql is server-built SQL, never a console filter.
 export function transactionBeginSql(accessMode: 'read only' | 'read write', appendSql?: string): string {
   const begin = accessMode === 'read only' ? 'BEGIN READ ONLY' : 'BEGIN READ WRITE'

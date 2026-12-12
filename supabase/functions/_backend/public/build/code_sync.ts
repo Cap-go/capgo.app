@@ -144,7 +144,7 @@ export async function verifyGithubAccess(input: { token: string, repository: str
 }
 
 async function loadRow(c: Context, appId: string): Promise<CodeSyncRow | null> {
-  // Cast updated_at::text so node-postgres does not truncate PostgreSQL microseconds into a JS Date.
+  // Cast updated_at::text so the driver does not truncate PostgreSQL microseconds into a JS Date.
   return withAdminPg(c, async pg => (await pg.query<ReyloRows['loadRow']>(
     'SELECT app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at FROM public.app_code_sync WHERE app_id = $1',
     [appId],

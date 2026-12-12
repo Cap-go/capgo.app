@@ -1,7 +1,7 @@
 import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
 import { createClient } from './sql-data-client'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ssoAttributeClaimKey } from '../supabase/functions/_backend/private/sso/role-mapping.ts'
 import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, SUPABASE_ANON_KEY, SUPABASE_BASE_URL, USER_ADMIN_EMAIL, USER_EMAIL, USER_EMAIL_NONMEMBER, USER_ID, USER_PASSWORD, USER_PASSWORD_NONMEMBER } from './test-utils.ts'

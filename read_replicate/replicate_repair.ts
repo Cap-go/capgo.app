@@ -27,7 +27,7 @@
 // onward, cutting multi-million-row append-mostly tables from minutes to seconds.
 // --unsubscribed skips the subscription checks (local tests only).
 import process from 'node:process'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { googleReplicaPgClientConfig } from './google_replica_connection.ts'
 import { connectionConfig } from './postgres_connection_config.ts'
 
@@ -183,8 +183,12 @@ async function connect(
   await client.connect()
   try {
     // Same text output on both sides, so row hashes compare.
-    await client.query(`SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET IntervalStyle = 'postgres';
-      SET extra_float_digits = 1; SET bytea_output = 'hex'; SET statement_timeout = 0`)
+    await client.query(`SET TimeZone = 'UTC'`)
+    await client.query(`SET DateStyle = 'ISO, YMD'`)
+    await client.query(`SET IntervalStyle = 'postgres'`)
+    await client.query('SET extra_float_digits = 1')
+    await client.query(`SET bytea_output = 'hex'`)
+    await client.query('SET statement_timeout = 0')
   }
   catch (error) {
     await client.end().catch(() => {})

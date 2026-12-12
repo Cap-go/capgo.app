@@ -1,4 +1,4 @@
-import type { Client, Pool } from 'pg'
+import type { Client, Pool } from './pg_driver.ts'
 
 type PgHandle = Client | Pool
 type AccessMode = 'read only' | 'read write'
@@ -31,7 +31,7 @@ const clientStates = new WeakMap<object, ClientRecoveryState>()
 // Hyperdrive origin connection indefinitely.
 export const TRANSACTION_IDLE_TIMEOUT_MS = 15000
 
-// One simple query so an abandoned request after BEGIN cannot leave a Hyperdrive
+// One pipeline so an abandoned request after BEGIN cannot leave a Hyperdrive
 // origin connection idle in transaction with no timeout (postgres role has none).
 export const BEGIN_WRITE_TRANSACTION_SQL = `BEGIN READ WRITE; SET LOCAL idle_in_transaction_session_timeout = ${TRANSACTION_IDLE_TIMEOUT_MS}`
 

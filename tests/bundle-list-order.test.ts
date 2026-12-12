@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { escapeLiteral, Pool } from 'pg'
+import { escapeLiteral, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { sqlRestRequest } from './sql-rest-request'
 import {
@@ -88,14 +88,13 @@ describe('bundle-list filter and chronological paging', () => {
           // Tiny fixtures can favor a scan or explicit sort; prove ordered index availability.
           await client.query('SET LOCAL enable_seqscan = off')
           await client.query('SET LOCAL enable_sort = off')
-          const result = await client.query({
-            name: `bundle_list_${mode}`,
-            text: `WITH q AS (SELECT * FROM public.app_versions WHERE app_id=$1 AND deleted=$4 ORDER BY created_at DESC LIMIT $2 OFFSET $3)
-              SELECT pg_catalog.to_json(q.*) AS row FROM q`,
-            values: [appId, 5, 5, deleted],
-          })
-          const plan = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-            EXECUTE bundle_list_${mode}(${escapeLiteral(appId)}, 5, 5, ${deleted})`)
+          const statement = `bundle_list_${mode}`
+          await client.query(`PREPARE ${statement} AS WITH q AS (SELECT * FROM public.app_versions WHERE app_id=$1 AND deleted=$4 ORDER BY created_at DESC LIMIT $2 OFFSET $3)
+              SELECT pg_catalog.to_json(q.*) AS row FROM q`)
+          const execute = `EXECUTE ${statement}(${escapeLiteral(appId)}, 5, 5, ${deleted})`
+          const result = await client.query(execute)
+          const plan = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${execute}`)
+          await client.query(`DEALLOCATE ${statement}`)
           expect(JSON.stringify(plan.rows[0]['QUERY PLAN'])).toContain('idx_app_versions_app_deleted_created_at')
           return result.rows
         })

@@ -10,8 +10,7 @@ import { quickError } from './hono.ts'
 import type { Context } from 'hono'
 import type { ServingRegion } from './servingRegions.ts'
 import { getRuntimeKey } from 'hono/adapter'
-// @ts-types="npm:@types/pg"
-import { Client, Pool } from 'pg'
+import { Client, Pool } from './pg_driver.ts'
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled, shouldReadChannelSelfOverrideForPluginVersion } from './channelSelfStore.ts'
@@ -74,8 +73,7 @@ function pgAbortRace<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
 }
 
 /**
- * `pg` 8.22 does not take `AbortSignal` on `Client` or `Pool` constructors or on `query`
- * (verified in node_modules/pg). Race read only Hyperdrive queries with request.signal
+ * Race read-only Hyperdrive queries with request.signal
  * so disconnect can drop replica work early without cancelling connect or close paths.
  */
 /** Read replica clients only. Pass `true` when the underlying handle is Hyperdrive (must skip `.end()`). */
@@ -496,7 +494,7 @@ function isHyperdriveConnectionString(c: Context, dbUrl: string): boolean {
  *
  * Hyperdrive connection lifecycle (explicit Cloudflare contract):
  * @see https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/
- * - New `pg.Client` inside each request. Never create/cache Client/Pool in global scope.
+ * - New `Client` inside each request. Never create/cache Client/Pool in global scope.
  * - `await client.connect()`, then query.
  * - Do **not** call `client.end()` / `pool.end()`: "Workers-to-Hyperdrive connections
  *   are automatically cleaned up when the request ends"; origin pool stays open.
@@ -560,11 +558,7 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
     cloudlogErr({ requestId, message: 'PG Pool Error', databaseSource: dbName, error: serializePostgresError(err) })
   })
 
-  // pg-pool drops its idle error listener while a client is checked out. Keep a
-  // permanent one so a server-side kill (e.g. idle_in_transaction_session_timeout)
-  // during a transaction rejects the next query instead of crashing the worker.
-  // Idle-client errors are already logged as 'PG Pool Error', so only log here
-  // while the client is checked out.
+  // Attribute a broken connection to the active request only while it owns the lease.
   const checkedOut = new WeakSet<object>()
   pool.on('acquire', client => checkedOut.add(client))
   pool.on('release', (_err, client) => checkedOut.delete(client))
@@ -698,7 +692,7 @@ export interface ReadOnlyPgSession {
  * Run read-only plugin work once, retrying on a fresh Hyperdrive client when the
  * first attempt hits a connection-class error matched by isReadOnlyPgConnectionRetryError.
  * Shared isTransientDatabaseError is unchanged (not-queryable still maps to 500 after
- * retry exhaustion). A dead pg.Client poisons every later query in the same request
+ * retry exhaustion). A dead Client poisons every later query in the same request
  * unless we reconnect.
  */
 function readOnlyPgRetryBackoffMs(): number {
@@ -1175,7 +1169,7 @@ export function requestInfosPostgres(options: RequestInfosPostgresOptions) {
 
     return (async () => {
       try {
-        // Single pg.Client serializes queries; use a second Hyperdrive client when
+        // Postgres executes one statement at a time per connection; use a second Hyperdrive client when
         // both override + default channel are needed so the two RTTs overlap.
         const needsParallelClients = shouldQueryChannelOverride || typeof channelSelfOverrideChannelId === 'number'
         // Answered by the KV plugin state: no second connection to open.

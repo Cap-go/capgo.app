@@ -224,7 +224,7 @@ interface Column {
   type: { kind: string, type?: Column['type'], label?: string, values?: { value: unknown }[], element?: Column }
 }
 
-// Reylo describes the PostgreSQL types. Keep node-postgres's actual decoders,
+// Reylo describes the PostgreSQL types. Keep the standalone driver's actual decoders,
 // including strings for int8/numeric and Date for timestamps.
 export function pgType({ type, nullable }: Column, json = false): string {
   let result: string
@@ -287,7 +287,7 @@ export function checkConsoleRpcs(names: Iterable<string>, functions: readonly { 
 // Feed the real console compiler the migrated catalog. Analyze the generated
 // SQL only. Never run these requests against user data.
 async function consoleQueries(database: string): Promise<Query[]> {
-  const { Client } = await import('pg')
+  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
   const { readConsoleQueryCatalog } = await import('../supabase/functions/_backend/private/console_query_run.ts')
   const { compileConsoleQuery } = await import('../supabase/functions/_backend/private/console_query_sql.ts')
   const { CONSOLE_TABLES, CONSOLE_RPCS } = await import('../supabase/functions/_backend/utils/console_query_allowlist.ts')

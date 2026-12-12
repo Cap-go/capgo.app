@@ -1,7 +1,10 @@
+import { localEventClient } from '../scripts/local-postgres-events.ts'
+import { runSqlScript } from '../scripts/run-sql-script.ts'
+import { consoleRoleSetupSql } from '../supabase/functions/_backend/private/console_query_run.ts'
 import type { Context } from 'hono'
 import { env } from 'node:process'
 import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import { Client, Pool } from 'pg'
+import { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { closeClient as closePluginClient, createLazyPgClient, getPgExecutor as getPluginPgExecutor, getPgClient as getPluginPgClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { BEGIN_WRITE_TRANSACTION_SQL, beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'
@@ -43,7 +46,7 @@ describe('pooled PostgreSQL transaction access modes', () => {
       // A request-long BEGIN READ ONLY pins one Hyperdrive origin connection per
       // in-flight request and exhausts the primary pool; reads must stay idle.
       await reader.query('SELECT 1')
-      expect((await reader.query('SELECT now() = statement_timestamp() AS autocommit')).rows[0].autocommit).toBe(true)
+      expect((await reader.query('SELECT pg_current_xact_id() AS xid')).rows[0].xid).not.toEqual((await reader.query('SELECT pg_current_xact_id() AS xid')).rows[0].xid)
       expect((await reader.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('off')
     }
     finally {
@@ -69,7 +72,7 @@ describe('pooled PostgreSQL transaction access modes', () => {
       await expect(getPgExecutor(reader, { logger: false }).transaction(upgrade, { accessMode: 'read write' })).rejects.toThrow('read-only client')
       expect(upgrade).not.toHaveBeenCalled()
       const client = await checkoutPgClient(reader)
-      expect((await client.query('SELECT now() = statement_timestamp() AS autocommit')).rows[0].autocommit).toBe(true)
+      expect((await client.query('SELECT pg_current_xact_id() AS xid')).rows[0].xid).not.toEqual((await client.query('SELECT pg_current_xact_id() AS xid')).rows[0].xid)
       releasePgClient(reader, client)
     }
     finally {
@@ -263,10 +266,60 @@ describe('pooled PostgreSQL transaction access modes', () => {
       await getPluginPgExecutor(lazy.client, { logger: false }).transaction(async (tx) => {
         expect((await tx.execute<{ transaction_read_only: string }>(sql`SHOW transaction_read_only`)).rows[0]).toMatchObject({ transaction_read_only: 'on' })
       })
-      expect((await lazy.client.query('SELECT now() = statement_timestamp() AS autocommit')).rows[0].autocommit).toBe(true)
+      expect((await lazy.client.query('SELECT pg_current_xact_id() AS xid')).rows[0].xid).not.toEqual((await lazy.client.query('SELECT pg_current_xact_id() AS xid')).rows[0].xid)
     }
     finally {
       await lazy.close()
+    }
+  })
+})
+
+describe('standalone PostgreSQL driver', () => {
+  it('keeps quoted claims intact and clears role and timeout settings on rollback', async () => {
+    const pool = new Pool({ connectionString, max: 1 })
+    const headers = { capgkey: "x'; SET LOCAL ROLE postgres; --\\☃" }
+    try {
+      const setup = consoleRoleSetupSql({ role: 'anon', headers })
+      await expect(withPgTransaction(pool, async (client) => {
+        const { rows } = await client.query(`SELECT current_user AS role, current_setting('request.headers')::json AS headers,
+          current_setting('statement_timeout') AS timeout, current_setting('row_security') AS rls`)
+        expect(rows[0]).toEqual({ role: 'anon', headers, timeout: '10s', rls: 'on' })
+        throw new Error('abort test transaction')
+      }, { appendSql: setup })).rejects.toThrow('abort test transaction')
+      const { rows } = await pool.query(`SELECT current_user = session_user AS restored,
+        nullif(current_setting('request.headers', true), '') AS headers, current_setting('statement_timeout') AS timeout`)
+      expect(rows[0]).toEqual({ restored: true, headers: null, timeout: '0' })
+    }
+    finally {
+      await pool.end()
+    }
+  })
+
+  it('discards poisoned leases and rejects reuse of a released handle', async () => {
+    const pool = new Pool({ connectionString, max: 1 })
+    try {
+      const first = await pool.connect()
+      const pid = (await first.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      first.release(true)
+      await expect(first.query('SELECT 1')).rejects.toThrow('not active')
+      expect((await pool.query('SELECT pg_backend_pid() AS pid')).rows[0].pid).not.toBe(pid)
+    }
+    finally {
+      await pool.end()
+    }
+  })
+
+  it('delivers LISTEN messages and preserves Unicode across SQL script boundaries', async () => {
+    const messages: string[][] = []
+    const client = await localEventClient(connectionString, { notification: (channel, payload) => messages.push([channel, payload]) })
+    try {
+      await client.query('LISTEN capgo_driver_test')
+      await runSqlScript(client, `SELECT '€;☃'; SELECT pg_notify('capgo_driver_test', $$a;b☃$$);`)
+      await client.query('SELECT 1')
+      expect(messages).toEqual([['capgo_driver_test', 'a;b☃']])
+    }
+    finally {
+      await client.end()
     }
   })
 })

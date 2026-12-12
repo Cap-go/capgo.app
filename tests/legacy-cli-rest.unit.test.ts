@@ -3,7 +3,7 @@ import type { LegacyRestInput } from '../supabase/functions/_backend/private/leg
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PostgrestClient } from '@supabase/postgrest-js'
-import { escapeLiteral } from 'pg'
+import { escapeLiteral } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/legacy_cli_manifest_warning/index.js'
 import { SNIPPETS } from '../scripts/snippet/catalog'

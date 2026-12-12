@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite'
 import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Context } from 'hono'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({

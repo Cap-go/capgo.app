@@ -14,7 +14,7 @@ import type { Database } from '../src/types/database.types'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createClient } from './sql-data-client'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   formatPublishedCliRpcCall,

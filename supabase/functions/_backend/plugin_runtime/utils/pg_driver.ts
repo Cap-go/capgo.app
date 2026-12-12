@@ -1,0 +1,197 @@
+import type { ConnectConfig, Connection, QueryResult } from 'drizzle-orm/postgres/client'
+import { EventEmitter } from 'node:events'
+import { connect, createPool } from 'drizzle-orm/postgres/client'
+
+export type { QueryResult }
+export type QueryResultRow = Record<string, any>
+
+export interface ClientConfig extends Pick<ConnectConfig, 'host' | 'port' | 'user' | 'password' | 'database' | 'ssl' | 'types' | 'options' | 'int8'> {
+  connectionString?: string
+  application_name?: string
+  connectionTimeoutMillis?: number
+  statement_timeout?: number
+}
+
+function settings(config: ClientConfig): ConnectConfig {
+  const { connectionString, application_name, connectionTimeoutMillis, statement_timeout, ...rest } = config
+  return {
+    url: connectionString,
+    applicationName: application_name,
+    connectTimeout: connectionTimeoutMillis,
+    statementTimeout: statement_timeout,
+    int8: 'string',
+    temporal: 'date',
+    // Hyperdrive multiplexes sessions. Never depend on named plans or replay
+    // an interrupted transaction. Workers also forbid runtime code generation.
+    prepare: false,
+    reconnect: false,
+    pipeline: true,
+    decode: 'interpreted',
+    encode: 'interpreted',
+    ...rest,
+  }
+}
+
+// Extended protocol accepts one statement per Parse. Only separate the fixed
+// transaction prologue and role suffix. Never split a literal containing claims.
+function setupStatements(text: string) {
+  const parts: string[] = []
+  let rest = text
+  const begin = /^BEGIN(?: ISOLATION LEVEL (?:SERIALIZABLE|REPEATABLE READ|READ COMMITTED))? READ (?:ONLY|WRITE); /.exec(rest)
+  if (begin) {
+    parts.push(begin[0].slice(0, -2))
+    rest = rest.slice(begin[0].length)
+    for (;;) {
+      const timeout = /^SET LOCAL (?:statement_timeout|idle_in_transaction_session_timeout) = (?:\d+|'\d+(?:ms|s)'); /.exec(rest)
+      if (!timeout)
+        break
+      parts.push(timeout[0].slice(0, -2))
+      rest = rest.slice(timeout[0].length)
+    }
+  }
+  const role = /;\nSET LOCAL ROLE (anon|authenticated);\nSET LOCAL row_security = on$/.exec(rest)
+  if (role)
+    parts.push(rest.slice(0, role.index), `SET LOCAL ROLE ${role[1]}`, 'SET LOCAL row_security = on')
+  else
+    parts.push(rest)
+  return parts
+}
+
+export class Client extends EventEmitter {
+  protected connection?: Connection
+  private config: ClientConfig
+  private pending = 0
+  private ended = false
+
+  constructor(config: ClientConfig = {}, connection?: Connection) {
+    super()
+    this.config = config
+    this.connection = connection
+  }
+
+  escapeIdentifier = escapeIdentifier
+
+  async connect() {
+    if (this.connection || this.ended)
+      throw new Error('Cannot reconnect a PostgreSQL client')
+    const connection = await connect(settings(this.config))
+    if (this.ended)
+      return connection.end()
+    this.connection = connection
+  }
+
+  get readyForQuery() {
+    return this.connection?.state === 'ready' && !this.pending
+  }
+
+  getTransactionStatus() {
+    return this.connection?.txStatus ?? null
+  }
+
+  async query<R = any>(text: string, values: readonly unknown[] = []): Promise<QueryResult<R>> {
+    const connection = this.connection
+    if (!connection || this.ended)
+      throw new Error('PostgreSQL connection is not active')
+    this.pending++
+    try {
+      if (!values.length && (text.startsWith('BEGIN ') || /^SELECT\n    pg_catalog\.set_config\(/.test(text)) && text.includes(';')) {
+        const results = await Promise.allSettled(setupStatements(text).map(sql => connection.query(sql, [], { mode: 'object' })))
+        for (const result of results) {
+          if (result.status === 'rejected')
+            throw result.reason
+        }
+        return (results.at(-1) as PromiseFulfilledResult<QueryResult<R>>).value
+      }
+      return await connection.query(text, values, { mode: 'object' }) as QueryResult<R>
+    }
+    catch (error) {
+      if (connection.state === 'closed' && this.listenerCount('error'))
+        this.emit('error', error)
+      throw error
+    }
+    finally {
+      this.pending--
+    }
+  }
+
+  async end() {
+    this.ended = true
+    await this.connection?.end()
+    this.emit('end')
+  }
+}
+
+export class PoolClient extends Client {
+  release(error?: Error | boolean) {
+    if (!this.connection)
+      return
+    const connection = this.connection
+    this.connection = undefined
+    this.emit('release', connection, error)
+  }
+}
+
+interface PoolOptions extends ClientConfig {
+  max?: number
+  idleTimeoutMillis?: number
+  maxLifetimeSeconds?: number
+}
+
+export class Pool extends EventEmitter {
+  private pool: ReturnType<typeof createPool>
+  private expiry = new WeakMap<Connection, number>()
+  private lifetime: number
+
+  constructor({ max, idleTimeoutMillis, maxLifetimeSeconds, ...config }: PoolOptions = {}) {
+    super()
+    this.lifetime = (maxLifetimeSeconds ?? 0) * 1000
+    this.pool = createPool({ ...settings(config), max, idleTimeoutMillis, acquireTimeoutMillis: config.connectionTimeoutMillis })
+  }
+
+  async connect() {
+    const connection = await this.pool.acquire()
+    if (this.lifetime && !this.expiry.has(connection))
+      this.expiry.set(connection, Date.now() + this.lifetime)
+    const client = new PoolClient({}, connection)
+    client.once('release', (conn: Connection, error?: Error | boolean) => {
+      this.emit('release', error, client)
+      if (error || Date.now() >= (this.expiry.get(conn) ?? Infinity)) {
+        void conn.end().catch(err => this.emit('error', err))
+        this.emit('remove', client)
+      }
+      this.pool.release(conn)
+    })
+    this.emit('connect', client)
+    this.emit('acquire', client)
+    return client
+  }
+
+  async query<R = any>(text: string, values?: readonly unknown[]) {
+    const client = await this.connect()
+    try {
+      return await client.query<R>(text, values)
+    }
+    finally {
+      client.release()
+    }
+  }
+
+  get totalCount() {
+    return this.pool.size
+  }
+
+  end() {
+    return this.pool.end()
+  }
+}
+
+export function escapeLiteral(value: string): string {
+  if (value.includes('\0'))
+    throw new Error('Postgres literal cannot contain NUL')
+  const quoted = `'${value.replaceAll('\'', '\'\'').replaceAll('\\', '\\\\')}'`
+  return value.includes('\\') ? ` E${quoted}` : quoted
+}
+
+export function escapeIdentifier(value: string) {
+  return `"${value.replaceAll('"', '""')}"`
+}

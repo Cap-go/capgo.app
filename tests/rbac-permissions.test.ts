@@ -1,11 +1,11 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 /**
  * RBAC Permission System Tests
  *
  * Tests the RBAC permission functions and role binding enforcement.
  */
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { ORG_ID, POSTGRES_URL, USER_ID, USER_ID_2, USER_PASSWORD_HASH } from './test-utils'
 

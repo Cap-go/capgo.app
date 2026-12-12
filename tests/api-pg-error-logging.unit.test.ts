@@ -14,8 +14,8 @@ const { cloudlogErrMock, poolOnMock, PoolMock } = vi.hoisted(() => {
   }
 })
 
-vi.mock('pg', async (importOriginal) => ({
-  ...await importOriginal<typeof import('pg')>(),
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')>(),
   Pool: PoolMock,
 }))
 

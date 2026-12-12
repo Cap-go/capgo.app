@@ -1,6 +1,6 @@
 // Direct Postgres access for admin scripts that used to go through PostgREST.
 import { readFileSync } from 'node:fs'
-import pg from 'pg'
+import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const DB_URL_ENV_KEYS = ['MAIN_SUPABASE_DB_URL', 'DATABASE_URL', 'SUPABASE_DB_URL', 'SUPABASE_DB_DIRECT_URL'] as const
 
@@ -18,15 +18,11 @@ function toIsoTimestamp(value: string) {
 }
 
 const postgrestLikeTypes = {
-  getTypeParser: ((oid: number, format?: 'text' | 'binary') => {
-    if (oid === INT8_OID || oid === NUMERIC_OID)
-      return (value: string) => Number(value)
-    if (oid === DATE_OID)
-      return (value: string) => value
-    if (oid === TIMESTAMP_OID || oid === TIMESTAMPTZ_OID)
-      return toIsoTimestamp
-    return pg.types.getTypeParser(oid, format)
-  }) as typeof pg.types.getTypeParser,
+  [INT8_OID]: (value: Buffer) => Number(value.toString()),
+  [NUMERIC_OID]: (value: Buffer) => Number(value.toString()),
+  [DATE_OID]: (value: Buffer) => value.toString(),
+  [TIMESTAMP_OID]: (value: Buffer) => toIsoTimestamp(value.toString()),
+  [TIMESTAMPTZ_OID]: (value: Buffer) => toIsoTimestamp(value.toString()),
 }
 
 export function getDatabaseUrl(env: Record<string, string | undefined>): string {
@@ -60,8 +56,7 @@ export async function connectScriptDb(databaseUrl: string): Promise<pg.Client> {
   return client
 }
 
-// For scripts that run queries concurrently: pg deprecates overlapping queries
-// on one client, a pool gives each its own connection.
+// Give concurrent script operations independent connections.
 export async function connectScriptDbPool(databaseUrl: string, max = 8): Promise<pg.Pool> {
   const pool = new pg.Pool({ ...scriptDbConfig(databaseUrl), max })
   // Fail on a bad URL or credentials now, like connectScriptDb does.

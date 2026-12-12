@@ -1,6 +1,5 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-// @ts-types="npm:@types/pg"
 import type { BillingPlanBentoState } from './billing_bento_tags.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import type { RlsPrincipal } from './pg_rls.ts'

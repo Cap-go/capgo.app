@@ -1,7 +1,8 @@
-import type { PoolClient } from 'pg'
+import { runSqlScript } from '../scripts/run-sql-script.ts'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { Client, Pool } from 'pg'
+import { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, describe, expect, it } from 'vitest'
 import { POSTGRES_URL } from './test-utils.ts'
 
@@ -47,10 +48,10 @@ describe('bundle-list index migration preflight', () => {
     await withIndexFixture(async (client, schema, sql) => {
       await client.query('BEGIN')
       expect(await indexState(client, schema)).toBeUndefined()
-      await client.query(sql)
+      await runSqlScript(client, sql)
       const created = await indexState(client, schema)
       expect(created).toMatchObject({ indisvalid: true, indisready: true })
-      await client.query(sql)
+      await runSqlScript(client, sql)
       expect(await indexState(client, schema)).toEqual(created)
     })
   })
@@ -61,7 +62,7 @@ describe('bundle-list index migration preflight', () => {
       const prebuilt = await indexState(client, schema)
       expect(prebuilt).toMatchObject({ indisvalid: true, indisready: true })
       await client.query('BEGIN')
-      await client.query(sql)
+      await runSqlScript(client, sql)
       expect(await indexState(client, schema)).toEqual(prebuilt)
     })
   })
@@ -80,7 +81,7 @@ describe('bundle-list index migration preflight', () => {
       expect(original.rows).toHaveLength(1)
       expect(await indexState(client, schema)).toBeUndefined()
       await client.query('BEGIN')
-      await expect(client.query(sql)).rejects.toMatchObject({
+      await expect(runSqlScript(client, sql)).rejects.toMatchObject({
         code: 'P0001',
         message: `${indexName} exists but is not an index; inspect it before retrying`,
       })
@@ -88,7 +89,7 @@ describe('bundle-list index migration preflight', () => {
       expect((await client.query(stateQuery, stateParams)).rows).toEqual(original.rows)
       await client.query(`DROP ${kind.toUpperCase()} ${schema}.${indexName}`)
       await client.query('BEGIN')
-      await client.query(sql)
+      await runSqlScript(client, sql)
       expect(await indexState(client, schema)).toMatchObject({ indisvalid: true, indisready: true })
     })
   })
@@ -111,7 +112,7 @@ describe('bundle-list index migration preflight', () => {
       const mismatched = await indexState(client, schema)
       expect(mismatched).toMatchObject({ indisvalid: true, indisready: true })
       await client.query('BEGIN')
-      await expect(client.query(sql)).rejects.toMatchObject({
+      await expect(runSqlScript(client, sql)).rejects.toMatchObject({
         code: 'P0001',
         message: `${indexName} exists with an unexpected definition; inspect it before retrying`,
       })
@@ -119,7 +120,7 @@ describe('bundle-list index migration preflight', () => {
       expect(await indexState(client, schema)).toEqual(mismatched)
       await client.query(`DROP INDEX CONCURRENTLY ${schema}.${indexName}`)
       await client.query('BEGIN')
-      await client.query(sql)
+      await runSqlScript(client, sql)
       expect(await indexState(client, schema)).toMatchObject({ indisvalid: true, indisready: true })
     })
   })
@@ -155,7 +156,7 @@ describe('bundle-list index migration preflight', () => {
         const createStart = sql.indexOf('\nCREATE INDEX IF NOT EXISTS ')
         expect(createStart).toBeGreaterThan(0)
         await client.query('BEGIN')
-        await client.query(sql.slice(0, createStart))
+        await runSqlScript(client, sql.slice(0, createStart))
         const build = builder.query(create(schema))
         if (expectedError)
           await expect(build).rejects.toMatchObject({ code: expectedError })
@@ -171,11 +172,11 @@ describe('bundle-list index migration preflight', () => {
         const original = (await client.query(stateQuery, stateParams)).rows
         expect(original).toHaveLength(1)
         if (accepted) {
-          await client.query(sql.slice(createStart))
+          await runSqlScript(client, sql.slice(createStart))
           expect(await indexState(client, schema)).toMatchObject({ indisvalid: true, indisready: true })
         }
         else {
-          await expect(client.query(sql.slice(createStart))).rejects.toMatchObject({
+          await expect(runSqlScript(client, sql.slice(createStart))).rejects.toMatchObject({
             code: 'P0001',
             message: `${indexName} failed post-build validation; inspect it before retrying`,
           })
@@ -197,7 +198,7 @@ describe('bundle-list index migration preflight', () => {
       const invalid = await indexState(client, schema)
       expect(invalid).toMatchObject({ indisvalid: false })
       await client.query('BEGIN')
-      await expect(client.query(sql)).rejects.toMatchObject({
+      await expect(runSqlScript(client, sql)).rejects.toMatchObject({
         code: 'P0001',
         message: `${indexName} exists but is invalid or not ready; drop it concurrently and retry`,
       })
@@ -205,7 +206,7 @@ describe('bundle-list index migration preflight', () => {
       expect(await indexState(client, schema)).toEqual(invalid)
       await client.query(`DROP INDEX CONCURRENTLY ${schema}.${indexName}`)
       await client.query('BEGIN')
-      await client.query(sql)
+      await runSqlScript(client, sql)
       expect(await indexState(client, schema)).toMatchObject({ indisvalid: true, indisready: true })
     })
   })

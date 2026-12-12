@@ -1,3 +1,4 @@
+import { runSqlScript } from '../scripts/run-sql-script.ts'
 import type { Context } from 'hono'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -7,7 +8,7 @@ import { join } from 'node:path'
 import { env } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { pgExecutor } from '../supabase/functions/_backend/plugin_runtime/utils/pg_executor.ts'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { INITIAL_MANIFEST_REQUEUE_CURSOR, requeueDeletedManifestBatch } from '../scripts/reclaim_deleted_version_manifests.ts'
 
@@ -82,7 +83,7 @@ async function state(id: number) {
 
 beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${dbName}`)
-  await pool.query(`CREATE TABLE public.apps (app_id text PRIMARY KEY, manifest_bundle_count bigint NOT NULL DEFAULT 0, updated_at timestamptz);
+  await runSqlScript(pool, `CREATE TABLE public.apps (app_id text PRIMARY KEY, manifest_bundle_count bigint NOT NULL DEFAULT 0, updated_at timestamptz);
     CREATE TYPE public.manifest_entry AS (file_name character varying, s3_path character varying, file_hash character varying);
     CREATE TABLE public.app_versions (id bigint PRIMARY KEY, app_id text REFERENCES public.apps, deleted boolean DEFAULT false, storage_provider text NOT NULL DEFAULT 'r2-direct', created_at timestamptz DEFAULT now(),
       deleted_at timestamptz, manifest_count bigint NOT NULL DEFAULT 0, manifest public.manifest_entry[], updated_at timestamptz);
@@ -102,11 +103,11 @@ beforeAll(async () => {
       file_ids bigint[] NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
     CREATE TABLE public.manifest_trash_restore_pending (app_version_id bigint REFERENCES public.app_versions ON DELETE CASCADE,
       s3_path text, created_at timestamptz DEFAULT now(), PRIMARY KEY (app_version_id, s3_path));`)
-  await pool.query(`INSERT INTO public.apps (app_id) VALUES ('com.test.legacy.restore');
+  await runSqlScript(pool, `INSERT INTO public.apps (app_id) VALUES ('com.test.legacy.restore');
     INSERT INTO public.app_versions (id, app_id) VALUES (999, 'com.test.legacy.restore');
     INSERT INTO public.manifest_trash_restore_pending (app_version_id, s3_path) VALUES (999, 'delta/legacy');`)
   // Apply the actual migration to existing recovery state as well as fresh schemas.
-  await pool.query(await readFile(new URL('../supabase/migrations/20261014101115_retain_manifest_delta_objects.sql', import.meta.url), 'utf8'))
+  await runSqlScript(pool, await readFile(new URL('../supabase/migrations/20261014101115_retain_manifest_delta_objects.sql', import.meta.url), 'utf8'))
   // Real delta storage key helpers (step 1 of the delta storage migration).
   const deltaStorage = await readFile(new URL('../supabase/migrations/20261027220500_delta_storage_backfill.sql', import.meta.url), 'utf8')
   for (const name of ['delta_entry_key', 'delta_canonical_path', 'delta_path_key']) {
@@ -236,12 +237,12 @@ describe('manifest deletion Postgres effects', () => {
     await pool.query('INSERT INTO public.app_versions (id, app_id) SELECT i, $1 FROM generate_series(1,10001) i', [appId])
     await pool.query('DROP INDEX public.idx_app_versions_deleted_manifest_pending')
     try {
-      await expect(pool.query(migration)).rejects.toThrow('Prebuild the index')
+      await expect(runSqlScript(pool, migration)).rejects.toThrow('Prebuild the index')
     }
     finally {
-      await pool.query(await readFile(new URL('../scripts/ops/deleted_manifest_retry_index.sql', import.meta.url), 'utf8'))
+      await runSqlScript(pool, await readFile(new URL('../scripts/ops/deleted_manifest_retry_index.sql', import.meta.url), 'utf8'))
     }
-    await pool.query(migration)
+    await runSqlScript(pool, migration)
   })
 
   it('resumes legacy requeue across bounded timestamp/id pages, microseconds and null dates without changing app counters', async () => {

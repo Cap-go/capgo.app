@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { JWTClaims } from '../utils/hono.ts'
 import type { PgQueryClient } from '../utils/pg.ts'
 import type { ConsoleQueryRequest, ConsoleQueryResult, QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from './console_query_sql.ts'
-import { escapeLiteral } from 'pg'
+import { escapeLiteral } from '../plugin_runtime/utils/pg_driver.ts'
 import { CONSOLE_RPCS } from '../utils/console_query_allowlist.ts'
 import { LEGACY_CLI_REST_RPCS } from '../utils/legacy_cli_rest_allowlist.ts'
 import { cloudlogErr } from '../utils/logging.ts'
@@ -234,7 +234,7 @@ export function finishConsoleQuery(result: ConsoleQueryResult): ConsoleQueryResu
   return result
 }
 
-// Claims are escaped literals in one simple query with BEGIN. A parameterized
+// Claims are escaped literals in the same pipeline as BEGIN. A parameterized
 // multi-statement query is rejected by Postgres. The role word is one of the
 // two fixed roles, never a value from the token.
 export function consoleRoleSetupSql(session: ConsoleQuerySession): string {

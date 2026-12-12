@@ -1,11 +1,12 @@
-import type { PoolClient } from 'pg'
+import { runSqlScript } from '../scripts/run-sql-script.ts'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 /**
  * Default API keys provisioned by createApiKey() must never hold more rights
  * than their owner in any organization or app.
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { CREATE_DEFAULT_API_KEYS_SQL } from '../supabase/functions/_backend/utils/default_apikeys.ts'
 import { ORG_ID, ORG_ID_2, POSTGRES_URL, USER_ID, USER_ID_2 } from './test-utils'
@@ -231,7 +232,7 @@ describe('default API keys are capped at the owner rights', () => {
     await query(`UPDATE public.apikeys SET name = 'renamed admin key' WHERE user_id = $1::uuid AND name = 'default org admin' AND NOT (id = ANY($2::bigint[]))`, [USER_ID_2, preexistingKeyIds])
     expect(await keyHasPermission(USER_ID_2, 'renamed admin key', 'org.update_user_roles', ORG_ID)).toBe(true)
 
-    await query(REMEDIATION_MIGRATION_SQL)
+    await runSqlScript(client, REMEDIATION_MIGRATION_SQL)
 
     expect(await keyBindings(USER_ID_2, ORG_ID)).toEqual([
       { name: 'renamed admin key', role_name: 'org_member', scope_type: 'org', org_id: ORG_ID, app_id: null },
@@ -265,7 +266,7 @@ describe('default API keys are capped at the owner rights', () => {
     expect(await keyHasPermission(USER_ID_2, 'default org admin', 'org.update_user_roles', policyOrgId)).toBe(true)
     await query('UPDATE public.orgs SET require_apikey_expiration = true WHERE id = $1::uuid', [policyOrgId])
 
-    await query(REMEDIATION_MIGRATION_SQL)
+    await runSqlScript(client, REMEDIATION_MIGRATION_SQL)
 
     expect(await keyHasPermission(USER_ID_2, 'default org admin', 'org.update_user_roles', policyOrgId)).toBe(false)
     expect((await keyBindings(USER_ID_2, policyOrgId)).filter(binding => binding.name === 'default org admin')).toEqual([])

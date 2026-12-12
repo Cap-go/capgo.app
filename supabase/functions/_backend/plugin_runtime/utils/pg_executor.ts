@@ -1,5 +1,5 @@
-import type { Client, PoolClient, QueryResult, QueryResultRow } from 'pg'
-import { Pool } from 'pg'
+import type { Client, PoolClient, QueryResult, QueryResultRow } from './pg_driver.ts'
+import { Pool } from './pg_driver.ts'
 import type { SQL } from './pg_sql.ts'
 import { compileSql } from './pg_sql.ts'
 import { getPgAccessMode, inheritPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } from './pg_transaction_mode.ts'

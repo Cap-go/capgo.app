@@ -7,7 +7,7 @@ import { getCachedAppOwner } from '../supabase/functions/_backend/plugin_runtime
 /** SQL text each query reached the driver with (pg is mocked below). */
 const sentQueries = vi.hoisted(() => [] as string[])
 
-vi.mock('pg', () => {
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', () => {
   class FakePool {
     on() {}
     async query(config: string | { text: string }) {

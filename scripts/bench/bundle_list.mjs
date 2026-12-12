@@ -1,8 +1,9 @@
+import { runSqlScript } from '../run-sql-script.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import os from 'node:os'
-import pg from 'pg'
+import * as pg from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { USER_ID, USER_ID_2 } from '../../tests/test-utils.ts'
 
 // Local seeded Supabase only. Copied tables retain the live indexes and read
@@ -112,7 +113,8 @@ try {
   results.environment = { loadAverage: os.loadavg(), cpus: os.cpus().length }
   results.version = (await query('SHOW server_version')).rows[0].server_version
   // Match the production work_mem budget; both sides use identical settings.
-  await query("SET work_mem = '16MB'; SET statement_timeout = '120s'")
+  await query("SET work_mem = '16MB'")
+  await query("SET statement_timeout = '120s'")
   results.settings = (await query("SELECT name,setting,unit FROM pg_settings WHERE name IN ('jit','shared_buffers','work_mem','random_page_cost','effective_cache_size')")).rows
   await query('BEGIN')
   for (const [app, orgId, user] of [[appId, org, USER_ID], [deniedApp, deniedOrg, USER_ID_2]]) {
@@ -149,7 +151,7 @@ try {
     FROM generate_series(1,300000) g`, [appId, deniedApp, org, deniedOrg, USER_ID])
   await query(`INSERT INTO ${schema}.after SELECT * FROM ${schema}.before`)
   const indexStarted = performance.now()
-  await query(migration.replaceAll('public.idx_app_versions_app_deleted_created_at', `${schema}.idx_app_versions_app_deleted_created_at`).replaceAll('ON public.app_versions', `ON ${schema}.after`))
+  await runSqlScript(client, migration.replaceAll('public.idx_app_versions_app_deleted_created_at', `${schema}.idx_app_versions_app_deleted_created_at`).replaceAll('ON public.app_versions', `ON ${schema}.after`))
   results.indexBuildMs = performance.now() - indexStarted
   for (const side of ['before', 'after']) {
     await query(`ANALYZE ${schema}.${side}`)
@@ -198,7 +200,8 @@ try {
       assert.deepEqual(ids(rows), identity === 'user' ? expectedIds(false) : [])
       results.plans[`${mode}:access`][identity] = plan
     }
-    await query('RESET ROLE; DEALLOCATE ALL')
+    await query('RESET ROLE')
+    await query('DEALLOCATE ALL')
   }
 
   // Wait only for the local schema cache, outside all timed samples.

@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 import { ensureFile } from 'https://deno.land/std/fs/ensure_file.ts'
 import { S3Client } from 'https://deno.land/x/s3_lite_client@0.7.0/mod.ts'
-import pg from 'npm:pg@8'
+import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const databaseUrl = '***'
 const appToTransfer = 'com.demo.app'

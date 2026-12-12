@@ -1,4 +1,4 @@
-import { escapeLiteral } from 'pg'
+import { escapeLiteral } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it } from 'vitest'
 import { catalogFromPayload, consoleRoleSetupSql } from '../supabase/functions/_backend/private/console_query_run.ts'
 import { transactionBeginSql, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'

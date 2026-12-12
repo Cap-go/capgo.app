@@ -1,3 +1,4 @@
+import { escapeLiteral as quotePgLiteral } from '../plugin_runtime/utils/pg_driver.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, JWTClaims } from './hono.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
@@ -102,7 +103,7 @@ export async function setRequestApikeyHeader(client: QueryClient, apikey: string
 /**
  * Runs `text` (a SELECT, or INSERT/UPDATE/DELETE ... RETURNING) and returns each row as Postgres
  * serializes it to JSON (`to_json`, column order kept), which is what PostgREST returns: bigint as number, timestamptz as
- * `2024-01-01T00:00:00+00:00`, json columns as objects. Raw node-postgres rows instead carry
+ * `2024-01-01T00:00:00+00:00`, json columns as objects. Raw driver rows instead carry
  * Date objects and bigint strings, so use this whenever rows reach a response, webhook payload,
  * or other JSON a supabase-js caller used to receive.
  */
@@ -120,21 +121,15 @@ export async function queryJsonOne<T>(client: QueryClient, text: string, values:
 }
 
 /**
- * Quotes `value` as a Postgres string literal, like node-postgres `escapeLiteral`: quotes and
+ * Quotes `value` as a Postgres string literal, using the driver helper: quotes and
  * backslashes are doubled, and an `E` prefix is added when a backslash is present so the literal
- * means the same with any `standard_conforming_strings`. NUL is rejected because the simple query
- * protocol would cut the statement there and Postgres text cannot hold it anyway.
+ * means the same with any `standard_conforming_strings`. PostgreSQL text cannot contain NUL.
  */
-export function quotePgLiteral(value: string): string {
-  if (value.includes('\0'))
-    throw new Error('Postgres literal cannot contain NUL')
-  const quoted = `'${value.replaceAll('\'', '\'\'').replaceAll('\\', '\\\\')}'`
-  return value.includes('\\') ? ` E${quoted}` : quoted
-}
+export { quotePgLiteral }
 
 /**
  * `applyRlsContext` as literal SQL, so it can ride on the BEGIN round trip of `withPgTransaction`
- * (simple query protocol, no bind parameters). Every value is quoted with `quotePgLiteral`.
+ * (pipelined setup, no bind parameters). Every value is quoted with `quotePgLiteral`.
  */
 export function rlsContextSql(principal: RlsPrincipal): string {
   const settings = rlsContextSettings(principal)

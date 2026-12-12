@@ -9,7 +9,7 @@
  * queue: the KV state then holds what the test wrote, as it would a few
  * seconds after the write in production.
  */
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, expect } from 'vitest'
 import { API_SECRET, CLOUDFLARE_API_URL, CLOUDFLARE_PLUGIN_URL, POSTGRES_URL } from './test-utils.ts'
 
