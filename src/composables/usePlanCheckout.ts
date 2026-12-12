@@ -1,3 +1,4 @@
+import type { useDialogV2Store } from '~/stores/dialogv2'
 import { computed, ref } from 'vue'
 
 // The confirmation dialog is shared by all plan cards. Only one selection may
@@ -19,4 +20,37 @@ export function usePlanCheckout(hasCardForm: () => boolean) {
   }
 
   return { checkoutIndex, checkoutBusy, runCheckout }
+}
+
+// Dismissal belongs to the shared dialog, which another action can replace.
+// Only this quote's own primary button grants consent to schedule a charge.
+export async function confirmTrialQuote(
+  dialog: ReturnType<typeof useDialogV2Store>,
+  labels: { title: string, description: string, cancel: string, confirm: string },
+  signal: AbortSignal,
+) {
+  if (signal.aborted)
+    return false
+  const id = crypto.randomUUID()
+  dialog.openDialog({
+    id,
+    title: labels.title,
+    description: labels.description,
+    buttons: [
+      { text: labels.cancel, role: 'cancel' },
+      { text: labels.confirm, role: 'primary', id },
+    ],
+  })
+  const dismiss = () => {
+    if (dialog.dialogOptions.id === id)
+      void dialog.closeDialog()
+  }
+  signal.addEventListener('abort', dismiss, { once: true })
+  try {
+    const canceled = await dialog.onDialogDismiss()
+    return !signal.aborted && !canceled && dialog.dialogOptions.id === id && dialog.lastButtonRole === id
+  }
+  finally {
+    signal.removeEventListener('abort', dismiss)
+  }
 }

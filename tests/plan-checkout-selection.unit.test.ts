@@ -1,6 +1,8 @@
+import { createPinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import { usePlanCheckout } from '../src/composables/usePlanCheckout'
+import { confirmTrialQuote, usePlanCheckout } from '../src/composables/usePlanCheckout'
+import { useDialogV2Store } from '../src/stores/dialogv2'
 
 it('accepts only the first selection through lookup and confirmation', async () => {
   const { checkoutBusy, checkoutIndex, runCheckout } = usePlanCheckout(() => false)
@@ -38,4 +40,19 @@ it('blocks other plans during card setup and unlocks after a failed confirmation
   expect(otherPlan).not.toHaveBeenCalled()
   await runCheckout(1, otherPlan)
   expect(otherPlan).toHaveBeenCalledOnce()
+})
+
+it.each(['confirm', 'cancel', 'replace', 'switch', 'dismiss'])('requires the trial quote button for consent (%s)', async (action) => {
+  const dialog = useDialogV2Store(createPinia())
+  const scope = new AbortController()
+  const result = confirmTrialQuote(dialog, { title: 'Trial', description: 'Solo', cancel: 'Cancel', confirm: 'Start' }, scope.signal)
+  if (action === 'replace')
+    dialog.openDialog({ buttons: [{ text: 'OK', role: 'primary' }] })
+  if (action === 'switch')
+    scope.abort()
+  else if (action === 'dismiss')
+    await dialog.closeDialog()
+  else
+    await dialog.closeDialog(dialog.dialogOptions.buttons!.find(button => button.role === (action === 'cancel' ? 'cancel' : 'primary')))
+  expect(await result).toBe(action === 'confirm')
 })

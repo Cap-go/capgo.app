@@ -2,7 +2,7 @@
 import type { Plan } from '~/services/console'
 import type { CreditPricingStep } from '~/services/creditPricing'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watch, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -16,7 +16,7 @@ import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { invalidateBillingPaidAtCache, useBillingPaidAt } from '~/composables/useBillingPaidAt'
-import { usePlanCheckout } from '~/composables/usePlanCheckout'
+import { confirmTrialQuote, usePlanCheckout } from '~/composables/usePlanCheckout'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
@@ -447,10 +447,14 @@ async function showActivatedTrial(orgId: string, plan: string, startsAt: string)
   }
 }
 
+let trialScope = new AbortController()
+onBeforeUnmount(() => trialScope.abort())
+
 async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.value>) {
   const { orgId, productId, interval, currency, standardPrice } = target
+  const { signal } = trialScope
   const state = await getTrialPlan(orgId, currency, standardPrice)
-  if (currentOrganization.value?.gid !== orgId)
+  if (signal.aborted || currentOrganization.value?.gid !== orgId)
     return
   const requiresCard = requireTrialEligibility(state)
   if (state.plan?.scheduled)
@@ -461,19 +465,17 @@ async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.val
     throw new Error('Trial quote unavailable')
 
   // Card country can change regional pricing. Confirm the final quote before scheduling.
-  dialogStore.openDialog({
+  const confirmed = await confirmTrialQuote(dialogStore, {
     title: t('trial-card-modal-title', { plan: option.planName }),
     description: t('trial-card-modal-desc', {
       plan: option.planName,
       price: formatStripeAmount(amount, currency),
       period: t(interval === 'year' ? 'trial-card-period-year' : 'trial-card-period-month'),
     }),
-    buttons: [
-      { text: t('cancel'), role: 'cancel' },
-      { text: t('trial-card-start-cta'), role: 'primary' },
-    ],
-  })
-  if (await dialogStore.onDialogDismiss() || currentOrganization.value?.gid !== orgId)
+    cancel: t('cancel'),
+    confirm: t('trial-card-start-cta'),
+  }, signal)
+  if (!confirmed || signal.aborted || currentOrganization.value?.gid !== orgId)
     return
   const result = await startTrialWithCard(orgId, productId, interval, { currency, amount, standardPrice })
   await showActivatedTrial(orgId, result.plan.planName, result.trialEndsAt)
@@ -670,6 +672,8 @@ function startPlanCheckoutFromQuery() {
 }
 
 watch(billingOrgId, () => {
+  trialScope.abort()
+  trialScope = new AbortController()
   pendingPlanCheckout.value = null
   trialCardCheckout.value = null
 }, { flush: 'sync' })
