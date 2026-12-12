@@ -1,0 +1,774 @@
+// @vitest-environment happy-dom
+import type { App } from 'vue'
+import { createPinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
+import { createI18n } from 'vue-i18n'
+import messages from '../messages/en.json'
+
+const routeState = reactive({
+  name: '/email-preferences',
+  path: '/email-preferences',
+  params: {} as Record<string, string>,
+  query: {} as Record<string, string>,
+})
+
+const orgState = reactive<{
+  organizations: Array<{ gid: string, name: string, role: string, subscription_start?: string }>
+  currentOrganization: { gid: string, subscription_start?: string } | null
+}>({
+  organizations: [
+    { gid: 'org-1', name: 'Org One', role: 'org_admin', subscription_start: '2026-01-01T00:00:00.000Z' },
+    { gid: 'org-2', name: 'Org Two', role: 'org_admin', subscription_start: '2026-01-01T00:00:00.000Z' },
+  ],
+  currentOrganization: { gid: 'org-1', subscription_start: '2026-01-01T00:00:00.000Z' },
+})
+
+const mocks = vi.hoisted(() => ({
+  from: vi.fn(),
+  rpc: vi.fn(),
+  getSession: vi.fn(async () => ({ data: { session: { access_token: 'tok-1' } }, error: null })),
+  invokeCapgoApi: vi.fn(),
+  sendEvent: vi.fn(() => Promise.resolve()),
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+  fetchAllRows: vi.fn(),
+  captchaKey: 'turnstile-site-key',
+}))
+
+vi.mock('vue-router', () => ({
+  useRoute: () => routeState,
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  RouterLink: defineComponent({
+    name: 'RouterLink',
+    props: { to: { type: [String, Object], required: true } },
+    setup(_props, { slots }) {
+      return () => h('a', {}, slots.default?.())
+    },
+  }),
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: {
+    error: mocks.toastError,
+    success: mocks.toastSuccess,
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
+}))
+
+vi.mock('~/services/console', () => ({
+  getConsoleApiHost: () => 'https://api.example.test',
+  useConsole: () => ({
+    from: mocks.from,
+    rpc: mocks.rpc,
+    auth: {
+      getSession: mocks.getSession,
+    },
+  }),
+}))
+
+vi.mock('~/services/capgoApi', () => ({
+  invokeCapgoApi: mocks.invokeCapgoApi,
+}))
+
+vi.mock('~/services/runtimeConfig', () => ({
+  getRuntimeConfig: () => ({ captchaKey: mocks.captchaKey }),
+}))
+
+vi.mock('~/services/tracking', () => ({
+  sendEvent: mocks.sendEvent,
+}))
+
+vi.mock('~/stores/organization', () => ({
+  useOrganizationStore: () => orgState,
+  getRbacRoleI18nKey: (role: string) => role,
+}))
+
+vi.mock('~/services/buildCharts', async () => {
+  const actual = await vi.importActual<typeof import('../src/services/buildCharts')>('../src/services/buildCharts')
+  return {
+    ...actual,
+    fetchAllRows: mocks.fetchAllRows,
+  }
+})
+
+vi.mock('~/components/dashboard/BuildStatsCard.vue', () => ({
+  default: defineComponent({ name: 'BuildStatsCard', setup: () => () => h('div', { 'data-stub': 'build-stats' }) }),
+}))
+
+vi.mock('~/components/dashboard/BuildTimeCard.vue', () => ({
+  default: defineComponent({ name: 'BuildTimeCard', setup: () => () => h('div', { 'data-stub': 'build-time' }) }),
+}))
+
+vi.mock('~/components/VueTurnstile.vue', () => ({
+  default: defineComponent({
+    name: 'VueTurnstile',
+    props: { modelValue: { type: String, default: '' } },
+    emits: ['update:modelValue'],
+    setup(_props, { emit, expose }) {
+      expose({ reset: vi.fn() })
+      return () => h('button', {
+        'type': 'button',
+        'data-stub': 'turnstile',
+        'onClick': () => emit('update:modelValue', 'captcha-tok-1'),
+      })
+    },
+  }),
+}))
+
+vi.mock('~/components/Toggle.vue', () => ({
+  default: defineComponent({
+    name: 'Toggle',
+    props: { value: { type: Boolean, default: false } },
+    emits: ['update:value'],
+    setup(props, { emit }) {
+      return () => h('input', {
+        type: 'checkbox',
+        checked: props.value,
+        onChange: (event: Event) => emit('update:value', (event.target as HTMLInputElement).checked),
+      })
+    },
+  }),
+}))
+
+vi.mock('~/components/PageHeader.vue', () => ({
+  default: defineComponent({
+    name: 'PageHeader',
+    props: { title: { type: String, default: '' } },
+    setup(props, { slots }) {
+      return () => h('header', {}, [h('h1', props.title), slots.badges?.(), slots.actions?.()])
+    },
+  }),
+}))
+
+vi.mock('~/components/RefreshButton.vue', () => ({
+  default: defineComponent({
+    name: 'RefreshButton',
+    props: { loading: Boolean, disabled: Boolean },
+    emits: ['click'],
+    setup(props, { emit }) {
+      return () => h('button', { type: 'button', disabled: props.disabled, onClick: () => emit('click') }, 'Refresh')
+    },
+  }),
+}))
+
+vi.mock('~/components/Spinner.vue', () => ({
+  default: defineComponent({
+    name: 'Spinner',
+    setup: () => () => h('span', { 'data-test': 'spinner' }, 'loading'),
+  }),
+}))
+
+vi.mock('~/components/dashboard/PeriodDaySelector.vue', () => ({
+  default: defineComponent({
+    name: 'PeriodDaySelector',
+    setup: () => () => h('div', { 'data-stub': 'period-selector' }),
+  }),
+}))
+
+vi.mock('~/components/dashboard/BuildChartControls.vue', () => ({
+  default: defineComponent({
+    name: 'BuildChartControls',
+    setup: () => () => h('div', { 'data-stub': 'build-controls' }),
+  }),
+}))
+
+const { useDialogV2Store } = await import('../src/stores/dialogv2')
+const InviteTeammateModal = (await import('../src/components/dashboard/InviteTeammateModal.vue')).default
+const ChannelPermissionOverridesPanel = (await import('../src/components/permissions/ChannelPermissionOverridesPanel.vue')).default
+const SsoRoleMappingDialog = (await import('../src/components/organizations/SsoRoleMappingDialog.vue')).default
+const OrgNotificationStatsPanel = (await import('../src/components/dashboard/OrgNotificationStatsPanel.vue')).default
+const OrgNativeBuildStatsPanel = (await import('../src/components/dashboard/OrgNativeBuildStatsPanel.vue')).default
+const BuildLiveProgress = (await import('../src/components/dashboard/BuildLiveProgress.vue')).default
+const EmailPreferencesPage = (await import('../src/pages/email-preferences.vue')).default
+
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (reason?: unknown) => void
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const mountedApps: Array<{ app: App<Element>, container: HTMLElement }> = []
+
+function mountWithPlugins(component: any, props: Record<string, unknown> = {}) {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const teleportTarget = document.createElement('div')
+  teleportTarget.id = 'dialog-v2-content'
+  document.body.appendChild(teleportTarget)
+  const pinia = createPinia()
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: { en: messages },
+  })
+  const app = createApp(component, props)
+  app.use(pinia)
+  app.use(i18n)
+  const vm = app.mount(container) as any
+  mountedApps.push({ app, container })
+  return { app, vm, container, pinia, teleportTarget }
+}
+
+async function flushUi() {
+  await Promise.resolve()
+  await nextTick()
+  await Promise.resolve()
+  await nextTick()
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  routeState.query = {}
+  mocks.captchaKey = 'turnstile-site-key'
+  mocks.getSession.mockResolvedValue({ data: { session: { access_token: 'tok-1' } }, error: null })
+})
+
+afterEach(() => {
+  while (mountedApps.length > 0) {
+    const entry = mountedApps.pop()!
+    entry.app.unmount()
+    entry.container.remove()
+  }
+  document.querySelectorAll('#dialog-v2-content').forEach(el => el.remove())
+})
+
+describe('product rules round 8 frontend regressions', () => {
+  it('dialogv2 does not clobber a replacement dialog opened inside an async button handler', async () => {
+    const { pinia } = mountWithPlugins(defineComponent({ setup: () => () => h('div') }))
+    const dialogStore = useDialogV2Store(pinia)
+
+    dialogStore.openDialog({
+      id: 'step-1',
+      buttons: [
+        {
+          id: 'next',
+          text: 'Next',
+          preventClose: true,
+          handler: async () => {
+            dialogStore.openDialog({
+              id: 'step-2',
+              buttons: [{ id: 'send', text: 'Send', disabled: true }],
+            })
+          },
+        },
+      ],
+    })
+
+    const nextBtn = dialogStore.dialogOptions.buttons![0]
+    await dialogStore.closeDialog(nextBtn)
+
+    expect(dialogStore.showDialog).toBe(true)
+    expect(dialogStore.dialogOptions.id).toBe('step-2')
+    expect(dialogStore.dialogOptions.buttons?.[0]?.disabled).toBe(true)
+    expect(dialogStore.pendingDialogAction).toBe(false)
+  })
+
+  it('InviteTeammateModal ignores stale RPC completion after dialog dismiss and reports thrown errors', async () => {
+    const rpcDeferred = createDeferred<{ data: string | null, error: unknown }>()
+    mocks.rpc.mockReturnValueOnce(rpcDeferred.promise)
+
+    const { vm, pinia } = mountWithPlugins(InviteTeammateModal, { organizationId: 'org-1' })
+    const dialogStore = useDialogV2Store(pinia)
+
+    vm.openDialog()
+    await flushUi()
+
+    const emailInput = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput.value = 'teammate@example.com'
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    const submitPromise = dialogStore.closeDialog(nextBtn)
+    await flushUi()
+
+    // Dismiss dialog while RPC is still in flight
+    await dialogStore.closeDialog()
+    await flushUi()
+
+    // Stale NO_EMAIL arrives after dismiss: must NOT re-open Step 2
+    rpcDeferred.resolve({ data: 'NO_EMAIL', error: null })
+    await submitPromise
+    await flushUi()
+
+    expect(dialogStore.showDialog).toBe(false)
+
+    // Reopen and verify thrown RPC error triggers error toast and restores button
+    mocks.rpc.mockRejectedValueOnce(new Error('network down'))
+    vm.openDialog()
+    await flushUi()
+    const emailInput2 = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput2.value = 'teammate2@example.com'
+    emailInput2.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn2 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    await dialogStore.closeDialog(nextBtn2)
+    await flushUi()
+
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-inviting-user'])
+    const restoredBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    expect(restoredBtn?.disabled).toBe(false)
+
+    // Succeeding on one invite must clear isInviting so reopening for a second invite still sends
+    mocks.rpc
+      .mockResolvedValueOnce({ data: 'OK', error: null })
+      .mockResolvedValueOnce({ data: 'OK', error: null })
+    const nextBtn3 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    await dialogStore.closeDialog(nextBtn3)
+    await flushUi()
+    expect(dialogStore.showDialog).toBe(false)
+
+    vm.openDialog()
+    await flushUi()
+    const emailInput3 = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput3.value = 'teammate3@example.com'
+    emailInput3.dispatchEvent(new Event('input'))
+    await flushUi()
+    const nextBtn4 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    await dialogStore.closeDialog(nextBtn4)
+    await flushUi()
+
+    expect(mocks.rpc).toHaveBeenLastCalledWith('invite_user_to_org_rbac', {
+      email: 'teammate3@example.com',
+      org_id: 'org-1',
+      role_name: 'org_admin',
+    })
+  })
+
+  it('InviteTeammateModal keeps Send disabled after failed Step 2 submit and reconciles OK invites after dismissal', async () => {
+    const onSuccess = vi.fn()
+    const currentOrgId = ref('org-1')
+    const modalRef = ref<any>(null)
+    const Host = defineComponent({
+      setup: () => () => h(InviteTeammateModal, {
+        ref: modalRef,
+        organizationId: currentOrgId.value,
+        onSuccess,
+      }),
+    })
+
+    const { pinia } = mountWithPlugins(Host)
+    const dialogStore = useDialogV2Store(pinia)
+
+    // 1) Step 2 failed submit clears CAPTCHA token and must keep Send disabled even after closeDialog cleanup
+    mocks.rpc.mockResolvedValueOnce({ data: 'NO_EMAIL', error: null })
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: null, error: new Error('server failed') })
+
+    modalRef.value.openDialog()
+    await flushUi()
+
+    const emailInput = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput.value = 'newuser@example.com'
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    await dialogStore.closeDialog(nextBtn)
+    await flushUi()
+
+    const firstNameInput = document.querySelector('#invite-first-name') as HTMLInputElement
+    const lastNameInput = document.querySelector('#invite-last-name') as HTMLInputElement
+    firstNameInput.value = 'Jane'
+    firstNameInput.dispatchEvent(new Event('input'))
+    lastNameInput.value = 'Doe'
+    lastNameInput.dispatchEvent(new Event('input'))
+    const turnstileBtn = document.querySelector('[data-stub="turnstile"]') as HTMLButtonElement
+    turnstileBtn.click()
+    await flushUi()
+
+    const sendBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-full-send')
+    expect(sendBtn?.disabled).toBe(false)
+
+    await dialogStore.closeDialog(sendBtn)
+    const sendBtnAfterError = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-full-send')
+    expect(sendBtnAfterError?.disabled).toBe(true)
+    await flushUi()
+    expect(dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-full-send')?.disabled).toBe(true)
+
+    // 2) Dismissing while Step 1 RPC is in flight still reconciles an OK completion with the parent for the same org
+    await dialogStore.closeDialog()
+    await flushUi()
+
+    const okRpcDeferred = createDeferred<{ data: string | null, error: unknown }>()
+    mocks.rpc.mockReturnValueOnce(okRpcDeferred.promise)
+
+    modalRef.value.openDialog()
+    await flushUi()
+    const emailInput2 = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput2.value = 'late-ok@example.com'
+    emailInput2.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn2 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    const submitPromise = dialogStore.closeDialog(nextBtn2)
+    await flushUi()
+
+    await dialogStore.closeDialog()
+    await flushUi()
+
+    okRpcDeferred.resolve({ data: 'OK', error: null })
+    await submitPromise
+    await flushUi()
+
+    expect(dialogStore.showDialog).toBe(false)
+    expect(onSuccess).toHaveBeenCalledWith({
+      email: 'late-ok@example.com',
+      firstName: '',
+      lastName: '',
+    })
+    expect(mocks.sendEvent).toHaveBeenCalledWith(expect.objectContaining({ org_id: 'org-1' }))
+
+    // 3) Switching org before late OK completes does not emit into the new org's list
+    onSuccess.mockClear()
+    const orgSwitchRpcDeferred = createDeferred<{ data: string | null, error: unknown }>()
+    mocks.rpc.mockReturnValueOnce(orgSwitchRpcDeferred.promise)
+
+    modalRef.value.openDialog()
+    await flushUi()
+    const emailInput3 = document.querySelector('#invite-email') as HTMLInputElement
+    emailInput3.value = 'other-org@example.com'
+    emailInput3.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const nextBtn3 = dialogStore.dialogOptions.buttons?.find(btn => btn.id === 'invite-email-next')
+    const submitPromise2 = dialogStore.closeDialog(nextBtn3)
+    await flushUi()
+    await dialogStore.closeDialog()
+    currentOrgId.value = 'org-2'
+    await flushUi()
+
+    orgSwitchRpcDeferred.resolve({ data: 'OK', error: null })
+    await submitPromise2
+    await flushUi()
+
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(mocks.sendEvent).toHaveBeenLastCalledWith(expect.objectContaining({ org_id: 'org-1' }))
+  })
+
+  it('ChannelPermissionOverridesPanel shows retryable error instead of empty state and isolates concurrent rollback per key', async () => {
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'channels') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => Promise.resolve({ data: null, error: new Error('db unavailable') }),
+            }),
+          }),
+        }
+      }
+      throw new Error(`unexpected table ${table}`)
+    })
+
+    const { container } = mountWithPlugins(ChannelPermissionOverridesPanel, {
+      appId: 'com.example.app',
+      principalType: 'user',
+      principalId: 'user-1',
+      principalName: 'Alex',
+      roleName: 'app_reader',
+    })
+    await flushUi()
+
+    expect(container.querySelector('[data-test="channel-permissions-error"]')).not.toBeNull()
+    expect(container.querySelector('[data-test="channel-permissions-empty"]')).toBeNull()
+
+    // Now return 2 channels and verify per-key rollback does not clobber a concurrent successful save
+    const saveADeferred = createDeferred<{ error: unknown }>()
+    const saveBDeferred = createDeferred<{ error: unknown }>()
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'channels') {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => Promise.resolve({
+                data: [
+                  { id: 1, name: 'Production' },
+                  { id: 2, name: 'Staging' },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        }
+      }
+      if (table === 'channel_permission_overrides') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                in: () => Promise.resolve({ data: [], error: null }),
+              }),
+            }),
+          }),
+          upsert: (payload: { channel_id: number }) => payload.channel_id === 1 ? saveADeferred.promise : saveBDeferred.promise,
+        }
+      }
+      throw new Error(`unexpected table ${table}`)
+    })
+
+    const retryBtn = container.querySelector('[data-test="channel-permissions-retry"]') as HTMLButtonElement
+    retryBtn.click()
+    await flushUi()
+
+    const select1 = container.querySelector('#channel-perm-1-channel\\.read') as unknown as HTMLSelectElement
+    const select2 = container.querySelector('#channel-perm-2-channel\\.read') as unknown as HTMLSelectElement
+    select1.value = 'allow'
+    select1.dispatchEvent(new Event('change'))
+    select2.value = 'allow'
+    select2.dispatchEvent(new Event('change'))
+    await flushUi()
+
+    // Save B succeeds first, then Save A fails
+    saveBDeferred.resolve({ error: null })
+    await flushUi()
+    saveADeferred.resolve({ error: new Error('save failed') })
+    await flushUi()
+
+    expect(select1.value).toBe('default')
+    expect(select2.value).toBe('allow')
+  })
+
+  it('SsoRoleMappingDialog shows retryable target load error and rejects half-filled rules instead of silently dropping them', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    try {
+      mocks.from.mockImplementation(() => ({
+        select: () => ({
+          eq: () => ({
+            order: () => Promise.resolve({ data: null, error: new Error('query failed') }),
+          }),
+        }),
+      }))
+
+      const { vm, pinia } = mountWithPlugins(SsoRoleMappingDialog, { orgId: 'org-1' })
+      const dialogStore = useDialogV2Store(pinia)
+
+      vm.open({ id: 'prov-1', domain: 'example.com', role_mapping: null })
+      await flushUi()
+
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-data'])
+      expect(document.querySelector('[data-test="sso-role-mapping-targets-retry"]')).not.toBeNull()
+
+      // Edit attribute to a non-default attribute with empty value and attempt save
+      const attrInput = document.querySelector('#sso-rule-attribute-0') as HTMLInputElement
+      attrInput.value = 'department'
+      attrInput.dispatchEvent(new Event('input'))
+      await flushUi()
+
+      const saveBtn = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn)
+      await flushUi()
+
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
+      expect(dialogStore.showDialog).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // Reset attribute back to default 'groups', but change org_role to 'org_admin' with empty value:
+      // must still be rejected as an edited half-filled rule rather than treated as untouched placeholder.
+      mocks.toastError.mockClear()
+      attrInput.value = 'groups'
+      attrInput.dispatchEvent(new Event('input'))
+      const roleSelect = document.querySelector('#sso-rule-org-role-0') as unknown as HTMLSelectElement
+      roleSelect.value = 'org_admin'
+      roleSelect.dispatchEvent(new Event('change'))
+      await flushUi()
+
+      const saveBtn2 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn2)
+      await flushUi()
+
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
+      expect(dialogStore.showDialog).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // Clearing both attribute and value while org_role was edited must also be rejected (not dropped).
+      mocks.toastError.mockClear()
+      attrInput.value = ''
+      attrInput.dispatchEvent(new Event('input'))
+      await flushUi()
+
+      const saveBtn3 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn3)
+      await flushUi()
+
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['sso-error-updating'])
+      expect(dialogStore.showDialog).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      // Untouched initial placeholder alongside a valid second rule is dropped cleanly on save.
+      vm.open({ id: 'prov-1', domain: 'example.com', role_mapping: null })
+      await flushUi()
+
+      const addRuleBtn = Array.from(document.querySelectorAll('button')).find(btn => btn.textContent?.includes(messages['sso-role-mapping-add-rule'])) as HTMLButtonElement
+      addRuleBtn.click()
+      await flushUi()
+
+      const secondAttr = document.querySelector('#sso-rule-attribute-1') as HTMLInputElement
+      const secondVal = document.querySelector('#sso-rule-value-1') as HTMLInputElement
+      secondAttr.value = 'department'
+      secondAttr.dispatchEvent(new Event('input'))
+      secondVal.value = 'engineering'
+      secondVal.dispatchEvent(new Event('input'))
+      await flushUi()
+
+      const saveBtn4 = dialogStore.dialogOptions.buttons?.find(btn => btn.role === 'primary')
+      await dialogStore.closeDialog(saveBtn4)
+      await flushUi()
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const body = JSON.parse((fetchSpy.mock.calls[0]?.[1] as RequestInit).body as string) as { role_mapping: { rules: Array<{ attribute: string, value: string }> } }
+      expect(body.role_mapping.rules).toEqual([
+        expect.objectContaining({ attribute: 'department', value: 'engineering' }),
+      ])
+      expect(dialogStore.showDialog).toBe(false)
+    }
+    finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('OrgNotificationStatsPanel clears previous org stats on org switch instead of leaking old numbers', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const org2Deferred = createDeferred<Response>()
+
+    fetchSpy
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: [{ event: 'sent', count: 999 }],
+        overview: { apps: 2, campaigns: 5, configured_providers: 1, total_events: 999 },
+      }), { status: 200 }))
+      .mockReturnValueOnce(org2Deferred.promise)
+
+    const currentOrg = ref('org-1')
+    const Host = defineComponent({
+      setup: () => () => h(OrgNotificationStatsPanel, { orgId: currentOrg.value }),
+    })
+
+    const { container } = mountWithPlugins(Host)
+    await flushUi()
+    expect(container.textContent).toContain('999')
+
+    currentOrg.value = 'org-2'
+    await flushUi()
+
+    expect(container.querySelector('[data-test="spinner"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('999')
+
+    org2Deferred.resolve(new Response(JSON.stringify({
+      data: [{ event: 'sent', count: 12 }],
+      overview: { apps: 1, campaigns: 1, configured_providers: 1, total_events: 12 },
+    }), { status: 200 }))
+    await flushUi()
+    expect(container.textContent).toContain('12')
+
+    fetchSpy.mockRestore()
+  })
+
+  it('OrgNativeBuildStatsPanel shows dash placeholders on error instead of fake zero KPIs', async () => {
+    mocks.fetchAllRows.mockRejectedValueOnce(new Error('timeout'))
+
+    const { container } = mountWithPlugins(OrgNativeBuildStatsPanel, { orgId: 'org-1', apps: [] })
+    await flushUi()
+
+    const totalKpi = container.querySelector('[data-testid="native-build-kpi-total"]')
+    expect(totalKpi?.textContent).toContain('-')
+    expect(totalKpi?.textContent).not.toContain('0')
+  })
+
+  it('BuildLiveProgress guards concurrent stream connects and settles output lookup failures', async () => {
+    mocks.from.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: () => Promise.reject(new Error('network blip')),
+        }),
+      }),
+    })
+
+    const { container } = mountWithPlugins(BuildLiveProgress, {
+      appId: 'com.example.app',
+      buildId: 'build-1',
+      platform: 'ios',
+    })
+    await flushUi()
+
+    expect(container.querySelector('[data-test="build-live-stale"]')).not.toBeNull()
+  })
+
+  it('email-preferences rejects malformed dotted domains and clears stale error on email edit', async () => {
+    routeState.query = { uuid: '00000000-0000-4000-8000-000000000999' }
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: null, error: new Error('lookup failed') })
+
+    const { container } = mountWithPlugins(EmailPreferencesPage)
+    await flushUi()
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(messages['email-preferences-load-failed'])
+
+    const emailInput = container.querySelector('#email-preferences-email') as HTMLInputElement
+    emailInput.value = 'user@.example.com'
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(emailInput.getAttribute('aria-invalid')).toBe('true')
+
+    emailInput.value = 'user@example.com'
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    expect(emailInput.getAttribute('aria-invalid')).toBe('false')
+  })
+
+  it('email-preferences rejects nonempty malformed email even when UUID is present and allows UUID-only save when email is empty', async () => {
+    mocks.captchaKey = ''
+    routeState.query = { uuid: '00000000-0000-4000-8000-000000000999' }
+    mocks.invokeCapgoApi
+      .mockResolvedValueOnce({ data: { status: 'ok', email: 'alice@example.com' }, error: null })
+      .mockResolvedValueOnce({ data: { status: 'ok' }, error: null })
+
+    const { container } = mountWithPlugins(EmailPreferencesPage)
+    await flushUi()
+
+    const emailInput = container.querySelector('#email-preferences-email') as HTMLInputElement
+    const form = container.querySelector('form') as HTMLFormElement
+    const submitButton = container.querySelector('button[type="submit"]') as HTMLButtonElement
+
+    // Edit resolved email to a malformed address: must block submit and never fall back to UUID
+    emailInput.value = 'bob@example.'
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    expect(submitButton.disabled).toBe(true)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushUi()
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(messages['email-preferences-invalid-email'])
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(1)
+
+    // Clear email completely: UUID-only save remains allowed
+    emailInput.value = ''
+    emailInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    expect(submitButton.disabled).toBe(false)
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushUi()
+
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(2)
+    expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith('private/email_preferences', expect.objectContaining({
+      body: expect.objectContaining({
+        email: undefined,
+        uuid: '00000000-0000-4000-8000-000000000999',
+      }),
+    }))
+  })
+})

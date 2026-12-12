@@ -25,8 +25,8 @@ const estimatedMauSchema = z.number().int().min(0).refine(
 )
 
 const bodySchema = z.object({
-  name: z.string().min(3),
-  email: z.email().optional(),
+  name: z.string().trim().min(3),
+  email: z.string().trim().toLowerCase().pipe(z.email()).optional(),
   estimatedMau: estimatedMauSchema.optional(),
   website: z.string().optional(),
   intent: z.enum(['ota', 'builder', 'both', 'exploring', 'publish', 'unknown']).optional(),
@@ -140,7 +140,7 @@ async function getOwnerEmail(c: Context<MiddlewareKeyVariables>, auth: AuthInfo)
   }
   finally {
     if (pgClient) {
-      closeClient(c, pgClient)
+      await closeClient(c, pgClient)
     }
   }
 }
@@ -168,7 +168,7 @@ async function ensureApiKeyCanCreateOrganization(c: Context<MiddlewareKeyVariabl
   }
   finally {
     if (pgClient) {
-      closeClient(c, pgClient)
+      await closeClient(c, pgClient)
     }
   }
 }
@@ -279,7 +279,7 @@ async function insertOrgForApiKey(
   finally {
     releasePgClient(pgPool, dbClient)
     if (pgPool) {
-      closeClient(c, pgPool)
+      await closeClient(c, pgPool)
     }
   }
 }
@@ -362,6 +362,6 @@ export async function post(
     return c.json({ id: orgId })
   }
   finally {
-    closeClient(c, pg)
+    await closeClient(c, pg)
   }
 }
