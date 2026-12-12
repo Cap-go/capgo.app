@@ -302,9 +302,16 @@ async function getInsightsRetrySeconds(response: Response): Promise<number> {
   if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0)
     return Math.ceil(seconds)
 
-  const header = Number.parseInt(response.headers.get('retry-after') ?? '', 10)
-  if (Number.isFinite(header) && header > 0)
-    return header
+  const header = response.headers.get('retry-after')?.trim()
+  if (header) {
+    const delay = Number(header)
+    if (/^\d+$/.test(header) && Number.isSafeInteger(delay) && delay > 0)
+      return delay
+    const deadline = new Date(header)
+    const remaining = deadline.getTime() - Date.now()
+    if (remaining > 0 && deadline.toUTCString() === header)
+      return Math.ceil(remaining / 1000)
+  }
 
   const reset = body?.moreInfo?.rateLimitResetAt ?? body?.rateLimitResetAt
   const resetMs = typeof reset === 'string' ? Date.parse(reset) : reset

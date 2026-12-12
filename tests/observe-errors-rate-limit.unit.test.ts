@@ -171,6 +171,7 @@ describe('[app].observe.errors.vue rate-limit feedback', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     app?.unmount()
     app = null
     container?.remove()
@@ -209,6 +210,19 @@ describe('[app].observe.errors.vue rate-limit feedback', () => {
     ['{}', '', messages['failed-to-fetch-log-insights-rate-limited']],
   ])('handles 429 body %s and Retry-After %s', async (body, header, expected) => {
     const response = new Response(body, { status: 429, headers: { 'Retry-After': header } })
+    mocks.invokeCapgoApi.mockResolvedValue({ data: null, error: new FunctionsHttpError(response) })
+    mountPage()
+    await flushPromises()
+    expect(container?.textContent).toContain(expected)
+  })
+
+  it.each([
+    ['Wed, 01 Jan 2025 00:01:30 GMT', 'Too many requests. Please wait about 2 min and try again.'],
+    ['Tue, 31 Dec 2024 23:59:59 GMT', messages['failed-to-fetch-log-insights-rate-limited']],
+    ['90invalid', messages['failed-to-fetch-log-insights-rate-limited']],
+  ])('handles a header-only 429 with Retry-After %s', async (header, expected) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2025-01-01T00:00:00Z'))
+    const response = new Response(null, { status: 429, headers: { 'Retry-After': header } })
     mocks.invokeCapgoApi.mockResolvedValue({ data: null, error: new FunctionsHttpError(response) })
     mountPage()
     await flushPromises()
