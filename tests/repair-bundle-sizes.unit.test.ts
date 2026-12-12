@@ -1,5 +1,6 @@
+import type { Client } from 'pg'
 import { describe, expect, it, vi } from 'vitest'
-import { recoverBundle } from '../scripts/repair_bundle_sizes.ts'
+import { recoverBundle, repairPage } from '../scripts/repair_bundle_sizes.ts'
 
 const bundle = {
   id: 1,
@@ -41,5 +42,37 @@ describe('historical bundle size repair', () => {
   it('rejects a stale object and unavailable storage without guessing the upload date', async () => {
     await expect(recoverBundle(bundle, async () => ({ size: 200, lastModified: new Date(0) }))).rejects.toThrow('invalid-upload-time')
     await expect(recoverBundle(bundle, vi.fn().mockRejectedValue(new Error('unavailable')))).rejects.toThrow('head-failed')
+  })
+})
+
+describe('historical repair transactions', () => {
+  const live = { ...bundle, storage_provider: 'r2', deleted: false }
+  it('reports conflicting positive sizes without attempting a repair', async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [{ ...live, size: 101, event_size: 100, uploaded: live.created_at }] })
+    const result = await repairPage({ query } as unknown as Client, live.app_id, 0, 1, true, vi.fn())
+    expect(result.failures).toEqual([{ id: 1, reason: 'size-mismatch' }])
+    expect(result.repairs).toBe(0)
+    expect(query.mock.calls.slice(1).map(([sql]) => sql)).toEqual(['BEGIN ISOLATION LEVEL REPEATABLE READ', 'COMMIT'])
+  })
+
+  it('rolls back before inserting a missing event if an intraday anchor shift changes stored totals', async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [live] })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ rows: [{
+        owner_org: live.owner_org,
+        segment: '-infinity',
+        cycle_start: '2025-01-31',
+        starts: '2025-01-31T09:00:00Z',
+        ends: '2025-02-28T09:00:00Z',
+        calculated_until: '2025-02-01T00:00:00Z',
+      }] })
+      .mockResolvedValueOnce({ rows: [{ date: '2025-01-31', storage_byte_hours: 1500 }] })
+      .mockResolvedValueOnce({ rows: [{ date: '2025-01-31', storage_byte_hours: 1200 }] })
+    const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T18:00:00Z') })
+    await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, true, head))
+      .rejects.toThrow('existing-history-mismatch 2025-01-31')
+    expect(query).toHaveBeenLastCalledWith('ROLLBACK')
+    expect(query.mock.calls.map(([sql]) => sql).join(' ')).not.toMatch(/INSERT INTO|replace_app_storage_hourly|upsert_version_meta/)
   })
 })

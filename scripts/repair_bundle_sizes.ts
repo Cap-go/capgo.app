@@ -22,6 +22,8 @@ export async function recoverBundle(row: Bundle, head: Head) {
   if (row.event_size !== null) {
     if (row.event_size <= 0 || !row.uploaded)
       throw new Error('closed-lifetime')
+    if (row.size && row.size !== row.event_size)
+      throw new Error('size-mismatch')
     return { size: row.event_size, uploaded: row.uploaded, addEvent: false }
   }
   if (row.r2_path !== getCanonicalAppVersionR2Path(row.owner_org, row.app_id, row.name)
@@ -39,6 +41,18 @@ export async function recoverBundle(row: Bundle, head: Head) {
   return { size: stat.size, uploaded: stat.lastModified.toISOString(), addEvent: true }
 }
 
+// Each arm can seek directly into its partial lifetime index. A removal
+// closes the upload in the same lifetime, even if written before it.
+const latestEvent = `
+  (SELECT lifetime, size, timestamp FROM public.version_meta
+   WHERE app_id = v.app_id AND version_id = v.id AND size > 0
+   ORDER BY lifetime DESC LIMIT 1)
+  UNION ALL
+  (SELECT lifetime, size, timestamp FROM public.version_meta
+   WHERE app_id = v.app_id AND version_id = v.id AND size < 0
+   ORDER BY lifetime DESC LIMIT 1)
+  ORDER BY lifetime DESC, size ASC LIMIT 1`
+
 // Bound the owning table first, including healthy rows in the cursor.
 const scan = `
   WITH page AS MATERIALIZED (
@@ -46,13 +60,9 @@ const scan = `
     FROM public.app_versions WHERE app_id = $1 AND id > $2 AND id <= $3
     ORDER BY id LIMIT 250
   )
-  SELECT p.*, m.size, e.size AS event_size, e.timestamp AT TIME ZONE 'UTC' AS uploaded
-  FROM page p LEFT JOIN public.app_versions_meta m ON m.id = p.id
-  LEFT JOIN LATERAL (
-    SELECT size, timestamp FROM public.version_meta
-    WHERE app_id = p.app_id AND version_id = p.id
-    ORDER BY lifetime DESC, size ASC LIMIT 1
-  ) e ON true ORDER BY p.id`
+  SELECT v.*, m.size, e.size AS event_size, e.timestamp AT TIME ZONE 'UTC' AS uploaded
+  FROM page v LEFT JOIN public.app_versions_meta m ON m.id = v.id
+  LEFT JOIN LATERAL (${latestEvent}) e ON true ORDER BY v.id`
 
 // A concurrently deleted, replaced or moved version invalidates the batch.
 const writeSizes = `
@@ -61,12 +71,10 @@ const writeSizes = `
       AS i(id bigint, size bigint, r2_path text, owner_org uuid, name text, event_size bigint)
   ), locked AS MATERIALIZED (
     SELECT v.*, i.size AS recovered FROM input i JOIN public.app_versions v USING (id)
+    LEFT JOIN LATERAL (${latestEvent}) e ON true
     WHERE v.app_id = $1 AND v.owner_org = i.owner_org AND v.name = i.name
       AND v.r2_path IS NOT DISTINCT FROM i.r2_path AND NOT v.deleted AND v.storage_provider = 'r2'
-      AND i.event_size IS NOT DISTINCT FROM (
-        SELECT e.size FROM public.version_meta e WHERE e.app_id=v.app_id AND e.version_id=v.id
-        ORDER BY e.lifetime DESC, e.size ASC LIMIT 1
-      )
+      AND i.event_size IS NOT DISTINCT FROM e.size
     ORDER BY v.id FOR UPDATE OF v
   )
   INSERT INTO public.app_versions_meta AS m (id, app_id, owner_org, size, checksum)
@@ -116,6 +124,7 @@ export async function checkHistory(db: Client, app: string, since: string, rebui
   let covered = Date.parse(since)
   let days = 0
   let differences = 0
+  const mismatchedCycles: string[] = []
   for (const w of rows) {
     const start = Math.max(Date.parse(w.starts), w.segment === '-infinity' ? -Infinity : Date.parse(w.segment))
     if (!Number.isFinite(start) || w.starts.slice(0, 10) !== w.cycle_start || start > covered + 1 || Date.parse(w.ends) < Date.parse(w.calculated_until))
@@ -131,9 +140,12 @@ export async function checkHistory(db: Client, app: string, since: string, rebui
     const { rows: actual } = await db.query(`SELECT date, storage_byte_hours FROM public.daily_storage_hourly
       WHERE app_id=$1 AND owner_org=$2 AND cycle_start=$3 AND segment_start=$4 ORDER BY date`, key)
     days += expected.length
-    differences += compareDays(expected, actual)
+    const mismatches = compareDays(expected, actual)
+    if (mismatches)
+      mismatchedCycles.push(w.cycle_start)
+    differences += mismatches
   }
-  return { days, differences, through: rows.at(-1)?.calculated_until ?? null }
+  return { days, differences, mismatchedCycles, through: rows.at(-1)?.calculated_until ?? null }
 }
 
 interface UsageDay {
@@ -170,7 +182,7 @@ async function collectRepairs(rows: (Bundle & { deleted: boolean, storage_provid
   const repairs: (Bundle & { size: number, uploaded: string, addEvent: boolean })[] = []
   const failures: { id: number, reason: string }[] = []
   for (const row of rows) {
-    if (row.deleted || row.storage_provider !== 'r2' || ((row.size ?? 0) > 0 && (row.event_size ?? 0) > 0))
+    if (row.deleted || row.storage_provider !== 'r2' || ((row.size ?? 0) > 0 && row.size === row.event_size))
       continue
     try {
       repairs.push({ ...row, ...await recoverBundle(row, head) })
@@ -189,6 +201,11 @@ export async function repairPage(db: Client, app: string, after: number, until: 
   const since = repairs.map(r => new Date(r.uploaded).toISOString()).sort()[0]
   await db.query(apply ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN READ ONLY')
   try {
+    // Reproduce stored days before adding any events. A changed intraday
+    // anchor can still have the same date key but produce different totals.
+    let history = since ? await checkHistory(db, app, since, false) : null
+    if (apply && history?.differences)
+      throw new Error(`existing-history-mismatch ${history.mismatchedCycles.join(',')}`)
     if (apply && repairs.length) {
       const { rowCount } = await db.query(writeSizes, [app, JSON.stringify(repairs)])
       if (rowCount !== repairs.length)
@@ -198,9 +215,11 @@ export async function repairPage(db: Client, app: string, after: number, until: 
       if (result.rows.some(r => !r.added))
         throw new Error('event-changed')
     }
-    const history = since ? await checkHistory(db, app, since, apply && events.length > 0) : null
-    if (apply && history?.differences)
-      throw new Error('existing-history-mismatch')
+    if (apply && events.length) {
+      history = await checkHistory(db, app, since, true)
+      if (history.differences)
+        throw new Error('rebuilt-history-mismatch')
+    }
     await db.query('COMMIT')
     return { cursor: rows.at(-1)?.id ?? after, scanned: rows.length, repairs: repairs.length, events: events.length, since, history, failures }
   }
@@ -231,7 +250,8 @@ if (import.meta.main) {
     } while (cursor < until)
   }
   catch (error) {
-    appendFileSync(report, `${JSON.stringify({ after: cursor, failed: true })}\n`, { mode: 0o600 })
+    const reason = error instanceof Error && error.message.startsWith('existing-history-mismatch ') ? error.message : 'page-failed'
+    appendFileSync(report, `${JSON.stringify({ after: cursor, failed: true, reason })}\n`, { mode: 0o600 })
     throw error
   }
   finally {
