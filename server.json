@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "app.capgo/capgo",
+  "title": "Capgo",
+  "description": "Build Capacitor apps, upload and deploy live update bundles, and manage releases with Capgo.",
+  "version": "28.5.1",
+  "websiteUrl": "https://capgo.app/docs/ai/mcp/",
+  "icons": [
+    {
+      "src": "https://capgo.app/favicon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/Cap-go/capgo.app",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.capgo.app/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional. Clients that support OAuth only need the URL and sign in through Capgo. For clients that take an API key header instead, send a Capgo API key as a Bearer token.",
+          "isRequired": false,
+          "isSecret": true,
+          "value": "Bearer {capgo_api_key}",
+          "variables": {
+            "capgo_api_key": {
+              "description": "Capgo API key",
+              "isRequired": true,
+              "isSecret": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

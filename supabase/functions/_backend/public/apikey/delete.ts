@@ -15,7 +15,7 @@ app.delete('/:id', middlewareAuth(), async (c) => {
 
   await ensureApiKeyManagementAllowed(c, auth, authApikey, 'cannot_delete_apikey')
 
-  const id = c.req.param('id')
+  const id = c.req.param('id')?.trim() ?? ''
   if (!id) {
     throw simpleError('api_key_id_required', 'API key ID is required')
   }
@@ -26,18 +26,24 @@ app.delete('/:id', middlewareAuth(), async (c) => {
   }
 
   const { data: apikey, error: apikeyError } = await selectOwnedApiKeyByIdentifier(c, auth, id)
-  if (!apikey || apikeyError) {
-    throw quickError(404, 'api_key_not_found', 'API key not found', { supabaseError: apikeyError })
+  if (apikeyError) {
+    throw quickError(500, 'failed_to_delete_apikey', 'Failed to load API key', { supabaseError: apikeyError })
+  }
+  if (!apikey) {
+    throw quickError(404, 'api_key_not_found', 'API key not found')
   }
   if (auth.authType === 'apikey' && authApikey?.id === apikey.id) {
     throw quickError(401, 'cannot_delete_apikey', 'API keys cannot delete themselves', { apikeyId: authApikey.id })
   }
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, apikey.rbac_id ? await getApiKeyBindingOrgIds(c, apikey.rbac_id) : [], 'cannot_delete_apikey')
 
-  const { error } = await deleteOwnedApiKeyByIdentifier(c, auth, id)
+  const { deleted, error } = await deleteOwnedApiKeyByIdentifier(c, auth, id)
 
   if (error) {
     throw quickError(500, 'failed_to_delete_apikey', 'Failed to delete API key', { supabaseError: error })
+  }
+  if (!deleted) {
+    throw quickError(404, 'api_key_not_found', 'API key not found')
   }
 
   return c.json(BRES)
