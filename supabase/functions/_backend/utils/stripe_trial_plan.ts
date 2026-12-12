@@ -475,7 +475,7 @@ async function priceInCurrency(ctx: InAppBillingContext, priceId: string, curren
   return { ...price, currency, unit_amount: option.unit_amount }
 }
 
-async function pendingSchedulePrice(ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule) {
+function pendingSchedulePrice(ctx: InAppBillingContext, schedule: Stripe.SubscriptionSchedule) {
   const phase = schedule.phases[0]
   const scheduledPrice = phase?.items[0]?.price
   const priceId = typeof scheduledPrice === 'string' ? scheduledPrice : scheduledPrice?.id
