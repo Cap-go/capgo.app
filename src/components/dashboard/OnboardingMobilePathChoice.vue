@@ -68,6 +68,7 @@ const isCheckingOrgs = ref(false)
 const codeSyncBusy = ref(false)
 const savingSkip = ref(false)
 const pendingAppSave = ref(false)
+const pendingOrgId = ref<string | null>(null)
 const lookupFailed = ref(false)
 const retryMessage = () => toast.error(t('something-went-wrong-try-again-later'))
 const repoOrAppInput = ref(savedState.repository ?? savedState.appName ?? '')
@@ -104,7 +105,7 @@ async function findEligibleOrganization(): Promise<string | null> {
 }
 
 async function resolveReusableOrganization() {
-  if (vibeAppId.value) {
+  if (vibeAppId.value || pendingOrgId.value) {
     isCheckingOrgs.value = false
     return
   }
@@ -318,7 +319,21 @@ function toggleCustomAppId() {
   editingAppId.value = !editingAppId.value
 }
 
+// The catalog cannot index an app until its owner is in the organization store.
+// A failed or stale refresh must retry the read without repeating the POST.
+async function loadCreatedOrganization(orgId: string): Promise<string> {
+  await organizationStore.fetchOrganizations({ loadImages: false })
+  if (!selectableOrganizations.value.some(org => org.gid === orgId))
+    throw new Error('Created organization not yet available')
+  organizationStore.setCurrentOrganization(orgId)
+  pendingOrgId.value = null
+  return orgId
+}
+
 async function ensureOrganizationForMobileVibe(): Promise<string | null> {
+  if (pendingOrgId.value)
+    return loadCreatedOrganization(pendingOrgId.value)
+
   const existingOrgId = await findEligibleOrganization()
   if (!existingOrgId && vibeOrgId.value) {
     vibeOrgId.value = null
@@ -355,14 +370,8 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
   }
 
   vibeOrgId.value = data.id
-  try {
-    await organizationStore.fetchOrganizations()
-    organizationStore.setCurrentOrganization(data.id)
-  }
-  catch (refreshError) {
-    console.warn('Cannot refresh organizations after mobile onboarding create', refreshError)
-  }
-  return data.id
+  pendingOrgId.value = data.id
+  return loadCreatedOrganization(data.id)
 }
 
 async function createAppForMobileVibe(ownerOrgId: string) {
@@ -428,7 +437,7 @@ async function setupWorkspaceAndApp() {
       return
     }
     if (!vibeAppId.value) {
-      if (!organizationStore.organizations.length) {
+      if (!pendingOrgId.value && !organizationStore.organizations.length) {
         await refreshOrganizations()
         if (lookupFailed.value || vibeAppId.value)
           return
@@ -718,7 +727,7 @@ async function openCreatedApp() {
               data-test="onboarding-mobile-vibe-create-workspace"
             >
               <IconLoader v-if="isProvisioning" class="h-4 w-4 animate-spin" aria-hidden="true" />
-              {{ pendingAppSave || lookupFailed ? t('retry') : t('continue') }}
+              {{ pendingAppSave || pendingOrgId || lookupFailed ? t('retry') : t('continue') }}
               <IconArrowRight v-if="!isProvisioning" class="h-4 w-4" aria-hidden="true" />
             </button>
             <button type="button" class="d-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 dark:text-slate-400" :disabled="isProvisioning || pendingAppSave" @click="backToChoice">

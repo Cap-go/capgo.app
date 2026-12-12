@@ -317,7 +317,38 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(container.querySelector('output')?.textContent).toContain('code-sync-load-failed')
   })
 
+  it('retries a failed and then stale workspace refresh before creating and indexing the app', async () => {
+    orgState.organizations = [{ gid: 'readonly', name: 'Existing' }]
+    mocks.checkPermissions.mockResolvedValue(false)
+    mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_repo: 'acme/notes' }
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: { id: 'new-org' }, error: null })
+      .mockResolvedValue({ data: { configured: false }, error: null })
+    mocks.fetchOrganizations.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        orgState.organizations.push({ gid: 'new-org', name: 'Acme' })
+      })
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true, usedAppId: 'com.acme.notes', app: { app_id: 'com.acme.notes' },
+    })
+    const container = mountComponent()
+    await flush()
+    const form = container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+    for (let attempt = 0; attempt < 3; attempt++) {
+      expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+    }
+    expect(mocks.invokeCapgoApi.mock.calls.filter(([path]) => path === 'organization')).toHaveLength(1)
+    expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledTimes(1)
+    expect(orgState.upsertOrganizationApp).toHaveBeenCalledWith(expect.objectContaining({ owner_org: 'new-org', app_id: 'com.acme.notes' }))
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).not.toBeNull()
+  })
+
   it('provisions org and app, connects GitHub code sync, and shows tailored MCP prompt', async () => {
+    mocks.fetchOrganizations.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+      orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    })
     mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
       if (path === 'organization' && opts?.method === 'POST')
         return { data: { id: 'org-123' }, error: null }
