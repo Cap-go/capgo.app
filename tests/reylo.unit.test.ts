@@ -2,6 +2,26 @@ import { describe, expect, it } from 'vitest'
 import { checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('rejects partial conditional projections instead of checking just the known branch', () => {
+    for (const choice of ['flag ? "id" : runtime', 'flag ? runtime : "id"']) {
+      const query = 'db.query(`SELECT ${' + choice + '} FROM apps`)'
+      expect(extractQueries('test.ts', query)).toEqual({ queries: [], dynamic: ['test.ts:1'] })
+      expect(() => extractQueries('test.ts', query.replace('query(', "query<ReyloRows['app']>("))).toThrow('Cannot infer')
+    }
+  })
+
+  it('does not infer an outer constant through a shadowing parameter', () => {
+    const source = [
+      'const projection = "id"',
+      'function load(projection: string) { db.query(`SELECT ${projection} FROM apps`) }',
+      'function fixed() { const projection = "name"; db.query(`SELECT ${projection} FROM apps`) }',
+    ].join('\n')
+    const { queries, dynamic } = extractQueries('test.ts', source)
+    expect(dynamic).toEqual(['test.ts:2'])
+    expect(queries.map(q => q.sql)).toEqual(['SELECT name FROM apps'])
+    expect(() => extractQueries('test.ts', source.replace('db.query(', "db.query<ReyloRows['app']>("))).toThrow('Cannot infer')
+  })
+
   it('uses the underlying driver type for literal results', () => {
     const literal = (kind: string, value: string, label?: string, json = false) => pgType({
       name: 'example', type: { kind: 'enum', type: { kind, label }, values: [{ value }] },

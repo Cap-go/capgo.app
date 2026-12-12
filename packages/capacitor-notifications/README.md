@@ -15,8 +15,19 @@ It handles:
 
 Install the plugin from npm with the Capgo updater peer dependency when you want silent live-update checks from push notifications.
 
+The plugin major must match your Capacitor major. Install both packages at the same major:
+
 ```bash
-npm install @capgo/capacitor-notifications @capgo/capacitor-updater
+# Capacitor 9
+npm install @capgo/capacitor-notifications@9 @capgo/capacitor-updater@9
+
+# Capacitor 8 (8.4.2 or newer)
+npm install @capgo/capacitor-notifications@8 @capgo/capacitor-updater@8
+```
+
+Then sync the native projects:
+
+```bash
 npx cap sync
 ```
 
