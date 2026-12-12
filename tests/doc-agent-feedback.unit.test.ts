@@ -8,7 +8,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 }))
 
 const cacheStore = new Map<string, unknown>()
-const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number }> = []
+const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number, timeoutMs?: number }> = []
 const quotaCacheUnavailable = { active: false }
 vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
   const CACHE_QUOTA_READ_UNAVAILABLE = Symbol('cache-quota-read-unavailable')
@@ -31,9 +31,9 @@ vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
         return cacheStore.get(key.url) ?? null
       }
 
-      async putJson(key: Request, payload: unknown, ttlSeconds: number) {
+      async putJson(key: Request, payload: unknown, ttlSeconds: number, options?: { timeoutMs?: number }) {
         cacheStore.set(key.url, payload)
-        cachePuts.push({ key: key.url, payload, ttlSeconds })
+        cachePuts.push({ key: key.url, payload, ttlSeconds, timeoutMs: options?.timeoutMs })
       }
     },
   }
@@ -48,7 +48,7 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  checkPermission: vi.fn(async (_c: unknown, _permission: string, scope: { orgId?: string }) => scope.orgId === ALLOWED_ORG),
+  checkPermission: vi.fn(async (_c: unknown, permission: string, scope: { orgId?: string }) => permission === 'org.read' && scope.orgId === ALLOWED_ORG),
 }))
 
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
@@ -238,6 +238,13 @@ describe('doc feedback rate limit', () => {
     expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 61_000)).toBe(false)
   })
 
+  it('bounds the counter write so a stalled cache cannot hold the request', async () => {
+    await bumpDocFeedbackRateLimit(fakeContext(), '/rl/bounded-write', { ip: 'bounded-write' }, { max: 30, ttlSeconds: 60 })
+    const put = cachePuts.find(entry => entry.key.includes('bounded-write'))
+    expect(put?.timeoutMs).toBeGreaterThan(0)
+    expect(put?.timeoutMs).toBeLessThanOrEqual(1000)
+  })
+
   it('fails closed when the quota cache cannot be read and does not reset the bucket', async () => {
     const params = { ip: 'cache-unavailable-test' }
     const start = 9_000_000
@@ -410,6 +417,37 @@ describe('POST /private/docs/feedback identity and errors', () => {
     finally {
       recentRowCount = 0
     }
+  })
+
+  it('rejects NUL characters in message or context with a 400 before storage', async () => {
+    const before = inserted.length
+    for (const body of [{ message: 'nul \u0000 message' }, { message: 'nul context', context: 'ctx \u0000' }]) {
+      const response = await post(body, { 'cf-connecting-ip': '198.51.100.9' })
+      expect(response.status).toBe(400)
+    }
+    expect(inserted.length).toBe(before)
+    expect(docFeedbackInputSchema.safeParse({ page: '/docs/x', kind: 'bug', message: 'line one\nline two' }).success).toBe(true)
+  })
+
+  it('dedupes against a timestamp taken after the lock and never moves last_seen_at back', async () => {
+    dedupeHash = await hashDocFeedbackMessage('monotonic note')
+    const sqlSeen: string[] = []
+    const previous = pgQuery.getMockImplementation()!
+    pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      sqlSeen.push(sql)
+      return previous(sql, params)
+    })
+    try {
+      const response = await post({ message: 'monotonic note' }, { 'cf-connecting-ip': '198.51.100.10' })
+      expect(response.status).toBe(200)
+    }
+    finally {
+      pgQuery.mockImplementation(previous)
+    }
+    const select = sqlSeen.find(sql => sql.includes('SELECT "id", "repeat_count"'))
+    const update = sqlSeen.find(sql => sql.includes('UPDATE "public"."agent_doc_feedback"'))
+    expect(select).toContain('clock_timestamp()')
+    expect(update).toContain('GREATEST("last_seen_at", clock_timestamp())')
   })
 
   it('rejects non docs pages with a 400', async () => {

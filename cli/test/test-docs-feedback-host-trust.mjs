@@ -69,14 +69,52 @@ await check('saved key is sent to a self-hosted host passed explicitly with --ap
 })
 
 await check('an explicit --apikey is sent to the env or project configured host, the saved key is not', async () => {
-  await postDocFeedbackApi({ ...base, apikey: EXPLICIT_KEY })
-  // The remote config for this host may already be cached; any probe carries the explicit key.
-  for (const config of requests.filter(r => r.url.endsWith('/private/config')))
-    assert.equal(config.capgkey, EXPLICIT_KEY)
+  // A host no earlier case used, so the remote config is not cached and the probe really runs.
+  const selfHostOrigin = 'https://explicit-key-self-host.example'
+  process.env.CAPGO_API_HOST = selfHostOrigin
+  try {
+    await postDocFeedbackApi({ ...base, apikey: EXPLICIT_KEY })
+  }
+  finally {
+    process.env.CAPGO_API_HOST = UNTRUSTED_ORIGIN
+  }
+  const config = requests.find(r => r.url.endsWith('/private/config'))
+  assert.ok(config, `config probe expected: ${JSON.stringify(requests)}`)
+  assert.equal(config.url, `${selfHostOrigin}/private/config`)
+  assert.equal(config.capgkey, EXPLICIT_KEY)
   const feedback = requests.find(r => r.url.endsWith('/private/docs/feedback'))
-  assert.equal(feedback?.url, `${UNTRUSTED_ORIGIN}/private/docs/feedback`)
+  assert.equal(feedback?.url, `${selfHostOrigin}/private/docs/feedback`)
   assert.equal(feedback?.capgkey, EXPLICIT_KEY)
   assert.ok(requests.every(r => r.capgkey !== SAVED_KEY), `saved key leaked: ${JSON.stringify(requests)}`)
+})
+
+await check('an already cancelled call starts no config lookup and leaves no unhandled rejection', async () => {
+  const unhandled = []
+  const onUnhandled = reason => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const controller = new AbortController()
+    controller.abort()
+    const result = await postDocFeedbackApi({ ...base, apiHost: 'bad-url' }, controller.signal)
+    assert.equal(result.data?.error, 'cancelled')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(requests.length, 0)
+    assert.equal(unhandled.length, 0, `unhandled rejection: ${unhandled.map(String).join(', ')}`)
+  }
+  finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})
+
+await check('versions the API would reject are refused before any request', async () => {
+  for (const extra of [{ sdkVersion: '' }, { sdkVersion: '   ' }, { cliVersion: 'not a version' }, { message: 'nul \u0000 inside' }]) {
+    const result = await postDocFeedbackApi({ ...base, ...extra })
+    assert.equal(result.ok, false, JSON.stringify(extra))
+    assert.equal(result.data?.error, 'invalid_input', JSON.stringify(extra))
+  }
+  assert.equal(requests.length, 0)
+  const ok = await postDocFeedbackApi({ ...base, apiHost: 'https://api.capgo.app', sdkVersion: '7.0.0-beta.1+build.5' })
+  assert.equal(ok.ok, true)
 })
 
 await check('--apikey with --api-host probes and posts only the confirmed host', async () => {

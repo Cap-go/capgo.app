@@ -47,6 +47,8 @@ function anySignal(signals: AbortSignal[]): AbortSignal {
  * `capacitor.config.js` that exports a promise that never resolves).
  */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  // The work keeps running after an abort; a late rejection must not become unhandled.
+  work.catch(() => {})
   if (signal.aborted)
     return Promise.reject(signal.reason)
   return new Promise<T>((resolve, reject) => {
@@ -70,6 +72,8 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelS
   const timeoutSignal = AbortSignal.timeout(DOC_FEEDBACK_TIMEOUT_MS)
   const signal = cancelSignal ? anySignal([cancelSignal, timeoutSignal]) : timeoutSignal
   try {
+    // Do not start the config lookup at all for a caller that already cancelled.
+    signal.throwIfAborted()
     const config = await untilAborted(getRemoteConfig(true, signal, explicitKey, apiHost ? { apiHost } : undefined), signal)
     // A config lookup that finishes after the deadline must not start the POST.
     signal.throwIfAborted()

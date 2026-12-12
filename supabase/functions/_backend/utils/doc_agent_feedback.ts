@@ -25,7 +25,7 @@ const RATE_LIMIT_KEY_PATH = '/rate-limit/doc-feedback/apikey'
 
 // Issued keys are `capgo_${crypto.randomUUID()}` (public/apikey/post.ts, apikey/put.ts, default_apikeys.ts).
 // Underscores end the match so MCP tool names such as capgo_submit_doc_feedback stay readable.
-const CAPGO_API_KEY = /\bcapgo_[A-Za-z0-9-]{16,}/gi
+const CAPGO_API_KEY = /\bcapgo_[a-z0-9-]{16,}/gi
 const UNKNOWN_IP_BUCKET = 'unknown'
 const QUOTA_CLEANUP_PROBABILITY = 0.01
 // Any bearer credential (opaque tokens too), not only three-segment JWTs.
@@ -46,12 +46,16 @@ const ASSIGNMENT_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+/y
 const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SECRET_SHAPED_URL_PART = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
 const VERSION_PATTERN = /^[\w.+-]{1,64}$/
+// PostgreSQL text and jsonb cannot store U+0000, so it is an input error rather than a 500.
+const NO_NUL = /^[^\0]*$/
+// A stalled edge cache write must not eat the request budget; Postgres still enforces the quota.
+const RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS = 500
 
 export const docFeedbackInputSchema = z.object({
   page: z.string().trim().min(1).max(2048),
   kind: z.enum(DOC_FEEDBACK_KINDS),
-  message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH),
-  context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).optional(),
+  message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH).regex(NO_NUL),
+  context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).regex(NO_NUL).optional(),
   orgId: z.string().uuid().optional(),
   cliVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
   sdkVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
@@ -134,11 +138,11 @@ function isSecretShapedPathSegment(segment: string): boolean {
 
 export function normalizeDocFeedbackPage(page: string): { pagePath: string, pageUrl: string } {
   const trimmed = page.trim()
+  const isAbsolute = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+  const relativePath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
   let parsed: URL
   try {
-    parsed = trimmed.startsWith('http://') || trimmed.startsWith('https://')
-      ? new URL(trimmed)
-      : new URL(trimmed.startsWith('/') ? trimmed : `/${trimmed}`, `https://${DOC_FEEDBACK_PAGE_HOST}`)
+    parsed = isAbsolute ? new URL(trimmed) : new URL(relativePath, `https://${DOC_FEEDBACK_PAGE_HOST}`)
   }
   catch {
     throw new Error('invalid_doc_page')
@@ -155,8 +159,9 @@ export function normalizeDocFeedbackPage(page: string): { pagePath: string, page
   pathname = pathname.split('/').map(segment => isSecretShapedPathSegment(segment) ? REDACTED_PATH_SEGMENT : segment).join('/')
   // The query string is dropped and only plain anchors are kept, so tokens or emails pasted
   // into the page URL are never stored.
-  const hash = parsed.hash.length <= 101 ? parsed.hash : ''
-  const anchor = SAFE_PAGE_ANCHOR.test(hash) && !SECRET_SHAPED_URL_PART.test(hash) && scrubDocFeedbackText(hash) === hash ? hash : ''
+  const hash = parsed.hash
+  const keepAnchor = hash.length <= 101 && SAFE_PAGE_ANCHOR.test(hash) && !SECRET_SHAPED_URL_PART.test(hash) && scrubDocFeedbackText(hash) === hash
+  const anchor = keepAnchor ? hash : ''
   const pageUrl = `https://${DOC_FEEDBACK_PAGE_HOST}${pathname}${anchor}`
   return { pagePath: pathname, pageUrl }
 }
@@ -200,7 +205,7 @@ export async function bumpDocFeedbackRateLimit(
   const resetAt = active?.resetAt ?? now + limit.ttlSeconds * 1000
   const count = (active?.count ?? 0) + 1
   const remainingSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
-  await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds)
+  await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
   return false
 }
 
@@ -284,7 +289,7 @@ export async function submitAgentDocFeedback(
          FROM "public"."agent_doc_feedback"
          WHERE "page_path" = $1
            AND "message_hash" = $2
-           AND "last_seen_at" > now() - make_interval(secs => $3)
+           AND "last_seen_at" > clock_timestamp() - make_interval(secs => $3)
          ORDER BY "last_seen_at" DESC
          LIMIT 1`,
         [pagePath, messageHash, DOC_FEEDBACK_DEDUPE_WINDOW_SECONDS],
@@ -294,7 +299,7 @@ export async function submitAgentDocFeedback(
         const repeatCount = Number(row.repeat_count) + 1
         await tx.query(
           `UPDATE "public"."agent_doc_feedback"
-           SET "repeat_count" = $2, "last_seen_at" = now()
+           SET "repeat_count" = $2, "last_seen_at" = GREATEST("last_seen_at", clock_timestamp())
            WHERE "id" = $1`,
           [row.id, repeatCount],
         )
@@ -303,8 +308,8 @@ export async function submitAgentDocFeedback(
       const inserted = await tx.query<{ id: string }>(
         `INSERT INTO "public"."agent_doc_feedback" (
           "page_path", "page_url", "kind", "message", "message_hash", "context",
-          "user_id", "org_id", "apikey_id", "ip_hash", "source"
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          "user_id", "org_id", "apikey_id", "ip_hash", "source", "first_seen_at", "last_seen_at"
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp(), clock_timestamp())
         RETURNING "id"`,
         [
           pagePath,
