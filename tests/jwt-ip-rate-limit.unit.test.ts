@@ -116,7 +116,11 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
     }
   })
 
-  it('bounds remote calls on a limited IP while cached sessions still work', async () => {
+  it('bounds remote calls on a limited IP while cached sessions still work', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const start = Date.now()
+    vi.setSystemTime(start)
     const real = await vi.importActual<typeof import('../supabase/functions/_backend/utils/hono_jwt.ts')>('../supabase/functions/_backend/utils/hono_jwt.ts')
     mocks.getClaimsFromJWT.mockImplementation(real.getClaimsFromJWT)
     mocks.gotrueFetch.mockResolvedValueOnce(new Response('{}')).mockResolvedValue(new Response(null, { status: 401 }))
@@ -132,6 +136,10 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
     expect(responses.every(response => response.status === 429)).toBe(true)
     expect((await request(session)).status).toBe(200)
     expect(mocks.gotrueFetch).toHaveBeenCalledTimes(5)
+
+    vi.setSystemTime(start + 10_000)
+    expect((await request(rejected)).status).toBe(429)
+    expect(mocks.gotrueFetch).toHaveBeenCalledTimes(6)
   })
 
   it('still blocks unauthenticated requests from a rate-limited IP', async () => {
