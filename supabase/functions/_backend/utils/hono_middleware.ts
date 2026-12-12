@@ -640,6 +640,11 @@ function readAuthorizationHeader(c: Context) {
   return bearer && isApiKeyFormat(bearer[1]) ? bearer[1] : value
 }
 
+function isJwtLike(token: string): boolean {
+  const parts = token.split('.')
+  return parts.length === 3 && parts.every(part => part.length > 0)
+}
+
 function resolveAuthHeaders(c: Context) {
   let jwt = readAuthorizationHeader(c)
   let capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key')
@@ -841,6 +846,11 @@ async function foundJWT(c: Context, jwt: string) {
   // Decode JWT claims via Supabase Auth `getClaims()`.
   const claims = await getClaimsFromJWT(c, jwt)
   if (!claims?.sub) {
+    // Reject already rate-limited IPs before counting another failed attempt.
+    const ipRateLimited = await isIPRateLimited(c)
+    if (ipRateLimited.limited) {
+      return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(ipRateLimited.resetAt) })
+    }
     cloudlog({ requestId: c.get('requestId'), message: 'Invalid JWT claims' })
     // Record failed auth attempt - await to ensure accurate counting
     await recordFailedAuth(c)
@@ -861,8 +871,22 @@ export function middlewareAuth(options: { preferApiKey?: boolean } = {}) {
     setFailedAuthRateLimitPolicyHeader(c)
     const { jwt, capgkey } = resolveAuthHeaders(c)
     const useJwt = !!jwt && !(capgkey && options.preferApiKey)
+
+    if (useJwt && jwt && isJwtLike(jwt)) {
+      // Valid JWT sessions are not blocked by IP failed-auth limits triggered by
+      // bad API key attempts from the same IP (matching hono_jwt.ts).
+      const res = await foundJWT(c, jwt)
+      if (res) {
+        return res
+      }
+      // JWT sessions are not covered by the failed-auth or API key quotas advertised for keys.
+      c.header('RateLimit-Policy', undefined)
+      await next()
+      return
+    }
+
     // The MCP entry point already ran the failed-auth IP check for this same client request.
-    const verifiedApikey = !useJwt && capgkey ? getInternalVerifiedApikey(c, capgkey) : null
+    const verifiedApikey = capgkey ? getInternalVerifiedApikey(c, capgkey) : null
     if (!verifiedApikey) {
       // Check if IP is rate limited due to failed auth attempts
       const ipRateLimited = await isIPRateLimited(c)
@@ -878,8 +902,11 @@ export function middlewareAuth(options: { preferApiKey?: boolean } = {}) {
       }
       // JWT sessions are not covered by the failed-auth or API key quotas advertised for keys.
       c.header('RateLimit-Policy', undefined)
+      await next()
+      return
     }
-    else if (capgkey) {
+
+    if (capgkey) {
       const res = await foundAPIKey(c, capgkey, verifiedApikey)
       if (res) {
         return res

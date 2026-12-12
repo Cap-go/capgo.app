@@ -1,0 +1,122 @@
+import { Hono } from 'hono/tiny'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { middlewareAuth } from '../supabase/functions/_backend/utils/hono_middleware.ts'
+import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+
+const mocks = vi.hoisted(() => ({
+  getClaimsFromJWT: vi.fn(),
+  isIPRateLimited: vi.fn(),
+  recordFailedAuth: vi.fn(),
+  lookup: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', async original => ({
+  ...await original<typeof import('../supabase/functions/_backend/utils/hono_jwt.ts')>(),
+  getClaimsFromJWT: mocks.getClaimsFromJWT,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', async original => ({
+  ...await original<typeof import('../supabase/functions/_backend/utils/rate_limit.ts')>(),
+  isIPRateLimited: mocks.isIPRateLimited,
+  recordFailedAuth: mocks.recordFailedAuth,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/supabase.ts', async original => ({
+  ...await original<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
+  checkKey: async (_c: unknown, key: string) => mocks.lookup(key),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({
+  ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+  backgroundTask: async () => {},
+}))
+
+const VALID_JWT = 'eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyLWp3dC0xIn0.valid-sig'
+const INVALID_JWT = 'eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyLWp3dC0xIn0.bad-sig'
+
+function createApp() {
+  const app = new Hono()
+  app.onError(onError('api'))
+  app.get('/private/stats/insights', middlewareAuth(), c => c.json({ userId: c.get('auth')?.userId }))
+  return app
+}
+
+describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
+  const resetAt = Date.now() + 120_000
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.isIPRateLimited.mockResolvedValue({ limited: true, resetAt })
+    mocks.lookup.mockResolvedValue(null)
+  })
+
+  it('allows a valid JWT session even when the caller IP is rate-limited for failed API key auth', async () => {
+    mocks.getClaimsFromJWT.mockResolvedValue({
+      sub: 'user-jwt-1',
+      email: 'demo@example.com',
+    })
+
+    const response = await createApp().fetch(new Request('http://localhost/private/stats/insights', {
+      headers: {
+        'authorization': `Bearer ${VALID_JWT}`,
+        'cf-connecting-ip': '203.0.113.10',
+      },
+    }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ userId: 'user-jwt-1' })
+    expect(mocks.isIPRateLimited).not.toHaveBeenCalled()
+    expect(mocks.recordFailedAuth).not.toHaveBeenCalled()
+  })
+
+  it('returns 429 when an invalid JWT arrives from an IP already at the failed-auth limit', async () => {
+    mocks.getClaimsFromJWT.mockResolvedValue(null)
+
+    const response = await createApp().fetch(new Request('http://localhost/private/stats/insights', {
+      headers: {
+        'authorization': `Bearer ${INVALID_JWT}`,
+        'cf-connecting-ip': '203.0.113.10',
+      },
+    }))
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBeTruthy()
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'too_many_requests',
+      moreInfo: {
+        reason: 'too_many_failed_auth_attempts',
+      },
+    })
+    expect(mocks.isIPRateLimited).toHaveBeenCalledTimes(1)
+    expect(mocks.recordFailedAuth).not.toHaveBeenCalled()
+  })
+
+  it('still blocks API key and non-JWT requests from a rate-limited IP before verification or DB lookup', async () => {
+    const headerCases: Record<string, string>[] = [
+      { 'capgkey': '11111111-2222-4333-8444-555555555555', 'cf-connecting-ip': '203.0.113.10' },
+      { 'authorization': 'some-non-jwt-token', 'cf-connecting-ip': '203.0.113.10' },
+    ]
+    for (const headers of headerCases) {
+      vi.clearAllMocks()
+      mocks.isIPRateLimited.mockResolvedValue({ limited: true, resetAt })
+
+      const response = await createApp().fetch(new Request('http://localhost/private/stats/insights', { headers }))
+
+      expect(response.status).toBe(429)
+      expect(mocks.isIPRateLimited).toHaveBeenCalledTimes(1)
+      expect(mocks.getClaimsFromJWT).not.toHaveBeenCalled()
+      expect(mocks.lookup).not.toHaveBeenCalled()
+    }
+  })
+
+  it('still blocks unauthenticated requests from a rate-limited IP', async () => {
+    const response = await createApp().fetch(new Request('http://localhost/private/stats/insights', {
+      headers: {
+        'cf-connecting-ip': '203.0.113.10',
+      },
+    }))
+
+    expect(response.status).toBe(429)
+    expect(mocks.isIPRateLimited).toHaveBeenCalledTimes(1)
+  })
+})

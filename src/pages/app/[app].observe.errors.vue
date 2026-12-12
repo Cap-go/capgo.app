@@ -20,7 +20,9 @@ import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import InfoPopover from '~/components/InfoPopover.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
-import { getConsoleApiHost, useConsole } from '~/services/console'
+import { invokeCapgoApi } from '~/services/capgoApi'
+import { useConsole } from '~/services/console'
+import { FunctionsHttpError } from '~/services/consoleClient'
 import { formatLocalDateShort, formatLocalDateTime } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, updaterFailureCategory, updaterFailureHelpKey, updaterInsightActions } from '~/services/statsActions'
@@ -91,6 +93,7 @@ const lastPath = ref('')
 const isLoading = ref(false)
 const insightsLoading = ref(false)
 const insightsFailed = ref(false)
+const insightsErrorMessage = ref<string | null>(null)
 const { days: selectedDays } = usePeriodDaysQuery()
 const selectedVersionName = ref('')
 const bundleNames = ref<string[]>([])
@@ -288,6 +291,43 @@ async function loadAppInfo() {
   }
 }
 
+async function formatInsightsError(error: unknown): Promise<string> {
+  if (error instanceof FunctionsHttpError && error.context instanceof Response && error.context.status === 429) {
+    const body = await error.context.clone().json().catch(() => null) as {
+      retryAfterSeconds?: unknown
+      rateLimitResetAt?: unknown
+      moreInfo?: {
+        retryAfterSeconds?: unknown
+        rateLimitResetAt?: unknown
+      }
+    } | null
+    const headerRetryAfter = Number.parseInt(error.context.headers.get('retry-after') ?? '', 10)
+    const rawBodyRetryAfter = body?.moreInfo?.retryAfterSeconds ?? body?.retryAfterSeconds
+    const bodyRetryAfter = typeof rawBodyRetryAfter === 'number' ? rawBodyRetryAfter : Number.NaN
+    const rawResetAt = body?.moreInfo?.rateLimitResetAt ?? body?.rateLimitResetAt
+    const resetAtMs = typeof rawResetAt === 'number'
+      ? rawResetAt
+      : typeof rawResetAt === 'string'
+        ? Date.parse(rawResetAt)
+        : Number.NaN
+    const retrySeconds = Number.isFinite(bodyRetryAfter) && bodyRetryAfter > 0
+      ? Math.ceil(bodyRetryAfter)
+      : Number.isFinite(headerRetryAfter) && headerRetryAfter > 0
+        ? headerRetryAfter
+        : Number.isFinite(resetAtMs)
+          ? Math.max(1, Math.ceil((resetAtMs - Date.now()) / 1000))
+          : 0
+    if (retrySeconds >= 60) {
+      return t('failed-to-fetch-log-insights-rate-limited-minutes', { minutes: Math.ceil(retrySeconds / 60) })
+    }
+    if (retrySeconds > 0) {
+      return t('failed-to-fetch-log-insights-rate-limited-seconds', { seconds: retrySeconds })
+    }
+    return t('failed-to-fetch-log-insights-rate-limited')
+  }
+  return t('failed-to-fetch-log-insights')
+}
+
 async function fetchInsights() {
   if (!id.value)
     return
@@ -302,47 +342,51 @@ async function fetchInsights() {
       return
     }
 
-    const response = await fetch(`${getConsoleApiHost()}/private/stats/insights`, {
+    const { data: payload, error } = await invokeCapgoApi<LogInsightsResponse>('/private/stats/insights', {
       method: 'POST',
+      client: capgo,
+      retries: 0,
       headers: {
-        'Content-Type': 'application/json',
-        'authorization': `Bearer ${sessionData.session.access_token}`,
+        authorization: `Bearer ${sessionData.session.access_token}`,
       },
-      body: JSON.stringify({
+      body: {
         appId: id.value,
         days: selectedDays.value,
         actions: updaterInsightActions,
         ...(selectedVersionName.value ? { versionName: selectedVersionName.value } : {}),
-      }),
+      },
     })
 
     if (requestId !== latestInsightsRequest)
       return
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
+    if (error || !payload) {
+      const message = await formatInsightsError(error)
       if (requestId !== latestInsightsRequest)
         return
       insights.value = null
       insightsFailed.value = true
-      console.error('Failed to fetch log insights:', errorData)
-      toast.error(t('failed-to-fetch-log-insights'))
+      insightsErrorMessage.value = message
+      console.error('Failed to fetch log insights:', error)
+      toast.error(message)
       return
     }
 
-    const payload = await response.json() as LogInsightsResponse
-    if (requestId !== latestInsightsRequest)
-      return
     insightsFailed.value = false
+    insightsErrorMessage.value = null
     insights.value = payload
   }
   catch (error) {
     if (requestId !== latestInsightsRequest)
       return
+    const message = await formatInsightsError(error)
+    if (requestId !== latestInsightsRequest)
+      return
     insights.value = null
     insightsFailed.value = true
+    insightsErrorMessage.value = message
     console.error(error)
-    toast.error(t('failed-to-fetch-log-insights'))
+    toast.error(message)
   }
   finally {
     if (requestId === latestInsightsRequest)
@@ -523,7 +567,7 @@ watch(() => [
         <div v-else-if="insightsFailed" role="alert" class="flex flex-col items-center justify-center gap-3 h-48 px-4 text-center bg-white border rounded-xl shadow-sm text-slate-600 dark:bg-slate-800/60 dark:text-slate-300 border-rose-200 dark:border-rose-900/60">
           <IconAlertTriangle class="w-9 h-9 text-rose-500" />
           <p class="font-medium text-slate-900 dark:text-white">
-            {{ t('failed-to-fetch-log-insights') }}
+            {{ insightsErrorMessage || t('failed-to-fetch-log-insights') }}
           </p>
           <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="fetchInsights">
             {{ t('retry') }}
