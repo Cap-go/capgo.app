@@ -24,13 +24,13 @@ export function paymentMethodCountry(paymentMethod: string | Stripe.PaymentMetho
   return paymentMethod.card?.country ?? paymentMethod.sepa_debit?.country ?? paymentMethod.billing_details?.address?.country ?? null
 }
 
-export async function getCustomerBilling(stripe: Stripe, customerId: string): Promise<CustomerBilling> {
+export async function getCustomerBilling(stripe: Stripe, customerId: string, fallbackCard?: () => Promise<Stripe.PaymentMethod | undefined>): Promise<CustomerBilling> {
   const customer = await stripe.customers.retrieve(customerId, { expand: ['invoice_settings.default_payment_method'] })
   if (customer.deleted)
     return { currency: null, countries: [] }
   // Match the address copied for Stripe Tax when a newly saved card is
   // the only billing address. Its issuer can be in a different price tier.
-  const method = customer.invoice_settings?.default_payment_method
+  const method = customer.invoice_settings?.default_payment_method ?? await fallbackCard?.()
   const cardAddress = method && typeof method === 'object' ? method.billing_details?.address : null
   const countries = [customer.address?.country || cardAddress?.country, paymentMethodCountry(method)]
   return {

@@ -170,7 +170,7 @@ async function getRegionalSoldCurrencies(c: Context, ctx: InAppBillingContext, t
 // The schedule bills in the customer's Stripe currency, USD until one is pinned: a regional price needs it
 // to be the region's currency, or USD where Stripe does not sell that one.
 export async function getTrialPriceTier(c: Context, ctx: InAppBillingContext): Promise<PriceTier> {
-  return trialPriceTierForBilling(c, ctx, await getCustomerBilling(ctx.stripe, ctx.customerId))
+  return trialPriceTierForBilling(c, ctx, await getCustomerBilling(ctx.stripe, ctx.customerId, () => firstAttachedCard(ctx)))
 }
 
 async function trialPriceTierForBilling(c: Context, ctx: InAppBillingContext, { countries: billingCountries, currency }: CustomerBilling): Promise<PriceTier> {
@@ -203,7 +203,7 @@ async function loadTrialState(c: Context, ctx: InAppBillingContext, interval: Tr
   if (!plan)
     return null
   // Outside the try: a Stripe failure must be retried, not read as a missing trial plan.
-  const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
+  const billing = await getCustomerBilling(ctx.stripe, ctx.customerId, () => firstAttachedCard(ctx))
   const tier = await trialPriceTierForBilling(c, ctx, billing)
   let priceId: string
   let productId: string
@@ -232,7 +232,7 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
       'SELECT name, price_m, stripe_id, price_m_id, price_y_id, stripe_id_us, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans WHERE name = ANY($1::text[])',
       [[...SCHEDULABLE_TRIAL_PLAN_NAMES]],
     )),
-    getCustomerBilling(ctx.stripe, ctx.customerId),
+    getCustomerBilling(ctx.stripe, ctx.customerId, () => firstAttachedCard(ctx)),
   ])
   const currency = billing.currency ?? requestedCurrency ?? 'usd'
   const tier = standardPrice ? FULL_PRICE_TIER : await trialPriceTierForBilling(c, ctx, { ...billing, currency })
@@ -655,6 +655,13 @@ function isUsableTrialCard(method: Stripe.PaymentMethod | string) {
   return isCurrentCard(method.card.exp_month, method.card.exp_year)
 }
 
+// Quote the same attached card that activation would promote, without
+// changing the Stripe customer until the user confirms the quote.
+async function firstAttachedCard(ctx: InAppBillingContext) {
+  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 }, billingRequestOptions)
+  return cards.data[0]
+}
+
 // Older customers can have a card attached without a default; the schedule charges the
 // default, so promote that card instead of failing.
 async function ensureDefaultPaymentMethod(ctx: InAppBillingContext, cardTrial?: { assertHeld: () => Promise<void> }) {
@@ -665,8 +672,7 @@ async function ensureDefaultPaymentMethod(ctx: InAppBillingContext, cardTrial?: 
   // Never replace a chosen non-card default with a different saved method.
   if (method)
     return !cardTrial || isUsableTrialCard(method)
-  const cards = await ctx.stripe.paymentMethods.list({ customer: ctx.customerId, type: 'card', limit: 1 }, billingRequestOptions)
-  const card = cards.data[0]
+  const card = await firstAttachedCard(ctx)
   if (!card || (cardTrial && !isUsableTrialCard(card)))
     return false
   await cardTrial?.assertHeld()

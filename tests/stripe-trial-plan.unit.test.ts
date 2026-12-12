@@ -11,6 +11,7 @@ import {
   findPendingTrialPlanSchedule,
   getTrialPlanPriceId,
   getTrialPlanSummary,
+  listSchedulableTrialPlans,
   getTrialPlanStartDate,
   getTrialPriceTier,
   holdTrialPlanLock,
@@ -409,6 +410,7 @@ describe('schedulable trial plans', () => {
     const tierFor = (country: string, currency: string | null) => {
       const stripe = {
         subscriptions: { list: async () => ({ data: [] }) },
+        paymentMethods: { list: async () => ({ data: [] }) },
         customers: { retrieve: vi.fn(async () => ({ id: 'cus_1', currency, address: null, invoice_settings: { default_payment_method: null } })) },
         prices: { retrieve: vi.fn(async (id: string) => ({ id, currency_options: { usd: {}, eur: {}, inr: {} } })) },
       } as unknown as Stripe
@@ -1338,6 +1340,22 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     await expect(lookup()).rejects.toThrow('still being verified')
     trialAt = scheduled
     await expect(lookup()).resolves.toBe(false)
+  })
+
+  it.each(['ee', 'us'] as const)('quotes a legacy attached card on %s without promoting it', async (billingAccount) => {
+    const { stripe } = cardTrialStripe('month')
+    const ctx = { customerId: 'cus_1', billingAccount, publishableKey: 'pk_test_1', stripe }
+    const c = cardTrialContext()
+    c.req.raw = { cf: { country: 'IN' } }
+    vi.mocked(stripe.customers.retrieve).mockResolvedValue({ id: 'cus_1', currency: 'inr', invoice_settings: {} } as any)
+    vi.mocked(stripe.paymentMethods.list).mockResolvedValue({ data: [{
+      id: 'pm_legacy', type: 'card', card: { country: 'US', exp_month: 12, exp_year: 2100 },
+    }] } as any)
+    vi.mocked(stripe.prices.retrieve).mockResolvedValue({ currency: 'inr', unit_amount: 2000 } as any)
+    adminRows.override = () => [{ row: { ...planRow, regional_price_ids: { p50: { price_m_id: 'discount', price_m_id_us: 'discount_us' } } } }]
+    await expect(listSchedulableTrialPlans(c, ctx, 'inr')).resolves.toMatchObject([{ amount: 2000 }])
+    expect(stripe.prices.retrieve).toHaveBeenNthCalledWith(1, billingAccount === 'us' ? planRow.price_m_id_us : planRow.price_m_id, expect.anything())
+    expect(stripe.customers.update).not.toHaveBeenCalled()
   })
 
   it.each(['ee', 'us'] as const)('quotes the effective billing address before activating a new %s card', async (billingAccount) => {
