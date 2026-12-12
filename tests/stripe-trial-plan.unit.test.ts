@@ -1058,6 +1058,29 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(acknowledged).toHaveBeenCalledOnce()
   })
 
+  it.each([0, 60000])('preserves a committed renewal when Stripe is still pending %i ms after the boundary', async (delay) => {
+    vi.setSystemTime(newStartUnix * 1000 + delay)
+    const schedule = pendingSchedule(newStartUnix)
+    schedule.metadata!.trial_activation_id = 'committed'
+    const { stripe, cancel } = fakeStripe([schedule])
+    const activation = { orgId: 'org_1', scheduleId: schedule.id, purgeAfter: fixedNow, summary: { planName: 'Solo' } }
+    const cleaned = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation }]
+      if (sql.includes('trial_activation_receipts'))
+        return [{}]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        cleaned()
+      return []
+    }
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('unchanged')
+    expect(cancel).not.toHaveBeenCalled()
+    expect(cleaned).toHaveBeenCalledOnce()
+  })
+
   it('cancels the pending schedule when stripe_info.trial_at is missing or past', async () => {
     const cancel = vi.fn(async (id: string) => ({ id }))
     const list = vi.fn(async () => ({ data: [pendingSchedule()], has_more: false }))

@@ -384,6 +384,14 @@ async function readTrialRecovery(c: Context, customerId: string) {
   return result.rows[0]
 }
 
+async function isDueCardRenewal(c: Context, customerId: string, schedule: Stripe.SubscriptionSchedule, trialAt: string | null) {
+  const attempt = schedule.metadata?.trial_activation_id
+  const boundary = getTrialPlanStartDate(trialAt, 0)
+  if (!attempt || !boundary || boundary.getTime() / 1000 !== pendingTrialPlanScheduleStartUnix(schedule))
+    return false
+  return activationCommitted(c, customerId, attempt)
+}
+
 // Moves a pending trial-end subscription schedule to match stripe_info.trial_at.
 // stripe_info.trial_at is the only source of truth under the advisory lock; queue payloads are not authoritative.
 // Stripe failures leave stripe_info unchanged and return failed (queue retries).
@@ -428,6 +436,14 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
       }
       const primary = schedules[0]!
       if (!lockedStart) {
+        // Stripe can still report not_started while processing the first invoice.
+        // A late recovery wake must not cancel a committed, due renewal.
+        if (await isDueCardRenewal(c, customerId, primary, trialAtNow)) {
+          await cancelSchedules(c, stripe, customerId, schedules.slice(1), 'duplicate trial plan schedule at renewal')
+          await acknowledge()
+          outcome = 'unchanged'
+          return
+        }
         await cancelSchedules(c, stripe, customerId, schedules, 'trial plan schedule canceled because trial ended')
         await acknowledge()
         outcome = 'canceled'
