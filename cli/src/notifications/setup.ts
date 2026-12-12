@@ -4,13 +4,16 @@ import { dirname, resolve } from 'node:path'
 import { cwd } from 'node:process'
 import { intro, log, outro, spinner } from '@clack/prompts'
 import { formatRunnerCommand, splitRunnerCommand } from '../runner-command'
-import { formatError, getConfig, getPMAndCommand, resolveCapgoPublicApiHost, updateConfigbyKey } from '../utils'
+import { formatError, getConfig, getInstalledVersion, getPMAndCommand, resolveCapgoPublicApiHost, updateConfigbyKey } from '../utils'
 import { writeFileAtomic } from '../utils/safeWrites'
 
 const notificationPackages = [
   '@capgo/capacitor-notifications',
   '@capgo/capacitor-updater',
 ]
+
+/** First Capacitor major with a compatible `@capgo/capacitor-notifications` release. */
+const MIN_CAPACITOR_MAJOR = 8
 
 interface NotificationSetupOptions {
   serverUrl?: string
@@ -70,10 +73,26 @@ function runCommand(command: string, args: string[], failureMessage: string) {
     throw new Error(`${failureMessage} exited with code ${result.status}`)
 }
 
-function runInstall() {
+/**
+ * Plugin majors follow the Capacitor major, so `latest` can require a newer
+ * Capacitor than the project has. Pin both packages to the project's major.
+ */
+function getNotificationPackageSpecs(capacitorVersion: string | null): string[] {
+  // Without node_modules this is the declared range. Accept only forms that name
+  // a single major: `>8` or `^8.0.0 || ^9.0.0` would resolve to another one.
+  const major = Number(/^[\^~=v]*(\d+)(?:\.[\w.+*-]+)?$/.exec(capacitorVersion?.trim() ?? '')?.[1])
+  if (!major)
+    throw new Error('Cannot detect the @capacitor/core version. Install your project dependencies first, or install the notification packages yourself and re-run with --no-install.')
+  if (major < MIN_CAPACITOR_MAJOR)
+    throw new Error(`Capgo notifications requires Capacitor ${MIN_CAPACITOR_MAJOR} or newer, but this project uses @capacitor/core ${capacitorVersion}. Upgrade Capacitor first.`)
+  return notificationPackages.map(name => `${name}@${major}`)
+}
+
+async function runInstall() {
+  const packages = getNotificationPackageSpecs(await getInstalledVersion('@capacitor/core'))
   const pm = getPMAndCommand()
-  log.info(`Installing notification packages with ${pm.installCommand}`)
-  runCommand(pm.pm, [pm.command, ...notificationPackages], 'Notification package install')
+  log.info(`Running ${pm.installCommand} ${packages.join(' ')}`)
+  runCommand(pm.pm, [pm.command, ...packages], 'Notification package install')
 }
 
 function runSync() {
@@ -114,7 +133,7 @@ export async function setupNotifications(appIdArg: string | undefined, options: 
     assertHelperFileWritable(helperFile, options.force)
 
     if (options.install !== false)
-      runInstall()
+      await runInstall()
 
     progress.start('Saving Capacitor notification config')
     await updateConfigbyKey('CapgoNotifications', { appId, serverUrl })
@@ -137,4 +156,4 @@ export async function setupNotifications(appIdArg: string | undefined, options: 
   }
 }
 
-export { renderNotificationHelper }
+export { getNotificationPackageSpecs, renderNotificationHelper }
