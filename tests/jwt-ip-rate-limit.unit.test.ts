@@ -142,6 +142,7 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
     const blocked = await request(coldSession)
     expect(blocked.status).toBe(429)
     expect(blocked.headers.get('Retry-After')).toBe('7')
+    expect(await blocked.json()).toMatchObject({ moreInfo: { retryAfterSeconds: 7, rateLimitResetAt: start + 10_000 } })
 
     vi.setSystemTime(start + 10_000)
     mocks.gotrueFetch.mockResolvedValueOnce(new Response('{}'))

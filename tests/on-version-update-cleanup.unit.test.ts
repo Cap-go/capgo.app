@@ -334,7 +334,11 @@ describe('bundle size metadata reliability', () => {
     expect(createStatsMeta).toHaveBeenCalledWith(expect.anything(), 'com.cleanup.test', 123, 4_040_000, '2026-01-02T03:04:05.000Z')
   })
 
-  it('throws retryable error on transient storage size lookup failures instead of silently ACKing', async () => {
+  it.each([
+    [503, 503],
+    ['NotFound', 206],
+    ['NotFound', 503],
+  ])('retries an inconclusive size lookup after HEAD %s and range %s', async (status, rangeStatus) => {
     pgQuery.mockImplementation(async () => ({ rows: [], rowCount: 0 }))
     getSizeDiagnostics.mockResolvedValueOnce({
       size: 0,
@@ -344,8 +348,8 @@ describe('bundle size metadata reliability', () => {
         candidateKey: 'orgs/org-1/apps/com.cleanup.test/1.0.0.zip',
         finalSize: 0,
         usedFallback: true,
-        head: { success: false, error: { status: 503, message: 'ServiceUnavailable' } },
-        range: { status: 503 },
+        head: { success: false, error: { status, message: 'Storage error' } },
+        range: { status: rangeStatus },
       }],
     })
 

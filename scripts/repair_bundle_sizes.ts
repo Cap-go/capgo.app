@@ -128,16 +128,18 @@ const series = `
 export const replaceCycleSql = `SELECT public.replace_app_storage_hourly($1, $2, $3::date, $3::date + 1,
         ($5::timestamptz)::date + 1, $4, $6, transaction_timestamp(), false, NULL, $5::timestamptz, NULL)`
 
-async function checkHistory(db: Client, app: string, since: string, rebuild: boolean, latestUpload?: string) {
+async function checkHistory(db: Client, app: string, since: string, rebuild: boolean, uploads: string[]) {
   const { rows } = await db.query(windows, [app, since])
   if (rows.length > 60)
     throw new Error('too-many-segments')
+  const latestUpload = uploads.at(-1)
+  const firstUpload = uploads.length ? Date.parse(uploads[0]) : Number.POSITIVE_INFINITY
   if (latestUpload) {
     const cutoff = Date.parse(rows.at(-1)?.calculated_until)
     if (!Number.isFinite(cutoff) || cutoff <= Date.parse(latestUpload))
       throw new Error('no-refresh-cutoff')
     // The live refresh RPC removes legacy rows when replacing a finite segment.
-    if (rows.some(row => row.overlaps_legacy))
+    if (rows.some(row => Date.parse(row.calculated_until) > firstUpload && row.overlaps_legacy))
       throw new Error('ambiguous-legacy-segment')
   }
   const segments: { key: string[], expected: UsageDay[] }[] = []
@@ -151,10 +153,10 @@ async function checkHistory(db: Client, app: string, since: string, rebuild: boo
       throw new Error('unverified-cycle-or-gap')
     // A date key cannot establish an intraday anchor. Even identical old
     // totals prove nothing if no bytes were stored near that boundary.
-    if (latestUpload) {
+    if (Date.parse(w.calculated_until) > firstUpload) {
       const previous = Date.parse(w.previous_cutoff)
-      const boundaryMatters = since.slice(0, 10) <= w.cycle_start
-      if ((boundaryMatters && previous !== start) || previous > start || (segments.length && start !== covered))
+      const boundaryMatters = uploads[0].slice(0, 10) <= w.cycle_start
+      if ((boundaryMatters && previous !== start) || previous > start || (covered > firstUpload && start !== covered))
         throw new Error('ambiguous-cycle-boundary')
     }
     covered = Math.max(covered, Date.parse(w.calculated_until))
@@ -239,13 +241,13 @@ export async function repairPage(db: Client, app: string, after: number, until: 
   const { rows } = await db.query(scan, [app, after, until])
   const { repairs, failures } = await collectRepairs(rows, head)
   const events = repairs.filter(r => r.addEvent)
-  const latestUpload = events.map(r => r.uploaded).sort().at(-1)
+  const uploads = events.map(r => r.uploaded).sort()
   const since = repairs.map(r => new Date(r.uploaded).toISOString()).sort()[0]
   await db.query(apply ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN READ ONLY')
   try {
     // Reproduce stored days before adding any events. A changed intraday
     // anchor can still have the same date key but produce different totals.
-    let history = since ? await checkHistory(db, app, since, false, latestUpload) : null
+    let history = since ? await checkHistory(db, app, since, false, uploads) : null
     if (apply && history?.differences)
       throw new Error(`existing-history-mismatch ${history.mismatchedCycles.join(',')}`)
     if (apply && repairs.length) {
@@ -258,7 +260,7 @@ export async function repairPage(db: Client, app: string, after: number, until: 
         throw new Error('event-changed')
     }
     if (apply && events.length) {
-      history = await checkHistory(db, app, since, true, latestUpload)
+      history = await checkHistory(db, app, uploads[0], true, uploads)
       if (history.differences)
         throw new Error('rebuilt-history-mismatch')
     }

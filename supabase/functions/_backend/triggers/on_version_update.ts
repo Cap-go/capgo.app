@@ -75,8 +75,8 @@ function isBundleObjectDefinitelyMissing(diagnostics: StorageSizeDiagnostics): b
   return diagnostics.candidates.every((candidate) => {
     if (candidate.finalSize > 0)
       return false
-    if (candidate.usedFallback && candidate.range?.status === 404)
-      return true
+    if (candidate.usedFallback)
+      return candidate.range?.status === 404
     if (!candidate.head.success) {
       const status = candidate.head.error?.status
       return status === 404 || status === 'NoSuchKey' || status === 'NotFound'

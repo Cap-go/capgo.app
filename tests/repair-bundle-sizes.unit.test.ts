@@ -57,16 +57,16 @@ describe('historical bundle size repair', () => {
 
 describe('historical repair transactions', () => {
   const live = { ...bundle, storage_provider: 'r2', deleted: false, deleted_at: null }
-  it('advances past either deletion marker without inspecting storage or adding charges', async () => {
+  it.each([false, true])('advances past either deletion marker without inspecting storage or adding charges (apply=%s)', async (apply) => {
     const query = vi.fn().mockResolvedValueOnce({ rows: [
       { ...live, deleted: true },
       { ...live, id: 2, deleted_at: '2025-02-01T00:00:00Z' },
     ] })
     const head = vi.fn()
-    const result = await repairPage({ query } as unknown as Client, live.app_id, 0, 2, true, head)
+    const result = await repairPage({ query } as unknown as Client, live.app_id, 0, 2, apply, head)
     expect(result).toMatchObject({ cursor: 2, scanned: 2, repairs: 0, events: 0 })
     expect(head).not.toHaveBeenCalled()
-    expect(query.mock.calls.slice(1).map(([sql]) => sql)).toEqual(['BEGIN ISOLATION LEVEL REPEATABLE READ', 'COMMIT'])
+    expect(query.mock.calls.slice(1).map(([sql]) => sql)).toEqual([apply ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN READ ONLY', 'COMMIT'])
   })
 
   it('reports conflicting positive sizes without attempting a repair', async () => {
@@ -113,6 +113,24 @@ describe('historical repair transactions', () => {
       .rejects.toThrow('ambiguous-cycle-boundary')
     expect(query).toHaveBeenLastCalledWith('ROLLBACK')
     expect(query).toHaveBeenCalledTimes(4)
+  })
+
+  it('audits older metadata but only replaces cycles affected by new uploads', async () => {
+    const older = { ...live, id: 2, event_size: 100, uploaded: '2024-12-01T12:00:00Z' }
+    const old = { owner_org: live.owner_org, segment: '-infinity', cycle_start: '2024-12-01', starts: '2024-12-01T00:00:00Z', ends: '2025-01-01T00:00:00Z', calculated_until: '2025-01-01T00:00:00Z' }
+    const current = { ...old, cycle_start: '2025-01-01', starts: old.ends, ends: '2025-02-01T00:00:00Z', calculated_until: '2025-02-01T00:00:00Z' }
+    const query = vi.fn(async (sql: string, args: string[]) => {
+      if (sql.includes('WITH page'))
+        return { rows: [live, older] }
+      if (sql.includes('billing_cycle_for_anchor'))
+        return { rows: args[1].startsWith('2024') ? [old, current] : [current] }
+      return { rows: [], rowCount: 2 }
+    })
+    const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T18:00:00Z') })
+    await repairPage({ query } as unknown as Client, live.app_id, 0, 2, true, head)
+    const replacements = query.mock.calls.filter(([sql]) => sql.includes('replace_app_storage_hourly'))
+    expect(replacements.map(([, args]) => args[2])).toEqual([current.cycle_start])
+    expect(query.mock.calls.some(([sql, args]) => sql.includes('SELECT date, storage_byte_hours') && args[2] === old.cycle_start)).toBe(true)
   })
 
   it('rolls back before inserting a missing event if an intraday anchor shift changes stored totals', async () => {
