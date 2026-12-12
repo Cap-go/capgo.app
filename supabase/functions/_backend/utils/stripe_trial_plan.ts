@@ -352,20 +352,48 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
   let outcome: SyncPendingTrialPlanScheduleResult = 'no_schedule'
   try {
     await withTrialPlanLockForScheduleSync(c, customerId, async () => {
-      // Acknowledge only under the customer lock. A failed Stripe call leaves
-      // the recovery row for the sweeper even after the queue message expires.
-      const acknowledge = (empty = false) => adminQuery(c, client => client.query(
-        `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
-         AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
-        [customerId, empty],
-      ))
       const trialAtNow = await loadStripeInfoTrialAt(c, customerId)
       const lockedStart = getTrialPlanStartDate(trialAtNow)
       const schedules = await listPendingTrialPlanSchedules(stripe, customerId)
+      // A committed trial grants access even if the customer has since
+      // canceled or replaced renewal. Never replay the old schedule event.
+      const acknowledge = async (remaining?: Stripe.SubscriptionSchedule) => {
+        const result = await adminQuery(c, client => client.query<{ activation: TrialActivation, active_product: string | null }>(
+          `SELECT r.activation, CASE WHEN s.paid_at IS NULL AND s.subscription_id IS NULL
+             AND s.status IS DISTINCT FROM 'succeeded' AND s.status IS DISTINCT FROM 'deleted'
+             THEN s.product_id END AS active_product
+           FROM public.trial_schedule_recovery r
+           LEFT JOIN public.stripe_info s ON s.customer_id = r.customer_id
+           WHERE r.customer_id = $1 AND r.activation IS NOT NULL`,
+          [customerId],
+        ))
+        const recovery = result.rows[0]
+        if (recovery?.activation) {
+          const { orgId, userId, summary, scheduleId } = recovery.activation
+          await purgeTrialAccess(c, orgId)
+          if (lockedStart && remaining?.id === scheduleId) {
+            await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: lockedStart.toISOString() }, { includeActiveTrialTags: true })
+          }
+          else if (lockedStart && recovery.active_product) {
+            const { data: plan, error } = await findPlanByProductId(c, recovery.active_product)
+            if (error)
+              throw error
+            const emails = await getTrialPlanBentoEmails(c, orgId, userId, true)
+            const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : [])]
+            if (await syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] }))) === false)
+              throw new Error('Trial subscriber tag sync failed')
+          }
+        }
+        await adminQuery(c, client => client.query(
+          `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
+           AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
+          [customerId, schedules.length === 0],
+        ))
+      }
       if (schedules.length === 0) {
         // A timed-out create can finish after this read. Keep the sweep armed
         // until the grace period has elapsed, independent of retry_at resets.
-        await acknowledge(true)
+        await acknowledge()
         outcome = 'no_schedule'
         return
       }
@@ -376,17 +404,6 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         outcome = 'canceled'
         return
       }
-      const finish = async () => {
-        const result = await adminQuery(c, client => client.query<{ activation: TrialActivation }>(
-          'SELECT activation FROM public.trial_schedule_recovery WHERE customer_id = $1 AND activation IS NOT NULL',
-          [customerId],
-        ))
-        const activation = result.rows[0]?.activation
-        if (activation?.scheduleId === primary.id) {
-          await finalizeTrialActivation(c, { ...activation, summary: { ...activation.summary, startsAt: lockedStart.toISOString() } })
-        }
-        await acknowledge()
-      }
       const lockedStartUnix = Math.floor(lockedStart.getTime() / 1000)
       if (pendingTrialPlanScheduleStartUnix(primary) === lockedStartUnix) {
         await cancelPendingTrialPlanSchedulesExcept(
@@ -396,7 +413,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           primary.id,
           'duplicate trial plan schedule canceled during trial end sync',
         )
-        await finish()
+        await acknowledge(primary)
         outcome = 'unchanged'
         return
       }
@@ -428,7 +445,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         primary.id,
         'duplicate trial plan schedule canceled during trial end sync',
       )
-      await finish()
+      await acknowledge(primary)
       outcome = 'updated'
       cloudlog({
         requestId: c.get('requestId'),
@@ -685,12 +702,10 @@ interface TrialActivation {
   summary: TrialPlanSummary
 }
 
-async function finalizeTrialActivation(c: Context, activation: TrialActivation) {
-  const { orgId, userId, summary } = activation
+async function purgeTrialAccess(c: Context, orgId: string) {
   const purges = await Promise.allSettled([purgePlanCacheForOrg(c, orgId), purgeOnPremCacheForOrg(c, orgId)])
   if (purges.some(result => result.status === 'rejected' || result.value === false))
     throw new Error('Trial activation cache purge failed')
-  await notifyBento(c, orgId, userId, 'scheduled', summary, { includeActiveTrialTags: true })
 }
 
 export async function scheduleTrialPlan(
@@ -926,7 +941,8 @@ export async function startTrialWithCard(
   return withTrialPlanLock(c, ctx.customerId, async () => {
     const activation = await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate)
     try {
-      await finalizeTrialActivation(c, activation)
+      await purgeTrialAccess(c, orgId)
+      await notifyBento(c, orgId, activation.userId, 'scheduled', activation.summary, { includeActiveTrialTags: true })
       await adminQuery(c, client => client.query(
         `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
         [ctx.customerId, activation.scheduleId],

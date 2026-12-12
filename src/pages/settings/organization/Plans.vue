@@ -831,7 +831,6 @@ watch(() => organizationBillingKey(currentOrganization.value), async (_key, prev
   }
 
   await loadData(false)
-
 })
 
 watchEffect(async (onCleanup) => {

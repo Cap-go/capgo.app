@@ -640,7 +640,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     adminRows.override = (sql) => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
-      if (sql.includes('SELECT activation FROM public.trial_schedule_recovery'))
+      if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', userId: 'user_1', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
@@ -667,6 +667,35 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(effects.event).toHaveBeenCalledTimes(2)
     expect(acknowledged).toHaveBeenCalledOnce()
     expect(acknowledged.mock.invocationCallOrder[0]).toBeGreaterThan(effects.event.mock.invocationCallOrder[1]!)
+  })
+
+  it.each(['canceled', 'replaced'])('retries access purges after renewal was %s without replaying the original schedule', async (state) => {
+    vi.clearAllMocks()
+    const { stripe } = fakeStripe(state === 'canceled' ? [] : [pendingSchedule(newStartUnix)])
+    const acknowledged = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: { orgId: 'org_1', scheduleId: 'old_schedule', summary: { planName: 'Maker' } }, active_product: 'prod_solo' }]
+      if (sql.includes('FROM public.plans'))
+        return [{ row: { name: 'Solo' } }]
+      if (sql.includes('SELECT management_email'))
+        return [{ management_email: 'org@example.com' }]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        acknowledged()
+      return []
+    }
+    const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    effects.onPrem.mockResolvedValueOnce(false)
+    expect(await sync()).toBe('failed')
+    expect(acknowledged).not.toHaveBeenCalled()
+    expect(await sync()).toBe(state === 'canceled' ? 'no_schedule' : 'unchanged')
+    expect(effects.plan).toHaveBeenCalledTimes(2)
+    expect(effects.onPrem).toHaveBeenCalledTimes(2)
+    expect(effects.event).not.toHaveBeenCalled()
+    expect(effects.tags).toHaveBeenCalledWith(context, [{ email: 'org@example.com', segments: ['trial', 'trial-plan:Solo'], deleteSegments: [] }])
+    expect(acknowledged).toHaveBeenCalledOnce()
   })
 
   it('cancels the pending schedule when stripe_info.trial_at is missing or past', async () => {
