@@ -9,6 +9,7 @@ import OnboardingMobilePathChoice from '~/components/dashboard/OnboardingMobileP
 import OnboardingSetupModeChoice from '~/components/dashboard/OnboardingSetupModeChoice.vue'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { readMobileOnboardingState } from '~/utils/mobileOnboarding'
 import { clearOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { isPhoneOnboarding } from '~/utils/onboardingProfile'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
@@ -25,14 +26,21 @@ const isLoggingOut = ref(false)
 const isNewOrganization = route.query.new_org === '1'
 // Users pick AI or manual setup before the wizard, also when creating another organization.
 // A first-time user already inside the manual wizard (saved progress, resume link) keeps it.
+const explicitResume = typeof route.query.resume === 'string' || typeof route.query.step === 'string'
 const setupScreen = ref(initialOnboardingSetupScreen({
   onboarding: main.user?.onboarding,
   newOrganization: isNewOrganization,
-  resuming: typeof route.query.resume === 'string' || typeof route.query.step === 'string',
+  resuming: explicitResume,
 }))
 // First-time users on a phone pick between finishing on a computer and the phone-only path.
-const showMobilePath = ref(!isNewOrganization && setupScreen.value === 'choice'
-  && isPhoneOnboarding(navigator.userAgent, window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches))
+// Users who already started the phone AI-builder path resume it across tab reloads.
+const savedMobileOnboarding = readMobileOnboardingState(main.user?.onboarding)
+const isResumingMobileVibe = !explicitResume && !isNewOrganization && savedMobileOnboarding.path === 'vibe_coded' && !savedMobileOnboarding.completedAt
+const showMobilePath = ref(
+  isResumingMobileVibe
+  || (!isNewOrganization && setupScreen.value === 'choice'
+    && isPhoneOnboarding(navigator.userAgent, window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches)),
+)
 
 async function logoutFromOnboarding() {
   if (isLoggingOut.value)

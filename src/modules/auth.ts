@@ -17,6 +17,7 @@ import { clearWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
+import { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboarding'
 import { needsInitialOnboardingName } from '~/utils/onboardingProfile'
 import { canExploreOnboardingDashboard, getOnboardingResumeRedirect, isNewOnboardingUser } from '~/utils/onboardingRedirect'
 import { AI_ONBOARDING_PATH, shouldRedirectToAiOnboarding } from '~/utils/onboardingSetupMode'
@@ -309,6 +310,10 @@ async function guard(
       return null
     // Creating another organization must not bounce back to pending setup.
     if (to.path === '/onboarding/app' && to.query.new_org === '1')
+      return null
+    // Phone users mid-way through the zero-computer flow stay on /onboarding/app across reloads
+    // (for example when switching to GitHub to generate a token).
+    if (shouldKeepMobileVibeOnboardingOnAppPage(main.user?.onboarding, to.path))
       return null
     if (!organizationsLoaded)
       return null
