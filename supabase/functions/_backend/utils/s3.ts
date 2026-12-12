@@ -591,8 +591,11 @@ async function getSizeFromRangeFallback(
         : 0
     await res.body?.cancel()
 
-    const modified = Date.parse(res.headers.get('last-modified') ?? '')
-    const lastModified = Number.isFinite(modified) ? new Date(modified).toISOString() : undefined
+    const header = res.headers.get('last-modified')
+    const modified = new Date(header ?? '')
+    const lastModified = Number.isFinite(modified.getTime()) && modified.toUTCString() === header
+      ? modified.toISOString()
+      : undefined
     const diagnostic = { contentLength, contentRange, lastModified, reason, size, status: res.status, statusText: res.statusText }
     cloudlog({
       requestId: c.get('requestId'),
@@ -699,7 +702,8 @@ async function getSizeDiagnostics(c: Context, fileId: string): Promise<StorageSi
     if (candidate.finalSize > 0) {
       diagnostics.selectedCandidateKey = candidateKey
       diagnostics.size = candidate.finalSize
-      diagnostics.lastModified = candidate.range?.lastModified ?? candidate.head.lastModified ?? null
+      // The object can change between requests. Use the response that supplied the size.
+      diagnostics.lastModified = (candidate.usedFallback ? candidate.range : candidate.head)?.lastModified ?? null
       if (candidateKey !== fileId) {
         cloudlog({
           requestId: c.get('requestId'),
