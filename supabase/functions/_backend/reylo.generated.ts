@@ -193,7 +193,7 @@ export interface ReyloRows {
     "id": string
   }
   'deleteBundleByNameInTransaction.live': {
-    "?column?": "1"
+    "?column?": 1
   }
   'deleteCodeSync.deleted': {
     "row_owner_org": string
@@ -221,7 +221,7 @@ export interface ReyloRows {
     "id": string
   }
   'deletePreviewChannelAndBundle.linkedElsewhere': {
-    "?column?": "1"
+    "?column?": 1
   }
   'deletePreviewChannelAndBundle.versions': {
     "id": string
@@ -528,7 +528,7 @@ export interface ReyloRows {
     "owner_org": string
   }
   'iosRegistrationCallback.inserted': {
-    "inserted": "true"
+    "inserted": true
   }
   'isActivePlatformImpersonation': {
     "is_active": boolean
@@ -1251,7 +1251,7 @@ export interface ReyloRows {
     "detail": string | null
   }
   'private_set_manifest.existing': {
-    "?column?": "1"
+    "?column?": 1
   }
   'private_set_org_email': {
     "id": string
