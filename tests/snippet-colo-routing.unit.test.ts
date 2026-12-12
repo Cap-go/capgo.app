@@ -179,21 +179,12 @@ describe('built snippet with active servingRegionReaderEpoch', () => {
     tempDir = mkdtempSync(join(tmpdir(), 'capgo-snippet-epoch-'))
     try {
       builtCode = execFileSync('bun', ['--eval', `
-        const result = await Bun.build({
-          entrypoints: [${JSON.stringify(resolve(root, 'cloudflare_workers/snippet/index.js'))}],
-          minify: true,
-          target: 'browser',
-          format: 'esm',
-          drop: ['console'],
-          define: {
-            __CAPGO_SNIPPET_SERVING_EPOCH__: JSON.stringify('test-epoch-1'),
-          },
-        })
-        if (!result.success) {
-          console.error(result.logs)
+        const { buildSnippets } = await import('./scripts/snippet/build-snippets.ts')
+        const snippets = await buildSnippets({ servingEpoch: 'test-epoch-1' })
+        const lb = snippets.find(s => s.name === 'plugin_load_balancer')
+        if (!lb)
           process.exit(1)
-        }
-        process.stdout.write(await result.outputs[0].text())
+        process.stdout.write(lb.code)
       `], { cwd: root, encoding: 'utf8' })
 
       const bytes = Buffer.byteLength(builtCode, 'utf8')

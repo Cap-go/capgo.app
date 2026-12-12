@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
+import { getSnippetBuildConfig } from './build-snippets.ts'
 import { PLUGIN_SNIPPET_EXTRA_SOURCES } from './catalog.ts'
 
 const MAX_BYTES = 32 * 1024
@@ -35,16 +35,7 @@ for (const file of sourceInputs) {
 const sourceHash = hash.digest('hex').slice(0, 12)
 const { version } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 
-const result = await Bun.build({
-  entrypoints: [sourcePath],
-  minify: true,
-  target: 'browser',
-  format: 'esm',
-  drop: ['console'],
-  define: {
-    __CAPGO_SNIPPET_SERVING_EPOCH__: JSON.stringify(servingRegionReaderEpoch),
-  },
-})
+const result = await Bun.build(getSnippetBuildConfig(sourcePath))
 if (!result.success) {
   for (const log of result.logs)
     console.error(log)
