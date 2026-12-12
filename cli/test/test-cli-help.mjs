@@ -14,6 +14,26 @@ function getHelp(...command) {
   return result.stdout
 }
 
+const rootHelp = getHelp()
+assert.match(rootHelp, /^Usage: capgo \[options\] \[command\]/)
+assert.match(rootHelp, /init\|i \[options\] \[apikey\] \[appId\]\s+🚀 Initialize a new app in Capgo Cloud/)
+assert.doesNotMatch(rootHelp, /Capgo bundles are web assets/)
+// Each top-level command shows only the first line of its description, so the
+// list scales with the number of commands instead of a fixed line budget.
+const rootCommands = rootHelp.split('\nCommands:\n')[1]?.trimEnd() ?? ''
+const rootCommandEntries = rootCommands.split('\n').filter(line => /^ {2}\S/.test(line))
+assert.ok(rootCommandEntries.length > 10, 'top-level help should list the commands')
+assert.doesNotMatch(rootCommands, /\n\s*\n/, 'top-level command descriptions should not span paragraphs')
+assert.ok(rootCommands.split('\n').length <= rootCommandEntries.length * 4, 'top-level command descriptions should stay one short line each')
+for (const entry of rootCommandEntries) {
+  // Usage term, then at least two spaces, then a non-empty first description line.
+  assert.match(entry, /^ {2}\S.*?\s{2,}\S/, `top-level command should show a description: ${entry.trim()}`)
+}
+
+const initHelp = getHelp('init')
+assert.match(initHelp, /^Usage: capgo init\|i \[options\] \[apikey\] \[appId\]/)
+assert.match(initHelp, /Capgo bundles are web assets/)
+
 const buildHelp = getHelp('build')
 assert.match(buildHelp, /Build native iOS and Android apps with Capgo Cloud\./)
 assert.match(buildHelp, /generally available for production iOS and Android releases/)
