@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { quickError, simpleError } from '../../utils/hono.ts'
@@ -151,10 +152,7 @@ function throwNativeBuildConcurrencyLimit(
 }
 
 async function readPlanConcurrencyLimit(client: PgClient, orgId: string): Promise<{ planName: string, limit: number }> {
-  const planLimitResult = await client.query<{
-    plan_name: string | null
-    native_build_concurrency: number | string | null
-  }>(
+  const planLimitResult = await client.query<ReyloRows['readPlanConcurrencyLimit.planLimitResult']>(
     `
       SELECT
         COALESCE(current_plan.name, solo_plan.name) AS plan_name,
@@ -293,7 +291,7 @@ export async function reserveNativeBuildSlot(
     client = await checkoutPgClient(pgPool) as PgClient
     await beginWriteTransaction(client)
 
-    const orgLock = await client.query(
+    const orgLock = await client.query<ReyloRows['reserveNativeBuildSlot.orgLock']>(
       'SELECT id FROM public.orgs WHERE id = $1 FOR UPDATE',
       [input.orgId],
     )
@@ -321,7 +319,7 @@ export async function reserveNativeBuildSlot(
       })
     }
 
-    const reservation = await client.query<{ status: string }>(
+    const reservation = await client.query<ReyloRows['reserveNativeBuildSlot.reservation']>(
       `
         UPDATE public.build_requests
         SET
@@ -405,7 +403,7 @@ export async function reserveSimulatorSlot(
     client = await checkoutPgClient(pgPool) as PgClient
     await beginWriteTransaction(client)
 
-    const orgLock = await client.query(
+    const orgLock = await client.query<ReyloRows['reserveSimulatorSlot.orgLock']>(
       'SELECT id FROM public.orgs WHERE id = $1 FOR UPDATE',
       [input.orgId],
     )
@@ -423,7 +421,7 @@ export async function reserveSimulatorSlot(
       })
     }
 
-    const appOwner = await client.query<{ owner_org: string }>(
+    const appOwner = await client.query<ReyloRows['reserveSimulatorSlot.appOwner']>(
       'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR SHARE',
       [input.appId],
     )
@@ -432,7 +430,7 @@ export async function reserveSimulatorSlot(
     if (appOwner.rows[0]?.owner_org !== input.orgId)
       throw quickError(409, 'app_transferred', 'This app moved to another organization.', { app_id: input.appId })
 
-    const inserted = await client.query<{ id: string }>(
+    const inserted = await client.query<ReyloRows['reserveSimulatorSlot.inserted']>(
       `
         INSERT INTO public.simulator_sessions (
           owner_org, app_id, platform, name, status, requested_by, max_duration_minutes

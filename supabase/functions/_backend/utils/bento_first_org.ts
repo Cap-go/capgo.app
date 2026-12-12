@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { Database } from './supabase.types.ts'
@@ -204,7 +205,7 @@ async function runBentoMutationWithFirstOrgReconciliation(
 async function getFirstOrgDatabaseState(pgPool: Awaited<ReturnType<typeof getPgClient>>, userId: string) {
   const pgClient = await checkoutPgClient(pgPool)
   try {
-    const result = await pgClient.query<FirstOrgRegistrationState>(
+    const result = await pgClient.query<ReyloRows['getFirstOrgDatabaseState']>(
       `SELECT
          EXISTS (
            SELECT 1

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
@@ -545,10 +546,10 @@ async function ensureDefaultPaymentMethod(ctx: InAppBillingContext) {
 async function getTrialPlanBentoEmails(c: Context, orgId: string, userId: string | undefined) {
   // Lookup errors only drop that address, as before.
   const [org, user] = await Promise.all([
-    adminQuery(c, client => client.query<{ management_email: string | null }>('SELECT management_email FROM public.orgs WHERE id = $1 LIMIT 2', [orgId]))
+    adminQuery(c, client => client.query<ReyloRows['getTrialPlanBentoEmails']>('SELECT management_email FROM public.orgs WHERE id = $1 LIMIT 2', [orgId]))
       .then(result => result.rows.length === 1 ? result.rows[0] : null, () => null),
     userId
-      ? adminQuery(c, client => client.query<{ email: string | null }>('SELECT email FROM public.users WHERE id = $1 LIMIT 2', [userId]))
+      ? adminQuery(c, client => client.query<ReyloRows['getTrialPlanBentoEmails.2']>('SELECT email FROM public.users WHERE id = $1 LIMIT 2', [userId]))
           .then(result => result.rows.length === 1 ? result.rows[0] : null, () => null)
       : Promise.resolve(null),
   ])

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import { sql } from 'drizzle-orm'
 import type { getDrizzleClient } from '../../utils/pg.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
@@ -104,7 +105,7 @@ export async function assertApiKeyCanKeepOrgCreateGrant(
     return
   }
 
-  const result = await db.execute<{ allowed: boolean }>(sql`
+  const result = await db.execute<ReyloRows['assertApiKeyCanKeepOrgCreateGrant']>(sql`
     SELECT public.apikey_has_current_org_create_capability(${apikeyRbacId}::uuid) AS allowed
   `)
   if (result.rows[0]?.allowed !== true) {

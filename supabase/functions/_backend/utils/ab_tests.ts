@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { ABTestAssignment, AssignmentAudienceUser } from './ab_test_allocation.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
@@ -117,7 +118,7 @@ async function readAssignmentUser(
   try {
     const pgClient = await checkoutPgClient(pgPool)
     try {
-      const result = await pgClient.query<AssignmentUser>(
+      const result = await pgClient.query<ReyloRows['readAssignmentUser']>(
         `SELECT id, created_at, created_via_invite,
                 email,
                 onboarding->'abtests_bento_sync' AS abtests_bento_sync,
@@ -213,7 +214,7 @@ async function reconcileBentoSyncState(
 ) {
   return await drizzle.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
-    const currentUserResult = await tx.execute<AssignmentUser & { email?: string | null }>(sql`
+    const currentUserResult = await tx.execute<ReyloRows['reconcileBentoSyncState.currentUserResult']>(sql`
       SELECT id, created_at, created_via_invite,
              onboarding->'abtests_bento_sync' AS abtests_bento_sync,
                 onboarding->'abtests_enrolled' AS abtests_enrolled,
@@ -375,7 +376,7 @@ async function reconcileUserABTests(
   try {
     const drizzle = getDrizzleClient(pgPool)
     result = await drizzle.transaction(async (tx) => {
-      const lockedUserResult = await tx.execute<AssignmentUser & { email?: string | null }>(sql`
+      const lockedUserResult = await tx.execute<ReyloRows['reconcileUserABTests.lockedUserResult']>(sql`
         SELECT id, created_at, created_via_invite,
                onboarding->'abtests_bento_sync' AS abtests_bento_sync,
                 onboarding->'abtests_enrolled' AS abtests_enrolled,
@@ -397,7 +398,7 @@ async function reconcileUserABTests(
       const reconcileDoubleIntentApps = async (assignments: Record<string, ABTestAssignment>) => {
         if (user.created_via_invite === false && (user.intent === 'both' || user.intent === 'exploring')
           && assignments.todo_list_v4_double_intent?.branch === 'A') {
-          await tx.execute(sql`SELECT public.reconcile_double_intent_app_onboarding(${userId}::uuid)`)
+          await tx.execute<ReyloRows['reconcileUserABTests.reconcileDoubleIntentApps']>(sql`SELECT public.reconcile_double_intent_app_onboarding(${userId}::uuid)`)
         }
       }
       const enrollmentChanged = signup && JSON.stringify(enrolled) !== JSON.stringify(user.abtests_enrolled ?? [])
@@ -421,7 +422,7 @@ async function reconcileUserABTests(
         ...(email ? { email } : {}),
         pending: existing.changed || needsBentoSync(user, bentoSyncState),
       }
-      const updateResult = await tx.execute<{ abtests?: unknown }>(sql`
+      const updateResult = await tx.execute<ReyloRows['reconcileUserABTests.updateResult']>(sql`
         UPDATE public.users
         SET onboarding = COALESCE(onboarding, '{}'::jsonb)
           || pg_catalog.jsonb_build_object(

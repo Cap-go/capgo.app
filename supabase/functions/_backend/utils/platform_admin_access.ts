@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import { middlewareAPISecret, quickError } from './hono.ts'
@@ -43,7 +44,7 @@ export async function validatePlatformAdminOrApiSecret(
   let isAdmin: boolean | null
   try {
     isAdmin = await withRlsContext(c, { kind: 'jwt', userId: claims.sub, claims }, async (client) => {
-      const result = await client.query<{ is_admin: boolean | null }>('SELECT public.is_platform_admin() AS is_admin')
+      const result = await client.query<ReyloRows['validatePlatformAdminOrApiSecret']>('SELECT public.is_platform_admin() AS is_admin')
       return result.rows[0]?.is_admin ?? null
     })
   }

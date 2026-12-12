@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PriceTier } from './country_price_tier.ts'
 import type { Database } from './supabase.types.ts'
@@ -113,7 +114,7 @@ function requireUsPlanField(value: string | null | undefined, field: string): st
 export async function getBillingAccountForCustomer(c: Context, customerId: string): Promise<BillingAccount> {
   try {
     const billingAccount = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<{ billing_account: string | null }>(
+      const result = await client.query<ReyloRows['getBillingAccountForCustomer']>(
         'SELECT billing_account FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
         [customerId],
       )

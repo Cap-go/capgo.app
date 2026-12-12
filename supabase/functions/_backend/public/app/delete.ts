@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
@@ -97,7 +98,7 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // The app's org, read before any row is deleted: simulator sessions of a device that
     // stopped by itself are settled for this org below, before the apps row goes away.
-    const app = await withRlsTransaction(pg, apikeyRls, client => queryJsonOne<{ owner_org: string }>(
+    const app = await withRlsTransaction(pg, apikeyRls, client => queryJsonOne<ReyloRows['json.deleteAppData.app']>(
       client,
       'SELECT owner_org FROM public.apps WHERE app_id = $1',
       [appId],

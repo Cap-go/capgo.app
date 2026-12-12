@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { PgQueryClient } from './pg.ts'
@@ -13,7 +14,7 @@ export async function isDemoApp(c: Context<MiddlewareKeyVariables>, appId: strin
   try {
     const pg = await getPgClient(c)
     try {
-      const result = await pg.query<{ need_onboarding: boolean | null }>('SELECT need_onboarding FROM public.apps WHERE app_id = $1 LIMIT 1', [appId])
+      const result = await pg.query<ReyloRows['isDemoApp']>('SELECT need_onboarding FROM public.apps WHERE app_id = $1 LIMIT 1', [appId])
       data = result.rows[0]
     }
     finally {

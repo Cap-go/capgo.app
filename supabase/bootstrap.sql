@@ -104,9 +104,9 @@ CREATE TABLE IF NOT EXISTS auth.mfa_factors (
 CREATE TABLE IF NOT EXISTS auth.sso_providers (id uuid);
 CREATE TABLE IF NOT EXISTS auth.sso_domains (id uuid);
 CREATE TABLE IF NOT EXISTS auth.saml_providers (id uuid);
-CREATE TABLE IF NOT EXISTS auth.identities (id uuid);
+CREATE TABLE IF NOT EXISTS auth.identities (id uuid, user_id uuid, provider text, created_at timestamptz, updated_at timestamptz);
 CREATE TABLE IF NOT EXISTS auth.one_time_tokens (id uuid);
-CREATE TABLE IF NOT EXISTS auth.sessions (id uuid);
+CREATE TABLE IF NOT EXISTS auth.sessions (id uuid, user_id uuid);
 CREATE TABLE IF NOT EXISTS auth.mfa_amr_claims (id uuid);
 
 GRANT USAGE ON SCHEMA auth TO postgres, anon, authenticated, service_role;

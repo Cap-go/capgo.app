@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -17,8 +18,6 @@ export interface SetChannelBody {
 export interface PgQueryClient {
   query: <TRow = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<{ rowCount?: number | null, rows: TRow[] }>
 }
-
-interface ChannelRow { name: string, owner_org: string }
 
 export interface SetChannelResult {
   channelName: string
@@ -46,7 +45,7 @@ function getEffectiveApikey(c: Context<MiddlewareKeyVariables>, apikey: Database
 }
 
 async function fetchTargetChannel(dbClient: PgQueryClient, body: SetChannelBody) {
-  const channelResult = await dbClient.query<ChannelRow>(
+  const channelResult = await dbClient.query<ReyloRows['fetchTargetChannel.channelResult']>(
     `SELECT name, owner_org
      FROM public.channels
      WHERE id = $1
@@ -59,7 +58,7 @@ async function fetchTargetChannel(dbClient: PgQueryClient, body: SetChannelBody)
 }
 
 async function fetchVersionName(dbClient: PgQueryClient, body: SetChannelBody) {
-  const versionResult = await dbClient.query<{ name: string }>(
+  const versionResult = await dbClient.query<ReyloRows['fetchVersionName.versionResult']>(
     `SELECT name
      FROM public.app_versions
      WHERE id = $1
@@ -76,7 +75,7 @@ async function fetchVersionName(dbClient: PgQueryClient, body: SetChannelBody) {
 }
 
 async function updateChannelVersion(dbClient: PgQueryClient, body: SetChannelBody, channelOwnerOrg: string) {
-  const updateResult = await dbClient.query(
+  const updateResult = await dbClient.query<ReyloRows['updateChannelVersion.updateResult']>(
     `UPDATE public.channels
      SET version = $1
      WHERE id = $2

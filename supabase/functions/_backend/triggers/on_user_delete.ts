@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -51,7 +52,7 @@ async function fetchDirectRbacBindings(
   userId: string,
 ) {
   try {
-    return await queryJson<RbacBinding>(
+    return await queryJson<ReyloRows['json.fetchDirectRbacBindings']>(
       pg,
       `SELECT rb.org_id, rb.expires_at
       FROM public.role_bindings rb
@@ -72,7 +73,7 @@ async function fetchUserGroupIds(
   userId: string,
 ) {
   try {
-    const { rows } = await pg.query<{ group_id: string | null }>('SELECT group_id FROM public.group_members WHERE user_id = $1', [userId])
+    const { rows } = await pg.query<ReyloRows['fetchUserGroupIds']>('SELECT group_id FROM public.group_members WHERE user_id = $1', [userId])
     return rows
       .map(group => group.group_id)
       .filter((groupId): groupId is string => Boolean(groupId))
@@ -92,7 +93,7 @@ async function fetchGroupRbacBindings(
     return [] as RbacBinding[]
 
   try {
-    return await queryJson<RbacBinding>(
+    return await queryJson<ReyloRows['json.fetchGroupRbacBindings']>(
       pg,
       `SELECT rb.org_id, rb.principal_id, rb.expires_at
       FROM public.role_bindings rb
@@ -139,7 +140,7 @@ async function fetchRbacUserAdmins(
   orgIds: string[],
 ) {
   try {
-    return await queryJson<RbacBinding>(
+    return await queryJson<ReyloRows['json.fetchRbacUserAdmins']>(
       pg,
       `SELECT rb.org_id, rb.principal_id, rb.expires_at
       FROM public.role_bindings rb
@@ -160,7 +161,7 @@ async function fetchRbacGroupAdmins(
   orgIds: string[],
 ) {
   try {
-    return await queryJson<RbacBinding>(
+    return await queryJson<ReyloRows['json.fetchRbacGroupAdmins']>(
       pg,
       `SELECT rb.org_id, rb.principal_id, rb.expires_at
       FROM public.role_bindings rb
@@ -184,7 +185,7 @@ async function fetchGroupMembers(
     return [] as GroupMember[]
 
   try {
-    const { rows } = await pg.query<GroupMember>('SELECT group_id, user_id FROM public.group_members WHERE group_id = ANY($1::uuid[])', [groupIds])
+    const { rows } = await pg.query<ReyloRows['fetchGroupMembers']>('SELECT group_id, user_id FROM public.group_members WHERE group_id = ANY($1::uuid[])', [groupIds])
     return rows
   }
   catch (error) {
@@ -404,7 +405,7 @@ async function cleanupDeletedUserResourcesWithClient(c: Context, pg: PgClient, r
 
   let orgs: Array<{ id: string, customer_id: string | null, management_email: string | null }>
   try {
-    orgs = (await pg.query<{ id: string, customer_id: string | null, management_email: string | null }>(
+    orgs = (await pg.query<ReyloRows['cleanupDeletedUserResourcesWithClient']>(
       'SELECT id, customer_id, management_email FROM public.orgs WHERE id = ANY($1::uuid[])',
       [singleSuperAdminOrgs],
     )).rows

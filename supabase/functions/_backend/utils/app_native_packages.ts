@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { NativePackage } from './bundle_compatibility.ts'
 import { CAPACITOR_CORE_PACKAGE, CAPGO_CLI_PACKAGE, filterInScopePackages, normalizePackageName } from './security_advisory_packages.ts'
@@ -50,7 +51,7 @@ function withCliVersion(map: Map<string, string>, cliVersion: string | null | un
 type ReportedVersionsClient = { query: (queryText: string, values?: unknown[]) => Promise<unknown> }
 
 async function loadProductionChannelReportedOnClient(client: ReportedVersionsClient, appId: string): Promise<ReportedVersionsRow | null> {
-  return await queryJsonOne<ReportedVersionsRow>(
+  return await queryJsonOne<ReyloRows['json.loadProductionChannelReportedOnClient']>(
     client,
     `SELECT av.native_packages, av.cli_version
        FROM public.channels ch
@@ -75,7 +76,7 @@ async function loadProductionChannelReported(c: Context, appId: string): Promise
 }
 
 async function loadLatestUploadReportedOnClient(client: ReportedVersionsClient, appId: string): Promise<ReportedVersionsRow | null> {
-  const rows = await queryJson<ReportedVersionsRow>(
+  const rows = await queryJson<ReyloRows['json.loadLatestUploadReportedOnClient']>(
     client,
     `SELECT av.native_packages, av.cli_version
        FROM public.app_versions av

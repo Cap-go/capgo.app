@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { McpContext } from './oauth_shared.ts'
@@ -255,7 +256,7 @@ app.post(`${MCP_OAUTH_PATH}/register`, async (c) => {
   const createdAt = await insertWithIpLimit(c, 'mcp_oauth_clients', ipHash, REGISTER_RATE_LIMIT, async (client) => {
     // Abandoned registrations are never used for a token; keep the table small.
     await client.query(`DELETE FROM public.mcp_oauth_clients WHERE last_used_at IS NULL AND created_at < now() - interval '7 days'`)
-    const { rows } = await client.query<{ created_at: string }>(
+    const { rows } = await client.query<ReyloRows['mcp_oauth.createdAt']>(
       `INSERT INTO public.mcp_oauth_clients (client_id, client_name, client_uri, logo_uri, redirect_uris, ip_hash)
        VALUES ($1, $2, $3, $4, $5::text[], $6) RETURNING created_at`,
       [clientId, clientName, clientUri, logoUri, redirectUris, ipHash],
@@ -324,7 +325,7 @@ app.get(`${MCP_OAUTH_PATH}/authorize`, async (c) => {
   const ipHash = await getClientIpHash(c)
   const requestId = await insertWithIpLimit(c, 'mcp_oauth_requests', ipHash, AUTHORIZE_RATE_LIMIT, async (tx) => {
     await tx.query(`DELETE FROM public.mcp_oauth_requests WHERE status <> 'exchanged' AND expires_at < now() - interval '1 day'`)
-    const { rows } = await tx.query<{ id: string }>(
+    const { rows } = await tx.query<ReyloRows['mcp_oauth.requestId']>(
       `INSERT INTO public.mcp_oauth_requests (client_id, client_name, redirect_uri, state, scope, resource, code_challenge, issuer, ip_hash, expires_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10))
        RETURNING id`,
@@ -341,14 +342,14 @@ app.get(`${MCP_OAUTH_PATH}/authorize`, async (c) => {
 })
 
 /** Seconds until the access token should be refreshed, a little before the key actually expires. */
-function accessTokenExpiresIn(apikeyExpiresAt: string | null): number | undefined {
+function accessTokenExpiresIn(apikeyExpiresAt: Date | string | null): number | undefined {
   if (!apikeyExpiresAt)
     return undefined
   const remaining = Math.floor((new Date(apikeyExpiresAt).getTime() - Date.now()) / 1000)
   return Math.max(0, remaining > ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS * 2 ? remaining - ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS : remaining)
 }
 
-function tokenResponse(c: McpContext, accessToken: string, scope: string | null, apikeyExpiresAt: string | null, refreshToken: string | null) {
+function tokenResponse(c: McpContext, accessToken: string, scope: string | null, apikeyExpiresAt: Date | string | null, refreshToken: string | null) {
   const expiresIn = accessTokenExpiresIn(apikeyExpiresAt)
   c.header('Cache-Control', 'no-store')
   c.header('Pragma', 'no-cache')
@@ -365,7 +366,7 @@ function tokenResponse(c: McpContext, accessToken: string, scope: string | null,
  * Store a refresh token for an exchanged authorization request. Only keys with an expiry get one: the refresh
  * extends that expiry by the lifetime the user picked at consent. Failure only means no refresh token.
  */
-async function issueRefreshToken(c: McpContext, requestId: string, accessToken: string, apikeyCreatedAt: string | null, apikeyExpiresAt: string | null): Promise<string | null> {
+async function issueRefreshToken(c: McpContext, requestId: string, accessToken: string, apikeyCreatedAt: Date | string | null, apikeyExpiresAt: Date | string | null): Promise<string | null> {
   if (!apikeyCreatedAt || !apikeyExpiresAt)
     return null
   const lifetime = Math.floor((new Date(apikeyExpiresAt).getTime() - new Date(apikeyCreatedAt).getTime()) / 1000)
@@ -413,7 +414,7 @@ interface RefreshedGrant {
   accessToken: string
   clientId: string
   scope: string | null
-  apikeyExpiresAt: string | null
+  apikeyExpiresAt: Date | string | null
 }
 
 /**
@@ -434,16 +435,7 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
 
   let clientMismatch = false
   const grant = await withPg(c, pg => withPgTransaction(pg, async (tx): Promise<RefreshedGrant | null> => {
-    const { rows } = await tx.query<{
-      id: string
-      client_id: string
-      scope: string | null
-      apikey_id: number
-      encrypted_refresh_token: string
-      apikey_lifetime_seconds: number
-      key: string | null
-      key_hash: string | null
-    }>(
+    const { rows } = await tx.query<ReyloRows['handleRefreshGrant.grant']>(
       `SELECT r.id, r.client_id, r.scope, r.apikey_id, r.encrypted_refresh_token, r.apikey_lifetime_seconds, a.key, a.key_hash
        FROM public.mcp_oauth_requests r
        JOIN public.apikeys a ON a.id = r.apikey_id
@@ -468,7 +460,7 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
     const encrypted = await encryptWithCode(accessToken, nextRefreshToken)
     // Key row is locked above, so a concurrent expiry edit or regeneration cannot land between the checks and this write.
     // Stay within the strictest max key lifetime of the orgs this key is bound to (enforced by a trigger too).
-    const { rows: keyRows } = await tx.query<{ expires_at: string }>(
+    const { rows: keyRows } = await tx.query<ReyloRows['handleRefreshGrant.grant.2']>(
       `UPDATE public.apikeys a
        SET expires_at = now() + make_interval(secs => LEAST($2::integer, COALESCE((
          SELECT min(o.max_apikey_expiration_days) * 86400
@@ -529,16 +521,7 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
   const codeHash = await sha256Hex(code)
   const row = await withPg(c, async (pg) => {
     // Atomically consume the code: a replayed code finds no approved row.
-    const { rows } = await pg.query<{
-      id: string
-      client_id: string
-      redirect_uri: string
-      code_challenge: string
-      encrypted_token: string | null
-      scope: string | null
-      apikey_created_at: string | null
-      apikey_expires_at: string | null
-    }>(
+    const { rows } = await pg.query<ReyloRows['mcp_oauth.row']>(
       `UPDATE public.mcp_oauth_requests r
        SET status = 'exchanged', exchanged_at = now()
        WHERE r.code_hash = $1 AND r.status = 'approved' AND r.code_expires_at > now()
@@ -593,7 +576,7 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
       // Lock the grant and key rows before deleting the key, like the refresh grant does, so a concurrent refresh,
       // expiry edit or regeneration waits instead of deadlocking or slipping in between the check and the delete.
       // The current refresh token, or the one a concurrent refresh just rotated out, revokes the whole grant.
-      const { rows: refreshRows } = await tx.query<{ apikey_id: number, granted_key_hash: string | null, key: string | null, key_hash: string | null }>(
+      const { rows: refreshRows } = await tx.query<ReyloRows['mcp_oauth']>(
         `SELECT r.apikey_id, r.granted_key_hash, a.key, a.key_hash
          FROM public.mcp_oauth_requests r
          JOIN public.apikeys a ON a.id = r.apikey_id

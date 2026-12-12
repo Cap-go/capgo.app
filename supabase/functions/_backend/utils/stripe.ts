@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
 import type { Context } from 'hono'
 import type { BillingAccount } from './stripe_billing.ts'
@@ -796,7 +797,7 @@ export async function lookupActiveSubscriptionId(c: Context, customerId: string)
   let data: { subscription_id: string | null, status: string | null } | null
   try {
     data = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<{ subscription_id: string | null, status: string | null }>(
+      const result = await client.query<ReyloRows['lookupActiveSubscriptionId']>(
         'SELECT subscription_id, status FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
         [customerId],
       )

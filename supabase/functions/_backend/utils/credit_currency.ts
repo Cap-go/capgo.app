@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { effectiveBillingCurrency } from './billing_currency.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
@@ -35,7 +36,7 @@ export async function getCreditQuote(stripe: Stripe, customerId: string, priceId
   if (c && wanted && wanted !== price.currency && !price.currency_options?.[wanted]) {
     const product = typeof price.product === 'string' ? price.product : price.product.id
     // Use the same full-price catalog ratios as extra MAU, never a regional discount.
-    const plan = await withRlsContext(c, servicePrincipal, client => queryJsonOne<{ price_m_id: string | null, price_m_id_us: string | null, credit_id: string | null }>(client,
+    const plan = await withRlsContext(c, servicePrincipal, client => queryJsonOne<ReyloRows['json.getCreditQuote.plan']>(client,
       'SELECT price_m_id, price_m_id_us, credit_id FROM public.plans WHERE credit_id = $1 OR credit_id_us = $1 ORDER BY price_m ASC LIMIT 1', [product]))
     const referenceId = plan?.credit_id === product ? plan?.price_m_id : plan?.price_m_id_us
     if (referenceId) {

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { closeClient, getPgClient } from './pg.ts'
 
@@ -20,7 +21,7 @@ export async function shouldSkipVersionNotifications(c: Context, appId: string, 
   const client = await getPgClient(c)
   try {
     // The stable function bypasses Hyperdrive caching without evaluating the unused CTE.
-    const { rows } = await client.query<{ skip_notifications: boolean }>(`
+    const { rows } = await client.query<ReyloRows['shouldSkipVersionNotifications']>(`
       WITH capgo_fresh_read AS (SELECT now())
       SELECT (
         COALESCE(v.deleted, false) OR v.deleted_at IS NOT NULL

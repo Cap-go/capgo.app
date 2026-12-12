@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
@@ -23,11 +24,7 @@ async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0],
   try {
     pgClient = await getPgClient(c, true)
     const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<{
-      campaigns?: number
-      configured_providers?: number
-      app_ids?: string[] | null
-    }>(sql`
+    const result = await drizzleClient.execute<ReyloRows['readOrgNotificationOverview']>(sql`
       SELECT
         (SELECT COUNT(*)::int FROM public.notification_campaigns WHERE owner_org = ${orgId}) AS campaigns,
         (SELECT COUNT(*)::int FROM public.notification_provider_configs WHERE owner_org = ${orgId} AND status = 'configured') AS configured_providers,
@@ -41,7 +38,7 @@ async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0],
         ) AS app_ids
     `)
     const row = result.rows[0] ?? {}
-    const appIds = Array.isArray(row.app_ids) ? row.app_ids.filter(Boolean) : []
+    const appIds = Array.isArray(row.app_ids) ? row.app_ids.filter((id): id is string => !!id) : []
     return {
       apps: appIds.length,
       campaigns: Number(row.campaigns ?? 0),

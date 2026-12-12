@@ -128,7 +128,7 @@ export function catalogFromPayload(row: CatalogQueryRow): QueryCatalog {
   return { columns: columnMap, foreignKeys: row.foreign_keys ?? [], functions }
 }
 
-async function readCatalog(client: PgQueryClient): Promise<QueryCatalog> {
+export async function readConsoleQueryCatalog(client: PgQueryClient): Promise<QueryCatalog> {
   const result = await client.query<CatalogQueryRow>(CATALOG_SQL, [[...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_REST_RPCS])]])
   const row = result.rows[0]
   if (!row)
@@ -139,7 +139,7 @@ async function readCatalog(client: PgQueryClient): Promise<QueryCatalog> {
 function loadCatalog(client: PgQueryClient): Promise<QueryCatalog> {
   // Schema changes show up after the next isolate. A failed read is not cached.
   if (!catalogTask) {
-    catalogTask = readCatalog(client).catch((error: unknown) => {
+    catalogTask = readConsoleQueryCatalog(client).catch((error: unknown) => {
       catalogTask = null
       throw error
     })

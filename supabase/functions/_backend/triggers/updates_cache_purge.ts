@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 // Purges the plugin edge cache (/updates, /stats, /channel_self) in every
 // Cloudflare data center (zone purge-by-tag, one Cloudflare call per zone per
 // batch of up to 100 tags). Each queued row names an app and a scope: 'app'
@@ -314,7 +315,7 @@ export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, sc
     pg = await getPgClient(c)
     const client = pg
     // Writes a pending purge: a cached bare SELECT would silently drop it.
-    await withPgTransaction(client, tx => tx.query(
+    await withPgTransaction(client, tx => tx.query<ReyloRows['enqueueUpdatesEdgeCachePurge']>(
       'SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)',
       [[appId], scope],
     ))

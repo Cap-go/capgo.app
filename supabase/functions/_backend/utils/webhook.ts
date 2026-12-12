@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
@@ -627,7 +628,7 @@ export async function incrementAttemptCount(
     let attemptCount: number | undefined
     let error: unknown = null
     try {
-      attemptCount = (await pg.query<{ attempt_count: number }>('SELECT attempt_count FROM public.webhook_deliveries WHERE id = $1', [deliveryId])).rows[0]?.attempt_count
+      attemptCount = (await pg.query<ReyloRows['incrementAttemptCount']>('SELECT attempt_count FROM public.webhook_deliveries WHERE id = $1', [deliveryId])).rows[0]?.attempt_count
     }
     catch (lookupError) {
       error = lookupError
@@ -806,7 +807,7 @@ export async function queueWebhookDelivery(
   try {
     // In a transaction: Hyperdrive may answer a bare SELECT pgmq.send() from its
     // query cache, and the message would never be queued.
-    await withPgTransaction(db, tx => tx.query(
+    await withPgTransaction(db, tx => tx.query<ReyloRows['queueWebhookDelivery']>(
       'SELECT pgmq.send($1, $2::jsonb)',
       ['webhook_delivery', JSON.stringify(message)],
     ))
@@ -924,7 +925,7 @@ export async function queueWebhookDeliveryWithDelay(
   try {
     // pgmq.send with delay parameter, in a transaction so Hyperdrive never
     // answers it from its query cache without queuing the message.
-    await withPgTransaction(db, tx => tx.query(
+    await withPgTransaction(db, tx => tx.query<ReyloRows['queueWebhookDeliveryWithDelay']>(
       'SELECT pgmq.send($1::text, $2::jsonb, $3::integer)',
       ['webhook_delivery', JSON.stringify(message), delaySeconds],
     ))
@@ -940,7 +941,7 @@ export async function queueWebhookDeliveryWithDelay(
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error queuing webhook delivery with delay, falling back to immediate', error: serializeError(error) })
     // Fallback to regular queue without delay
     try {
-      await withPgTransaction(db, tx => tx.query(
+      await withPgTransaction(db, tx => tx.query<ReyloRows['queueWebhookDeliveryWithDelay.2']>(
         'SELECT pgmq.send($1, $2::jsonb)',
         ['webhook_delivery', JSON.stringify(message)],
       ))

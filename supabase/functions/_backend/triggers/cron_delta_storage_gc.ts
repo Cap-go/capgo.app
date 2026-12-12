@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -145,8 +146,8 @@ async function forEachBounded<T>(items: T[], concurrency: number, shouldStart: (
 async function unreferencedPaths(db: GcDb, paths: string[]) {
   if (paths.length === 0)
     return []
-  const result = await db.read.execute<{ paths: string[] }>(sql`SELECT public.delta_gc_unreferenced_paths(${sql.param(paths)}::text[]) AS paths`)
-  return result.rows[0]?.paths ?? []
+  const result = await db.read.execute<ReyloRows['unreferencedPaths']>(sql`SELECT public.delta_gc_unreferenced_paths(${sql.param(paths)}::text[]) AS paths`)
+  return result.rows[0]?.paths?.filter(path => path !== null) ?? []
 }
 
 /** Where a batch is authorized: an app's delta prefix or an orphan prefix. */

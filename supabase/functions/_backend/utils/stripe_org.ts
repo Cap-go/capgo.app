@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { BillingAccount } from './stripe.ts'
 import type { Database } from './supabase.types.ts'
@@ -76,7 +77,7 @@ async function requireOrg(c: Context, orgId: string) {
 // Compare-and-set on the customer_id we read, so a concurrent link wins cleanly.
 async function linkOrgCustomer(c: Context, orgId: string, observedCustomerId: string | null, customerId: string): Promise<{ data: { customer_id: string | null } | null, error: unknown }> {
   try {
-    const result = await adminQuery(c, client => client.query<{ customer_id: string | null }>(
+    const result = await adminQuery(c, client => client.query<ReyloRows['linkOrgCustomer']>(
       'UPDATE public.orgs SET customer_id = $2 WHERE id = $1 AND customer_id IS NOT DISTINCT FROM $3 RETURNING customer_id',
       [orgId, customerId, observedCustomerId],
     ))
@@ -261,7 +262,7 @@ async function finalizePendingStripeCustomerInternal(
 
   const trialPlanName = await createStripeCustomer(c, org)
 
-  const updatedOrg = await adminQuery(c, client => client.query<{ customer_id: string | null }>('SELECT customer_id FROM public.orgs WHERE id = $1', [org.id]))
+  const updatedOrg = await adminQuery(c, client => client.query<ReyloRows['finalizePendingStripeCustomerInternal.updatedOrg']>('SELECT customer_id FROM public.orgs WHERE id = $1', [org.id]))
     .then(result => result.rows[0] ?? null, () => null)
 
   const linkedCustomerId = updatedOrg?.customer_id ?? null

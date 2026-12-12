@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
@@ -30,7 +31,7 @@ async function getAuthUser(c: Context, userId: string) {
 async function getTrialPlanNames(c: Context) {
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<{ name: string }>('SELECT name FROM public.plans')
+    const { rows } = await pg.query<ReyloRows['getTrialPlanNames']>('SELECT name FROM public.plans')
     return rows.map(plan => plan.name)
   }
   finally {

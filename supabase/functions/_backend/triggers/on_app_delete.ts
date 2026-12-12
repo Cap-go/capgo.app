@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -68,7 +69,7 @@ async function beginStoragePass(c: Context<MiddlewareKeyVariables>, record: AppR
   try {
     // A claim (it writes): a bare SELECT can be answered from Hyperdrive's
     // query cache without running it, so it runs in a transaction.
-    const result = await withPgTransaction(pg, tx => tx.query<{ claim: StorageClaim }>(
+    const result = await withPgTransaction(pg, tx => tx.query<ReyloRows['beginStoragePass']>(
       'SELECT public.begin_app_storage_cleanup_pass($1::text, $2::uuid, $3::integer, $4::integer, $5::jsonb) AS claim',
       [record.app_id, record.owner_org, pass, STORAGE_CLEANUP_LEASE_SECONDS, JSON.stringify(record)],
     ))
@@ -88,7 +89,7 @@ async function beginStoragePass(c: Context<MiddlewareKeyVariables>, record: AppR
  */
 async function finishStoragePass(pg: PgClient, record: AppRow, pass: number, done: boolean): Promise<boolean> {
   // Writes (clears state or queues the next pass): run in a transaction, see beginStoragePass.
-  const result = await withPgTransaction(pg, tx => tx.query<{ msg_id: string | number | null }>(
+  const result = await withPgTransaction(pg, tx => tx.query<ReyloRows['finishStoragePass']>(
     'SELECT public.finish_app_storage_cleanup_pass($1::text, $2::uuid, $3::integer, $4::boolean, $5::integer, $6::integer) AS msg_id',
     [record.app_id, record.owner_org, pass, done, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS],
   ))
@@ -218,7 +219,7 @@ app.post('/', middlewareAPISecret, triggerValidator('apps', 'DELETE'), async (c)
       pg = await getPgClient(c)
       // In a transaction: Hyperdrive can answer a bare SELECT of a writing
       // function from its query cache without running it.
-      await withPgTransaction(pg, tx => tx.query(
+      await withPgTransaction(pg, tx => tx.query<ReyloRows['triggers_on_app_delete']>(
         'SELECT public.record_app_deletion_once($1::text, $2::uuid, $3::timestamptz, $4::jsonb)',
         [record.app_id, record.owner_org, record.created_at, JSON.stringify(record.transfer_history ?? [])],
       ))

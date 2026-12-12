@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { currencyScheduleCancelAt, updateCurrencyDiscountSchedule } from './billing_currency_discounts.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
 import { getPlanPriceId } from './stripe_billing.ts'
@@ -12,7 +13,7 @@ import { syncSubscriptionData } from './stripe.ts'
 import { syncBillingProfile } from './stripe_billing_profile_sync.ts'
 
 async function availableCurrencies(c: Context, ctx: InAppBillingContext) {
-  const plans = await withRlsContext(c, authPrincipal(c), client => queryJson<{ stripe_id: string, stripe_id_us: string | null, price_m_id: string, price_y_id: string, price_m_id_us: string | null, price_y_id_us: string | null }>(client,
+  const plans = await withRlsContext(c, authPrincipal(c), client => queryJson<ReyloRows['json.availableCurrencies.plans']>(client,
     'SELECT stripe_id, stripe_id_us, price_m_id, price_y_id, price_m_id_us, price_y_id_us FROM public.plans'))
   const ids = [...new Set(plans.flatMap(plan => ['month', 'year'].flatMap((interval) => {
     const stored = ctx.billingAccount === 'us' ? (interval === 'year' ? plan.price_y_id_us : plan.price_m_id_us) : (interval === 'year' ? plan.price_y_id : plan.price_m_id)
@@ -42,7 +43,7 @@ export async function getBillingCurrencyState(c: Context, ctx: InAppBillingConte
     throw simpleError('no_customer', 'No customer')
   const subscription = subscriptions[0]
   const preferred = /^[a-z]{3}$/.test(customer.metadata?.[BILLING_CURRENCY_KEY] ?? '') ? customer.metadata[BILLING_CURRENCY_KEY] : null
-  const eligibility = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ trial: boolean, plan_name: string | null }>(client,
+  const eligibility = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<ReyloRows['json.getBillingCurrencyState.eligibility']>(client,
     `SELECT (s.trial_at::date > CURRENT_DATE AND s.status IS DISTINCT FROM 'succeeded') AS trial, p.name AS plan_name
      FROM public.stripe_info s LEFT JOIN public.plans p ON p.stripe_id = s.product_id OR p.stripe_id_us = s.product_id
      WHERE s.customer_id = $1`, [ctx.customerId]))

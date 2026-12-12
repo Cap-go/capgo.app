@@ -1,0 +1,49 @@
+import { describe, expect, it } from 'vitest'
+import { extractQueries, uniqueSlots } from '../scripts/reylo.ts'
+
+describe('Reylo inline PostgreSQL analysis', () => {
+  it('associates pg and Drizzle queries with their result types', () => {
+    const { queries } = extractQueries('example.ts', [
+      "pg.query<ReyloRows['byId']>('SELECT id FROM apps WHERE id = $1 OR owner = $1', [id])",
+      "db.execute<ReyloRows['byOrg']>(sql`SELECT id FROM apps WHERE org = ${org} AND id = ${id}`)",
+    ].join('\n'))
+    expect(queries).toEqual([
+      { json: false, location: 'example.ts:1', key: 'byId', sql: 'SELECT id FROM apps WHERE id = $1 OR owner = $2' },
+      { json: false, location: 'example.ts:2', key: 'byOrg', sql: 'SELECT id FROM apps WHERE org = $1 AND id = $2' },
+    ])
+  })
+
+  it('includes recursive CTEs with declared columns and JSON wrapper rows', () => {
+    const { queries } = extractQueries('example.ts', "queryJsonOne<ReyloRows['tree']>(pg, 'WITH RECURSIVE tree(id) AS (SELECT 1) SELECT id FROM tree')")
+    expect(queries).toMatchObject([{ json: true, key: 'tree' }])
+  })
+
+  it('preserves quoted dollars and comments when expanding repeated bindings', () => {
+    expect(uniqueSlots(`SELECT '$1', 'it''s $2', "$3", $1 /* $1 */ -- $2
+      FROM apps WHERE id = $1`)).toBe(`SELECT '$1', 'it''s $2', "$3", $1 /* $1 */ -- $2
+      FROM apps WHERE id = $2`)
+  })
+
+  it('checks both branches of a fragment and resolves literal table unions', () => {
+    const { queries } = extractQueries('example.ts', [
+      "function read(table: 'apps' | 'orgs') { return pg.query(`SELECT id FROM ${table}`) }",
+      "db.execute(sql`UPDATE apps SET enabled = ${enabled} ${guard ? sql`WHERE id = ${id}` : sql``}`)",
+    ].join('\n'))
+    expect(queries.map(q => q.sql.trim())).toEqual([
+      'SELECT id FROM apps',
+      'SELECT id FROM orgs',
+      'UPDATE apps SET enabled = $1 WHERE id = $2',
+      'UPDATE apps SET enabled = $1',
+    ])
+  })
+
+  it('keeps runtime-built SQL visible and does not treat arbitrary fragments as bound values', () => {
+    const { queries, dynamic } = extractQueries('example.ts', [
+      'pg.query(`SELECT ${columns.join(", ")} FROM apps`)',
+      'schema.describe("Select an app")',
+      "tx.query('BEGIN')",
+    ].join('\n'))
+    expect(queries).toEqual([])
+    expect(dynamic).toEqual(['example.ts:1'])
+  })
+})

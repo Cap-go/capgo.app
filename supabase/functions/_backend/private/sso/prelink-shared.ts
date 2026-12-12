@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
@@ -71,7 +72,7 @@ async function deleteEmailIdentity(
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<{ deleted_identity_id: string }>(
+    const result = await pgClient.query<ReyloRows['deleteEmailIdentity']>(
       `
         with deleted_identity as (
           delete from auth_cf.identities
@@ -165,7 +166,7 @@ export async function runPrelinkUsers(
   let providerCheckError: unknown = null
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ id: string, org_id: string, domain: string | null, status: string }>(
+    const result = await pgClient.query<ReyloRows['runPrelinkUsers']>(
       'SELECT id, org_id, domain, status FROM public.sso_providers WHERE id = $1',
       [provider_id],
     )

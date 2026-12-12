@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { PgClient } from '../utils/pg.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { z } from 'zod'
@@ -24,7 +25,7 @@ app.post('/', middlewareAPISecret, triggerValidator('role_bindings', ['INSERT', 
     let pg: PgClient | undefined
     try {
       pg = await getPgClient(c)
-      user = (await pg.query<{ email: string }>('SELECT email FROM public.users WHERE id = $1', [record.principal_id])).rows[0]
+      user = (await pg.query<ReyloRows['triggers_on_user_org_access']>('SELECT email FROM public.users WHERE id = $1', [record.principal_id])).rows[0]
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'invite accepted user lookup failed', userId: record.principal_id, error })

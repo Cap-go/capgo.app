@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
 import type { APIKeyRateLimitScope } from './rate_limit.ts'
@@ -250,7 +251,7 @@ async function hasLimitedRbacSubkeyScope(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ is_limited: boolean }>(
+    const result = await pgClient.query<ReyloRows['hasLimitedRbacSubkeyScope']>(
       `
       WITH user_orgs AS (
         SELECT rb.org_id
@@ -404,7 +405,7 @@ async function parentCanDelegateToSubkey(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ can_delegate: boolean }>(
+    const result = await pgClient.query<ReyloRows['parentCanDelegateToSubkey']>(
       `
       WITH RECURSIVE child_direct_bindings AS (
         SELECT

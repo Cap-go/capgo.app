@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { z } from 'zod'
 import type { onboardingRefreshBody } from './app_onboarding_refresh.ts'
@@ -37,12 +38,7 @@ type BuilderBuildEvidence = Map<string, Array<Pick<BuilderBuildOutcome, 'platfor
 async function loadBuilderBuildEvidence(database: Pick<Database, 'execute'>, appIds: string[]): Promise<BuilderBuildEvidence> {
   if (!appIds.length)
     return new Map()
-  const { rows } = await database.execute<{
-    app_id: string
-    platform: 'ios' | 'android'
-    succeeded: boolean
-    failed: boolean
-  }>(sql`
+  const { rows } = await database.execute<ReyloRows['loadBuilderBuildEvidence']>(sql`
     SELECT app_id, platform,
       bool_or(status IN ('succeeded', 'released')) AS succeeded,
       bool_or(status = 'failed') AS failed
@@ -123,10 +119,10 @@ export async function refreshAppOnboardingTodoBatch(
 
   const events = await database.transaction(async (tx) => {
     await tx.execute(sql`SELECT
-      pg_catalog.set_config('statement_timeout', '8s', true),
-      pg_catalog.set_config('lock_timeout', '5s', true)
+      pg_catalog.set_config('statement_timeout', '8s', true) AS statement_timeout,
+      pg_catalog.set_config('lock_timeout', '5s', true) AS lock_timeout
     `)
-    const { rows } = await tx.execute<LockedApp>(sql`
+    const { rows } = await tx.execute<ReyloRows['refreshAppOnboardingTodoBatch.events']>(sql`
       SELECT app_id, onboarding, owner_org FROM public.apps
       WHERE app_id = ANY(${sql.param(positiveIds)}::varchar[])
       ORDER BY app_id FOR UPDATE
@@ -153,7 +149,7 @@ export async function refreshAppOnboardingTodoBatch(
           AS updated(app_id varchar, onboarding jsonb)
         WHERE app.app_id = updated.app_id
       `)
-      await tx.execute(sql`
+      await tx.execute<ReyloRows['refreshAppOnboardingTodoBatch.events.2']>(sql`
         SELECT public.try_complete_pending_onboarding_if_setup_done(changed.app_id)
         FROM pg_catalog.unnest(${sql.param(updates.map(update => update.app_id))}::varchar[]) AS changed(app_id)
       `)

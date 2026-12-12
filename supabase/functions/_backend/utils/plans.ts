@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { SubscriptionSyncOutcome } from './stripe.ts'
 import type { PlanUsage } from './supabase.ts'
@@ -466,7 +467,7 @@ export async function findBestPlan(c: Context, stats: FindBestPlanArgs): Promise
   let data: string | null
   try {
     data = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<{ plan: string | null }>(
+      const result = await client.query<ReyloRows['findBestPlan']>(
         'SELECT public.find_best_plan_v3(mau => $1::bigint, bandwidth => $2::double precision, storage => $3::double precision, build_time_unit => $4::bigint) AS plan',
         [stats.mau ?? 0, 0, stats.storage, buildTimeSeconds ?? 0],
       )
@@ -904,7 +905,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
 
 async function queueCronStatOrgForCreditGrant(c: Context, orgId: string): Promise<void> {
   try {
-    await withRlsContext(c, servicePrincipal, client => client.query(
+    await withRlsContext(c, servicePrincipal, client => client.query<ReyloRows['queueCronStatOrgForCreditGrant']>(
       `SELECT public.queue_cron_stat_org_for_org(o.id, o.customer_id)
        FROM public.orgs AS o
        WHERE o.id = $1::uuid AND o.customer_id IS NOT NULL`,

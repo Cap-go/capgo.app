@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import { z } from 'zod'
@@ -52,7 +53,7 @@ async function canWriteAppImage(c: Context<MiddlewareKeyVariables>, orgId: strin
   try {
     const pg = await getPgClient(c)
     try {
-      const result = await pg.query<{ owner_org: string, need_onboarding: boolean | null }>('SELECT owner_org, need_onboarding FROM public.apps WHERE app_id = $1 LIMIT 1', [appId])
+      const result = await pg.query<ReyloRows['canWriteAppImage']>('SELECT owner_org, need_onboarding FROM public.apps WHERE app_id = $1 LIMIT 1', [appId])
       app = result.rows[0]
     }
     finally {

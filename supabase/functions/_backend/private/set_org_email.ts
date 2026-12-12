@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { z } from 'zod'
 import { Hono } from 'hono/tiny'
@@ -35,7 +36,7 @@ app.post('/', middlewareAuth(), async (c) => {
   let organization: { customer_id: string | null, management_email: string, created_by: string, name: string } | null = null
   let organizationError: unknown = null
   try {
-    organization = await withRlsContext(c, authPrincipal(c, auth), client => queryJsonOne<{ customer_id: string | null, management_email: string, created_by: string, name: string }>(
+    organization = await withRlsContext(c, authPrincipal(c, auth), client => queryJsonOne<ReyloRows['json.private_set_org_email']>(
       client,
       'SELECT customer_id, management_email, created_by, name FROM public.orgs WHERE id = $1',
       [safeBody.org_id],
@@ -73,7 +74,7 @@ app.post('/', middlewareAuth(), async (c) => {
   let updateOrgErr: unknown = null
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query<{ id: string }>('UPDATE public.orgs SET management_email = $1 WHERE id = $2 RETURNING id', [safeBody.email, safeBody.org_id])
+    const result = await pg.query<ReyloRows['private_set_org_email']>('UPDATE public.orgs SET management_email = $1 WHERE id = $2 RETURNING id', [safeBody.email, safeBody.org_id])
     updatedOrg = result.rows[0]
   }
   catch (error) {

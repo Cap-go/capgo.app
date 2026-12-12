@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { z } from 'zod'
@@ -110,7 +111,7 @@ export async function checkOrgReadAccess(
 ): Promise<OrgReadAccessResult> {
   let data: boolean | null | undefined
   try {
-    const { rows } = await client.query<{ allowed: boolean | null }>(
+    const { rows } = await client.query<ReyloRows['checkOrgReadAccess']>(
       'SELECT public.rbac_check_permission_no_password_policy(p_permission_key => $1, p_org_id => $2) AS allowed',
       ['org.read', orgId],
     )
@@ -213,7 +214,7 @@ app.post('/', async (c) => {
     let org: { id: string, password_policy_config: unknown } | undefined
     let orgError: string | undefined
     try {
-      const orgResult = await pg.query<{ id: string, password_policy_config: unknown }>('SELECT id, password_policy_config FROM public.orgs WHERE id = $1', [body.org_id])
+      const orgResult = await pg.query<ReyloRows['private_validate_password_compliance.orgResult']>('SELECT id, password_policy_config FROM public.orgs WHERE id = $1', [body.org_id])
       org = orgResult.rows[0]
     }
     catch (error) {
@@ -260,7 +261,7 @@ app.post('/', async (c) => {
     let hashError: string | undefined
     try {
       policyHash = await withRlsTransaction(pg, userPrincipal!, async (client) => {
-        const { rows } = await client.query<{ policy_hash: string | null }>(
+        const { rows } = await client.query<ReyloRows['private_validate_password_compliance']>(
           'SELECT public.get_password_policy_hash(policy_config => $1::jsonb) AS policy_hash',
           [JSON.stringify(org.password_policy_config)],
         )
