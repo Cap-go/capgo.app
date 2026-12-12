@@ -3,6 +3,8 @@ import { getNotificationPackageSpecs } from '../src/notifications/setup'
 
 describe('getNotificationPackageSpecs', () => {
   test.each([
+    ['7.6.11', 7],
+    ['^7.0.0', 7],
     ['8.6.2', 8],
     ['^8.4.2', 8],
     ['~8.4', 8],
@@ -23,6 +25,6 @@ describe('getNotificationPackageSpecs', () => {
   })
 
   test('rejects Capacitor majors without a compatible plugin', () => {
-    expect(() => getNotificationPackageSpecs('7.4.0')).toThrow('requires Capacitor 8 or newer')
+    expect(() => getNotificationPackageSpecs('6.2.1')).toThrow('requires Capacitor 7 or newer')
   })
 })
