@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Capacitor } from '@capacitor/core'
+import type { User } from '~/services/consoleClient'
+import type { PasswordSetMetadata } from '~/utils/passwordSetup'
 import { computed, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -11,26 +12,26 @@ import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
 import { useConsole } from '~/services/console'
-import { getConsoleWebOrigin } from '~/services/consoleApiHost'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useDialogV2Store } from '~/stores/dialogv2'
+import { useMainStore } from '~/stores/main'
+import { buildAuthRedirectUrl } from '~/utils/authRedirect'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
 import { rules, validateField } from '~/utils/formValidation'
+import {
+  applyPasswordSetMetadataToUser,
+  buildPasswordSetMetadata,
+  savePasswordToBrowserManager,
+} from '~/utils/passwordSetup'
 
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute('/forgot_password')
 const capgo = useConsole()
 const dialogStore = useDialogV2Store()
-
-function passwordRecoveryRedirectOrigin() {
-  if (Capacitor.isNativePlatform()) {
-    return (getRuntimeConfig().appUrl as string).replace(/\/$/, '')
-  }
-  return getConsoleWebOrigin()
-}
+const mainStore = useMainStore()
 const step = ref(1)
 const mfaCode = ref('')
 const captchaKey = ref(getRuntimeConfig().captchaKey)
@@ -90,7 +91,7 @@ function finishWithError(message: string, error?: unknown) {
 }
 
 async function sendRecoverFallback(email: string) {
-  const redirectTo = `${passwordRecoveryRedirectOrigin()}/forgot_password?step=2`
+  const redirectTo = buildAuthRedirectUrl('/forgot_password?step=2')
   recoverFallbackSending.value = true
   try {
     const { error } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
@@ -107,7 +108,7 @@ async function sendRecoverFallback(email: string) {
 }
 
 async function resetPasswordWithCaptcha(email: string) {
-  const redirectTo = `${passwordRecoveryRedirectOrigin()}/forgot_password?step=2`
+  const redirectTo = buildAuthRedirectUrl('/forgot_password?step=2')
   return await capgo.auth.resetPasswordForEmail(email, { redirectTo, captchaToken: turnstileToken.value })
 }
 
@@ -151,6 +152,15 @@ async function step1(form: { email: string }) {
     toast.success(t('forgot-check-email'))
   }
   isLoading.value = false
+}
+
+function syncRecoveredUser(updatedUser: User | null | undefined, metadata: PasswordSetMetadata) {
+  if (updatedUser) {
+    mainStore.auth = updatedUser
+    return
+  }
+  if (mainStore.auth)
+    mainStore.auth = applyPasswordSetMetadataToUser(mainStore.auth, metadata) ?? mainStore.auth
 }
 
 async function step2(form: { password: string, password_confirm: string }) {
@@ -222,12 +232,19 @@ async function step2(form: { password: string, password_confirm: string }) {
     })
     await dialogStore.onDialogDismiss()
   }
-  const { error: updateError } = await capgo.auth.updateUser({ password: form.password })
+  const passwordSetMetadata = buildPasswordSetMetadata()
+  const { data: updatedData, error: updateError } = await capgo.auth.updateUser({
+    password: form.password,
+    data: passwordSetMetadata,
+  })
   isLoading.value = false
   if (updateError) {
     formErrors.value = [updateError.message]
     return
   }
+  syncRecoveredUser(updatedData?.user, passwordSetMetadata)
+  const accountEmail = updatedData?.user?.email ?? mainStore.user?.email ?? mainStore.auth?.email ?? email.value
+  await savePasswordToBrowserManager(accountEmail, form.password)
   form.password = ''
   form.password_confirm = ''
   const { error: signOutError } = await capgo.auth.signOut({ scope: 'others' })

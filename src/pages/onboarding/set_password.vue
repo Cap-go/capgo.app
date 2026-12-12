@@ -1,17 +1,28 @@
 <script setup lang="ts">
-import { computed, ref, watchEffect } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import IconPassword from '~icons/ph/key'
 import { authGhostButtonClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
+import PasswordSetupTurnstile from '~/components/auth/PasswordSetupTurnstile.vue'
 import FormField from '~/components/forms/FormField.vue'
+import { usePasswordSetupRecovery } from '~/composables/usePasswordSetupRecovery'
 import { useConsole } from '~/services/console'
 import { openSupport } from '~/services/support'
+import { useMainStore } from '~/stores/main'
 import { rules, validateField } from '~/utils/formValidation'
+import {
+  applyPasswordSetMetadataToUser,
+  buildPasswordSetMetadata,
+  PASSWORD_RULES_ATTR,
+  requiresRecoveryForPasswordSetup,
+  savePasswordToBrowserManager,
+} from '~/utils/passwordSetup'
 
 const isLoading = ref(false)
 const capgo = useConsole()
+const main = useMainStore()
 
 const { t } = useI18n()
 
@@ -20,8 +31,10 @@ const route = useRoute('/onboarding/set_password')
 
 const password = ref('')
 const passwordConfirm = ref('')
+const sessionEmail = ref('')
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
+const userEmail = computed(() => sessionEmail.value || main.user?.email || main.auth?.email || '')
 // The previous `contain_*` rule names were never recognized by the validator, so only length is enforced.
 const passwordErrors = computed(() => validateField(password.value, [rules.required(t('password')), rules.length(t('password'), 6)]))
 const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value, [
@@ -29,24 +42,133 @@ const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value
   rules.confirm(t('password-confirmatio'), () => password.value),
 ]))
 
+function firstQueryValue(value: unknown): string {
+  if (typeof value === 'string')
+    return value
+  if (Array.isArray(value) && typeof value[0] === 'string')
+    return value[0]
+  return ''
+}
+
+function getRecoveryParams() {
+  const hashParams = new URLSearchParams((route.hash || '').replace(/^#/, ''))
+  const searchParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '')
+  const query = (route.query ?? {}) as Record<string, unknown>
+  return {
+    accessToken: hashParams.get('access_token') || firstQueryValue(query.access_token) || searchParams.get('access_token') || '',
+    refreshToken: hashParams.get('refresh_token') || firstQueryValue(query.refresh_token) || searchParams.get('refresh_token') || '',
+    code: firstQueryValue(query.code) || searchParams.get('code') || hashParams.get('code') || '',
+    error: firstQueryValue(query.error) || searchParams.get('error') || hashParams.get('error') || '',
+    errorDescription: firstQueryValue(query.error_description) || searchParams.get('error_description') || hashParams.get('error_description') || '',
+  }
+}
+
+function hasRecoveryTokens(params: ReturnType<typeof getRecoveryParams>) {
+  return Boolean((params.accessToken && params.refreshToken) || params.refreshToken || params.code)
+}
+
+const isRecoverySession = ref(hasRecoveryTokens(getRecoveryParams()))
+const recovery = usePasswordSetupRecovery({
+  redirectPath: '/onboarding/set_password',
+  captchaEnabled: needsEmail => !isRecoverySession.value || needsEmail,
+  onError: (message) => {
+    formErrors.value = [message]
+  },
+})
+const {
+  requiresSetupEmail,
+  setupLinkSent,
+  isSendingSetupLink,
+  shouldBlockForCaptcha,
+  useCaptchaFallback,
+  sendPasswordSetupEmail,
+} = recovery
+
+async function restoreRecoverySession(params: ReturnType<typeof getRecoveryParams>) {
+  if (params.accessToken && params.refreshToken) {
+    return capgo.auth.setSession({
+      access_token: params.accessToken,
+      refresh_token: params.refreshToken,
+    })
+  }
+  if (params.refreshToken) {
+    return capgo.auth.refreshSession({
+      refresh_token: params.refreshToken,
+    })
+  }
+  return capgo.auth.exchangeCodeForSession(params.code)
+}
+
+const isInitializingSession = ref(true)
+const isSessionReady = ref(false)
+let sessionInitSeq = 0
+
+function applyAuthenticatedUser(user: NonNullable<typeof main.auth>) {
+  main.auth = user
+  sessionEmail.value = user.email ?? ''
+  isSessionReady.value = true
+}
+
+async function restoreExistingSession(isCurrentInit: () => boolean): Promise<boolean> {
+  const { data: sessionData } = await capgo.auth.getSession()
+  if (!isCurrentInit())
+    return true
+  if (sessionData?.session?.user) {
+    applyAuthenticatedUser(sessionData.session.user)
+    return true
+  }
+  return false
+}
+
 async function signInUser() {
-  if (!route.hash) {
-    router.push('/login')
-    return
+  const initSeq = ++sessionInitSeq
+  isInitializingSession.value = true
+  isSessionReady.value = false
+  formErrors.value = []
+  const isCurrentInit = () => initSeq === sessionInitSeq
+
+  try {
+    const params = getRecoveryParams()
+    if (params.error) {
+      isRecoverySession.value = false
+      formErrors.value = [params.errorDescription || params.error]
+      await restoreExistingSession(isCurrentInit)
+      return
+    }
+
+    if (hasRecoveryTokens(params)) {
+      isRecoverySession.value = true
+      requiresSetupEmail.value = false
+      setupLinkSent.value = false
+      const { data: recovered, error: recoveryError } = await restoreRecoverySession(params)
+      if (!isCurrentInit())
+        return
+      const recoveredUser = recoveryError ? null : (recovered?.user ?? recovered?.session?.user)
+      if (!recoveredUser) {
+        if (recoveryError)
+          console.error('Failed to establish password reset session', recoveryError)
+        formErrors.value = [recoveryError?.message || t('account-password-error')]
+        return
+      }
+      applyAuthenticatedUser(recoveredUser)
+      return
+    }
+
+    // Also support already-signed-in users (e.g. passwordless or GitHub OAuth signups setting a password).
+    isRecoverySession.value = false
+    const hasSession = await restoreExistingSession(isCurrentInit)
+    if (!hasSession && isCurrentInit())
+      router.push('/login')
   }
-  const queryString = route.hash.replace('#', '')
-  const urlParams = new URLSearchParams(queryString)
-  const refresh_token = urlParams.get('refresh_token')
-  if (!refresh_token) {
-    router.push('/login')
-    return
+  catch (error) {
+    if (!isCurrentInit())
+      return
+    console.error('Failed to initialize password setup session', error)
+    formErrors.value = [error instanceof Error && error.message ? error.message : t('account-password-error')]
   }
-  const { error: refreshError } = await capgo.auth.refreshSession({
-    refresh_token: refresh_token ?? '',
-  })
-  if (refreshError) {
-    console.error('Failed to refresh password reset session', refreshError)
-    formErrors.value = [refreshError.message || t('account-password-error')]
+  finally {
+    if (isCurrentInit())
+      isInitializingSession.value = false
   }
 }
 
@@ -55,11 +177,27 @@ async function submit(form: { password: string }) {
     return
   isLoading.value = true
   try {
-    const { error: updateError } = await capgo.auth.updateUser({ password: form.password })
+    const passwordSetMetadata = buildPasswordSetMetadata()
+    const { data, error: updateError } = await capgo.auth.updateUser({
+      password: form.password,
+      data: passwordSetMetadata,
+    })
     if (updateError) {
+      if (requiresRecoveryForPasswordSetup(updateError)) {
+        requiresSetupEmail.value = true
+        await sendPasswordSetupEmail(userEmail.value)
+        return
+      }
       formErrors.value = [updateError.message || t('account-password-error')]
       return
     }
+
+    await savePasswordToBrowserManager(userEmail.value, form.password)
+
+    if (data?.user)
+      main.auth = data.user
+    else if (main.auth)
+      main.auth = applyPasswordSetMetadataToUser(main.auth, passwordSetMetadata) ?? main.auth
 
     // Best-effort: password already changed; do not block the redirect if revoking other sessions fails.
     const { error: signOutError } = await capgo.auth.signOut({ scope: 'others' })
@@ -78,20 +216,36 @@ async function submit(form: { password: string }) {
   }
 }
 
-function onSubmit() {
-  if (isLoading.value)
+const isSubmitDisabled = computed(() =>
+  isLoading.value
+  || isSendingSetupLink.value
+  || isInitializingSession.value
+  || !isSessionReady.value
+  || (requiresSetupEmail.value && shouldBlockForCaptcha()),
+)
+
+async function onSubmit() {
+  if (isLoading.value || isSendingSetupLink.value || isInitializingSession.value || !isSessionReady.value)
     return
   submitted.value = true
   formErrors.value = []
+  if (requiresSetupEmail.value) {
+    await sendPasswordSetupEmail(userEmail.value)
+    return
+  }
   if (passwordErrors.value.length || passwordConfirmErrors.value.length)
     return
   return submit({ password: password.value })
 }
 
-watchEffect(async () => {
-  if (route && route.path === '/onboarding/set_password')
-    await signInUser()
-})
+watch(
+  () => [route.path, route.hash, route.query?.code, route.query?.error],
+  async () => {
+    if (route && route.path === '/onboarding/set_password')
+      await signInUser()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -101,8 +255,20 @@ watchEffect(async () => {
     :card-title="t('password-heading')"
     :card-description="t('enter-your-new-passw')"
   >
-    <form id="set-password" novalidate @submit.prevent="onSubmit">
+    <form id="set-password" method="post" autocomplete="on" novalidate @submit.prevent="onSubmit">
       <div class="space-y-5 text-slate-500 dark:text-slate-300">
+        <label for="set-password-username" class="sr-only">{{ t('email') }}</label>
+        <input
+          id="set-password-username"
+          type="email"
+          name="username"
+          autocomplete="username"
+          :value="userEmail"
+          readonly
+          class="sr-only"
+          tabindex="-1"
+          aria-hidden="true"
+        >
         <ul v-if="formErrors.length" role="alert" class="mb-1.5">
           <li v-for="error in formErrors" :key="error" class="text-xs text-red-600 dark:text-red-400">
             {{ error }}
@@ -114,6 +280,7 @@ watchEffect(async () => {
           name="password"
           :prefix-icon="IconPassword"
           autocomplete="new-password"
+          :passwordrules="PASSWORD_RULES_ATTR"
           enterkeyhint="send"
           :disabled="isLoading"
           :label="t('password')"
@@ -137,9 +304,33 @@ watchEffect(async () => {
           :submitted="submitted"
         />
 
+        <output
+          v-if="setupLinkSent"
+          data-test="password-setup-link-sent"
+          class="block rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+        >
+          {{ t('passwordless-setup-link-sent') }}
+        </output>
+
+        <PasswordSetupTurnstile :recovery="recovery" :show="!isRecoverySession || requiresSetupEmail" />
+
+        <output
+          v-if="requiresSetupEmail && shouldBlockForCaptcha() && !useCaptchaFallback()"
+          data-test="password-setup-captcha-verifying"
+          class="block text-xs text-slate-600 dark:text-slate-300"
+        >
+          {{ t('login-captcha-verifying') }}
+        </output>
+
         <div>
-          <button type="submit" :disabled="isLoading" :aria-busy="isLoading ? 'true' : 'false'" :class="authPrimaryButtonClass">
-            <svg v-if="isLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+          <button
+            type="submit"
+            data-test="set-password-submit"
+            :disabled="isSubmitDisabled"
+            :aria-busy="isLoading || isSendingSetupLink || isInitializingSession ? 'true' : 'false'"
+            :class="authPrimaryButtonClass"
+          >
+            <svg v-if="isLoading || isSendingSetupLink || isInitializingSession" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
               <circle
                 class="opacity-25"
                 cx="12"
@@ -150,7 +341,7 @@ watchEffect(async () => {
               />
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
             </svg>
-            {{ t('change-password') }}
+            {{ requiresSetupEmail ? t('passwordless-send-setup-link') : t('change-password') }}
           </button>
         </div>
 

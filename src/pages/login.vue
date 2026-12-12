@@ -15,14 +15,17 @@ import IconScanQrCode from '~icons/lucide/scan-qr-code'
 import IconEmail from '~icons/oui/email'
 import IconPassword from '~icons/ph/key'
 import IconMfa from '~icons/simple-icons/2fas'
+import GitHubAuthButton from '~/components/auth/GitHubAuthButton.vue'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
+import { useGitHubAuthEnabled } from '~/composables/useGitHubAuthEnabled'
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
+import { buildAuthRedirectUrl } from '~/utils/authRedirect'
 import { isCapgoDomainReferrer, isDirectLoginLanding } from '~/utils/capgoReferrer'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
 import { rules, validateField } from '~/utils/formValidation'
@@ -31,6 +34,7 @@ import { validateRedirectPath } from '~/utils/safeRedirect'
 
 const route = useRoute('/login')
 const capgo = useConsole()
+const { isGitHubAuthEnabled } = useGitHubAuthEnabled()
 const isLoading = ref(false)
 const isMobile = ref(Capacitor.isNativePlatform())
 const captchaKey = ref(getRuntimeConfig().captchaKey)
@@ -220,6 +224,98 @@ async function sendMagicLinkFallback() {
       toast.error(t('email-otp-send-failed'))
       return
     }
+    magicLinkSent.value = true
+    toast.success(t('login-magic-link-sent'))
+  }
+  finally {
+    magicLinkSending.value = false
+  }
+}
+
+function buildLoginRedirectUrl(path: string) {
+  return buildAuthRedirectUrl(path, {
+    to: route.query.to && typeof route.query.to === 'string'
+      ? validateRedirectPath(route.query.to)
+      : undefined,
+  })
+}
+
+async function requestMagicLinkOtp(email: string, emailRedirectTo: string) {
+  const sendOnce = () => capgo.auth.signInWithOtp({
+    email,
+    options: {
+      shouldCreateUser: false,
+      emailRedirectTo,
+      captchaToken: turnstileToken.value,
+    },
+  })
+
+  const initial = await sendOnce()
+  if (initial.error?.code !== 'captcha_failed' || captchaLoginRetried.value)
+    return initial
+
+  captchaLoginRetried.value = true
+  resetCaptchaWidget()
+  try {
+    await waitForTurnstileToken(() => turnstileToken.value)
+    return await sendOnce()
+  }
+  catch {
+    return { data: null, error: { code: 'captcha_failed', message: t('captcha-fail') } }
+  }
+}
+
+function reportMagicLinkError(error: { code?: string, message?: string }) {
+  const isCaptcha = error.code === 'captcha_failed' || error.message?.includes('captcha')
+  const message = isCaptcha ? t('captcha-fail') : (error.message || t('email-otp-send-failed'))
+  toast.error(isCaptcha ? t('captcha-fail') : t('email-otp-send-failed'))
+  formErrors.value = [message]
+}
+
+async function sendMagicLink() {
+  const email = emailForLogin.value.trim()
+  if (magicLinkSending.value || isLoading.value)
+    return
+  if (!email || emailErrors.value.length) {
+    submitted.value = true
+    return
+  }
+
+  formErrors.value = []
+  magicLinkSending.value = true
+  magicLinkSent.value = false
+  try {
+    try {
+      await ensureSsoChecked(email)
+    }
+    catch (error) {
+      console.error('SSO domain check failed', error)
+    }
+    if (enforceSso.value) {
+      magicLinkSending.value = false
+      await handleSsoLogin()
+      return
+    }
+
+    if (useCaptchaFallback()) {
+      magicLinkSending.value = false
+      await sendMagicLinkFallback()
+      return
+    }
+
+    if (shouldBlockForCaptchaComputed.value) {
+      formErrors.value = [t('login-captcha-verifying')]
+      return
+    }
+
+    const { error } = await requestMagicLinkOtp(email, buildLoginRedirectUrl('/login'))
+    resetCaptchaWidget()
+    if (error) {
+      reportMagicLinkError(error)
+      return
+    }
+
+    captchaLoginRetried.value = false
     magicLinkSent.value = true
     toast.success(t('login-magic-link-sent'))
   }
@@ -541,6 +637,16 @@ async function handleLoginSubmit(form: { email: string, password: string, code?:
   await login({ email, password: form.password })
 }
 
+function handleGitHubLogin() {
+  if (isLoading.value || isCheckingSavedSession.value || enforceSso.value || !isGitHubAuthEnabled.value)
+    return
+  isLoading.value = true
+  void capgo.auth.signInWithOAuth({
+    provider: 'github',
+    options: { redirectTo: buildLoginRedirectUrl('/login') },
+  })
+}
+
 async function handleSsoLogin() {
   if (shouldBlockForCaptchaComputed.value) {
     isLoading.value = false
@@ -557,15 +663,10 @@ async function handleSsoLogin() {
   const domain = emailForLogin.value.split('@')[1]
 
   try {
-    const redirectUrl = new URL('/sso-callback', globalThis.location.origin)
-    if (route.query.to && typeof route.query.to === 'string') {
-      redirectUrl.searchParams.set('to', validateRedirectPath(route.query.to))
-    }
-
     const { data, error } = await capgo.auth.signInWithSSO({
       domain,
       options: {
-        redirectTo: redirectUrl.toString(),
+        redirectTo: buildLoginRedirectUrl('/sso-callback'),
         captchaToken: turnstileToken.value,
       },
     })
@@ -662,7 +763,7 @@ async function checkAuthUser() {
 }
 
 async function checkMagicLink() {
-  const parsedUrl = new URL(route.fullPath, globalThis.location.origin)
+  const parsedUrl = new URL(route.fullPath, globalThis.location.href)
 
   const hash = parsedUrl.hash
   const params = new URLSearchParams(hash.slice(1))
@@ -771,7 +872,7 @@ async function checkLogin() {
       hideLoader()
       return
     }
-    const parsedUrl = new URL(route.fullPath, globalThis.location.origin)
+    const parsedUrl = new URL(route.fullPath, globalThis.location.href)
     const params = new URLSearchParams(parsedUrl.search)
 
     if (params.get('message') === 'sso_account_linked') {
@@ -1147,7 +1248,7 @@ onMounted(checkLogin)
                       </li>
                     </ul>
 
-                    <div v-show="loginActionVisibility.login">
+                    <div v-show="loginActionVisibility.login" class="space-y-3">
                       <div class="inline-flex justify-center items-center w-full">
                         <button
                           type="submit"
@@ -1169,6 +1270,40 @@ onMounted(checkLogin)
                           {{ t('log-in') }}
                         </button>
                       </div>
+
+                      <div v-if="!enforceSso && !useCaptchaFallback()" class="space-y-2">
+                        <div class="flex items-center gap-3 text-xs text-slate-400 dark:text-slate-500">
+                          <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+                          <span>{{ t('login-or') }}</span>
+                          <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+                        </div>
+                        <button
+                          type="button"
+                          data-test="login-magic-link-direct"
+                          :class="authSecondaryButtonClass"
+                          :disabled="magicLinkSending || isLoading || shouldBlockForCaptchaComputed || isCheckingSavedSession || !emailForLogin.trim()"
+                          :aria-busy="magicLinkSending ? 'true' : 'false'"
+                          @click="sendMagicLink"
+                        >
+                          {{ magicLinkSending ? t('login-captcha-verifying') : t('login-send-magic-link') }}
+                        </button>
+                        <output v-if="magicLinkSent" data-test="login-magic-link-sent" class="block text-center text-xs text-emerald-600 dark:text-emerald-400">
+                          {{ t('login-magic-link-sent') }}
+                        </output>
+                      </div>
+                    </div>
+
+                    <div v-if="isLoginStep && !enforceSso && isGitHubAuthEnabled" class="space-y-3">
+                      <div v-if="!loginActionVisibility.login" class="flex items-center gap-3 text-xs text-slate-400 dark:text-slate-500">
+                        <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+                        <span>{{ t('login-or') }}</span>
+                        <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+                      </div>
+                      <GitHubAuthButton
+                        data-test="login-github"
+                        :disabled="isLoading || isCheckingSavedSession"
+                        @click="handleGitHubLogin"
+                      />
                     </div>
 
                     <div v-show="loginActionVisibility.verify">

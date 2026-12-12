@@ -56,6 +56,12 @@ then push it with `bun run deploy:cloudflare_env:gotrue:prod`.
 - `GOTRUE_SAML_PRIVATE_KEY`: base64 DER RSA private key.
 - `GOTRUE_SECURITY_CAPTCHA_SECRET`: the Turnstile secret, same value as
   `CAPTCHA_SECRET_KEY` on `capgo_api-prod` (the console's widget issues the tokens).
+- `GOTRUE_EXTERNAL_GITHUB_CLIENT_ID` and `GOTRUE_EXTERNAL_GITHUB_SECRET` (optional,
+  also accepts `SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID` /
+  `SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET`): GitHub OAuth App credentials. When both are
+  set, `container_env.ts` enables GitHub OAuth (`GOTRUE_EXTERNAL_GITHUB_ENABLED=true`)
+  with callback `https://sb.capgo.app/auth/v1/callback`. When omitted, GoTrue leaves
+  GitHub disabled and the console hides the GitHub buttons.
 - `SUPABASE_SERVICE_ROLE_KEY`: the same `sb_secret_` key as `capgo_api-prod`. It is not a
   JWT, so GoTrue would refuse it. When a request carries it (`apikey` or `Authorization`),
   the Worker drops it and sends a 5-minute `service_role` token signed with the

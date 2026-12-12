@@ -21,6 +21,7 @@ const AssistantChat = defineAsyncComponent(() => import('~/components/assistant/
 const OnboardingExploreBanner = defineAsyncComponent(() => import('~/components/dashboard/OnboardingExploreBanner.vue'))
 const OnboardingExploreReminder = defineAsyncComponent(() => import('~/components/dashboard/OnboardingExploreReminder.vue'))
 const PastDueBanner = defineAsyncComponent(() => import('~/components/dashboard/PastDueBanner.vue'))
+const SetPasswordPrompt = defineAsyncComponent(() => import('~/components/dashboard/SetPasswordPrompt.vue'))
 const TrialCardPrompt = defineAsyncComponent(() => import('~/components/dashboard/TrialCardPrompt.vue'))
 const ConsoleUpdatePrompt = defineAsyncComponent(() => import('~/components/changelog/ConsoleUpdatePrompt.vue'))
 const LegacyChannelSelfModal = defineAsyncComponent(() => import('~/components/dashboard/LegacyChannelSelfModal.vue'))
@@ -158,6 +159,7 @@ useEdgeSwipeBack(contentShell, {
     />
     <div ref="contentShell" class="native-chrome-content flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
       <PastDueBanner />
+      <SetPasswordPrompt />
       <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
       <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
       <main class="w-full flex-1 min-h-0 overflow-hidden">
@@ -209,6 +211,7 @@ useEdgeSwipeBack(contentShell, {
         >
           <!-- App and settings layouts are nested inside this shared dashboard shell. -->
           <PastDueBanner />
+          <SetPasswordPrompt />
           <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
           <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
           <main class="w-full h-full overflow-hidden">

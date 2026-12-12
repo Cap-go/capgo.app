@@ -90,7 +90,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => {},
 }))
 
-const { app } = await import('../supabase/functions/_backend/auth/register.ts')
+const { app, generatePasswordlessInternalPassword } = await import('../supabase/functions/_backend/auth/register.ts')
 
 function postRegister(body: Record<string, unknown>, country?: string) {
   return app.request('/', {
@@ -368,5 +368,76 @@ describe('pOST /auth/register unit', () => {
     const body = await response.json() as { error: string }
     expect(body.error).toBe('account_deleted')
     expect(signUpMock).not.toHaveBeenCalled()
+  })
+
+  describe('passwordless-first registration', () => {
+    it('generates a high-entropy policy-compliant internal password', () => {
+      const first = generatePasswordlessInternalPassword()
+      const second = generatePasswordlessInternalPassword()
+      expect(first).not.toBe(second)
+      expect(first.length).toBeGreaterThanOrEqual(32)
+      expect(new TextEncoder().encode(first).length).toBeLessThanOrEqual(72)
+      expect(/[a-z]/.test(first)).toBe(true)
+      expect(/[A-Z]/.test(first)).toBe(true)
+      expect(/\d/.test(first)).toBe(true)
+      expect(/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(first)).toBe(true)
+    })
+
+    it('creates an immediate session with email-only payload and records signup_auth_method=passwordless', async () => {
+      const response = await postRegister({
+        email: 'passwordless-user@example.com',
+        passwordless: true,
+        captcha_token: 'captcha-token',
+        utm_source: 'google',
+        utm_campaign: 'appflow-sunset',
+        offer: 'direct',
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        user: { id: '11111111-1111-1111-1111-111111111111' },
+        session: { access_token: 'access-token', refresh_token: 'refresh-token' },
+        passwordless: true,
+      })
+
+      expect(signUpMock).toHaveBeenCalledTimes(1)
+      const signUpCall = (signUpMock.mock.calls[0] as unknown as [{ email: string, password: string, options: { captchaToken: string, data: Record<string, unknown> } }])[0]
+      expect(signUpCall.email).toBe('passwordless-user@example.com')
+      expect(signUpCall.password.length).toBeGreaterThanOrEqual(32)
+      expect(signUpCall.options.captchaToken).toBe('captcha-token')
+      expect(signUpCall.options.data).toEqual({
+        utm_source: 'google',
+        utm_campaign: 'appflow-sunset',
+        signup_auth_method: 'passwordless',
+      })
+      expect(updateUserByIdMock).toHaveBeenCalledWith('11111111-1111-1111-1111-111111111111', { app_metadata: { offer: 'direct' } })
+      expect(usersUpsertMock).toHaveBeenCalledWith(expect.objectContaining({
+        id: '11111111-1111-1111-1111-111111111111',
+        email: 'passwordless-user@example.com',
+      }))
+    })
+
+    it('still requires Turnstile captcha on passwordless signup', async () => {
+      const response = await postRegister({
+        email: 'passwordless-user@example.com',
+        passwordless: true,
+      })
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ error: 'captcha_failed' })
+      expect(signUpMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 409 email_exists on passwordless signup for an existing account', async () => {
+      signUpMock.mockResolvedValueOnce({
+        data: { user: null, session: null },
+        error: { code: 'user_already_exists', message: 'User already registered', status: 422 },
+      } as unknown as Awaited<ReturnType<typeof signUpMock>>)
+      const response = await postRegister({
+        email: 'existing-user@example.com',
+        passwordless: true,
+        captcha_token: 'captcha-token',
+      })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ error: 'email_exists' })
+    })
   })
 })

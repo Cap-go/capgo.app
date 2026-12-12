@@ -48,6 +48,11 @@ export interface MfaVerifyResult {
   user: User
 }
 
+interface ConsoleAuthSettings {
+  external?: Record<string, boolean | undefined>
+  disable_signup?: boolean
+}
+
 interface TokenResponse {
   access_token: string
   token_type?: string
@@ -427,6 +432,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   return {
     getSession,
     getUser,
+    async getSettings(): Promise<Result<ConsoleAuthSettings | null>> {
+      return request<ConsoleAuthSettings>('GET', 'settings')
+    },
     async getClaims() {
       const { data, error } = await getSession()
       if (error)
@@ -551,6 +559,17 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
         body: { email: params.email, data: params.options?.data ?? {}, create_user: params.options?.shouldCreateUser ?? true, ...captcha(params.options?.captchaToken) },
       })
       return { data: { user: null, session: null, messageId: result.data?.message_id }, error: result.error }
+    },
+    signInWithOAuth(params: { provider: 'github', options?: { redirectTo?: string, scopes?: string, skipBrowserRedirect?: boolean } }) {
+      const url = new URL(`${options.baseURL}/private/console/auth/authorize`)
+      url.searchParams.set('provider', params.provider)
+      if (params.options?.redirectTo)
+        url.searchParams.set('redirect_to', params.options.redirectTo)
+      if (params.options?.scopes)
+        url.searchParams.set('scopes', params.options.scopes)
+      if (!params.options?.skipBrowserRedirect && typeof window !== 'undefined')
+        window.location.assign(url.toString())
+      return Promise.resolve({ data: { provider: params.provider, url: url.toString() }, error: null })
     },
     async signInWithSSO(params: { domain?: string, providerId?: string, options?: { redirectTo?: string, captchaToken?: string, skipBrowserRedirect?: boolean } }) {
       const result = await request<{ url: string }>('POST', 'sso', {

@@ -125,7 +125,7 @@ test.describe('Desktop sidebar collapse', () => {
     const settingsMenu = page.locator('[data-test="breadcrumb-dropdown-menu"]')
     await expect(settingsMenu.getByRole('menuitem', { name: 'Members', exact: true })).toBeVisible()
     await settingsMenu.getByRole('menuitem', { name: 'Members', exact: true }).click()
-    await expect(page).toHaveURL(/\/settings\/organization\/members\/?$/)
+    await expect(page).toHaveURL(/\/settings\/organization\/members\/?(?:\?|$)/)
     await expect(settingsPicker).toContainText('Members')
 
     // Keyboard users can open the teleported breadcrumb picker with Enter, move through items, and Escape back to the trigger.

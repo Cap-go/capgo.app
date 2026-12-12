@@ -3,19 +3,25 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconPassword from '~icons/heroicons/key'
+import PasswordSetupTurnstile from '~/components/auth/PasswordSetupTurnstile.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
-import VueTurnstile from '~/components/VueTurnstile.vue'
+import { usePasswordSetupRecovery } from '~/composables/usePasswordSetupRecovery'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
-import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
-import { safeResetTurnstile } from '~/utils/turnstile'
+import {
+  buildPasswordManagerRules,
+  buildPasswordSetMetadata,
+  needsPasswordSetup,
+  requiresRecoveryForPasswordSetup,
+  savePasswordToBrowserManager,
+} from '~/utils/passwordSetup'
 // tabs handled by settings layout
 
 const isLoading = ref(false)
@@ -26,17 +32,32 @@ const capgo = useConsole()
 const organizationStore = useOrganizationStore()
 const mainStore = useMainStore()
 const mfaCode = ref('')
-const turnstileToken = ref('')
-const captchaKey = ref(getRuntimeConfig().captchaKey)
-const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
 const { t } = useI18n()
 const AUTH_MAX_PASSWORD_LENGTH = 72
+displayStore.NavTitle = t('password')
+
+const recovery = usePasswordSetupRecovery({
+  redirectPath: '/forgot_password?step=2',
+  clearRequiredOnSent: true,
+  onError: reportPasswordUpdateError,
+})
+const {
+  turnstileToken,
+  requiresSetupEmail,
+  setupLinkSent,
+  isSendingSetupLink,
+  shouldBlockForCaptcha,
+  useCaptchaFallback,
+  resetCaptchaWidget,
+  sendPasswordSetupEmail: sendRecoverySetupEmail,
+} = recovery
 
 function resetCaptcha() {
-  safeResetTurnstile(captchaComponent.value)
-  turnstileToken.value = ''
+  resetCaptchaWidget()
 }
-displayStore.NavTitle = t('password')
+
+// Check if user signed up passwordless or via GitHub OAuth (no user-chosen password yet)
+const isPasswordlessAccount = computed(() => needsPasswordSetup(mainStore.auth))
 
 // Check if user needs to verify password for current org
 const needsPasswordVerification = computed(() => {
@@ -61,6 +82,8 @@ const passwordPolicy = computed(() => {
     require_special: true,
   }
 })
+
+const passwordManagerRules = computed(() => buildPasswordManagerRules(passwordPolicy.value))
 
 // Build dynamic validation rules based on org's password policy
 const passwordRules = computed(() => {
@@ -91,7 +114,9 @@ const currentPasswordInput = ref('')
 const newPassword = ref('')
 const passwordConfirm = ref('')
 const changeFormErrors = ref<string[]>([])
-const currentPasswordErrors = computed(() => validateField(currentPasswordInput.value, [rules.required(t('current-password'))]))
+const currentPasswordErrors = computed(() => (isPasswordlessAccount.value
+  ? []
+  : validateField(currentPasswordInput.value, [rules.required(t('current-password'))])))
 const newPasswordErrors = computed(() => validateField(newPassword.value, passwordRules.value))
 const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value, [
   rules.required(t('password-confirmatio')),
@@ -298,20 +323,61 @@ function reportPasswordUpdateError(message: string) {
   toast.error(message)
 }
 
-async function updatePasswordWithCurrent(password: string, currentPassword: string) {
+async function updatePasswordWithCurrent(password: string, currentPassword?: string) {
+  const passwordSetMetadata = buildPasswordSetMetadata()
+  if (isPasswordlessAccount.value && !currentPassword) {
+    return capgo.auth.updateUser({
+      password,
+      data: passwordSetMetadata,
+    })
+  }
   return capgo.auth.updateUser({
     password,
     current_password: currentPassword,
+    data: {
+      password_set_at: passwordSetMetadata.password_set_at,
+    },
   })
 }
 
-async function onChangeSubmit() {
-  if (currentPasswordErrors.value.length || newPasswordErrors.value.length || passwordConfirmErrors.value.length)
+async function sendPasswordSetupEmail() {
+  const email = mainStore.user?.email ?? mainStore.auth?.email
+  if (!email)
     return
-  if (isLoading.value)
+  await sendRecoverySetupEmail(email)
+}
+
+async function onChangeSubmit() {
+  if (isLoading.value || isSendingSetupLink.value)
+    return
+  if (requiresSetupEmail.value) {
+    changeFormErrors.value = []
+    await sendPasswordSetupEmail()
+    return
+  }
+  if (currentPasswordErrors.value.length || newPasswordErrors.value.length || passwordConfirmErrors.value.length)
     return
   changeFormErrors.value = []
   await submit({ current_password: currentPasswordInput.value, password: newPassword.value, password_confirm: passwordConfirm.value })
+}
+
+async function handlePasswordUpdateError(updateError: { code?: string, message?: string }) {
+  if (isPasswordlessAccount.value && requiresRecoveryForPasswordSetup(updateError)) {
+    requiresSetupEmail.value = true
+    await sendPasswordSetupEmail()
+    return
+  }
+  // Auth error codes from GoTrue user update (do not match on message text —
+  // current_password_mismatch reuses the same message as current_password_required).
+  if (updateError.code === 'current_password_required') {
+    reportPasswordUpdateError(t('current-password-required'))
+    return
+  }
+  if (updateError.code === 'current_password_mismatch' || updateError.code === 'invalid_credentials') {
+    reportPasswordUpdateError(t('invalid-password'))
+    return
+  }
+  reportPasswordUpdateError(updateError.message || t('account-password-error'))
 }
 
 async function submit(form: { current_password: string, password: string, password_confirm: string }) {
@@ -325,33 +391,26 @@ async function submit(form: { current_password: string, password: string, passwo
       return
 
     // Auth may require current_password and/or a fresh session (reauthentication).
-    let { error: updateError } = await updatePasswordWithCurrent(form.password, form.current_password)
+    let { data: updatedData, error: updateError } = await updatePasswordWithCurrent(form.password, form.current_password)
 
-    if (updateError?.code === 'reauthentication_needed' || updateError?.code === 'reauthentication_not_valid') {
+    if (!isPasswordlessAccount.value && (updateError?.code === 'reauthentication_needed' || updateError?.code === 'reauthentication_not_valid')) {
       const refreshed = await refreshSessionWithCurrentPassword(form.current_password)
       if (!refreshed)
         return
       const retry = await updatePasswordWithCurrent(form.password, form.current_password)
+      updatedData = retry.data
       updateError = retry.error
     }
 
     if (updateError) {
-      // Auth error codes from GoTrue user update (do not match on message text —
-      // current_password_mismatch reuses the same message as current_password_required).
-      if (updateError.code === 'current_password_required') {
-        reportPasswordUpdateError(t('current-password-required'))
-        return
-      }
-      if (
-        updateError.code === 'current_password_mismatch'
-        || updateError.code === 'invalid_credentials'
-      ) {
-        reportPasswordUpdateError(t('invalid-password'))
-        return
-      }
-      reportPasswordUpdateError(updateError.message || t('account-password-error'))
+      await handlePasswordUpdateError(updateError)
       return
     }
+
+    const email = mainStore.user?.email ?? mainStore.auth?.email ?? ''
+    await savePasswordToBrowserManager(email, form.password)
+    if (updatedData?.user)
+      mainStore.auth = updatedData.user
 
     resetCaptcha()
 
@@ -469,10 +528,39 @@ async function submit(form: { current_password: string, password: string, passwo
       </div>
 
       <!-- Change Password Section -->
-      <form id="change-pass" novalidate @submit.prevent="onChangeSubmit">
+      <form id="change-pass" method="post" autocomplete="on" novalidate @submit.prevent="onChangeSubmit">
         <!-- Panel body -->
         <div class="px-4 py-4 space-y-6 sm:px-0" :class="needsPasswordVerification ? 'md:pt-6' : 'md:py-0'">
-          <PageHeader :title="t('account-password-heading')" />
+          <PageHeader :title="isPasswordlessAccount ? t('passwordless-set-password-heading') : t('account-password-heading')" />
+          <div
+            v-if="isPasswordlessAccount"
+            data-test="passwordless-set-password-notice"
+            class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200 space-y-3"
+          >
+            <p>{{ t('passwordless-account-notice') }}</p>
+            <div class="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                data-test="passwordless-send-setup-link"
+                class="d-btn d-btn-outline d-btn-sm"
+                :disabled="isSendingSetupLink || shouldBlockForCaptcha()"
+                @click="sendPasswordSetupEmail"
+              >
+                <Spinner v-if="isSendingSetupLink" size="w-4 h-4" />
+                <span v-else>{{ t('passwordless-send-setup-link') }}</span>
+              </button>
+              <output v-if="setupLinkSent" class="text-xs text-emerald-600 dark:text-emerald-400">
+                {{ t('passwordless-setup-link-sent') }}
+              </output>
+            </div>
+            <output
+              v-if="shouldBlockForCaptcha() && !useCaptchaFallback()"
+              data-test="password-setup-captcha-verifying"
+              class="block text-xs text-slate-600 dark:text-slate-300"
+            >
+              {{ t('login-captcha-verifying') }}
+            </output>
+          </div>
           <!-- Personal Info -->
           <section>
             <div class="mt-5 flex flex-col gap-4 sm:flex-row sm:flex-wrap">
@@ -485,9 +573,11 @@ async function submit(form: { current_password: string, password: string, passwo
                 :value="mainStore.user?.email ?? mainStore.auth?.email ?? ''"
                 readonly
                 tabindex="-1"
+                aria-hidden="true"
                 class="sr-only"
               >
               <FormField
+                v-if="!isPasswordlessAccount"
                 v-model="currentPasswordInput"
                 type="password"
                 name="current_password"
@@ -504,6 +594,7 @@ async function submit(form: { current_password: string, password: string, passwo
                 name="password"
                 :prefix-icon="IconPassword"
                 autocomplete="new-password"
+                :passwordrules="passwordManagerRules"
                 outer-class="sm:w-1/2"
                 :label="t('password')"
                 :help="helpText"
@@ -530,18 +621,21 @@ async function submit(form: { current_password: string, password: string, passwo
           </section>
           <!-- Panel footer -->
           <footer>
-            <button class="d-btn d-btn-primary min-w-20" type="submit" :disabled="isLoading">
-              <Spinner v-if="isLoading" size="w-4 h-4" color="fill-gray-100 text-gray-200 dark:text-gray-600" />
-              <span v-else>{{ t('save') }}</span>
+            <button
+              class="d-btn d-btn-primary min-w-20"
+              type="submit"
+              data-test="change-password-submit"
+              :disabled="isLoading || isSendingSetupLink || (requiresSetupEmail && shouldBlockForCaptcha())"
+            >
+              <Spinner v-if="isLoading || isSendingSetupLink" size="w-4 h-4" color="fill-gray-100 text-gray-200 dark:text-gray-600" />
+              <span v-else>{{ requiresSetupEmail ? t('passwordless-send-setup-link') : t('save') }}</span>
             </button>
           </footer>
         </div>
       </form>
     </div>
 
-    <div v-if="!!captchaKey" class="mt-4">
-      <VueTurnstile ref="captchaComponent" v-model="turnstileToken" size="flexible" :site-key="captchaKey" />
-    </div>
+    <PasswordSetupTurnstile :recovery="recovery" class="mt-4" />
 
     <!-- Teleport Content for 2FA Input -->
     <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.title === t('alert-2fa-required')" defer to="#dialog-v2-content">
