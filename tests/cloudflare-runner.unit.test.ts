@@ -40,9 +40,9 @@ describe('scripts/cloudflare.ts', () => {
 })
 
 describe('Worker configs', () => {
-  it('requires a known mode, so a bare deploy cannot pick an environment', async () => {
-    await expect(readRelocatableConfig('api', '')).rejects.toThrow()
-    await expect(readRelocatableConfig('api', 'nope')).rejects.toThrow()
+  it.each(WORKERS)('requires a known %s mode, so a bare deploy cannot pick an environment', async (worker) => {
+    await expect(readRelocatableConfig(worker, '')).rejects.toThrow('Unknown mode')
+    await expect(readRelocatableConfig(worker, 'nope')).rejects.toThrow('Unknown mode')
   })
 
   it('clamps the local compatibility date to what workerd supports', () => {

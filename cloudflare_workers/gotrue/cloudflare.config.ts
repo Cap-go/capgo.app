@@ -88,4 +88,9 @@ export const modes = {
   },
 } satisfies Record<string, WorkerConfig>
 
-export default defineConfig({ worker: modes.prod, containers: [container] })
+// Same check as defineModes in ../shared: no mode may silently mean production.
+export default defineConfig((ctx) => {
+  if (ctx.mode !== 'prod')
+    throw new Error(`Unknown mode ${JSON.stringify(ctx.mode)}. Pass --mode with one of: prod`)
+  return { worker: modes.prod, containers: [container] }
+})

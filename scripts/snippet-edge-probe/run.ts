@@ -19,8 +19,10 @@
  *   6. Cache API keys on another hostname of the zone (IP limits shared by hosts)
  *
  * Env: CLOUDFLARE_API_TOKEN with, on capgo.app: Snippets Edit, DNS Edit,
- * Cache Purge, Logs Edit, Zone Read. Wrangler (Worker deploy, R2 bucket)
- * runs on the local wrangler login. Optional CLOUDFLARE_ACCOUNT_ID.
+ * Cache Purge, Logs Edit, Zone Read. Optional CLOUDFLARE_ACCOUNT_ID.
+ * The Worker deploy runs on the local cf login (`bunx cf auth login`), its
+ * secret, its removal and the R2 bucket on the local wrangler login
+ * (`bunx wrangler login`): log both in to the same account.
  *
  *   bun scripts/snippet-edge-probe/run.ts setup [--dry-run]
  *   bun scripts/snippet-edge-probe/run.ts test

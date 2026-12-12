@@ -129,6 +129,9 @@ export async function runLocalCloudflareWorkers(options: LocalWorkerOptions) {
       if (kind === 'files')
         attachmentBucket = localAttachmentBucket(config)
     }
+    // A signal received while the configs loaded found no child to stop.
+    if (stopping)
+      return
     const [api, plugin, files] = z.tuple([z.string(), z.string(), z.string()]).parse(names)
     const routerConfig = writeWranglerConfig(join(temporary, 'router'), {
       name: 'capgo-test-router',

@@ -532,7 +532,8 @@ https://supabase.com/docs/reference/cli/supabase-seed-buckets
 Every endpoint runs on three workers configured in
 `cloudflare_workers/{api,plugin,files}/cloudflare.config.ts`. Add your own mode
 (an entry of `modes`) to each one, deploy it with
-`bun scripts/cloudflare.ts deploy <worker> <mode>`, and upload its secrets with
+`bun scripts/cloudflare.ts deploy <worker> <mode>` (set `CLOUDFLARE_API_TOKEN`,
+or run `bunx cf auth login` first), and upload its secrets with
 `bunx wrangler secret bulk <env file> --name <worker name>` (the same values as
 `supabase/functions/.env`, plus `CLOUDFLARE_FUNCTION_URL` and
 `FILES_PUBLIC_URL`). Add `--dry-run` to check a deploy without uploading it.
