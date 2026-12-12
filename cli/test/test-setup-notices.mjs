@@ -43,14 +43,27 @@ test('agent notice selection reuses environment detection without treating CI al
 process.env.TZ = 'UTC'
 const trialEndsAt = '2026-01-15T12:00:00Z'
 const trialLink = 'https://console.example.com/settings/organization/plans?trial_card=1'
-const trialLine = `- Add a payment method before Jan 15, 2026 to keep live updates running after the free trial (14 days left; devices stop receiving updates without a plan; no charge before then): ${trialLink}`
-const builderTrialLine = `- Add a payment method before Jan 15, 2026 to keep cloud builds running after the free trial (14 days left; new builds are blocked without a plan; no charge before then): ${trialLink}`
+const trialLine = `- Review your renewal settings before Jan 15, 2026 to keep live updates running after the free trial (14 days left; devices stop receiving updates without a plan; no charge before then): ${trialLink}`
+const builderTrialLine = `- Review your renewal settings before Jan 15, 2026 to keep cloud builds running after the free trial (14 days left; new builds are blocked without a plan; no charge before then): ${trialLink}`
 const otaSetupLines = ['- Live updates: not finished yet. Next: Create a channel for this app to receive live updates.', '  Check progress: npx @capgo/cli@latest app todo --list ota']
 const nextSteps = (...lines) => ['Capgo — next steps', '', ...lines].join('\n')
 const onTrial = (progress) => {
   progress.billing.trialEndsAt = trialEndsAt
   return progress
 }
+
+test('a confirmed card trial does not imply another card or plan is needed', () => {
+  const progress = onTrial(finish(fixture(['ota']), 'ota'))
+  progress.billing.requiresCardForTrial = false
+  progress.billing.isPaying = false
+  const setup = message(progress)
+  assert.match(setup, /If you haven’t scheduled a subscription yet/)
+  const upload = formatAgentUploadTrialNote(14, trialLink, now)
+  for (const notice of [upload, agentMessage(progress)]) {
+    assert.match(notice, /Review your renewal settings/)
+    assert.doesNotMatch(notice, /add a payment method|choose a plan/i)
+  }
+})
 
 test('agents get the unfinished step and the active trial as plain next steps, whatever the checklist state', () => {
   assert.equal(agentMessage(onTrial(fixture(['ota']))), nextSteps(...otaSetupLines, trialLine))
@@ -85,9 +98,9 @@ test('the agent trial line uses the singular for the last day', () => {
 
 test('agent todo and upload trial copy keep the tested wording and the short trial-card link', () => {
   const trial = { endsAt: Date.parse(trialEndsAt), plansUrl: `https://console.example.com/settings/organization/plans?oid=${orgId}` }
-  assert.equal(formatAgentTodoTrialItem(trial), `[ ] Pending: Add a payment method before Jan 15, 2026 so live updates keep reaching devices after the free trial (no charge before then): ${trialLink}`)
-  assert.equal(formatAgentTodoTrialItem(trial, true), `[ ] Pending: Add a payment method before Jan 15, 2026 so cloud builds keep working after the free trial (no charge before then): ${trialLink}`)
-  assert.equal(formatAgentUploadTrialNote(14, 'https://console.example.com/settings/organization/plans', now), `Add a payment method before Jan 15, 2026 to keep delivering updates like this one: the free trial ends then, and devices stop receiving live updates until a plan is active. No charge before Jan 15, 2026: ${trialLink}`)
+  assert.equal(formatAgentTodoTrialItem(trial), `[ ] Pending: Review your renewal settings before Jan 15, 2026 so live updates keep reaching devices after the free trial (no charge before then): ${trialLink}`)
+  assert.equal(formatAgentTodoTrialItem(trial, true), `[ ] Pending: Review your renewal settings before Jan 15, 2026 so cloud builds keep working after the free trial (no charge before then): ${trialLink}`)
+  assert.equal(formatAgentUploadTrialNote(14, 'https://console.example.com/settings/organization/plans', now), `Review your renewal settings before Jan 15, 2026 to keep delivering updates like this one: devices stop receiving live updates after the trial unless a plan is active. No charge before Jan 15, 2026: ${trialLink}`)
 })
 
 test('agents get no trial line without an active trial, and no notice when nothing is left to say', () => {
@@ -200,8 +213,8 @@ for (const platform of ['ios', 'android']) {
     const text = message(finish(fixture(), 'builder', platform))
     assert.match(text.split('\n')[0], /cloud builds are set up/)
     assert.match(text, /1 day, 12 hours/)
-    assert.match(text, /Choose a Capgo plan/)
-    assert.ok(text.indexOf('Choose a Capgo plan') < text.indexOf('You can also'))
+    assert.match(text, /choose a Capgo plan/i)
+    assert.ok(text.search(/choose a Capgo plan/i) < text.indexOf('You can also'))
     assert.match(text, new RegExp(`You can also.*${platform === 'ios' ? 'Android' : 'iOS'}.*live update`))
     assert.match(text, new RegExp(`plans\\?oid=${orgId}`))
     assert.doesNotMatch(text, /Finish setting up live updates/)
@@ -209,21 +222,21 @@ for (const platform of ['ios', 'android']) {
 }
 test('Builder-only completion suggests the other platform briefly without mentioning an absent OTA list', () => {
   const text = message(finish(fixture(['builder']), 'builder'))
-  assert.match(text, /Choose a Capgo plan/)
+  assert.match(text, /choose a Capgo plan/i)
   assert.match(text, /You can also.*Android/)
   assert.doesNotMatch(text, /OTA/)
 })
 test('OTA completion prioritizes trial and plans with brief unfinished Builder guidance', () => {
   const text = message(finish(fixture(), 'ota'))
   assert.match(text.split('\n')[0], /Live updates are set up/)
-  assert.match(text, /Choose a Capgo plan/)
+  assert.match(text, /choose a Capgo plan/i)
   assert.match(text, /You can also.*Builder/)
-  assert.ok(text.indexOf('Choose a Capgo plan') < text.indexOf('You can also'))
+  assert.ok(text.search(/choose a Capgo plan/i) < text.indexOf('You can also'))
 })
 test('all completed lists have no unfinished setup prompt', () => {
   const progress = finish(finish(finish(fixture(), 'ota'), 'builder', 'ios'), 'builder', 'android')
   const text = message(progress)
-  assert.match(text, /Choose a Capgo plan/)
+  assert.match(text, /choose a Capgo plan/i)
   assert.doesNotMatch(text, /You can also|Finish setting up|Explore/i)
 })
 test('warning and skipped cloud-build steps are not successful Builder completion', () => {
@@ -231,13 +244,13 @@ test('warning and skipped cloud-build steps are not successful Builder completio
     const progress = finish(fixture(['builder']), 'builder')
     progress.onboarding.setup.steps.builder.ios.successful_cloud_build.status = status
     assert.match(message(progress), /Finish setting up .*builds/)
-    assert.doesNotMatch(message(progress), /Choose a Capgo plan/)
+    assert.doesNotMatch(message(progress), /choose a Capgo plan/i)
   }
 })
 test('skipped optional signing steps still allow a successfully finished platform', () => {
   const progress = finish(fixture(['builder']), 'builder')
   progress.onboarding.setup.steps.builder.ios.prepare_certificate.status = 'skipped'
-  assert.match(message(progress), /Choose a Capgo plan/)
+  assert.match(message(progress), /choose a Capgo plan/i)
 })
 test('paid, credit-funded, unavailable, malformed and absent billing do not trigger purchase copy', () => {
   for (const value of [undefined, { status: 'unavailable' }, { ...billing, isPaying: true }, { ...billing, hasCredits: true }, { ...billing, isPaying: null }, { ...billing, orgId: '' }, { ...billing, trialEndsAt: 'invalid' }]) {
@@ -251,7 +264,7 @@ test('expired and absent trials still offer a plan after setup completes', () =>
     const progress = finish(fixture(['ota']), 'ota')
     progress.billing.trialEndsAt = trialEndsAt
     const text = message(progress)
-    assert.match(text, /Choose a Capgo plan/)
+    assert.match(text, /choose a Capgo plan/i)
     assert.doesNotMatch(text, /ends in|negative|NaN/)
   }
 })
@@ -305,7 +318,7 @@ test('completed setup copy gives the trial and plan link their own lines without
   assert.equal(text.split('\n')[0], 'Live updates are set up')
   assert.doesNotMatch(text, /App:|com\.example\.setup/)
   assert.match(text, /trial ends in 1 day, 12 hours\./)
-  assert.match(text, /Choose a Capgo plan to continue after your trial\.\n\nView plans: https:\/\//)
+  assert.match(text, /If you haven’t scheduled a subscription yet, choose a Capgo plan to continue after your trial\.\n\nView plans: https:\/\//)
   assert.doesNotMatch(text, /2026-01-03|T00:00:00/)
 })
 

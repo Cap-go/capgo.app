@@ -229,7 +229,7 @@ export async function runCliPreflight(
   if (result.trialDaysLeft !== null && options.warnTrial !== false && shouldPrintNotice(options) && !isAgentInvocation()) {
     const orgId = result.orgId ?? request.orgId
     const url = await plansUrl(orgId)
-    const message = `WARNING !!\nTrial expires in ${result.trialDaysLeft} days, upgrade here: ${url}\n`
+    const message = `WARNING !!\nTrial expires in ${result.trialDaysLeft} days. Review your renewal settings: ${url}\n`
     if (!renderGitHubNotice(message))
       log.warn(message)
     if (orgId)

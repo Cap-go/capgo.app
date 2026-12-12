@@ -213,7 +213,9 @@ export function formatSetupNotice(notice: SetupNotice | undefined, now = Date.no
   const planAction = trialSkipped
     ? DIRECT_OFFER_PLAN_MESSAGE
     : notice.kind === 'plan' && notice.billing.trialEndsAt
-      ? `Choose a Capgo plan to continue ${Date.parse(notice.billing.trialEndsAt) > now ? 'after your trial' : 'using Capgo'}.`
+      ? Date.parse(notice.billing.trialEndsAt) > now
+        ? 'If you haven’t scheduled a subscription yet, choose a Capgo plan to continue after your trial.'
+        : 'Choose a Capgo plan to continue using Capgo.'
       : 'Choose a Capgo plan.'
   const primary = notice.kind === 'setup'
     ? [

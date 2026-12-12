@@ -94,7 +94,7 @@ test('the footer follows TUI teardown and uses the final app and authenticated A
   assert.ok(text().indexOf('Bye 👋') < text().indexOf('Capgo — next steps'))
   assert.equal(text().match(/Capgo — next steps/g)?.length, 1)
   const footer = output.slice(output.indexOf('Capgo — next steps'))
-  assert.match(footer, /^Capgo — next steps\n\n- Live updates: set up\.\n- Add a payment method before \w{3} \d{1,2}, 2099 .*: https:\/\/console\.example\.com\/settings\/organization\/plans\?trial_card=1\n$/)
+  assert.match(footer, /^Capgo — next steps\n\n- Live updates: set up\.\n- Review your renewal settings before \w{3} \d{1,2}, 2099 .*: https:\/\/console\.example\.com\/settings\/organization\/plans\?trial_card=1\n$/)
   assert.doesNotMatch(footer, /[┌│└]|\x1B\[|oid=|explore|Builder/)
   assert.doesNotMatch(text(), /final-login-key|com\.example\.selected/)
 })
@@ -102,7 +102,7 @@ test('the footer follows TUI teardown and uses the final app and authenticated A
 test('unfinished setup lists its next step with the trial line', async () => {
   globalThis.fetch = async () => Response.json({ ...createDualTodoProgress(), billing })
   await print()
-  assert.match(text(), /\n- Live updates: not finished yet\. Next: .+\n {2}Check progress: npx @capgo\/cli@latest app todo --list ota\n- Add a payment method before /)
+  assert.match(text(), /\n- Live updates: not finished yet\. Next: .+\n {2}Check progress: npx @capgo\/cli@latest app todo --list ota\n- Review your renewal settings before /)
   assert.doesNotMatch(text(), /AI ASSISTANT|final response/)
 })
 
@@ -111,7 +111,7 @@ test('the trial line prints on its own when no setup notice applies', async () =
   progress.onboarding.setup.todo_list_version = 3
   globalThis.fetch = async () => Response.json({ ...progress, billing })
   await print()
-  assert.match(output, /\nCapgo — next steps\n\n- Add a payment method before [^\n]+trial_card=1\n$/)
+  assert.match(output, /\nCapgo — next steps\n\n- Review your renewal settings before [^\n]+trial_card=1\n$/)
 })
 
 test('paid, credited and unknown billing do not produce a purchase recommendation', async () => {

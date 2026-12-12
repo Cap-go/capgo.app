@@ -359,14 +359,14 @@ describe('bundle upload plan check', () => {
     assert.ok(!output.includes(DIRECT_OFFER_PLAN_MESSAGE))
     assert.equal(error?.message, 'Plan upgrade required for upload')
   })
-  test.each(['false', 'true'])('active trial: unchanged warning, no extra lookup (GitHub Actions=%s)', async (github) => {
+  test.each(['false', 'true'])('active trial: renewal reminder, no extra lookup (GitHub Actions=%s)', async (github) => {
     const previous = process.env.GITHUB_ACTIONS
     try {
       process.env.GITHUB_ACTIONS = github
       org = orgs.activeTrial
       const { output, error } = await run(() => checkPlanValidUpload(client, orgId, appId, true))
       assert.equal(error, undefined)
-      assert.equal(output.split('Trial expires in 5 days, upgrade here:').length - 1, 1, output)
+      assert.equal(output.split('Trial expires in 5 days. Review your renewal settings:').length - 1, 1, output)
       assert.equal(output.includes('::notice::'), github === 'true')
       assert.equal(fs.readFileSync(summaryPath, 'utf8').includes('Trial expires in 5 days'), github === 'true')
       assert.deepEqual(calls.map(call => call.path), ['preflight'])

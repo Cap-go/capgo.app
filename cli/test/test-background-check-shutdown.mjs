@@ -39,7 +39,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, 'trial-only.mjs'), `import { parentPort } from 'node:worker_threads'; parentPort.postMessage({ type: 'setup-notice', notice: ${JSON.stringify({ kind: 'trial', appId: 'com.example.ready', secondary: [], billing })} })`)
 })
 
-const trialLine = /^- Add a payment method before Jan 1, 2099 to keep live updates running after the free trial \(\d+ days left; devices stop receiving updates without a plan; no charge before then\): https:\/\/console\.example\.com\/plans\?trial_card=1$/m
+const trialLine = /^- Review your renewal settings before Jan 1, 2099 to keep live updates running after the free trial \(\d+ days left; devices stop receiving updates without a plan; no charge before then\): https:\/\/console\.example\.com\/plans\?trial_card=1$/m
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -184,7 +184,7 @@ function waitedMs(result) {
 test.concurrent('detected agents get plain next steps with the trial line in ready non-TTY output', async () => {
   const result = await run({ commandPath: 'bundle list', workers: ['plan-trial.mjs'], waitForWorkers: true, tty: false, agent: true }).completion
   assert.equal(result.code, 0, result.text)
-  assert.match(result.output, /\nCapgo — next steps\n\n- Live updates: set up\.\n- Add a payment method/)
+  assert.match(result.output, /\nCapgo — next steps\n\n- Live updates: set up\.\n- Review your renewal settings/)
   assert.match(result.output, trialLine)
   assert.doesNotMatch(result.text, /[┌│└]|AI ASSISTANT|final response|Checking your setup|Your Capgo setup is complete/)
 }, 12000)
@@ -192,12 +192,12 @@ test.concurrent('detected agents get plain next steps with the trial line in rea
 test.concurrent('agent setup notices carry the trial, and a trial-only notice prints the line on its own', async () => {
   const setup = await run({ commandPath: 'bundle list', workers: ['setup-trial.mjs'], waitForWorkers: true, tty: false, agent: true }).completion
   assert.equal(setup.code, 0, setup.text)
-  assert.match(setup.output, /\nCapgo — next steps\n\n- Live updates: not finished yet\. Next: Create a channel\.\n {2}Check progress: npx @capgo\/cli@latest app todo --list ota\n- Add a payment method/)
+  assert.match(setup.output, /\nCapgo — next steps\n\n- Live updates: not finished yet\. Next: Create a channel\.\n {2}Check progress: npx @capgo\/cli@latest app todo --list ota\n- Review your renewal settings/)
   assert.match(setup.output, trialLine)
   assert.doesNotMatch(setup.text, /Builder|explore|oid=/)
   const trial = await run({ commandPath: 'bundle list', workers: ['trial-only.mjs'], waitForWorkers: true, tty: false, agent: true }).completion
   assert.equal(trial.code, 0, trial.text)
-  assert.match(trial.output, /\nCapgo — next steps\n\n- Add a payment method/)
+  assert.match(trial.output, /\nCapgo — next steps\n\n- Review your renewal settings/)
   assert.match(trial.output, trialLine)
   const human = await run({ commandPath: 'bundle list', workers: ['trial-only.mjs'], waitForWorkers: true }).completion
   assert.equal(human.code, 0, human.text)
@@ -265,7 +265,7 @@ test.concurrent('plan prompts are deduplicated by organization, including foregr
   for (const trialAlreadyShown of [false, true]) {
     const result = await run({ commandPath: 'bundle list', workers: ['plan-one.mjs', 'plan-two.mjs'], waitForWorkers: true, trialAlreadyShown }).completion
     assert.equal(result.code, 0, result.text)
-    assert.equal((result.text.match(/Choose a Capgo plan/g) ?? []).length, trialAlreadyShown ? 0 : 1)
+    assert.equal((result.text.match(/choose a Capgo plan/gi) ?? []).length, trialAlreadyShown ? 0 : 1)
   }
 }, 12_000)
 
