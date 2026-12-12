@@ -788,6 +788,30 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     adminRows.override = null
   })
 
+  it('blocks a retry while an earlier Stripe create may still complete', async () => {
+    const { stripe, createSchedule } = cardTrialStripe('month', true)
+    let reserved = false
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (sql.includes('INSERT INTO public.trial_schedule_recovery')) {
+        expect(sql).toContain('ON CONFLICT (customer_id) DO NOTHING')
+        if (reserved)
+          return []
+        reserved = true
+        return [{}]
+      }
+      return []
+    }
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    const activate = () => startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })
+    await expect(activate()).rejects.toThrow('stripe error')
+    await expect(activate()).rejects.toThrow('still being verified')
+    expect(createSchedule).toHaveBeenCalledOnce()
+  })
+
   it('starts a 14-day card-required trial on yearly interval, updates trial_at, and schedules yearly charge', async () => {
     const reqCtx = cardTrialContext()
     const { stripe, createSchedule } = cardTrialStripe('year')
@@ -797,6 +821,8 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (text.includes('wake_sync_trial_plan_schedule'))
+        return [{}]
       if (text.includes('UPDATE public.stripe_info')) {
         updatedParams = true
         return [{ customer_id: 'cus_1' }]
@@ -836,6 +862,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       if (sql.includes('wake_sync_trial_plan_schedule')) {
         expect(createSchedule).not.toHaveBeenCalled()
         recoveryQueued = true
+        return [{}]
       }
       if (sql.includes('UPDATE public.stripe_info'))
         return [{ customer_id: 'cus_1' }]
@@ -875,8 +902,10 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
-      if (text.includes('INSERT INTO public.trial_schedule_recovery'))
+      if (text.includes('INSERT INTO public.trial_schedule_recovery')) {
         writes.push('recovery')
+        return [{}]
+      }
       if (text.includes('UPDATE public.stripe_info')) {
         writes.push('activation')
         throw new Error('lost COMMIT acknowledgement')
@@ -898,6 +927,8 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (text.includes('wake_sync_trial_plan_schedule'))
+        return [{}]
       if (text.includes('UPDATE public.stripe_info'))
         return []
       return []

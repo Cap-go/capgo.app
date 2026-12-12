@@ -92,6 +92,7 @@ export interface TrialPlanAttribution {
 }
 
 interface TrialState {
+  productChanged?: boolean
   tier: PriceTier
   currency: string
   planName: string
@@ -264,8 +265,8 @@ export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingCon
   return options.filter((option): option is TrialPlanOption => !!option).sort((a, b) => a.amount - b.amount)
 }
 
-// Persist a different onboarding product before scheduling so Billing and the schedule agree.
-async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, productId: string | undefined, interval: TrialPlanInterval = 'month'): Promise<TrialState | null> {
+// Resolve a candidate without changing the stored plan before validation.
+async function resolveTrialPlanProduct(c: Context, ctx: InAppBillingContext, productId: string | undefined, interval: TrialPlanInterval = 'month'): Promise<TrialState | null> {
   const state = await loadTrialState(c, ctx, interval)
   if (!state)
     return null
@@ -287,8 +288,7 @@ async function applyTrialPlanProduct(c: Context, ctx: InAppBillingContext, produ
   }
   if (nextProductId !== productId)
     throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
-  await setStripeInfoProduct(c, ctx.customerId, nextProductId)
-  return { planName: plan.name!, productId: nextProductId, priceId, startsAt: state.startsAt, tier, currency: state.currency, interval }
+  return { productChanged: true, planName: plan.name!, productId: nextProductId, priceId, startsAt: state.startsAt, tier, currency: state.currency, interval }
 }
 
 async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string) {
@@ -641,7 +641,7 @@ export async function scheduleTrialPlan(
   productId?: string,
   interval: TrialPlanInterval = 'month',
 ) {
-  const state = await applyTrialPlanProduct(c, ctx, productId, interval)
+  const state = await resolveTrialPlanProduct(c, ctx, productId, interval)
   if (!state)
     throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
   if (!await ensureDefaultPaymentMethod(ctx))
@@ -656,6 +656,8 @@ export async function scheduleTrialPlan(
     await assertHeld()
     if (await findLiveSubscription(ctx.stripe, ctx.customerId))
       throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
+    if (state.productChanged)
+      await setStripeInfoProduct(c, ctx.customerId, state.productId)
     const existing = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
     const existingPrice = existing?.phases[0]?.items[0]?.price
     const existingPriceId = typeof existingPrice === 'string' ? existingPrice : existingPrice?.id
@@ -778,14 +780,18 @@ export async function startTrialWithCard(
     await assertHeld()
     // Persist recovery before Stripe can accept a schedule, even if its response is lost.
     // The consumer takes this same lock, then cancels on an expired trial or syncs a committed one.
-    await adminQuery(c, client => client.query(
+    // Do not start a second create while the first might still arrive at Stripe.
+    // Only reconciliation may release this reservation, even after a timeout.
+    const reservation = await adminQuery(c, client => client.query(
       `WITH recovery AS (
          INSERT INTO public.trial_schedule_recovery (customer_id) VALUES ($1)
-         ON CONFLICT (customer_id) DO UPDATE SET retry_at = EXCLUDED.retry_at, verify_empty_after = EXCLUDED.verify_empty_after
+         ON CONFLICT (customer_id) DO NOTHING
          RETURNING customer_id
        ) SELECT public.wake_sync_trial_plan_schedule(customer_id, NULL) FROM recovery`,
       [ctx.customerId],
     ))
+    if (!reservation.rows.length)
+      throw simpleError('trial_activation_pending', 'The previous trial request is still being verified. Try again later.')
     await assertHeld()
     // Access ends at midnight UTC. Round up to guarantee at least 336 hours.
     const day = 86_400_000
@@ -1043,7 +1049,7 @@ export async function startTrialPlanNow(
   interval: TrialPlanInterval = 'month',
   quote?: StartNowQuote,
 ) {
-  const state = await applyTrialPlanProduct(c, ctx, productId, interval)
+  const state = await resolveTrialPlanProduct(c, ctx, productId, interval)
   if (!state)
     throw simpleError('trial_plan_unavailable', 'This organization is not on a free trial')
   if (!await ensureDefaultPaymentMethod(ctx))
@@ -1063,6 +1069,8 @@ export async function startTrialPlanNow(
     state.priceId = confirmed.id
     state.currency = confirmed.currency
     await assertHeld()
+    if (state.productChanged)
+      await setStripeInfoProduct(c, ctx.customerId, state.productId)
     const created = await createStartNowSubscription(ctx.stripe, {
       customerId: ctx.customerId,
       orgId,

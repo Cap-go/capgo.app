@@ -599,6 +599,21 @@ function bankTransferErrorMessage(code: string) {
   }
 }
 
+async function canStartBankTransfer(orgId: string, plan: Plan) {
+  if (currentOrganization.value?.gid !== orgId || !showBankTransfer(plan))
+    return false
+  if (!needsTrialCheck(plan))
+    return true
+  const trial = await getTrialPlan(orgId)
+  if (currentOrganization.value?.gid !== orgId)
+    return false
+  if (trial.requiresCardForTrial === false && !trial.plan?.scheduled)
+    return true
+  invalidateBillingPaidAtCache(orgId)
+  toast.error(t('billing-checkout-error'))
+  return false
+}
+
 async function openBankTransfer(plan: Plan, index: number) {
   if (isSubscribeLoading.value[index])
     return
@@ -612,20 +627,9 @@ async function openBankTransfer(plan: Plan, index: number) {
       showAdminModal.value = true
       return
     }
-    // The organization can change while the permission check runs.
-    if (currentOrganization.value?.gid !== orgId)
+    if (!await canStartBankTransfer(orgId, plan) || currentOrganization.value?.gid !== orgId)
       return
 
-    if (needsTrialCheck(plan)) {
-      const trial = await getTrialPlan(orgId)
-      if (currentOrganization.value?.gid !== orgId)
-        return
-      if (trial.requiresCardForTrial !== false || trial.plan?.scheduled) {
-        invalidateBillingPaidAtCache(orgId)
-        toast.error(t('billing-checkout-error'))
-        return
-      }
-    }
     const session = await startPlanCheckout(plan, true, 'bank_transfer')
     if (!session) {
       if (!checkoutAmountLimit.value)
