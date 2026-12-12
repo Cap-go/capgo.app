@@ -3756,6 +3756,7 @@
   "trial-card-setup-title": "Add a card for your {plan} trial",
   "trial-card-setup-desc": "$0 due today. You’ll review the final price before you confirm your 14-day free trial. After the trial, {plan} starts automatically at the confirmed rate (currently {price}/{period}) unless you cancel in Billing.",
   "trial-card-setup-cta": "Save card and review trial",
+  "trial-card-price-changed": "The price or billing currency changed. Your trial hasn’t started. Select the plan again to review the new price.",
   "trial-card-start-cta": "Start 14-day free trial",
   "trial-card-start-error": "Your card was saved, but we could not start your 14-day trial. Click the plan button to try again.",
   "trial-card-status-unknown": "We couldn’t verify whether your trial started. A subscription may be scheduled. Check Billing before trying again.",

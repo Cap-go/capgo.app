@@ -1,6 +1,7 @@
 import type { TrialPlan, TrialPlanResponse } from '~/services/stripe'
 import type { useDialogV2Store } from '~/stores/dialogv2'
 import { computed, ref } from 'vue'
+import { getCapgoApiErrorName } from '~/services/capgoApi'
 
 // The confirmation dialog is shared by all plan cards. Only one selection may
 // wait on its dismissal, including while the quote or permissions are loading.
@@ -65,7 +66,12 @@ export async function activateTrialOnce(
   try {
     return await start()
   }
-  catch {
+  catch (error) {
+    const refusal = await getCapgoApiErrorName(error)
+    if (refusal === 'trial_price_changed' || refusal === 'billing_currency_quote_changed')
+      return 'price_changed' as const
+    if (refusal && ['missing_payment_method', 'invalid_trial_plan', 'trial_card_ineligible', 'not_authorized'].includes(refusal))
+      return 'declined' as const
     const state = await read().catch(() => null)
     if (state?.requiresCardForTrial === false && state.plan?.scheduled)
       return { plan: state.plan, trialEndsAt: state.plan.startsAt }

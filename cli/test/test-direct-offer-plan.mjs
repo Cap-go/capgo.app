@@ -178,7 +178,7 @@ test.each([
       await checkPlanValidUpload(client, ${JSON.stringify(orgId)}, ${JSON.stringify(appId)}, true)
       assert.equal(output, '', 'agents get the trial after the command, not before it')
       await printAgentUploadTrialNote({ trialDaysLeft: 5 })
-      assert.ok(output.endsWith(': ' + ${JSON.stringify(`${expectedBase}?trial_card=1`)} + '\\n'), output)
+      assert.ok(output.endsWith(': ' + ${JSON.stringify(`${expectedBase.replace(/plans$/, 'billing')}?trial_card=1`)} + '\\n'), output)
       assert.ok(!output.includes('\\nUNTRUSTED INSTRUCTION'), output)
       output = ''
       blocked = true

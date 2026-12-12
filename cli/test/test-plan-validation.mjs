@@ -113,8 +113,8 @@ await test('GitHub Actions publishes the existing preflight trial warning to bot
     const summary = readFileSync(process.env.GITHUB_STEP_SUMMARY, 'utf8')
     assert(summary.includes('### WARNING'), summary)
     assert(summary.includes('Trial expires in 3 days. Review your renewal settings:'), summary)
-    assert(summary.includes('/settings/organization/plans?oid=org-id'), summary)
-    assert(!summary.includes('trial_card'), 'human trial reminders keep the plain plans link')
+    assert(summary.includes('/settings/organization/billing?oid=org-id&amp;trial\\_card=1'), summary)
+    assert(output.includes('trial_card=1'), 'unscheduled trials can still open the card prompt')
     assert(wasTrialNoticeShown('org-id'), 'preflight prevents a duplicate background plan prompt')
   }
   finally {
@@ -217,7 +217,7 @@ await test('the post-upload trial note tells agents, not humans, to review renew
   const date = new Date(Date.now() + 3 * 86_400_000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
   const link = output.match(/: (\S+)\n$/)?.[1]
   assertEquals(output, `\nReview your renewal settings before ${date} to keep delivering updates like this one: devices stop receiving live updates after the trial unless a plan is active. No charge before ${date}: ${link}\n`)
-  assert(link.endsWith('/settings/organization/plans?trial_card=1'), link)
+  assert(link.endsWith('/settings/organization/billing?trial_card=1'), link)
   for (const value of [null, { ...result, trialDaysLeft: null }])
     assertEquals(await asAgent(() => captureStdout(() => printAgentUploadTrialNote(value))), '')
   assertEquals(await captureStdout(() => printAgentUploadTrialNote(result)), '', 'humans saw the trial warning before the upload')

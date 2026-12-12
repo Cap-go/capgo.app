@@ -71,7 +71,7 @@ assert.doesNotMatch(formatAppTodoList('com.example.builder', progress, { color: 
 process.env.TZ = 'UTC'
 const trial = { endsAt: Date.parse('2026-01-15T12:00:00Z'), plansUrl: 'https://console.example.com/settings/organization/plans?oid=builder-org' }
 const trialText = formatAppTodoList('com.example.builder', progress, { trial })
-assert.ok(trialText.includes('\n\n[ ] Pending: Review your renewal settings before Jan 15, 2026 so cloud builds keep working after the free trial (no charge before then): https://console.example.com/settings/organization/plans?trial_card=1\n\nNext step: Connect Google Play'), trialText)
+assert.ok(trialText.includes('\n\n[ ] Pending: Review your renewal settings before Jan 15, 2026 so cloud builds keep working after the free trial (no charge before then): https://console.example.com/settings/organization/billing?trial_card=1\n\nNext step: Connect Google Play'), trialText)
 assert.equal(trialText.replace(/\n\n\[ \] Pending: Review your renewal settings[^\n]+/, ''), text, 'the trial item is the only addition')
 assert.doesNotMatch(text, /payment method|trial_card/, 'the Builder checklist has no trial item unless an agent asks for one')
 for (const [annotation, expected] of [

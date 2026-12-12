@@ -123,20 +123,20 @@ export function getTrialPlanPriceId(plan: TrialPlanPriceRow, billingAccount: Bil
   return getRegionalPlanPriceId(plan.regional_price_ids, tier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
 }
 
-async function readTrialEligibility(c: Context, ctx: Pick<InAppBillingContext, 'customerId'>, orgId: string) {
+async function readTrialEligibility(c: Context, ctx: Pick<InAppBillingContext, 'customerId'> | null, orgId: string) {
   const result = await adminQuery(c, client => client.query<CardTrialEligibilityRow>(
     `SELECT o.created_at, s.trial_at, s.paid_at, s.canceled_at, s.subscription_id, s.status, o.created_by, s.created_at AS provisioned_at
      FROM public.orgs o
      JOIN public.stripe_info s ON s.customer_id = o.customer_id
-     WHERE o.id = $1 AND s.customer_id = $2
+     WHERE o.id = $1 AND ($2::text IS NULL OR s.customer_id = $2)
      LIMIT 2`,
-    [orgId, ctx.customerId],
+    [orgId, ctx?.customerId ?? null],
   ))
   const row = result.rows.length === 1 ? result.rows[0] : null
   return { row, eligible: !!row && await resolveCardTrialEligibility(c, row) }
 }
 
-export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBillingContext, 'customerId'>, orgId: string, scheduledStart?: string): Promise<boolean> {
+export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBillingContext, 'customerId'> | null, orgId: string, scheduledStart?: string): Promise<boolean> {
   const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
   // A pending Stripe schedule alone does not prove access was granted. The
   // offer endpoint must not report activation until the stored trial matches.
@@ -1459,12 +1459,12 @@ export async function isTrialPlanFirstInvoiceUnpaid(stripe: Stripe, subscription
   return invoice.billing_reason === 'subscription_create' && invoice.status !== 'paid'
 }
 
-export function isTrialPlanSubscription(subscription: Stripe.Subscription) {
+export function isTrialPlanSubscription(subscription: Pick<Stripe.Subscription, 'metadata'>) {
   return subscription.metadata?.[TRIAL_PLAN_SCHEDULE_METADATA_KEY] === 'true'
 }
 
 // Duplicate and deletion events can outlive the temporary recovery record.
-export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscription: Stripe.Subscription) {
+export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscription: Pick<Stripe.Subscription, 'metadata' | 'customer'>) {
   const attempt = subscription.metadata?.trial_activation_id
   if (!attempt || !isTrialPlanSubscription(subscription))
     return false

@@ -261,7 +261,7 @@ beforeEach(() => {
   mocks.retrieve.mockResolvedValue({ id: org.customer_id, object: 'customer', email: org.management_email })
   mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: { id: 'in_synthetic', billing_reason: 'subscription_cycle', status: 'draft' } }] })
   mocks.openInvoice.mockResolvedValue({ amount_due: 9900, currency: 'usd', attempt_count: 1, next_payment_attempt: null })
-  mocks.getStripe.mockReturnValue({ webhooks: stripe.webhooks, customers: { retrieve: mocks.retrieve }, invoicePayments: { list: mocks.invoicePayments } })
+  mocks.getStripe.mockReturnValue({ webhooks: stripe.webhooks, subscriptions: { retrieve: vi.fn(async (id: string) => ({ id, metadata: {} })) }, customers: { retrieve: mocks.retrieve }, invoicePayments: { list: mocks.invoicePayments } })
   database('ee')
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -308,6 +308,25 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect((await deliver(account, event, { env })).status).toBe(200)
     expect(mocks.queueInvoiceEmail).toHaveBeenCalledTimes(2)
     expect(mocks.query.mock.calls.filter(([sql]) => sql.includes("SET status = 'succeeded'"))).toHaveLength(1)
+  })
+
+  it.each([false, true])('checks trial commitment before charge failure recovery (committed %s)', async (committed) => {
+    const cards = vi.fn(async () => ({ data: [] }))
+    Object.assign(mocks.getStripe.getMockImplementation()!(), { paymentMethods: { list: cards } })
+    const query = mocks.query.getMockImplementation()!
+    mocks.query.mockImplementation(async (sql: string, params: unknown[]) => sql.includes('trial_activation_receipts')
+      ? { rows: committed ? [{}] : [] }
+      : query(sql, params))
+    mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: {
+      id: 'in_trial', customer: org.customer_id, billing_reason: 'subscription_create', status: 'open',
+      parent: { subscription_details: { subscription: 'sub_trial', metadata: { capgo_trial_plan: 'true', trial_activation_id: 'lost' } } },
+    } }] })
+    const response = await deliver(account, chargeEvent())
+    expect(response.status).toBe(200)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.startsWith('UPDATE public.stripe_info SET'))).toBe(committed)
+    expect(cards).toHaveBeenCalledTimes(committed ? 1 : 0)
+    expect(mocks.fetch.mock.calls.length > 0).toBe(committed)
+    expect(mocks.openInvoice.mock.calls.length > 0).toBe(committed)
   })
 
   it('alerts every billing recipient even when the org has usage credits', async () => {

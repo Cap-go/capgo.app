@@ -42,7 +42,7 @@ test('agent notice selection reuses environment detection without treating CI al
 // Agent trial dates use the local calendar day; pin it so the copy can be asserted verbatim.
 process.env.TZ = 'UTC'
 const trialEndsAt = '2026-01-15T12:00:00Z'
-const trialLink = 'https://console.example.com/settings/organization/plans?trial_card=1'
+const trialLink = 'https://console.example.com/settings/organization/billing?trial_card=1'
 const trialLine = `- Review your renewal settings before Jan 15, 2026 to keep live updates running after the free trial (14 days left; devices stop receiving updates without a plan; no charge before then): ${trialLink}`
 const builderTrialLine = `- Review your renewal settings before Jan 15, 2026 to keep cloud builds running after the free trial (14 days left; new builds are blocked without a plan; no charge before then): ${trialLink}`
 const otaSetupLines = ['- Live updates: not finished yet. Next: Create a channel for this app to receive live updates.', '  Check progress: npx @capgo/cli@latest app todo --list ota']

@@ -2,6 +2,7 @@ import { createPinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '../src/composables/usePlanCheckout'
+import { FunctionsHttpError } from '../src/services/consoleClient'
 import { useDialogV2Store } from '../src/stores/dialogv2'
 
 it('accepts only the first selection through lookup and confirmation', async () => {
@@ -67,4 +68,11 @@ it.each(['scheduled', 'pending', 'missing', 'unavailable'])('checks billing once
   expect(start).toHaveBeenCalledOnce()
   expect(read).toHaveBeenCalledOnce()
   expect(result).toEqual(status === 'scheduled' ? { plan, trialEndsAt: plan.startsAt } : null)
+})
+
+it.each(['trial_price_changed', 'billing_currency_quote_changed', 'missing_payment_method'])('preserves a definitive %s refusal', async (error) => {
+  const start = vi.fn().mockRejectedValue(new FunctionsHttpError(Response.json({ error }, { status: 400 })))
+  const read = vi.fn()
+  expect(await activateTrialOnce(start, read)).toBe(error === 'missing_payment_method' ? 'declined' : 'price_changed')
+  expect(read).not.toHaveBeenCalled()
 })

@@ -94,7 +94,7 @@ test('the footer follows TUI teardown and uses the final app and authenticated A
   assert.ok(text().indexOf('Bye 👋') < text().indexOf('Capgo — next steps'))
   assert.equal(text().match(/Capgo — next steps/g)?.length, 1)
   const footer = output.slice(output.indexOf('Capgo — next steps'))
-  assert.match(footer, /^Capgo — next steps\n\n- Live updates: set up\.\n- Review your renewal settings before \w{3} \d{1,2}, 2099 .*: https:\/\/console\.example\.com\/settings\/organization\/plans\?trial_card=1\n$/)
+  assert.match(footer, /^Capgo — next steps\n\n- Live updates: set up\.\n- Review your renewal settings before \w{3} \d{1,2}, 2099 .*: https:\/\/console\.example\.com\/settings\/organization\/billing\?trial_card=1\n$/)
   assert.doesNotMatch(footer, /[┌│└]|\x1B\[|oid=|explore|Builder/)
   assert.doesNotMatch(text(), /final-login-key|com\.example\.selected/)
 })

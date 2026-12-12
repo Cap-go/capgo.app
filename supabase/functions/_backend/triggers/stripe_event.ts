@@ -35,7 +35,7 @@ import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bank
 import { getPriceAmount, getRegionalPriceTier, queryPlanByProductId, singleRowOrNull } from '../utils/stripe_billing.ts'
 import { payInvoiceWithBackupCard } from '../utils/stripe_in_app.ts'
 import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
-import { buildTransferInvoiceFooter, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
+import { buildTransferInvoiceFooter, getInvoiceSubscriptionId, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
 import { invoiceRecordsSelfServeBankTransfer, invoicedSubscriptionGrantsAccessBeforePayment, isSelfServeBankTransfer } from '../utils/transfer_invoice.ts'
 import type { TrialPlanFirstInvoiceState } from '../utils/stripe_trial_plan.ts'
 import { cancelTrialPlanScheduleForSubscription, isTrialPlanFirstInvoiceUnpaid, isTrialPlanSubscription, reconcileOrphanTrial, settleTrialPlanFirstInvoice } from '../utils/stripe_trial_plan.ts'
@@ -2731,6 +2731,17 @@ export function getBackupRecoveryChargeId(stripeEvent: Stripe.Event): string {
   return 'unknown'
 }
 
+// Share the invoice lookup with the receipt check and backup-card recovery.
+const paymentIntentCharges = new WeakMap<Stripe.PaymentIntent, Pick<Stripe.Charge, 'payment_intent'>>()
+function paymentIntentCharge(intent: Stripe.PaymentIntent) {
+  let charge = paymentIntentCharges.get(intent)
+  if (!charge) {
+    charge = { payment_intent: intent.id }
+    paymentIntentCharges.set(intent, charge)
+  }
+  return charge
+}
+
 async function findInvoiceForFailedPayment(
   stripe: ReturnType<typeof getStripe>,
   stripeEvent: Stripe.Event,
@@ -2739,7 +2750,7 @@ async function findInvoiceForFailedPayment(
   if (stripeEvent.type === 'charge.failed')
     return await findInvoiceForCharge(stripe, stripeEvent.data.object)
   if (stripeEvent.type === 'payment_intent.payment_failed')
-    return await findInvoiceForCharge(stripe, chargeLookup ?? { payment_intent: stripeEvent.data.object.id })
+    return await findInvoiceForCharge(stripe, chargeLookup ?? paymentIntentCharge(stripeEvent.data.object))
   return null
 }
 
@@ -2789,7 +2800,7 @@ async function handleFailedSubscriptionPayment(
   org: Org,
 ) {
   const paymentIntentLookup = stripeEvent.type === 'payment_intent.payment_failed'
-    ? { payment_intent: stripeEvent.data.object.id }
+    ? paymentIntentCharge(stripeEvent.data.object)
     : undefined
   if (paymentIntentLookup) {
     const stripe = getStripe(c, getWebhookBillingAccount(c))
@@ -3060,11 +3071,34 @@ async function handleSubscriptionStripeEvent(
   return null
 }
 
-async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, event: Stripe.Event) {
-  if (event.type !== 'customer.subscription.created' && event.type !== 'customer.subscription.updated' && event.type !== 'customer.subscription.deleted')
+// A payment event can arrive before subscription.created. Check its invoice
+// before charging a backup card, sending dunning or updating billing state.
+async function trialEventSubscription(stripe: Stripe, event: Stripe.Event) {
+  if (event.type === 'customer.subscription.created' || event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted')
+    return event.data.object
+  let invoice: Stripe.Invoice | null = null
+  if (event.data.object.object === 'invoice')
+    invoice = event.data.object
+  else if (event.type === 'charge.failed' || event.type === 'charge.succeeded')
+    invoice = await findInvoiceForCharge(stripe, event.data.object)
+  else if (event.type === 'payment_intent.payment_failed')
+    invoice = await findInvoiceForCharge(stripe, paymentIntentCharge(event.data.object))
+  if (!invoice)
     return null
-  const subscription = event.data.object
-  if (subscription.metadata?.trial_activation_id && await reconcileOrphanTrial(c, getStripe(c, getWebhookBillingAccount(c)), subscription))
+  const subscriptionId = getInvoiceSubscriptionId(invoice)
+  if (!subscriptionId)
+    return null
+  // Finalized invoices snapshot subscription metadata. Draft invoices may not.
+  const details = invoice.parent?.subscription_details
+  if (details?.metadata && typeof invoice.customer === 'string')
+    return { metadata: details.metadata, customer: invoice.customer }
+  return stripe.subscriptions.retrieve(subscriptionId)
+}
+
+async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, event: Stripe.Event) {
+  const stripe = getStripe(c, getWebhookBillingAccount(c))
+  const subscription = await trialEventSubscription(stripe, event)
+  if (subscription && await reconcileOrphanTrial(c, stripe, subscription))
     return c.json(BRES)
   return null
 }

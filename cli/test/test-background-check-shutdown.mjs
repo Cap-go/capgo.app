@@ -39,7 +39,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, 'trial-only.mjs'), `import { parentPort } from 'node:worker_threads'; parentPort.postMessage({ type: 'setup-notice', notice: ${JSON.stringify({ kind: 'trial', appId: 'com.example.ready', secondary: [], billing })} })`)
 })
 
-const trialLine = /^- Review your renewal settings before Jan 1, 2099 to keep live updates running after the free trial \(\d+ days left; devices stop receiving updates without a plan; no charge before then\): https:\/\/console\.example\.com\/plans\?trial_card=1$/m
+const trialLine = /^- Review your renewal settings before Jan 1, 2099 to keep live updates running after the free trial \(\d+ days left; devices stop receiving updates without a plan; no charge before then\): https:\/\/console\.example\.com\/billing\?trial_card=1$/m
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 

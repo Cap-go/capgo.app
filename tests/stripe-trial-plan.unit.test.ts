@@ -51,6 +51,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importO
 })
 
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+  findInvoiceForCharge: vi.fn(async (stripe: Stripe) => stripe.invoices.retrieve('in_1')),
   getStripe: vi.fn((_c: unknown, account: 'ee' | 'us') => {
     stripeClientMock.lastAccount = account
     return stripeClientMock.stripe
@@ -999,6 +1000,22 @@ describe('sync pending trial plan schedule with trial end', () => {
     await expect(getTrialPlanSummary(context, { customerId: 'cus_1', stripe, billingAccount: 'ee', publishableKey: 'pk_test_1' })).rejects.toThrow('still being verified')
   })
 
+  it.each(['charge.failed', 'payment_intent.payment_failed', 'invoice.payment_action_required', 'invoice.paid'])('gates %s before billing side effects', async (type) => {
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const invoice = { object: 'invoice', parent: { subscription_details: { subscription: 'sub_1', metadata } } }
+    const { stripe, pay } = fakeInvoiceStripe(invoice as any, 'paid')
+    stripeClientMock.stripe = stripe
+    vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({ customer: 'cus_1', metadata } as any)
+    const event = { type, data: { object: type.startsWith('invoice.') ? invoice : { id: 'pi_1', payment_intent: 'pi_1' } } }
+    const handle = () => stripeEventTestUtils.handleOrphanTrialEvent({ ...context, json: (body: unknown) => body } as any, event as any)
+    adminRows.override = () => []
+    await expect(handle()).resolves.toEqual({ status: 'ok' })
+    expect(pay).not.toHaveBeenCalled()
+    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{}] : []
+    await expect(handle()).resolves.toBeNull()
+  })
+
   it.each(['active', 'released'] as const)('reconciles an uncommitted %s schedule before collecting its first invoice', async (status) => {
     const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
@@ -1243,6 +1260,15 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     finally {
       vi.restoreAllMocks()
     }
+  })
+
+  it('reads the current organization relationship after pending customer provisioning', async () => {
+    adminRows.override = (sql, params) => {
+      expect(sql).toContain('JOIN public.stripe_info s ON s.customer_id = o.customer_id')
+      expect(params).toEqual(['org-1', null])
+      return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+    }
+    await expect(isOrgRequiringCardForTrial(cardTrialContext(), null, 'org-1')).resolves.toBe(true)
   })
 
   it('does not confirm a pending Stripe schedule until the stored trial grants matching access', async () => {

@@ -196,8 +196,8 @@ function trialCurrency(value: unknown) {
 
 app.post('/trial-eligibility', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
-  const customerId = await authorizedCustomerId(c, body?.orgId, 'org.read_billing')
-  return c.json({ requiresCardForTrial: await isOrgRequiringCardForTrial(c, { customerId }, body.orgId!) })
+  await authorizedCustomerId(c, body?.orgId, 'org.read_billing')
+  return c.json({ requiresCardForTrial: await isOrgRequiringCardForTrial(c, null, body.orgId!) })
 })
 
 app.post('/trial-plan', middlewareAuth, async (c) => {

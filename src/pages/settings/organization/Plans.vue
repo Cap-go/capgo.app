@@ -485,6 +485,11 @@ async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.val
     invalidateBillingPaidAtCache(orgId)
     return
   }
+  if (typeof result === 'string') {
+    invalidateBillingPaidAtCache(orgId)
+    toast.error(t(result === 'price_changed' ? 'trial-card-price-changed' : 'trial-plan-schedule-error'))
+    return
+  }
   if (!result) {
     invalidateBillingPaidAtCache(orgId)
     toast.error(t('trial-card-status-unknown'))
