@@ -22,46 +22,62 @@ interface Query {
 
 const dialect = new PgDialect()
 
-// A runtime parameter or a mutable declaration shadows any outer constant.
-function binds(name: ts.BindingName, text: string): boolean {
-  return ts.isIdentifier(name) ? name.text === text : name.elements.some(e => ts.isBindingElement(e) && binds(e.name, text))
-}
-
+// Let TypeScript resolve lexical bindings, including switch, loop and catch
+// scopes. Only bind the current source, without loading dependencies or libs.
+const checkers = new WeakMap<ts.SourceFile, ts.TypeChecker>()
 function localValue(node: Node): Node | null | undefined {
   if (!ts.isIdentifier(node))
     return
-  for (let scope: Node | undefined = node.parent; scope; scope = scope.parent) {
-    if (ts.isFunctionLike(scope)) {
-      const parameter = scope.parameters.find(p => binds(p.name, node.text))
-      if (parameter)
-        return ts.isIdentifier(parameter.name) ? parameter : null
-    }
-    if (ts.isCatchClause(scope) && scope.variableDeclaration && binds(scope.variableDeclaration.name, node.text))
-      return null
-    if ((ts.isForOfStatement(scope) || ts.isForInStatement(scope) || ts.isForStatement(scope)) && scope.initializer
-      && ts.isVariableDeclarationList(scope.initializer) && scope.initializer.declarations.some(d => binds(d.name, node.text)))
-      return null
-    if (!ts.isBlock(scope) && !ts.isSourceFile(scope))
-      continue
-    for (const statement of scope.statements) {
-      if (!ts.isVariableStatement(statement))
-        continue
-      for (const declaration of statement.declarationList.declarations) {
-        if (binds(declaration.name, node.text)) {
-          if (statement.end > node.pos || !ts.isIdentifier(declaration.name) || !(statement.declarationList.flags & ts.NodeFlags.Const))
-            return null
-          return declaration.initializer ?? null
-        }
-      }
-    }
+  const source = node.getSourceFile()
+  let checker = checkers.get(source)
+  if (!checker) {
+    const options = { noLib: true, noResolve: true, types: [] }
+    const host = ts.createCompilerHost(options)
+    host.getSourceFile = file => file === source.fileName ? source : undefined
+    checker = ts.createProgram([source.fileName], options, host).getTypeChecker()
+    checkers.set(source, checker)
   }
+  const symbol = checker.getSymbolAtLocation(node)
+  if (!symbol || symbol.flags & ts.SymbolFlags.Alias)
+    return
+  const declaration = symbol.valueDeclaration
+  if (declaration && ts.isParameter(declaration) && ts.isIdentifier(declaration.name))
+    return declaration
+  if (!declaration || !ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)
+    || !ts.isVariableDeclarationList(declaration.parent) || !(declaration.parent.flags & ts.NodeFlags.Const)
+    || declaration.end > node.pos)
+    return null
+  return declaration.initializer ?? null
+}
+
+function unwrap(node: Node): Node {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node))
+    node = node.expression
+  return node
+}
+
+// A mixed conditional cannot be represented as a single bind. Follow aliases
+// only to earlier const declarations, so circular initializers cannot recurse.
+function sqlFragment(node: Node): boolean {
+  node = unwrap(node)
+  if (ts.isIdentifier(node)) {
+    const value = localValue(node)
+    return !!value && sqlFragment(value)
+  }
+  if (ts.isConditionalExpression(node))
+    return sqlFragment(node.whenTrue) || sqlFragment(node.whenFalse)
+  return (ts.isTaggedTemplateExpression(node) && node.tag.getText() === 'sql')
+    || (ts.isCallExpression(node) && /^sql\.(raw|identifier|join)$/.test(node.expression.getText()))
 }
 
 // Drizzle binds template values and composes SQL fragments. Keep both branches
 // of conditional fragments. Plain JS interpolation, by contrast, is SQL text.
 function variants(node: Node, tagged: boolean, constants: Map<string, string>): string[] {
+  node = unwrap(node)
   if (ts.isIdentifier(node)) {
     const local = localValue(node)
+    if (tagged && local && sqlFragment(local))
+      return variants(local, true, constants)
     if (local && (ts.isStringLiteralLike(local) || ts.isNumericLiteral(local)))
       return [local.text]
     if (local === undefined && constants.has(node.text))
@@ -73,6 +89,8 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
   if (ts.isTaggedTemplateExpression(node) && node.tag.getText() === 'sql')
     return variants(node.template, true, constants)
   if (ts.isConditionalExpression(node)) {
+    if (tagged && sqlFragment(node.whenTrue) !== sqlFragment(node.whenFalse))
+      return []
     const yes = variants(node.whenTrue, tagged, constants)
     const no = variants(node.whenFalse, tagged, constants)
     return yes.length && no.length ? [...yes, ...no] : []
@@ -98,13 +116,8 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
 
   let parts = [node.head.text]
   for (const { expression, literal: tail } of node.templateSpans) {
-    const fragment = !tagged || ts.isTaggedTemplateExpression(expression)
-      || (ts.isConditionalExpression(expression) && (ts.isTaggedTemplateExpression(expression.whenTrue) || ts.isTaggedTemplateExpression(expression.whenFalse)))
-      || (ts.isCallExpression(expression) && /^sql\.(raw|identifier|join)$/.test(expression.expression.getText()))
+    const fragment = !tagged || sqlFragment(expression)
     let values = fragment ? variants(expression, tagged, constants) : ['$1']
-    const local = tagged && localValue(expression)
-    if (local && (ts.isTaggedTemplateExpression(local) || (ts.isCallExpression(local) && /^sql\.(identifier|raw|join)$/.test(local.expression.getText()))))
-      values = variants(local, true, constants)
     if (ts.isIdentifier(expression) && !tagged && !values.length) {
       // Only the nearest binding may provide finite identifier choices.
       const parameter = localValue(expression)

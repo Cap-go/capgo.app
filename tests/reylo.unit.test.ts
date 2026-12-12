@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { checkConsoleRpcs, checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('expands local conditional fragments and rejects mixed bind and fragment choices', () => {
+    const query = 'db.execute<ReyloRows["row"]>(sql`SELECT ${projection} FROM apps`)'
+    const source = 'const col = flag ? sql`name` : sql`id`; const projection = (col); ' + query
+    expect(extractQueries('test.ts', source).queries.map(q => q.sql)).toEqual(['SELECT name FROM apps', 'SELECT id FROM apps'])
+    for (const other of ['runtime', '"id"', 'getColumn()'])
+      expect(() => extractQueries('test.ts', source.replace('sql`id`', other))).toThrow('Cannot infer')
+  })
+
   it('requires every allowlisted RPC in the catalog even when other names have overloads', () => {
     const catalog = [{ name: 'existing' }, { name: 'existing' }]
     expect(() => checkConsoleRpcs(['existing', 'missing_rpc'], catalog)).toThrow('missing_rpc')
@@ -12,7 +20,7 @@ describe('Reylo inline PostgreSQL analysis', () => {
     const query = 'db.query(`SELECT id FROM ${table}`)'
     const outer = "function load(table: 'apps' | 'orgs') { "
     expect(extractQueries('test.ts', outer + query + '}').queries).toHaveLength(2)
-    for (const block of ['{ const table = runtimeName()', '{ let table = "apps"', 'for (const table of names) {', 'try {} catch (table) {']) {
+    for (const block of ['switch (kind) { default: const table = runtimeName()', '{ const table = runtimeName()', '{ let table = "apps"', 'for (const table of names) {', 'try {} catch (table) {']) {
       const source = outer + block + '; ' + query + ' } }'
       expect(extractQueries('test.ts', source)).toEqual({ queries: [], dynamic: ['test.ts:1'] })
       expect(() => extractQueries('test.ts', source.replace('query(', "query<ReyloRows['app']>("))).toThrow('Cannot infer')
