@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import {

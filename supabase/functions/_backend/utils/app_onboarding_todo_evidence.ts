@@ -1,7 +1,7 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-import type { getDrizzleClient } from './pg.ts'
-import { sql } from 'drizzle-orm'
+import type { getPgExecutor } from './pg.ts'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { getAppOnboardingStepIds, hasSupportedOtaTodoList, parseAppOnboarding } from './appOnboarding.ts'
 import { escapeSqlString, formatDateCF, runQueryToCFA } from './cloudflare.ts'
 
@@ -31,7 +31,7 @@ export interface TodoEvidenceResult {
   errors: Array<{ source: 'device' | 'update', appIds: string[], message: string }>
 }
 
-type EvidenceDatabase = Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+type EvidenceDatabase = Pick<ReturnType<typeof getPgExecutor>, 'execute'>
 interface AnalyticsRow extends Record<string, unknown> {
   app_id?: unknown
   last_event_at?: unknown
@@ -68,7 +68,7 @@ export async function loadTodoEvidenceCandidates(database: EvidenceDatabase, app
   const { rows } = await database.execute<ReyloRows['loadTodoEvidenceCandidates']>(sql`
     SELECT app_id, created_at, onboarding, owner_org
     FROM public.apps
-    WHERE app_id = ANY(${sql.param(appIds)}::varchar[])
+    WHERE app_id = ANY(${appIds}::varchar[])
     ORDER BY app_id
   `)
   return rows.map(row => ({
@@ -121,7 +121,7 @@ async function collectChannelEvidence(database: EvidenceDatabase, candidates: To
   const { rows } = await database.execute<ReyloRows['collectChannelEvidence']>(sql`
     SELECT DISTINCT ch.app_id FROM public.channels ch
     LEFT JOIN public.orgs o ON o.id = ch.owner_org
-    WHERE ch.app_id = ANY(${sql.param(candidates.map(candidate => candidate.appId))}::varchar[])
+    WHERE ch.app_id = ANY(${candidates.map(candidate => candidate.appId)}::varchar[])
       -- Default channels exist from app creation: only one serving a bundle counts.
       -- Apps created before their org got the flag have no preset channel.
       AND (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL
@@ -136,7 +136,7 @@ async function collectBundleEvidence(database: EvidenceDatabase, candidates: Tod
     return
   const { rows } = await database.execute<ReyloRows['collectBundleEvidence']>(sql`
     SELECT pending.app_id
-    FROM pg_catalog.unnest(${sql.param(candidates.map(candidate => candidate.appId))}::varchar[]) AS pending(app_id)
+    FROM pg_catalog.unnest(${candidates.map(candidate => candidate.appId)}::varchar[]) AS pending(app_id)
     WHERE EXISTS (
       SELECT 1 FROM public.app_versions v
       WHERE v.app_id = pending.app_id

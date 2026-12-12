@@ -1,14 +1,12 @@
-import type { SQL } from 'drizzle-orm'
 import type { Context } from 'hono'
 import type { JWTClaims } from '../utils/hono.ts'
 import type { PgQueryClient } from '../utils/pg.ts'
 import type { ConsoleQueryRequest, ConsoleQueryResult, QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from './console_query_sql.ts'
-import { sql } from 'drizzle-orm'
-import { escapeLiteral } from 'pg'
+import { escapeLiteral } from '../plugin_runtime/utils/pg_driver.ts'
 import { CONSOLE_RPCS } from '../utils/console_query_allowlist.ts'
 import { LEGACY_CLI_REST_RPCS } from '../utils/legacy_cli_rest_allowlist.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { readPgErrorField } from '../utils/pg_errors.ts'
 import { compileConsoleQuery, ConsoleQueryError, consoleQueryFailure, functionFromCatalogRow, shapeConsoleQueryResult } from './console_query_sql.ts'
 
@@ -147,71 +145,6 @@ function loadCatalog(client: PgQueryClient): Promise<QueryCatalog> {
   return catalogTask
 }
 
-function bindValue(value: unknown): SQL {
-  // sql`${array}` becomes a parenthesized list of parameters. `.in()` needs one array value.
-  return Array.isArray(value) ? sql`${sql.param(value)}` : sql`${value}`
-}
-
-// Placeholders are $N outside quotes. A $N inside a literal or identifier
-// (a JSON key "$1", or the characters $1 in a quoted label) is text.
-export function drizzleFrom(text: string, values: unknown[]): SQL {
-  const chunks: SQL[] = []
-  let raw = ''
-  const pushRaw = () => {
-    if (!raw)
-      return
-    chunks.push(sql.raw(raw))
-    raw = ''
-  }
-  const takeQuote = (quote: '\'' | '"', from: number): number => {
-    raw += quote
-    for (let index = from; index < text.length; index++) {
-      raw += text[index]
-      if (text[index] !== quote)
-        continue
-      if (text[index + 1] === quote) {
-        raw += text[index + 1]
-        index++
-        continue
-      }
-      return index
-    }
-    return text.length - 1
-  }
-  for (let index = 0; index < text.length; index++) {
-    const char = text[index]
-    if (char === '\'' || char === '"') {
-      index = takeQuote(char, index + 1)
-      continue
-    }
-    if (char === '$') {
-      const dollarQuote = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(index))
-      if (dollarQuote) {
-        const closer = dollarQuote[0]
-        const end = text.indexOf(closer, index + closer.length)
-        const stop = end === -1 ? text.length : end + closer.length
-        raw += text.slice(index, stop)
-        index = stop - 1
-        continue
-      }
-      const placeholder = /^\$(\d+)/.exec(text.slice(index))
-      if (placeholder) {
-        pushRaw()
-        chunks.push(bindValue(values[Number(placeholder[1]) - 1]))
-        index += placeholder[0].length - 1
-        continue
-      }
-    }
-    raw += char
-  }
-  pushRaw()
-  if (chunks.length === 1)
-    return chunks[0]
-  if (!chunks.length)
-    return sql.raw('')
-  return sql.join(chunks, sql.raw(''))
-}
-
 function rowsOf(result: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(result))
     return result as Array<Record<string, unknown>>
@@ -256,7 +189,7 @@ function driverMessage(error: unknown): string {
 }
 
 // Connection and node failures stay thrown so a read can retry. Only a driver
-// SQLSTATE becomes the PostgREST-shaped body, and never the Drizzle wrapper text.
+// SQLSTATE becomes the PostgREST-shaped body, and never a query wrapper message.
 export function readSqlError(error: unknown): { code: string, message: string } | null {
   let current: unknown = error
   for (let depth = 0; depth < 8 && current; depth++) {
@@ -301,7 +234,7 @@ export function finishConsoleQuery(result: ConsoleQueryResult): ConsoleQueryResu
   return result
 }
 
-// Claims are escaped literals in one simple query with BEGIN. A parameterized
+// Claims are escaped literals in the same pipeline as BEGIN. A parameterized
 // multi-statement query is rejected by Postgres. The role word is one of the
 // two fixed roles, never a value from the token.
 export function consoleRoleSetupSql(session: ConsoleQuerySession): string {
@@ -323,8 +256,7 @@ SET LOCAL row_security = on`
 
 async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeof compileConsoleQuery>): Promise<ConsoleQueryResult> {
   // Filters carry emails and search text. Keep them out of the query log.
-  const db = getDrizzleClient(client, { logger: false })
-  const result = await db.execute(drizzleFrom(compiled.text, compiled.values))
+  const result = await client.query(compiled.text, compiled.values)
   return finishConsoleQuery(shapeConsoleQueryResult(compiled, rowsOf(result)))
 }
 

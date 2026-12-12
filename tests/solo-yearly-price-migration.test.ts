@@ -1,4 +1,5 @@
-import type { PoolClient } from 'pg'
+import { runSqlScript } from '../scripts/run-sql-script.ts'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 /**
  * Replays 20261201120000_solo_yearly_two_months_free.sql on a production-shaped Solo row.
  * The migration only matches the live 2026-10 yearly price, so a plain database reset never runs it.
@@ -6,7 +7,7 @@ import type { PoolClient } from 'pg'
 import type { PriceTier } from '../supabase/functions/_backend/utils/country_price_tier.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
 import { getPlanPriceId, getRegionalPlanPriceId } from '../supabase/functions/_backend/utils/stripe_billing.ts'
@@ -117,7 +118,7 @@ describe('Solo yearly 2-months-free migration', () => {
 
   it('sells the new yearly prices and keeps the monthly ones', async () => {
     const seededBefore = await client.query('SELECT to_jsonb(p) - \'updated_at\' AS row FROM public.plans p WHERE name = \'Solo\'')
-    await client.query(MIGRATION_SQL)
+    await runSqlScript(client, MIGRATION_SQL)
     const plan = await planRow(PROD_SOLO_PRODUCT)
 
     expect(plan.price_m).toBe(14)
@@ -143,7 +144,7 @@ describe('Solo yearly 2-months-free migration', () => {
   })
 
   it('keeps every replaced yearly price billed as yearly Solo', async () => {
-    await client.query(MIGRATION_SQL)
+    await runSqlScript(client, MIGRATION_SQL)
     const plan = await planRow(PROD_SOLO_PRODUCT)
 
     expect(plan.alt_price_y_ids).toEqual(expect.arrayContaining(['price_legacy_solo_y', ...OLD_YEARLY_IDS]))
@@ -191,7 +192,7 @@ describe('Solo yearly 2-months-free migration', () => {
   })
 
   it('values regional and replaced prices at what they bill', async () => {
-    await client.query(MIGRATION_SQL)
+    await runSqlScript(client, MIGRATION_SQL)
     const plan = await planRow(PROD_SOLO_PRODUCT)
     const sub = (price_id: string) => ({ is_good_plan: true, paid_at: '2026-11-01T00:00:00.000Z', price_id, product_id: PROD_SOLO_PRODUCT, status: 'succeeded' })
     const move = (from: string, to: string) => stripeEventTestUtils.classifyRevenueMovement(sub(from) as any, sub(to) as any, [plan] as any)
@@ -208,10 +209,10 @@ describe('Solo yearly 2-months-free migration', () => {
   })
 
   it('is a no-op when it runs again', async () => {
-    await client.query(MIGRATION_SQL)
+    await runSqlScript(client, MIGRATION_SQL)
     const first = await planRow(PROD_SOLO_PRODUCT)
     // Several statements return one result each: only the plans UPDATE matters here.
-    const rerun = [await client.query(MIGRATION_SQL)].flat()
+    const rerun = [await runSqlScript(client, MIGRATION_SQL)].flat()
     expect(rerun.find(result => result.command === 'UPDATE')?.rowCount).toBe(0)
     expect(await planRow(PROD_SOLO_PRODUCT)).toEqual(first)
   })

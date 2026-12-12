@@ -1,6 +1,5 @@
 import type { Context } from 'hono'
 import type { SimpleErrorResponse } from './hono.ts'
-import { DrizzleError, entityKind, TransactionRollbackError } from 'drizzle-orm'
 import { sendDiscordAlert500 } from './discord.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { isTransientDatabaseError, readPgErrorCode, readQuickErrorOriginalCause } from './pg_errors.ts'
@@ -133,13 +132,7 @@ const upstreamUnavailableResponse: SimpleErrorResponse = {
 }
 
 function isDrizzleErrorObject(e: unknown): boolean {
-  return e instanceof DrizzleError
-    || e instanceof TransactionRollbackError
-    || (typeof e === 'object' && e !== null && ((
-      typeof (e as any)[entityKind] === 'string' && drizzleErrorNames.has((e as any)[entityKind])
-    ) || (
-      typeof (e as any).name === 'string' && drizzleErrorNames.has((e as any).name)
-    )))
+  return typeof e === 'object' && e !== null && 'name' in e && typeof e.name === 'string' && drizzleErrorNames.has(e.name)
 }
 
 function logTransientPgError(c: Context, functionName: string, e: unknown, kind: 'transient_pg_error' | 'drizzle_error') {

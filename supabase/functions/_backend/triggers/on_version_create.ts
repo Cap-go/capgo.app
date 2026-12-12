@@ -7,7 +7,7 @@ import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendEmailToOrgMembers } from '../utils/org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { shouldSkipVersionNotifications } from '../utils/version_notifications.ts'
@@ -60,14 +60,14 @@ app.post('/', middlewareAPISecret, triggerValidator('app_versions', 'INSERT'), a
       },
     })
     const pgClient = await getPgClient(c, true)
-    const drizzleClient = getDrizzleClient(pgClient)
+    const pgDb = getPgExecutor(pgClient)
     try {
       await backgroundTask(c, sendEmailToOrgMembers(c, 'bundle:created', 'bundle_created', {
         org_id: record.owner_org,
         app_id: record.app_id,
         bundle_name: record.name,
         bundle_id: record.id,
-      }, record.owner_org, drizzleClient))
+      }, record.owner_org, pgDb))
     }
     finally {
       closeClient(c, pgClient)

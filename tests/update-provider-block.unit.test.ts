@@ -51,7 +51,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({ query: vi.fn() })),
   closeClient: vi.fn(async () => {}),
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   setReplicationLagHeader: vi.fn(async () => {}),
   withReadOnlyPgTransientRetry: vi.fn(async (_c, _label, open, run) => {
     const session = await open()

@@ -1,3 +1,4 @@
+import { isQueryFailure } from '../plugin_runtime/utils/pg_executor.ts'
 const TRANSIENT_NODE_ERROR_CODES = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
@@ -213,6 +214,8 @@ export function isDatabaseOriginError(error: unknown, depth = 0): boolean {
     return false
 
   if (typeof error === 'object') {
+    if (isQueryFailure(error))
+      return true
     const name = readPgErrorField(error, 'name')
     if (typeof name === 'string' && DRIZZLE_ERROR_NAMES.has(name))
       return true
@@ -253,6 +256,8 @@ export function isTransientDatabaseError(error: unknown): boolean {
 }
 
 const READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_PATTERNS = [
+  // Require database origin below. Other transports also report closed connections.
+  /^connection is closed$/i,
   /not queryable|encountered a connection error|connection terminated|timed out while creating a new server connection/i,
   PGBOUNCER_TRANSIENT_LOGIN_RETRY_RE,
   SERVER_CLOSED_UNEXPECTEDLY_RE,

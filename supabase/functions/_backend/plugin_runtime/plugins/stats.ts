@@ -13,7 +13,7 @@ import { applyDeviceDataCollectionToDevice, mauPlatformForCollection, mauVersion
 import { BRES, simpleError, simpleError200, simpleRateLimit } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
-import { closeClient, createLazyPgClient, getAppOwnerPostgres, getDrizzleClient, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, getPgClient, getReadReplicaBinding, lookupAppVersionPostgres, queryAppOwnerPostgres } from '../utils/pg.ts'
+import { closeClient, createLazyPgClient, getAppOwnerPostgres, getPgExecutor, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, getPgClient, getReadReplicaBinding, lookupAppVersionPostgres, queryAppOwnerPostgres } from '../utils/pg.ts'
 import { makeDevice, parsePluginBody } from '../utils/plugin_parser.ts'
 import { createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from '../utils/plugin_stats.ts'
 import { statsRequestSchema } from '../utils/plugin_validation.ts'
@@ -105,9 +105,9 @@ function memoizeRead<T>(cache: Map<string, Promise<T>>, key: string, read: () =>
 const ownerLookups = new WeakMap<Request, Map<string, Promise<OwnerLookup>>>()
 
 /** Uncached owner read that reports a failure instead of reading as a missing (on-prem) app. */
-async function queryOwnerLookup(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>, planActions: Array<'mau'>): Promise<OwnerLookup> {
+async function queryOwnerLookup(c: Context, appId: string, pgDb: ReturnType<typeof getPgExecutor>, planActions: Array<'mau'>): Promise<OwnerLookup> {
   try {
-    return { value: await queryAppOwnerPostgres(c, appId, drizzleClient, planActions), hit: false }
+    return { value: await queryAppOwnerPostgres(c, appId, pgDb, planActions), hit: false }
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'stats replay owner lookup failed', app_id: appId, error })
@@ -120,7 +120,7 @@ async function queryOwnerLookup(c: Context, appId: string, drizzleClient: Return
  * lookup, so a lookup failure answers before any event of it is written (a
  * replay retries the whole batch).
  */
-function getRequestOwnerLookup(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>, planActions: Array<'mau'>, edgeCache: boolean) {
+function getRequestOwnerLookup(c: Context, appId: string, pgDb: ReturnType<typeof getPgExecutor>, planActions: Array<'mau'>, edgeCache: boolean) {
   let lookups = ownerLookups.get(c.req.raw)
   if (!lookups) {
     lookups = new Map()
@@ -129,8 +129,8 @@ function getRequestOwnerLookup(c: Context, appId: string, drizzleClient: ReturnT
   let lookup = lookups.get(appId)
   if (!lookup) {
     lookup = edgeCache
-      ? getAppOwnerWithEdgeCache(c, appId, drizzleClient, planActions)
-      : queryOwnerLookup(c, appId, drizzleClient, planActions)
+      ? getAppOwnerWithEdgeCache(c, appId, pgDb, planActions)
+      : queryOwnerLookup(c, appId, pgDb, planActions)
     // The edge read rethrows connection errors; a batch would catch them per
     // event and answer 200, which a replay never retries.
     if (getSnippetEdgeReplay(c)) {
@@ -211,7 +211,7 @@ function needsVersionUsageLookup(body: AppStats, shouldRecordAction: boolean, co
 
 type PreParsedStatsEvent = { ok: true, value: AppStats } | { ok: false, error: unknown }
 
-async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: AppStats, appStatus: AppStatusResult | undefined, edgeCache: boolean, reads: StatsBatchReads): Promise<PostResult> {
+async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: AppStats, appStatus: AppStatusResult | undefined, edgeCache: boolean, reads: StatsBatchReads): Promise<PostResult> {
   const { app_id, action, version_name, old_version_name, plugin_version, metadata } = body
 
   // Bandwidth is unlimited on every plan, so only MAU limits /stats.
@@ -240,7 +240,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   }
   // Same plan actions as /updates, so both endpoints share the cached owner entry.
   // Replays read the owner with failure reporting, with or without the edge cache.
-  const ownerLookup = edgeCache || getSnippetEdgeReplay(c) ? await getRequestOwnerLookup(c, app_id, drizzleClient, planActions, edgeCache) : null
+  const ownerLookup = edgeCache || getSnippetEdgeReplay(c) ? await getRequestOwnerLookup(c, app_id, pgDb, planActions, edgeCache) : null
   // A failed lookup is not an on-prem app: a replay answers 503 so the queue
   // retries it, instead of dropping the stat and caching 'onprem'.
   if (ownerLookup?.lookupFailed && getSnippetEdgeReplay(c))
@@ -248,7 +248,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   const appOwner = ownerLookup
     ? ownerLookup.value
     // Snippet fills must not outlive a trial: they need its end date.
-    : await memoizeRead(reads.owners, app_id, () => getAppOwnerPostgres(c, app_id, drizzleClient as ReturnType<typeof getDrizzleClient>, planActions, { includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 }))
+    : await memoizeRead(reads.owners, app_id, () => getAppOwnerPostgres(c, app_id, pgDb as ReturnType<typeof getPgExecutor>, planActions, { includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 }))
   const allowDeviceCustomId = appOwner?.allow_device_custom_id
   const device = makeDevice(body, allowDeviceCustomId)
   const deviceDataCollection = parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection)
@@ -272,7 +272,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
       app_id,
       device_id: body.device_id,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient)) // Weekly on Monday
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb)) // Weekly on Monday
     return { success: false, error: 'need_plan_upgrade', message: 'Cannot update, upgrade plan to continue to update' }
   }
   await setAppStatus(c, app_id, 'cloud', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
@@ -307,7 +307,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
     effectiveStatsChannelPromise ??= memoizeRead(
       reads.channels,
       JSON.stringify([app_id, device.device_id, defaultChannel, platform, usesLegacyChannelSelfStore]),
-      () => getEffectiveDeviceChannelNamePostgres(c, app_id, device.device_id, defaultChannel, platform, appOwner.channel_device_count > 0, drizzleClient as ReturnType<typeof getDrizzleClient>, { edgeCache, pluginVersion: plugin_version }),
+      () => getEffectiveDeviceChannelNamePostgres(c, app_id, device.device_id, defaultChannel, platform, appOwner.channel_device_count > 0, pgDb as ReturnType<typeof getPgExecutor>, { edgeCache, pluginVersion: plugin_version }),
     )
     return effectiveStatsChannelPromise
   }
@@ -317,8 +317,8 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
     reads.versions,
     JSON.stringify([app_id, versionName]),
     () => edgeCache
-      ? lookupAppVersionWithEdgeCache(c, app_id, versionName, drizzleClient)
-      : lookupAppVersionPostgres(c, app_id, versionName, undefined, drizzleClient as ReturnType<typeof getDrizzleClient>),
+      ? lookupAppVersionWithEdgeCache(c, app_id, versionName, pgDb)
+      : lookupAppVersionPostgres(c, app_id, versionName, undefined, pgDb as ReturnType<typeof getPgExecutor>),
     lookup => !lookup.failed,
   )).value
 
@@ -479,10 +479,10 @@ app.post('/', async (c) => {
   // Plugin hot path must never hit primary. Device custom_id lives in Cloudflare
   // (Analytics Engine), not Postgres — never open primary from /stats for it.
   const pgClient = await getPgClient(c, true)
-  const drizzleClient = getDrizzleClient(pgClient!, { logger: false })
+  const pgDb = getPgExecutor(pgClient!, { logger: false })
 
   try {
-    return await processStatsEvents(c, drizzleClient, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false })
+    return await processStatsEvents(c, pgDb, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false })
   }
   finally {
     if (pgClient)
@@ -503,7 +503,7 @@ async function statsWithPluginState(
   appStatus: AppStatusResult,
   appStatusByAppId: Map<string, AppStatusResult>,
 ) {
-  const { drizzle, lazy } = createPluginStateDatabase(c, pluginState)
+  const { pgSession, lazy } = createPluginStateDatabase(c, pluginState)
   try {
     // Resolve all network-dependent reads before recording any event. Retrying
     // a partially recorded batch via the replica would otherwise count it twice.
@@ -544,7 +544,7 @@ async function statsWithPluginState(
         ...[...devices].map(id => pluginState.overrideChannelId(id)),
       ])
     }
-    const response = await processStatsEvents(c, drizzle, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false, parsedEvents })
+    const response = await processStatsEvents(c, pgSession, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false, parsedEvents })
     markPluginStateResponse(response, lazy.isConnected() ? 'kv-escaped' : 'kv')
     return response
   }
@@ -575,8 +575,8 @@ async function statsWithEdgeCache(
   const start = performance.now()
   const lazyClient = createLazyPgClient(c, true)
   try {
-    const drizzleClient = getDrizzleClient(lazyClient.client, { logger: false })
-    const response = await processStatsEvents(c, drizzleClient, events, { isBatch, appStatus, appStatusByAppId, edgeCache: true })
+    const pgDb = getPgExecutor(lazyClient.client, { logger: false })
+    const response = await processStatsEvents(c, pgDb, events, { isBatch, appStatus, appStatusByAppId, edgeCache: true })
     const dbQueries = getLazyPgQueryCount(c)
     try {
       response.headers.set('X-Updates-Cache', dbQueries === 0 ? 'hit' : 'miss')
@@ -622,7 +622,7 @@ interface ProcessStatsEventsOptions {
 
 async function processStatsEvents(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   events: AppStats[],
   options: ProcessStatsEventsOptions,
 ): Promise<Response> {
@@ -631,7 +631,7 @@ async function processStatsEvents(
   // For single event, process directly and let errors propagate for proper status codes
   if (!isBatch) {
     const bodyParsed = resolveParsedStatsEvent(c, events[0], parsedEvents?.[0])
-    const result = await post(c, drizzleClient, bodyParsed, appStatus, edgeCache, reads)
+    const result = await post(c, pgDb, bodyParsed, appStatus, edgeCache, reads)
     if (result.response) {
       return result.response
     }
@@ -662,7 +662,7 @@ async function processStatsEvents(
         eventAppStatus = await getAppStatus(c, bodyParsed.app_id)
         appStatusByAppId.set(bodyParsed.app_id, eventAppStatus)
       }
-      const result = await post(c, drizzleClient, bodyParsed, eventAppStatus, edgeCache, reads)
+      const result = await post(c, pgDb, bodyParsed, eventAppStatus, edgeCache, reads)
       if (result.response) {
         return result.response
       }

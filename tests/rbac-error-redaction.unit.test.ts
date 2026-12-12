@@ -16,7 +16,7 @@ function contextWith(values: Record<string, unknown>) {
 }
 
 describe('permission check error logging', () => {
-  it('drops drizzle bound params and redacts the API key everywhere', () => {
+  it('drops pgSession bound params and redacts the API key everywhere', () => {
     const cause = Object.assign(new Error(`connection reset while running for ${KEY}`), { code: '08006' })
     const error = Object.assign(new Error(`Failed query: SELECT public.rbac_check_permissions($1, $2)\nparams: ${KEY},[{"permission":"app.read"}]`), { cause })
     const logged = sanitizePermissionCheckError(error, [KEY])
@@ -36,12 +36,12 @@ describe('permission check error logging', () => {
   ])('redacts the bound key in the handler when it is %s', async (_label, context) => {
     mocks.cloudlogErr.mockClear()
     const cause = Object.assign(new Error(`driver echoed ${KEY}`), { code: '57P01' })
-    const drizzle = {
+    const pgSession = {
       execute: async () => {
         throw Object.assign(new Error(`Failed query: SELECT 1\nparams: ${KEY}`), { cause })
       },
     }
-    const results = await checkPermissionsBatchPg(contextWith({ requestId: 'r1', ...context }), [{ permission: 'app.read', scope: { appId: 'com.demo.app' } }], drizzle as any, 'user-1', KEY).catch(() => [false])
+    const results = await checkPermissionsBatchPg(contextWith({ requestId: 'r1', ...context }), [{ permission: 'app.read', scope: { appId: 'com.demo.app' } }], pgSession as any, 'user-1', KEY).catch(() => [false])
     expect(results).toEqual([false])
     expect(mocks.cloudlogErr).toHaveBeenCalled()
     expect(JSON.stringify(mocks.cloudlogErr.mock.calls)).not.toContain(KEY)

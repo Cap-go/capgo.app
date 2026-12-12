@@ -1,9 +1,10 @@
-import type { PoolClient } from 'pg'
+import { runSqlScript } from '../scripts/run-sql-script.ts'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
 import { randomUUID } from 'node:crypto'
-import { sql } from 'drizzle-orm'
+import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createPluginStateSourceReader } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
 import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
@@ -51,7 +52,7 @@ describe('EU source commit barrier and primary progress', () => {
     vi.stubEnv('LOCAL_READ_REPLICA_SUPABASE_DB_URL', replicaUrl.href)
     // A separate local database models an independently applied EU snapshot.
     // It deliberately contains no primary queue/control tables or functions.
-    await replica.query(`CREATE TABLE public.read_replica_commit_marker(id smallint PRIMARY KEY, committed_at timestamptz NOT NULL);
+    await runSqlScript(replica, `CREATE TABLE public.read_replica_commit_marker(id smallint PRIMARY KEY, committed_at timestamptz NOT NULL);
       CREATE TABLE public.app_versions(id bigint PRIMARY KEY, deleted boolean);
       CREATE TABLE public.delta_files(id bigint PRIMARY KEY, file_size bigint);
       INSERT INTO public.read_replica_commit_marker VALUES(1, '2026-01-01');
@@ -77,7 +78,7 @@ describe('EU source commit barrier and primary progress', () => {
           const version = await db.execute<{ deleted: boolean }>(sql`SELECT deleted FROM public.app_versions WHERE id = 1`)
           // Another connection commits deletion, manifest edits and a newer marker
           // AFTER the reader has acquired its repeatable-read snapshot.
-          await replica.query(`BEGIN; UPDATE public.app_versions SET deleted = true;
+          await runSqlScript(replica, `BEGIN; UPDATE public.app_versions SET deleted = true;
             UPDATE public.delta_files SET file_size = 256;
             UPDATE public.read_replica_commit_marker SET committed_at = '2026-11-18 13:00'; COMMIT;`)
           const files = await db.execute<{ size: string }>(sql`SELECT file_size::text AS size FROM public.delta_files WHERE id = 1`)

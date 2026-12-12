@@ -1,5 +1,5 @@
-import { sql } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { createPgliteEngine } from 'tinbase'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { completeVersionManifest, deltaFileHashSql, deltaFileS3PathSql, deltaSessionJoinSql, versionManifestJsonSql, versionManifestRowsSql, versionManifestSizeRowsSql } from '../supabase/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
@@ -14,7 +14,6 @@ const plainPath = `orgs/${org}/apps/${appId}/delta/${sha}_${fileName}`
 const legacyPath = `orgs/${org}/apps/${appId}/1.7.1/svg/rainy.svg`
 const hash = '34fc'.repeat(16)
 
-const dialect = new PgDialect()
 
 describe('replica SQL for compacted delta_files rows', () => {
   let database: Awaited<ReturnType<typeof createPgliteEngine>>
@@ -61,7 +60,7 @@ describe('replica SQL for compacted delta_files rows', () => {
 
 
   it.concurrent('serves complete manifests in upload order through both readers', async () => {
-    const query = dialect.sqlToQuery(versionManifestRowsSql(1))
+    const query = compileSql(versionManifestRowsSql(1))
     const { rows } = await database.query<Parameters<typeof completeVersionManifest>[0][number]>(query.sql, query.params)
     const expected = [
       { file_name: fileName, s3_path: sessionPath, file_hash: hash },
@@ -70,7 +69,7 @@ describe('replica SQL for compacted delta_files rows', () => {
       { file_name: fileName, s3_path: sessionPath, file_hash: hash },
     ]
     expect(completeVersionManifest(rows)).toEqual(expected)
-    const json = dialect.sqlToQuery(sql`SELECT ${versionManifestJsonSql(1)} AS entries`)
+    const json = compileSql(sql`SELECT ${versionManifestJsonSql(1)} AS entries`)
     expect((await database.query(json.sql, json.params)).rows).toEqual([{ entries: expected }])
     const sizes = await database.query(`SELECT * FROM ${versionManifestSizeRowsSql('1')} AS manifest_size`)
     expect(sizes.rows).toHaveLength(expected.length)
@@ -78,10 +77,10 @@ describe('replica SQL for compacted delta_files rows', () => {
   })
 
   it.each([2, 3])('serves no partial manifest while session or file rows are missing, version %s', async (versionId) => {
-    const query = dialect.sqlToQuery(versionManifestRowsSql(versionId))
+    const query = compileSql(versionManifestRowsSql(versionId))
     const { rows } = await database.query<Parameters<typeof completeVersionManifest>[0][number]>(query.sql, query.params)
     expect(completeVersionManifest(rows)).toEqual([])
-    const json = dialect.sqlToQuery(sql`SELECT ${versionManifestJsonSql(versionId)} AS entries`)
+    const json = compileSql(sql`SELECT ${versionManifestJsonSql(versionId)} AS entries`)
     expect((await database.query(json.sql, json.params)).rows).toEqual([{ entries: [] }])
     const sizes = await database.query(`SELECT * FROM ${versionManifestSizeRowsSql(String(versionId))} AS manifest_size`)
     expect(sizes.rows).toEqual([])

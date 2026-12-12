@@ -13,7 +13,7 @@
  *   bun run stripe:export-six-month-org-emails --env-file=./internal/cloudflare/.env.preprod
  */
 import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
-import type pg from 'pg'
+import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { CustomerPaidSummary } from './stripe_paid_invoice_export_utils.ts'
 import process from 'node:process'
 import {

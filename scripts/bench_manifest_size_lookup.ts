@@ -11,10 +11,11 @@
  *
  *   bun scripts/bench_manifest_size_lookup.ts
  */
+import { runSqlScript } from './run-sql-script.ts'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { buildManifestSizeLookupQuery } from '../supabase/functions/_backend/utils/manifest_size.ts'
 
 const DATABASE_URL = 'postgres://postgres:postgres@127.0.0.1:55433/manifest_size_bench'
@@ -123,7 +124,7 @@ async function explain(client: Client, sql: string, params: unknown[]): Promise<
 }
 
 async function setup(client: Client) {
-  await client.query(`
+  await runSqlScript(client, `
     DROP SCHEMA IF EXISTS public CASCADE;
     CREATE SCHEMA public;
     CREATE TABLE public.app_versions (
@@ -162,7 +163,7 @@ async function setup(client: Client) {
     CROSS JOIN generate_series(1, $3::int) AS f
   `, [TARGET_VERSIONS, NOISE_VERSIONS, FILES_PER_VERSION])
 
-  await client.query(`
+  await runSqlScript(client, `
     CREATE INDEX idx_manifest_app_version_id ON public.manifest (app_version_id);
     CREATE INDEX idx_manifest_file_hash ON public.manifest (file_hash);
     ANALYZE public.app_versions;
@@ -171,7 +172,7 @@ async function setup(client: Client) {
 }
 
 async function swapToNewIndex(client: Client) {
-  await client.query(`
+  await runSqlScript(client, `
     CREATE INDEX idx_manifest_app_version_id_file_hash
       ON public.manifest (app_version_id, file_hash) INCLUDE (file_size);
     DROP INDEX public.idx_manifest_app_version_id;

@@ -1,12 +1,12 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, releasePgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, releasePgClient } from '../utils/pg.ts'
 import { waitAuthPgRetryJitter } from '../utils/pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from '../utils/pg_errors.ts'
 import { isLegacyChannelSelfStorePluginVersion } from '../utils/plugin_compatibility.ts'
@@ -78,12 +78,12 @@ export function pickLegacyChannelSelfApps(apps: LegacyChannelSelfNoticeApp[]): L
 
 async function runLegacyChannelSelfRead<T>(
   c: Context,
-  run: (drizzle: ReturnType<typeof getDrizzleClient>) => Promise<T>,
+  run: (pgSession: ReturnType<typeof getPgExecutor>) => Promise<T>,
 ): Promise<T> {
   const executeOnce = async () => {
     const pg = await getPgClient(c, true)
     try {
-      return await run(getDrizzleClient(pg, { logger: false }))
+      return await run(getPgExecutor(pg, { logger: false }))
     }
     catch (error) {
       if (isFreshPgClientRetryError(error))
@@ -173,7 +173,7 @@ app.post('/', middlewareAuth, async (c) => {
   try {
     // Plain read-only queries stay Hyperdrive-cacheable and do not pin a
     // BEGIN READ ONLY transaction across the separate checkPermissionsBatch call.
-    const channels = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute<ReyloRows['private_legacy_channel_self.channels']>(sql`
+    const channels = await runLegacyChannelSelfRead(c, pgSession => pgSession.execute<ReyloRows['private_legacy_channel_self.channels']>(sql`
       SELECT a.app_id, a.name, c.id AS channel_id, c.name AS channel_name
       FROM public.apps a
       JOIN public.channels c ON c.app_id = a.app_id AND c.allow_device_self_set
@@ -215,7 +215,7 @@ app.post('/', middlewareAuth, async (c) => {
       ),
       sql`, `,
     )
-    const versions = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute<ReyloRows['legacyPluginVersions']>(sql`
+    const versions = await runLegacyChannelSelfRead(c, pgSession => pgSession.execute<ReyloRows['legacyPluginVersions']>(sql`
       SELECT target.app_id, hit.plugin_version
       FROM unnest(ARRAY[${idList}]::varchar[]) AS target(app_id)
       CROSS JOIN (VALUES ${rangeList}) AS ranges(major, minor)

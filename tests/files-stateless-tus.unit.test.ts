@@ -52,7 +52,7 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(async () => {}),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getPgClient: vi.fn(async () => ({ query: vi.fn(async () => ({ rows: [] })) })),
 }))
 

@@ -2,13 +2,13 @@ import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AppOnboardingState } from './appOnboarding.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { emitCommittedAppOnboardingHistory } from './app_onboarding_posthog.ts'
 import { hasSupportedOtaTodoList, parseAppOnboarding, pickAppOnboardingSource } from './appOnboarding.ts'
 import { tryCompletePendingAppOnboarding } from './appOnboardingCompletion.ts'
 import { persistAuthorizedOnboardingMutation } from './appOnboardingMutation.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 
 export function getAppOnboardingLoginSource(channel: string, event: string) {
   if (channel === 'mcp' && event === 'MCP Tool Invoked')
@@ -48,7 +48,7 @@ export async function markAppOnboardingLogin(
     // Discover candidates without holding locks, then mutate each app in its own
     // bounded transaction. A single multi-row FOR UPDATE previously kept the
     // Hyperdrive connection idle in transaction for 6-11s across permission work.
-    const candidates = await getDrizzleClient(pool, { logger: false }).execute<ReyloRows['markAppOnboardingLogin.candidates']>(sql`
+    const candidates = await getPgExecutor(pool, { logger: false }).execute<ReyloRows['markAppOnboardingLogin.candidates']>(sql`
       SELECT app_id, onboarding
       FROM public.apps
       WHERE onboarding ->> 'created_by_user_id' = ${auth.userId}

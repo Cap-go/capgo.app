@@ -7,7 +7,7 @@ import type {
 import type { Queryable } from '../read_replicate/schema_catalog.ts'
 import type { SchemaCompatibilityIssue } from '../read_replicate/schema_compatibility.ts'
 import { randomUUID } from 'node:crypto'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { googleReplicaPgClientConfig } from '../read_replicate/google_replica_connection.ts'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

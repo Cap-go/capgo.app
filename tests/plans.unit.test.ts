@@ -1,5 +1,5 @@
-import type { SQL } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
@@ -64,7 +64,7 @@ vi.mock('../supabase/functions/_backend/utils/credit_auto_top_up.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getDrizzleClient: vi.fn(() => ({ execute: async () => ({ rows: [] }) })),
+  getPgExecutor: vi.fn(() => ({ execute: async () => ({ rows: [] }) })),
   getPgClient: getPgClientMock,
 }))
 
@@ -118,7 +118,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
   },
 }))
 
-// plans.ts now runs SQL directly (through pg_rls or the caller's drizzle client). Replay each
+// plans.ts now runs SQL directly (through pg_rls or the caller's pgSession client). Replay each
 // statement on the supabase-js style supabaseAdminMock so the cases keep their meaning.
 async function unwrapSingle(result: Promise<{ data: unknown, error: unknown }> | { data: unknown, error: unknown }) {
   const { data, error } = await result
@@ -182,13 +182,13 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   queryJson: async (client: { query: (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }> }, text: string, values?: unknown[]) => (await client.query(text, values)).rows,
 }))
 
-const replayDrizzle = {
+const replayPgSession = {
   execute: async (query: SQL) => {
-    const { sql: text, params } = new PgDialect().sqlToQuery(query)
+    const { sql: text, params } = compileSql(query)
     return { rows: (await replayOnAdminMock(text, params)).map(row => ({ row })) }
   },
   // Writing RPCs run in a transaction (never cached by Hyperdrive).
-  transaction: async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(replayDrizzle),
+  transaction: async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(replayPgSession),
 }
 
 const ZERO_USAGE = {
@@ -318,7 +318,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         build_time_exceeded: false,
         mau_exceeded: false,
         storage_exceeded: false,
-        // No billing cycle in this test (no drizzle client): terminal usage is unknown, so
+        // No billing cycle in this test (no pgSession client): terminal usage is unknown, so
         // the stored terminal_time_exceeded is kept (null) instead of being cleared.
         terminal_time_exceeded: null,
       },
@@ -358,7 +358,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         build_time_exceeded: false,
         mau_exceeded: false,
         storage_exceeded: false,
-        // No billing cycle in this test (no drizzle client): terminal usage is unknown, so
+        // No billing cycle in this test (no pgSession client): terminal usage is unknown, so
         // the stored terminal_time_exceeded is kept (null) instead of being cleared.
         terminal_time_exceeded: null,
       },
@@ -565,12 +565,12 @@ describe('checkPlanStatusOnly failures', () => {
     })
 
     const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
-    const drizzleClient = { execute: vi.fn() }
+    const pgDb = { execute: vi.fn() }
 
-    await expect(checkPlanStatusOnly(createContext(), 'org-plan-calculation-failure', drizzleClient as any))
+    await expect(checkPlanStatusOnly(createContext(), 'org-plan-calculation-failure', pgDb as any))
       .rejects
       .toBe(calculationError)
-    expect(drizzleClient.execute).not.toHaveBeenCalled()
+    expect(pgDb.execute).not.toHaveBeenCalled()
     expect(cloudlogErrMock).toHaveBeenCalledWith(expect.objectContaining({
       message: 'calculatePlanStatus failed',
       orgId: 'org-plan-calculation-failure',
@@ -610,10 +610,10 @@ describe('plan status refresh after credit purchase', () => {
     supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
     maybeAutoTopUpCreditsMock.mockClear()
     maybeAutoTopUpCreditsMock.mockResolvedValueOnce(true)
-    const drizzleClient = { execute: vi.fn(async () => ({ rows: [] })) }
+    const pgDb = { execute: vi.fn(async () => ({ rows: [] })) }
 
     const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
-    await checkPlanStatusOnly(createContext(), orgId, drizzleClient as any)
+    await checkPlanStatusOnly(createContext(), orgId, pgDb as any)
 
     expect(maybeAutoTopUpCreditsMock).toHaveBeenCalledTimes(1)
     // Once before the auto top-up, once after it to apply the new credits.
@@ -627,10 +627,10 @@ describe('plan status refresh after credit purchase', () => {
     getPlanUsageAndFitUncachedMock.mockReset()
     getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
     supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
-    const drizzleClient = { execute: vi.fn(async () => ({ rows: [] })) }
+    const pgDb = { execute: vi.fn(async () => ({ rows: [] })) }
 
     const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
-    await checkPlanStatusOnly(createContext(), orgId, drizzleClient as any)
+    await checkPlanStatusOnly(createContext(), orgId, pgDb as any)
 
     expect(getPlanUsageAndFitUncachedMock).toHaveBeenCalledTimes(1)
     getPlanUsageAndFitUncachedMock.mockReset()
@@ -749,7 +749,7 @@ describe('userAbovePlan overage billing cycle', () => {
 
     const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
 
-    await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), 'org-cycle-error', false, ZERO_USAGE, replayDrizzle as any))
+    await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), 'org-cycle-error', false, ZERO_USAGE, replayPgSession as any))
       .rejects
       .toThrow('billing_cycle_unavailable')
     expect(rpcNames()).toContain('get_cycle_info_org')
@@ -785,7 +785,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
 
     const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), 'org-cycle-ok', false, ZERO_USAGE, replayDrizzle as any)
+    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), 'org-cycle-ok', false, ZERO_USAGE, replayPgSession as any)
 
     expect(result.finalIsGoodPlan).toBe(true)
     expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({
@@ -819,7 +819,7 @@ describe('userAbovePlan overage billing cycle', () => {
       has_usage_credits: true,
       name: 'Credit Only Org',
       stripe_info: { status: 'canceled', subscription_id: null, trial_at: new Date(trialAt).toISOString(), created_at: createdAt ? new Date(createdAt).toISOString() : null },
-    }, `org-credit-only-trial-${trialAt}`, false, ZERO_USAGE, replayDrizzle as any)
+    }, `org-credit-only-trial-${trialAt}`, false, ZERO_USAGE, replayPgSession as any)
 
     expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({
       p_metric: 'build_time',
@@ -840,7 +840,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
     try {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-      await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any))
+      await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any))
         .rejects
         .toThrow('plan_unavailable')
       expect(rpcNames()).not.toContain('apply_usage_overage')
@@ -868,7 +868,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
     const orgId = 'org-bandwidth-unlimited'
     const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
+    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
 
     expect(result.finalIsGoodPlan).toBe(true)
     expect(result.exceededFlags?.bandwidth_exceeded).toBe(false)
@@ -897,7 +897,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
     try {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
 
       expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time', p_overage_amount: 3_596_400, p_included_amount: 3600 }))
       expect(result.exceededFlags?.terminal_time_exceeded).toBe(true)
@@ -922,7 +922,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
     try {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
 
       expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time', p_overage_amount: 3_596_400, p_included_amount: 3600 }))
       expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'mau' }))
@@ -944,7 +944,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
     try {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-      await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+      await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
       expect(terminalSecondsMock).toHaveBeenCalledWith(orgId)
       expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
     }
@@ -963,7 +963,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
     try {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
 
       expect(result.finalIsGoodPlan).toBe(true)
       expect(result.exceededFlags?.terminal_time_exceeded).toBe(true)
@@ -985,7 +985,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
     try {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
 
       expect(result.exceededFlags?.terminal_time_exceeded).toBeNull()
       expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.anything())
@@ -1004,7 +1004,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
     }))
     const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
+    await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
     expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(
       expect.anything(), 'user:upgrade_to_maker', 'usage_limit',
       { best_plan: 'maker', best_name: 'Maker', plan_name: 'Solo', plans_url: `https://console.capgo.app/settings/organization/plans?oid=${orgId}`, is_trial: 'false', trial_days_left: 0, mau_exceeded: 'true', storage_exceeded: 'false', build_time_exceeded: 'false' },
@@ -1021,7 +1021,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
     }))
     const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
+    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
     expect(result.finalIsGoodPlan).toBe(false)
     expect(result.exceededFlags?.mau_exceeded).toBe(true)
     expect(orgNotificationCalls(sendNotifToOrgMembersMock, orgId)).toHaveLength(1)
@@ -1090,7 +1090,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
     syncSubscriptionDataMock.mockResolvedValueOnce({ ok: false })
 
     const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+    await syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)
 
     expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
     expect(stripeInfoUpdatesMock).toHaveBeenCalled()
@@ -1098,7 +1098,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
     // Also treats an unexpected undefined sync result as failed rather than a confirmed missing card.
     checkExpiringPaymentMethodForOrgMock.mockClear()
     syncSubscriptionDataMock.mockResolvedValueOnce(undefined)
-    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+    await syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)
     expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
   })
 
@@ -1113,7 +1113,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
     })
 
     const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+    await syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)
 
     expect(checkExpiringPaymentMethodForOrgMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -1134,7 +1134,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
     })
 
     const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+    await syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)
 
     expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
   })
@@ -1157,7 +1157,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
     })
 
     const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
-    await expect(syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)).rejects.toThrow('bento tracking returned false')
+    await expect(syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)).rejects.toThrow('bento tracking returned false')
 
     expect(checkExpiringPaymentMethodForOrgMock).toHaveBeenCalledWith(
       expect.anything(),

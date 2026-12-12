@@ -3,13 +3,13 @@ import type { Context } from 'hono'
 import type { ABTestAssignment, AssignmentAudienceUser } from './ab_test_allocation.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { Database } from './supabase.types.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { createABTestAssignments as allocateABTests, isABTestBranch, isProspectiveUser, isRecord, resolveABTestAssignments, validateABTestsConfig } from './ab_test_allocation.ts'
 import rawABTestsConfig from './ab_tests.json' with { type: 'json' }
 import { syncBentoSubscriberTags } from './bento.ts'
 import { quickError } from './hono.ts'
 import { cloudlogErr } from './logging.ts'
-import { checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient } from './pg.ts'
+import { checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from './pg.ts'
 import { backgroundTask } from './utils.ts'
 
 export { AB_TEST_INTENTS, validateABTestsConfig } from './ab_test_allocation.ts'
@@ -206,13 +206,13 @@ function buildBentoTagCleanup(email: string) {
 }
 
 async function reconcileBentoSyncState(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   userId: string,
   previousState: ABTestBentoSyncState,
   cleanedEmails: Set<string>,
   expectedTagUpdate?: ReturnType<typeof buildBentoTagUpdate>,
 ) {
-  return await drizzle.transaction(async (tx) => {
+  return await pgSession.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
     const currentUserResult = await tx.execute<ReyloRows['reconcileBentoSyncState.currentUserResult']>(sql`
       SELECT id, created_at, created_via_invite,
@@ -265,7 +265,7 @@ type BentoSyncSnapshot = NonNullable<Awaited<ReturnType<typeof reconcileBentoSyn
 
 interface BentoTagSyncContext {
   c: Context<MiddlewareKeyVariables>
-  drizzle: ReturnType<typeof getDrizzleClient>
+  pgSession: ReturnType<typeof getPgExecutor>
   userId: string
   cleanedEmails: Set<string>
   signal: AbortSignal
@@ -287,7 +287,7 @@ async function deliverBentoTagUpdate(
 }
 
 async function advanceBentoTagSync(context: BentoTagSyncContext, snapshot: BentoSyncSnapshot) {
-  const { drizzle, userId, cleanedEmails } = context
+  const { pgSession, userId, cleanedEmails } = context
   const cleanupEmail = snapshot.state.cleanup_emails.find(email => !cleanedEmails.has(email))
   if (cleanupEmail) {
     const accepted = await deliverBentoTagUpdate(context, buildBentoTagCleanup(cleanupEmail), 'on-demand A/B Bento email cleanup failed')
@@ -295,23 +295,23 @@ async function advanceBentoTagSync(context: BentoTagSyncContext, snapshot: Bento
       return undefined
     cleanedEmails.add(cleanupEmail)
     // Persist accepted cleanup before spending more of the bounded budget.
-    return reconcileBentoSyncState(drizzle, userId, snapshot.state, cleanedEmails)
+    return reconcileBentoSyncState(pgSession, userId, snapshot.state, cleanedEmails)
   }
 
   const tagUpdate = buildBentoTagUpdate(snapshot.user)
   if (!tagUpdate) {
-    await reconcileBentoSyncState(drizzle, userId, snapshot.state, cleanedEmails)
+    await reconcileBentoSyncState(pgSession, userId, snapshot.state, cleanedEmails)
     return undefined
   }
   const accepted = await deliverBentoTagUpdate(context, tagUpdate, 'on-demand A/B Bento sync failed')
   if (!accepted)
     return undefined
-  return reconcileBentoSyncState(drizzle, userId, snapshot.state, cleanedEmails, tagUpdate)
+  return reconcileBentoSyncState(pgSession, userId, snapshot.state, cleanedEmails, tagUpdate)
 }
 
 async function syncCurrentUserABTestTags(
   c: Context<MiddlewareKeyVariables>,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   userId: string,
   initialState: ABTestBentoSyncState,
   strict = false,
@@ -319,13 +319,13 @@ async function syncCurrentUserABTestTags(
   try {
     const context: BentoTagSyncContext = {
       c,
-      drizzle,
+      pgSession,
       userId,
       strict,
       signal: AbortSignal.timeout(BENTO_AB_TEST_SYNC_TIMEOUT_MS),
       cleanedEmails: new Set<string>(),
     }
-    let snapshot = await reconcileBentoSyncState(drizzle, userId, initialState, context.cleanedEmails)
+    let snapshot = await reconcileBentoSyncState(pgSession, userId, initialState, context.cleanedEmails)
     for (let attempt = 0; snapshot && attempt < BENTO_AB_TEST_SYNC_MAX_ATTEMPTS; attempt++) {
       if (snapshot.complete)
         return
@@ -374,8 +374,8 @@ async function reconcileUserABTests(
     needsBentoSync: boolean
   }
   try {
-    const drizzle = getDrizzleClient(pgPool)
-    result = await drizzle.transaction(async (tx) => {
+    const pgSession = getPgExecutor(pgPool)
+    result = await pgSession.transaction(async (tx) => {
       const lockedUserResult = await tx.execute<ReyloRows['reconcileUserABTests.lockedUserResult']>(sql`
         SELECT id, created_at, created_via_invite,
                onboarding->'abtests_bento_sync' AS abtests_bento_sync,
@@ -451,7 +451,7 @@ async function reconcileUserABTests(
       closeInFinally = false
       const task = (async () => {
         try {
-          await syncCurrentUserABTestTags(c, drizzle, userId, result.bentoSyncState, signup)
+          await syncCurrentUserABTestTags(c, pgSession, userId, result.bentoSyncState, signup)
         }
         finally {
           await closeClient(c, pgPool)

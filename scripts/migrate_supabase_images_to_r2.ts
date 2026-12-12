@@ -28,7 +28,7 @@
  * API in parallel, which takes one request per folder.
  */
 import { mkdir, writeFile } from 'node:fs/promises'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { createImageStore } from './admin_image_storage.ts'
 import type { SupabaseStorageRest } from './supabase_storage_rest.ts'
 import { asyncPool, DEFAULT_ENV_FILE, getArgValue, getRequiredEnv, getSupabaseServiceRoleKey, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'

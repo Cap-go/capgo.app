@@ -1,11 +1,9 @@
-import pg from 'npm:pg@8'
+import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const databaseUrl = '****'
 const ids = []
 
 // bigint ids as numbers, like PostgREST returned them.
-pg.types.setTypeParser(20, Number)
-
 async function fetchAllIds(db: pg.Client) {
   let allIds: number[] = []
   let lastId = 0
@@ -41,7 +39,7 @@ function generateInsertQuery(idsToInsert: number[]): string {
 }
 
 async function main() {
-  const db = new pg.Client({ connectionString: databaseUrl })
+  const db = new pg.Client({ connectionString: databaseUrl, int8: 'number' })
   await db.connect()
 
   const idsInSupabase = await fetchAllIds(db)

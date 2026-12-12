@@ -18,7 +18,7 @@ import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import type { BuildCredentialsUploadClaims, BuildCredentialsWriteMode } from '../../utils/build_credentials_crypto.ts'
 import type { BuildCredentialsSummary, BuildPlatform, CredentialRecord } from '../../utils/build_credentials_validation.ts'
 import type { Database, Json } from '../../utils/supabase.types.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import {
   BUILD_CREDENTIALS_UPLOAD_TTL_SECONDS,
   createBuildCredentialsUploadToken,
@@ -38,7 +38,7 @@ import {
 } from '../../utils/build_credentials_validation.ts'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { queryJson } from '../../utils/pg_rls.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
@@ -680,7 +680,7 @@ async function assertUploadTokenStillAuthorized(c: Context, claims: BuildCredent
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<ReyloRows['assertUploadTokenStillAuthorized']>(sql`
+    const result = await getPgExecutor(pgClient).execute<ReyloRows['assertUploadTokenStillAuthorized']>(sql`
       SELECT
         k.user_id::text AS user_id,
         k.name AS name,
@@ -727,7 +727,7 @@ async function consumeUploadToken(c: Context, claims: BuildCredentialsUploadClai
   let consumed = false
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<ReyloRows['consumeUploadToken']>(sql`
+    const result = await getPgExecutor(pgClient).execute<ReyloRows['consumeUploadToken']>(sql`
       WITH pruned AS (
         DELETE FROM public.build_credentials_upload_token_uses
         WHERE nonce IN (

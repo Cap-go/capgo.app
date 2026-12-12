@@ -1,3 +1,4 @@
+import { localEventClient } from './local-postgres-events.ts'
 // Benchmark: net.http_post (pg_net) vs pg_notify + an external LISTEN relay.
 //
 //   bun scripts/bench_pg_net_vs_pg_notify.ts
@@ -19,7 +20,7 @@
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import process from 'node:process'
-import pg from 'pg'
+import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const IMAGE = process.env.BENCH_PG_IMAGE ?? 'public.ecr.aws/supabase/postgres:17.6.1.143'
 const BUN_IMAGE = process.env.BENCH_BUN_IMAGE ?? 'oven/bun:1.3-alpine'
@@ -31,7 +32,7 @@ const LOAD = 'pgnet-bench-load'
 const DB_PORT = Number(process.env.BENCH_DB_PORT ?? 55439)
 const SINK_PORT = Number(process.env.BENCH_SINK_PORT ?? 18080)
 const HOST_PG_URL = `postgres://supabase_admin:postgres@127.0.0.1:${DB_PORT}/postgres`
-const NET_PG_URL = `postgres://supabase_admin:postgres@${DB}:5432/postgres`
+const NET_PG_URL = `postgres://supabase_admin:postgres@${DB}:5432/postgres?application_name=bench_notify_relay`
 const SINK_URL = `http://${SINK}:8080/sink`
 const CHANNEL = 'capgo_http_request'
 const TOTAL_TX = Number(process.env.BENCH_TOTAL_TX ?? 20000)
@@ -115,12 +116,14 @@ function runSink() {
 // relay (runs in its container): LISTEN -> HTTP POST
 // ---------------------------------------------------------------------------
 async function runRelay() {
-  const client = new pg.Client({ connectionString: NET_PG_URL, application_name: 'bench_notify_relay' })
-  await client.connect()
-  client.on('notification', (msg) => {
-    fetch(SINK_URL, { method: 'POST', headers: HEADERS, body: msg.payload, signal: AbortSignal.timeout(8000) })
-      .then(r => r.text())
-      .catch(error => console.error('relay POST failed', error))
+  const client = await localEventClient(NET_PG_URL, {
+    notification(channel, payload) {
+      if (channel === CHANNEL) {
+        fetch(SINK_URL, { method: 'POST', headers: HEADERS, body: payload, signal: AbortSignal.timeout(8000) })
+          .then(r => r.text())
+          .catch(error => console.error('relay POST failed', error))
+      }
+    },
   })
   await client.query(`LISTEN ${CHANNEL}`)
   console.log('relay ready')

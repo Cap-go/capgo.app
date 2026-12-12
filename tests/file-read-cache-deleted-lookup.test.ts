@@ -1,5 +1,5 @@
 import { env } from 'node:process'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it } from 'vitest'
 import { fileReadCacheTestUtils } from '../supabase/functions/_backend/files/file_read_cache.ts'
 
@@ -23,6 +23,8 @@ describe('file_read_cache deleted lookup transaction', () => {
 
       // PostgreSQL ended the abandoned transaction instead of pinning the connection.
       expect((await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = $1', [pid])).rows[0].n).toBe(0)
+      // The standalone driver reports a lost idle socket on the next query.
+      await expect(client.query('SELECT 1')).rejects.toThrow()
       expect(errors.length).toBeGreaterThan(0)
     }
     finally {

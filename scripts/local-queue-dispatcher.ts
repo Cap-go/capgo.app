@@ -10,7 +10,7 @@
 //
 // Started by scripts/start-cloudflare-workers.sh unless LOCAL_QUEUE_DISPATCHER=false.
 import process from 'node:process'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { z } from 'zod'
 
 export const LOCAL_API_WORKER = 'capgo_api-local'
@@ -44,17 +44,25 @@ export async function pointDbUrlAtHost(client: Pick<Client, 'query'>, dbUrl: str
   )
 }
 
-async function setDbUrl(connectionString: string, dbUrl: string): Promise<void> {
+export async function setDbUrl(connectionString: string, dbUrl: string, timeoutMs = 10_000): Promise<void> {
   // A fresh connection per tick survives a Supabase restart.
-  const client = new Client({ connectionString, connectionTimeoutMillis: 5_000, query_timeout: 10_000 })
+  const client = new Client({ connectionString, connectionTimeoutMillis: 5_000, statement_timeout: timeoutMs })
   // A dropped connection also rejects the pending query, which the loop handles;
   // without a listener the separate 'error' event would crash the process.
   client.on('error', () => {})
   await client.connect()
+  // statement_timeout cannot bound a stalled network read.
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await pointDbUrlAtHost(client, dbUrl)
+    await Promise.race([
+      pointDbUrlAtHost(client, dbUrl),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Queue dispatcher query timed out')), timeoutMs)
+      }),
+    ])
   }
   finally {
+    clearTimeout(timer)
     await client.end()
   }
 }

@@ -20,7 +20,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   closeClient: (...args: unknown[]) => closeClientMock(...args),
   getPgClient: (...args: unknown[]) => getPgClientMock(...args),
   logPgError: (...args: unknown[]) => logPgErrorMock(...args),
-  getDrizzleClient: () => ({}),
+  getPgExecutor: () => ({}),
 }))
 
 const { jsonRows } = await import('./helpers/pg-checkout-release-mocks.ts')

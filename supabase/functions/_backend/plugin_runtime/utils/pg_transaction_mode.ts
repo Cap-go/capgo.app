@@ -1,6 +1,4 @@
-import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
-import { sql } from 'drizzle-orm'
-import type { Client, Pool } from 'pg'
+import type { Client, Pool } from './pg_driver.ts'
 
 type PgHandle = Client | Pool
 type AccessMode = 'read only' | 'read write'
@@ -33,7 +31,7 @@ const clientStates = new WeakMap<object, ClientRecoveryState>()
 // Hyperdrive origin connection indefinitely.
 export const TRANSACTION_IDLE_TIMEOUT_MS = 15000
 
-// One simple query so an abandoned request after BEGIN cannot leave a Hyperdrive
+// One pipeline so an abandoned request after BEGIN cannot leave a Hyperdrive
 // origin connection idle in transaction with no timeout (postgres role has none).
 export const BEGIN_WRITE_TRANSACTION_SQL = `BEGIN READ WRITE; SET LOCAL idle_in_transaction_session_timeout = ${TRANSACTION_IDLE_TIMEOUT_MS}`
 
@@ -302,18 +300,4 @@ export function setPgAccessMode<T extends PgHandle>(db: T, readOnly: boolean): T
     }
   }
   return db
-}
-
-export function configureTransactionAccessMode<T extends NodePgDatabase>(database: T, client: object): T {
-  const transaction = database.transaction.bind(database)
-  database.transaction = (run, config) => {
-    const mode = getPgAccessMode(client)
-    if (mode === 'read only' && config?.accessMode === 'read write')
-      return Promise.reject(new Error('Cannot start a read-write transaction on a read-only client'))
-    return transaction(async (tx) => {
-      await tx.execute(sql.raw(`SET LOCAL idle_in_transaction_session_timeout = ${TRANSACTION_IDLE_TIMEOUT_MS}`))
-      return run(tx)
-    }, { ...config, accessMode: mode === 'read only' ? mode : config?.accessMode ?? mode })
-  }
-  return database
 }

@@ -1,6 +1,6 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { lockPurgeQueueTests, unlockPurgeQueueTests } from './purge-queue-test-lock.ts'
 import { POSTGRES_URL } from './test-utils.ts'
@@ -20,13 +20,14 @@ async function stateLastClaim(): Promise<Date> {
 }
 
 describe('updates cache purge global back-off', () => {
-  let savedLastClaim: Date
+  let savedLastClaim: string
 
   beforeAll(async () => {
     pool = new Pool({ connectionString: POSTGRES_URL, max: 5 })
     lockClient = await pool.connect()
     await lockPurgeQueueTests(lockClient)
-    savedLastClaim = await stateLastClaim()
+    // Preserve the original -infinity sentinel and sub-millisecond precision.
+    savedLastClaim = (await pool.query<{ stamp: string }>('SELECT last_claim_at::text AS stamp FROM public.updates_cache_purge_state WHERE id')).rows[0].stamp
   })
 
   afterAll(async () => {

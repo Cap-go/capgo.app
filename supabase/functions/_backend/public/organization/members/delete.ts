@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import type { PgClient } from '../../../utils/pg.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient } from '../../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 
@@ -33,7 +33,7 @@ interface MemberRemovalRequest {
   email: string
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 function priorityRank(value: number | string | null | undefined): number {
   const rank = typeof value === 'number' ? value : Number(value)
@@ -163,13 +163,13 @@ async function assertMemberRemovalAuthorizedAfterLock(
   targetUserId: string,
   dbClient: PinnedPgClient,
 ): Promise<void> {
-  const pinnedDrizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+  const pinnedPgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
   const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
   const canManageRoles = await checkPermissionPg(
     c,
     'org.update_user_roles',
     { orgId: body.orgId },
-    pinnedDrizzle,
+    pinnedPgSession,
     auth.userId,
     apikeyString,
   )

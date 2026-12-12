@@ -11,8 +11,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({ checkKey: mocks.checkKey }))
 vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({ sendNotifOrgCached: mocks.sendNotifOrgCached }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => {
-  const query = { from: () => query, innerJoin: () => query, where: () => query, orderBy: () => query, limit: async () => mocks.rows }
-  return { getPgClient: mocks.getPgClient, closeClient: mocks.closeClient, getDrizzleClient: () => ({ select: () => query }) }
+  return { getPgClient: mocks.getPgClient, closeClient: mocks.closeClient, getPgExecutor: () => ({ execute: async () => ({ rows: mocks.rows }) }) }
 })
 
 const { FIRST_API_ONLY_CLI, isLegacySdkCli, LEGACY_CLI_CUTOFF, LEGACY_CLI_UPGRADE_EVENT, notifyLegacyCliUpgrade } = await import('../supabase/functions/_backend/utils/legacy_cli_notice.ts')

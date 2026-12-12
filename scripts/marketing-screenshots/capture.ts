@@ -15,6 +15,7 @@
  *
  * Seeds fake demo data into the LOCAL stack only and refuses any non-local database.
  */
+import { runSqlScript } from '../run-sql-script.ts'
 import type { Browser, BrowserContext, Page } from '@playwright/test'
 import type { Shot } from './shots'
 import type { VideoFlow } from './videos'
@@ -24,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import process from 'node:process'
 import { chromium } from '@playwright/test'
-import { Client } from 'pg'
+import { Client } from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { installMocks, maskIdentities } from './mocks'
 import { shots } from './shots'
 import { CURSOR_SCRIPT, videoFlows } from './videos'
@@ -57,7 +58,7 @@ async function seed() {
   const client = new Client({ connectionString: dbUrl })
   await client.connect()
   try {
-    await client.query(readFileSync(resolve(import.meta.dir, 'seed.sql'), 'utf8'))
+    await runSqlScript(client, readFileSync(resolve(import.meta.dir, 'seed.sql'), 'utf8'))
     console.log('Seeded demo data.')
   }
   finally {

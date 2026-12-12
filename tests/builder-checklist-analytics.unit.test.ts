@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: mocks.close,
-  getDrizzleClient: () => ({ transaction: mocks.transaction }),
+  getPgExecutor: () => ({ transaction: mocks.transaction }),
   getPgClient: () => ({}),
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))

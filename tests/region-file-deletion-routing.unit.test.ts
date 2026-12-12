@@ -21,7 +21,7 @@ vi.mock('hono/adapter', async (original) => ({
 }))
 // Only the network driver is replaced. Policy admission, getPgClient,
 // getDatabaseURL, replica selection and deletion/cache handlers are real.
-vi.mock('pg', () => {
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', () => {
   class Client {
     constructor(config: { connectionString: string }) { fixture.clients.push(config) }
     on() { return this }

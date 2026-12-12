@@ -8,7 +8,7 @@ const {
   mockDeliverWebhook,
   mockDisableWebhook,
   mockGetDeliveryById,
-  mockGetDrizzleClient,
+  mockGetPgSession,
   mockGetPgClient,
   mockGetWebhookById,
   mockIncrementAttemptCount,
@@ -25,7 +25,7 @@ const {
   mockDeliverWebhook: vi.fn(),
   mockDisableWebhook: vi.fn(),
   mockGetDeliveryById: vi.fn(),
-  mockGetDrizzleClient: vi.fn(),
+  mockGetPgSession: vi.fn(),
   mockGetPgClient: vi.fn(),
   mockGetWebhookById: vi.fn(),
   mockIncrementAttemptCount: vi.fn(),
@@ -53,7 +53,7 @@ vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: mockCloseClient,
-  getDrizzleClient: mockGetDrizzleClient,
+  getPgExecutor: mockGetPgSession,
   getPgClient: mockGetPgClient,
 }))
 
@@ -111,7 +111,7 @@ function resetMocks() {
   vi.clearAllMocks()
   mockBackgroundTask.mockImplementation(async (_c, task) => task)
   mockGetPgClient.mockReturnValue({ release: vi.fn() })
-  mockGetDrizzleClient.mockReturnValue({})
+  mockGetPgSession.mockReturnValue({})
   mockGetDeliveryById.mockResolvedValue({
     status: 'pending',
     max_attempts: 10,

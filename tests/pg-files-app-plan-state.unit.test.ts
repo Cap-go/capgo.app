@@ -12,14 +12,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
     ...actual,
     closeClient: mocks.closeClient,
     getPgClient: mocks.getPgClient,
-    getDrizzleClient: vi.fn((client: { id: number }) => ({
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: () => mocks.query(client.id),
-          }),
-        }),
-      }),
+    getPgExecutor: vi.fn((client: { id: number }) => ({
+      execute: async () => ({ rows: await mocks.query(client.id) }),
     })),
     logPgError: vi.fn(),
   }

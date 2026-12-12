@@ -5,7 +5,7 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
 import { simpleError } from '../../utils/hono.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermissionPg } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 
@@ -24,7 +24,7 @@ export interface SetChannelResult {
   versionName: string
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 function validateSetChannelBody(body: SetChannelBody) {
   if (!body.app_id || !body.version_id || !body.channel_id) {
@@ -97,12 +97,12 @@ export async function assertCanPromoteChannelInTransaction(
   dbClient: PgQueryClient,
   checkAppScope = false,
 ) {
-  const drizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+  const pgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
   const canPromote = await checkPermissionPg(
     c,
     'channel.promote_bundle',
     checkAppScope ? { appId: body.app_id } : { appId: body.app_id, channelId: body.channel_id },
-    drizzle,
+    pgSession,
     apikey.user_id,
     getEffectiveApikey(c, apikey),
   )

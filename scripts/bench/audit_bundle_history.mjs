@@ -1,8 +1,9 @@
+import { runSqlScript } from '../run-sql-script.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
-import pg from 'pg'
+import * as pg from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { compileConsoleQuery } from '../../supabase/functions/_backend/private/console_query_sql.ts'
 
 // Run with Bun against a seeded local database. Only isolated schema copies
@@ -51,7 +52,7 @@ try {
     FROM generate_series(1, 360000) g
   `, [org, otherOrg])
   await client.query(`INSERT INTO ${schema}.after SELECT * FROM ${schema}.before`)
-  await client.query(migration.replace('ON public.audit_logs', `ON ${schema}.after`).replaceAll('public.get_bundle_channel_removals', `${schema}.get_bundle_channel_removals`).replace('FROM public.audit_logs', `FROM ${schema}.after`))
+  await runSqlScript(client, migration.replace('ON public.audit_logs', `ON ${schema}.after`).replaceAll('public.get_bundle_channel_removals', `${schema}.get_bundle_channel_removals`).replace('FROM public.audit_logs', `FROM ${schema}.after`))
   for (const side of ['before', 'after'])
     await client.query(`ANALYZE ${schema}.${side}`)
   results.indexBytes = Number((await client.query(`SELECT pg_relation_size('${schema}.idx_audit_logs_channel_old_bundle') AS bytes`)).rows[0].bytes)

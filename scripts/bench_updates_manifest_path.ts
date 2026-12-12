@@ -20,10 +20,11 @@
  * Exit code 1 if the new-version path is slower than OLD beyond noise (see PASS_GATE).
  */
 
+import { runSqlScript } from './run-sql-script.ts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { Client, Pool } from 'pg'
+import { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 interface LatencyStats {
   count: number
@@ -108,7 +109,7 @@ function statsOf(samplesMs: number[], wallSec: number, rowBytesApprox: number): 
 }
 
 async function setupSchema(client: Client) {
-  await client.query(`
+  await runSqlScript(client, `
     DROP SCHEMA IF EXISTS public CASCADE;
     CREATE SCHEMA public;
 

@@ -1,7 +1,7 @@
-import type { SQL } from 'drizzle-orm'
+import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import type { PluginStateAppDoc, PluginStateChannelRow } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
@@ -21,8 +21,8 @@ const provider = vi.hoisted(() => ({
 // dispatch, per-invocation key deduplication and ACK construction all run.
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => ({}),
-  getDrizzleClient: () => ({ execute: async (query: SQL) => {
-    const statement = new PgDialect().sqlToQuery(query)
+  getPgExecutor: () => ({ execute: async (query: SQL) => {
+    const statement = compileSql(query)
     if (statement.sql.includes('FROM public.read_replica_commit_marker'))
       return { rows: [{ ready: true }] }
     if (statement.sql.includes('prepare_plugin_state_inventory'))
@@ -69,7 +69,7 @@ describe('plugin state same-app reclaim', () => {
   it('settles a deadline-limited prefix so successive leases reach the full cursor', async () => {
     const appId = 'com.test.partial-progress'
     const storage = publicationProviders()
-    const dialect = new PgDialect()
+
     const acks: Statement[] = []
     let now = 1_000_000
     let generation = 0
@@ -81,7 +81,7 @@ describe('plugin state same-app reclaim', () => {
       { kind: 'full', ref: cursor },
     ]
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync('))
@@ -136,7 +136,7 @@ describe('plugin state same-app reclaim', () => {
 
   it('settles published keys across shared-capacity deferrals without acknowledging an unfinished key', async () => {
     const storage = publicationProviders()
-    const dialect = new PgDialect()
+
     const acks: Statement[] = []
     let generation = 1
     const jobsByApp = new Map(Array.from({ length: 4 }, (_, index) => [
@@ -160,7 +160,7 @@ describe('plugin state same-app reclaim', () => {
       return put(key, body, options)
     })
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync('))
@@ -216,9 +216,9 @@ describe('plugin state same-app reclaim', () => {
     // A version is a tombstone, so its successful publication needs no KV PUT;
     // the subsequent manifest PUT fails after its source snapshot was built.
     const acks: Statement[] = []
-    const dialect = new PgDialect()
+
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync('))
@@ -246,12 +246,12 @@ describe('plugin state same-app reclaim', () => {
   it('writes a later same-app claim under its own fresh publication generation', async () => {
     const appId = 'com.test.reclaim'
     const bundleName = '1.0.0'
-    const dialect = new PgDialect()
+
     const acks: Statement[] = []
     let claimCount = 0
     let versionReads = 0
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync(')) {
@@ -297,9 +297,9 @@ describe('plugin state same-app reclaim', () => {
   it('retries an empty cooldown claim within the same bounded drain', async () => {
     const storage = publicationProviders()
     let claims = 0
-    const dialect = new PgDialect()
+
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync(')) {
@@ -324,9 +324,9 @@ describe('plugin state same-app reclaim', () => {
   it('publishes new device state without restarting a full continuation waiting in backoff', async () => {
     const storage = publicationProviders()
     const acks: Statement[] = []
-    const dialect = new PgDialect()
+
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync('))
@@ -359,9 +359,9 @@ describe('plugin state same-app reclaim', () => {
     const value = { id: 100, owner_org: 'fixture-org', deleted: false }
     await createPluginStateSyncStore(storage.namespace, storage.pointers, '1').putJson(key, value)
     const acks: Statement[] = []
-    const dialect = new PgDialect()
+
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync('))
@@ -389,10 +389,10 @@ describe('plugin state same-app reclaim', () => {
     await createPluginStateSyncStore(storage.namespace, storage.pointers, '2').putJson(key, {
       f: 1, app_id: appId, built_at: 2, exists: false,
     })
-    const dialect = new PgDialect()
+
     const acks: Statement[] = []
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync('))
@@ -417,9 +417,9 @@ describe('plugin state same-app reclaim', () => {
     const appId = 'com.test.archived-full'
     const storage = publicationProviders()
     const acks: Statement[] = []
-    const dialect = new PgDialect()
+
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       if (statement.sql.includes('public.claim_plugin_state_sync('))
@@ -465,9 +465,9 @@ describe('plugin state same-app reclaim', () => {
     }
     const acks: Statement[] = []
     const statements: string[] = []
-    const dialect = new PgDialect()
+
     provider.execute.mockImplementation(async (query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
         return { rows: [{ enabled: true }] }
       statements.push(statement.sql)

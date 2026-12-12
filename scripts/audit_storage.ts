@@ -7,7 +7,7 @@
  * Usage: bun scripts/audit_storage.ts
  */
 import { HeadObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
-import type pg from 'pg'
+import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { connectScriptDb, getDatabaseUrl } from './script_db.ts'
 
 const ENV_FILE = './internal/cloudflare/.env.prod'

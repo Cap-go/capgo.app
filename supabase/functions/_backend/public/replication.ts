@@ -1,10 +1,10 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { CacheHelper } from '../utils/cache.ts'
 import { honoFactory, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, logPgError } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from '../utils/pg.ts'
 import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access.ts'
 
 const DEFAULT_THRESHOLD_SECONDS = 180
@@ -284,7 +284,7 @@ function buildReplicationQuery(mode: ReplicationQueryMode) {
 
 async function executeReplicationQuery(
   c: Parameters<typeof cloudlogErr>[0],
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ rows: any[], mode: ReplicationQueryMode }> {
   const modes: ReplicationQueryMode[] = ['wal_stats', 'slots_only']
   let lastError: unknown = null
@@ -292,7 +292,7 @@ async function executeReplicationQuery(
   for (const mode of modes) {
     try {
       const query = buildReplicationQuery(mode)
-      const result = await drizzleClient.execute<Record<string, unknown>>(query)
+      const result = await pgDb.execute<Record<string, unknown>>(query)
       return { rows: result.rows as any[], mode }
     }
     catch (error) {
@@ -310,11 +310,11 @@ async function executeReplicationQuery(
 }
 
 async function querySubscriptionHealth(
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   thresholdSeconds: number,
 ): Promise<SubscriptionHealthResult> {
   const checkedAt = new Date().toISOString()
-  const result = await drizzleClient.execute<ReyloRows['querySubscriptionHealth']>(sql`
+  const result = await pgDb.execute<ReyloRows['querySubscriptionHealth']>(sql`
     SELECT
       s.subname,
       s.subenabled,
@@ -343,8 +343,8 @@ async function querySubscriptionHealth(
   return evaluateSubscriptionHealth(rows, thresholdSeconds, checkedAt)
 }
 
-async function countAppVersions(drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<number> {
-  const result = await drizzleClient.execute<ReyloRows['countAppVersions']>(sql`
+async function countAppVersions(pgDb: ReturnType<typeof getPgExecutor>): Promise<number> {
+  const result = await pgDb.execute<ReyloRows['countAppVersions']>(sql`
     SELECT COUNT(*)::bigint AS count
     FROM public.app_versions
   `)
@@ -355,14 +355,14 @@ async function countAppVersions(drizzleClient: ReturnType<typeof getDrizzleClien
 }
 
 async function queryDataCanary(
-  primaryDrizzle: ReturnType<typeof getDrizzleClient>,
-  replicaDrizzle: ReturnType<typeof getDrizzleClient>,
+  primaryPgSession: ReturnType<typeof getPgExecutor>,
+  replicaPgSession: ReturnType<typeof getPgExecutor>,
 ): Promise<Omit<DataCanaryResult, 'cached' | 'expires_at'> & { expiresAt: number }> {
   const checkedAt = new Date().toISOString()
   const expiresAt = Date.now() + DATA_CANARY_TTL_MS
   const [primaryCount, replicaCount] = await Promise.all([
-    countAppVersions(primaryDrizzle),
-    countAppVersions(replicaDrizzle),
+    countAppVersions(primaryPgSession),
+    countAppVersions(replicaPgSession),
   ])
   const evaluation = evaluateAppVersionsCanary(primaryCount, replicaCount)
 
@@ -382,8 +382,8 @@ async function queryDataCanary(
 
 async function getCachedDataCanary(
   c: Context,
-  primaryDrizzle: ReturnType<typeof getDrizzleClient>,
-  replicaDrizzle: ReturnType<typeof getDrizzleClient>,
+  primaryPgSession: ReturnType<typeof getPgExecutor>,
+  replicaPgSession: ReturnType<typeof getPgExecutor>,
   replicaSource: string,
 ): Promise<DataCanaryResult> {
   const cacheKey = `app_versions:${replicaSource}`
@@ -411,7 +411,7 @@ async function getCachedDataCanary(
   if (existingQueryAfterCache)
     return existingQueryAfterCache
 
-  const query = queryDataCanary(primaryDrizzle, replicaDrizzle)
+  const query = queryDataCanary(primaryPgSession, replicaPgSession)
     .then(async (result) => {
       const cacheEntry: DataCanaryCacheEntry = {
         status: result.status,
@@ -480,11 +480,11 @@ app.get('/', async (c) => {
   const thresholdBytes = DEFAULT_THRESHOLD_BYTES
 
   const pgClient = await getPgClient(c, false)
-  const drizzleClient = getDrizzleClient(pgClient)
+  const pgDb = getPgExecutor(pgClient)
   let replicaPgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
 
   try {
-    const { rows, mode } = await executeReplicationQuery({ requestId: c.get('requestId') }, drizzleClient)
+    const { rows, mode } = await executeReplicationQuery({ requestId: c.get('requestId') }, pgDb)
 
     const slots: ReplicationSlotLag[] = rows.map((row: any) => {
       const lagSeconds = toNumber(row.lag_seconds)
@@ -551,10 +551,10 @@ app.get('/', async (c) => {
         dataCanary = skippedDataCanary('no_replica_connection')
       }
       else {
-        const replicaDrizzle = getDrizzleClient(replicaPgClient)
+        const replicaPgSession = getPgExecutor(replicaPgClient)
         const [subscriptionSettled, canarySettled] = await Promise.allSettled([
-          querySubscriptionHealth(replicaDrizzle, thresholdSeconds),
-          getCachedDataCanary(c, drizzleClient, replicaDrizzle, replicaSource),
+          querySubscriptionHealth(replicaPgSession, thresholdSeconds),
+          getCachedDataCanary(c, pgDb, replicaPgSession, replicaSource),
         ])
         if (subscriptionSettled.status === 'fulfilled') {
           subscription = subscriptionSettled.value

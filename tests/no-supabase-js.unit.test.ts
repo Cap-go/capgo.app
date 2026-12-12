@@ -1,6 +1,6 @@
 // Guard: the Supabase JS SDK is gone from the repo and must not come back, in any
 // package.json, deno.json import map, lockfile or source file. Data goes through
-// Capgo's own clients (pg / drizzle, the gotrueAuth fetch helper, the console API).
+// Capgo's own clients (pg / pgSession, the gotrueAuth fetch helper, the console API).
 // `@supabase/postgrest-js` (ConsoleDataClient types) and the `supabase` CLI are a
 // different package and stay allowed.
 import { execFileSync } from 'node:child_process'

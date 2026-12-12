@@ -1,7 +1,8 @@
+import { runSqlScript } from '../scripts/run-sql-script.ts'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { env } from 'node:process'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 // A disposable database isolates activation settings and queue leases from other files.
@@ -29,7 +30,7 @@ async function claim() {
 
 beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${databaseName}`)
-  await pool.query(`CREATE SCHEMA private;
+  await runSqlScript(pool, `CREATE SCHEMA private;
     CREATE TABLE private.settings(name text PRIMARY KEY, value text, updated_at timestamptz DEFAULT now());
     CREATE TABLE public.apps(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, app_id text NOT NULL UNIQUE, name text);
     CREATE SEQUENCE public.plugin_state_sync_generation;
@@ -39,15 +40,15 @@ beforeAll(async () => {
   const matches = (await readdir(migrationsUrl)).filter(name => name.endsWith('_app_serving_regions.sql'))
   if (matches.length !== 1)
     throw new Error('Expected one serving-regions migration')
-  await pool.query(await readFile(new URL(matches[0], migrationsUrl), 'utf8'))
-  await pool.query(`CREATE TRIGGER activation_fixture_insert AFTER INSERT ON public.apps
+  await runSqlScript(pool, await readFile(new URL(matches[0], migrationsUrl), 'utf8'))
+  await runSqlScript(pool, `CREATE TRIGGER activation_fixture_insert AFTER INSERT ON public.apps
     REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.enqueue_plugin_state_sync();
     CREATE TRIGGER activation_fixture_update AFTER UPDATE ON public.apps
     REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.enqueue_plugin_state_sync();`)
 })
 
 beforeEach(async () => {
-  await pool.query(`TRUNCATE public.apps, public.serving_policy_sync_pending, public.serving_policy_sync_failed;
+  await runSqlScript(pool, `TRUNCATE public.apps, public.serving_policy_sync_pending, public.serving_policy_sync_failed;
     DELETE FROM private.settings;
     UPDATE public.serving_policy_sync_progress SET epoch = '', after_app = NULL, done_at = now();`)
   await pool.query('INSERT INTO private.settings(name, value) VALUES ($1, $2)', ['CAPGO_SERVING_REGIONS_READER_EPOCH', epoch])

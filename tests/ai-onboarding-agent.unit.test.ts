@@ -15,7 +15,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal =>
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient,
   closeClient,
-  getDrizzleClient: () => ({ execute }),
+  getPgExecutor: () => ({ execute }),
 }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),

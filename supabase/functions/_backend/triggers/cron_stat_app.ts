@@ -144,7 +144,7 @@ function parseTimestampMs(value: string | Date): number {
   return timestamp
 }
 
-// node-postgres returns timestamptz as Date: keep one string shape for the calculation options.
+// The driver returns timestamptz as Date: keep one string shape for the calculation options.
 function toIsoTimestamp(value: string | Date | null | undefined): string | null {
   if (value === null || value === undefined)
     return null

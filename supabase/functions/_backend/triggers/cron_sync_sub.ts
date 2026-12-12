@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { isFreshPgClientRetryError } from '../utils/pg_errors.ts'
 import { syncSubscriptionAndEvents } from '../utils/plans.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError, retryWithBackoff } from '../utils/retry.ts'
@@ -57,7 +57,7 @@ async function syncSubscriptionAndEventsWithRetry(
           client = await getPgClient(c, false)
           ownsClient = true
         }
-        await syncSubscriptionAndEvents(c, orgId, getDrizzleClient(client))
+        await syncSubscriptionAndEvents(c, orgId, getPgExecutor(client))
         return { ok: true as const, error: null as unknown }
       }
       catch (error) {

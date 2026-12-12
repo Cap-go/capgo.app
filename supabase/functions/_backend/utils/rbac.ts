@@ -18,11 +18,11 @@ import type { ReyloRows } from '../reylo.generated.ts'
  */
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isTransientPgError } from './pg_errors.ts'
 
@@ -179,7 +179,7 @@ function isDatabaseUnavailableError(error: unknown): boolean {
 
 interface DirectPermissionCheckInput {
   c: Context<MiddlewareKeyVariables>
-  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+  pgDb: Pick<ReturnType<typeof getPgExecutor>, 'execute'>
   logPrefix: 'checkPermission' | 'checkPermissionPg'
   isRbacOnlyApikey: boolean
   permission: Permission
@@ -193,7 +193,7 @@ interface DirectPermissionCheckInput {
 
 async function runDirectPermissionCheck({
   c,
-  drizzleClient,
+  pgDb,
   logPrefix,
   isRbacOnlyApikey,
   permission,
@@ -207,7 +207,7 @@ async function runDirectPermissionCheck({
   if (isRbacOnlyApikey && !apikeyString)
     return false
 
-  const result = await drizzleClient.execute<ReyloRows['runDirectPermissionCheck']>(
+  const result = await pgDb.execute<ReyloRows['runDirectPermissionCheck']>(
     sql`SELECT public.rbac_check_permission_direct(
       ${permission},
       ${userId}::uuid,
@@ -289,11 +289,11 @@ export async function checkPermission(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
+    const pgDb = getPgExecutor(pgClient)
 
     return await runDirectPermissionCheck({
       c,
-      drizzleClient,
+      pgDb,
       logPrefix: 'checkPermission',
       isRbacOnlyApikey: auth.authType === 'apikey' && Boolean(apikey?.rbac_id),
       permission,
@@ -331,7 +331,7 @@ export interface PermissionCheck {
 export const MAX_PERMISSION_CHECKS_PER_QUERY = 500
 
 /**
- * Batch variant of checkPermissionPg on an existing Drizzle client: evaluates
+ * Batch variant of checkPermissionPg on an existing pg executor: evaluates
  * every check with public.rbac_check_permissions, which runs
  * rbac_check_permission_direct per entry with the same principal arguments
  * checkPermissionPg passes. Results are returned in input order.
@@ -342,7 +342,7 @@ export const MAX_PERMISSION_CHECKS_PER_QUERY = 500
 export async function checkPermissionsBatchPg(
   c: Context<MiddlewareKeyVariables>,
   checks: PermissionCheck[],
-  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
+  pgDb: Pick<ReturnType<typeof getPgExecutor>, 'execute'>,
   userId: string,
   apikeyString?: string | null,
 ): Promise<boolean[]> {
@@ -375,7 +375,7 @@ export async function checkPermissionsBatchPg(
         channel_id: scope.channelId ?? null,
         apikey: apikeyString ?? null,
       }))
-      const result = await drizzleClient.execute<ReyloRows['checkPermissionsBatchPg']>( // NOSONAR: sequential chunks share one pg.Client connection
+      const result = await pgDb.execute<ReyloRows['checkPermissionsBatchPg']>( // NOSONAR: sequential chunks share one pg.Client connection
         sql`SELECT idx, allowed FROM public.rbac_check_permissions(${JSON.stringify(payload)}::jsonb)`,
       )
       const allowedByIdx = new Map<number, boolean>()
@@ -426,7 +426,7 @@ export async function checkPermissionsBatch(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    return await checkPermissionsBatchPg(c, checks, getDrizzleClient(pgClient), auth.userId, apikeyString)
+    return await checkPermissionsBatchPg(c, checks, getPgExecutor(pgClient), auth.userId, apikeyString)
   }
   catch (e) {
     const first = checks[0]
@@ -458,7 +458,7 @@ export async function checkPermissionInMemberOrgs(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<ReyloRows['checkPermissionInMemberOrgs']>(
+    const result = await getPgExecutor(pgClient).execute<ReyloRows['checkPermissionInMemberOrgs']>(
       sql`SELECT EXISTS (
         SELECT 1
         FROM public.org_users ou
@@ -516,8 +516,8 @@ export async function getDeniedChannelIdsForPermission(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<ReyloRows['getDeniedChannelIdsForPermission']>(
+    const pgDb = getPgExecutor(pgClient)
+    const result = await pgDb.execute<ReyloRows['getDeniedChannelIdsForPermission']>(
       sql`SELECT ch.id
         FROM (
           SELECT
@@ -620,13 +620,13 @@ export async function checkAnyPermission(
 }
 
 /**
- * Check permission using an existing Drizzle client.
+ * Check permission using an existing pg executor.
  * Use this when you already have a connection open and want to avoid opening a new one.
  *
  * @param c - Hono context with auth info
  * @param permission - The RBAC permission to check
  * @param scope - Scope identifiers
- * @param drizzleClient - An existing Drizzle client
+ * @param pgDb - An existing pg executor
  * @param userId - User ID to check (required, as it may come from API key lookup)
  * @param apikeyString - Optional API key string for additional validation
  */
@@ -634,7 +634,7 @@ export async function checkPermissionPg(
   c: Context<MiddlewareKeyVariables>,
   permission: Permission,
   scope: PermissionScope,
-  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
+  pgDb: Pick<ReturnType<typeof getPgExecutor>, 'execute'>,
   userId: string,
   apikeyString?: string | null,
 ): Promise<boolean> {
@@ -662,7 +662,7 @@ export async function checkPermissionPg(
   try {
     return await runDirectPermissionCheck({
       c,
-      drizzleClient,
+      pgDb,
       logPrefix: 'checkPermissionPg',
       isRbacOnlyApikey: auth?.authType === 'apikey' && Boolean(auth.apikey?.rbac_id),
       permission,
@@ -681,7 +681,7 @@ export async function checkPermissionPg(
 
 /**
  * checkPermissionPg on a fresh pool connection, with one jittered retry on transient failures.
- * Use on hot upload paths; do not use inside an open transaction drizzle client.
+ * Use on hot upload paths; do not use inside an open transaction pgSession client.
  */
 export async function checkPermissionPgFreshRetry(
   c: Context<MiddlewareKeyVariables>,
@@ -695,8 +695,8 @@ export async function checkPermissionPgFreshRetry(
     let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
     try {
       pgClient = await getPgClient(c, readOnly)
-      const drizzleClient = getDrizzleClient(pgClient)
-      return await checkPermissionPg(c, permission, scope, drizzleClient, userId, apikeyString)
+      const pgDb = getPgExecutor(pgClient)
+      return await checkPermissionPg(c, permission, scope, pgDb, userId, apikeyString)
     }
     catch (error) {
       if (attempt === 0 && (isDatabaseUnavailableError(error) || isTransientPgError(error))) {
@@ -835,14 +835,14 @@ export interface RolePermissionCheckScope {
  * apikey_manager can still mint baseline org_member keys.
  */
 export async function callerHoldsAllRolePermissions(
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   callerUserId: string,
   roleId: string,
   scope: RolePermissionCheckScope,
 ): Promise<boolean> {
   const { orgId, publicAppId = null, channelId = null } = scope
 
-  const result = await drizzleClient.execute<ReyloRows['callerHoldsAllRolePermissions']>(
+  const result = await pgDb.execute<ReyloRows['callerHoldsAllRolePermissions']>(
     sql`
       SELECT EXISTS (
         SELECT 1

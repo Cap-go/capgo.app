@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
 
@@ -8,14 +8,13 @@ vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthog
 vi.mock('../supabase/functions/_backend/utils/app_onboarding_bento.ts', () => ({ emitCommittedAppOnboardingBento: vi.fn(async () => undefined) }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
 
-const dialect = new PgDialect()
 const context = { get: () => undefined } as unknown as Context<MiddlewareKeyVariables>
 
 function database(apps: Array<{ app_id: string, onboarding: unknown }>) {
   const statements: string[] = []
   const params: unknown[][] = []
   const execute = vi.fn(async (statement) => {
-    const query = dialect.sqlToQuery(statement)
+    const query = compileSql(statement)
     statements.push(query.sql)
     params.push(query.params)
     if (query.sql.includes('FROM public.apps'))

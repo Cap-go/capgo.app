@@ -1,3 +1,4 @@
+import { runSqlScript } from '../scripts/run-sql-script.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { READ_REPLICA_SCHEMA_CATALOG_SQL } from '../read_replicate/schema_catalog.ts'
@@ -39,7 +40,7 @@ describe('read-replica schema catalog', () => {
     const pool = await getPostgresClient()
 
     try {
-      await pool.query(`
+      await runSqlScript(pool, `
         CREATE TABLE public.${parentTableName} (
           id uuid PRIMARY KEY
         );
@@ -60,7 +61,7 @@ describe('read-replica schema catalog', () => {
       })
     }
     finally {
-      await pool.query(`
+      await runSqlScript(pool, `
         DROP TABLE IF EXISTS public.${childTableName};
         DROP TABLE IF EXISTS public.${parentTableName};
       `)
@@ -80,7 +81,7 @@ describe('read-replica schema catalog', () => {
     const pool = await getPostgresClient()
 
     try {
-      await pool.query(`
+      await runSqlScript(pool, `
         CREATE TYPE public.${enumName} AS ENUM ('ready', 'paused');
         CREATE DOMAIN public.${domainName} AS public.${enumName};
         CREATE DOMAIN public.${arrayDomainName} AS public.${enumName}[];
@@ -112,7 +113,7 @@ describe('read-replica schema catalog', () => {
       expect(identitySequence?.name).toBe(`${tableName}_${identityColumn}_seq`)
     }
     finally {
-      await pool.query(`
+      await runSqlScript(pool, `
         DROP TABLE IF EXISTS public.${tableName};
         DROP DOMAIN IF EXISTS public.${arrayDomainName};
         DROP DOMAIN IF EXISTS public.${domainName};

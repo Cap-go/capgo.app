@@ -4,10 +4,10 @@ import type { AppOnboardingStepHistoryChange } from './appOnboarding.ts'
 import type { AppOnboardingMutationResult } from './appOnboardingMutation.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { BentoTrackingPayload } from './tracking.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { buildBuilderOnboardingBentoEvent } from './builder_onboarding_recovery.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { sendEventToTracking } from './tracking.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -52,10 +52,10 @@ async function sendCommittedMilestones(c: Context<MiddlewareKeyVariables>, commi
   const pgClient = await getPgClient(c, true)
   let names
   try {
-    const { rows } = await getDrizzleClient(pgClient).execute<ReyloRows['sendCommittedMilestones']>(sql`
+    const { rows } = await getPgExecutor(pgClient).execute<ReyloRows['sendCommittedMilestones']>(sql`
       SELECT app.app_id, app.owner_org, app.name AS app_name, org.name AS org_name
       FROM public.apps AS app JOIN public.orgs AS org ON org.id = app.owner_org
-      WHERE app.app_id = ANY(${sql.param([...new Set(milestones.map(event => event.appId))])}::varchar[])
+      WHERE app.app_id = ANY(${[...new Set(milestones.map(event => event.appId))]}::varchar[])
     `)
     names = new Map(rows.map(row => [row.app_id, row]))
   }

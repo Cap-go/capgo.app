@@ -22,7 +22,7 @@ import { BRES, simpleError200 } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
-import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getDrizzleClient, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
+import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getPgExecutor, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
 import { usesCurrentEncryptionKeyIdFormat } from './plugin_compatibility.ts'
 import { makeDevice } from './plugin_parser.ts'
 import { createStatsBandwidth, createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from './plugin_stats.ts'
@@ -161,7 +161,7 @@ function notifyAutoUpdateVersionBlocked(
         args.appId,
         '0 0 * * 0',
         // Unused on the queued path; avoid borrowing the request-scoped client.
-        null as unknown as ReturnType<typeof getDrizzleClient>,
+        null as unknown as ReturnType<typeof getPgExecutor>,
       )
       return
     }
@@ -169,7 +169,7 @@ function notifyAutoUpdateVersionBlocked(
     // Non-queued fallback (local/Supabase): own a short-lived client so the request
     // pool can close without cancelling the Bento send.
     const pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient, { logger: false })
+    const pgDb = getPgExecutor(pgClient, { logger: false })
     try {
       await sendNotifToOrgMembersCached(
         c,
@@ -179,7 +179,7 @@ function notifyAutoUpdateVersionBlocked(
         args.orgId,
         args.appId,
         '0 0 * * 0',
-        drizzleClient,
+        pgDb,
       )
     }
     finally {
@@ -255,12 +255,12 @@ async function providerInfrastructureBlockResponse(c: Context, blockProviderInfr
   return providerInfrastructureBlockedResponse(c, providerInfo.requestIp, providerInfo.providerInfo)
 }
 
-async function providerInfrastructureColdCacheBlockResponse(c: Context, appId: string, target: ProviderBlockContext, drizzleClient: ReturnType<typeof getDrizzleClient>) {
+async function providerInfrastructureColdCacheBlockResponse(c: Context, appId: string, target: ProviderBlockContext, pgDb: ReturnType<typeof getPgExecutor>) {
   const providerInfo = await getProviderInfrastructureInfo(c, target)
   if (!providerInfo?.providerInfo.blocked)
     return null
 
-  const blockProviderInfraRequests = await getAppBlockProviderInfraRequestsPostgres(c, appId, drizzleClient)
+  const blockProviderInfraRequests = await getAppBlockProviderInfraRequestsPostgres(c, appId, pgDb)
   if (blockProviderInfraRequests.status === 'error')
     return null
   if (blockProviderInfraRequests.status === 'found' && !blockProviderInfraRequests.blockProviderInfraRequests)
@@ -315,11 +315,11 @@ const UPDATES_OWNER_PG_OPTIONS = { rethrowReadOnlyConnectionErrors: true } as co
 async function getAppOwnerFromEdgeCache(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   pathTiming?: UpdatePathTiming,
 ) {
   // A connect failure is rethrown (never classified as on-prem), see pluginEdgeCacheReads.ts.
-  const owner = await getAppOwnerWithEdgeCache(c, appId, drizzleClient, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
+  const owner = await getAppOwnerWithEdgeCache(c, appId, pgDb, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
   if (pathTiming)
     pathTiming.ownerCacheHit = owner.hit
   return owner.value
@@ -328,7 +328,7 @@ async function getAppOwnerFromEdgeCache(
 export async function updateWithPG(
   c: Context,
   body: AppInfos,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   appStatus?: Awaited<ReturnType<typeof getAppStatus>>,
   pathTiming?: UpdatePathTiming,
 ) {
@@ -371,7 +371,7 @@ export async function updateWithPG(
     versionBuild: version_build,
   }
   if (!cachedAppStatus.cacheHit) {
-    const providerBlockedResponse = await providerInfrastructureColdCacheBlockResponse(c, app_id, providerTarget, drizzleClient)
+    const providerBlockedResponse = await providerInfrastructureColdCacheBlockResponse(c, app_id, providerTarget, pgDb)
     if (providerBlockedResponse)
       return providerBlockedResponse
   }
@@ -393,28 +393,28 @@ export async function updateWithPG(
   const startOwner = performance.now()
   const edgeCache = shouldUseUpdatesEdgeCache(c, app_id, device_id)
   const ownerPromise = edgeCache
-    ? getAppOwnerFromEdgeCache(c, app_id, drizzleClient, pathTiming)
+    ? getAppOwnerFromEdgeCache(c, app_id, pgDb, pathTiming)
     // Snippet fills must not outlive a trial: they need its end date.
-    : getAppOwnerPostgres(c, app_id, drizzleClient, PLAN_LIMIT, { ...UPDATES_OWNER_PG_OPTIONS, includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 })
+    : getAppOwnerPostgres(c, app_id, pgDb, PLAN_LIMIT, { ...UPDATES_OWNER_PG_OPTIONS, includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 })
   // Answered by the KV plugin state: the same client, no second connection.
-  const servedFromState = pluginStateQueriesFor(drizzleClient, app_id) !== null
+  const servedFromState = pluginStateQueriesFor(pgDb, app_id) !== null
   const channelPrefetchPromise = cachedStatus === 'cloud' && coerce
     ? (async () => {
         try {
           if (servedFromState)
-            return await requestInfosChannelPostgres(c, platform, app_id, defaultChannel, drizzleClient, false, false) ?? null
+            return await requestInfosChannelPostgres(c, platform, app_id, defaultChannel, pgDb, false, false) ?? null
           if (edgeCache) {
             // Lazy client: an edge cache hit answers without any connection.
             const prefetchClient = createLazyPgClient(c, true)
             try {
-              const drizzlePrefetch = getDrizzleClient(prefetchClient.client, { logger: false })
+              const pgPrefetch = getPgExecutor(prefetchClient.client, { logger: false })
               const cached = await getCachedDefaultChannel(c, {
                 appId: app_id,
                 platform,
                 defaultChannel: defaultChannel ?? '',
                 mode: 'standard',
                 includeMetadata: false,
-              }, () => requestInfosChannelPostgres(c, platform, app_id, defaultChannel, drizzlePrefetch, false, false))
+              }, () => requestInfosChannelPostgres(c, platform, app_id, defaultChannel, pgPrefetch, false, false))
               return cached.value ?? null
             }
             finally {
@@ -423,13 +423,13 @@ export async function updateWithPG(
           }
           const prefetchClient = await getPgClient(c, true)
           try {
-            const drizzlePrefetch = getDrizzleClient(prefetchClient, { logger: false })
+            const pgPrefetch = getPgExecutor(prefetchClient, { logger: false })
             return await requestInfosChannelPostgres(
               c,
               platform,
               app_id,
               defaultChannel,
-              drizzlePrefetch,
+              pgPrefetch,
               false,
               false,
             )
@@ -471,7 +471,7 @@ export async function updateWithPG(
       app_id,
       device_id,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient)) // Weekly on Monday
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb)) // Weekly on Monday
     return onPremiseAppResponse(c)
   }
   await setAppStatus(
@@ -504,7 +504,7 @@ export async function updateWithPG(
       device_id,
       version_id: version_build,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient))
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb))
     return updateError200(c, 'semver_error', `Native version: ${body.version_build} doesn't follow semver convention, please check https://capgo.app/semver_tester/ to learn more about semver usage in Capgo`)
   }
   // Reject v4 completely - it's no longer supported
@@ -515,7 +515,7 @@ export async function updateWithPG(
       device_id,
       version_id: version_build,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient))
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb))
     await sendStatsAndDevice(c, device, [{ action: 'backend_refusal' }])
     return updateError200(c, 'unsupported_plugin_version', `Plugin version ${plugin_version} (v4) is no longer supported. Please upgrade to v5.10.0 or later.`)
   }
@@ -527,7 +527,7 @@ export async function updateWithPG(
       device_id,
       version_id: version_build,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient))
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb))
   }
   await recordUpdatesMauOnce(c, device_id, app_id, appOwner.owner_org, mauPlatformForCollection(platform, deviceDataCollection), mauVersionBuildForCollection(version_build, deviceDataCollection))
 
@@ -571,7 +571,7 @@ export async function updateWithPG(
         c,
         app_id,
         device_id,
-        drizzleClient,
+        pgDb,
         false,
         false,
       ) ?? null
@@ -587,7 +587,7 @@ export async function updateWithPG(
       app_id,
       device_id,
       defaultChannel,
-      drizzleClient,
+      pgDb,
       channelDeviceCount: effectiveChannelDeviceCount,
       manifestBundleCount,
       // Skip channel-query json_agg (P999 on up-to-date). New-version path loads
@@ -740,7 +740,7 @@ export async function updateWithPG(
       return Promise.resolve(undefined)
     if (getSnippetEdgeAnswerBps(c) <= 0)
       return Promise.resolve(null)
-    return getOverriddenDeviceIdsPg(c, app_id, drizzleClient, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
+    return getOverriddenDeviceIdsPg(c, app_id, pgDb, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
   }
   if (readCachePayload) {
     void setUpdateReadCache(c, {
@@ -1020,7 +1020,7 @@ export async function updateWithPG(
     // Single Promise from .execute() — do NOT await the builder twice (re-runs SQL).
     const startManifestFetch = needsDeferredManifest ? performance.now() : 0
     const deferredManifestPromise = needsDeferredManifest
-      ? requestManifestEntriesPostgres(c, version.id, drizzleClient, app_id).then((rows) => {
+      ? requestManifestEntriesPostgres(c, version.id, pgDb, app_id).then((rows) => {
           manifestFetchMs = Math.round(performance.now() - startManifestFetch)
           return rows
         })
@@ -1151,8 +1151,8 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
   const lazyClient = stateDatabase ? stateDatabase.lazy : createLazyPgClient(c, true)
   try {
     const owner = stateDatabase
-      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.drizzle, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS), hit: false, lookupFailed: false }
-      : await getAppOwnerWithEdgeCache(c, body.app_id, getDrizzleClient(lazyClient.client, { logger: false }), PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
+      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.pgSession, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS), hit: false, lookupFailed: false }
+      : await getAppOwnerWithEdgeCache(c, body.app_id, getPgExecutor(lazyClient.client, { logger: false }), PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
     // Deleted or no longer a cloud app: nothing to attribute the answer to.
     if (!owner.value) {
       if (owner.lookupFailed)
@@ -1222,9 +1222,9 @@ async function updateWithPluginState(
   startUpdate: number,
 ) {
   const pathTiming: UpdatePathTiming = {}
-  const { drizzle, lazy } = createPluginStateDatabase(c, pluginState)
+  const { pgSession, lazy } = createPluginStateDatabase(c, pluginState)
   try {
-    const response = await updateWithPG(c, body, drizzle, appStatus, pathTiming)
+    const response = await updateWithPG(c, body, pgSession, appStatus, pathTiming)
     markPluginStateResponse(response, lazy.isConnected() ? 'kv-escaped' : 'kv')
     const totalMs = Math.round(performance.now() - startUpdate)
     if (totalMs >= 100) {
@@ -1274,14 +1274,14 @@ async function updateWithDatabase(
       pgClientMs = Math.round(performance.now() - startPgClient)
     return {
       pgClient,
-      drizzle: getDrizzleClient(pgClient, { logger: false }),
+      pgSession: getPgExecutor(pgClient, { logger: false }),
       cleanup: () => closeClient(c, pgClient),
     }
   }, async (session) => {
     const startLag = performance.now()
     await setReplicationLagHeader(c, session.pgClient)
     replicationLagMs = Math.round(performance.now() - startLag)
-    return updateWithPG(c, body, session.drizzle, appStatus, pathTiming)
+    return updateWithPG(c, body, session.pgSession, appStatus, pathTiming)
   })
   const totalMs = Math.round(performance.now() - startUpdate)
   if (totalMs >= 100) {
@@ -1331,7 +1331,7 @@ async function updateWithEdgeCache(
       lazyClient = createLazyPgClient(c, true)
       return {
         pgClient: lazyClient.client,
-        drizzle: getDrizzleClient(lazyClient.client, { logger: false }),
+        pgSession: getPgExecutor(lazyClient.client, { logger: false }),
         keepOpenAfterSuccess: true,
         cleanup: async () => {
           await lazyClient.close()
@@ -1339,7 +1339,7 @@ async function updateWithEdgeCache(
       }
     }, async (session) => {
       await setReplicationLagHeader(c, session.pgClient, { probeOnMiss: false })
-      return updateWithPG(c, body, session.drizzle, appStatus, pathTiming)
+      return updateWithPG(c, body, session.pgSession, appStatus, pathTiming)
     }) as Awaited<ReturnType<typeof updateWithPG>>
 
     const dbQueries = getLazyPgQueryCount(c)

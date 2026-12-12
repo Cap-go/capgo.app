@@ -1,8 +1,8 @@
-import type { SQL } from 'drizzle-orm'
+import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import type { Context } from 'hono'
 import type { PluginStateChannelRow } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
@@ -18,14 +18,14 @@ const provider = vi.hoisted(() => ({
   connect: vi.fn(), execute: vi.fn(), marker: vi.fn(), inventory: vi.fn(),
   owner: vi.fn(), channels: vi.fn(), channelListIds: vi.fn(), log: vi.fn(),
 }))
-const dialect = new PgDialect()
+
 const barrier = '2026-11-18 12:00:00.123456+00'
 const fixtureOrg = '00000000-0000-4000-8000-000000000001'
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: provider.connect,
-  getDrizzleClient: (client: Connection) => ({ execute: async (query: SQL) => {
-    const statement = dialect.sqlToQuery(query)
+  getPgExecutor: (client: Connection) => ({ execute: async (query: SQL) => {
+    const statement = compileSql(query)
     if (statement.sql.includes('FROM public.read_replica_commit_marker'))
       return provider.marker(client, statement)
     if (statement.sql.includes('prepare_plugin_state_inventory'))
