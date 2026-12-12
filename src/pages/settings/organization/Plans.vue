@@ -16,7 +16,7 @@ import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { invalidateBillingPaidAtCache, useBillingPaidAt } from '~/composables/useBillingPaidAt'
-import { confirmTrialQuote, usePlanCheckout } from '~/composables/usePlanCheckout'
+import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '~/composables/usePlanCheckout'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
@@ -477,7 +477,19 @@ async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.val
   }, signal)
   if (!confirmed || signal.aborted || currentOrganization.value?.gid !== orgId)
     return
-  const result = await startTrialWithCard(orgId, productId, interval, { currency, amount, standardPrice })
+  const result = await activateTrialOnce(
+    () => startTrialWithCard(orgId, productId, interval, { currency, amount, standardPrice }),
+    () => getTrialPlan(orgId, currency, standardPrice),
+  )
+  if (signal.aborted || currentOrganization.value?.gid !== orgId) {
+    invalidateBillingPaidAtCache(orgId)
+    return
+  }
+  if (!result) {
+    invalidateBillingPaidAtCache(orgId)
+    toast.error(t('trial-card-status-unknown'))
+    return
+  }
   await showActivatedTrial(orgId, result.plan.planName, result.trialEndsAt)
 }
 

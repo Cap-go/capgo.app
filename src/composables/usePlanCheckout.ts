@@ -1,3 +1,4 @@
+import type { TrialPlan, TrialPlanResponse } from '~/services/stripe'
 import type { useDialogV2Store } from '~/stores/dialogv2'
 import { computed, ref } from 'vue'
 
@@ -52,5 +53,22 @@ export async function confirmTrialQuote(
   }
   finally {
     signal.removeEventListener('abort', dismiss)
+  }
+}
+
+// Activation may have committed before the response was lost. Only read back
+// the schedule, never resubmit the customer's authorization.
+export async function activateTrialOnce(
+  start: () => Promise<{ plan: TrialPlan, trialEndsAt: string }>,
+  read: () => Promise<TrialPlanResponse>,
+) {
+  try {
+    return await start()
+  }
+  catch {
+    const state = await read().catch(() => null)
+    if (state?.requiresCardForTrial === false && state.plan?.scheduled)
+      return { plan: state.plan, trialEndsAt: state.plan.startsAt }
+    return null
   }
 }

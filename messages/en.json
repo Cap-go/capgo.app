@@ -3758,6 +3758,7 @@
   "trial-card-setup-cta": "Save card and review trial",
   "trial-card-start-cta": "Start 14-day free trial",
   "trial-card-start-error": "Your card was saved, but we could not start your 14-day trial. Click the plan button to try again.",
+  "trial-card-status-unknown": "We couldn’t verify whether your trial started. A subscription may be scheduled. Check Billing before trying again.",
   "trial-card-started-toast": "Your 14-day free trial on {plan} is active. Your subscription starts on {date} unless canceled.",
   "trial-ended-description": "Choose a plan to continue using Capgo updates and other features. If you didn’t get a chance to explore Capgo during your trial, email {supportEmail} to request an extension.",
   "trial-ended-plans-description": "Choose a plan to continue using Capgo.",

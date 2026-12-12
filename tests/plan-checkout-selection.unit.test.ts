@@ -1,7 +1,7 @@
 import { createPinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import { confirmTrialQuote, usePlanCheckout } from '../src/composables/usePlanCheckout'
+import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '../src/composables/usePlanCheckout'
 import { useDialogV2Store } from '../src/stores/dialogv2'
 
 it('accepts only the first selection through lookup and confirmation', async () => {
@@ -55,4 +55,16 @@ it.each(['confirm', 'cancel', 'replace', 'switch', 'dismiss'])('requires the tri
   else
     await dialog.closeDialog(dialog.dialogOptions.buttons!.find(button => button.role === (action === 'cancel' ? 'cancel' : 'primary')))
   expect(await result).toBe(action === 'confirm')
+})
+
+it.each(['scheduled', 'pending', 'missing', 'unavailable'])('checks billing once after a lost activation response (%s)', async (status) => {
+  const start = vi.fn().mockRejectedValue(new Error('response lost'))
+  const plan = { scheduled: true, planName: 'Solo', startsAt: '2027-01-01T00:00:00Z' }
+  const read = vi.fn().mockResolvedValue({ requiresCardForTrial: status === 'pending', plan: status === 'missing' ? null : plan })
+  if (status === 'unavailable')
+    read.mockRejectedValue(new Error('offline'))
+  const result = await activateTrialOnce(start, read)
+  expect(start).toHaveBeenCalledOnce()
+  expect(read).toHaveBeenCalledOnce()
+  expect(result).toEqual(status === 'scheduled' ? { plan, trialEndsAt: plan.startsAt } : null)
 })
