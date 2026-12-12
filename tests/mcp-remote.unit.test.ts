@@ -16,7 +16,8 @@ import {
   sanitizeClientName,
   verifyPkceS256,
 } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
-import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES, readBodyWithinBytes } from '../supabase/functions/_backend/mcp/index.ts'
+import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES } from '../supabase/functions/_backend/mcp/index.ts'
+import { readBodyWithinBytes } from '../supabase/functions/_backend/utils/body_limit.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
 import { handleJsonRpcMessage, LATEST_PROTOCOL_VERSION, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'

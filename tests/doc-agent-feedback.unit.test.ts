@@ -1,0 +1,485 @@
+import { describe, expect, it, vi } from 'vitest'
+
+const pgQuery = vi.fn()
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  closeClient: vi.fn(async () => {}),
+  getPgClient: vi.fn(async () => ({ query: pgQuery })),
+  withPgTransaction: async (_pg: unknown, run: (tx: { query: typeof pgQuery }) => Promise<unknown>) => run({ query: pgQuery }),
+}))
+
+const cacheStore = new Map<string, unknown>()
+const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number, timeoutMs?: number }> = []
+const quotaCacheUnavailable = { active: false }
+vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
+  const CACHE_QUOTA_READ_UNAVAILABLE = Symbol('cache-quota-read-unavailable')
+  return {
+    CACHE_QUOTA_READ_UNAVAILABLE,
+    CacheHelper: class {
+      buildRequest(path: string, params: Record<string, string>) {
+        return new Request(`https://example.com${path}?${new URLSearchParams(params)}`)
+      }
+
+      async matchJson(key: Request) {
+        if (quotaCacheUnavailable.active)
+          return null
+        return cacheStore.get(key.url) ?? null
+      }
+
+      async matchJsonForQuota(key: Request) {
+        if (quotaCacheUnavailable.active)
+          return CACHE_QUOTA_READ_UNAVAILABLE
+        return cacheStore.get(key.url) ?? null
+      }
+
+      async putJson(key: Request, payload: unknown, ttlSeconds: number, options?: { timeoutMs?: number }) {
+        cacheStore.set(key.url, payload)
+        cachePuts.push({ key: key.url, payload, ttlSeconds, timeoutMs: options?.timeoutMs })
+      }
+    },
+  }
+})
+
+const VALID_KEY = 'capgo_11111111-1111-4111-8111-111111111111'
+const ALLOWED_ORG = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG = '33333333-3333-4333-8333-333333333333'
+vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkKey: vi.fn(async (_c: unknown, key: string) => key === VALID_KEY ? { id: 7, user_id: 'user-7', key, rbac_id: null } : null),
+}))
+vi.mock('../supabase/functions/_backend/utils/rbac.ts', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkPermission: vi.fn(async (_c: unknown, permission: string, scope: { orgId?: string }) => permission === 'org.read' && scope.orgId === ALLOWED_ORG),
+}))
+
+import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
+import { app } from '../supabase/functions/_backend/private/doc_feedback.ts'
+import {
+  docFeedbackInputSchema,
+  hashDocFeedbackMessage,
+  normalizeDocFeedbackMessageForHash,
+  normalizeDocFeedbackPage,
+  bumpDocFeedbackRateLimit,
+  isDocFeedbackRateLimited,
+  scrubDocFeedbackText,
+} from '../supabase/functions/_backend/utils/doc_agent_feedback.ts'
+import { isSecretBodyRoute } from '../supabase/functions/_backend/utils/sensitive_url.ts'
+
+function fakeContext(headers: Record<string, string> = {}) {
+  return { req: { url: 'https://api.capgo.app/private/docs/feedback', header: (name: string) => headers[name.toLowerCase()] } } as never
+}
+
+describe('doc agent feedback helpers', () => {
+  it.concurrent('scrubs secrets and normalizes hashes', async () => {
+    const raw = 'Email me at agent@example.com with Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain('agent@example.com')
+    expect(scrubbed).toContain('[redacted')
+    const a = await hashDocFeedbackMessage('What is progressive rollout?')
+    const b = await hashDocFeedbackMessage('  what   is   progressive   rollout?  ')
+    expect(a).toBe(b)
+    expect(normalizeDocFeedbackMessageForHash(' capGO ')).toBe('capgo')
+  })
+
+  it.concurrent.each([
+    ['command line', 'npx @capgo/cli@latest init capgo_00000000-0000-4000-8000-000000000000 com.example.app'],
+    ['env assignment', 'export CAPGO_KEY=capgo_00000000-0000-4000-8000-000000000000'],
+    ['header', 'curl -H "capgkey: capgo_00000000-0000-4000-8000-000000000000" https://api.capgo.app/app/'],
+    ['prose', 'My key capgo_00000000-0000-4000-8000-000000000000 got rejected.'],
+  ])('scrubs a real-shaped capgo_ API key in %s', (_label, raw) => {
+    // Synthetic key in the issued `capgo_${crypto.randomUUID()}` shape, never a real credential.
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain('00000000-0000-4000-8000-000000000000')
+    expect(scrubbed).not.toMatch(/capgo_[0-9a-f-]{16,}/i)
+    expect(scrubbed).toContain('[redacted')
+  })
+
+  it.concurrent.each([
+    ['opaque bearer token', 'Authorization: Bearer opaque-demo-value-123', 'opaque-demo-value-123'],
+    ['quoted JSON password', '{"password":"example-secret-1"}', 'example-secret-1'],
+    ['quoted JSON api_key with spaces', '{ "api_key" : "example secret 2" }', 'example secret 2'],
+    ['single quoted token', "token: 'example-secret-3'", 'example-secret-3'],
+    ['plain assignment', 'password=example-secret-4', 'example-secret-4'],
+    ['escaped quote inside JSON password', '{"password":"abc\\"example-secret-5"}', 'example-secret-5'],
+    ['env style AWS secret', 'AWS_SECRET_ACCESS_KEY=abcd1234EFGH5678ijkl9012MNOP3456qrst', 'abcd1234EFGH5678ijkl9012MNOP3456qrst'],
+    ['env style GitHub token', 'export GITHUB_TOKEN=example-secret-6', 'example-secret-6'],
+  ])('scrubs %s', (_label, raw, secret) => {
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain(secret)
+    expect(scrubbed).toContain('[redacted')
+  })
+
+  it.concurrent.each([
+    ['token run', 'token'.repeat(800)],
+    ['password run with spaces', 'password '.repeat(440)],
+    ['quoted token run', '"token'.repeat(660)],
+    ['env name run', 'AWS_SECRET_ACCESS_KEY_'.repeat(180)],
+    ['hyphenated api-key run', 'api-key-'.repeat(500)],
+  ])('scrubs a 4000 character %s without catastrophic backtracking', (_label, raw) => {
+    const message = raw.slice(0, 4000)
+    const started = performance.now()
+    for (let i = 0; i < 5; i++)
+      scrubDocFeedbackText(message)
+    // The old nested field pattern took over a second for one 2000 character run.
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
+  it.concurrent('scrubs a large input in linear time', () => {
+    const small = 'token'.repeat(800)
+    const large = 'token'.repeat(8000)
+    const time = (value: string) => {
+      const started = performance.now()
+      scrubDocFeedbackText(value)
+      return performance.now() - started
+    }
+    time(small)
+    const largeMs = time(large)
+    // 40000 characters must stay far below what quadratic backtracking needs (minutes).
+    expect(largeMs).toBeLessThan(500)
+  })
+
+  it.concurrent.each([
+    ['object under a secret field', '{"credentials":{"password":"demo secret tail"}}', 'secret tail'],
+    ['array under a secret field', '{"tokens":["first-secret","second-secret"]}', 'second-secret'],
+    ['quoted bracket inside the secret object', '{"credentials":{"note":"}","password":"after-bracket"}}', 'after-bracket'],
+    ['unbalanced secret object', 'credentials: {"password":"open-ended-secret"', 'open-ended-secret'],
+  ])('redacts a whole %s', (_label, raw, secret) => {
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain(secret)
+    expect(scrubbed).toContain('[redacted]')
+  })
+
+  it.concurrent('scrubs nested secret containers in linear time', () => {
+    const message = '"token":{'.repeat(444)
+    const started = performance.now()
+    scrubDocFeedbackText(message)
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
+  it.concurrent('still scrubs a secret assignment nested in a non secret field', () => {
+    const scrubbed = scrubDocFeedbackText('config="password=example-secret-7" other=1')
+    expect(scrubbed).not.toContain('example-secret-7')
+    expect(scrubbed).toContain('other=1')
+  })
+
+  it.concurrent('keeps MCP tool names readable', () => {
+    const raw = 'capgo_submit_doc_feedback and capgo_search_docs were unclear'
+    expect(scrubDocFeedbackText(raw)).toBe(raw)
+  })
+
+  it.concurrent('normalizes capgo docs paths', () => {
+    expect(normalizeDocFeedbackPage('/docs/cli/reference/mcp/')).toEqual({
+      pagePath: '/docs/cli/reference/mcp',
+      pageUrl: 'https://capgo.app/docs/cli/reference/mcp',
+    })
+    expect(normalizeDocFeedbackPage('https://capgo.app/docs/live-updates/channels/#rollout')).toEqual({
+      pagePath: '/docs/live-updates/channels',
+      pageUrl: 'https://capgo.app/docs/live-updates/channels#rollout',
+    })
+    expect(normalizeDocFeedbackPage('/docs')).toEqual({ pagePath: '/docs', pageUrl: 'https://capgo.app/docs' })
+    expect(() => normalizeDocFeedbackPage('/docs-other')).toThrow('invalid_doc_page_path')
+    expect(() => normalizeDocFeedbackPage('https://example.com/docs/x')).toThrow('invalid_doc_page_host')
+    expect(() => normalizeDocFeedbackPage('/pricing')).toThrow('invalid_doc_page_path')
+  })
+
+  it.concurrent('drops query strings and unsafe anchors from the stored page URL', () => {
+    const fromQuery = normalizeDocFeedbackPage('/docs/cli/?token=example-secret&email=agent@example.com#install')
+    expect(fromQuery).toEqual({ pagePath: '/docs/cli', pageUrl: 'https://capgo.app/docs/cli#install' })
+    const fromHash = normalizeDocFeedbackPage('https://www.capgo.app/docs/cli#access_token=capgo_00000000-0000-4000-8000-000000000000')
+    expect(fromHash.pageUrl).toBe('https://capgo.app/docs/cli')
+    expect(JSON.stringify(fromHash)).not.toContain('capgo_0000')
+    for (const hash of ['#capgo_00000000-0000-4000-8000-00000000aaaa', '#00000000-0000-4000-8000-00000000aaaa', '#abcdefghijklmnopqrstuvwxyz0123'])
+      expect(normalizeDocFeedbackPage(`/docs/cli${hash}`).pageUrl).toBe('https://capgo.app/docs/cli')
+    expect(normalizeDocFeedbackPage('/docs/cli#install-the-cli').pageUrl).toBe('https://capgo.app/docs/cli#install-the-cli')
+  })
+
+  it.concurrent.each([
+    ['capgo key', '/docs/cli/capgo_00000000-0000-4000-8000-00000000aaaa'],
+    ['bare uuid', '/docs/cli/00000000-0000-4000-8000-00000000aaaa'],
+    ['long token', '/docs/cli/abcdefghijklmnopqrstuvwxyz0123'],
+    ['email', '/docs/cli/agent@example.com'],
+    ['encoded assignment', '/docs/cli/token%3Dexample-secret-8'],
+  ])('redacts a secret-shaped %s path segment from page_path and page_url', (_label, page) => {
+    const { pagePath, pageUrl } = normalizeDocFeedbackPage(`${page}/install`)
+    expect(pagePath).toBe('/docs/cli/redacted/install')
+    expect(pageUrl).toBe('https://capgo.app/docs/cli/redacted/install')
+  })
+
+  it.concurrent('keeps ordinary docs path segments', () => {
+    expect(normalizeDocFeedbackPage('/docs/plugins/capacitor-updater/api').pagePath).toBe('/docs/plugins/capacitor-updater/api')
+  })
+
+  it.concurrent('treats doc feedback bodies as secret in error reports', () => {
+    expect(isSecretBodyRoute('https://api.capgo.app/private/docs/feedback')).toBe(true)
+    expect(isSecretBodyRoute('/private/docs/feedback-other')).toBe(false)
+  })
+
+  it.concurrent('accepts version strings only', () => {
+    const base = { page: '/docs/x', kind: 'question', message: 'ok' }
+    expect(docFeedbackInputSchema.safeParse({ ...base, cliVersion: '7.12.0', sdkVersion: '8.0.0-beta.1+build' }).success).toBe(true)
+    expect(docFeedbackInputSchema.safeParse({ ...base, sdkVersion: 'token: abc' }).success).toBe(false)
+  })
+
+  it.concurrent('validates MCP payload bounds', () => {
+    expect(docFeedbackInputSchema.safeParse({ page: '/docs/x', kind: 'question', message: 'ok' }).success).toBe(true)
+    expect(docFeedbackInputSchema.safeParse({ page: '/docs/x', kind: 'nope', message: 'ok' }).success).toBe(false)
+    expect(docFeedbackInputSchema.safeParse({ page: '/docs/x', kind: 'question', message: '' }).success).toBe(false)
+  })
+
+  it.concurrent('registers capgo_submit_doc_feedback on the hosted MCP server', () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_submit_doc_feedback')
+    expect(tool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false })
+    expect(tool?.inputSchema.safeParse({ page: '/docs/x', kind: 'bug', message: 'missing step' }).success).toBe(true)
+  })
+})
+
+describe('doc feedback rate limit', () => {
+  it('keeps the first window expiry instead of refreshing a full TTL', async () => {
+    const limit = { max: 3, ttlSeconds: 3600 }
+    const params = { ip: 'window-test' }
+    const start = 1_000_000
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/window', params, limit, start)).toBe(false)
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/window', params, limit, start + 1_800_000)).toBe(false)
+    const writes = cachePuts.filter(entry => entry.key.includes('/rl/window'))
+    expect(writes.map(entry => entry.ttlSeconds)).toEqual([3600, 1800])
+    expect(writes.map(entry => (entry.payload as { resetAt: number }).resetAt)).toEqual([start + 3_600_000, start + 3_600_000])
+  })
+
+  it('blocks over the limit without extending the window, then resets after expiry', async () => {
+    const limit = { max: 2, ttlSeconds: 60 }
+    const params = { ip: 'block-test' }
+    const start = 5_000_000
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start)).toBe(false)
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 1000)).toBe(false)
+    const writesBefore = cachePuts.filter(entry => entry.key.includes('/rl/block')).length
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 2000)).toBe(true)
+    expect(cachePuts.filter(entry => entry.key.includes('/rl/block')).length).toBe(writesBefore)
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/block', params, limit, start + 61_000)).toBe(false)
+  })
+
+  it('bounds the counter write so a stalled cache cannot hold the request', async () => {
+    await bumpDocFeedbackRateLimit(fakeContext(), '/rl/bounded-write', { ip: 'bounded-write' }, { max: 30, ttlSeconds: 60 })
+    const put = cachePuts.find(entry => entry.key.includes('bounded-write'))
+    expect(put?.timeoutMs).toBeGreaterThan(0)
+    expect(put?.timeoutMs).toBeLessThanOrEqual(1000)
+  })
+
+  it('fails closed when the quota cache cannot be read and does not reset the bucket', async () => {
+    const params = { ip: 'cache-unavailable-test' }
+    const start = 9_000_000
+    await bumpDocFeedbackRateLimit(fakeContext(), '/rl/unavailable', params, { max: 30, ttlSeconds: 60 }, start)
+    const cacheKey = [...cacheStore.keys()].find(url => url.includes('cache-unavailable-test'))!
+    expect((cacheStore.get(cacheKey) as { count: number }).count).toBe(1)
+    const putsBefore = cachePuts.length
+    quotaCacheUnavailable.active = true
+    try {
+      expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/unavailable', params, { max: 30, ttlSeconds: 60 }, start + 1000)).toBe(true)
+      expect(cachePuts.length).toBe(putsBefore)
+      expect((cacheStore.get(cacheKey) as { count: number }).count).toBe(1)
+    }
+    finally {
+      quotaCacheUnavailable.active = false
+    }
+  })
+
+  it('rate limits identical repeat submissions in the edge cache counter', async () => {
+    const identity = { userId: null, orgId: null, apikeyId: null }
+    const ctx = fakeContext({ 'cf-connecting-ip': '203.0.113.9' })
+    const results: boolean[] = []
+    for (let i = 0; i < 31; i++)
+      results.push(await isDocFeedbackRateLimited(ctx, identity))
+    expect(results.slice(0, 30).every(limited => !limited)).toBe(true)
+    expect(results[30]).toBe(true)
+  })
+
+  it('rate limits anonymous callers with an unknown client IP in a shared bucket', async () => {
+    const identity = { userId: null, orgId: null, apikeyId: null }
+    const results: boolean[] = []
+    for (let i = 0; i < 31; i++)
+      results.push(await isDocFeedbackRateLimited(fakeContext(), identity))
+    expect(results.slice(0, 30).every(limited => !limited)).toBe(true)
+    expect(results[30]).toBe(true)
+    expect(cachePuts.some(entry => entry.key.includes('/rate-limit/doc-feedback/ip?ip=unknown'))).toBe(true)
+  })
+})
+
+describe('capgo_submit_doc_feedback tool', () => {
+  it.concurrent('relays feedback through the private docs API', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_submit_doc_feedback')!
+    let apiPath = ''
+    const result = await tool.run({
+      page: '/docs/cli/reference/mcp/',
+      kind: 'question',
+      message: 'Where is the OAuth callback URL documented?',
+    }, {
+      caller: { userId: 'user-1', apikeyId: 9, apikeyName: 'k', apikeyExpiresAt: null },
+      call: async (request) => {
+        apiPath = request.path
+        return {
+          ok: true,
+          status: 200,
+          data: { id: '11111111-1111-4111-8111-111111111111', deduplicated: false, repeatCount: 1 },
+        }
+      },
+    })
+    expect(apiPath).toBe('/private/docs/feedback')
+    expect(result.isError).toBeFalsy()
+    expect(result.structuredContent).toEqual({
+      data: {
+        id: '11111111-1111-4111-8111-111111111111',
+        deduplicated: false,
+        repeatCount: 1,
+      },
+    })
+  })
+})
+
+describe('POST /private/docs/feedback', () => {
+  it.concurrent('rejects invalid bodies', async () => {
+    const response = await app.request('/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page: '/docs/x', kind: 'question' }),
+    })
+    expect(response.status).toBe(400)
+  })
+})
+
+describe('POST /private/docs/feedback identity and errors', () => {
+  const inserted: unknown[][] = []
+  let recentRowCount = 0
+  let dedupeHash = ''
+  const quotaCalls: unknown[][] = []
+  pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    // Only the quota upsert counts; the optional 1% cleanup DELETE is handled separately.
+    if (sql.includes('INSERT INTO "public"."agent_doc_feedback_quota"')) {
+      quotaCalls.push(params)
+      return { rows: [{ request_count: recentRowCount + 1 }] }
+    }
+    if (sql.includes('DELETE FROM "public"."agent_doc_feedback_quota"'))
+      return { rows: [] }
+    if (sql.includes('SELECT "id", "repeat_count"') && String(params[1]) === dedupeHash)
+      return { rows: [{ id: '55555555-5555-4555-8555-555555555555', repeat_count: 2 }] }
+    if (sql.includes('INSERT INTO')) {
+      if (String(params[3]).includes('storage boom'))
+        throw new Error('connection reset')
+      inserted.push(params)
+      return { rows: [{ id: '44444444-4444-4444-8444-444444444444' }] }
+    }
+    return { rows: [] }
+  })
+
+  function post(body: Record<string, unknown>, headers: Record<string, string>) {
+    return app.request('/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ page: '/docs/x', kind: 'question', ...body }),
+    })
+  }
+
+  it('drops an unverified orgId from anonymous callers', async () => {
+    const response = await post({ message: 'anon org note', orgId: OTHER_ORG }, { 'cf-connecting-ip': '198.51.100.1' })
+    expect(response.status).toBe(200)
+    const row = inserted.find(params => params[3] === 'anon org note')
+    expect(row?.[6]).toBeNull()
+    expect(row?.[7]).toBeNull()
+  })
+
+  it('rejects an orgId the API key cannot read', async () => {
+    const response = await post({ message: 'other org note', orgId: OTHER_ORG }, { capgkey: VALID_KEY })
+    expect(response.status).toBe(403)
+    expect(inserted.some(params => params[3] === 'other org note')).toBe(false)
+  })
+
+  it('stores an orgId the API key can read', async () => {
+    const response = await post({ message: 'allowed org note', orgId: ALLOWED_ORG }, { capgkey: VALID_KEY })
+    expect(response.status).toBe(200)
+    const row = inserted.find(params => params[3] === 'allowed org note')
+    expect(row?.[6]).toBe('user-7')
+    expect(row?.[7]).toBe(ALLOWED_ORG)
+    expect(row?.[8]).toBe(7)
+  })
+
+  it('routes storage failures through quickError as a 500', async () => {
+    const response = await post({ message: 'storage boom' }, { 'cf-connecting-ip': '198.51.100.2' })
+    expect(response.status).toBe(500)
+  })
+
+  it('counts deduplicated submissions in the Postgres quota', async () => {
+    dedupeHash = await hashDocFeedbackMessage('dedupe quota note')
+    const before = quotaCalls.length
+    const response = await post({ message: 'dedupe quota note' }, { 'cf-connecting-ip': '198.51.100.5' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ deduplicated: true, repeatCount: 3 })
+    expect(quotaCalls.length).toBe(before + 1)
+    expect(String(quotaCalls.at(-1)?.[0])).toMatch(/^ip:/)
+  })
+
+  it('rejects deduplicated submissions over the Postgres quota too', async () => {
+    recentRowCount = 30
+    try {
+      const response = await post({ message: 'dedupe quota note' }, { 'cf-connecting-ip': '198.51.100.6' })
+      expect(response.status).toBe(429)
+    }
+    finally {
+      recentRowCount = 0
+    }
+  })
+
+  it('rejects inserts over the Postgres backstop limit even when the cache admits them', async () => {
+    recentRowCount = 30
+    try {
+      const response = await post({ message: 'backstop note' }, { 'cf-connecting-ip': '198.51.100.4' })
+      expect(response.status).toBe(429)
+      expect(inserted.some(params => params[3] === 'backstop note')).toBe(false)
+    }
+    finally {
+      recentRowCount = 0
+    }
+  })
+
+  it('refuses bodies over the size limit with 413 before parsing or quota', async () => {
+    const quotaBefore = quotaCalls.length
+    const response = await post({ message: 'x'.repeat(70 * 1024) }, { 'cf-connecting-ip': '198.51.100.11' })
+    expect(response.status).toBe(413)
+    expect(quotaCalls.length).toBe(quotaBefore)
+    const fullSize = await post({ message: '\u0001'.repeat(4000), context: '\u0001'.repeat(2000) }, { 'cf-connecting-ip': '198.51.100.12' })
+    // The largest valid fields, fully JSON escaped, still fit under the limit (and only fail scrubbing or validation rules, not size).
+    expect(fullSize.status).not.toBe(413)
+  })
+
+  it('rejects NUL characters in message or context with a 400 before storage', async () => {
+    const before = inserted.length
+    for (const body of [{ message: 'nul \u0000 message' }, { message: 'nul context', context: 'ctx \u0000' }]) {
+      const response = await post(body, { 'cf-connecting-ip': '198.51.100.9' })
+      expect(response.status).toBe(400)
+    }
+    expect(inserted.length).toBe(before)
+    expect(docFeedbackInputSchema.safeParse({ page: '/docs/x', kind: 'bug', message: 'line one\nline two' }).success).toBe(true)
+  })
+
+  it('dedupes against a timestamp taken after the lock and never moves last_seen_at back', async () => {
+    dedupeHash = await hashDocFeedbackMessage('monotonic note')
+    const sqlSeen: string[] = []
+    const previous = pgQuery.getMockImplementation()!
+    pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+      sqlSeen.push(sql)
+      return previous(sql, params)
+    })
+    try {
+      const response = await post({ message: 'monotonic note' }, { 'cf-connecting-ip': '198.51.100.10' })
+      expect(response.status).toBe(200)
+    }
+    finally {
+      pgQuery.mockImplementation(previous)
+    }
+    const select = sqlSeen.find(sql => sql.includes('SELECT "id", "repeat_count"'))
+    const update = sqlSeen.find(sql => sql.includes('UPDATE "public"."agent_doc_feedback"'))
+    expect(select).toContain('clock_timestamp()')
+    expect(update).toContain('GREATEST("last_seen_at", clock_timestamp())')
+  })
+
+  it('rejects non docs pages with a 400', async () => {
+    const response = await post({ page: '/pricing', message: 'wrong page' }, { 'cf-connecting-ip': '198.51.100.3' })
+    expect(response.status).toBe(400)
+  })
+})

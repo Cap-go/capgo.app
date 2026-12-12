@@ -2138,6 +2138,24 @@ const docsTools: McpTool[] = [
       }
     },
   },
+  apiTool({
+    name: 'capgo_submit_doc_feedback',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_submit_doc_feedback,
+    title: 'Submit Capgo doc feedback',
+    description: 'Send a question, frustration, bug report or suggestion about a Capgo documentation page while implementing against it. '
+      + 'Capgo uses these reports to improve the docs. Ask the user before submitting if the note could contain secrets or private details.',
+    input: {
+      page: z.string().trim().min(1).max(2048).describe('Documentation page URL or /docs/... path on capgo.app.'),
+      kind: z.enum(['question', 'frustration', 'bug', 'suggestion']).describe('What kind of feedback this is.'),
+      message: z.string().trim().min(1).max(4000).describe('The technical note for the docs team. Do not include API keys, tokens, JWTs, passwords or customer emails.'),
+      context: z.string().trim().max(2000).optional().describe('Optional: what you were trying to do, which command failed, or which SDK/API surface was unclear.'),
+      orgId: z.string().uuid().optional().describe('Optional organization id when the feedback is org-specific. Your API key needs read access to that organization, otherwise the call is rejected.'),
+      cliVersion: z.string().trim().max(64).optional().describe('Optional @capgo/cli version string.'),
+      sdkVersion: z.string().trim().max(64).optional().describe('Optional Capacitor or plugin version involved.'),
+    },
+    annotations: { ...WRITE, openWorldHint: true },
+    request: input => ({ method: 'POST', path: '/private/docs/feedback', body: compact(input) }),
+  }),
 ]
 
 // ---------------------------------------------------------------------------

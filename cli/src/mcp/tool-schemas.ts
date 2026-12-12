@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CLI_PROJECT_MODES } from '../framework/mode'
 import { buildCacheKeyOptionSchema, buildCacheOptionSchema } from '../schemas/build'
+import { docFeedbackPayloadSchema } from '../schemas/docs'
 import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import {
   buildMonitorOptionsSchema,
@@ -174,6 +175,8 @@ export const mcpSearchDocsInputSchema = z.object({
   query: z.string().trim().min(1).max(200).describe('Search terms, e.g. "progressive rollout" or "encryption key"'),
   limit: z.number().int().min(1).max(DOCS_SEARCH_MAX_RESULTS).optional().describe('Maximum results, default 8'),
 })
+
+export const mcpSubmitDocFeedbackInputSchema = docFeedbackPayloadSchema
 
 export const mcpSetProjectDirInputSchema = z.object({
   path: z.string().min(1).describe('Absolute path to the Capacitor app folder (with capacitor.config.* and its package.json), or a workspace containing exactly one Capacitor app. Multiple apps require an explicit app path. Relative paths resolve from the current project directory.'),

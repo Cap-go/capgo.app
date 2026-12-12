@@ -1,0 +1,378 @@
+import type { Context } from 'hono'
+import type { PgQueryClient } from './pg.ts'
+import { z } from 'zod'
+import { sha256Hex } from '../mcp/oauth_utils.ts'
+import { CACHE_QUOTA_READ_UNAVAILABLE, CacheHelper } from './cache.ts'
+import { getClientIP } from './rate_limit.ts'
+import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
+
+export const DOC_FEEDBACK_KINDS = ['question', 'frustration', 'bug', 'suggestion'] as const
+export type DocFeedbackKind = typeof DOC_FEEDBACK_KINDS[number]
+
+export const DOC_FEEDBACK_SOURCES = ['mcp', 'cli'] as const
+export type DocFeedbackSource = typeof DOC_FEEDBACK_SOURCES[number]
+
+export const DOC_FEEDBACK_MAX_MESSAGE_LENGTH = 4000
+export const DOC_FEEDBACK_MAX_CONTEXT_LENGTH = 2000
+export const DOC_FEEDBACK_DEDUPE_WINDOW_SECONDS = 7 * 24 * 60 * 60
+
+const DOC_FEEDBACK_PAGE_HOST = 'capgo.app'
+
+const API_KEY_RATE_LIMIT = { max: 120, ttlSeconds: 60 * 60 }
+const IP_RATE_LIMIT = { max: 30, ttlSeconds: 60 * 60 }
+const RATE_LIMIT_IP_PATH = '/rate-limit/doc-feedback/ip'
+const RATE_LIMIT_KEY_PATH = '/rate-limit/doc-feedback/apikey'
+
+// Issued keys are `capgo_${crypto.randomUUID()}` (public/apikey/post.ts, apikey/put.ts, default_apikeys.ts).
+// Underscores end the match so MCP tool names such as capgo_submit_doc_feedback stay readable.
+const CAPGO_API_KEY = /\bcapgo_[a-z0-9-]{16,}/gi
+const UNKNOWN_IP_BUCKET = 'unknown'
+const QUOTA_CLEANUP_PROBABILITY = 0.01
+// Any bearer credential (opaque tokens too), not only three-segment JWTs.
+const BEARER_TOKEN = /\bBearer\s+[\w.~+/=-]+/gi
+const GENERIC_JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
+const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
+// Plain `password=x` / `token: x`, quoted JSON fields such as `"password": "x"` (escaped quotes
+// included), and env-style names such as AWS_SECRET_ACCESS_KEY or GITHUB_TOKEN.
+// Assignments are found in one left-to-right pass: a field name can only start where no word
+// character precedes it, so a long run such as 'token'.repeat(800) is scanned in linear time.
+// The field name is then checked for a secret keyword, instead of nesting repeated prefixes and
+// suffixes around the keyword (which backtracked catastrophically).
+const ASSIGNMENT_HEAD = /(?<![\w-])(["']?)([\w-]+)\1\s*[:=]\s*/g
+const SECRET_FIELD_NAME = /password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credential/i
+const ASSIGNMENT_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+/y
+// Only plain heading anchors are kept in the stored page URL.
+// Docs heading slugs are lowercase words joined by hyphens.
+const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
+const SECRET_SHAPED_URL_PART = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
+const VERSION_PATTERN = /^[\w.+-]{1,64}$/
+// PostgreSQL text and jsonb cannot store U+0000, so it is an input error rather than a 500.
+const hasNoNul = (value: string) => !value.includes(String.fromCharCode(0))
+// A stalled edge cache write must not eat the request budget; Postgres still enforces the quota.
+const RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS = 500
+
+export const docFeedbackInputSchema = z.object({
+  page: z.string().trim().min(1).max(2048),
+  kind: z.enum(DOC_FEEDBACK_KINDS),
+  message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH).refine(hasNoNul, 'must not contain NUL characters'),
+  context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).refine(hasNoNul, 'must not contain NUL characters').optional(),
+  orgId: z.string().uuid().optional(),
+  cliVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
+  sdkVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
+})
+
+export type DocFeedbackInput = z.infer<typeof docFeedbackInputSchema>
+
+export interface DocFeedbackSubmitIdentity {
+  userId: string | null
+  /** Only set after the caller's API key was checked for org.read on input.orgId. */
+  orgId: string | null
+  apikeyId: number | null
+}
+
+export interface DocFeedbackAck {
+  id: string
+  deduplicated: boolean
+  repeatCount: number
+}
+
+export function scrubDocFeedbackText(value: string): string {
+  return redactSecretAssignments(value
+    .replace(CAPGO_API_KEY, '[redacted-api-key]')
+    .replace(BEARER_TOKEN, 'Bearer [redacted-token]')
+    .replace(GENERIC_JWT, '[redacted-jwt]')
+    .replace(EMAIL_PATTERN, '[redacted-email]'))
+}
+
+/**
+ * End index (exclusive) of the JSON-like object or array starting at `start`, skipping brackets
+ * inside quoted strings. One linear pass. An unbalanced container runs to the end of the text,
+ * which redacts everything after the secret field rather than leaving part of it.
+ */
+function findContainerEnd(text: string, start: number): number {
+  let depth = 0
+  let quote: string | null = null
+  for (let i = start; i < text.length; i++) {
+    const char = text[i]
+    if (quote) {
+      if (char === '\\')
+        i++
+      else if (char === quote)
+        quote = null
+      continue
+    }
+    if (char === '"' || char === '\'') {
+      quote = char
+    }
+    else if (char === '{' || char === '[') {
+      depth++
+    }
+    else if (char === '}' || char === ']') {
+      depth--
+      if (depth === 0)
+        return i + 1
+    }
+  }
+  return text.length
+}
+
+function redactSecretAssignments(text: string): string {
+  let output = ''
+  let copiedUntil = 0
+  ASSIGNMENT_HEAD.lastIndex = 0
+  for (let head = ASSIGNMENT_HEAD.exec(text); head; head = ASSIGNMENT_HEAD.exec(text)) {
+    const [whole, quote, field] = head
+    // Non secret fields are skipped past their delimiter only, so a secret assignment nested
+    // in their value is still found.
+    if (!SECRET_FIELD_NAME.test(field))
+      continue
+    const valueStart = head.index + whole.length
+    let valueEnd: number
+    if (text[valueStart] === '{' || text[valueStart] === '[') {
+      // A secret field holding an object or array (`"credentials": {...}`) is redacted whole,
+      // so nothing nested inside it survives.
+      valueEnd = findContainerEnd(text, valueStart)
+    }
+    else {
+      ASSIGNMENT_VALUE.lastIndex = valueStart
+      const value = ASSIGNMENT_VALUE.exec(text)
+      if (!value)
+        continue
+      valueEnd = valueStart + value[0].length
+    }
+    output += `${text.slice(copiedUntil, head.index)}${quote}${field}${quote}: [redacted]`
+    copiedUntil = valueEnd
+    ASSIGNMENT_HEAD.lastIndex = copiedUntil
+  }
+  return output + text.slice(copiedUntil)
+}
+
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+export function normalizeDocFeedbackMessageForHash(message: string): string {
+  return collapseWhitespace(scrubDocFeedbackText(message)).toLowerCase()
+}
+
+export async function hashDocFeedbackMessage(message: string): Promise<string> {
+  return sha256Hex(normalizeDocFeedbackMessageForHash(message))
+}
+
+const REDACTED_PATH_SEGMENT = 'redacted'
+
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  }
+  catch {
+    return segment
+  }
+}
+
+function isSecretShapedPathSegment(segment: string): boolean {
+  if (!segment)
+    return false
+  const decoded = decodePathSegment(segment)
+  return [segment, decoded].some(value => SECRET_SHAPED_URL_PART.test(value) || scrubDocFeedbackText(value) !== value)
+}
+
+export function normalizeDocFeedbackPage(page: string): { pagePath: string, pageUrl: string } {
+  const trimmed = page.trim()
+  const isAbsolute = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+  const relativePath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  let parsed: URL
+  try {
+    parsed = isAbsolute ? new URL(trimmed) : new URL(relativePath, `https://${DOC_FEEDBACK_PAGE_HOST}`)
+  }
+  catch {
+    throw new Error('invalid_doc_page')
+  }
+  if (parsed.hostname !== DOC_FEEDBACK_PAGE_HOST && parsed.hostname !== `www.${DOC_FEEDBACK_PAGE_HOST}`)
+    throw new Error('invalid_doc_page_host')
+  let pathname = parsed.pathname.replace(/\/{2,}/g, '/')
+  if (pathname.length > 1 && pathname.endsWith('/'))
+    pathname = pathname.slice(0, -1)
+  if (pathname !== '/docs' && !pathname.startsWith('/docs/'))
+    throw new Error('invalid_doc_page_path')
+  // Path segments that look like a credential, an email or a token are replaced, so a key pasted
+  // into the page path (for example /docs/cli/capgo_<uuid>) never reaches page_path or page_url.
+  pathname = pathname.split('/').map(segment => isSecretShapedPathSegment(segment) ? REDACTED_PATH_SEGMENT : segment).join('/')
+  // The query string is dropped and only plain anchors are kept, so tokens or emails pasted
+  // into the page URL are never stored.
+  const hash = parsed.hash
+  const keepAnchor = hash.length <= 101 && SAFE_PAGE_ANCHOR.test(hash) && !SECRET_SHAPED_URL_PART.test(hash) && scrubDocFeedbackText(hash) === hash
+  const anchor = keepAnchor ? hash : ''
+  const pageUrl = `https://${DOC_FEEDBACK_PAGE_HOST}${pathname}${anchor}`
+  return { pagePath: pathname, pageUrl }
+}
+
+function buildContextPayload(input: DocFeedbackInput): Record<string, string> | null {
+  const parts: Record<string, string> = {}
+  if (input.context)
+    parts.agent_context = scrubDocFeedbackText(input.context)
+  if (input.cliVersion)
+    parts.cli_version = scrubDocFeedbackText(input.cliVersion)
+  if (input.sdkVersion)
+    parts.sdk_version = scrubDocFeedbackText(input.sdkVersion)
+  return Object.keys(parts).length ? parts : null
+}
+
+interface DocFeedbackRateWindow {
+  count: number
+  resetAt: number
+}
+
+/**
+ * Fixed-window counter: the window expiry is set by the first request and every later write
+ * keeps only the remaining TTL, so regular callers are not pushed into a rolling block.
+ * Requests over the limit are rejected without extending or rewriting the window.
+ */
+export async function bumpDocFeedbackRateLimit(
+  c: Context,
+  path: string,
+  keyParams: Record<string, string>,
+  limit: { max: number, ttlSeconds: number },
+  now = Date.now(),
+): Promise<boolean> {
+  const cache = new CacheHelper(c)
+  const cacheKey = cache.buildRequest(path, keyParams)
+  const existing = await cache.matchJsonForQuota<DocFeedbackRateWindow>(cacheKey)
+  if (existing === CACHE_QUOTA_READ_UNAVAILABLE)
+    return true
+  const active = existing && typeof existing.resetAt === 'number' && existing.resetAt > now ? existing : null
+  if (active && active.count >= limit.max)
+    return true
+  const resetAt = active?.resetAt ?? now + limit.ttlSeconds * 1000
+  const count = (active?.count ?? 0) + 1
+  const remainingSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
+  await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
+  return false
+}
+
+/** Thrown when the authoritative per-identity insert limit in Postgres is reached. */
+export const DOC_FEEDBACK_RATE_LIMITED = 'doc_feedback_rate_limited'
+
+async function clientIpHash(c: Context): Promise<string | null> {
+  const ip = getClientIP(c)
+  if (ip === 'unknown')
+    return null
+  return sha256Hex(`doc-feedback-ip:${ip}`)
+}
+
+export async function isDocFeedbackRateLimited(c: Context, identity: DocFeedbackSubmitIdentity): Promise<boolean> {
+  if (identity.apikeyId !== null) {
+    return bumpDocFeedbackRateLimit(c, RATE_LIMIT_KEY_PATH, { apikey_id: String(identity.apikeyId) }, API_KEY_RATE_LIMIT)
+  }
+  // Anonymous callers without a client IP share one bucket instead of skipping the limit.
+  const ipKey = await clientIpHash(c) ?? UNKNOWN_IP_BUCKET
+  return bumpDocFeedbackRateLimit(c, RATE_LIMIT_IP_PATH, { ip: ipKey }, IP_RATE_LIMIT)
+}
+
+/**
+ * Authoritative fixed-window quota in Postgres, counting every admitted submission
+ * (deduplicated ones included). The upsert takes a row lock per identity, so concurrent
+ * requests cannot share the last slot, and a cache outage cannot admit extra requests.
+ * The window starts with the first counted request and resets after ttlSeconds, like the
+ * cache counter. A rejected request rolls back with the transaction and is not counted.
+ */
+async function consumeDocFeedbackQuota(tx: PgQueryClient, identity: DocFeedbackSubmitIdentity, ipHash: string | null) {
+  const limit = identity.apikeyId !== null ? API_KEY_RATE_LIMIT : IP_RATE_LIMIT
+  const identityKey = identity.apikeyId !== null ? `apikey:${identity.apikeyId}` : `ip:${ipHash ?? UNKNOWN_IP_BUCKET}`
+  const quota = await tx.query<{ request_count: number | string }>(
+    `INSERT INTO "public"."agent_doc_feedback_quota" AS q ("identity_key", "window_started_at", "request_count")
+     VALUES ($1, now(), 1)
+     ON CONFLICT ("identity_key") DO UPDATE SET
+       "window_started_at" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN now() ELSE q."window_started_at" END,
+       "request_count" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN 1 ELSE q."request_count" + 1 END
+     RETURNING "request_count"`,
+    [identityKey, limit.ttlSeconds],
+  )
+  if (Number(quota.rows[0]?.request_count ?? 0) > limit.max)
+    throw new Error(DOC_FEEDBACK_RATE_LIMITED)
+  // Keep the quota table small: occasionally drop identities idle for more than a day.
+  // SKIP LOCKED leaves rows held by concurrent submissions alone, so two cleanups cannot wait on
+  // each other's quota rows and deadlock. Unlocked idle rows stay eligible.
+  if (Math.random() < QUOTA_CLEANUP_PROBABILITY) {
+    await tx.query(
+      `DELETE FROM "public"."agent_doc_feedback_quota"
+       WHERE "identity_key" IN (
+         SELECT "identity_key" FROM "public"."agent_doc_feedback_quota"
+         WHERE "window_started_at" < now() - interval '1 day'
+         LIMIT 1000
+         FOR UPDATE SKIP LOCKED
+       )`,
+    )
+  }
+}
+
+export async function submitAgentDocFeedback(
+  c: Context,
+  input: DocFeedbackInput,
+  identity: DocFeedbackSubmitIdentity,
+  source: DocFeedbackSource,
+): Promise<DocFeedbackAck> {
+  const { pagePath, pageUrl } = normalizeDocFeedbackPage(input.page)
+  const message = scrubDocFeedbackText(input.message)
+  if (!collapseWhitespace(message))
+    throw new Error('empty_message')
+  const messageHash = await hashDocFeedbackMessage(message)
+  const context = buildContextPayload(input)
+  const ipHash = await clientIpHash(c)
+
+  const pg = await getPgClient(c, false)
+  try {
+    return await withPgTransaction(pg, async (tx) => {
+      await consumeDocFeedbackQuota(tx, identity, ipHash)
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent_doc_feedback:${pagePath}:${messageHash}`])
+      const existing = await tx.query<{ id: string, repeat_count: number }>(
+        `SELECT "id", "repeat_count"
+         FROM "public"."agent_doc_feedback"
+         WHERE "page_path" = $1
+           AND "message_hash" = $2
+           AND "last_seen_at" > clock_timestamp() - make_interval(secs => $3)
+         ORDER BY "last_seen_at" DESC
+         LIMIT 1`,
+        [pagePath, messageHash, DOC_FEEDBACK_DEDUPE_WINDOW_SECONDS],
+      )
+      if (existing.rows[0]) {
+        const row = existing.rows[0]
+        const repeatCount = Number(row.repeat_count) + 1
+        await tx.query(
+          `UPDATE "public"."agent_doc_feedback"
+           SET "repeat_count" = $2, "last_seen_at" = GREATEST("last_seen_at", clock_timestamp())
+           WHERE "id" = $1`,
+          [row.id, repeatCount],
+        )
+        return { id: row.id, deduplicated: true, repeatCount }
+      }
+      const inserted = await tx.query<{ id: string }>(
+        `INSERT INTO "public"."agent_doc_feedback" (
+          "page_path", "page_url", "kind", "message", "message_hash", "context",
+          "user_id", "org_id", "apikey_id", "ip_hash", "source", "first_seen_at", "last_seen_at"
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp(), clock_timestamp())
+        RETURNING "id"`,
+        [
+          pagePath,
+          pageUrl,
+          input.kind,
+          message,
+          messageHash,
+          context ? JSON.stringify(context) : null,
+          identity.userId,
+          identity.orgId,
+          identity.apikeyId,
+          ipHash,
+          source,
+        ],
+      )
+      const id = inserted.rows[0]?.id
+      if (!id)
+        throw new Error('insert_failed')
+      return { id, deduplicated: false, repeatCount: 1 }
+    })
+  }
+  finally {
+    closeClient(c, pg)
+  }
+}

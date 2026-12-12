@@ -14,10 +14,11 @@ export function redactSensitiveUrl(url: string): string {
   return url.replace(SECRET_PATH_SEGMENT, '$1[redacted]')
 }
 
-const SECRET_BODY_ROUTE = /\/(?:build\/(?:credentials|code-sync|request)|private\/assistant)(?:[/?#]|$)/
+const SECRET_BODY_ROUTE = /\/(?:build\/(?:credentials|code-sync|request)|private\/(?:assistant|docs\/feedback))(?:[/?#]|$)/
 
 /**
- * Routes whose request body carries native build signing secrets or assistant conversations.
+ * Routes whose request body carries native build signing secrets, assistant conversations, or
+ * unscrubbed agent doc feedback.
  * Their bodies must never be copied into error reports, whatever the error.
  */
 export function isSecretBodyRoute(url: string): boolean {

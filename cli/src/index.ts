@@ -58,6 +58,7 @@ import { channelSelfUpgradeCommand } from './channel/self-upgrade'
 import { setChannel } from './channel/set'
 import { getConfigWriteTarget, resolveCapacitorConfigTargetPath, setConfigWriteTarget } from './config'
 import { generateDocs } from './docs'
+import { submitDocFeedbackCommand } from './docs/feedback'
 import { CLI_PROJECT_MODES } from './framework/mode'
 import { defaultStarRepo } from './github'
 import { starAllRepositoriesCommand, starRepositoryCommand } from './github-command'
@@ -2052,6 +2053,34 @@ Example: npx @capgo/cli@latest observe routes --json`)
       await observeCommand('routes', appId, options)
     }),
 )
+
+const docs = program.command('docs').description('Documentation utilities')
+
+docs
+  .command('feedback')
+  .description('Send doc feedback to Capgo (questions, frustrations, bugs, suggestions) while implementing against the docs.')
+  .requiredOption('--page <urlOrPath>', 'capgo.app docs page URL or /docs/... path')
+  .requiredOption('--message <text>', 'Technical note for the docs team (no secrets or customer data)')
+  .option('--kind <kind>', 'question | frustration | bug | suggestion', 'question')
+  .option('--context <text>', 'What you were trying to do, or which SDK/CLI surface was unclear')
+  .option('--org-id <uuid>', 'Organization id when the feedback is org-specific')
+  .option('--sdk-version <version>', 'Relevant Capacitor or plugin version')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <url>', optionDescriptions.apiHost)
+  .option('--json', 'Print the API response as JSON')
+  .action(async (options) => {
+    exit(await submitDocFeedbackCommand({
+      page: options.page,
+      message: options.message,
+      kind: options.kind,
+      context: options.context,
+      orgId: options.orgId,
+      sdkVersion: options.sdkVersion,
+      apikey: options.apikey,
+      apiHost: options.apiHost,
+      json: options.json,
+    }))
+  })
 
 program
   .command('generate-docs [filePath]')
