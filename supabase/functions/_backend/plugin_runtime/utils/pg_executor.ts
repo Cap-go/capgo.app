@@ -81,8 +81,7 @@ export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
         return result
       }
       catch (error) {
-        if (!failure)
-          failure = await rollback(connection)
+        failure ??= await rollback(connection)
         throw error
       }
       finally {

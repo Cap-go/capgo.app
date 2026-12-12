@@ -760,11 +760,8 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
   // terminal minutes alone: they never change plan fit, so they must not depend on it.
   const terminalTimeExceeded: boolean | null = exceededFlags ? false : await applyTerminalTimeOverage(c, org, orgId, pgDb)
 
-  if (is_good_plan) {
-    if (!creditOnly)
-      finalIsGoodPlan = true
+  if (is_good_plan)
     exceededFlags ??= createEmptyExceededFlags()
-  }
   if (exceededFlags && terminalTimeExceeded !== false)
     exceededFlags.terminal_time_exceeded = terminalTimeExceeded
 
