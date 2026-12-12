@@ -47,15 +47,15 @@ const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SECRET_SHAPED_URL_PART = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
 const VERSION_PATTERN = /^[\w.+-]{1,64}$/
 // PostgreSQL text and jsonb cannot store U+0000, so it is an input error rather than a 500.
-const NO_NUL = /^[^\0]*$/
+const hasNoNul = (value: string) => !value.includes(String.fromCharCode(0))
 // A stalled edge cache write must not eat the request budget; Postgres still enforces the quota.
 const RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS = 500
 
 export const docFeedbackInputSchema = z.object({
   page: z.string().trim().min(1).max(2048),
   kind: z.enum(DOC_FEEDBACK_KINDS),
-  message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH).regex(NO_NUL),
-  context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).regex(NO_NUL).optional(),
+  message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH).refine(hasNoNul, 'must not contain NUL characters'),
+  context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).refine(hasNoNul, 'must not contain NUL characters').optional(),
   orgId: z.string().uuid().optional(),
   cliVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
   sdkVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
