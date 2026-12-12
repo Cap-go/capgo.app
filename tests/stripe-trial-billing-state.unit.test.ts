@@ -125,3 +125,17 @@ it('keeps the selected product and schedule when another tab requests a differen
   expect(stripe.subscriptions.create).not.toHaveBeenCalled()
   expect(stripe.subscriptionSchedules.cancel).not.toHaveBeenCalled()
 })
+
+it('allows an explicit legacy Start Now switch without a quote and cancels the old renewal', async () => {
+  pendingEuroPlan()
+  stripe.prices.retrieve.mockImplementation(async (id: string) => ({
+    id, product: id === 'price_scheduled' ? 'prod_solo' : 'prod_maker', recurring: { interval: 'month' },
+    currency: 'usd', unit_amount: 1400, currency_options: { eur: { unit_amount: 1200 } },
+  }))
+  stripe.subscriptions.create.mockResolvedValue({ id: 'sub_maker', created: 1800000000, currency: 'usd' })
+  await startTrialPlanNow(c, ctx, 'org_example', {}, 'prod_maker', 'month')
+  expect(stripe.subscriptions.create).toHaveBeenCalledWith(expect.objectContaining({
+    currency: 'usd', items: [{ price: 'price_full', quantity: 1 }],
+  }), expect.anything())
+  expect(stripe.subscriptionSchedules.cancel).toHaveBeenCalledTimes(1)
+})

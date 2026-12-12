@@ -691,20 +691,22 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
-  it('repairs a provisioning removal delivered after activation without repeating confirmation', async () => {
+  it.each([false, true])('repairs trial tags after activation without repeating confirmation (replacement: %s)', async (replace) => {
     vi.clearAllMocks()
-    const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
+    const schedule = pendingSchedule(newStartUnix)
+    const { stripe } = fakeStripe([schedule])
+    let currentPlan = 'Solo'
     const activation = { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' }, purgeAfter: undefined as unknown }
     const deleted = vi.fn()
     adminRows.override = (sql, params) => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation, active_product: 'prod_solo' }]
+        return [{ activation, active_product: `prod_${currentPlan.toLowerCase()}` }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('FROM public.plans'))
-        return [{ row: { name: 'Solo' } }]
+        return [{ row: { name: currentPlan } }]
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
       if (sql.includes('SET activation = (activation -'))
@@ -714,24 +716,35 @@ describe('sync pending trial plan schedule with trial end', () => {
       return []
     }
     const tags = new Set<string>()
-    const apply = async (_c: unknown, updates: { segments: string[] }[]) => {
+    const apply = async (_c: unknown, updates: { segments: string[], deleteSegments: string[] }[]) => {
+      updates[0]!.deleteSegments.forEach(tag => tags.delete(tag))
       updates[0]!.segments.forEach(tag => tags.add(tag))
       return true
     }
     effects.tags.mockImplementationOnce(apply).mockResolvedValueOnce(false).mockImplementationOnce(apply)
     const pending = Promise.withResolvers<void>()
-    const provisioning = pending.promise.then(() => tags.clear())
+    const provisioning = pending.promise.then(() => {
+      if (!replace)
+        tags.clear()
+    })
     const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
     expect(await sync()).toBe('unchanged')
     expect(tags.has('trial-card-on-file')).toBe(true)
     pending.resolve()
     await provisioning
-    expect(tags.size).toBe(0)
+    if (replace) {
+      currentPlan = 'Maker'
+      schedule.id = 'sched_replacement'
+      expect(tags.has('trial-plan:Solo')).toBe(true)
+    }
+    else {
+      expect(tags.size).toBe(0)
+    }
     await vi.advanceTimersByTimeAsync(90_001)
     expect(await sync()).toBe('failed')
     expect(deleted).not.toHaveBeenCalled()
     expect(await sync()).toBe('unchanged')
-    expect(tags).toEqual(new Set(['trial', 'trial-plan:Solo', 'trial-card-on-file']))
+    expect(tags).toEqual(new Set(['trial', `trial-plan:${currentPlan}`, 'trial-card-on-file']))
     expect(effects.event).toHaveBeenCalledOnce()
     expect(deleted).toHaveBeenCalledOnce()
   })
@@ -1041,7 +1054,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(effects.plan).toHaveBeenCalledTimes(2)
     expect(effects.onPrem).toHaveBeenCalledTimes(2)
     expect(effects.event).not.toHaveBeenCalled()
-    expect(effects.tags).toHaveBeenCalledWith(context, [{ email: 'org@example.com', segments: ['trial', 'trial-plan:Solo'], deleteSegments: [] }], expect.any(AbortSignal))
+    expect(effects.tags).toHaveBeenCalledWith(context, [{ email: 'org@example.com', segments: ['trial', 'trial-plan:Solo'], deleteSegments: ['trial-plan:Maker'] }], expect.any(AbortSignal))
     expect(acknowledged).toHaveBeenCalledOnce()
   })
 

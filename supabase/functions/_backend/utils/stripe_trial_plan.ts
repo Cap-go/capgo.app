@@ -720,12 +720,13 @@ async function withTrialProviderDeadline<T>(run: (signal: AbortSignal) => Promis
   }
 }
 
-async function restoreActiveTrialTags(c: Context, emails: string[], productId: string, scheduled = false) {
+async function restoreActiveTrialTags(c: Context, emails: string[], productId: string, originalPlan: string, scheduled: boolean) {
   const { data: plan, error } = await findPlanByProductId(c, productId)
   if (error)
     throw error
   const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : []), ...(scheduled ? [TRIAL_CARD_BENTO_TAG] : [])]
-  const synced = await withTrialProviderDeadline(signal => syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] })), signal))
+  const deleteSegments = plan?.name && originalPlan && plan.name !== originalPlan ? [`trial-plan:${originalPlan}`] : []
+  const synced = await withTrialProviderDeadline(signal => syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments })), signal))
   if (synced === false)
     throw new Error('Trial subscriber tag sync failed')
 }
@@ -848,7 +849,7 @@ async function finalizeTrial(c: Context, stripe: Stripe, customerId: string, act
       if (!purgeAfter && remaining?.id === scheduleId)
         await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: end.toISOString() }, { customerId, activation, emails, stripe, schedule: remaining })
       else if (current.active_product)
-        await restoreActiveTrialTags(c, emails, current.active_product, !!purgeAfter && !!remaining)
+        await restoreActiveTrialTags(c, emails, current.active_product, summary.planName, !!purgeAfter && !!remaining)
     }
     // A signup job can start removing stale tags before activation and
     // finish after the first tag write. The delayed pass repairs current
@@ -1309,13 +1310,16 @@ interface StartNowQuote {
 
 // Billing displays the pending phase, which can have a different currency or
 // regional price from a fresh quote. Read it again under both billing locks.
-async function startNowPrice(c: Context, ctx: InAppBillingContext, state: TrialState, quote?: StartNowQuote) {
+async function startNowPrice(c: Context, ctx: InAppBillingContext, state: TrialState, explicitProduct: boolean, quote?: StartNowQuote) {
   const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
   const schedule = await confirmedSchedule(c, ctx)
-  const price = schedule ? await pendingSchedulePrice(ctx, schedule) : await priceInCurrency(ctx, state.priceId, state.currency)
+  const scheduled = schedule ? await pendingSchedulePrice(ctx, schedule) : null
+  // Legacy clients can explicitly switch plans without submitting a quote.
+  const override = !quote && explicitProduct && scheduled && !matchesTrialPlan(scheduled, state)
+  const price = schedule && !override ? scheduled : await priceInCurrency(ctx, state.priceId, state.currency)
   if (!price || (schedule && !matchesTrialPlan(price, state)))
     throw simpleError('trial_plan_unavailable', 'Review the latest trial plan before starting it')
-  const currency = billing.currency ?? (schedule ? price.currency : 'usd')
+  const currency = billing.currency ?? (schedule && !override ? price.currency : 'usd')
   if (currency !== price.currency)
     throw simpleError('billing_currency_quote_changed', 'Your billing currency changed. Review the plan and try again.')
   if (quote && (quote.currency !== price.currency || quote.amount !== price.unit_amount))
@@ -1356,7 +1360,7 @@ export async function startTrialPlanNow(
     throw simpleError('missing_payment_method', 'Add a card before starting the plan')
 
   const { subscription, reused } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const confirmed = await startNowPrice(c, ctx, state, quote)
+    const confirmed = await startNowPrice(c, ctx, state, !!productId, quote)
     state.priceId = confirmed.id
     state.currency = confirmed.currency
     await assertHeld()
