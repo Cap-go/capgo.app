@@ -23,6 +23,9 @@ npm install @capgo/capacitor-notifications@9 @capgo/capacitor-updater@9
 
 # Capacitor 8 (8.4.2 or newer)
 npm install @capgo/capacitor-notifications@8 @capgo/capacitor-updater@8
+
+# Capacitor 7
+npm install @capgo/capacitor-notifications@7 @capgo/capacitor-updater@7
 ```
 
 Then sync the native projects:
@@ -83,7 +86,7 @@ Mint `identityProof` from your backend with `POST /notifications/recipients/proo
 
 ## Silent Update Checks
 
-When Capgo sends a silent notification with `capgoAction=update_check`, the native plugin calls the native update pipeline of `@capgo/capacitor-updater` (`triggerUpdateCheck`, updater 8.52 or newer). No JavaScript runs: the update works while the WebView is suspended or a preview bundle is loaded. The updater downloads the bundle for the device's own channel and installs it with its own `autoUpdate` / `directUpdate` policy. The outcome is added to the payload as `capgoNativeUpdateCheck` (`queued`, `already_running`, `unavailable`, `preview_session`, `failed`).
+When Capgo sends a silent notification with `capgoAction=update_check`, the native plugin calls the native update pipeline of `@capgo/capacitor-updater` (`triggerUpdateCheck`, updater 8.52 or newer, or 7.53 or newer on Capacitor 7). No JavaScript runs: the update works while the WebView is suspended or a preview bundle is loaded. The updater downloads the bundle for the device's own channel and installs it with its own `autoUpdate` / `directUpdate` policy. The outcome is added to the payload as `capgoNativeUpdateCheck` (`queued`, `already_running`, `unavailable`, `preview_session`, `failed`).
 
 With an older updater the native call reports `unsupported` and the JavaScript layer falls back to `getLatest` + `download` + `next`/`set`.
 
@@ -94,4 +97,6 @@ Limits:
 
 ## Versioning
 
-The major version follows the Capacitor major it targets: `9.x.y` supports Capacitor 9 (`8.x.y` supports Capacitor 8).
+The major version follows the Capacitor major it targets: `9.x.y` supports Capacitor 9 (`8.x.y` supports Capacitor 8, `7.x.y` supports Capacitor 7).
+
+Capacitor 7 releases use the npm tag `lts-v7`. They come from the `notifications-v7` branch, which receives the plugin changes of each release of the current major. The minor and patch numbers normally match: `9.2.0` is also published as `7.2.0`. When that version is not newer than the last Capacitor 7 release, the next patch is used instead. A release that does not change the plugin code or README is not published for Capacitor 7.
