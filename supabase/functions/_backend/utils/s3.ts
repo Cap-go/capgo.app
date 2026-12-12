@@ -459,9 +459,16 @@ async function getSignedUrl(c: Context, fileId: string, expirySeconds: number) {
   return url
 }
 
-function parseObjectSizeFromHeaders(contentRange: string | null, contentLength: string | null): number {
+function parseObjectSizeFromHeaders(status: number, contentRange: string | null, contentLength: string | null): number {
   // The fallback requests exactly byte zero. A partial length or a numeric
   // prefix in a malformed header cannot establish the object's billable size.
+  if (status === 206) {
+    if (!contentRange || (contentLength !== null && !/^0*1$/.test(contentLength)))
+      return 0
+  }
+  else if (status !== 200 || contentRange !== null) {
+    return 0
+  }
   const raw = contentRange === null ? contentLength : /^bytes 0-0\/(\d+)$/i.exec(contentRange)?.[1]
   if (!raw || !/^\d+$/.test(raw))
     return 0
@@ -578,11 +585,7 @@ async function getSizeFromRangeFallback(
       return diagnostic
     }
 
-    const size = res.status === 206 && contentRange
-      ? parseObjectSizeFromHeaders(contentRange, null)
-      : res.status === 200
-        ? parseObjectSizeFromHeaders(null, contentLength)
-        : 0
+    const size = parseObjectSizeFromHeaders(res.status, contentRange, contentLength)
     await res.body?.cancel()
 
     const header = res.headers.get('last-modified')
