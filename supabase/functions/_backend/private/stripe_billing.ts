@@ -126,7 +126,11 @@ async function authorizedCustomerId(c: AppContext, orgId: string | undefined, pe
 
 async function resolveBillingContext(c: AppContext, orgId: string | undefined, permission: Permission) {
   const existing = await authorizedCustomerId(c, orgId, permission)
-  const customerId = await ensureOrgStripeCustomerId(c, orgId!, existing)
+  return provisionBillingContext(c, orgId!, existing)
+}
+
+async function provisionBillingContext(c: AppContext, orgId: string, existing: string) {
+  const customerId = await ensureOrgStripeCustomerId(c, orgId, existing)
   if (!customerId)
     throw quickError(503, 'customer_provisioning', 'Billing account setup is still in progress. Please try again in a moment.', { retryAfterSeconds: 5 })
 
@@ -224,8 +228,9 @@ function optionalString(value: unknown) {
 
 app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
-  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const existing = await authorizedCustomerId(c, body?.orgId, 'org.update_billing')
   const interval = parseTrialPlanInterval(body.interval)
+  const ctx = await provisionBillingContext(c, body.orgId!, existing)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   const plan = await scheduleTrialPlan(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
@@ -237,27 +242,30 @@ app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
 
 app.post('/trial-plan/start-with-card', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
-  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const existing = await authorizedCustomerId(c, body?.orgId, 'org.update_billing')
   const interval = parseTrialPlanInterval(body.interval) ?? 'month'
   if (typeof body.amount !== 'number' || !Number.isSafeInteger(body.amount) || body.amount <= 0)
     throw simpleError('invalid_trial_price', 'Confirm the trial plan price')
+  const currency = trialCurrency(body.currency)
+  const ctx = await provisionBillingContext(c, body.orgId!, existing)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialWithCard(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId), interval, { currency: trialCurrency(body.currency), amount: body.amount, standardPrice: body.standardPrice === true }))
+  }, optionalString(body.productId), interval, { currency, amount: body.amount, standardPrice: body.standardPrice === true }))
 })
 
 // Start the trial plan today and charge the saved card instead of waiting for the trial end.
 app.post('/trial-plan/start-now', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
-  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const existing = await authorizedCustomerId(c, body?.orgId, 'org.update_billing')
   const interval = parseTrialPlanInterval(body.interval)
   const hasQuote = body.amount !== undefined || body.currency !== undefined
   if (hasQuote && (typeof body.amount !== 'number' || !Number.isSafeInteger(body.amount) || body.amount <= 0))
     throw simpleError('invalid_trial_price', 'Confirm the plan price')
   const quote = typeof body.amount === 'number' ? { currency: trialCurrency(body.currency), amount: body.amount } : undefined
+  const ctx = await provisionBillingContext(c, body.orgId!, existing)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialPlanNow(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),

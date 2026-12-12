@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
+  scheduleAffonsoSignup: vi.fn(),
+  startTrialPlanNow: vi.fn(),
   closeClient: vi.fn(),
   ensureOrgStripeCustomerId: vi.fn(),
   getBillingAccountForCustomer: vi.fn(),
@@ -69,7 +71,11 @@ vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({
   listInvoices: mocks.listInvoices,
 }))
 
+vi.mock('../supabase/functions/_backend/utils/affonso.ts', () => ({ scheduleAffonsoSignup: mocks.scheduleAffonsoSignup }))
+
 vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
+  parseTrialPlanInterval: vi.fn(),
+  startTrialPlanNow: mocks.startTrialPlanNow,
   isOrgRequiringCardForTrial: vi.fn(async () => true),
   getTrialPlanSummary: mocks.getTrialPlanSummary,
 }))
@@ -167,6 +173,33 @@ describe('pending_ customer_id handling across private billing routes', () => {
     expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
     expect(mocks.getSavedCards).not.toHaveBeenCalled()
     expect(mocks.getTrialPlanSummary).not.toHaveBeenCalled()
+  })
+
+  it.each(['start-with-card', 'start-now'])('validates %s quotes before provisioning or attribution', async (action) => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+    const request = (currency: string, amount: number) => stripeBillingApp.request(`http://localhost/trial-plan/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID, currency, amount, affonsoReferral: 'example' }),
+    })
+    expect(await (await request('invalid', 1000)).json()).toMatchObject({ error: 'invalid_currency' })
+    expect(await (await request('usd', -1)).json()).toMatchObject({ error: 'invalid_trial_price' })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.getInAppBillingContext).not.toHaveBeenCalled()
+    expect(mocks.scheduleAffonsoSignup).not.toHaveBeenCalled()
+  })
+
+  it('preserves the legacy start-now request without a quote', async () => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+    mocks.startTrialPlanNow.mockResolvedValue({ status: 'ok' })
+    const response = await stripeBillingApp.request('http://localhost/trial-plan/start-now', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID }),
+    })
+    expect(response.status).toBe(200)
+    expect(mocks.startTrialPlanNow).toHaveBeenCalledOnce()
+    expect(mocks.startTrialPlanNow.mock.calls[0]![6]).toBeUndefined()
   })
 
   it('lets billing readers check eligibility without exposing cards or authorizing activation', async () => {
