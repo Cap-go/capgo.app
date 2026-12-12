@@ -83,7 +83,7 @@ const directTls: Transport = {
 }
 
 function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | 'host' | 'port' | 'user' | 'password'> & { params?: URLSearchParams } {
-  if (!connectionString?.includes('?'))
+  if (!connectionString || (!connectionString.includes('?') && !/%2f|:\/\/\//i.test(connectionString) && !process.env.PGHOST?.startsWith('/')))
     return { url: connectionString, params: undefined }
   if (!URL.canParse(connectionString))
     throw new Error('Invalid PostgreSQL connection URL')
@@ -95,8 +95,8 @@ function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | '
   const password = params.get('password')
   params.delete('user')
   params.delete('password')
-  const host = params.get('host')
-  const port = params.get('port')
+  const host = params.get('host') || (url.hostname && decodeURIComponent(url.hostname).replace(/^\[|\]$/g, ''))
+  const port = params.get('port') || url.port
   if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535))
     throw new Error('Invalid PostgreSQL port')
   return {
@@ -109,12 +109,30 @@ function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | '
   }
 }
 
+// The standalone driver has no lockTimeout field. Send URL timeouts as
+// startup options so PostgreSQL also preserves durations such as 500ms.
+function startupOptions(params: URLSearchParams | undefined, options?: string) {
+  const base = params?.get('options') ?? options ?? process.env.PGOPTIONS
+  if (!params)
+    return base
+  const values = base ? [base] : []
+  for (const key of ['statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout']) {
+    const value = params.get(key)
+    if (value === null)
+      continue
+    if (!/^\d+(?:\.\d+)?(?:us|ms|s|min|h|d)?$/.test(value))
+      throw new Error(`Invalid PostgreSQL ${key}`)
+    values.push(`-c ${key}=${value}`)
+  }
+  return values.join(' ') || undefined
+}
+
 export function postgresConnectionSettings(config: ClientConfig): ConnectConfig {
-  const { connectionString, application_name, connectionTimeoutMillis, statement_timeout, ...rest } = config
+  const { connectionString, application_name, connectionTimeoutMillis, statement_timeout, options, ...rest } = config
   const { params, ...urlConfig } = connectionUrl(connectionString)
-  const host = urlConfig.host ?? config.host ?? (connectionString ? undefined : process.env.PGHOST)
+  const host = urlConfig.host ?? config.host ?? process.env.PGHOST
   const socketDir = host?.startsWith('/') ? host : undefined
-  const port = urlConfig.port ?? config.port ?? (socketDir && connectionString ? Number(new URL(connectionString).port) || undefined : undefined)
+  const port = urlConfig.port ?? config.port
   const ssl = postgresTls(config.ssl, params)
   const negotiation = params?.get('sslnegotiation') ?? process.env.PGSSLNEGOTIATION
   if (negotiation && negotiation !== 'postgres' && negotiation !== 'direct')
@@ -122,9 +140,10 @@ export function postgresConnectionSettings(config: ClientConfig): ConnectConfig 
   if (negotiation === 'direct' && (!ssl || ssl === 'disable'))
     throw new Error('Direct PostgreSQL negotiation requires TLS')
   return {
-    applicationName: application_name,
+    applicationName: params?.get('application_name') ?? application_name ?? process.env.PGAPPNAME,
+    options: startupOptions(params, options),
     connectTimeout: connectionTimeoutMillis,
-    statementTimeout: statement_timeout,
+    statementTimeout: params?.has('statement_timeout') ? undefined : statement_timeout,
     int8: 'string',
     temporal: 'date',
     // Hyperdrive multiplexes sessions. Never depend on named plans or replay

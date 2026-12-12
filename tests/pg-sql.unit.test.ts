@@ -100,7 +100,8 @@ describe('PostgreSQL connection URL compatibility', () => {
     }
   })
 
-  it.skipIf(process.platform === 'win32')('sends startup packets to a PostgreSQL Unix socket', async () => {
+  it.skipIf(process.platform === 'win32').each(['query', 'authority', 'environment'])('uses a PostgreSQL Unix socket from the %s', async (source) => {
+    const { vi } = await import('vitest')
     const { Client, Pool } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     const dir = mkdtempSync(join(tmpdir(), 'pg-socket-'))
     const packets: string[] = []
@@ -113,7 +114,16 @@ describe('PostgreSQL connection URL compatibility', () => {
     try {
       server.listen(join(dir, '.s.PGSQL.5444'))
       await once(server, 'listening')
-      const connectionString = `postgres:///db?user=fixture&host=${encodeURIComponent(dir)}&port=5444&ssl=0`
+      const encoded = encodeURIComponent(dir)
+      const urls = {
+        query: `postgres:///db?user=fixture&host=${encoded}&port=5444&ssl=0`,
+        authority: `postgres://fixture@${encoded}:5444/db`,
+        environment: 'postgres:///db',
+      }
+      vi.stubEnv('PGHOST', source === 'environment' ? dir : '127.0.0.1')
+      vi.stubEnv('PGPORT', source === 'environment' ? '5444' : '5446')
+      vi.stubEnv('PGSSLMODE', 'disable')
+      const connectionString = urls[source as keyof typeof urls]
       for (const Driver of [Client, Pool]) {
         const client = new Driver({ connectionString, connectionTimeoutMillis: 1000 })
         try {
@@ -127,7 +137,23 @@ describe('PostgreSQL connection URL compatibility', () => {
     }
     finally {
       server.close()
+      vi.unstubAllEnvs()
       rmdirSync(dir)
+    }
+  })
+
+  it('retains startup options and validates timeout values before composition', async () => {
+    const { vi } = await import('vitest')
+    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    vi.stubEnv('PGOPTIONS', '-c search_path=public')
+    try {
+      const connectionString = 'postgres:///db?statement_timeout=2s&lock_timeout=300&idle_in_transaction_session_timeout=400ms'
+      expect(postgresConnectionSettings({ connectionString }).options).toBe('-c search_path=public -c statement_timeout=2s -c lock_timeout=300 -c idle_in_transaction_session_timeout=400ms')
+      expect(postgresConnectionSettings({ connectionString: connectionString + '&options=-c%20timezone=UTC' }).options).toMatch(/^-c timezone=UTC /)
+      expect(() => postgresConnectionSettings({ connectionString: 'postgres:///db?lock_timeout=2%20-c%20timezone=UTC' })).toThrow('Invalid PostgreSQL lock_timeout')
+    }
+    finally {
+      vi.unstubAllEnvs()
     }
   })
 
