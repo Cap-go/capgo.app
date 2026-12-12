@@ -11,8 +11,8 @@ console → API relay /private/console/auth/* → GOTRUE service binding
         → Postgres (auth_cf, as gotrue_cf)
 ```
 
-- Worker: `cloudflare_workers/gotrue/` (Dockerfile, `index.ts`, `wrangler.jsonc`).
-- Non-secret settings: `vars` in `cloudflare_workers/gotrue/wrangler.jsonc`, mirroring the hosted Auth config.
+- Worker: `cloudflare_workers/gotrue/` (Dockerfile, `index.ts`, `cloudflare.config.ts`).
+- Non-secret settings: the string values of `env` in `cloudflare_workers/gotrue/cloudflare.config.ts`, mirroring the hosted Auth config.
 - Relay: `supabase/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue when the `GOTRUE` binding exists, otherwise to hosted Supabase (unchanged).
 - Grants: `supabase/migrations/20261113163729_gotrue_cf_auth_hooks.sql` lets `gotrue_cf` call the two Postgres auth hooks.
 
@@ -29,7 +29,7 @@ a passkey sign-in counts as password **and** 2FA. Passkeys need user verificatio
 locally a passkey sign-in stays `aal1`.
 
 The `Dockerfile` builds the fork from source at `GOTRUE_COMMIT` and reports
-`GOTRUE_VERSION` (for example `v2.199.0-capgo.1`) in `health`. `wrangler deploy`
+`GOTRUE_VERSION` (for example `v2.199.0-capgo.1`) in `health`. The deploy
 pushes the image to Cloudflare's registry, so there is no other registry.
 
 To bump GoTrue: in the fork, branch `capgo/<new version>` from the upstream tag,
@@ -102,13 +102,13 @@ Needs Docker and a running local Supabase (`bun run supabase:start`).
    GOTRUE_WEBAUTHN_RP_ID=localhost
    GOTRUE_WEBAUTHN_RP_ORIGINS=http://localhost:5173
    ```
-3. `cd cloudflare_workers/gotrue && bunx wrangler dev --port 8790`
-4. `cd cloudflare_workers/api && bunx wrangler dev --env=local_gotrue --local --port 8787`
+3. `bun scripts/cloudflare.ts dev gotrue prod --local --port=8790`
+4. `bun scripts/cloudflare.ts dev api local_gotrue --local --port=8787`
 5. Call `http://localhost:8787/private/console/auth/health`.
 
 The first request starts the container, which runs GoTrue's migrations into `auth_cf`.
-A container keeps its environment until it restarts: after changing `vars` or
-`.dev.vars`, restart `wrangler dev` and remove the old `workerd-capgo_gotrue-prod-*` containers.
+A container keeps its environment until it restarts: after changing `env` or
+`.dev.vars`, restart `dev` and remove the old `workerd-capgo_gotrue-prod-*` containers.
 
 ### Flows checked locally (2026-11-11)
 
@@ -127,7 +127,7 @@ The CI token needs Containers write and Cloudchamber write permissions.
 
 1. Change the `gotrue_cf` password (see above), then fill and push `internal/cloudflare_gotrue_auth/.env.prod`.
 2. Run the API locally against the deployed Worker (needs `wrangler login` with Workers rights):
-   `cd cloudflare_workers/api && bunx wrangler dev --env=local_gotrue --port 8787` (no `--local`).
+   `bun scripts/cloudflare.ts dev api local_gotrue --port=8787` (no `--local`).
 3. Run the console with auth on the local relay and data on the production API:
    `VITE_AUTH_API_HOST=http://localhost:8787 bun serve:prod-no-cors`
 4. Check `health` (starts the container, migrates `auth_cf`, proves `verify-full` through the pooler),

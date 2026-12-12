@@ -34,11 +34,11 @@ docker run -d --name workers --network <stack network> -v capgo-workers:/data \
 
 ## How it works
 
-- **Build time.** `scripts/selfhost/workers-plan.ts` bundles `env.selfhost` of
-  `cloudflare_workers/{api,plugin,files}/wrangler.jsonc` the way the deploy does
-  (`wrangler deploy --dry-run --outdir`), builds the R2 S3 shim (`selfhost/r2-shim`), and
+- **Build time.** `scripts/selfhost/workers-plan.ts` bundles the `selfhost` mode of
+  `cloudflare_workers/{api,plugin,files}/cloudflare.config.ts` the way the deploy does
+  (`scripts/cloudflare.ts`), builds the R2 S3 shim (`selfhost/r2-shim`), and
   writes `plan.json`: every module and binding of the three Workers. It refuses Cloud-only
-  bindings in `env.selfhost` (AI, Analytics Engine, Hyperdrive, D1, `send_email`, routes).
+  bindings in that mode (AI, Analytics Engine, Hyperdrive, D1, `send_email`, routes).
   `selfhost/capgo-workers/render-config.ts` then writes the workerd config template. The final
   image holds only Debian slim, workerd, the bundles and the template: no Node, no bun.
 - **Start.** `selfhost/capgo-workers/entrypoint.sh` (plain `sh`) checks the required variables,

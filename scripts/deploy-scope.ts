@@ -18,6 +18,7 @@ const deployTargets = ['supabase', 'api', 'translation', 'files', 'plugins', 'go
 const deployTargetSchema = z.enum(deployTargets)
 
 const workerDependencyMatchers = [
+  /^cloudflare_workers\/shared\//,
   /^package\.json$/,
   /^\.npmrc$/,
   /^bunfig\.toml$/,

@@ -10,11 +10,13 @@
 !cloudflare_workers/
 !supabase/functions/
 !messages/
-!scripts/generate-plugin-route-hosts.ts
+!scripts/cloudflare.ts
+!scripts/lib/cloudflare-config.ts
 !scripts/selfhost/
 !selfhost/r2-shim/src/
 !selfhost/capgo-workers/render-config.ts
 !selfhost/capgo-workers/entrypoint.sh
 **/node_modules
 **/.env*
+**/.cloudflare
 **/*.test.ts

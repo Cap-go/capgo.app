@@ -1,12 +1,10 @@
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QueueConsumer, QueueMessage } from '../cloudflare_workers/api/index.ts'
 import { createQueueMessage, MESSAGE_BACKGROUND_TIMEOUT_MS, MESSAGE_RESET_REASON, messageDurableObjectDispatcher } from '../cloudflare_workers/api/queue_do.ts'
 import { cloudlogErr } from '../supabase/functions/_backend/utils/logging.ts'
 import { backgroundTask } from '../supabase/functions/_backend/utils/utils.ts'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
+import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
 
 // Run backgroundTask as on Cloudflare: work goes to executionCtx.waitUntil.
 vi.mock('hono/adapter', async importOriginal => ({
@@ -18,8 +16,6 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal 
   ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>()),
   cloudlogErr: vi.fn(),
 }))
-
-const API_CONFIG = fileURLToPath(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url))
 
 afterEach(() => {
   vi.useRealTimers()
@@ -199,29 +195,25 @@ describe('QueueConsumer', () => {
   })
 })
 
-interface ApiConfig {
-  migrations: { tag: string, new_sqlite_classes?: string[] }[]
-  env: Record<string, { durable_objects?: { bindings: { name: string, class_name: string }[] }, vars?: Record<string, string> }>
-}
-
-describe('queue Durable Object wrangler config', () => {
-  const config = parseJsonc(readFileSync(API_CONFIG, 'utf8')) as ApiConfig
-
-  it('adds both classes in their own migration', () => {
-    expect(config.migrations.at(-1)).toEqual({ tag: 'queue-do-v1', new_sqlite_classes: ['QueueConsumer', 'QueueMessage'] })
-  })
-
-  it('binds them in every env that runs the queue dispatcher', () => {
-    const envs = Object.entries(config.env).filter(([, env]) => env.durable_objects?.bindings.some(binding => binding.name === 'QUEUE_DISPATCHER'))
-    expect(envs.map(([name]) => name).sort()).toEqual(['alpha', 'local', 'preprod', 'prod', 'selfhost'])
-    for (const [, env] of envs) {
-      expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_CONSUMER', class_name: 'QueueConsumer' })
-      expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_MESSAGE', class_name: 'QueueMessage' })
+describe('queue Durable Object config', () => {
+  it('stores every class in SQLite, in every mode', async () => {
+    for (const [mode, config] of Object.entries(await readWorkerConfigs('api'))) {
+      expect(config.exports, mode).toEqual(Object.fromEntries(['ConsoleEvents', 'QueueDispatcher', 'QueueConsumer', 'QueueMessage']
+        .map(className => [className, { type: 'durable-object', storage: 'sqlite' }])))
     }
   })
 
-  it('lets only prod and local route to them: alpha shares the prod database, so it claims prod wakeups', () => {
-    const routing = Object.entries(config.env).filter(([, env]) => env.vars?.QUEUE_DO_ROUTING !== undefined)
-    expect(routing.map(([name, env]) => [name, env.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['local', 'on'], ['prod', 'on']])
+  it('binds them in every mode that runs the queue dispatcher', async () => {
+    const modes = Object.entries(await readWorkerConfigs('api')).filter(([, config]) => config.durable_objects?.bindings?.some(binding => binding.name === 'QUEUE_DISPATCHER'))
+    expect(modes.map(([name]) => name).sort()).toEqual(['alpha', 'local', 'preprod', 'prod', 'selfhost'])
+    for (const [, { name: script_name, durable_objects }] of modes) {
+      expect(durable_objects?.bindings).toContainEqual({ name: 'QUEUE_CONSUMER', class_name: 'QueueConsumer', script_name })
+      expect(durable_objects?.bindings).toContainEqual({ name: 'QUEUE_MESSAGE', class_name: 'QueueMessage', script_name })
+    }
+  })
+
+  it('lets only prod and local route to them: alpha shares the prod database, so it claims prod wakeups', async () => {
+    const routing = Object.entries(await readWorkerConfigs('api')).filter(([, config]) => config.vars?.QUEUE_DO_ROUTING !== undefined)
+    expect(routing.map(([name, config]) => [name, config.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['local', 'on'], ['prod', 'on']])
   })
 })

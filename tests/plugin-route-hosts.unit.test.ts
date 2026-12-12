@@ -1,20 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { collectPluginRouteHosts, FILES_WRANGLER_PATH, GENERATED_PATH, parseJsonc, renderGenerated, WRANGLER_PATH } from '../scripts/generate-plugin-route-hosts.ts'
+import { collectPluginRouteHosts, GENERATED_PATH, renderGenerated } from '../scripts/generate-plugin-route-hosts.ts'
+import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
 import { isPluginZone } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 
 describe('plugin route hosts', () => {
-  it('is generated from the current plugin wrangler routes (run bun run generate:plugin-route-hosts)', () => {
-    const config = parseJsonc(readFileSync(WRANGLER_PATH, 'utf8'))
-    const filesConfig = parseJsonc(readFileSync(FILES_WRANGLER_PATH, 'utf8'))
-    expect(readFileSync(GENERATED_PATH, 'utf8')).toBe(renderGenerated(config, filesConfig))
+  it('is generated from the current plugin routes (run bun run generate:plugin-route-hosts)', async () => {
+    expect(readFileSync(GENERATED_PATH, 'utf8')).toBe(renderGenerated(await readWorkerConfigs('plugin'), await readWorkerConfigs('files')))
   })
 
-  it('parses jsonc comments and trailing commas without touching strings', () => {
-    expect(parseJsonc('{\n  // comment\n  "a": "x//y", /* block */ "b": [1, 2,],\n}')).toEqual({ a: 'x//y', b: [1, 2] })
-    // Commas inside strings are values, not trailing commas.
-    expect(parseJsonc('{"value": "a, }", "list": ["b, ]",],}')).toEqual({ value: 'a, }', list: ['b, ]'] })
-    expect(collectPluginRouteHosts({ env: { prod: { routes: [{ pattern: 'api.example.com/updates*', zone_name: 'example.com' }, { pattern: 'plugin.example.net' }] } } }))
+  it('collects the hosts and the zones of every mode', () => {
+    expect(collectPluginRouteHosts({ prod: { routes: [{ pattern: 'api.example.com/updates*', zone_name: 'example.com' }, { pattern: 'plugin.example.net', custom_domain: true }] }, local: {} }))
       .toEqual({ hosts: ['api.example.com', 'plugin.example.net'], zoneNames: ['example.com'] })
   })
 

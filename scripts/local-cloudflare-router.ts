@@ -20,7 +20,7 @@ export default {
       return handleLocalS3(new Request(url, request), env.ATTACHMENTS)
     }
     // Prod routes api.capgo.app/files* and plugin.*/files* to the files worker
-    // (cloudflare_workers/files/wrangler.jsonc), e.g. the bundle URLs /updates
+    // (cloudflare_workers/files/cloudflare.config.ts), e.g. the bundle URLs /updates
     // builds from its own host.
     if (url.pathname === '/files' || url.pathname.startsWith('/files/'))
       target = 'files'

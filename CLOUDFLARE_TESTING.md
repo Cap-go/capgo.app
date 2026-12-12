@@ -50,7 +50,7 @@ The application has three Cloudflare Workers:
    This will start all three workers in the background. Press Ctrl+C to stop
    them.
 
-   `wrangler dev` refuses a `compatibility_date` that is still in the future, so this script runs Wrangler with `--compatibility-date` set to today in UTC (override with `WRANGLER_DEV_COMPATIBILITY_DATE`). Deployed Workers still use the date in each `wrangler.jsonc`.
+   `wrangler dev` refuses a `compatibility_date` that is still in the future, so this script runs Wrangler with `--compatibility-date` set to today in UTC (override with `WRANGLER_DEV_COMPATIBILITY_DATE`). Deployed Workers still use the date in each `cloudflare.config.ts`.
 
 2. In another terminal, run the tests:
    ```bash

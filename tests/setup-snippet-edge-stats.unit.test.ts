@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { parseJsonc, WRANGLER_PATH } from '../scripts/generate-plugin-route-hosts.ts'
-import { consumerAddArgs, CUSTOM_LOG_RESPONSE_HEADERS, logpushJobBody, logpushJobNeedsUpdate, parseEnvFile, r2CredentialsOfToken, resolveSetupEnv, STAT_HEADER, withStatHeaderField } from '../scripts/setup-snippet-edge-stats.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
+import { CONSUMER_MODE, consumerAddArgs, CUSTOM_LOG_RESPONSE_HEADERS, logpushJobBody, logpushJobNeedsUpdate, parseEnvFile, r2CredentialsOfToken, resolveSetupEnv, STAT_HEADER, withStatHeaderField } from '../scripts/setup-snippet-edge-stats.ts'
 
 describe('snippet-edge-stats:setup', () => {
   it('adds the stat and on-prem headers to the custom log fields without dropping existing ones', () => {
@@ -45,8 +44,8 @@ describe('snippet-edge-stats:setup', () => {
     expect(r2CredentialsOfToken({ id: 'token-id', value: 'abc' })).toEqual({ accessKeyId: 'token-id', secretAccessKey: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' })
   })
 
-  it('attaches the stats queue consumers of the EU worker config', () => {
-    expect(consumerAddArgs(parseJsonc(readFileSync(WRANGLER_PATH, 'utf8')))).toEqual([
+  it('attaches the stats queue consumers of the EU worker config', async () => {
+    expect(consumerAddArgs(await readWorkerConfig('plugin', CONSUMER_MODE))).toEqual([
       ['queues', 'consumer', 'add', 'capgo-snippet-edge-stats-files', 'capgo_plugin-eu-prod', '--batch-size', '10', '--batch-timeout', '5', '--message-retries', '3', '--dead-letter-queue', 'capgo-snippet-edge-stats-dlq'],
       ['queues', 'consumer', 'add', 'capgo-snippet-edge-stats-replay', 'capgo_plugin-eu-prod', '--batch-size', '1', '--batch-timeout', '1', '--message-retries', '2', '--dead-letter-queue', 'capgo-snippet-edge-stats-dlq'],
     ])

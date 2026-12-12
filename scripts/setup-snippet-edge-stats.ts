@@ -52,7 +52,8 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import process from 'node:process'
-import { parseJsonc, WRANGLER_PATH } from './generate-plugin-route-hosts.ts'
+import type { WranglerConfig } from './lib/cloudflare-config.ts'
+import { readWorkerConfig } from './lib/cloudflare-config.ts'
 
 export const BUCKET = 'capgo-snippet-edge-stats'
 export const FILES_QUEUE = 'capgo-snippet-edge-stats-files'
@@ -250,32 +251,24 @@ export function logpushJobNeedsUpdate(job: LogpushJob) {
     || wanted.output_options.field_names.some(field => !fields.includes(field))
 }
 
-const CONSUMER_ENV = 'prod_eu'
-
-interface QueueConsumer {
-  queue: string
-  max_batch_size?: number
-  max_batch_timeout?: number
-  max_retries?: number
-  dead_letter_queue?: string
-}
+export const CONSUMER_MODE = 'prod_eu'
 
 /**
  * `wrangler queues consumer add` for each stats queue consumer of the plugin
  * worker config: the EU deploy (`versions deploy`) does not attach them.
  */
-export function consumerAddArgs(config: unknown, envName = CONSUMER_ENV) {
-  const env = (config as { env?: Record<string, { name?: string, queues?: { consumers?: QueueConsumer[] } }> }).env?.[envName]
-  if (!env?.name)
-    throw new Error(`No ${envName} env in ${WRANGLER_PATH}`)
-  return (env.queues?.consumers ?? [])
+export function consumerAddArgs(config: WranglerConfig) {
+  const { name } = config
+  if (!name)
+    throw new Error('The plugin worker config has no name')
+  return (config.queues?.consumers ?? [])
     .filter(consumer => consumer.queue === FILES_QUEUE || consumer.queue === REPLAY_QUEUE)
     .map(consumer => [
       'queues',
       'consumer',
       'add',
       consumer.queue,
-      env.name!,
+      name,
       ...(consumer.max_batch_size === undefined ? [] : ['--batch-size', String(consumer.max_batch_size)]),
       ...(consumer.max_batch_timeout === undefined ? [] : ['--batch-timeout', String(consumer.max_batch_timeout)]),
       ...(consumer.max_retries === undefined ? [] : ['--message-retries', String(consumer.max_retries)]),
@@ -335,7 +328,7 @@ async function main() {
   for (const queue of [DLQ, FILES_QUEUE, REPLAY_QUEUE])
     wrangler(['queues', 'create', queue], dryRun, exists)
   wrangler(['r2', 'bucket', 'notification', 'create', BUCKET, '--event-type', 'object-create', '--queue', FILES_QUEUE, '--description', 'Logpush files to replay'], dryRun, exists)
-  for (const args of consumerAddArgs(parseJsonc(readFileSync(WRANGLER_PATH, 'utf8'))))
+  for (const args of consumerAddArgs(await readWorkerConfig('plugin', CONSUMER_MODE)))
     wrangler(args, dryRun, exists)
 
   if (dryRun) {

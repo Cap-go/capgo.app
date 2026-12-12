@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { CUSTOM_DOMAIN_PLUGIN_EXPRESSION, PLUGIN_ROUTING_EXPRESSION, planPluginExpression } from '../scripts/snippet/custom-domains'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts'
+import { readWorkerConfigs, WORKERS } from '../scripts/lib/cloudflare-config'
 import { OWNED_PLUGIN_EXPRESSION } from '../scripts/snippet/owned-expression'
 import { deploySnippets } from '../scripts/snippet/deploy-snippets'
 
@@ -157,25 +156,11 @@ describe('stable custom-domain snippet routing', () => {
     expect(plan('(http.host eq "updates.customer.example")').expression).not.toContain('updates.customer.example')
   })
 
-  it.concurrent('routes no customer host from a wrangler config', () => {
+  it.concurrent('routes no customer host from a Worker config', async () => {
     const ours = (host: string) => /(?:^|\.)(?:capgo\.app|capgo\.com\.cn|usecapgo\.com)$/.test(host)
-    const configs = execFileSync('git', ['ls-files', '*wrangler.jsonc', '*wrangler.json'], { encoding: 'utf8' }).split('\n').filter(Boolean)
-    expect(configs).toContain('cloudflare_workers/plugin/wrangler.jsonc')
-    const hosts: string[] = []
-    const walk = (value: unknown): void => {
-      if (Array.isArray(value))
-        return value.forEach(walk)
-      if (!value || typeof value !== 'object')
-        return
-      for (const [key, child] of Object.entries(value)) {
-        if (key === 'routes' && Array.isArray(child))
-          hosts.push(...child.map(route => String(typeof route === 'string' ? route : route.pattern).split('/')[0].replace(/^\*\.?/, '')))
-        else
-          walk(child)
-      }
-    }
-    for (const config of configs)
-      walk(parseJsonc(readFileSync(config, 'utf8')))
+    const modes = (await Promise.all(WORKERS.map(async worker => Object.values(await readWorkerConfigs(worker))))).flat()
+    const hosts = modes.flatMap(config => config.routes ?? [])
+      .map(route => (typeof route === 'string' ? route : route.pattern).split('/')[0].replace(/^\*\.?/, ''))
     expect(hosts.length).toBeGreaterThan(0)
     // Customer domains are created in the console; their route is not committed.
     expect(hosts.filter(host => !ours(host))).toEqual([])

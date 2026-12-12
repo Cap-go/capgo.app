@@ -19,7 +19,7 @@
 {$CAPGO_PROXY_SITE} {
 	# <public url>/api is the console apiHost and the CLI --api-host, so it behaves like
 	# api.capgo.app: prefix removed, then the same split as the Workers' api.capgo.app routes
-	# (wrangler.jsonc): file paths to files, plugin paths to plugin, everything else to the API.
+	# (cloudflare.config.ts): file paths to files, plugin paths to plugin, everything else to the API.
 	# WebSockets (console events) are proxied as-is.
 	@api path /api /api/*
 	handle @api {

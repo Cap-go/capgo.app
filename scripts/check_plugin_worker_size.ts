@@ -2,8 +2,8 @@
 /**
  * Guard Cloudflare plugin worker bundle size against the committed baseline.
  *
- * Builds with `wrangler deploy --dry-run --minify` (same path as production
- * plugin deploys) and compares Total Upload / gzip against
+ * Builds like the production plugin deploys (scripts/cloudflare.ts) and compares
+ * the total upload / gzip size against
  * `scripts/bench/plugin_worker_size_baseline.json`.
  *
  * - Increase >5%: warning on stdout (still exits 0)
@@ -15,16 +15,16 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { buildPluginBundle } from './lib/plugin-worker-bundle.ts'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const BASELINE_PATH = join(ROOT, 'scripts/bench/plugin_worker_size_baseline.json')
 const WARN_PCT = 5
 const FAIL_PCT = 15
 // Keep these well under the unit-test SCRIPT_TIMEOUT_MS (120s) so CI gets a clean size failure, not a killed process.
-const WRANGLER_TIMEOUT_MS = 90_000
+const BUILD_TIMEOUT_MS = 90_000
 const GIT_TIMEOUT_MS = 10_000
 
 interface SizeBaseline {
@@ -33,13 +33,6 @@ interface SizeBaseline {
   note?: string
   uploadBytes: number
   gzipBytes: number
-}
-
-interface MeasuredSize {
-  uploadBytes: number
-  gzipBytes: number
-  uploadKiB: number
-  gzipKiB: number
 }
 
 function parseArgs(argv: string[]) {
@@ -53,49 +46,6 @@ function gitHead(): string {
     timeout: GIT_TIMEOUT_MS,
   })
   return result.status === 0 ? result.stdout.trim() : 'unknown'
-}
-
-function measurePluginWorkerSize(): MeasuredSize {
-  const outDir = mkdtempSync(join(tmpdir(), 'capgo-plugin-size-'))
-  try {
-    const result = spawnSync('bunx', [
-      'wrangler',
-      'deploy',
-      '--config',
-      'cloudflare_workers/plugin/wrangler.jsonc',
-      '--env=local',
-      '--dry-run',
-      '--minify',
-      `--outdir=${outDir}`,
-    ], {
-      cwd: ROOT,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-      timeout: WRANGLER_TIMEOUT_MS,
-    })
-    if (result.signal)
-      throw new Error(`wrangler dry-run killed by signal ${result.signal} (timeout ${WRANGLER_TIMEOUT_MS}ms?)`)
-    if (result.error)
-      throw new Error(`wrangler dry-run failed to start: ${result.error.message}`)
-    if (result.status !== 0) {
-      throw new Error(`wrangler dry-run failed:\n${result.stdout}\n${result.stderr}`)
-    }
-    const uploadMatch = result.stdout.match(/Total Upload:\s*([\d.]+)\s*KiB\s*\/\s*gzip:\s*([\d.]+)\s*KiB/)
-    if (!uploadMatch) {
-      throw new Error(`Could not parse wrangler upload size from output:\n${result.stdout}`)
-    }
-    const uploadKiB = Number.parseFloat(uploadMatch[1])
-    const gzipKiB = Number.parseFloat(uploadMatch[2])
-    return {
-      uploadKiB,
-      gzipKiB,
-      uploadBytes: Math.round(uploadKiB * 1024),
-      gzipBytes: Math.round(gzipKiB * 1024),
-    }
-  }
-  finally {
-    rmSync(outDir, { recursive: true, force: true })
-  }
 }
 
 function loadBaseline(): SizeBaseline {
@@ -118,12 +68,12 @@ function kib(bytes: number): string {
   return `${(bytes / 1024).toFixed(2)} KiB`
 }
 
-function writeBaseline(measured: MeasuredSize) {
+function writeBaseline(measured: Pick<SizeBaseline, 'uploadBytes' | 'gzipBytes'>) {
   mkdirSync(resolve(BASELINE_PATH, '..'), { recursive: true })
   const baseline: SizeBaseline = {
     generatedAt: new Date().toISOString(),
     gitHead: gitHead(),
-    note: 'Committed CF plugin worker size budget (wrangler dry-run --minify, env=local). Update with: bun run check:plugin-worker-size -- --update-baseline',
+    note: 'Committed CF plugin worker size budget (minified build, mode alpha). Update with: bun run check:plugin-worker-size -- --update-baseline',
     uploadBytes: measured.uploadBytes,
     gzipBytes: measured.gzipBytes,
   }
@@ -133,8 +83,8 @@ function writeBaseline(measured: MeasuredSize) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2))
-  console.log('Building Cloudflare plugin worker (dry-run --minify)...')
-  const measured = measurePluginWorkerSize()
+  console.log('Building Cloudflare plugin worker...')
+  const measured = buildPluginBundle(BUILD_TIMEOUT_MS)
 
   if (args.updateBaseline) {
     writeBaseline(measured)

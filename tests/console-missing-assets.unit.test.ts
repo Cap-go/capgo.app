@@ -1,16 +1,7 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import consoleWorker, { handleConsoleRequest } from '../cloudflare_workers/console/index.ts'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
-
-interface ConsoleWranglerConfig {
-  main?: string
-  assets?: { binding?: string, directory?: string, not_found_handling?: string, run_worker_first?: unknown }
-}
-
-function consoleWranglerConfig(): ConsoleWranglerConfig {
-  return parseJsonc(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8')) as ConsoleWranglerConfig
-}
+import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
+import wranglerConfig from '../cloudflare_workers/console/wrangler.config.ts'
 
 function assetsBinding(body = '<!DOCTYPE html><html></html>') {
   return {
@@ -19,14 +10,17 @@ function assetsBinding(body = '<!DOCTYPE html><html></html>') {
 }
 
 describe('console worker for requests that match no file in dist', () => {
-  it('is wired into the console wrangler config with an ASSETS binding and SPA fallback', () => {
-    const config = consoleWranglerConfig()
-    expect(config.main).toBe('./cloudflare_workers/console/index.ts')
-    expect(config.assets?.binding).toBe('ASSETS')
-    expect(config.assets?.directory).toBe('./dist')
-    expect(config.assets?.not_found_handling).toBe('single-page-application')
-    // run_worker_first would put every real asset behind the Worker; keep asset first routing.
-    expect(config.assets?.run_worker_first).toBeUndefined()
+  it('is wired into every console mode with an ASSETS binding and SPA fallback', async () => {
+    const modes = Object.values(await readWorkerConfigs('console'))
+    expect(modes.length).toBeGreaterThan(0)
+    expect(wranglerConfig).toMatchObject({ assetsDirectory: '../../dist' })
+    for (const config of modes) {
+      expect(config.main).toBe('./index.ts')
+      expect(config.assets?.binding).toBe('ASSETS')
+      expect(config.assets?.not_found_handling).toBe('single-page-application')
+      // run_worker_first would put every real asset behind the Worker; keep asset first routing.
+      expect(config.assets?.run_worker_first).toBeUndefined()
+    }
   })
 
   it('returns an uncached 404 for a missing build chunk instead of the SPA shell', async () => {

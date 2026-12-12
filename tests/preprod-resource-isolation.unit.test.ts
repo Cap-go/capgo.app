@@ -1,7 +1,7 @@
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { unstable_readConfig } from 'wrangler'
 import { z } from 'zod'
+import type { Worker } from '../scripts/lib/cloudflare-config.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 
 const resourceConfig = z.object({
   hyperdrive: z.array(z.object({ binding: z.string(), id: z.string() })),
@@ -9,17 +9,14 @@ const resourceConfig = z.object({
   r2_buckets: z.array(z.object({ binding: z.string(), bucket_name: z.string() })),
 })
 
-function config(worker: string, env: string) {
-  return resourceConfig.parse(unstable_readConfig({
-    config: fileURLToPath(new URL(`../cloudflare_workers/${worker}/wrangler.jsonc`, import.meta.url)),
-    env,
-  }))
+async function config(worker: Worker, mode: string) {
+  return resourceConfig.parse(await readWorkerConfig(worker, mode))
 }
 
 describe('preprod resource isolation', () => {
-  it.each(['api', 'files', 'plugin'])('keeps %s database connections and telemetry separate from production', (worker) => {
-    const preprod = config(worker, 'preprod')
-    const prod = config(worker, worker === 'plugin' ? 'prod_eu' : 'prod')
+  it.each(['api', 'files', 'plugin'] as const)('keeps %s database connections and telemetry separate from production', async (worker) => {
+    const preprod = await config(worker, 'preprod')
+    const prod = await config(worker, worker === 'plugin' ? 'prod_eu' : 'prod')
     const productionDatabases = new Set(prod.hyperdrive.map(binding => binding.id))
     const productionDatasets = new Set(prod.analytics_engine_datasets.map(binding => binding.dataset))
 
@@ -30,9 +27,9 @@ describe('preprod resource isolation', () => {
       expect(productionDatasets.has(binding.dataset), binding.binding).toBe(false)
   })
 
-  it('keeps uploaded dev bundles out of the production bucket', () => {
-    const preprod = config('files', 'preprod').r2_buckets
-    const productionBuckets = new Set(config('files', 'prod').r2_buckets.map(binding => binding.bucket_name))
+  it('keeps uploaded dev bundles out of the production bucket', async () => {
+    const preprod = (await config('files', 'preprod')).r2_buckets
+    const productionBuckets = new Set((await config('files', 'prod')).r2_buckets.map(binding => binding.bucket_name))
 
     expect(preprod.length).toBeGreaterThan(0)
     for (const binding of preprod)
