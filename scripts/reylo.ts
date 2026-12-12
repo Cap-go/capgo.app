@@ -64,8 +64,11 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
     return [node.text]
   if (ts.isTaggedTemplateExpression(node) && node.tag.getText() === 'sql')
     return variants(node.template, true, constants)
-  if (ts.isConditionalExpression(node))
-    return [...variants(node.whenTrue, tagged, constants), ...variants(node.whenFalse, tagged, constants)]
+  if (ts.isConditionalExpression(node)) {
+    const yes = variants(node.whenTrue, tagged, constants)
+    const no = variants(node.whenFalse, tagged, constants)
+    return yes.length && no.length ? [...yes, ...no] : []
+  }
   if (ts.isCallExpression(node) && node.expression.getText() === 'sql.raw')
     return variants(node.arguments[0], false, constants)
   if (ts.isCallExpression(node) && node.expression.getText() === 'sql.identifier') {
@@ -88,7 +91,7 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
   let parts = [node.head.text]
   for (const { expression, literal: tail } of node.templateSpans) {
     const fragment = !tagged || ts.isTaggedTemplateExpression(expression)
-      || (ts.isConditionalExpression(expression) && ts.isTaggedTemplateExpression(expression.whenTrue))
+      || (ts.isConditionalExpression(expression) && (ts.isTaggedTemplateExpression(expression.whenTrue) || ts.isTaggedTemplateExpression(expression.whenFalse)))
       || (ts.isCallExpression(expression) && /^sql\.(raw|identifier|join)$/.test(expression.expression.getText()))
     let values = fragment ? variants(expression, tagged, constants) : ['$1']
     const local = tagged && localValue(expression)
