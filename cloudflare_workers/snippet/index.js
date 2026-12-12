@@ -141,7 +141,7 @@ const isBool = value => typeof value === 'boolean'
 // Nearest-hub routing fallback for unknown/new Cloudflare colos (unrestricted
 // routing only — serving_regions enforcement still fails closed via
 // trustedIngressRegion). Uses free request.cf coordinates (0 subrequests).
-// Hub coordinates match the 9 GCP placement regions in cloudflare_workers/plugin/wrangler.jsonc.
+// Hub coordinates match the 9 GCP placement regions in cloudflare_workers/plugin/cloudflare.config.ts.
 const WORKER_HUBS = [
   'eu', 45.46, 9.19, // gcp:europe-west8 (Milan)
   'na', 39.96, -83, // gcp:us-east5 (Columbus)
@@ -153,7 +153,8 @@ const WORKER_HUBS = [
   'af', -26.2, 28.05, // gcp:africa-south1 (Johannesburg)
   'me', 25.29, 51.53, // gcp:me-central1 (Doha)
 ]
-const REGION_TO_CODE = { EU: 'eu', NA: 'na', SA: 'sa', OC: 'oc', AS_INDIA: 'as', AS_JAPAN: 'jp', HK: 'hk', AF: 'af', ME: 'me' }
+// Key order matches the historical WORKER_URL fallback priority for restricted apps.
+const REGION_TO_CODE = { AS_INDIA: 'as', EU: 'eu', NA: 'na', SA: 'sa', OC: 'oc', AF: 'af', ME: 'me', HK: 'hk', AS_JAPAN: 'jp' }
 const FALLBACK_CODES = { hk: 'hkjpas', jp: 'jphkas', as: 'ashkeu', af: 'afaseu', me: 'measeu', eu: 'euna', na: 'naeu', sa: 'sanaeu', oc: 'ochkas' }
 const CONTINENT_CODES = { EU: 'eu', NA: 'na', SA: 'sa', OC: 'oc', AF: 'af', AS: 'as' }
 const workerUrlFor = code => `https://plugin.${code}.capgo.app`
@@ -490,6 +491,16 @@ function isNewerGeneration(generation, stored) {
   return !stored || BigInt(generation) > BigInt(stored.generation)
 }
 
+/**
+ * Stores the restricted policy as the entry's only content (one subrequest).
+ * Restricted apps never get fills, so nothing learned is overwritten.
+ * The write is not ordered against concurrent writers: two requests that both
+ * read an empty entry can store in either order. The publication's re-purge
+ * ladder (+3s/+10s/+60s/+180s) is the mitigation, not a proven bound: a stale
+ * write that lands after the last re-purge (for example a worker still
+ * serving a stale copy whose cleanup failed) stays until the next purge or
+ * the 24h TTL. A compare-and-set would cost a subrequest per learn.
+ */
 async function storeServingPolicy(budget, edgeKey, appId, regions, generation) {
   const epoch = typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch
   const response = new Response(JSON.stringify({ sp: { e: epoch, r: regions, g: generation } }), {
@@ -983,6 +994,12 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
 function parseEdgeFill(value, endpoint) {
   try {
     const f = JSON.parse(decodeURIComponent(value))
+    // v3 carries the provider networks (pa) the snippet must leave to the worker.
+    // v4: KV canary answer (kv: true), stored apart from the database one.
+    // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
+    // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
+    // v7: /updates auto-update strategy block (bl), pa and xd optional, never kv or b.
+    // v8: PUT /channel_self answer, never kv, b, xd or bl.
     if (!isPlainObject(f) || !Number.isInteger(f.v) || f.v < 2 || f.v > 8 || f.e !== endpoint || !isStr(f.tags))
       return null
     if ((f.v === 2 && f.pa !== undefined) || (f.v === 3 && f.pa === undefined) || ((f.v === 4) !== (f.kv === true)))
@@ -995,6 +1012,8 @@ function parseEdgeFill(value, endpoint) {
       return null
     if (f.bl !== undefined && (endpoint !== 'updates' || f.n === 'builtin' || !isBlockedRule(f.bl)))
       return null
+    // sb: the channel has an auto-update strategy (up-to-date answers only);
+    // older snippets ignore it.
     if (f.sb !== undefined && (f.sb !== true || endpoint !== 'updates' || f.bl !== undefined || f.b !== undefined))
       return null
     if (f.ks !== undefined && (!isNum(f.ks) || f.ks < 0 || f.ks > 10000))
@@ -1191,6 +1210,8 @@ export default {
           storedPolicy = storedServingPolicy(entry.document)
           servingRegions = storedPolicy?.regions ?? null
           if (servingRegions) {
+            // Restricted app: deny a deselected or unattested ingress here, and
+            // never answer it from the edge (the worker answers allowed ones).
             const ingress = trustedIngressRegion(request.cf?.colo)
             if (!ingress || !servingRegions.includes(ingress))
               return Response.json({ error: 'serving_region_blocked', message: 'Requests from this region are blocked' }, { status: 403 })
@@ -1298,8 +1319,12 @@ export default {
         clearTimeout(timeoutId)
 
         if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
+          // The worker could not read its policy store: an outage of that one
+          // store, not of this worker. Answer it without opening the circuit.
           if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
             return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
+          // Learn a restricted app's policy once per entry, so this data center
+          // denies its deselected devices without a worker request.
           const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
           const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
           if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey

@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
+import { PLUGIN_SNIPPET_EXTRA_SOURCES } from './catalog.ts'
 
 const MAX_BYTES = 32 * 1024
 const root = resolve(import.meta.dir, '../..')
@@ -22,9 +23,7 @@ const check = process.argv.includes('--check')
 
 const sourceInputs = [
   sourcePath,
-  resolve(root, 'supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'),
-  resolve(root, 'supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'),
-  resolve(root, 'supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'),
+  ...PLUGIN_SNIPPET_EXTRA_SOURCES.map(path => resolve(root, path)),
 ]
 const hash = createHash('sha256')
 for (const file of sourceInputs) {
