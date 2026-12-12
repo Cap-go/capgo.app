@@ -355,21 +355,29 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
     await withTrialPlanLockForScheduleSync(c, customerId, async () => {
       const trialAtNow = await loadStripeInfoTrialAt(c, customerId)
       const lockedStart = getTrialPlanStartDate(trialAtNow)
-      const schedules = await listPendingTrialPlanSchedules(stripe, customerId)
+      const result = await adminQuery(c, client => client.query<{ activation: TrialActivation | null, attempt_id: string, active_product: string | null }>(
+        `SELECT r.activation, r.attempt_id, CASE WHEN s.paid_at IS NULL AND s.subscription_id IS NULL
+           AND s.status IS DISTINCT FROM 'succeeded' AND s.status IS DISTINCT FROM 'deleted'
+           THEN s.product_id END AS active_product
+         FROM public.trial_schedule_recovery r
+         LEFT JOIN public.stripe_info s ON s.customer_id = r.customer_id
+         WHERE r.customer_id = $1`,
+        [customerId],
+      ))
+      const recovery = result.rows[0]
+      // A later trial extension is not proof that this card activation committed.
+      // Cancel only the schedule from the failed attempt, never a separate renewal.
+      const pending = await listPendingTrialPlanSchedules(stripe, customerId)
+      const uncommitted = recovery && !recovery.activation ? recovery.attempt_id : null
+      const orphans = uncommitted ? pending.filter(item => item.metadata?.trial_activation_id === uncommitted) : []
+      await cancelSchedules(c, stripe, customerId, orphans, 'uncommitted trial activation canceled')
+      const schedules = pending.filter(item => !orphans.includes(item))
       // A committed trial grants access even if the customer has since
       // canceled or replaced renewal. Never replay the old schedule event.
       const acknowledge = async (remaining?: Stripe.SubscriptionSchedule) => {
-        const result = await adminQuery(c, client => client.query<{ activation: TrialActivation, active_product: string | null }>(
-          `SELECT r.activation, CASE WHEN s.paid_at IS NULL AND s.subscription_id IS NULL
-             AND s.status IS DISTINCT FROM 'succeeded' AND s.status IS DISTINCT FROM 'deleted'
-             THEN s.product_id END AS active_product
-           FROM public.trial_schedule_recovery r
-           LEFT JOIN public.stripe_info s ON s.customer_id = r.customer_id
-           WHERE r.customer_id = $1 AND r.activation IS NOT NULL`,
-          [customerId],
-        ))
-        const recovery = result.rows[0]
-        if (recovery?.activation) {
+        if (!recovery)
+          return
+        if (recovery.activation) {
           const { orgId, userId, summary, scheduleId } = recovery.activation
           await purgeTrialAccess(c, orgId)
           if (lockedStart && remaining?.id === scheduleId) {
@@ -387,15 +395,15 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         }
         await adminQuery(c, client => client.query(
           `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
-           AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
-          [customerId, schedules.length === 0],
+           AND attempt_id = $3 AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
+          [customerId, uncommitted ? orphans.length === 0 : pending.length === 0, recovery.attempt_id],
         ))
       }
       if (schedules.length === 0) {
         // A timed-out create can finish after this read. Keep the sweep armed
         // until the grace period has elapsed, independent of retry_at resets.
         await acknowledge()
-        outcome = 'no_schedule'
+        outcome = orphans.length ? 'canceled' : 'no_schedule'
         return
       }
       const primary = schedules[0]!
@@ -895,13 +903,14 @@ export async function startTrialWithCard(
     // The consumer takes this same lock, then cancels on an expired trial or syncs a committed one.
     // Do not start a second create while the first might still arrive at Stripe.
     // Only reconciliation may release this reservation, even after a timeout.
+    const attemptId = crypto.randomUUID()
     const reservation = await adminQuery(c, client => client.query(
       `WITH recovery AS (
-         INSERT INTO public.trial_schedule_recovery (customer_id) VALUES ($1)
+         INSERT INTO public.trial_schedule_recovery (customer_id, attempt_id) VALUES ($1, $2)
          ON CONFLICT (customer_id) DO NOTHING
          RETURNING customer_id
        ) SELECT public.wake_sync_trial_plan_schedule(customer_id, NULL) FROM recovery`,
-      [ctx.customerId],
+      [ctx.customerId, attemptId],
     ))
     if (!reservation.rows.length)
       throw simpleError('trial_activation_pending', 'The previous trial request is still being verified. Try again later.')
@@ -922,7 +931,7 @@ export async function startTrialWithCard(
         items: [{ price: priceId, quantity: 1 }],
         metadata: { ...metadata, org_id: orgId, [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true' },
       }],
-      metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId },
+      metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId, trial_activation_id: attemptId },
     }, billingRequestOptions)
 
     const activation: TrialActivation = {
@@ -957,13 +966,13 @@ export async function startTrialWithCard(
          AND (ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 300
            OR (o.created_by = $5 AND s.trial_at = $6 AND s.trial_at > o.created_at + interval '5 minutes'
              AND s.trial_at BETWEEN s.created_at - interval '5 minutes' AND s.created_at))
-         AND EXISTS (SELECT 1 FROM public.trial_schedule_recovery WHERE customer_id = $1 FOR UPDATE)
+         AND EXISTS (SELECT 1 FROM public.trial_schedule_recovery WHERE customer_id = $1 AND attempt_id = $8 FOR UPDATE)
        RETURNING s.customer_id
        )
        UPDATE public.trial_schedule_recovery r SET activation = $7::jsonb
        FROM activated WHERE r.customer_id = activated.customer_id
        RETURNING r.customer_id`,
-      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at, JSON.stringify(activation)],
+      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at, JSON.stringify(activation), attemptId],
     ))
     if (!updated.rows.length) {
       await ctx.stripe.subscriptionSchedules.cancel(schedule.id, {}, billingRequestOptions).catch((cancelError) => {

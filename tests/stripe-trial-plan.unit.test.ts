@@ -823,10 +823,32 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
   })
 
+  it.each([false, true])('cancels a lost create after an independent trial extension (separate renewal %s)', async (separate) => {
+    const orphan = pendingSchedule()
+    orphan.metadata!.trial_activation_id = 'lost'
+    const renewal = { ...pendingSchedule(newStartUnix), id: 'separate' }
+    const cancel = vi.fn().mockResolvedValue({})
+    const update = vi.fn()
+    const list = vi.fn().mockResolvedValueOnce({ data: separate ? [orphan, renewal] : [orphan] }).mockResolvedValue({ data: [renewal] })
+    const stripe = { subscriptionSchedules: { list, cancel, update } } as unknown as Stripe
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: null, attempt_id: 'lost' }]
+      return []
+    }
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe(separate ? 'unchanged' : 'canceled')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(orphan.id, {}, expect.anything())
+    expect(update).not.toHaveBeenCalled()
+  })
+
   it('retains early empty results and cancels a schedule that appears after a timed-out create', async () => {
     vi.clearAllMocks()
     let recoveryPending = true
     adminRows.override = (sql, params) => {
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: null, attempt_id: 'lost' }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery')) {
         expect(sql).toContain('verify_empty_after <= pg_catalog.now()')
         if (!params?.[1])
@@ -834,7 +856,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       }
       return []
     }
-    const list = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [pendingSchedule()] })
+    const list = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [{ ...pendingSchedule(), metadata: { capgo_trial_plan: 'true', trial_activation_id: 'lost' } }] })
     const cancel = vi.fn().mockResolvedValue({})
     const stripe = { subscriptionSchedules: { list, cancel } } as unknown as Stripe
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('no_schedule')
@@ -851,12 +873,14 @@ describe('sync pending trial plan schedule with trial end', () => {
   it('retains recovery across failed cancellations until a later sync succeeds', async () => {
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: null, attempt_id: 'lost' }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         acknowledged()
       return []
     }
     const cancel = vi.fn().mockRejectedValueOnce(new Error('Stripe unavailable')).mockResolvedValue({})
-    const stripe = { subscriptionSchedules: { list: async () => ({ data: [pendingSchedule()], has_more: false }), cancel } } as unknown as Stripe
+    const stripe = { subscriptionSchedules: { list: async () => ({ data: [{ ...pendingSchedule(), metadata: { capgo_trial_plan: 'true', trial_activation_id: 'lost' } }], has_more: false }), cancel } } as unknown as Stripe
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('failed')
     expect(acknowledged).not.toHaveBeenCalled()
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
@@ -1071,15 +1095,21 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
   it('starts a 14-day card-required trial on yearly interval, updates trial_at, and schedules yearly charge', async () => {
     const reqCtx = cardTrialContext()
     const { stripe, createSchedule } = cardTrialStripe('year')
+    let attemptId: unknown
     let persistedTrialEnd: unknown
     adminRows.override = (text, params) => {
       if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
-      if (text.includes('wake_sync_trial_plan_schedule'))
+      if (text.includes('wake_sync_trial_plan_schedule')) {
+        attemptId = params?.[1]
         return [{}]
+      }
       if (text.includes('UPDATE public.stripe_info')) {
+        expect(attemptId).toEqual(expect.any(String))
+        expect(params?.[7]).toBe(attemptId)
+        expect(createSchedule.mock.calls[0][0].metadata.trial_activation_id).toBe(attemptId)
         persistedTrialEnd = params?.[2]
         expect(text).toContain('UPDATE public.trial_schedule_recovery')
         expect(JSON.parse(String(params?.[6]))).toMatchObject({

@@ -2,6 +2,7 @@
 -- Keep one recovery record per customer until Stripe reconciliation succeeds.
 CREATE TABLE public.trial_schedule_recovery (
   customer_id text PRIMARY KEY,
+  attempt_id uuid NOT NULL DEFAULT gen_random_uuid(),
   -- Only populated by the same statement that commits trial access.
   activation jsonb,
   -- A timed-out Stripe create may still complete after the initial sync.
