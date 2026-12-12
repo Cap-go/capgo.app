@@ -263,32 +263,36 @@ describe('native-aware Capgo release workflow', () => {
     expect(decision).toContain('refs/heads/main')
     expect(decision).toContain('channel="production"')
     expect(decision).toContain('channel="dev"')
-    expect(decision).toContain('bunx @capgo/cli@latest build needed --channel "$channel"')
-    expect(decision).toContain('release_as=$DEFAULT_RELEASE_AS')
-    expect(decision).toContain('if [ "$exit_code" -ne 1 ]')
-    expect(decision).toContain('exit "$exit_code"')
-    const previousTagGuardIndex = decision.indexOf('if [ -n "$previous_tag" ]')
-    const releaseAsMajorIndex = decision.indexOf('echo "release_as=major"')
-    const releaseLineLookup = decision.slice(
-      decision.lastIndexOf('if [ "$GITHUB_REF"', previousTagGuardIndex),
-      previousTagGuardIndex,
-    )
-    const releaseLineElseIndex = releaseLineLookup.indexOf('else')
-    const stableTagMatcherIndex = releaseLineLookup.indexOf('--match \'capgo-*\' --exclude \'*-alpha.*\'')
-    expect(stableTagMatcherIndex).toBeGreaterThan(-1)
-    expect(stableTagMatcherIndex).toBeLessThan(releaseLineElseIndex)
-    expect(releaseLineLookup.indexOf('--match \'capgo-*-alpha.*\'')).toBeGreaterThan(releaseLineElseIndex)
+    expect(decision).toContain('bun scripts/native-release.ts bump "$channel"')
+    expect(decision).toContain('DEFAULT_RELEASE_AS: ${{ needs.changes.outputs.capgo_release_as }}')
+    expect(workflow).not.toContain('release_as=major')
 
-    const guardedReleaseLookup = decision.slice(previousTagGuardIndex, releaseAsMajorIndex)
-    expect(guardedReleaseLookup).toContain('gh release view "$previous_tag"')
-    expect(guardedReleaseLookup).toContain('--json isDraft --jq \'.isDraft\'')
-    expect(guardedReleaseLookup).toContain('if [ "$release_is_draft" != "false" ]')
-    expect(decision.slice(0, previousTagGuardIndex)).not.toContain('gh release view "$previous_tag"')
-    expect(decision.slice(releaseAsMajorIndex)).not.toContain('gh release view "$previous_tag"')
-    expect(decision).toContain('Could not confirm a completed GitHub Release')
-    expect(decision).toContain('release_as=major')
-    expect(decision).toContain('exit 1')
+    const draftGuard = getStep(workflow, 'Require the previous Capgo release before a native release')
+    expect(draftGuard).toContain('steps.capgo_version.outputs.native_build == \'true\'')
+    expect(draftGuard).toContain('gh release view "$PREVIOUS_TAG"')
+    expect(draftGuard).toContain('--json isDraft --jq \'.isDraft\'')
+    expect(draftGuard).toContain('if [ "$release_is_draft" != "false" ]')
+    expect(draftGuard).toContain('Could not confirm a completed GitHub Release')
+    expect(workflow.indexOf('Require the previous Capgo release before a native release')).toBeLessThan(
+      workflow.indexOf('Create version bumps'),
+    )
     expect(workflow).toContain('CAPGO_RELEASE_AS: ${{ steps.capgo_version.outputs.release_as }}')
+  })
+
+  it.concurrent('submits native store builds even when the tests already ran on the PR', async () => {
+    const workflow = parseWorkflow(await readWorkflow(workflowPaths.bump))
+
+    expect(workflow.jobs?.['native-store-release']?.if).toContain('!cancelled() && needs.bump-version.result == \'success\'')
+  })
+
+  it.concurrent('keeps OTA bundles away from store binaries without their native code', async () => {
+    const workflow = await readWorkflow(workflowPaths.deploy)
+    const ota = workflow.slice(workflow.indexOf('Deploy OTA bundle to Capgo'), workflow.indexOf('Create GitHub release'))
+
+    expect(workflow).toContain('bun scripts/native-release.ts deploy "${{ env.CHANNEL }}"')
+    expect(ota).toContain('--min-update-version "$MIN_UPDATE_VERSION"')
+    expect(ota.indexOf('--disable-auto-update metadata')).toBeGreaterThan(-1)
+    expect(ota.indexOf('--disable-auto-update metadata')).toBeLessThan(ota.indexOf('bundle upload'))
   })
 
   it.concurrent('uploads OTA before creating the GitHub Release', async () => {

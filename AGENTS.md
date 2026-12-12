@@ -83,6 +83,18 @@ Org-perm / invite **oracle** RPCs (`invite_user_to_org_rbac`, `get_org_perm_for_
 CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
 
+## MUST NOT: bump the Capgo major for a native change
+
+A plugin update or a new store build is a normal minor release. CI bumps the
+Capgo major only when the Capacitor major changes, or for a commit marked
+breaking on purpose (next section).
+
+Old store builds stay safe through each bundle's `min_update_version`, which
+`scripts/native-release.ts` sets when it finds a native change. The `production`
+and `dev` channels compare it (`--disable-auto-update metadata`). You MUST NOT set
+them back to `major`, or remove `--min-update-version` from the OTA upload: phones
+could then install a bundle that needs native code they do not have.
+
 ## MUST NOT: ship an architecture change outside a major version
 
 Capgo is open source and people self-host it (the Docker Compose stack in

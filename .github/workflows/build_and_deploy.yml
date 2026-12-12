@@ -300,6 +300,8 @@ jobs:
       contents: read
     outputs:
       native_build_needed: ${{ steps.release_check.outputs.native_build_needed }}
+      min_update_version: ${{ steps.release_check.outputs.min_update_version }}
+      set_metadata_strategy: ${{ steps.release_check.outputs.set_metadata_strategy }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -330,21 +332,7 @@ jobs:
             id: release_check
             env:
               CAPGO_TOKEN: ${{ secrets.CAPGO_TOKEN }}
-            run: |
-              set +e
-              bunx @capgo/cli@latest build needed --channel "${{ env.CHANNEL }}"
-              exit_code=$?
-              set -e
-              if [ "$exit_code" -eq 0 ]; then
-                echo "native_build_needed=false" >> "$GITHUB_OUTPUT"
-                echo "Release type: OTA"
-              elif [ "$exit_code" -eq 1 ]; then
-                echo "native_build_needed=true" >> "$GITHUB_OUTPUT"
-                echo "Release type: native"
-              else
-                echo "build needed check failed with exit code $exit_code"
-                exit "$exit_code"
-              fi
+            run: bun scripts/native-release.ts deploy "${{ env.CHANNEL }}"
           - name: Build
             run: bun run ${{ env.ENV == 'prod' && 'build' || 'build:dev' }}
             env:
@@ -436,9 +424,17 @@ jobs:
           - name: Deploy OTA bundle to Capgo
             # --send-update-notification wakes installed apps with a silent push so they
             # download this bundle in the background instead of waiting for the next launch.
-            run: bunx @capgo/cli@latest bundle upload --channel ${{ env.CHANNEL }} --delta --send-update-notification
+            # --min-update-version keeps this bundle away from store binaries that lack its native
+            # code. The channel must compare it (`metadata`) instead of the major version.
+            run: |
+              if [ "$SET_METADATA_STRATEGY" = "true" ]; then
+                bunx @capgo/cli@latest channel set "$CHANNEL" --disable-auto-update metadata
+              fi
+              bunx @capgo/cli@latest bundle upload --channel "$CHANNEL" --min-update-version "$MIN_UPDATE_VERSION" --delta --send-update-notification
             env:
               CAPGO_TOKEN: ${{ secrets.CAPGO_TOKEN }}
+              MIN_UPDATE_VERSION: ${{ needs.build_webapp.outputs.min_update_version }}
+              SET_METADATA_STRATEGY: ${{ needs.build_webapp.outputs.set_metadata_strategy }}
       - name: Create GitHub release
         id: create_release
         uses: softprops/action-gh-release@v2
