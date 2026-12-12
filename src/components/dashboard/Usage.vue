@@ -118,7 +118,13 @@ const localAppStatsUpdatedAt = ref<string | null>(props.appStatsUpdatedAt ?? nul
 const localAppStatsRefreshRequestedAt = ref<string | null>(props.appStatsRefreshRequestedAt ?? null)
 const refreshStateClock = ref(Date.now())
 const isRefreshPolling = ref(false)
-const autoRefreshScopeKey = ref<string | null>(null)
+const INITIAL_RETRY_MS = 60_000
+const MAX_RETRY_MS = 8 * INITIAL_RETRY_MS
+interface AutoRefreshAttempt {
+  delayMs: number
+  retryAt: number
+}
+let autoRefresh: AutoRefreshAttempt | undefined
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let refreshPollStartedAt = 0
 let refreshClockTimer: ReturnType<typeof setInterval> | null = null
@@ -340,38 +346,38 @@ function startRefreshPolling() {
   }, CHART_REFRESH_POLL_MS)
 }
 
-async function queueScopeRefresh(auto = false): Promise<boolean> {
+async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
 
+  const scopeKey = currentScopeKey.value
+  const appId = props.appId
+  const targetId = appId || effectiveOrganization.value?.gid
+  if (!targetId)
+    return false
+
   try {
-    if (props.appId) {
-      const result = await requestAppChartRefresh(props.appId)
+    const result = appId
+      ? await requestAppChartRefresh(appId)
+      : await requestOrgChartRefresh(targetId)
+    if (disposed || scopeKey !== currentScopeKey.value)
+      return false
+
+    if (appId) {
       localAppStatsRefreshRequestedAt.value = result.requested_at
       touchRefreshStateClock()
-
-      if (result.requested_at && isChartRefreshInProgress(result.requested_at, localAppStatsUpdatedAt.value, refreshStateClock.value)) {
-        refreshAppCatalogAfterPoll = !auto
-        startRefreshPolling()
-        return true
-      }
     }
     else {
-      const orgId = effectiveOrganization.value?.gid
-      if (!orgId)
-        return false
-
-      const result = await requestOrgChartRefresh(orgId)
       syncLocalOrgRefreshState({
         stats_updated_at: localOrgStatsUpdatedAt.value,
         stats_refresh_requested_at: result.requested_at,
       })
+    }
 
-      if (result.requested_at && isChartRefreshInProgress(result.requested_at, localOrgStatsUpdatedAt.value, refreshStateClock.value)) {
-        refreshAppCatalogAfterPoll = !auto
-        startRefreshPolling()
-        return true
-      }
+    if (isCurrentScopeRefreshing.value) {
+      refreshAppCatalogAfterPoll = !auto
+      startRefreshPolling()
+      return true
     }
 
     if (!auto) {
@@ -381,9 +387,8 @@ async function queueScopeRefresh(auto = false): Promise<boolean> {
   }
   catch (error) {
     console.error('Error requesting chart refresh:', error)
-    if (auto) {
-      autoRefreshScopeKey.value = null
-    }
+    if (auto && auto === autoRefresh)
+      auto.retryAt = Date.now() + auto.delayMs
     return false
   }
 }
@@ -879,14 +884,14 @@ watch(() => [
 
 watch(currentScopeKey, (_newKey, oldKey) => {
   if (oldKey && oldKey !== _newKey) {
-    autoRefreshScopeKey.value = null
+    autoRefresh = undefined
   }
   stopRefreshPolling()
 })
 
 watch(isCurrentScopeStale, (isStale) => {
   if (!isStale) {
-    autoRefreshScopeKey.value = null
+    autoRefresh = undefined
   }
 })
 
@@ -903,11 +908,15 @@ watch(() => ({
 }), async (state) => {
   if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)
     return
-  if (autoRefreshScopeKey.value === state.key)
+  if (isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
     return
 
-  autoRefreshScopeKey.value = state.key
-  await queueScopeRefresh(true)
+  // Keep the existing clock, but only retry failed requests after 1, 2, 4, then 8 minutes.
+  autoRefresh = {
+    delayMs: autoRefresh ? Math.min(autoRefresh.delayMs * 2, MAX_RETRY_MS) : INITIAL_RETRY_MS,
+    retryAt: Number.POSITIVE_INFINITY,
+  }
+  await queueScopeRefresh(autoRefresh)
 }, { immediate: true })
 
 watch(() => ({

@@ -12,7 +12,7 @@ import { useOrganizationStore } from '../src/stores/organization'
 
 const mocks = vi.hoisted(() => {
   const query: Record<string, string> = {}
-  return { plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
+  return { refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
 })
 vi.mock('~/stores/main', () => ({
   useMainStore: defineStore('usage-loading-main', {
@@ -45,6 +45,10 @@ vi.mock('~/stores/dashboardApps', () => ({
   }),
 }))
 vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
+vi.mock('~/services/dashboardRefresh', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/services/dashboardRefresh')>(),
+  requestOrgChartRefresh: (orgId: string) => mocks.refresh(orgId),
+}))
 vi.mock('~/services/console', () => ({ getPlans: () => mocks.plans() }))
 vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: vi.fn() }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: mocks.query }), useRouter: () => ({ replace: mocks.replace }) }))
@@ -108,6 +112,72 @@ function mountUsage(ready = true, planReady = true) {
 }
 
 describe('independent global usage loading', () => {
+  it('caps automatic refresh backoff and stops retrying after success', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mocks.refresh.mockRejectedValue(new TypeError('Failed to fetch'))
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      mountUsage()
+      await flush()
+      // The first five attempts happen at minutes 0, 1, 3, 7 and 15.
+      await vi.advanceTimersByTimeAsync(22 * 60_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(5)
+      mocks.refresh.mockResolvedValue({ requested_at: null })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(6)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(6)
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
+  it('ignores a pending refresh response after switching organizations', async () => {
+    let finish!: (result: { requested_at: string }) => void
+    mocks.refresh.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValue({ requested_at: null })
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const org = useOrganizationStore(mountUsage())
+    await flush()
+    expect(mocks.refresh).toHaveBeenCalledWith('org-first')
+    const organization = org.currentOrganization
+    assert(organization)
+    organization.gid = 'org-second'
+    await flush()
+    expect(mocks.refresh).toHaveBeenLastCalledWith('org-second')
+
+    finish({ requested_at: new Date().toISOString() })
+    await flush()
+    expect(organization.stats_refresh_requested_at ?? null).toBeNull()
+  })
+
+  it('backs off failed automatic refreshes without delaying another organization', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mocks.refresh.mockRejectedValue(new TypeError('Failed to fetch'))
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      const org = useOrganizationStore(mountUsage())
+      await flush()
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(50_000)
+      expect(mocks.refresh).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(110_000)
+      expect(mocks.refresh).toHaveBeenCalledTimes(2)
+
+      assert.isDefined(org.currentOrganization)
+      org.currentOrganization.gid = 'org-second'
+      await flush()
+      expect(mocks.refresh).toHaveBeenLastCalledWith('org-second')
+      expect(mocks.refresh).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
   it('renders available usage without waiting for the plan request or an artificial delay', async () => {
     mountUsage()
     await flush()
