@@ -50,6 +50,7 @@ async function purgeByTags(c: Context, tags: string[]) {
     'User-Agent': 'Capgo/1.0',
   }
 
+  let succeeded = true
   for (let offset = 0; offset < tags.length; offset += CF_PURGE_TAG_BATCH_SIZE) {
     const batch = tags.slice(offset, offset + CF_PURGE_TAG_BATCH_SIZE)
     const body = JSON.stringify({ tags: batch })
@@ -63,13 +64,15 @@ async function purgeByTags(c: Context, tags: string[]) {
         })
 
         if (!response.ok) {
+          succeeded = false
           const error = await response.json().catch(() => null)
           cloudlogErr({ requestId: c.get('requestId'), message: 'Cloudflare cache purge failed', zoneId, status: response.status, error, tagCount: batch.length })
           return
         }
 
         const result = await response.json().catch(() => null) as { success?: boolean } | null
-        if (result?.success === false) {
+        if (result?.success !== true) {
+          succeeded = false
           cloudlogErr({ requestId: c.get('requestId'), message: 'Cloudflare cache purge returned error', zoneId, result, tagCount: batch.length })
           return
         }
@@ -77,10 +80,12 @@ async function purgeByTags(c: Context, tags: string[]) {
         cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purged by tag', zoneId, tagCount: batch.length, tagOffset: offset })
       }
       catch (error) {
+        succeeded = false
         cloudlogErr({ requestId: c.get('requestId'), message: 'Cloudflare cache purge error', zoneId, error: serializeError(error) })
       }
     }))
   }
+  return succeeded
 }
 
 /**
@@ -133,7 +138,7 @@ async function purgeCacheTagsForOrg(
 ) {
   const appIds = await listOrgAppIds(c, orgId)
   if (appIds === null)
-    return
+    return false
 
   if (appIds.length === 0) {
     cloudlog({ requestId: c.get('requestId'), message: `No apps found for org ${logLabel} cache purge`, orgId })
@@ -142,7 +147,7 @@ async function purgeCacheTagsForOrg(
 
   const tags = appIds.map(buildTag)
   cloudlog({ requestId: c.get('requestId'), message: `Purging ${logLabel} cache for org apps`, orgId, appCount: appIds.length, tagBatches: Math.ceil(tags.length / CF_PURGE_TAG_BATCH_SIZE) })
-  await purgeByTags(c, tags)
+  return purgeByTags(c, tags)
 }
 
 /**
@@ -150,7 +155,7 @@ async function purgeCacheTagsForOrg(
  * Call this when a subscription payment succeeds.
  */
 export async function purgePlanCacheForOrg(c: Context, orgId: string) {
-  await purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan')
+  return purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan')
 }
 
 /**
@@ -159,5 +164,5 @@ export async function purgePlanCacheForOrg(c: Context, orgId: string) {
  * are not stuck on cached on_premise_app 429s for the full Retry-After TTL.
  */
 export async function purgeOnPremCacheForOrg(c: Context, orgId: string) {
-  await purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem')
+  return purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem')
 }

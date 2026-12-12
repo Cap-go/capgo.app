@@ -19,6 +19,21 @@ import {
   syncTrialPlanScheduleForCustomer,
 } from '../supabase/functions/_backend/utils/stripe_trial_plan.ts'
 
+const effects = vi.hoisted(() => ({
+  plan: vi.fn(),
+  onPrem: vi.fn(),
+  tags: vi.fn(),
+  event: vi.fn(),
+}))
+vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+  purgePlanCacheForOrg: effects.plan,
+  purgeOnPremCacheForOrg: effects.onPrem,
+}))
+vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+  syncBentoSubscriberTags: effects.tags,
+  trackBentoEvent: effects.event,
+}))
+
 const billingAccountMock = vi.hoisted(() => ({ account: 'ee' as 'ee' | 'us' }))
 const stripeClientMock = vi.hoisted(() => ({
   lastAccount: null as 'ee' | 'us' | null,
@@ -618,6 +633,42 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  it('retries the committed activation effects before acknowledging recovery', async () => {
+    vi.clearAllMocks()
+    const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
+    const acknowledged = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT activation FROM public.trial_schedule_recovery'))
+        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', userId: 'user_1', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+      if (sql.includes('SELECT management_email'))
+        return [{ management_email: 'org@example.com' }]
+      if (sql.includes('SELECT email FROM public.users'))
+        return [{ email: 'admin@example.com' }]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        acknowledged()
+      return []
+    }
+    const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    effects.plan.mockResolvedValueOnce(false)
+    expect(await sync()).toBe('failed')
+    expect(acknowledged).not.toHaveBeenCalled()
+    effects.tags.mockResolvedValueOnce(false)
+    expect(await sync()).toBe('failed')
+    expect(acknowledged).not.toHaveBeenCalled()
+    expect(effects.event).not.toHaveBeenCalled()
+    expect(await sync()).toBe('unchanged')
+    expect(effects.plan).toHaveBeenCalledWith(context, 'org_1')
+    expect(effects.onPrem).toHaveBeenCalledWith(context, 'org_1')
+    expect(effects.tags).toHaveBeenLastCalledWith(context, ['org@example.com', 'admin@example.com'].map(email => ({
+      email, segments: ['trial-card-on-file', 'trial', 'trial-plan:Solo'], deleteSegments: [],
+    })))
+    expect(effects.event).toHaveBeenCalledTimes(2)
+    expect(acknowledged).toHaveBeenCalledOnce()
+    expect(acknowledged.mock.invocationCallOrder[0]).toBeGreaterThan(effects.event.mock.invocationCallOrder[1]!)
+  })
+
   it('cancels the pending schedule when stripe_info.trial_at is missing or past', async () => {
     const cancel = vi.fn(async (id: string) => ({ id }))
     const list = vi.fn(async () => ({ data: [pendingSchedule()], has_more: false }))
@@ -639,6 +690,7 @@ describe('sync pending trial plan schedule with trial end', () => {
   })
 
   it('retains early empty results and cancels a schedule that appears after a timed-out create', async () => {
+    vi.clearAllMocks()
     let recoveryPending = true
     adminRows.override = (sql, params) => {
       if (sql.includes('DELETE FROM public.trial_schedule_recovery')) {
@@ -656,6 +708,10 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
     expect(recoveryPending).toBe(false)
+    expect(effects.plan).not.toHaveBeenCalled()
+    expect(effects.onPrem).not.toHaveBeenCalled()
+    expect(effects.tags).not.toHaveBeenCalled()
+    expect(effects.event).not.toHaveBeenCalled()
   })
 
   it('retains recovery across failed cancellations until a later sync succeeds', async () => {
@@ -881,8 +937,8 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
   it('starts a 14-day card-required trial on yearly interval, updates trial_at, and schedules yearly charge', async () => {
     const reqCtx = cardTrialContext()
     const { stripe, createSchedule } = cardTrialStripe('year')
-    let updatedParams = false
-    adminRows.override = (text: string) => {
+    let persistedTrialEnd: unknown
+    adminRows.override = (text, params) => {
       if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
@@ -890,15 +946,23 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       if (text.includes('wake_sync_trial_plan_schedule'))
         return [{}]
       if (text.includes('UPDATE public.stripe_info')) {
-        updatedParams = true
+        persistedTrialEnd = params?.[2]
+        expect(text).toContain('UPDATE public.trial_schedule_recovery')
+        expect(JSON.parse(String(params?.[6]))).toMatchObject({
+          orgId: 'org-1',
+          scheduleId: 'sub_sched_card_trial',
+          summary: { startsAt: persistedTrialEnd, planName: 'Maker', interval: 'year' },
+        })
         return [{ customer_id: 'cus_1' }]
       }
       return []
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
     const result = await startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'year', { currency: 'usd', amount: 39600 })
-    expect(updatedParams).toBe(true)
+    expect(persistedTrialEnd).toBe(result.trialEndsAt)
+    expect(result.trialEndsAt).toMatch(/T00:00:00\.000Z$/)
     expect(createSchedule).toHaveBeenCalledWith(expect.objectContaining({
+      start_date: Date.parse(result.trialEndsAt) / 1000,
       customer: 'cus_1',
       phases: [expect.objectContaining({
         items: [{ price: 'price_maker_y', quantity: 1 }],

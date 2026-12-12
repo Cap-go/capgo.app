@@ -376,6 +376,17 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         outcome = 'canceled'
         return
       }
+      const finish = async () => {
+        const result = await adminQuery(c, client => client.query<{ activation: TrialActivation }>(
+          'SELECT activation FROM public.trial_schedule_recovery WHERE customer_id = $1 AND activation IS NOT NULL',
+          [customerId],
+        ))
+        const activation = result.rows[0]?.activation
+        if (activation?.scheduleId === primary.id) {
+          await finalizeTrialActivation(c, { ...activation, summary: { ...activation.summary, startsAt: lockedStart.toISOString() } })
+        }
+        await acknowledge()
+      }
       const lockedStartUnix = Math.floor(lockedStart.getTime() / 1000)
       if (pendingTrialPlanScheduleStartUnix(primary) === lockedStartUnix) {
         await cancelPendingTrialPlanSchedulesExcept(
@@ -385,7 +396,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           primary.id,
           'duplicate trial plan schedule canceled during trial end sync',
         )
-        await acknowledge()
+        await finish()
         outcome = 'unchanged'
         return
       }
@@ -417,7 +428,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         primary.id,
         'duplicate trial plan schedule canceled during trial end sync',
       )
-      await acknowledge()
+      await finish()
       outcome = 'updated'
       cloudlog({
         requestId: c.get('requestId'),
@@ -604,14 +615,18 @@ async function ensureDefaultPaymentMethod(ctx: InAppBillingContext, cardTrial?: 
   return true
 }
 
-async function getTrialPlanBentoEmails(c: Context, orgId: string, userId: string | undefined) {
-  // Lookup errors only drop that address, as before.
+async function getTrialPlanBentoEmails(c: Context, orgId: string, userId: string | undefined, strict: boolean) {
+  function lookupFailed(error: unknown) {
+    if (strict)
+      throw error
+    return null
+  }
   const [org, user] = await Promise.all([
     adminQuery(c, client => client.query<{ management_email: string | null }>('SELECT management_email FROM public.orgs WHERE id = $1 LIMIT 2', [orgId]))
-      .then(result => result.rows.length === 1 ? result.rows[0] : null, () => null),
+      .then(result => result.rows.length === 1 ? result.rows[0] : null, lookupFailed),
     userId
       ? adminQuery(c, client => client.query<{ email: string | null }>('SELECT email FROM public.users WHERE id = $1 LIMIT 2', [userId]))
-          .then(result => result.rows.length === 1 ? result.rows[0] : null, () => null)
+          .then(result => result.rows.length === 1 ? result.rows[0] : null, lookupFailed)
       : Promise.resolve(null),
   ])
   return Array.from(new Set([org?.management_email, user?.email]
@@ -630,7 +645,7 @@ async function notifyBento(
   options: { includeActiveTrialTags?: boolean } = {},
 ) {
   try {
-    const emails = await getTrialPlanBentoEmails(c, orgId, userId)
+    const emails = await getTrialPlanBentoEmails(c, orgId, userId, !!options.includeActiveTrialTags)
     const activeTrialSegments = options.includeActiveTrialTags
       ? ['trial', ...(summary.planName ? [`trial-plan:${summary.planName}`] : [])]
       : []
@@ -649,12 +664,33 @@ async function notifyBento(
       currency: summary.currency,
       starts_at: summary.startsAt,
     }
-    await syncBentoSubscriberTags(c, emails.map(email => ({ email, ...tags })))
-    await Promise.all(emails.map(email => trackBentoEvent(c, email, data, event)))
+    const synced = await syncBentoSubscriberTags(c, emails.map(email => ({ email, ...tags })))
+    if (options.includeActiveTrialTags && synced === false)
+      throw new Error('Trial subscriber tag sync failed')
+    const tracked = await Promise.all(emails.map(email => trackBentoEvent(c, email, data, event)))
+    if (options.includeActiveTrialTags && tracked.includes(false))
+      throw new Error('Trial event delivery failed')
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'trial plan bento sync failed', orgId, change, error })
+    if (options.includeActiveTrialTags)
+      throw error
   }
+}
+
+interface TrialActivation {
+  orgId: string
+  scheduleId: string
+  userId?: string
+  summary: TrialPlanSummary
+}
+
+async function finalizeTrialActivation(c: Context, activation: TrialActivation) {
+  const { orgId, userId, summary } = activation
+  const purges = await Promise.allSettled([purgePlanCacheForOrg(c, orgId), purgeOnPremCacheForOrg(c, orgId)])
+  if (purges.some(result => result.status === 'rejected' || result.value === false))
+    throw new Error('Trial activation cache purge failed')
+  await notifyBento(c, orgId, userId, 'scheduled', summary, { includeActiveTrialTags: true })
 }
 
 export async function scheduleTrialPlan(
@@ -764,7 +800,7 @@ export async function startTrialWithCard(
   if (nextProductId !== productId)
     throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
 
-  const { startsAt, summaryFallback } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
+  const activate = async (assertHeld: () => Promise<void>) => {
     await assertHeld()
     if (await findLiveSubscription(ctx.stripe, ctx.customerId))
       throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
@@ -836,10 +872,25 @@ export async function startTrialWithCard(
       metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId },
     }, billingRequestOptions)
 
+    const activation: TrialActivation = {
+      orgId,
+      scheduleId: schedule.id,
+      userId: c.get('auth')?.userId,
+      summary: {
+        planName: plan.name!,
+        productId: nextProductId,
+        amount: price.unit_amount ?? 0,
+        currency: price.currency,
+        interval,
+        startsAt: trialStart.toISOString(),
+        scheduled: true,
+      },
+    }
     // A lost COMMIT acknowledgement can mean the trial is already active.
     // Leave uncertain outcomes to locked reconciliation against stripe_info.
     const updated = await adminQuery(c, client => client.query<{ customer_id: string }>(
-      `UPDATE public.stripe_info s
+      `WITH activated AS (
+       UPDATE public.stripe_info s
        SET product_id = $2, trial_at = $3, canceled_at = NULL, status = NULL, is_good_plan = true
        FROM public.orgs o
        WHERE s.customer_id = $1
@@ -853,8 +904,13 @@ export async function startTrialWithCard(
          AND (ABS(EXTRACT(EPOCH FROM (s.trial_at - o.created_at))) <= 300
            OR (o.created_by = $5 AND s.trial_at = $6 AND s.trial_at > o.created_at + interval '5 minutes'
              AND s.trial_at BETWEEN s.created_at - interval '5 minutes' AND s.created_at))
-       RETURNING s.customer_id`,
-      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at],
+         AND EXISTS (SELECT 1 FROM public.trial_schedule_recovery WHERE customer_id = $1 FOR UPDATE)
+       RETURNING s.customer_id
+       )
+       UPDATE public.trial_schedule_recovery r SET activation = $7::jsonb
+       FROM activated WHERE r.customer_id = activated.customer_id
+       RETURNING r.customer_id`,
+      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at, JSON.stringify(activation)],
     ))
     if (!updated.rows.length) {
       await ctx.stripe.subscriptionSchedules.cancel(schedule.id, {}, billingRequestOptions).catch((cancelError) => {
@@ -864,32 +920,24 @@ export async function startTrialWithCard(
     }
 
     cloudlog({ requestId: c.get('requestId'), message: 'card-required trial started', orgId, scheduleId: schedule.id, startsAt: trialStart.toISOString(), productId: nextProductId, interval })
-    return {
-      startsAt: trialStart,
-      summaryFallback: {
-        planName: plan.name!,
-        productId: nextProductId,
-        amount: price.unit_amount ?? 0,
-        currency: price.currency,
-        interval,
-        startsAt: trialStart.toISOString(),
-        scheduled: true,
-      } satisfies TrialPlanSummary,
+    return activation
+  }
+
+  return withTrialPlanLock(c, ctx.customerId, async () => {
+    const activation = await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate)
+    try {
+      await finalizeTrialActivation(c, activation)
+      await adminQuery(c, client => client.query(
+        `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
+        [ctx.customerId, activation.scheduleId],
+      ))
     }
-  }))
-
-  await Promise.all([
-    purgePlanCacheForOrg(c, orgId).catch((error) => {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'trial card plan cache purge failed', orgId, error })
-    }),
-    purgeOnPremCacheForOrg(c, orgId).catch((error) => {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'trial card on-prem cache purge failed', orgId, error })
-    }),
-  ])
-
-  const summary = summaryFallback
-  await notifyBento(c, orgId, c.get('auth')?.userId, 'scheduled', summary, { includeActiveTrialTags: true })
-  return { plan: summary, trialEndsAt: startsAt.toISOString() }
+    catch (error) {
+      // Access already committed. The sweeper will retry under this same lock.
+      cloudlogErr({ requestId: c.get('requestId'), message: 'trial activation finalization pending', orgId, error })
+    }
+    return { plan: activation.summary, trialEndsAt: activation.summary.startsAt }
+  })
 }
 
 export interface StartNowSubscriptionInput {

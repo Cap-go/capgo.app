@@ -6,10 +6,10 @@ const mocks = vi.hoisted(() => {
   const eq = vi.fn(() => ({ maybeSingle }))
   const select = vi.fn(() => ({ eq }))
   const from = vi.fn(() => ({ select }))
-  return { getTrialPlan: vi.fn(), from, maybeSingle, useConsole: vi.fn(() => ({ from })) }
+  return { getTrialEligibility: vi.fn(), from, maybeSingle, useConsole: vi.fn(() => ({ from })) }
 })
 
-vi.mock('../src/services/stripe', () => ({ getTrialPlan: mocks.getTrialPlan }))
+vi.mock('../src/services/stripe', () => ({ getTrialEligibility: mocks.getTrialEligibility }))
 vi.mock('../src/services/console', () => ({ useConsole: mocks.useConsole }))
 
 describe('billing paid-at cache', () => {
@@ -31,13 +31,13 @@ describe('billing paid-at cache', () => {
       data: { created_at: '2026-01-01T00:00:00Z', stripe_info: { created_at: trial, trial_at: trial, paid_at: null, status: 'canceled', canceled_at: trial, subscription_id: null } },
       error: null,
     })
-    mocks.getTrialPlan.mockResolvedValueOnce({}).mockResolvedValueOnce({ requiresCardForTrial: true })
+    mocks.getTrialEligibility.mockResolvedValueOnce({}).mockResolvedValueOnce({ requiresCardForTrial: true })
     const first = useBillingPaidAt(orgId)
     await vi.waitFor(() => expect(first.billingLookupFailed.value).toBe(true))
     expect(first.paidAt.value).toBeUndefined()
     const second = useBillingPaidAt(orgId)
     await vi.waitFor(() => expect(second.trialSkipped.value).toBe(true))
-    expect(mocks.getTrialPlan).toHaveBeenCalledWith(orgId.value)
+    expect(mocks.getTrialEligibility).toHaveBeenCalledWith(orgId.value)
   })
 
   it('reuses a recent successful lookup for the same organization', async () => {

@@ -189,6 +189,12 @@ function trialCurrency(value: unknown) {
   throw simpleError('invalid_currency', 'Choose a billing currency')
 }
 
+app.post('/trial-eligibility', middlewareAuth, async (c) => {
+  const body = await parseBody<TrialPlanBody>(c)
+  const ctx = await resolveBillingContext(c, body.orgId, 'org.read_billing')
+  return c.json({ requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!) })
+})
+
 app.post('/trial-plan', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
   const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')

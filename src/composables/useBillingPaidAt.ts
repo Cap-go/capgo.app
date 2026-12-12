@@ -25,8 +25,8 @@ async function fetchBillingHistory(orgId: string): Promise<BillingHistoryResult>
   // Only orgs that never paid: a churned customer must not see "choose a plan to start".
   const row = data.stripe_info && { ...data.stripe_info, created_at: data.created_at, provisioned_at: data.stripe_info.created_at }
   if (row && isDelayedTrialCandidate(row)) {
-    const { getTrialPlan } = await import('~/services/stripe')
-    const { requiresCardForTrial } = await getTrialPlan(orgId)
+    const { getTrialEligibility } = await import('~/services/stripe')
+    const { requiresCardForTrial } = await getTrialEligibility(orgId)
     if (typeof requiresCardForTrial !== 'boolean')
       return { error: new Error('Missing trial eligibility') }
     return { paidAt, trialSkipped: requiresCardForTrial }

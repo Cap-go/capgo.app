@@ -356,6 +356,10 @@ export function getBillingOverview(orgId: string) {
   return callBilling<BillingOverview>('overview', { orgId })
 }
 
+export function getTrialEligibility(orgId: string) {
+  return callBilling<{ requiresCardForTrial: boolean }>('trial-eligibility', { orgId })
+}
+
 export function getTrialPlan(orgId: string, currency?: string, standardPrice?: boolean) {
   return callBilling<TrialPlanResponse>('trial-plan', { orgId, currency, standardPrice })
 }

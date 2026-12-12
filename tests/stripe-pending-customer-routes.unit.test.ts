@@ -70,6 +70,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
+  isOrgRequiringCardForTrial: vi.fn(async () => true),
   getTrialPlanSummary: mocks.getTrialPlanSummary,
 }))
 
@@ -146,6 +147,23 @@ describe('pending_ customer_id handling across private billing routes', () => {
     mocks.getBillingAccountForCustomer.mockResolvedValue('ee')
     mocks.isStripeConfiguredForAccount.mockReturnValue(true)
     mocks.queryJson.mockResolvedValue([])
+  })
+
+  it('lets billing readers check eligibility without exposing cards or authorizing activation', async () => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: 'cus_finalized_123' })
+    mocks.checkPermission.mockImplementation(async (_, permission) => permission === 'org.read_billing')
+    const request = (path: string) => stripeBillingApp.request(`http://localhost/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID }),
+    })
+    const eligibility = await request('trial-eligibility')
+    expect(eligibility.status).toBe(200)
+    expect(await eligibility.json()).toEqual({ requiresCardForTrial: true })
+    expect(mocks.getSavedCards).not.toHaveBeenCalled()
+    expect(await (await request('trial-plan/start-with-card')).json()).toMatchObject({ error: 'not_authorized' })
+    mocks.checkPermission.mockResolvedValue(false)
+    expect(await (await request('trial-eligibility')).json()).toMatchObject({ error: 'not_authorized' })
   })
 
   it('finalizes a pending customer id in /private/stripe_billing/overview before building billing context', async () => {

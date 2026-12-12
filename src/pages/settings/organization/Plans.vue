@@ -16,6 +16,7 @@ import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { invalidateBillingPaidAtCache, useBillingPaidAt } from '~/composables/useBillingPaidAt'
+import { usePlanCheckout } from '~/composables/usePlanCheckout'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
@@ -46,7 +47,6 @@ displayStore.NavTitle = t('plans')
 // const isUsageLoading = ref(false)
 const initialLoad = ref(false)
 const thankYouPage = ref(false)
-const isSubscribeLoading = ref<Array<boolean>>([])
 const route = useRoute()
 const router = useRouter()
 const plansVisitTracker = createPlansVisitTracker()
@@ -69,6 +69,7 @@ const trialCardCheckout = ref<{
   priceLabel: string
 } | null>(null)
 
+const { checkoutIndex, checkoutBusy, runCheckout } = usePlanCheckout(() => !!trialCardCheckout.value)
 const { currentOrganization } = storeToRefs(organizationStore)
 const annualPaygTreatment = computed(() => hasPlansAnnualPaygClarityTreatment(main.user))
 // The org can already be loaded before this page mounts. Honor its interval when paying;
@@ -484,7 +485,7 @@ async function onTrialCardSaved() {
     return
   trialCardCheckout.value = null
   try {
-    await confirmCardTrial(target)
+    await runCheckout('saved', () => confirmCardTrial(target))
   }
   catch (error) {
     console.error('Failed to start card-required trial after saving card', error)
@@ -530,43 +531,38 @@ async function handleCardTrial(orgId: string, plan: Plan, stripeId: string, year
 }
 
 async function openChangePlan(plan: Plan, index: number) {
-  if (isSubscribeLoading.value[index])
-    return
-
   // Above the allowance the quote must be loaded, or checkout would skip the credits.
   if (isEnterprisePlan(plan) && enterpriseMauIndex.value > 0 && !enterpriseQuote.value)
     return
 
-  isSubscribeLoading.value[index] = true
-  try {
-    // Show the permission modal instead of blocking when the user can't manage billing.
-    const orgId = currentOrganization.value?.gid
-    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-      showAdminModal.value = true
-      return
-    }
-    if (currentOrganization.value?.gid !== orgId || !plan.stripe_id)
-      return
-
-    const checkoutIsYearly = isCheckoutYearly(plan)
-    // Resolve eligibility before any immediate charge, even if billing history is still loading.
-    if (needsTrialCheck(plan)) {
-      if (await handleCardTrial(orgId, plan, plan.stripe_id, checkoutIsYearly) || currentOrganization.value?.gid !== orgId)
+  await runCheckout(index, async () => {
+    try {
+      // Show the permission modal instead of blocking when the user can't manage billing.
+      const orgId = currentOrganization.value?.gid
+      if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+        showAdminModal.value = true
         return
-    }
+      }
+      if (currentOrganization.value?.gid !== orgId || !plan.stripe_id)
+        return
 
-    const session = await startPlanCheckout(plan, checkoutIsYearly)
-    handlePlanCheckoutSession(plan, checkoutIsYearly, session)
-  }
-  catch (error) {
-    if (!(error instanceof CheckoutAmountLimitError)) {
-      console.error('Failed to start plan checkout', error)
-      toast.error(t('billing-checkout-error'))
+      const checkoutIsYearly = isCheckoutYearly(plan)
+      // Resolve eligibility before any immediate charge, even if billing history is still loading.
+      if (needsTrialCheck(plan)) {
+        if (await handleCardTrial(orgId, plan, plan.stripe_id, checkoutIsYearly) || currentOrganization.value?.gid !== orgId)
+          return
+      }
+
+      const session = await startPlanCheckout(plan, checkoutIsYearly)
+      handlePlanCheckoutSession(plan, checkoutIsYearly, session)
     }
-  }
-  finally {
-    isSubscribeLoading.value[index] = false
-  }
+    catch (error) {
+      if (!(error instanceof CheckoutAmountLimitError)) {
+        console.error('Failed to start plan checkout', error)
+        toast.error(t('billing-checkout-error'))
+      }
+    }
+  })
 }
 
 function needsTrialCheck(plan: Plan) {
@@ -617,50 +613,46 @@ async function canStartBankTransfer(orgId: string, plan: Plan) {
 }
 
 async function openBankTransfer(plan: Plan, index: number) {
-  if (isSubscribeLoading.value[index])
-    return
   if (!showBankTransfer(plan) || isBankTransferDisabled(plan))
     return
 
-  isSubscribeLoading.value[index] = true
-  try {
-    const orgId = currentOrganization.value?.gid
-    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-      showAdminModal.value = true
-      return
-    }
-    if (!await canStartBankTransfer(orgId, plan) || currentOrganization.value?.gid !== orgId)
-      return
+  await runCheckout(index, async () => {
+    try {
+      const orgId = currentOrganization.value?.gid
+      if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+        showAdminModal.value = true
+        return
+      }
+      if (!await canStartBankTransfer(orgId, plan) || currentOrganization.value?.gid !== orgId)
+        return
 
-    const session = await startPlanCheckout(plan, true, 'bank_transfer')
-    if (!session) {
-      if (!checkoutAmountLimit.value)
-        toast.error(t('billing-checkout-error'))
-      return
-    }
-    if (session.kind === 'bank_transfer_renewal') {
-      toast.success(t('billing-bank-transfer-renewal'))
-      await organizationStore.fetchOrganizations()
-      if (orgId)
-        organizationStore.setCurrentOrganization(orgId)
-      return
-    }
-    trackPlanCheckoutStarted(plan, true, 'bank_transfer')
-    if (session.kind === 'hosted') {
-      globalThis.location.href = session.url
-      return
-    }
-    toast.error(t('billing-checkout-error'))
-  }
-  catch (error) {
-    if (error instanceof BankTransferCheckoutError)
-      toast.error(bankTransferErrorMessage(error.code))
-    else if (!(error instanceof CheckoutAmountLimitError))
+      const session = await startPlanCheckout(plan, true, 'bank_transfer')
+      if (!session) {
+        if (!checkoutAmountLimit.value)
+          toast.error(t('billing-checkout-error'))
+        return
+      }
+      if (session.kind === 'bank_transfer_renewal') {
+        toast.success(t('billing-bank-transfer-renewal'))
+        await organizationStore.fetchOrganizations()
+        if (orgId)
+          organizationStore.setCurrentOrganization(orgId)
+        return
+      }
+      trackPlanCheckoutStarted(plan, true, 'bank_transfer')
+      if (session.kind === 'hosted') {
+        globalThis.location.href = session.url
+        return
+      }
       toast.error(t('billing-checkout-error'))
-  }
-  finally {
-    isSubscribeLoading.value[index] = false
-  }
+    }
+    catch (error) {
+      if (error instanceof BankTransferCheckoutError)
+        toast.error(bankTransferErrorMessage(error.code))
+      else if (!(error instanceof CheckoutAmountLimitError))
+        toast.error(t('billing-checkout-error'))
+    }
+  })
 }
 
 // Like the card buttons, a deep-linked checkout waits for the billing currency; a failed lookup keeps it
@@ -840,7 +832,6 @@ watch(() => organizationBillingKey(currentOrganization.value), async (_key, prev
 
   await loadData(false)
 
-  // isSubscribeLoading.value.fill(false, 0, plans.value.length)
 })
 
 watchEffect(async (onCleanup) => {
@@ -1242,10 +1233,10 @@ function buttonStyle(p: Plan) {
             data-test="plan-action-button"
             :class="[buttonStyle(p), showBankTransfer(p) ? 'mb-2' : 'mb-6']"
             class="flex items-center justify-center w-full gap-2 px-4 py-2 text-sm font-semibold transition-colors duration-200 rounded-lg shadow-sm shrink-0"
-            :disabled="isDisabled(p) || isSubscribeLoading[index]"
+            :disabled="isDisabled(p) || checkoutBusy"
             @click="openChangePlan(p, index)"
           >
-            <svg v-if="isSubscribeLoading[index]" class="w-4 h-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <svg v-if="checkoutIndex === index" class="w-4 h-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
             </svg>
@@ -1256,7 +1247,7 @@ function buttonStyle(p: Plan) {
             type="button"
             data-test="plan-bank-transfer"
             class="d-btn d-btn-outline d-btn-sm mb-2 w-full"
-            :disabled="isBankTransferDisabled(p) || isSubscribeLoading[index]"
+            :disabled="isBankTransferDisabled(p) || checkoutBusy"
             @click="openBankTransfer(p, index)"
           >
             {{ t('billing-bank-transfer') }}
