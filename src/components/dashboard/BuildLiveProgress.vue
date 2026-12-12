@@ -58,6 +58,7 @@ const outputsUnknown = ref(false)
 let stopped = false
 // One status read at a time, so an older response can never overwrite a newer (final) row.
 let fetching = false
+let connectingStream = false
 let socket: WebSocket | null = null
 let reconnects = 0
 let pollTimer: ReturnType<typeof setInterval> | undefined
@@ -138,6 +139,13 @@ async function fetchRow() {
       .eq('id', props.buildId)
       .maybeSingle()
   }
+  catch (error) {
+    if (!stopped) {
+      statusStale.value = true
+      console.warn('Polling build_requests failed', error)
+    }
+    return
+  }
   finally {
     fetching = false
   }
@@ -159,12 +167,24 @@ async function fetchRow() {
 
 // The stream can end before the page connects: read the saved artifact so the download is not lost.
 async function loadSavedOutput(jobId: string) {
-  const { data, error } = await invokeCapgoApi<{ outputs?: Record<string, { url: string }> }>(`private/simulator/outputs?app_id=${encodeURIComponent(props.appId)}&job_ids=${encodeURIComponent(jobId)}`, { method: 'GET' })
-  if (stopped)
-    return
-  outputsUnknown.value = !!error
-  savedDownloadUrl.value = data?.outputs?.[jobId]?.url ?? ''
-  outputsChecked.value = true
+  try {
+    const { data, error } = await invokeCapgoApi<{ outputs?: Record<string, { url: string }> }>(`private/simulator/outputs?app_id=${encodeURIComponent(props.appId)}&job_ids=${encodeURIComponent(jobId)}`, { method: 'GET' })
+    if (stopped)
+      return
+    outputsUnknown.value = !!error
+    savedDownloadUrl.value = data?.outputs?.[jobId]?.url ?? ''
+  }
+  catch (error) {
+    if (stopped)
+      return
+    console.warn('Loading saved build output failed', error)
+    outputsUnknown.value = true
+    savedDownloadUrl.value = ''
+  }
+  finally {
+    if (!stopped)
+      outputsChecked.value = true
+  }
 }
 
 function closeSocket() {
@@ -186,16 +206,30 @@ function scheduleReconnect(jobId: string) {
 // Read-only follower of the builder log stream (same protocol as the CLI). It
 // never acks messages and never calls /start: the CLI owns the session.
 async function connectStream(jobId: string) {
-  if (stopped || outcome.value)
+  if (stopped || outcome.value || socket || connectingStream)
     return
-  const { data, error } = await invokeCapgoApi<{ logs_url?: string, logs_token?: string }>(`build/logs_token/${encodeURIComponent(jobId)}`, { method: 'GET', retries: 0 })
+  connectingStream = true
+  let tokenResponse: { data?: { logs_url?: string, logs_token?: string } | null, error?: { message?: string } | null }
+  try {
+    tokenResponse = await invokeCapgoApi<{ logs_url?: string, logs_token?: string }>(`build/logs_token/${encodeURIComponent(jobId)}`, { method: 'GET', retries: 0 })
+  }
+  catch (error) {
+    console.info('Live build stream unavailable, showing status only', error)
+    connectingStream = false
+    scheduleReconnect(jobId)
+    return
+  }
+  finally {
+    connectingStream = false
+  }
+  const { data, error } = tokenResponse
   if (error || !data?.logs_url || !data.logs_token) {
     // Builder stream not available (older backend, local dev): status-only view meanwhile.
     console.info('Live build stream unavailable, showing status only', error?.message)
     scheduleReconnect(jobId)
     return
   }
-  if (stopped || outcome.value)
+  if (stopped || outcome.value || socket)
     return
   const baseUrl = data.logs_url.endsWith('/') ? data.logs_url.slice(0, -1) : data.logs_url
   const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/stream?token=${encodeURIComponent(data.logs_token)}`)

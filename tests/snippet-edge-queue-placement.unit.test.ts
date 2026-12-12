@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 import {
   MAX_REPLAY_ATTEMPTS,
   packSnippetEdgeChunk,
@@ -144,13 +143,11 @@ describe('snippet edge stats queue placement', () => {
     expect(alertFetch).toHaveBeenCalledOnce()
   })
 
-  it('matches queue max attempts with plugin wrangler.jsonc consumer max_retries', () => {
-    const wranglerText = readFileSync(resolve(process.cwd(), 'cloudflare_workers/plugin/wrangler.jsonc'), 'utf8')
-    const consumersSection = wranglerText.split('"consumers":')[1] ?? ''
-    const filesRetries = consumersSection.match(/\{[^{}]*"queue":\s*"capgo-snippet-edge-stats-files"[^{}]*"max_retries":\s*(\d+)/)?.[1]
-    const replayRetries = consumersSection.match(/\{[^{}]*"queue":\s*"capgo-snippet-edge-stats-replay"[^{}]*"max_retries":\s*(\d+)/)?.[1]
-    expect(Number(filesRetries) + 1).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
-    expect(Number(replayRetries) + 1).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
+  it('matches queue max attempts with the plugin config consumer max_retries', async () => {
+    const { queues } = await readWorkerConfig('plugin', 'prod_eu')
+    const retries = (name: string) => queues?.consumers?.find(consumer => consumer.queue === name)?.max_retries
+    expect(Number(retries(SNIPPET_EDGE_FILES_QUEUE)) + 1).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
+    expect(Number(retries(SNIPPET_EDGE_REPLAY_QUEUE)) + 1).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
     expect(snippetEdgeQueueMaxAttempts(SNIPPET_EDGE_FILES_QUEUE)).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
     expect(snippetEdgeQueueMaxAttempts(SNIPPET_EDGE_REPLAY_QUEUE)).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
     expect(snippetEdgeQueueMaxAttempts('unknown-queue')).toBe(1)
