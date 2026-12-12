@@ -56,7 +56,19 @@ describe('historical bundle size repair', () => {
 })
 
 describe('historical repair transactions', () => {
-  const live = { ...bundle, storage_provider: 'r2', deleted: false }
+  const live = { ...bundle, storage_provider: 'r2', deleted: false, deleted_at: null }
+  it('advances past either deletion marker without inspecting storage or adding charges', async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [
+      { ...live, deleted: true },
+      { ...live, id: 2, deleted_at: '2025-02-01T00:00:00Z' },
+    ] })
+    const head = vi.fn()
+    const result = await repairPage({ query } as unknown as Client, live.app_id, 0, 2, true, head)
+    expect(result).toMatchObject({ cursor: 2, scanned: 2, repairs: 0, events: 0 })
+    expect(head).not.toHaveBeenCalled()
+    expect(query.mock.calls.slice(1).map(([sql]) => sql)).toEqual(['BEGIN ISOLATION LEVEL REPEATABLE READ', 'COMMIT'])
+  })
+
   it('reports conflicting positive sizes without attempting a repair', async () => {
     const query = vi.fn().mockResolvedValueOnce({ rows: [{ ...live, size: 101, event_size: 100, uploaded: live.created_at }] })
     const result = await repairPage({ query } as unknown as Client, live.app_id, 0, 1, true, vi.fn())

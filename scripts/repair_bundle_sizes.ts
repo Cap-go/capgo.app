@@ -59,7 +59,7 @@ const latestEvent = `
 // Bound the owning table first, including healthy rows in the cursor.
 const scan = `
   WITH page AS MATERIALIZED (
-    SELECT id, app_id, name, owner_org, r2_path, created_at, deleted, storage_provider
+    SELECT id, app_id, name, owner_org, r2_path, created_at, deleted, deleted_at, storage_provider
     FROM public.app_versions WHERE app_id = $1 AND id > $2 AND id <= $3
     ORDER BY id LIMIT 250
   )
@@ -76,7 +76,7 @@ const writeSizes = `
     SELECT v.*, i.size AS recovered FROM input i JOIN public.app_versions v USING (id)
     LEFT JOIN LATERAL (${latestEvent}) e ON true
     WHERE v.app_id = $1 AND v.owner_org = i.owner_org AND v.name = i.name
-      AND v.r2_path IS NOT DISTINCT FROM i.r2_path AND NOT v.deleted AND v.storage_provider = 'r2'
+      AND v.r2_path IS NOT DISTINCT FROM i.r2_path AND NOT v.deleted AND v.deleted_at IS NULL AND v.storage_provider = 'r2'
       AND i.event_size IS NOT DISTINCT FROM e.size
     ORDER BY v.id FOR UPDATE OF v
   )
@@ -219,11 +219,11 @@ function storageHead(): Head {
   return key => client.statObject(key, { headers: { 'Accept-Encoding': 'identity' } })
 }
 
-async function collectRepairs(rows: (Bundle & { deleted: boolean, storage_provider: string })[], head: Head) {
+async function collectRepairs(rows: (Bundle & { deleted: boolean, deleted_at: string | null, storage_provider: string })[], head: Head) {
   const repairs: (Bundle & { size: number, uploaded: string, addEvent: boolean })[] = []
   const failures: { id: number, reason: string }[] = []
   for (const row of rows) {
-    if (row.deleted || row.storage_provider !== 'r2' || ((row.size ?? 0) > 0 && row.size === row.event_size))
+    if (row.deleted || row.deleted_at != null || row.storage_provider !== 'r2' || ((row.size ?? 0) > 0 && row.size === row.event_size))
       continue
     try {
       repairs.push({ ...row, ...await recoverBundle(row, head) })
