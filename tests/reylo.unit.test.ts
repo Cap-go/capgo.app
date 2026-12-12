@@ -1,7 +1,32 @@
 import { describe, expect, it } from 'vitest'
-import { checkGeneratedTypes, extractQueries, renderRows, uniqueSlots } from '../scripts/reylo.ts'
+import { checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('uses the underlying driver type for literal results', () => {
+    const literal = (kind: string, value: string, label?: string, json = false) => pgType({
+      name: 'example', type: { kind: 'enum', type: { kind, label }, values: [{ value }] },
+    }, json)
+    expect(literal('integer', '1')).toBe('1')
+    expect(literal('boolean', 'true')).toBe('true')
+    expect(literal('boolean', 'false')).toBe('false')
+    expect(literal('text', 'true')).toBe('"true"')
+    expect(literal('integer', '1', 'int8')).toBe('"1"')
+    expect(literal('integer', '1', 'int8', true)).toBe('1')
+  })
+
+  it('distinguishes SQL identifiers, local fragments and ordinary parameters', () => {
+    const { queries, dynamic } = extractQueries('test.ts', [
+      'function load(name: string) {',
+      'const col = sql.identifier("id")',
+      'const computed = sql`lower(name)`',
+      'sql`SELECT ${col}, ${computed}, ${sql.identifier("some\\"field")}, ${name} FROM apps`',
+      'sql`SELECT ${sql.identifier(name)} FROM apps`',
+      '}',
+    ].join('\n'))
+    expect(queries.map(q => q.sql)).toEqual(['SELECT "id", lower(name), "some""field", $1 FROM apps'])
+    expect(dynamic).toEqual(['test.ts:5'])
+  })
+
   it('shares repeated enum types without depending on analysis order or losing nullability', () => {
     const status = '"pending" | "active" | "disabled"'
     const rows = new Map<string, Record<string, string>>([
