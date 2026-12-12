@@ -481,7 +481,7 @@ async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.val
 
 async function onTrialCardSaved() {
   const target = trialCardCheckout.value
-  if (!target)
+  if (!target || currentOrganization.value?.gid !== target.orgId)
     return
   trialCardCheckout.value = null
   try {
@@ -671,7 +671,8 @@ function startPlanCheckoutFromQuery() {
 
 watch(billingOrgId, () => {
   pendingPlanCheckout.value = null
-})
+  trialCardCheckout.value = null
+}, { flush: 'sync' })
 watch([pendingPlanCheckout, pricesReady], async ([pending, ready]) => {
   if (!pending || !ready)
     return

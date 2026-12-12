@@ -2,7 +2,7 @@
 import type { StripeElements } from '@stripe/stripe-js'
 import type { BillingCard } from '~/services/stripe'
 import { useDark } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconLock from '~icons/heroicons/lock-closed'
@@ -36,6 +36,7 @@ const errorMessage = ref('')
 const infoMessage = ref('')
 let elements: StripeElements | null = null
 let publishableKey = ''
+const formOrgId = props.orgId
 let disposed = false
 
 const title = computed(() => {
@@ -112,10 +113,10 @@ onBeforeUnmount(() => {
 })
 
 async function submit() {
-  if (!elements || isSubmitting.value)
+  if (disposed || props.orgId !== formOrgId || !elements || isSubmitting.value)
     return
   const stripe = await getStripeJs(publishableKey)
-  if (!stripe)
+  if (!stripe || disposed || props.orgId !== formOrgId || isSubmitting.value)
     return
   isSubmitting.value = true
   errorMessage.value = ''
@@ -140,9 +141,13 @@ async function submit() {
       }
       intentId = setupIntent.id
     }
+    // An organization switch can unmount this form while Stripe handles 3DS.
+    await nextTick()
+    if (disposed || props.orgId !== formOrgId)
+      return
     let card: BillingCard | null = null
     try {
-      card = (await savePaymentMethod(props.orgId, intentId, props.mode === 'backup' ? 'backup' : 'default')).card
+      card = (await savePaymentMethod(formOrgId, intentId, props.mode === 'backup' ? 'backup' : 'default')).card
     }
     catch (error) {
       // The invoice is already paid; only making the card the default failed.
@@ -150,6 +155,8 @@ async function submit() {
         throw error
       console.error('Cannot set default card after invoice payment', error)
     }
+    if (disposed || props.orgId !== formOrgId)
+      return
     toast.success(successMessage.value)
     emit('saved', card)
   }
