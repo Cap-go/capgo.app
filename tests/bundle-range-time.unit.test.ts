@@ -35,3 +35,24 @@ it.each([
     request.mockRestore()
   }
 })
+
+it.each([
+  [206, 'bytes 0-0/24oops', 0],
+  [206, 'bytes 1-1/24', 0],
+  [206, 'bytes 0-0/*', 0],
+  [206, 'bytes 0-0/9007199254740992', 0],
+  [200, '24oops', 0],
+  [200, '9007199254740992', 0],
+  [200, '24', 24],
+] as const)('validates storage size on HTTP %i with %s', async (status, value, size) => {
+  statObject.mockRejectedValueOnce(new Error('Unavailable'))
+  const c = { get: vi.fn(), req: { url: 'https://api.example', header: vi.fn() } } as unknown as Context
+  const headers: Record<string, string> = status === 206 ? { 'Content-Range': value, 'Content-Length': '1' } : { 'Content-Length': value }
+  const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status, headers }))
+  try {
+    expect(await s3.getSizeAndUploadedAt(c, 'bundle.zip')).toEqual({ size, uploadedAt: null })
+  }
+  finally {
+    request.mockRestore()
+  }
+})

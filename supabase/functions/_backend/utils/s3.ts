@@ -460,19 +460,13 @@ async function getSignedUrl(c: Context, fileId: string, expirySeconds: number) {
 }
 
 function parseObjectSizeFromHeaders(contentRange: string | null, contentLength: string | null): number {
-  if (contentRange?.includes('/')) {
-    const total = Number.parseInt(contentRange.split('/').at(1) ?? '0', 10)
-    if (Number.isFinite(total) && total > 0)
-      return total
-  }
-
-  if (contentLength) {
-    const len = Number.parseInt(contentLength, 10)
-    if (Number.isFinite(len) && len > 0)
-      return len
-  }
-
-  return 0
+  // The fallback requests exactly byte zero. A partial length or a numeric
+  // prefix in a malformed header cannot establish the object's billable size.
+  const raw = contentRange === null ? contentLength : /^bytes 0-0\/(\d+)$/i.exec(contentRange)?.[1]
+  if (!raw || !/^\d+$/.test(raw))
+    return 0
+  const size = Number(raw)
+  return Number.isSafeInteger(size) && size > 0 ? size : 0
 }
 
 function serializeStorageError(error: unknown) {
