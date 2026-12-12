@@ -295,6 +295,7 @@ export interface TrialPlanOption {
 }
 
 export interface TrialPlanResponse {
+  cardTrialActive?: boolean
   card: BillingCard | null
   plan: TrialPlan | null
   plans: TrialPlanOption[]

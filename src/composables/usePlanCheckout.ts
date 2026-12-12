@@ -73,7 +73,7 @@ export async function activateTrialOnce(
     if (refusal && ['missing_payment_method', 'invalid_trial_plan', 'trial_card_ineligible', 'not_authorized'].includes(refusal))
       return 'declined' as const
     const state = await read().catch(() => null)
-    if (state?.requiresCardForTrial === false && state.plan?.scheduled)
+    if (state?.cardTrialActive === true && state.requiresCardForTrial === false && state.plan?.scheduled)
       return { plan: state.plan, trialEndsAt: state.plan.startsAt }
     return null
   }

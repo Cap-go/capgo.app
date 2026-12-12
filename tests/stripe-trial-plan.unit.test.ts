@@ -116,7 +116,7 @@ function fakeInvoiceStripe(invoice: Partial<Stripe.Invoice>, payResult: 'paid' |
   })
   const release = vi.fn(async (id: string) => ({ id, status: 'released' }))
   const stripe = {
-    invoices: { retrieve: vi.fn(async () => ({ ...state })), finalizeInvoice, pay },
+    invoices: { list: vi.fn(async () => ({ data: [state] })), retrieve: vi.fn(async () => ({ ...state })), finalizeInvoice, pay },
     subscriptions: { retrieve: vi.fn(async (id: string) => ({ id, schedule: 'sub_sched_trial', status: subscriptionStatus, latest_invoice: 'in_1', metadata: { capgo_trial_plan: 'true' } })) },
     subscriptionSchedules: {
       release,
@@ -1124,6 +1124,41 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(pay).not.toHaveBeenCalled()
     adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{}] : []
     await expect(handle()).resolves.toBeNull()
+  })
+
+  it('retains recovery after a lost refund response and verifies the paid orphan charge on retry', async () => {
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const deleted = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: null, attempt_id: 'lost' }]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        deleted()
+      return []
+    }
+    const charge = { id: 'ch_test', amount: 1400, currency: 'eur', refunded: false }
+    const create = vi.fn(async () => {
+      charge.refunded = true
+      throw new Error('response lost')
+    })
+    const { stripe } = fakeStripe([{ id: 'sched_1', metadata, status: 'canceled', subscription: 'sub_1' }])
+    Object.assign(stripe, {
+      subscriptions: { retrieve: async () => ({ metadata, status: 'canceled' }) },
+      invoices: { list: async () => ({ data: [{ id: 'in_1', status: 'paid', billing_reason: 'subscription_create', currency: 'eur', amount_paid: 1400 }] }) },
+      invoicePayments: { list: async () => ({ data: [{ amount_paid: 1400, payment: { payment_intent: 'pi_test' } }] }) },
+      paymentIntents: { retrieve: async () => ({ latest_charge: charge }) },
+      refunds: { create, list: vi.fn()
+        .mockResolvedValueOnce({ data: [{ status: 'pending', amount: 1400 }] })
+        .mockResolvedValueOnce({ data: [{ status: 'succeeded', amount: 1400 }] }) },
+    })
+    const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    expect(await sync()).toBe('failed')
+    expect(deleted).not.toHaveBeenCalled()
+    expect(await sync()).toBe('failed')
+    expect(deleted).not.toHaveBeenCalled()
+    expect(await sync()).toBe('canceled')
+    expect(deleted).toHaveBeenCalledOnce()
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ charge: charge.id }), expect.objectContaining({ idempotencyKey: 'orphan-trial-in_1-ch_test' }))
   })
 
   it.each(['active', 'released'] as const)('reconciles an uncommitted %s schedule before collecting its first invoice', async (status) => {

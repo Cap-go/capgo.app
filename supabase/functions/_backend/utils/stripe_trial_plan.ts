@@ -61,7 +61,7 @@ export function parseTrialPlanInterval(value: unknown): TrialPlanInterval | unde
 }
 
 // Internal proof context only. Never serialize activation metadata into billing responses.
-const cardActivation = Symbol('cardActivation')
+export const cardActivation = Symbol('cardActivation')
 
 export interface TrialPlanSummary {
   [cardActivation]?: boolean
@@ -332,6 +332,43 @@ async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string)
   return (await listTrialPlanSchedules(stripe, customerId)).filter(schedule => schedule.status === 'not_started')
 }
 
+// Only called for a subscription tied to an uncommitted recovery attempt.
+// Retain recovery until Stripe confirms reversal, including after a lost response.
+async function reverseOrphanInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
+  if (invoice.status === 'open' || invoice.status === 'uncollectible') {
+    await stripe.invoices.voidInvoice(invoice.id, {}, billingRequestOptions)
+    return
+  }
+  if (invoice.status !== 'paid' || !invoice.amount_paid)
+    return
+  const payments = await stripe.invoicePayments.list({ invoice: invoice.id, status: 'paid', limit: 2 }, billingRequestOptions)
+  const payment = payments.data[0]
+  const intent = payment?.payment.payment_intent
+  if (payments.data.length !== 1 || !intent || payment?.amount_paid !== invoice.amount_paid)
+    throw new Error('Cannot verify orphan invoice payment')
+  const intentId = typeof intent === 'string' ? intent : intent.id
+  const pi = await stripe.paymentIntents.retrieve(intentId, { expand: ['latest_charge'] }, billingRequestOptions)
+  const charge = pi.latest_charge
+  if (!charge || typeof charge === 'string' || charge.amount !== invoice.amount_paid || charge.currency !== invoice.currency)
+    throw new Error('Cannot verify orphan invoice charge')
+  await confirmOrphanRefund(stripe, invoice.id, charge)
+}
+
+async function confirmOrphanRefund(stripe: Stripe, invoiceId: string, charge: Stripe.Charge) {
+  if (charge.refunded || charge.amount_refunded) {
+    const refunds = await stripe.refunds.list({ charge: charge.id, limit: 100 }, billingRequestOptions)
+    const returned = refunds.data.reduce((sum, item) => item.status === 'succeeded' ? sum + item.amount : sum, 0)
+    if (returned === charge.amount)
+      return
+    throw new Error('Orphan invoice refund not fully settled')
+  }
+  const refund = await stripe.refunds.create({ charge: charge.id, metadata: { orphan_trial_invoice: invoiceId } }, {
+    ...billingRequestOptions, idempotencyKey: `orphan-trial-${invoiceId}-${charge.id}`,
+  })
+  if (refund.status !== 'succeeded')
+    throw new Error('Orphan invoice refund not confirmed')
+}
+
 // Cancellation can cross the schedule start while Stripe is unavailable.
 // An active schedule owns its subscription, a released one no longer does.
 async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule) {
@@ -343,10 +380,19 @@ async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.Subscr
   if (!id)
     return
   const current = await stripe.subscriptions.retrieve(id)
+  if (current.metadata?.trial_activation_id !== schedule.metadata?.trial_activation_id)
+    throw new Error('Cannot verify orphan trial activation')
   if (current.status !== 'canceled' && current.status !== 'incomplete_expired') {
-    if (current.schedule || current.metadata?.trial_activation_id !== schedule.metadata?.trial_activation_id)
+    if (current.schedule)
       throw new Error('Cannot verify ownership of orphan trial subscription')
     await stripe.subscriptions.cancel(id, noInvoice, billingRequestOptions)
+  }
+  const invoices = await stripe.invoices.list({ subscription: id, limit: 100 }, billingRequestOptions)
+  if (invoices.has_more)
+    throw new Error('Orphan invoice history requires reconciliation')
+  for (const invoice of invoices.data) {
+    if (invoice.billing_reason === 'subscription_create')
+      await reverseOrphanInvoice(stripe, invoice)
   }
 }
 

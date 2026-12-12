@@ -58,10 +58,10 @@ it.each(['confirm', 'cancel', 'replace', 'switch', 'dismiss'])('requires the tri
   expect(await result).toBe(action === 'confirm')
 })
 
-it.each(['scheduled', 'pending', 'missing', 'unavailable'])('checks billing once after a lost activation response (%s)', async (status) => {
+it.each(['scheduled', 'standard', 'pending', 'missing', 'unavailable'])('checks billing once after a lost activation response (%s)', async (status) => {
   const start = vi.fn().mockRejectedValue(new Error('response lost'))
   const plan = { scheduled: true, planName: 'Solo', startsAt: '2027-01-01T00:00:00Z' }
-  const read = vi.fn().mockResolvedValue({ requiresCardForTrial: status === 'pending', plan: status === 'missing' ? null : plan })
+  const read = vi.fn().mockResolvedValue({ cardTrialActive: status === 'scheduled', requiresCardForTrial: status === 'pending', plan: status === 'missing' ? null : plan })
   if (status === 'unavailable')
     read.mockRejectedValue(new Error('offline'))
   const result = await activateTrialOnce(start, read)

@@ -457,8 +457,12 @@ async function confirmCardTrial(target: NonNullable<typeof trialCardCheckout.val
   if (signal.aborted || currentOrganization.value?.gid !== orgId)
     return
   const requiresCard = requireTrialEligibility(state)
-  if (state.plan?.scheduled)
-    return showActivatedTrial(orgId, state.plan.planName, state.plan.startsAt)
+  if (state.plan?.scheduled) {
+    if (state.cardTrialActive && !requiresCard)
+      return showActivatedTrial(orgId, state.plan.planName, state.plan.startsAt)
+    toast.error(t('trial-card-status-unknown'))
+    return
+  }
   const option = state.plans.find(item => item.productId === productId)
   const amount = interval === 'year' ? option?.yearlyAmount : option?.amount
   if (!requiresCard || !state.card || !amount || option?.currency !== currency)
@@ -520,7 +524,10 @@ async function handleCardTrial(orgId: string, plan: Plan, stripeId: string, year
     return true
   const requiresCard = requireTrialEligibility(trialState)
   if (trialState.plan?.scheduled) {
-    await showActivatedTrial(orgId, trialState.plan.planName, trialState.plan.startsAt)
+    if (trialState.cardTrialActive && !requiresCard)
+      await showActivatedTrial(orgId, trialState.plan.planName, trialState.plan.startsAt)
+    else
+      toast.error(t('trial-card-status-unknown'))
     return true
   }
   if (!requiresCard) {
