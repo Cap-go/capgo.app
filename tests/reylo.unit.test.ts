@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
+import { checkConsoleRpcs, checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo inline PostgreSQL analysis', () => {
+  it('requires every allowlisted RPC in the catalog even when other names have overloads', () => {
+    const catalog = [{ name: 'existing' }, { name: 'existing' }]
+    expect(() => checkConsoleRpcs(['existing', 'missing_rpc'], catalog)).toThrow('missing_rpc')
+    expect(() => checkConsoleRpcs(['existing'], catalog)).not.toThrow()
+  })
+
+  it('does not borrow a parameter union through a nearer runtime binding', () => {
+    const query = 'db.query(`SELECT id FROM ${table}`)'
+    const outer = "function load(table: 'apps' | 'orgs') { "
+    expect(extractQueries('test.ts', outer + query + '}').queries).toHaveLength(2)
+    for (const block of ['{ const table = runtimeName()', '{ let table = "apps"', 'for (const table of names) {', 'try {} catch (table) {']) {
+      const source = outer + block + '; ' + query + ' } }'
+      expect(extractQueries('test.ts', source)).toEqual({ queries: [], dynamic: ['test.ts:1'] })
+      expect(() => extractQueries('test.ts', source.replace('query(', "query<ReyloRows['app']>("))).toThrow('Cannot infer')
+    }
+  })
+
   it('rejects partial conditional projections instead of checking just the known branch', () => {
     for (const choice of ['flag ? "id" : runtime', 'flag ? runtime : "id"']) {
       const query = 'db.query(`SELECT ${' + choice + '} FROM apps`)'

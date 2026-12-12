@@ -31,7 +31,15 @@ function localValue(node: Node): Node | null | undefined {
   if (!ts.isIdentifier(node))
     return
   for (let scope: Node | undefined = node.parent; scope; scope = scope.parent) {
-    if (ts.isFunctionLike(scope) && scope.parameters.some(p => binds(p.name, node.text)))
+    if (ts.isFunctionLike(scope)) {
+      const parameter = scope.parameters.find(p => binds(p.name, node.text))
+      if (parameter)
+        return ts.isIdentifier(parameter.name) ? parameter : null
+    }
+    if (ts.isCatchClause(scope) && scope.variableDeclaration && binds(scope.variableDeclaration.name, node.text))
+      return null
+    if ((ts.isForOfStatement(scope) || ts.isForInStatement(scope) || ts.isForStatement(scope)) && scope.initializer
+      && ts.isVariableDeclarationList(scope.initializer) && scope.initializer.declarations.some(d => binds(d.name, node.text)))
       return null
     if (!ts.isBlock(scope) && !ts.isSourceFile(scope))
       continue
@@ -98,19 +106,12 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
     if (local && (ts.isTaggedTemplateExpression(local) || (ts.isCallExpression(local) && /^sql\.(identifier|raw|join)$/.test(local.expression.getText()))))
       values = variants(local, true, constants)
     if (ts.isIdentifier(expression) && !tagged && !values.length) {
-      // Finite identifier choices (for example the IP rate limit tables).
-      for (let scope: Node | undefined = expression.parent; scope; scope = scope.parent) {
-        if (!ts.isFunctionLike(scope))
-          continue
-        const parameter = scope.parameters.find(p => p.name.getText() === expression.text)
-        if (!parameter)
-          continue
-        if (parameter.type && ts.isUnionTypeNode(parameter.type)) {
-          const names = parameter.type.types.flatMap(t => ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? [t.literal.text] : [])
-          if (names.length === parameter.type.types.length)
-            values = names
-        }
-        break
+      // Only the nearest binding may provide finite identifier choices.
+      const parameter = localValue(expression)
+      if (parameter && ts.isParameter(parameter) && parameter.type && ts.isUnionTypeNode(parameter.type)) {
+        const names = parameter.type.types.flatMap(t => ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? [t.literal.text] : [])
+        if (names.length === parameter.type.types.length)
+          values = names
       }
     }
     if (!tagged && ts.isCallExpression(expression) && expression.arguments.length === 2) {
@@ -246,6 +247,13 @@ async function manifestQueries(): Promise<Query[]> {
   return queries
 }
 
+export function checkConsoleRpcs(names: Iterable<string>, functions: readonly { name: string }[]) {
+  const available = new Set(functions.map(fn => fn.name))
+  const missing = [...names].filter(name => !available.has(name))
+  if (missing.length)
+    throw new Error('Missing console RPCs in the migrated catalog: ' + missing.join(', '))
+}
+
 // Feed the real console compiler the migrated catalog. Analyze the generated
 // SQL only. Never run these requests against user data.
 async function consoleQueries(database: string): Promise<Query[]> {
@@ -263,6 +271,7 @@ async function consoleQueries(database: string): Promise<Query[]> {
       const { text } = compileConsoleQuery(catalog, { kind: 'table', name, args: [], operations })
       queries.push({ location: 'console table ' + name, sql: uniqueSlots(text) })
     }
+    checkConsoleRpcs(CONSOLE_RPCS, catalog.functions)
     for (const fn of catalog.functions) {
       if (!CONSOLE_RPCS.has(fn.name))
         continue
