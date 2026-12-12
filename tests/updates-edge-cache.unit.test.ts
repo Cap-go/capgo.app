@@ -337,6 +337,27 @@ describe('updates cache purge trigger', () => {
     expect(urls.filter(url => url.endsWith('/zones/zone-3/purge_cache'))).toHaveLength(0)
   })
 
+  it('discovers plugin zones across pages and retries incomplete lookups', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
+    const { resolvePurgeZoneIds } = await import('../supabase/functions/_backend/utils/cloudflare_purge_zones.ts')
+    let fail = true
+    const pages: number[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'))
+      pages.push(page)
+      if (page === 2 && fail)
+        return new Response(null, { status: 503 })
+      const name = ['unrelated.example', 'capgo.app', 'capgo.com.cn'][page - 1]
+      return Response.json({ result: [{ id: `zone-${page}`, name }], result_info: { total_pages: 3 } })
+    })
+    const lookup = () => resolvePurgeZoneIds(makeContext(), 'token', new AbortController().signal)
+    await expect(lookup()).rejects.toThrow('zone list HTTP 503')
+    fail = false
+    await expect(lookup()).resolves.toEqual(['zone-2', 'zone-3'])
+    await expect(lookup()).resolves.toEqual(['zone-2', 'zone-3'])
+    expect(pages).toEqual([1, 2, 3, 1, 2, 3])
+  })
+
   it('shares one zone lookup between concurrent purges', async () => {
     vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')

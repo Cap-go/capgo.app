@@ -24,8 +24,7 @@ export function isPluginZone(zoneName: string, hosts: readonly string[] = PLUGIN
 
 /** Pages through the account zones the token can read and keeps the plugin's zones. */
 async function fetchPluginZoneIds(token: string, signal: AbortSignal): Promise<string[]> {
-  const zoneIds: string[] = []
-  for (let page = 1, totalPages = 1; page <= Math.min(totalPages, 20); page++) {
+  async function fetchPage(page: number) {
     const response = await fetch(`https://api.cloudflare.com/client/v4/zones?status=active&per_page=50&page=${page}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal,
@@ -33,10 +32,21 @@ async function fetchPluginZoneIds(token: string, signal: AbortSignal): Promise<s
     if (!response.ok)
       throw new Error(`zone list HTTP ${response.status}`)
     const body = await response.json() as { result?: { id?: string, name?: string }[], result_info?: { total_pages?: number } }
-    totalPages = body.result_info?.total_pages ?? 1
-    zoneIds.push(...(body.result ?? []).filter(zone => zone.id && zone.name && isPluginZone(zone.name)).map(zone => zone.id as string))
+    const ids = (body.result ?? []).filter(zone => zone.id && zone.name && isPluginZone(zone.name)).map(zone => zone.id as string)
+    return { ids, totalPages: body.result_info?.total_pages ?? 1 }
   }
-  return zoneIds
+
+  const first = await fetchPage(1)
+  // Drain all outstanding requests before the shared deadline is cleared.
+  const remaining = Math.min(first.totalPages, 20) - 1
+  const pages = await Promise.allSettled(Array.from({ length: remaining }, (_, index) => fetchPage(index + 2)))
+  const ids = first.ids
+  for (const page of pages) {
+    if (page.status === 'rejected')
+      throw page.reason
+    ids.push(...page.value.ids)
+  }
+  return ids
 }
 
 async function discoverZones(token: string) {
