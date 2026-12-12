@@ -2,6 +2,8 @@
 -- Keep one recovery record per customer until Stripe reconciliation succeeds.
 CREATE TABLE public.trial_schedule_recovery (
   customer_id text PRIMARY KEY,
+  -- A timed-out Stripe create may still complete after the initial sync.
+  verify_empty_after timestamptz NOT NULL DEFAULT (pg_catalog.now() + interval '15 minutes'),
   retry_at timestamptz NOT NULL DEFAULT (pg_catalog.now() + interval '15 minutes')
 );
 ALTER TABLE public.trial_schedule_recovery ENABLE ROW LEVEL SECURITY;

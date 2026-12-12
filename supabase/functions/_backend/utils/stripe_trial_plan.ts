@@ -339,21 +339,24 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
     await withTrialPlanLockForScheduleSync(c, customerId, async () => {
       // Acknowledge only under the customer lock. A failed Stripe call leaves
       // the recovery row for the sweeper even after the queue message expires.
-      const acknowledge = () => adminQuery(c, client => client.query(
-        'DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1',
-        [customerId],
+      const acknowledge = (empty = false) => adminQuery(c, client => client.query(
+        `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
+         AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
+        [customerId, empty],
       ))
       const trialAtNow = await loadStripeInfoTrialAt(c, customerId)
       const lockedStart = getTrialPlanStartDate(trialAtNow)
       const schedules = await listPendingTrialPlanSchedules(stripe, customerId)
       if (schedules.length === 0) {
-        await acknowledge()
+        // A timed-out create can finish after this read. Keep the sweep armed
+        // until the grace period has elapsed, independent of retry_at resets.
+        await acknowledge(true)
         outcome = 'no_schedule'
         return
       }
       const primary = schedules[0]!
       if (!lockedStart) {
-        await cancelAllPendingTrialPlanSchedules(c, stripe, customerId, 'trial plan schedule canceled because trial ended')
+        await cancelSchedules(c, stripe, customerId, schedules, 'trial plan schedule canceled because trial ended')
         await acknowledge()
         outcome = 'canceled'
         return
@@ -382,6 +385,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
         : (typeof phaseMetadata.org_id === 'string' ? phaseMetadata.org_id : undefined)
       await stripe.subscriptionSchedules.update(primary.id, {
         phases: [{
+          ...(primaryPhase.currency ? { currency: primaryPhase.currency } : {}),
           items: [{ price: priceId, quantity: 1 }],
           start_date: lockedStartUnix,
           metadata: {
@@ -777,7 +781,7 @@ export async function startTrialWithCard(
     await adminQuery(c, client => client.query(
       `WITH recovery AS (
          INSERT INTO public.trial_schedule_recovery (customer_id) VALUES ($1)
-         ON CONFLICT (customer_id) DO UPDATE SET retry_at = EXCLUDED.retry_at
+         ON CONFLICT (customer_id) DO UPDATE SET retry_at = EXCLUDED.retry_at, verify_empty_after = EXCLUDED.verify_empty_after
          RETURNING customer_id
        ) SELECT public.wake_sync_trial_plan_schedule(customer_id, NULL) FROM recovery`,
       [ctx.customerId],

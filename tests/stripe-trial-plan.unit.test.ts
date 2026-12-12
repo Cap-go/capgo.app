@@ -59,7 +59,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
 })
 
 // When set, answers the direct-Postgres reads (as the rows of each statement).
-const adminRows = vi.hoisted(() => ({ override: null as null | ((text: string) => unknown[]) }))
+const adminRows = vi.hoisted(() => ({ override: null as null | ((text: string, params?: unknown[]) => unknown[]) }))
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
@@ -70,7 +70,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
       if (!override)
         return original.withRlsContext(...args)
       const [, , run] = args
-      return run({ query: async (text: string) => ({ rows: override(text) }) } as any, {} as any)
+      return run({ query: async (text: string, params?: unknown[]) => ({ rows: override(text, params) }) } as any, {} as any)
     }) as typeof original.withRlsContext,
   }
 })
@@ -561,7 +561,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       status: 'not_started',
       created: 1,
       metadata: { capgo_trial_plan: 'true', org_id: 'org_1' },
-      phases: [{ start_date: startUnix, items: [{ price: 'price_solo_m' }], metadata: { capgo_trial_plan: 'true', org_id: 'org_1' } }],
+      phases: [{ currency: 'eur', start_date: startUnix, items: [{ price: 'price_solo_m' }], metadata: { capgo_trial_plan: 'true', org_id: 'org_1' } }],
     } as unknown as Stripe.SubscriptionSchedule
   }
 
@@ -573,6 +573,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('updated')
     expect(update).toHaveBeenCalledWith('sub_sched_trial', {
       phases: [{
+        currency: 'eur',
         items: [{ price: 'price_solo_m', quantity: 1 }],
         start_date: newStartUnix,
         metadata: { capgo_trial_plan: 'true', org_id: 'org_1' },
@@ -635,6 +636,26 @@ describe('sync pending trial plan schedule with trial end', () => {
     }
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
+  })
+
+  it('retains early empty results and cancels a schedule that appears after a timed-out create', async () => {
+    let recoveryPending = true
+    adminRows.override = (sql, params) => {
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery')) {
+        expect(sql).toContain('verify_empty_after <= pg_catalog.now()')
+        if (!params?.[1])
+          recoveryPending = false
+      }
+      return []
+    }
+    const list = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [pendingSchedule()] })
+    const cancel = vi.fn().mockResolvedValue({})
+    const stripe = { subscriptionSchedules: { list, cancel } } as unknown as Stripe
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('no_schedule')
+    expect(recoveryPending).toBe(true)
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
+    expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
+    expect(recoveryPending).toBe(false)
   })
 
   it('retains recovery across failed cancellations until a later sync succeeds', async () => {
