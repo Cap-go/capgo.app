@@ -11,7 +11,15 @@ bun scripts/repair_bundle_sizes.ts "$APP_ID" 0 "$LAST_ID" "$TMPDIR/audit.jsonl"
 bun scripts/repair_bundle_sizes.ts "$APP_ID" 0 "$LAST_ID" "$TMPDIR/repair.jsonl" --apply
 ```
 
-Review the dry run before applying. Each line records a page of at most 250 versions. Resume after the last committed cursor. Retry individual failed IDs with bounds of ID minus one and ID. A failed transaction records its starting cursor. Rerunning the same range skips repaired versions. A nonzero exit indicates failures or differing historical totals.
+Review the dry run before applying. The plain `--apply` command above allows display metadata repairs only. It stops before writing any page that needs a new upload event.
+
+If the audit reports new events, pause hourly storage refreshes for the app and wait for all in-flight refreshes to finish, including queued retries. Keep them paused through the final commit. A refresh that sampled the old ledger could otherwise overwrite verified totals after commit. Only once the app is idle, run the command below. The flag confirms an operator-managed maintenance window. It does not stop jobs or detect their state. If you cannot ensure this window, leave the events unapplied.
+
+```sh
+bun scripts/repair_bundle_sizes.ts "$APP_ID" 0 "$LAST_ID" "$TMPDIR/repair.jsonl" --apply --refreshes-paused
+```
+
+Resume normal refreshes after the command exits, including on failure. Each line records a page of at most 250 versions. Resume after the last committed cursor. Retry individual failed IDs with bounds of ID minus one and ID. A failed transaction records its starting cursor. Rerunning the same range skips repaired versions. A nonzero exit indicates failures or differing historical totals.
 
 * An open upload event supplies the exact size. Restoring display metadata alone leaves usage unchanged. A mismatch in existing usage aborts that page for investigation.
 * With no event, the script reads the canonical ZIP's size and Last-Modified together using HEAD. It records the upload through the existing lifetime function and recomputes daily byte-hours from the ledger, clipped to each ownership segment and billing cycle through its saved refresh cutoff. The dry run compares the existing ledger and reports proposed events separately. Apply first reproduces the original daily totals in the same transaction. If a changed anchor shifts usage even within the same date, it records the affected cycle and rolls back the page. It verifies the rebuilt rows again before commit.

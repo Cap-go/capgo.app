@@ -237,10 +237,14 @@ async function collectRepairs(rows: (Bundle & { deleted: boolean, deleted_at: st
   return { repairs, failures }
 }
 
-export async function repairPage(db: Client, app: string, after: number, until: number, apply: boolean, head: Head) {
+export async function repairPage(db: Client, app: string, after: number, until: number, apply: boolean, head: Head, refreshesPaused = false) {
   const { rows } = await db.query(scan, [app, after, until])
   const { repairs, failures } = await collectRepairs(rows, head)
   const events = repairs.filter(r => r.addEvent)
+  // An in-flight refresh could have read the old ledger and still win the
+  // written_at comparison after commit. Row locks cannot protect that read.
+  if (apply && events.length && !refreshesPaused)
+    throw new Error('pause-and-drain-storage-refreshes')
   const uploads = events.map(r => r.uploaded).sort()
   const since = repairs.map(r => new Date(r.uploaded).toISOString()).sort()[0]
   await db.query(apply ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN READ ONLY')
@@ -274,17 +278,17 @@ export async function repairPage(db: Client, app: string, after: number, until: 
 }
 
 if (import.meta.main) {
-  const [app, from, to, report, flag] = process.argv.slice(2)
+  const [app, from, to, report, flag, maintenance, ...extra] = process.argv.slice(2)
   let cursor = Number(from)
   const until = Number(to)
-  if (!app || !report || !Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(until) || until <= cursor || (flag && flag !== '--apply'))
-    throw new Error('Usage: repair_bundle_sizes.ts APP AFTER_ID THROUGH_ID REPORT.jsonl [--apply]')
+  if (!app || !report || !Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(until) || until <= cursor || (flag !== undefined && flag !== '--apply') || (maintenance !== undefined && maintenance !== '--refreshes-paused') || extra.length)
+    throw new Error('Usage: repair_bundle_sizes.ts APP AFTER_ID THROUGH_ID REPORT.jsonl [--apply [--refreshes-paused]]')
   const db = await connectScriptDb(getDatabaseUrl(process.env))
   try {
     await db.query("SET timezone='UTC'; SET statement_timeout='15s'; SET lock_timeout='2s'")
     let head: Head | undefined
     do {
-      const result = await repairPage(db, app, cursor, until, flag === '--apply', key => (head ??= storageHead())(key))
+      const result = await repairPage(db, app, cursor, until, flag === '--apply', key => (head ??= storageHead())(key), maintenance === '--refreshes-paused')
       appendFileSync(report, `${JSON.stringify({ after: cursor, apply: !!flag, ...result })}\n`, { mode: 0o600 })
       if (result.failures.length || result.history?.differences)
         process.exitCode = 1
@@ -294,7 +298,7 @@ if (import.meta.main) {
     } while (cursor < until)
   }
   catch (error) {
-    const reason = error instanceof Error && /^(existing-history-mismatch |no-refresh-cutoff$|ambiguous-legacy-segment$|ambiguous-cycle-boundary$)/.test(error.message) ? error.message : 'page-failed'
+    const reason = error instanceof Error && /^(existing-history-mismatch |no-refresh-cutoff$|ambiguous-legacy-segment$|ambiguous-cycle-boundary$|pause-and-drain-storage-refreshes$)/.test(error.message) ? error.message : 'page-failed'
     appendFileSync(report, `${JSON.stringify({ after: cursor, failed: true, reason })}\n`, { mode: 0o600 })
     throw error
   }

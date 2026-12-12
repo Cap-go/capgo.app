@@ -88,7 +88,7 @@ describe('historical repair transactions', () => {
         .mockResolvedValueOnce({ rows: [live] })
         .mockResolvedValueOnce({})
         .mockResolvedValueOnce({ rows })
-      await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, apply, head)).rejects.toThrow(reason)
+      await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, apply, head, true)).rejects.toThrow(reason)
       expect(query).toHaveBeenLastCalledWith('ROLLBACK')
       expect(query).toHaveBeenCalledTimes(4)
     }
@@ -109,10 +109,18 @@ describe('historical repair transactions', () => {
       }] })
       .mockResolvedValue({ rows: [{ date: '2025-01-31', storage_byte_hours: 900 }] })
     const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T12:00:00Z') })
-    await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, apply, head))
+    await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, apply, head, true))
       .rejects.toThrow('ambiguous-cycle-boundary')
     expect(query).toHaveBeenLastCalledWith('ROLLBACK')
     expect(query).toHaveBeenCalledTimes(4)
+  })
+
+  it('refuses event writes while a refresh can still publish its old ledger snapshot', async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [live] })
+    const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T18:00:00Z') })
+    await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, true, head))
+      .rejects.toThrow('pause-and-drain-storage-refreshes')
+    expect(query).toHaveBeenCalledTimes(1)
   })
 
   it('audits older metadata but only replaces cycles affected by new uploads', async () => {
@@ -127,7 +135,7 @@ describe('historical repair transactions', () => {
       return { rows: [], rowCount: 2 }
     })
     const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T18:00:00Z') })
-    await repairPage({ query } as unknown as Client, live.app_id, 0, 2, true, head)
+    await repairPage({ query } as unknown as Client, live.app_id, 0, 2, true, head, true)
     const replacements = query.mock.calls.filter(([sql]) => sql.includes('replace_app_storage_hourly'))
     expect(replacements.map(([, args]) => args[2])).toEqual([current.cycle_start])
     expect(query.mock.calls.some(([sql, args]) => sql.includes('SELECT date, storage_byte_hours') && args[2] === old.cycle_start)).toBe(true)
@@ -149,7 +157,7 @@ describe('historical repair transactions', () => {
       .mockResolvedValueOnce({ rows: [{ date: '2025-01-31', storage_byte_hours: 1500 }] })
       .mockResolvedValueOnce({ rows: [{ date: '2025-01-31', storage_byte_hours: 1200 }] })
     const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T18:00:00Z') })
-    await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, true, head))
+    await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, true, head, true))
       .rejects.toThrow('existing-history-mismatch 2025-01-31')
     expect(query).toHaveBeenLastCalledWith('ROLLBACK')
     expect(query.mock.calls.map(([sql]) => sql).join(' ')).not.toMatch(/INSERT INTO|replace_app_storage_hourly|upsert_version_meta/)
