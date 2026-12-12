@@ -1,3 +1,4 @@
+import { sign } from 'hono/jwt'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { middlewareAuth } from '../supabase/functions/_backend/utils/hono_middleware.ts'
@@ -7,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   getClaimsFromJWT: vi.fn(),
   isIPRateLimited: vi.fn(),
   recordFailedAuth: vi.fn(),
-  lookup: vi.fn(),
+  getPgClient: vi.fn(),
+  gotrueFetch: vi.fn(),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', async original => ({
@@ -21,9 +23,14 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', async original => 
   recordFailedAuth: mocks.recordFailedAuth,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
-  checkKey: async (_c: unknown, key: string) => mocks.lookup(key),
+vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', async original => ({
+  ...await original<typeof import('../supabase/functions/_backend/utils/gotrue_admin.ts')>(),
+  gotrueFetch: mocks.gotrueFetch,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
+  ...await original<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+  getPgClient: mocks.getPgClient,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({
@@ -47,7 +54,7 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.isIPRateLimited.mockResolvedValue({ limited: true, resetAt })
-    mocks.lookup.mockResolvedValue(null)
+    mocks.getPgClient.mockRejectedValue(new Error('Unexpected PostgreSQL lookup'))
   })
 
   it('allows a valid JWT session even when the caller IP is rate-limited for failed API key auth', async () => {
@@ -105,8 +112,26 @@ describe('middlewareAuth JWT vs IP failed-auth rate limit', () => {
       expect(response.status).toBe(429)
       expect(mocks.isIPRateLimited).toHaveBeenCalledTimes(1)
       expect(mocks.getClaimsFromJWT).not.toHaveBeenCalled()
-      expect(mocks.lookup).not.toHaveBeenCalled()
+      expect(mocks.getPgClient).not.toHaveBeenCalled()
     }
+  })
+
+  it('bounds remote calls on a limited IP while cached sessions still work', async () => {
+    const real = await vi.importActual<typeof import('../supabase/functions/_backend/utils/hono_jwt.ts')>('../supabase/functions/_backend/utils/hono_jwt.ts')
+    mocks.getClaimsFromJWT.mockImplementation(real.getClaimsFromJWT)
+    mocks.gotrueFetch.mockResolvedValueOnce(new Response('{}')).mockResolvedValue(new Response(null, { status: 401 }))
+    const app = createApp()
+    const token = (sub: string) => sign({ sub, exp: Math.floor(Date.now() / 1000) + 3600 }, 'fixture', 'HS256')
+    const request = (jwt: string) => app.request('/private/stats/insights', {
+      headers: { 'authorization': `Bearer ${jwt}`, 'cf-connecting-ip': '203.0.113.11' },
+    })
+    const session = await token('verified')
+    const rejected = await token('unverified')
+    expect((await request(session)).status).toBe(200)
+    const responses = await Promise.all(Array.from({ length: 10 }, () => request(rejected)))
+    expect(responses.every(response => response.status === 429)).toBe(true)
+    expect((await request(session)).status).toBe(200)
+    expect(mocks.gotrueFetch).toHaveBeenCalledTimes(5)
   })
 
   it('still blocks unauthenticated requests from a rate-limited IP', async () => {

@@ -104,6 +104,9 @@ const series = `
   FROM days JOIN intervals ON added < hi AND coalesce(removed, hi) > greatest(lo, added)
   GROUP BY d ORDER BY d`
 
+export const replaceCycleSql = `SELECT public.replace_app_storage_hourly($1, $2, $3::date, $3::date + 1,
+        ($5::timestamptz)::date + 1, $4, $6, transaction_timestamp(), false, NULL, $5::timestamptz, NULL)`
+
 export async function checkHistory(db: Client, app: string, since: string, rebuild: boolean) {
   const { rows } = await db.query(windows, [app, since])
   if (rows.length > 60)
@@ -122,9 +125,8 @@ export async function checkHistory(db: Client, app: string, since: string, rebui
     const key = [app, w.owner_org, w.cycle_start, w.segment]
     if (rebuild) {
       // Restrict replacement to this exact cycle key, even if an anchor moved.
-      await db.query(`SELECT public.replace_app_storage_hourly($1, $2, $3::date, $3::date + 1,
-        $5::date + 1, $4, $6, transaction_timestamp(), false, NULL, $5::timestamptz, NULL)`,
-      [...key, w.calculated_until, JSON.stringify(expected.map(r => ({ ...r, cycle_start: w.cycle_start })))])
+      await db.query(replaceCycleSql,
+        [...key, w.calculated_until, JSON.stringify(expected.map(r => ({ ...r, cycle_start: w.cycle_start })))])
     }
     const { rows: actual } = await db.query(`SELECT date, storage_byte_hours FROM public.daily_storage_hourly
       WHERE app_id=$1 AND owner_org=$2 AND cycle_start=$3 AND segment_start=$4 ORDER BY date`, key)
