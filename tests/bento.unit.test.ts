@@ -125,6 +125,14 @@ describe('bento response acceptance and configuration', () => {
     })
   })
 
+  it.each([401, 403])('allows retry after an explicit HTTP %i rejection', async (status) => {
+    const send = () => sendClaimedBentoEvent(createContext(), 'event@example.com', {}, 'org:trial_card_added')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status }))
+    await expect(send()).resolves.toBe('rejected')
+    queueAcknowledgement({ failed: 0, results: 1 })
+    await expect(send()).resolves.toBe('accepted')
+  })
+
   it('distinguishes rejected events from ambiguous delivery for durable claims', async () => {
     const send = () => sendClaimedBentoEvent(createContext(), 'event@example.com', {}, 'org:trial_card_added')
     queueAcknowledgement({ failed: 0, results: 1 })

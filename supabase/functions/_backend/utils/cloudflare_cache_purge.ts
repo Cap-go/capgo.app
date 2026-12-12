@@ -23,7 +23,7 @@ export function buildPlanCacheTag(appId: string) {
   return `app-plan-v2:${appId}`
 }
 
-async function purgeByTags(c: Context, tags: string[]) {
+async function purgeByTags(c: Context, tags: string[], signal?: AbortSignal) {
   // Only run on Cloudflare Workers runtime
   if (getRuntimeKey() !== 'workerd') {
     cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purge skipped (not running on Cloudflare Workers)' })
@@ -52,6 +52,8 @@ async function purgeByTags(c: Context, tags: string[]) {
 
   let succeeded = true
   for (let offset = 0; offset < tags.length; offset += CF_PURGE_TAG_BATCH_SIZE) {
+    if (signal?.aborted)
+      return false
     const batch = tags.slice(offset, offset + CF_PURGE_TAG_BATCH_SIZE)
     const body = JSON.stringify({ tags: batch })
 
@@ -59,6 +61,7 @@ async function purgeByTags(c: Context, tags: string[]) {
       try {
         const response = await fetch(`${CLOUDFLARE_API_BASE}/zones/${zoneId}/purge_cache`, {
           method: 'POST',
+          signal,
           headers,
           body,
         })
@@ -135,6 +138,7 @@ async function purgeCacheTagsForOrg(
   orgId: string,
   buildTag: (appId: string) => string,
   logLabel: string,
+  signal?: AbortSignal,
 ) {
   const appIds = await listOrgAppIds(c, orgId)
   if (appIds === null)
@@ -147,15 +151,15 @@ async function purgeCacheTagsForOrg(
 
   const tags = appIds.map(buildTag)
   cloudlog({ requestId: c.get('requestId'), message: `Purging ${logLabel} cache for org apps`, orgId, appCount: appIds.length, tagBatches: Math.ceil(tags.length / CF_PURGE_TAG_BATCH_SIZE) })
-  return purgeByTags(c, tags)
+  return purgeByTags(c, tags, signal)
 }
 
 /**
  * Purge plan-upgrade cache for all apps in an organization.
  * Call this when a subscription payment succeeds.
  */
-export async function purgePlanCacheForOrg(c: Context, orgId: string) {
-  return purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan')
+export async function purgePlanCacheForOrg(c: Context, orgId: string, signal?: AbortSignal) {
+  return purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan', signal)
 }
 
 /**
@@ -163,6 +167,6 @@ export async function purgePlanCacheForOrg(c: Context, orgId: string) {
  * Call this when a subscription payment succeeds so cancelled→valid apps
  * are not stuck on cached on_premise_app 429s for the full Retry-After TTL.
  */
-export async function purgeOnPremCacheForOrg(c: Context, orgId: string) {
-  return purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem')
+export async function purgeOnPremCacheForOrg(c: Context, orgId: string, signal?: AbortSignal) {
+  return purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem', signal)
 }

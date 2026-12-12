@@ -659,6 +659,31 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  it.each(['plan', 'tags'] as const)('aborts a stalled %s request and releases recovery for cancellation', async (stage) => {
+    vi.clearAllMocks()
+    const { stripe, cancel } = fakeStripe([pendingSchedule(newStartUnix)])
+    const acknowledged = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        acknowledged()
+      return []
+    }
+    effects[stage].mockImplementationOnce((_c, _data, signal: AbortSignal) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve(false), { once: true })
+    }))
+    const sync = syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(await sync).toBe('failed')
+    expect(acknowledged).not.toHaveBeenCalled()
+    await cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, 'org_1')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('retries the committed activation effects before acknowledging recovery', async () => {
     vi.clearAllMocks()
     const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
@@ -687,11 +712,11 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(acknowledged).not.toHaveBeenCalled()
     expect(effects.event).not.toHaveBeenCalled()
     expect(await sync()).toBe('unchanged')
-    expect(effects.plan).toHaveBeenCalledWith(context, 'org_1')
-    expect(effects.onPrem).toHaveBeenCalledWith(context, 'org_1')
+    expect(effects.plan).toHaveBeenCalledWith(context, 'org_1', expect.any(AbortSignal))
+    expect(effects.onPrem).toHaveBeenCalledWith(context, 'org_1', expect.any(AbortSignal))
     expect(effects.tags).toHaveBeenLastCalledWith(context, ['org@example.com', 'admin@example.com'].map(email => ({
       email, segments: ['trial-card-on-file', 'trial', 'trial-plan:Solo'], deleteSegments: [],
-    })))
+    })), expect.any(AbortSignal))
     expect(effects.event).toHaveBeenCalledTimes(2)
     expect(acknowledged).toHaveBeenCalledOnce()
     expect(acknowledged.mock.invocationCallOrder[0]).toBeGreaterThan(effects.event.mock.invocationCallOrder[1]!)
@@ -807,7 +832,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(effects.plan).toHaveBeenCalledTimes(2)
     expect(effects.onPrem).toHaveBeenCalledTimes(2)
     expect(effects.event).not.toHaveBeenCalled()
-    expect(effects.tags).toHaveBeenCalledWith(context, [{ email: 'org@example.com', segments: ['trial', 'trial-plan:Solo'], deleteSegments: [] }])
+    expect(effects.tags).toHaveBeenCalledWith(context, [{ email: 'org@example.com', segments: ['trial', 'trial-plan:Solo'], deleteSegments: [] }], expect.any(AbortSignal))
     expect(acknowledged).toHaveBeenCalledOnce()
   })
 

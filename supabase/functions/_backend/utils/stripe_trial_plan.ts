@@ -656,13 +656,27 @@ async function getTrialPlanBentoEmails(c: Context, orgId: string, userId: string
 
 type TrialPlanBentoChange = 'scheduled' | 'canceled' | 'started_now'
 
+// Three sequential HTTP stages (purge, tags, events) share the billing lock
+// with cancellation, which waits up to ten seconds. Clear timers on success.
+async function withTrialProviderDeadline<T>(run: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 2000)
+  try {
+    return await run(controller.signal)
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
 async function restoreActiveTrialTags(c: Context, orgId: string, userId: string | undefined, productId: string) {
   const { data: plan, error } = await findPlanByProductId(c, productId)
   if (error)
     throw error
   const emails = await getTrialPlanBentoEmails(c, orgId, userId, true)
   const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : [])]
-  if (await syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] }))) === false)
+  const synced = await withTrialProviderDeadline(signal => syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] })), signal))
+  if (synced === false)
     throw new Error('Trial subscriber tag sync failed')
 }
 
@@ -694,11 +708,11 @@ async function notifyBento(
       currency: summary.currency,
       starts_at: summary.startsAt,
     }
-    const synced = await syncBentoSubscriberTags(c, emails.map(email => ({ email, ...tags })))
+    const synced = await withTrialProviderDeadline(signal => syncBentoSubscriberTags(c, emails.map(email => ({ email, ...tags })), signal))
     if (recovery && synced === false)
       throw new Error('Trial subscriber tag sync failed')
     if (!recovery) {
-      await Promise.all(emails.map(email => trackBentoEvent(c, email, data, event)))
+      await Promise.all(emails.map(email => withTrialProviderDeadline(signal => trackBentoEvent(c, email, data, event, signal))))
       return
     }
     // Reserve before delivery. A crash or lost provider response can leave an
@@ -719,7 +733,7 @@ async function notifyBento(
       ))
       if (!claim.rows.length)
         return
-      const delivery = await sendClaimedBentoEvent(c, email, data, event)
+      const delivery = await withTrialProviderDeadline(signal => sendClaimedBentoEvent(c, email, data, event, signal))
       if (delivery === 'unknown') {
         cloudlogErr({ requestId: c.get('requestId'), message: 'trial event outcome unknown, suppressing replay', orgId, scheduleId: activation.scheduleId })
       }
@@ -752,7 +766,10 @@ interface TrialActivation {
 }
 
 async function purgeTrialAccess(c: Context, orgId: string) {
-  const purges = await Promise.allSettled([purgePlanCacheForOrg(c, orgId), purgeOnPremCacheForOrg(c, orgId)])
+  const purges = await withTrialProviderDeadline(signal => Promise.allSettled([
+    purgePlanCacheForOrg(c, orgId, signal),
+    purgeOnPremCacheForOrg(c, orgId, signal),
+  ]))
   if (purges.some(result => result.status === 'rejected' || result.value === false))
     throw new Error('Trial activation cache purge failed')
 }
