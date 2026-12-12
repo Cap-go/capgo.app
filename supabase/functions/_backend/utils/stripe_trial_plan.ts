@@ -708,11 +708,11 @@ async function withTrialProviderDeadline<T>(run: (signal: AbortSignal) => Promis
   }
 }
 
-async function restoreActiveTrialTags(c: Context, emails: string[], productId: string) {
+async function restoreActiveTrialTags(c: Context, emails: string[], productId: string, scheduled = false) {
   const { data: plan, error } = await findPlanByProductId(c, productId)
   if (error)
     throw error
-  const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : [])]
+  const segments = ['trial', ...(plan?.name ? [`trial-plan:${plan.name}`] : []), ...(scheduled ? [TRIAL_CARD_BENTO_TAG] : [])]
   const synced = await withTrialProviderDeadline(signal => syncBentoSubscriberTags(c, emails.map(email => ({ email, segments, deleteSegments: [] })), signal))
   if (synced === false)
     throw new Error('Trial subscriber tag sync failed')
@@ -824,27 +824,30 @@ async function finalizeTrial(c: Context, stripe: Stripe, customerId: string, act
   if (purgeAfter && Date.now() < purgeAfter)
     return
   await purgeTrialAccess(c, customerId, activation)
-  if (purgeAfter) {
-    await adminQuery(c, client => client.query(
-      `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
-       AND activation->>'scheduleId' = $2 AND activation ? 'purgeAfter'`,
-      [customerId, scheduleId],
-    ))
-    return
-  }
   const emails = await getTrialPlanBentoEmails(c, orgId, userId, true)
   await withTrialPlanLockForScheduleSync(c, customerId, async () => {
     const current = await readTrialRecovery(c, customerId)
-    if (current?.activation?.scheduleId !== scheduleId || current.activation.purgeAfter)
+    if (current?.activation?.scheduleId !== scheduleId || current.activation.purgeAfter !== purgeAfter)
       return
     // Cancellation, replacement or Start Now can win while purges run.
     const end = getTrialPlanStartDate(await loadStripeInfoTrialAt(c, customerId))
     if (end && !await findLiveSubscription(stripe, customerId)) {
       const remaining = await findPendingTrialPlanSchedule(stripe, customerId)
-      if (remaining?.id === scheduleId)
+      if (!purgeAfter && remaining?.id === scheduleId)
         await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: end.toISOString() }, { customerId, activation, emails, stripe, schedule: remaining })
       else if (current.active_product)
-        await restoreActiveTrialTags(c, emails, current.active_product)
+        await restoreActiveTrialTags(c, emails, current.active_product, !!purgeAfter && !!remaining)
+    }
+    // A signup job can start removing stale tags before activation and
+    // finish after the first tag write. The delayed pass repairs current
+    // membership without sending another confirmation.
+    if (purgeAfter) {
+      await adminQuery(c, client => client.query(
+        `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
+         AND activation->>'scheduleId' = $2 AND activation ? 'purgeAfter'`,
+        [customerId, scheduleId],
+      ))
+      return
     }
     // A denial already in flight at activation can refill the edge after
     // the first purge. The sweeper performs a second pass without sending mail.
