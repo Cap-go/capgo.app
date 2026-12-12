@@ -1295,9 +1295,10 @@ export async function getChannelsPg(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ id: number, name: string, ios: boolean, android: boolean, electron: boolean, public: boolean }[]> {
   try {
+    const publicFilter = 'public' in condition ? sql`AND public = ${condition.public}` : sql``
     const filter = 'defaultChannel' in condition && condition.defaultChannel
       ? sql`AND name = ${condition.defaultChannel}`
-      : 'public' in condition ? sql`AND public = ${condition.public}` : sql``
+      : publicFilter
     const { rows: channels } = await pgDb.execute<ReyloRows['api.channels']>(sql`
       SELECT id::float8 AS id, name, ios, android, electron, public FROM public.channels WHERE app_id = ${appId} ${filter}
     `)

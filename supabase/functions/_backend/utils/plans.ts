@@ -714,6 +714,24 @@ export async function calculatePlanStatusFresh(c: Context, orgId: string) {
 }
 
 // Handle notifications and events based on org status
+async function notifyOnboardingNeeded(c: Context, org: any, orgId: string, pgDb: ReturnType<typeof getPgExecutor>) {
+  const onboardingIntent = parseOrgOnboardingIntent(org.onboarding)
+  // Once returns true only on the first org claim (not on later cron passes).
+  const sent = await sendNotifToOrgMembersOnce(c, 'user:need_onboarding', 'onboarding', buildOnboardingIntentBentoEventData(c, onboardingIntent, {
+    id: orgId,
+    name: org.name ?? '',
+    website: org.website ?? null,
+  }), orgId, orgId, pgDb)
+  if (sent) {
+    await sendEventToTracking(c, {
+      channel: 'usage',
+      event: 'User need onboarding',
+      user_id: orgId,
+      groups: { organization: orgId },
+    }).catch()
+  }
+}
+
 export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgId: string, is_good_plan: boolean, percentUsage: PlanUsage, pgDb: ReturnType<typeof getPgExecutor>): Promise<PlanNotificationResult> {
   const is_onboarded = await isOnboardedOrg(c, orgId)
   const is_onboarding_needed = await isOnboardingNeeded(c, orgId)
@@ -724,38 +742,18 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
   let finalIsGoodPlan = is_good_plan
   let exceededFlags: PlanExceededFlags | null = null
 
-  if (is_onboarded && isCreditOnlyBillingOrg(org)) {
-    const result = await userAbovePlan(c, org, orgId, is_good_plan, pgDb, true)
+  const creditOnly = is_onboarded && isCreditOnlyBillingOrg(org)
+  if (creditOnly || (!is_good_plan && checksPlanUsage)) {
+    const result = await userAbovePlan(c, org, orgId, is_good_plan, pgDb, creditOnly)
     finalIsGoodPlan = !result.needsUpgrade
     exceededFlags = result.exceededFlags
   }
-  else if (!is_good_plan && checksPlanUsage) {
-    const result = await userAbovePlan(c, org, orgId, is_good_plan, pgDb)
-    finalIsGoodPlan = !result.needsUpgrade
-    exceededFlags = result.exceededFlags
-  }
-  else if (!is_onboarded && is_onboarding_needed) {
-    const onboardingIntent = parseOrgOnboardingIntent(org.onboarding)
-    // Once returns true only on the first org claim (not on later cron passes).
-    const sent = await sendNotifToOrgMembersOnce(c, 'user:need_onboarding', 'onboarding', buildOnboardingIntentBentoEventData(c, onboardingIntent, {
-      id: orgId,
-      name: org.name ?? '',
-      website: org.website ?? null,
-    }), orgId, orgId, pgDb)
-    if (sent) {
-      await sendEventToTracking(c, {
-        channel: 'usage',
-        event: 'User need onboarding',
-        user_id: orgId,
-        groups: { organization: orgId },
-      }).catch()
-    }
+  else {
+    if (!is_onboarded && is_onboarding_needed)
+      await notifyOnboardingNeeded(c, org, orgId, pgDb)
     // A paying build-only org gets both the onboarding nudge and its usage-threshold alerts.
     if (is_good_plan && checksPlanUsage)
       await userIsAtPlanUsage(c, org, orgId, percentUsage, pgDb)
-  }
-  else if (is_good_plan && checksPlanUsage) {
-    await userIsAtPlanUsage(c, org, orgId, percentUsage, pgDb)
   }
 
   // userAbovePlan bills terminal overage with the other metrics. When it did not run, bill the
@@ -763,10 +761,9 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
   const terminalTimeExceeded: boolean | null = exceededFlags ? false : await applyTerminalTimeOverage(c, org, orgId, pgDb)
 
   if (is_good_plan) {
-    if (!(is_onboarded && isCreditOnlyBillingOrg(org)))
+    if (!creditOnly)
       finalIsGoodPlan = true
-    if (!exceededFlags)
-      exceededFlags = createEmptyExceededFlags()
+    exceededFlags ??= createEmptyExceededFlags()
   }
   if (exceededFlags && terminalTimeExceeded !== false)
     exceededFlags.terminal_time_exceeded = terminalTimeExceeded

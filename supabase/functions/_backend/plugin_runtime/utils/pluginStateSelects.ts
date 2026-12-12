@@ -12,7 +12,11 @@ type Lookup =
   | { kind: 'snapshot' }
 
 export function platformFilter(platform: string) {
-  return platform === 'android' ? sql`c.android` : platform === 'electron' ? sql`c.electron` : sql`c.ios`
+  switch (platform) {
+    case 'android': return sql`c.android`
+    case 'electron': return sql`c.electron`
+    default: return sql`c.ios`
+  }
 }
 
 export function defaultFilter(platform: string, name: string | null) {
@@ -47,16 +51,24 @@ const channelFields = sql`json_build_object(
   'rollout_paused_at', c.rollout_paused_at, 'rollout_pause_reason', c.rollout_pause_reason,
   'rollout_cache_ttl_seconds', c.rollout_cache_ttl_seconds, 'paused_at', c.paused_at)`
 
+function channelFilter(appId: string, lookup: Lookup) {
+  switch (lookup.kind) {
+    case 'device': return sql`d.app_id = ${appId} AND d.device_id = ${lookup.deviceId}`
+    case 'id': return sql`c.app_id = ${appId} AND c.id = ${lookup.channelId}`
+    case 'default': return sql`c.app_id = ${appId} AND ${defaultFilter(lookup.platform, lookup.name)}`
+    case 'snapshot': return sql`c.app_id = ${appId}`
+  }
+}
+
+const manifestEntries = versionManifestJsonSql(sql`v.id`)
+const manifestFields = sql`, ${manifestEntries} AS "manifestEntries"`
+
 export function channelSql(appId: string, lookup: Lookup, rollout: boolean, metadata: boolean, manifest: boolean) {
   const snapshot = lookup.kind === 'snapshot'
   const device = lookup.kind === 'device'
-  const filter = device
-    ? sql`d.app_id = ${appId} AND d.device_id = ${lookup.deviceId}`
-    : lookup.kind === 'id'
-      ? sql`c.app_id = ${appId} AND c.id = ${lookup.channelId}`
-      : lookup.kind === 'default'
-        ? sql`c.app_id = ${appId} AND ${defaultFilter(lookup.platform, lookup.name)}`
-        : sql`c.app_id = ${appId}`
+  const filter = channelFilter(appId, lookup)
+  const order = snapshot || lookup.kind === 'default' ? sql`ORDER BY c.name, c.id` : sql``
+  const limit = snapshot ? sql`` : sql`LIMIT 1`
   const active = lookup.kind === 'id' && !rollout
     ? sql`AND v.id IS NOT NULL`
     : sql`AND (c.version IS NULL OR v.id IS NOT NULL)`
@@ -64,7 +76,7 @@ export function channelSql(appId: string, lookup: Lookup, rollout: boolean, meta
       ${rollout ? sql`, ${versionFields(true, metadata)} AS "rolloutVersion"` : sql``}
       ${snapshot ? sql`, c.version AS version_ref, c.owner_org` : sql``}
       ${device && !rollout ? sql`, json_build_object('device_id', d.device_id, 'app_id', d.app_id) AS channel_devices` : sql``}
-      ${manifest ? sql`, ${versionManifestJsonSql(sql`v.id`)} AS "manifestEntries"` : sql``}
+      ${manifest ? manifestFields : sql``}
     FROM public.channels c
     ${device ? sql`JOIN public.channel_devices d ON d.channel_id = c.id` : sql``}
     LEFT JOIN public.app_versions v ON c.version = v.id
@@ -72,8 +84,8 @@ export function channelSql(appId: string, lookup: Lookup, rollout: boolean, meta
     ${rollout ? sql`LEFT JOIN public.app_versions rv ON c.rollout_version = rv.id AND rv.app_id = c.app_id
       AND ((rv.deleted = false AND rv.deleted_at IS NULL) OR rv.name = 'builtin')` : sql``}
     WHERE ${filter} ${snapshot ? sql`` : active}
-    ${snapshot || lookup.kind === 'default' ? sql`ORDER BY c.name, c.id` : sql``}
-    ${snapshot ? sql`` : sql`LIMIT 1`}`
+    ${order}
+    ${limit}`
 }
 
 type ChannelResult = Pick<PluginStateChannelRow, 'channels' | 'version'> & {

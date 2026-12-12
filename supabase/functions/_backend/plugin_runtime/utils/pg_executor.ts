@@ -23,6 +23,30 @@ export interface PgExecutor {
   execute: <R extends QueryResultRow = QueryResultRow>(statement: SQL) => Promise<QueryResult<R>>
   transaction: <R>(run: (tx: PgTransaction) => Promise<R>, options?: TransactionOptions) => Promise<R>
 }
+
+function transactionStart(client: Handle, options?: TransactionOptions) {
+  const mode = getPgAccessMode(client)
+  if (mode === 'read only' && options?.accessMode === 'read write')
+    throw new Error('Cannot start a read-write transaction on a read-only client')
+  const readOnly = mode === 'read only' || options?.accessMode === 'read only'
+  let prefix = 'BEGIN'
+  switch (options?.isolationLevel) {
+    case 'serializable': prefix += ' ISOLATION LEVEL SERIALIZABLE'; break
+    case 'repeatable read': prefix += ' ISOLATION LEVEL REPEATABLE READ'; break
+    case 'read committed': prefix += ' ISOLATION LEVEL READ COMMITTED'; break
+  }
+  return prefix + (readOnly ? ' READ ONLY' : ' READ WRITE')
+}
+
+async function rollback(connection: Client | PoolClient) {
+  try {
+    await connection.query('ROLLBACK')
+  }
+  catch (error) {
+    return error instanceof Error ? error : new Error('Rollback failed')
+  }
+}
+
 export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
   return {
     $client: client,
@@ -39,10 +63,7 @@ export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
       }
     },
     async transaction<R>(run: (tx: PgTransaction) => Promise<R>, options?: TransactionOptions): Promise<R> {
-      const mode = getPgAccessMode(client)
-      if (mode === 'read only' && options?.accessMode === 'read write')
-        throw new Error('Cannot start a read-write transaction on a read-only client')
-      const readOnly = mode === 'read only' || options?.accessMode === 'read only'
+      const begin = transactionStart(client, options)
       const pooled = client instanceof Pool ? await client.connect() : undefined
       const connection = pooled ?? client as Client | PoolClient
       let failure: Error | undefined
@@ -52,11 +73,6 @@ export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
         pooled.on('error', onError)
       }
       try {
-        const isolation = options?.isolationLevel
-        const prefix = isolation === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE'
-          : isolation === 'repeatable read' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ'
-            : isolation === 'read committed' ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'BEGIN'
-        const begin = prefix + (readOnly ? ' READ ONLY' : ' READ WRITE')
         await connection.query(`${begin}; SET LOCAL idle_in_transaction_session_timeout = ${TRANSACTION_IDLE_TIMEOUT_MS}`)
         const result = await run({ $client: connection, execute: pgExecutor(connection, logger).execute })
         if (failure)
@@ -65,14 +81,8 @@ export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
         return result
       }
       catch (error) {
-        if (!failure) {
-          try {
-            await connection.query('ROLLBACK')
-          }
-          catch (rollbackError) {
-            failure = rollbackError instanceof Error ? rollbackError : new Error('Rollback failed')
-          }
-        }
+        if (!failure)
+          failure = await rollback(connection)
         throw error
       }
       finally {

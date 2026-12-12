@@ -1686,9 +1686,10 @@ export async function getChannelsPg(
     const state = pluginStateQueriesFor(pgDb, appId)
     if (state)
       return await state.channels(condition)
+    const publicFilter = 'public' in condition ? sql`AND public = ${condition.public}` : sql``
     const filter = 'defaultChannel' in condition && condition.defaultChannel
       ? sql`AND name = ${condition.defaultChannel}`
-      : 'public' in condition ? sql`AND public = ${condition.public}` : sql``
+      : publicFilter
     const { rows: channels } = await pgDb.execute<ReyloRows['plugin.channels']>(sql`
       SELECT id::float8 AS id, name, ios, android, electron, public FROM public.channels WHERE app_id = ${appId} ${filter}
     `)
