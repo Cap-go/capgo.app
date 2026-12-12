@@ -39,6 +39,8 @@ describe('historical bundle size repair', () => {
   })
 
   it.each([
+    [{ created_at: null }, 'invalid-upload-time'],
+    [{ created_at: 'invalid' }, 'invalid-upload-time'],
     [{ event_size: -100 }, 'closed-lifetime'],
     [{ r2_path: 'orgs/other/apps/com.example.test/v1.zip' }, 'ambiguous-key'],
     [{ size: 400 }, 'size-mismatch'],
@@ -80,6 +82,27 @@ describe('historical repair transactions', () => {
     }
   })
 
+  it.each([false, true])('requires a saved boundary even when later activity reproduces the same totals (apply=%s)', async (apply) => {
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [live] })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ rows: [{
+        owner_org: live.owner_org,
+        segment: '-infinity',
+        cycle_start: '2025-01-31',
+        starts: '2025-01-31T09:00:00Z',
+        previous_cutoff: null,
+        ends: '2025-02-28T09:00:00Z',
+        calculated_until: '2025-02-01T00:00:00Z',
+      }] })
+      .mockResolvedValue({ rows: [{ date: '2025-01-31', storage_byte_hours: 900 }] })
+    const head = async () => ({ size: 200, lastModified: new Date('2025-01-31T12:00:00Z') })
+    await expect(repairPage({ query } as unknown as Client, live.app_id, 0, 1, apply, head))
+      .rejects.toThrow('ambiguous-cycle-boundary')
+    expect(query).toHaveBeenLastCalledWith('ROLLBACK')
+    expect(query).toHaveBeenCalledTimes(4)
+  })
+
   it('rolls back before inserting a missing event if an intraday anchor shift changes stored totals', async () => {
     const query = vi.fn()
       .mockResolvedValueOnce({ rows: [live] })
@@ -89,6 +112,7 @@ describe('historical repair transactions', () => {
         segment: '-infinity',
         cycle_start: '2025-01-31',
         starts: '2025-01-31T09:00:00Z',
+        previous_cutoff: '2025-01-31T09:00:00Z',
         ends: '2025-02-28T09:00:00Z',
         calculated_until: '2025-02-01T00:00:00Z',
       }] })

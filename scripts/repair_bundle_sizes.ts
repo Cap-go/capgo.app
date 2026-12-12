@@ -10,7 +10,7 @@ interface Bundle {
   name: string
   owner_org: string
   r2_path: string
-  created_at: string
+  created_at: string | null
   size: number | null
   event_size: number | null
   uploaded: string | null
@@ -29,6 +29,9 @@ export async function recoverBundle(row: Bundle, head: Head) {
   if (row.r2_path !== getCanonicalAppVersionR2Path(row.owner_org, row.app_id, row.name)
     || /[/\\]/.test(row.name) || row.name.includes('..'))
     throw new Error('ambiguous-key')
+  const created = row.created_at ? Date.parse(row.created_at) : Number.NaN
+  if (!Number.isFinite(created))
+    throw new Error('invalid-upload-time')
   const stat = await head(row.r2_path).catch(() => {
     throw new Error('head-failed')
   })
@@ -36,7 +39,7 @@ export async function recoverBundle(row: Bundle, head: Head) {
     throw new Error('size-mismatch')
   // HTTP Last-Modified is precise only to the second.
   const time = stat.lastModified.getTime()
-  if (!Number.isFinite(time) || time + 1000 <= Date.parse(row.created_at) || time > Date.now())
+  if (!Number.isFinite(time) || time + 1000 <= created || time > Date.now())
     throw new Error('invalid-upload-time')
   return { size: stat.size, uploaded: stat.lastModified.toISOString(), addEvent: true }
 }
@@ -88,6 +91,8 @@ const writeSizes = `
 const windows = `
   SELECT r.owner_org, r.segment_start::text AS segment, r.cycle_start, r.calculated_until,
     c.cycle_start AS starts, c.cycle_end AS ends,
+    (SELECT max(prev.calculated_until) FROM public.daily_storage_hourly_refreshes prev
+      WHERE prev.app_id=r.app_id AND prev.calculated_until < r.calculated_until) AS previous_cutoff,
     r.segment_start <> '-infinity'::timestamptz AND (
       EXISTS (SELECT 1 FROM public.daily_storage_hourly d
         WHERE d.app_id=r.app_id AND d.owner_org=r.owner_org AND d.cycle_start=r.cycle_start
@@ -144,6 +149,14 @@ async function checkHistory(db: Client, app: string, since: string, rebuild: boo
     const start = Math.max(Date.parse(w.starts), w.segment === '-infinity' ? -Infinity : Date.parse(w.segment))
     if (!Number.isFinite(start) || w.starts.slice(0, 10) !== w.cycle_start || start > covered + 1 || Date.parse(w.ends) < Date.parse(w.calculated_until))
       throw new Error('unverified-cycle-or-gap')
+    // A date key cannot establish an intraday anchor. Even identical old
+    // totals prove nothing if no bytes were stored near that boundary.
+    if (latestUpload) {
+      const previous = Date.parse(w.previous_cutoff)
+      const boundaryMatters = since.slice(0, 10) <= w.cycle_start
+      if ((boundaryMatters && previous !== start) || previous > start || (segments.length && start !== covered))
+        throw new Error('ambiguous-cycle-boundary')
+    }
     covered = Math.max(covered, Date.parse(w.calculated_until))
     const { rows: expected } = await db.query(series, [app, new Date(start).toISOString(), w.calculated_until])
     const key = [app, w.owner_org, w.cycle_start, w.segment]
@@ -279,7 +292,7 @@ if (import.meta.main) {
     } while (cursor < until)
   }
   catch (error) {
-    const reason = error instanceof Error && /^(existing-history-mismatch |no-refresh-cutoff$|ambiguous-legacy-segment$)/.test(error.message) ? error.message : 'page-failed'
+    const reason = error instanceof Error && /^(existing-history-mismatch |no-refresh-cutoff$|ambiguous-legacy-segment$|ambiguous-cycle-boundary$)/.test(error.message) ? error.message : 'page-failed'
     appendFileSync(report, `${JSON.stringify({ after: cursor, failed: true, reason })}\n`, { mode: 0o600 })
     throw error
   }
