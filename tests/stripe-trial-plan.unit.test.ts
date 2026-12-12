@@ -669,6 +669,42 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(acknowledged.mock.invocationCallOrder[0]).toBeGreaterThan(effects.event.mock.invocationCallOrder[1]!)
   })
 
+  it('skips accepted recipients after a partial Bento failure and a failed recovery delete', async () => {
+    vi.clearAllMocks()
+    const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
+    const delivered: string[] = []
+    let deletes = 0
+    adminRows.override = (sql, params) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT r.activation'))
+        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', userId: 'user_1', delivered: [...delivered], summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+      if (sql.includes('SELECT management_email'))
+        return [{ management_email: 'org@example.com' }]
+      if (sql.includes('SELECT email FROM public.users'))
+        return [{ email: 'admin@example.com' }]
+      if (sql.includes('jsonb_set')) {
+        expect(params?.slice(0, 2)).toEqual(['cus_1', 'sub_sched_trial'])
+        expect(params?.[2]).toMatch(/^[a-f0-9]{64}$/)
+        delivered.push(String(params?.[2]))
+        return [{ customer_id: 'cus_1' }]
+      }
+      if (sql.includes('DELETE FROM public.trial_schedule_recovery') && ++deletes === 1)
+        throw new Error('delete failed')
+      return []
+    }
+    effects.event.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const sync = () => syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
+    expect(await sync()).toBe('failed')
+    expect(delivered).toHaveLength(1)
+    expect(deletes).toBe(0)
+    expect(await sync()).toBe('failed')
+    expect(delivered).toHaveLength(2)
+    expect(await sync()).toBe('unchanged')
+    expect(deletes).toBe(2)
+    expect(effects.event.mock.calls.map(call => call[1])).toEqual(['org@example.com', 'admin@example.com', 'admin@example.com'])
+  })
+
   it.each(['canceled', 'replaced'])('retries access purges after renewal was %s without replaying the original schedule', async (state) => {
     vi.clearAllMocks()
     const { stripe } = fakeStripe(state === 'canceled' ? [] : [pendingSchedule(newStartUnix)])

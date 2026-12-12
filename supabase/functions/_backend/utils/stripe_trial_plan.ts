@@ -4,6 +4,7 @@ import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { InAppBillingContext } from './stripe_in_app.ts'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
+import { hashEmailSha256 } from './accountProvisioning.ts'
 import { syncBentoSubscriberTags, trackBentoEvent } from './bento.ts'
 import { TRIAL_CARD_BENTO_TAG } from './billing_bento_tags.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from './cloudflare_cache_purge.ts'
@@ -372,7 +373,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           const { orgId, userId, summary, scheduleId } = recovery.activation
           await purgeTrialAccess(c, orgId)
           if (lockedStart && remaining?.id === scheduleId) {
-            await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: lockedStart.toISOString() }, { includeActiveTrialTags: true })
+            await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: lockedStart.toISOString() }, { customerId, activation: recovery.activation })
           }
           else if (lockedStart && recovery.active_product) {
             const { data: plan, error } = await findPlanByProductId(c, recovery.active_product)
@@ -659,11 +660,11 @@ async function notifyBento(
   userId: string | undefined,
   change: TrialPlanBentoChange,
   summary: TrialPlanSummary,
-  options: { includeActiveTrialTags?: boolean } = {},
+  recovery?: { customerId: string, activation: TrialActivation },
 ) {
   try {
-    const emails = await getTrialPlanBentoEmails(c, orgId, userId, !!options.includeActiveTrialTags)
-    const activeTrialSegments = options.includeActiveTrialTags
+    const emails = await getTrialPlanBentoEmails(c, orgId, userId, !!recovery)
+    const activeTrialSegments = recovery
       ? ['trial', ...(summary.planName ? [`trial-plan:${summary.planName}`] : [])]
       : []
     const tags = change === 'scheduled'
@@ -682,15 +683,41 @@ async function notifyBento(
       starts_at: summary.startsAt,
     }
     const synced = await syncBentoSubscriberTags(c, emails.map(email => ({ email, ...tags })))
-    if (options.includeActiveTrialTags && synced === false)
+    if (recovery && synced === false)
       throw new Error('Trial subscriber tag sync failed')
-    const tracked = await Promise.all(emails.map(email => trackBentoEvent(c, email, data, event)))
-    if (options.includeActiveTrialTags && tracked.includes(false))
+    if (!recovery) {
+      await Promise.all(emails.map(email => trackBentoEvent(c, email, data, event)))
+      return
+    }
+    // Checkpoint each accepted recipient before moving on to the next. The
+    // recovery row survives partial delivery and a failed final DELETE.
+    const { customerId, activation } = recovery
+    let deliveryFailed = false
+    for (const email of emails) {
+      const recipient = await hashEmailSha256(email)
+      if (activation.delivered?.includes(recipient))
+        continue
+      const sent = await trackBentoEvent(c, email, data, event)
+      if (sent === false)
+        deliveryFailed = true
+      if (sent) {
+        const recorded = await adminQuery(c, client => client.query(
+          `UPDATE public.trial_schedule_recovery
+           SET activation = jsonb_set(activation, '{delivered}', COALESCE(activation->'delivered', '[]'::jsonb) || to_jsonb($3::text))
+           WHERE customer_id = $1 AND activation->>'scheduleId' = $2
+           RETURNING customer_id`,
+          [customerId, activation.scheduleId, recipient],
+        ))
+        if (!recorded.rows.length)
+          throw new Error('Trial event delivery checkpoint unavailable')
+      }
+    }
+    if (deliveryFailed)
       throw new Error('Trial event delivery failed')
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'trial plan bento sync failed', orgId, change, error })
-    if (options.includeActiveTrialTags)
+    if (recovery)
       throw error
   }
 }
@@ -698,6 +725,7 @@ async function notifyBento(
 interface TrialActivation {
   orgId: string
   scheduleId: string
+  delivered?: string[]
   userId?: string
   summary: TrialPlanSummary
 }
@@ -942,7 +970,7 @@ export async function startTrialWithCard(
     const activation = await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate)
     try {
       await purgeTrialAccess(c, orgId)
-      await notifyBento(c, orgId, activation.userId, 'scheduled', activation.summary, { includeActiveTrialTags: true })
+      await notifyBento(c, orgId, activation.userId, 'scheduled', activation.summary, { customerId: ctx.customerId, activation })
       await adminQuery(c, client => client.query(
         `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1 AND activation->>'scheduleId' = $2`,
         [ctx.customerId, activation.scheduleId],
