@@ -1,6 +1,8 @@
-import type { ConnectConfig, Connection, QueryResult } from 'drizzle-orm/postgres/client'
+import type { ConnectConfig, Connection, QueryResult, Transport } from 'drizzle-orm/postgres/client'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { isIP } from 'node:net'
+import { connect as connectTls } from 'node:tls'
 import { connect, createPool } from 'drizzle-orm/postgres/client'
 
 export type { QueryResult }
@@ -41,12 +43,9 @@ function urlTls(params: URLSearchParams, ssl: ClientConfig['ssl']): ConnectConfi
   return { ...options, rejectUnauthorized: true }
 }
 
-export function postgresTls({ ssl, connectionString }: ClientConfig): ConnectConfig['ssl'] {
-  if (connectionString?.includes('?') && URL.canParse(connectionString)) {
-    const params = new URL(connectionString).searchParams
-    if (['sslmode', 'ssl', 'sslrootcert', 'sslcert', 'sslkey', 'sslnegotiation'].some(key => params.has(key)))
-      return urlTls(params, ssl)
-  }
+function postgresTls(ssl: ClientConfig['ssl'], params?: URLSearchParams): ConnectConfig['ssl'] {
+  if (params && (params.get('sslnegotiation') === 'direct' || ['sslmode', 'ssl', 'sslrootcert', 'sslcert', 'sslkey'].some(key => params.has(key))))
+    return urlTls(params, ssl)
   if (ssl !== undefined)
     return ssl === true ? 'verify-full' : ssl
   const envMode = process.env.PGSSLMODE
@@ -55,10 +54,68 @@ export function postgresTls({ ssl, connectionString }: ClientConfig): ConnectCon
   return envMode && envMode !== 'disable' ? 'verify-full' : undefined
 }
 
-function settings(config: ClientConfig): ConnectConfig {
-  const { connectionString, application_name, connectionTimeoutMillis, statement_timeout, ...rest } = config
+// Only sslnegotiation=direct skips the SSLRequest packet. Drizzle still owns
+// authentication and the PostgreSQL protocol on the negotiated TLS stream.
+const directTls: Transport = {
+  connect({ host, port, ssl }, signal) {
+    return new Promise((resolve, reject) => {
+      const options = {
+        ...(typeof ssl === 'object' && ssl),
+        host,
+        port,
+        servername: isIP(host) ? undefined : host,
+        ALPNProtocols: ['postgresql'],
+        signal,
+      }
+      const socket = connectTls(options, () => {
+        if (socket.alpnProtocol !== 'postgresql') {
+          socket.destroy(new Error('PostgreSQL direct TLS requires postgresql ALPN'))
+          return
+        }
+        resolve(socket)
+      })
+      socket.once('error', reject)
+    })
+  },
+}
+
+function connectionUrl(connectionString?: string) {
+  if (!connectionString?.includes('?'))
+    return { url: connectionString, params: undefined }
+  if (!URL.canParse(connectionString))
+    throw new Error('Invalid PostgreSQL connection URL')
+  const url = new URL(connectionString)
+  const params = url.searchParams
+  // Query parameters override the authority. Keep credentials out of URL
+  // parser diagnostics and let URLSearchParams decode their escapes once.
+  const user = params.get('user')
+  const password = params.get('password')
+  params.delete('user')
+  params.delete('password')
+  const host = params.get('host')
+  const port = params.get('port')
+  if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535))
+    throw new Error('Invalid PostgreSQL port')
   return {
-    url: connectionString,
+    params,
+    url: url.href,
+    ...(user && { user }),
+    ...(password && { password }),
+    ...(host && !host.startsWith('/') && { host }),
+    ...(port && { port: Number(port) }),
+  }
+}
+
+export function postgresConnectionSettings(config: ClientConfig): ConnectConfig {
+  const { connectionString, application_name, connectionTimeoutMillis, statement_timeout, ...rest } = config
+  const { params, ...urlConfig } = connectionUrl(connectionString)
+  const ssl = postgresTls(config.ssl, params)
+  const negotiation = params?.get('sslnegotiation') ?? process.env.PGSSLNEGOTIATION
+  if (negotiation && negotiation !== 'postgres' && negotiation !== 'direct')
+    throw new Error('Invalid PostgreSQL sslnegotiation option')
+  if (negotiation === 'direct' && (!ssl || ssl === 'disable'))
+    throw new Error('Direct PostgreSQL negotiation requires TLS')
+  return {
     applicationName: application_name,
     connectTimeout: connectionTimeoutMillis,
     statementTimeout: statement_timeout,
@@ -72,7 +129,9 @@ function settings(config: ClientConfig): ConnectConfig {
     decode: 'interpreted',
     encode: 'interpreted',
     ...rest,
-    ssl: postgresTls(config),
+    ...urlConfig,
+    ssl,
+    ...(negotiation === 'direct' && { transport: directTls }),
   }
 }
 
@@ -120,7 +179,7 @@ export class Client extends EventEmitter {
   async connect() {
     if (this.connection || this.ended)
       throw new Error('Cannot reconnect a PostgreSQL client')
-    const connection = await connect(settings(this.config))
+    const connection = await connect(postgresConnectionSettings(this.config))
     if (this.ended)
       return connection.end()
     this.connection = connection
@@ -191,7 +250,7 @@ export class Pool extends EventEmitter {
   constructor({ max, idleTimeoutMillis, maxLifetimeSeconds, ...config }: PoolOptions = {}) {
     super()
     this.lifetime = (maxLifetimeSeconds ?? 0) * 1000
-    this.pool = createPool({ ...settings(config), max, idleTimeoutMillis, acquireTimeoutMillis: config.connectionTimeoutMillis })
+    this.pool = createPool({ ...postgresConnectionSettings(config), max, idleTimeoutMillis, acquireTimeoutMillis: config.connectionTimeoutMillis })
   }
 
   async connect() {

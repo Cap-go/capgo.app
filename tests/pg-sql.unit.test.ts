@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import { compileSql, sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 
@@ -55,8 +57,59 @@ describe('PostgreSQL statements', () => {
 })
 
 describe('PostgreSQL connection URL compatibility', () => {
+  it.each(['direct', 'postgres'])('starts %s negotiation with the correct wire packet', async (mode) => {
+    const { Client, Pool } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const packets: string[] = []
+    const server = createServer((socket) => {
+      let prefix = ''
+      socket.on('data', (chunk) => {
+        prefix += chunk.toString('hex')
+        if (prefix.length >= 16) {
+          packets.push(prefix.slice(0, 16))
+          socket.end('N')
+        }
+      })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string')
+        throw new Error('Expected TCP listener')
+      const connectionString = `postgres://fixture@127.0.0.1:${address.port}/db?sslmode=require&sslnegotiation=${mode}`
+      for (const Driver of [Client, Pool]) {
+        const client = new Driver({ connectionString, connectionTimeoutMillis: 1500 })
+        try {
+          await expect(client.connect()).rejects.toThrow()
+        }
+        finally {
+          await client.end()
+        }
+      }
+      // TLS Handshake record or PostgreSQL SSLRequest.
+      const expected = mode === 'direct' ? /^1603/ : /^0000000804d2162f$/
+      expect(packets).toEqual([expect.stringMatching(expected), expect.stringMatching(expected)])
+    }
+    finally {
+      server.close()
+    }
+  })
+
+  it('decodes query credentials once and selects direct TLS only when requested', async () => {
+    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const connectionString = 'postgres://localhost/db?user=fixture&password=a%2Bb%2525&sslnegotiation=direct'
+    const settings = postgresConnectionSettings({ connectionString })
+    expect(settings.user).toBe('fixture')
+    expect(settings.password).toBe('a+b%25')
+    expect(settings.url).not.toContain('password')
+    expect(settings.transport?.connect).toBeTypeOf('function')
+    expect(postgresConnectionSettings({ connectionString: 'postgres://localhost/db?sslnegotiation=postgres' }).transport).toBeUndefined()
+    expect(() => postgresConnectionSettings({ connectionString: connectionString + '&sslmode=disable' })).toThrow('requires TLS')
+  })
+
   it('preserves verified TLS by default and explicit plaintext and libpq options', async () => {
-    const { postgresTls } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const postgresTls = (config: Parameters<typeof postgresConnectionSettings>[0]) => postgresConnectionSettings(config).ssl
     const tls = (params: string) => postgresTls({ connectionString: `postgres://localhost/db?${params}` })
     for (const mode of ['sslmode=require', 'sslmode=prefer', 'sslmode=verify-ca', 'sslmode=verify-full', 'ssl=true', 'ssl=1']) {
       expect(tls(mode)).toEqual({ rejectUnauthorized: true })
