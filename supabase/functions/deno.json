@@ -11,6 +11,7 @@
     "dayjs": "npm:dayjs@1.11.21",
     "dayjs/": "npm:/dayjs@1.11.21/",
     "adm-zip": "npm:adm-zip@0.5.17",
+    "drizzle-orm/postgres/client/core": "npm:drizzle-orm@1.0.0-rc.6/postgres/client/core",
     "drizzle-orm/postgres/client": "npm:drizzle-orm@1.0.0-rc.6/postgres/client",
     "jose": "npm:jose@6.2.4",
     "@std/semver": "jsr:@std/semver@1.0.8",

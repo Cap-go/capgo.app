@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmdirSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { compileSql, sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 
@@ -50,7 +52,10 @@ describe('PostgreSQL statements', () => {
       const imports = source.matchAll(/['"](drizzle-orm[^'"]*)['"]/g)
       for (const [, specifier] of imports) {
         expect(['cloudflare_workers/terminal/lib/apikey.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
-        expect(specifier).toBe('drizzle-orm/postgres/client')
+        if (specifier === 'drizzle-orm/postgres/client/core')
+          expect(file).toBe('supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+        else
+          expect(specifier).toBe('drizzle-orm/postgres/client')
       }
     }
   })
@@ -63,7 +68,7 @@ describe('PostgreSQL connection URL compatibility', () => {
     const server = createServer((socket) => {
       let prefix = ''
       socket.on('data', (chunk) => {
-        prefix += chunk.toString('hex')
+        prefix += Buffer.from(chunk).toString('hex')
         if (prefix.length >= 16) {
           packets.push(prefix.slice(0, 16))
           socket.end('N')
@@ -93,6 +98,43 @@ describe('PostgreSQL connection URL compatibility', () => {
     finally {
       server.close()
     }
+  })
+
+  it.skipIf(process.platform === 'win32')('sends startup packets to a PostgreSQL Unix socket', async () => {
+    const { Client, Pool } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const dir = mkdtempSync(join(tmpdir(), 'pg-socket-'))
+    const packets: string[] = []
+    const server = createServer((socket) => {
+      socket.once('data', (data) => {
+        packets.push(Buffer.from(data).subarray(4, 8).toString('hex'))
+        socket.end()
+      })
+    })
+    try {
+      server.listen(join(dir, '.s.PGSQL.5444'))
+      await once(server, 'listening')
+      const connectionString = `postgres:///db?user=fixture&host=${encodeURIComponent(dir)}&port=5444&ssl=0`
+      for (const Driver of [Client, Pool]) {
+        const client = new Driver({ connectionString, connectionTimeoutMillis: 1000 })
+        try {
+          await expect(client.connect()).rejects.toThrow()
+        }
+        finally {
+          await client.end()
+        }
+      }
+      expect(packets).toEqual(['00030000', '00030000'])
+    }
+    finally {
+      server.close()
+      rmdirSync(dir)
+    }
+  })
+
+  it('resolves PostgreSQL socket directories with the configured port', async () => {
+    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    expect(postgresConnectionSettings({ connectionString: 'postgres:///db?host=%2Ftmp%2F&port=5444' }).path).toBe('/tmp/.s.PGSQL.5444')
+    expect(postgresConnectionSettings({ host: '/tmp', port: 5445 }).path).toBe('/tmp/.s.PGSQL.5445')
   })
 
   it('decodes query credentials once and selects direct TLS only when requested', async () => {

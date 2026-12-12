@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { connect as connectTls } from 'node:tls'
 import { connect, createPool } from 'drizzle-orm/postgres/client'
+import { connect as connectWithTransport, createPool as createPoolWithTransport } from 'drizzle-orm/postgres/client/core'
 
 export type { QueryResult }
 export type QueryResultRow = Record<string, any>
@@ -59,6 +60,8 @@ function postgresTls(ssl: ClientConfig['ssl'], params?: URLSearchParams): Connec
 const directTls: Transport = {
   connect({ host, port, ssl }, signal) {
     return new Promise((resolve, reject) => {
+      if (globalThis.navigator?.userAgent === 'Cloudflare-Workers')
+        throw new Error('Direct PostgreSQL TLS requires ALPN, which Cloudflare Workers do not support. Use sslnegotiation=postgres.')
       const options = {
         ...(typeof ssl === 'object' && ssl),
         host,
@@ -79,7 +82,7 @@ const directTls: Transport = {
   },
 }
 
-function connectionUrl(connectionString?: string) {
+function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | 'host' | 'port' | 'user' | 'password'> & { params?: URLSearchParams } {
   if (!connectionString?.includes('?'))
     return { url: connectionString, params: undefined }
   if (!URL.canParse(connectionString))
@@ -101,7 +104,7 @@ function connectionUrl(connectionString?: string) {
     url: url.href,
     ...(user && { user }),
     ...(password && { password }),
-    ...(host && !host.startsWith('/') && { host }),
+    ...(host && { host }),
     ...(port && { port: Number(port) }),
   }
 }
@@ -109,6 +112,9 @@ function connectionUrl(connectionString?: string) {
 export function postgresConnectionSettings(config: ClientConfig): ConnectConfig {
   const { connectionString, application_name, connectionTimeoutMillis, statement_timeout, ...rest } = config
   const { params, ...urlConfig } = connectionUrl(connectionString)
+  const host = urlConfig.host ?? config.host ?? (connectionString ? undefined : process.env.PGHOST)
+  const socketDir = host?.startsWith('/') ? host : undefined
+  const port = urlConfig.port ?? config.port ?? (socketDir && connectionString ? Number(new URL(connectionString).port) || undefined : undefined)
   const ssl = postgresTls(config.ssl, params)
   const negotiation = params?.get('sslnegotiation') ?? process.env.PGSSLNEGOTIATION
   if (negotiation && negotiation !== 'postgres' && negotiation !== 'direct')
@@ -130,6 +136,7 @@ export function postgresConnectionSettings(config: ClientConfig): ConnectConfig 
     encode: 'interpreted',
     ...rest,
     ...urlConfig,
+    ...(socketDir && { path: `${socketDir.replace(/\/$/, '')}/.s.PGSQL.${port || Number(process.env.PGPORT) || 5432}` }),
     ssl,
     ...(negotiation === 'direct' && { transport: directTls }),
   }
@@ -179,7 +186,10 @@ export class Client extends EventEmitter {
   async connect() {
     if (this.connection || this.ended)
       throw new Error('Cannot reconnect a PostgreSQL client')
-    const connection = await connect(postgresConnectionSettings(this.config))
+    const settings = postgresConnectionSettings(this.config)
+    // The workerd and Deno entry points replace custom transports.
+    const open = settings.transport ? connectWithTransport : connect
+    const connection = await open(settings)
     if (this.ended)
       return connection.end()
     this.connection = connection
@@ -250,7 +260,9 @@ export class Pool extends EventEmitter {
   constructor({ max, idleTimeoutMillis, maxLifetimeSeconds, ...config }: PoolOptions = {}) {
     super()
     this.lifetime = (maxLifetimeSeconds ?? 0) * 1000
-    this.pool = createPool({ ...postgresConnectionSettings(config), max, idleTimeoutMillis, acquireTimeoutMillis: config.connectionTimeoutMillis })
+    const settings = postgresConnectionSettings(config)
+    const pool = settings.transport ? createPoolWithTransport : createPool
+    this.pool = pool({ ...settings, max, idleTimeoutMillis, acquireTimeoutMillis: config.connectionTimeoutMillis })
   }
 
   async connect() {
