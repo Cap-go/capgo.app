@@ -312,7 +312,8 @@ function isPreviewHost(hostname: string) {
   return /^[^.]+\.preview(?:\.[^.]+)?\.(?:capgo\.app|usecapgo\.com)$/i.test(hostname)
 }
 
-export function createHono(functionName: string, _version: string) {
+/** probeRoutes: register the POST /ok and POST /ko probes (off for workers that expose no API surface, like mcp). */
+export function createHono(functionName: string, _version: string, { probeRoutes = true }: { probeRoutes?: boolean } = {}) {
   // Preserve Hono v4 hono/tiny trailing-slash-insensitive matching (e.g. /app/ and /app).
   let appGlobal
   if (getRuntimeKey() === 'deno') {
@@ -383,17 +384,19 @@ export function createHono(functionName: string, _version: string) {
     },
   }))
 
-  appGlobal.post('/ok', (c) => {
-    return c.json(BRES)
-  })
-  appGlobal.post('/ko', (c) => {
-    const defaultResponse: SimpleErrorResponse = {
-      error: 'unknown_error',
-      message: 'KO',
-      moreInfo: {},
-    }
-    return c.json(defaultResponse, 500)
-  })
+  if (probeRoutes) {
+    appGlobal.post('/ok', (c) => {
+      return c.json(BRES)
+    })
+    appGlobal.post('/ko', (c) => {
+      const defaultResponse: SimpleErrorResponse = {
+        error: 'unknown_error',
+        message: 'KO',
+        moreInfo: {},
+      }
+      return c.json(defaultResponse, 500)
+    })
+  }
 
   return appGlobal
 }

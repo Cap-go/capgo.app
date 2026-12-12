@@ -1,0 +1,67 @@
+// Dedicated hosted MCP worker: serves supabase/functions/_backend/mcp on mcp.capgo.app.
+// Secrets are the capgo_api ones, pushed by hand with deploy:cloudflare_env:mcp:prod (same .env.prod file).
+// Tools replay public API calls on capgo_api through the API service binding.
+{
+  "name": "capgo_mcp",
+  "logpush": true,
+  "compatibility_date": "2026-11-10",
+  "dependencies_instrumentation": {
+    "enabled": true
+  },
+  "main": "./index.ts",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "nodejs_compat_populate_process_env",
+    "enable_request_signal"
+  ],
+  "placement": {
+    "region": "aws:eu-west-2"
+  },
+  "workers_dev": false,
+  "upload_source_maps": true,
+  "env": {
+    "prod": {
+      "name": "capgo_mcp-prod",
+      "vars": {
+        "ENV_NAME": "capgo_mcp-prod",
+        // Canonical MCP resource and OAuth issuer. Authorization server metadata is served by this
+        // worker at https://mcp.capgo.app/.well-known/oauth-authorization-server (RFC 8414).
+        "MCP_OAUTH_ISSUER": "https://mcp.capgo.app",
+        "MCP_OAUTH_API_ORIGIN": "https://mcp.capgo.app",
+        // Origin given to tool requests replayed on capgo_api through the API binding.
+        "MCP_API_DISPATCH_ORIGIN": "https://api.capgo.app"
+      },
+      // custom_domain makes wrangler deploy create the DNS record and certificate.
+      "routes": [
+        {
+          "pattern": "mcp.capgo.app",
+          "custom_domain": true
+        }
+      ],
+      "observability": {
+        "issues": { "enabled": true },
+        "enabled": true,
+        "head_sampling_rate": 1
+      },
+      "services": [
+        { "binding": "API", "service": "capgo_api-prod" }
+      ],
+      "queues": {
+        "producers": [
+          { "binding": "POSTHOG_QUEUE", "queue": "capgo-posthog-events-prod" },
+          { "binding": "POSTHOG_DLQ", "queue": "capgo-posthog-events-prod-dlq" }
+        ]
+      },
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE_CAPGO_DIRECT_EU",
+          "id": "ae1fe6178b564adc9fc9a71ccc769a35"
+        },
+        {
+          "binding": "HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU",
+          "id": "d5aae8be75f446868352110502fa9a1e"
+        }
+      ]
+    }
+  }
+}
