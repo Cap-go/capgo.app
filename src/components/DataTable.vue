@@ -234,13 +234,20 @@ function sortClick(key: number) {
   emit('update:columns', newColumns)
 }
 
-let originalUrl: string | undefined
-let lastTableUrl: string | undefined
+const tableWrites = new Map<string, { original: string[], written: string[] }>()
+let tablePath: string | undefined
+
+function sameValues(a: string[], b: string[]) {
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
 
 function updateUrlParams() {
-  if (window.location.href !== lastTableUrl)
-    originalUrl = window.location.href
-  const params = new URLSearchParams(window.location.search)
+  if (tablePath !== window.location.pathname) {
+    tableWrites.clear()
+    tablePath = window.location.pathname
+  }
+  const previous = new URLSearchParams(window.location.search)
+  const params = new URLSearchParams(previous)
   if (searchVal.value)
     params.set('search', searchVal.value)
   else params.delete('search')
@@ -259,9 +266,17 @@ function updateUrlParams() {
       params.set(`sort_${col.key}`, col.sortable)
     else params.delete(`sort_${col.key}`)
   })
+  for (const key of new Set([...previous.keys(), ...params.keys()])) {
+    const before = previous.getAll(key)
+    const written = params.getAll(key)
+    if (sameValues(before, written))
+      continue
+    const last = tableWrites.get(key)
+    const original = last && sameValues(before, last.written) ? last.original : before
+    tableWrites.set(key, { original, written })
+  }
   const paramsString = params.toString() ? `?${params.toString()}` : ''
   window.history.replaceState(window.history.state, '', `${window.location.pathname}${paramsString}${window.location.hash}`)
-  lastTableUrl = window.location.href
 }
 
 const isSelectAllEnabled = computed(() => {
@@ -311,8 +326,18 @@ function loadFromUrlParams() {
 // Only undo this table's own writes. A temporary table must not erase
 // query parameters supplied by the page or a subsequent navigation.
 onUnmounted(() => {
-  if (originalUrl && window.location.href === lastTableUrl)
-    window.history.replaceState(window.history.state, '', originalUrl)
+  if (window.location.pathname !== tablePath)
+    return
+  const url = new URL(window.location.href)
+  for (const [key, { original, written }] of tableWrites) {
+    if (!sameValues(url.searchParams.getAll(key), written) || sameValues(original, written))
+      continue
+    url.searchParams.delete(key)
+    for (const value of original)
+      url.searchParams.append(key, value)
+  }
+  if (url.href !== window.location.href)
+    window.history.replaceState(window.history.state, '', url.href)
 })
 
 onMounted(() => {

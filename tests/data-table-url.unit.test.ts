@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest'
-import { createApp } from 'vue'
+import { createApp, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import DataTable from '../src/components/DataTable.vue'
 
-function createTable() {
+function createTable(columns = reactive([{ key: 'last_upload_at', label: 'Updated', sortable: 'desc' }])) {
   const app = createApp(DataTable, {
-    columns: [{ key: 'last_upload_at', label: 'Updated', sortable: 'desc' }],
+    columns,
     total: 0,
     currentPage: 1,
     elementList: [],
@@ -49,6 +49,36 @@ it('does not write the Apps sort to Members after navigation', async () => {
     window.history.replaceState({}, '', '/settings/organization/members')
     await vi.advanceTimersByTimeAsync(1100)
     expect(window.location.search).toBe('')
+  }
+  finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([false, true])('preserves unrelated edits between writes and restores only table values (external page change=%s)', async (changePage) => {
+  vi.useFakeTimers()
+  const columns = reactive([{ key: 'last_upload_at', label: 'Updated', sortable: 'desc' }])
+  const app = createTable(columns)
+  try {
+    window.history.replaceState({}, '', '/apps?org=example#list')
+    app.mount(document.createElement('div'))
+    await vi.advanceTimersByTimeAsync(1100)
+    const url = new URL(window.location.href)
+    expect(url.searchParams.get('sort_last_upload_at')).toBe('desc')
+    url.hash = 'details'
+    url.searchParams.set('tab', 'recent')
+    window.history.replaceState({ position: 6 }, '', url.href)
+    columns[0]!.sortable = 'asc'
+    await vi.advanceTimersByTimeAsync(1100)
+    const latest = new URL(window.location.href)
+    expect(latest.searchParams.get('sort_last_upload_at')).toBe('asc')
+    if (changePage)
+      latest.searchParams.set('page', '7')
+    window.history.replaceState(window.history.state, '', latest.href)
+    app.unmount()
+    expect(window.location.search).toBe(changePage ? '?org=example&page=7&tab=recent' : '?org=example&tab=recent')
+    expect(window.location.hash).toBe('#details')
+    expect(window.history.state).toEqual({ position: 6 })
   }
   finally {
     vi.useRealTimers()
