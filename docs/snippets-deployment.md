@@ -177,8 +177,8 @@ its Cache API entries are shared with `plugin.capgo.app`.
 
 Adding or removing a custom hostname needs no `snippet_rules` write and no snippet
 release. The custom-domain API creates the SaaS hostname and its Worker route
-synchronously. No customer hostname belongs in a `wrangler.jsonc` route; a unit
-test rejects one. The stable predicate does not provision DNS, TLS, hostnames
+synchronously. No customer hostname belongs in a `cloudflare.config.ts` route; a
+unit test rejects one. The stable predicate does not provision DNS, TLS, hostnames
 or Worker routes, and it does not authorize arbitrary hosts outside this zone.
 
 ### Release constraints

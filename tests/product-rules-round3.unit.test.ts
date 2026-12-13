@@ -1,17 +1,17 @@
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { describe, expect, it, vi } from 'vitest'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 import { deleteVersionManifestBatch } from '../supabase/functions/_backend/utils/manifest_cleanup'
+
+const pgDialect = new PgDialect()
 
 describe('product rules round 3 invariants', () => {
   it('locks app_versions FOR UPDATE before pg_advisory_xact_lock in deleteVersionManifestBatch', async () => {
     const queries: string[] = []
     const tx = {
-      execute: vi.fn(async (query: { queryChunks?: unknown[] }) => {
-        const text = (query.queryChunks ?? [])
-          .map(chunk => (chunk && typeof chunk === 'object' && 'value' in chunk && Array.isArray((chunk as { value: unknown[] }).value))
-            ? (chunk as { value: string[] }).value.join('')
-            : '')
-          .join('')
+      execute: vi.fn(async (query: SQL) => {
+        const { sql: text } = pgDialect.sqlToQuery(query)
         queries.push(text)
         if (text.includes('FROM public.app_versions')) {
           return { rows: [{ deleted: false, deleted_at: null }] }

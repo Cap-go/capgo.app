@@ -23,6 +23,7 @@ import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications
 import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { queryJson } from '../utils/pg_rls.ts'
+import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_expiry_dunning.ts'
 import { tierPricePercent } from '../utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
 import * as schema from '../utils/postgres_schema.ts'
@@ -1644,7 +1645,15 @@ async function customerSourceCreated(c: Context, org: Org, stripeEvent: Stripe.C
   return c.json(BRES)
 }
 
-async function customerSourceExpiring(c: Context, org: Org) {
+async function customerSourceExpiring(c: Context, org: Org, stripeEvent?: Stripe.CustomerSourceExpiringEvent) {
+  const card = extractCardFromLegacySource(stripeEvent?.data?.object)
+  if (card) {
+    // Share the same per-card/per-bucket uniqId as the daily PaymentMethod cron so customers
+    // never receive duplicate emails when both legacy Source and PaymentMethod checks run.
+    await notifyExpiringCard(c, org.id, card, { forcedBucket: 30 })
+    return c.json(BRES)
+  }
+
   await sendEventToTracking(c, {
     bento: {
       cron: '* * * * *',
@@ -2294,7 +2303,7 @@ async function handleCustomerSourceStripeEvent(
   stripeEvent: Stripe.Event,
 ) {
   if (stripeEvent.type === 'customer.source.expiring')
-    return customerSourceExpiring(c, org)
+    return customerSourceExpiring(c, org, stripeEvent)
   if (stripeEvent.type === 'customer.source.created')
     return customerSourceCreated(c, org, stripeEvent)
   return null

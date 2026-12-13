@@ -22,7 +22,11 @@ const { id, app, isLoading } = useAppPage({
         :help="t('simulators-description')"
         :help-label="t('section-intro-question-simulators')"
         docs-url="https://capgo.app/docs/cli/cloud-build/"
-      />
+      >
+        <template #badges>
+          <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+        </template>
+      </PageHeader>
       <SimulatorSessionCard :key="`simulators-${id}`" :app-id="id" />
     </div>
   </AppPageFrame>

@@ -1437,6 +1437,8 @@ describe('cloudflare snippet on-prem fallback', () => {
     const repeated = await snippet.fetch(buildRequest('/stats', longer, {}, { host: 'api.capgo.app' }))
     expect(repeated.status).toBe(200)
     expect(repeated.headers.get('X-Onprem-Cached')).toBe('true')
+    expect(repeated.headers.get('X-Onprem-App-Id')).toBe(event.app_id)
+    expect(repeated.headers.get('X-Onprem-Count')).toBe(String(longer.length))
     expect(repeated.headers.get('Retry-After')).toBeNull()
     expect(await repeated.json()).toEqual({ status: 'ok', results: longer.map((_, index) => ({ status: 'error', error: 'on_premise_app', message: 'On-premise app detected', index })) })
     const single = await snippet.fetch(buildRequest('/stats', event))

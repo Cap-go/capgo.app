@@ -54,6 +54,7 @@ import { withCwd } from '../build/cwd'
 import { registerLiveUpdateTools } from '../init/mcp/live-update-tools'
 import { withErrorGuidance, withGuidedErrorResults } from './error-guidance'
 import { buildServerInstructions } from './instructions'
+import { registerMigrateTools } from './migrate-tools'
 import { registerSimulatorTools } from './simulator-tools'
 import { registerSkillTools } from './skills'
 import { installMcpStdoutGuard } from './stdout-guard'
@@ -202,7 +203,10 @@ function createMcpServer(era: ProtocolEra): McpServer {
   // for a pending roots sync so its first call already runs in the agent's project.
   const originalRegisterTool = server.registerTool.bind(server)
   ;(server as unknown as { registerTool: typeof server.registerTool }).registerTool = (name: string, config: Parameters<typeof server.registerTool>[1], handler: Parameters<typeof server.registerTool>[2]) => {
-    const tracked = withMcpToolTracking(String(name), async (...args: unknown[]) => (handler as (...args: unknown[]) => unknown)(...args))
+    const trackingOptions = name === 'capgo_migrate_appflow'
+      ? { shouldTrack: (input: unknown) => Boolean((input as { apply?: unknown } | undefined)?.apply) }
+      : undefined
+    const tracked = withMcpToolTracking(String(name), async (...args: unknown[]) => (handler as (...args: unknown[]) => unknown)(...args), trackingOptions)
     // Never leave the agent in a dead end: every error result (or throw) gets a way out appended.
     const waitForProjectDir = async (...args: unknown[]) => {
       await projectDirSync
@@ -581,18 +585,22 @@ function createMcpServer(era: ProtocolEra): McpServer {
       description: 'Create a new distribution channel for an app',
       inputSchema: mcpAddChannelInputSchema,
     },
-    async ({ appId, channelId, default: isDefault, selfAssign }) => {
+    async ({ appId, channelId, default: isDefault, selfAssign, createOnly }) => {
       const result = await sdk.addChannel({
         appId,
         channelId,
         default: isDefault,
         selfAssign,
+        createOnly,
       })
       if (!result.success) {
         return formatMcpError(result)
       }
+      const text = result.data?.outcome === 'exists'
+        ? `Channel already exists (preserved existing configuration): ${channelId}`
+        : `Successfully created channel: ${channelId}`
       return {
-        content: [{ type: 'text' as const, text: `Successfully created channel: ${channelId}` }],
+        content: [{ type: 'text' as const, text }],
       }
     },
   )
@@ -988,6 +996,7 @@ function createMcpServer(era: ProtocolEra): McpServer {
   )
 
   registerSimulatorTools(server)
+  registerMigrateTools(server)
 
   // ============================================================================
   // Build Management Tools

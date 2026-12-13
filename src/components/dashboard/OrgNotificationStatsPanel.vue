@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconBell from '~icons/heroicons/bell'
@@ -48,6 +48,8 @@ const overview = ref<OrgNotificationStatsResponse['overview']>({
 const loading = ref(false)
 const error = ref(false)
 let latestRequest = 0
+let loadedOrgId: string | null = null
+let activeController: AbortController | null = null
 
 const hasStats = computed(() => stats.value.length > 0)
 
@@ -84,41 +86,64 @@ function selectPeriod(option: PeriodDayOption) {
   localDays.value = option
 }
 
+function cancelInFlightFetch() {
+  activeController?.abort()
+  activeController = null
+}
+
+function clearStats() {
+  stats.value = []
+  overview.value = { apps: 0, campaigns: 0, configured_providers: 0, total_events: 0 }
+}
+
 async function fetchStats() {
-  if (props.forceDemo)
+  cancelInFlightFetch()
+  if (props.forceDemo) {
+    latestRequest += 1
+    loading.value = false
+    error.value = false
     return
+  }
   if (!props.orgId) {
     latestRequest += 1
-    stats.value = []
-    overview.value = { apps: 0, campaigns: 0, configured_providers: 0, total_events: 0 }
+    loadedOrgId = null
+    clearStats()
     error.value = false
     loading.value = false
     return
   }
 
+  const targetOrgId = props.orgId
+  if (loadedOrgId !== targetOrgId) {
+    loadedOrgId = targetOrgId
+    clearStats()
+  }
+
   const requestId = ++latestRequest
+  const controller = new AbortController()
+  activeController = controller
   loading.value = true
   error.value = false
   try {
     const { data: sessionData } = await capgo.auth.getSession()
+    if (requestId !== latestRequest)
+      return
     const token = sessionData.session?.access_token
     if (!token) {
-      if (requestId === latestRequest) {
-        error.value = true
-        toast.error(t('not-authenticated'))
-        loading.value = false
-      }
+      error.value = true
+      toast.error(t('not-authenticated'))
       return
     }
 
     const response = await fetch(`${getConsoleApiHost()}/private/org_notification_stats`, {
       method: 'POST',
+      signal: controller.signal,
       headers: {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        org_id: props.orgId,
+        org_id: targetOrgId,
         days: localDays.value,
       }),
     })
@@ -143,14 +168,17 @@ async function fetchStats() {
       return
     console.error(err)
     error.value = true
-    stats.value = []
-    overview.value = { apps: 0, campaigns: 0, configured_providers: 0, total_events: 0 }
+    clearStats()
   }
   finally {
+    if (activeController === controller)
+      activeController = null
     if (requestId === latestRequest)
       loading.value = false
   }
 }
+
+onUnmounted(cancelInFlightFetch)
 
 watch(
   () => [props.orgId, props.forceDemo, localDays.value] as const,

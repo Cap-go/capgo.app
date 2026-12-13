@@ -3,8 +3,6 @@ import { watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import FailedCard from '~/components/FailedCard.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
-import Tabs from '~/components/Tabs.vue'
-import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { stripeEnabled } from '~/services/console'
 
@@ -14,11 +12,8 @@ const route = useRoute()
 const {
   hideExternalPurchaseFlows,
   shouldBlockContent,
-  nativeScopeTabs,
-  activeNativeTab,
   adminOnlyRouteGate,
   showAdminOnlyModal,
-  handleSettingsSelect,
 } = useSettingsNav()
 
 watchEffect(() => {
@@ -39,14 +34,6 @@ watchEffect(() => {
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <!-- Native Capacitor chrome uses Tabs for both native navbar segments and older-binary fallbacks; web uses breadcrumbs + sidebar. -->
-    <Tabs
-      v-if="isNativeChromeEnabled && nativeScopeTabs.length > 0"
-      :tabs="nativeScopeTabs"
-      :active-tab="activeNativeTab"
-      no-wrap
-      @update:active-tab="handleSettingsSelect"
-    />
     <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <main class="flex relative flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
         <div

@@ -16,6 +16,8 @@ const REPRESENTATIVE_FILES = [
   'selfhost/capgo-workers/render-config.ts',
   'selfhost/r2-shim/src/index.ts',
   'scripts/selfhost/workers-plan.ts',
+  'scripts/cloudflare.ts',
+  'scripts/lib/cloudflare-config.ts',
   'cloudflare_workers/api/index.ts',
   'cloudflare_workers/files/index.ts',
   'cloudflare_workers/plugin/selfhost.ts',

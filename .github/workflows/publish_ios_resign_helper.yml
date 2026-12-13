@@ -146,9 +146,28 @@ jobs:
           echo "$out"
           echo "$out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.ok || d.protocolVersion !== 1) process.exit(1);'
       - name: Stage npm package
+        shell: bash
         run: node cli-ios-resign/scripts/prepare-publish.mjs "${{ needs.resolve_version.outputs.version }}" "${{ matrix.pkg }}"
-      - name: Publish to npm
+      - name: Install npm CLI for staged publishing
+        shell: bash
+        run: npm install -g npm@^11.15.0
+      - name: Stage publish to npm
+        shell: bash
         working-directory: cli-ios-resign/npm/${{ matrix.pkg }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public --tag ${{ needs.resolve_version.outputs.npm_tag }}
+        run: |
+          npm --version
+          npm stage publish --tag ${{ needs.resolve_version.outputs.npm_tag }} --provenance --access public --ignore-scripts
+      - name: Request stage approval
+        continue-on-error: true
+        shell: bash
+        working-directory: cli-ios-resign/npm/${{ matrix.pkg }}
+        env:
+          GH_TOKEN: ${{ secrets.NPM_STAGE_DISPATCH_TOKEN }}
+        run: |
+          gh api --method POST repos/Cap-go/automations/dispatches \
+            -f event_type=npm-stage-approve \
+            -f "client_payload[repository]=${GITHUB_REPOSITORY}" \
+            -f "client_payload[run_id]=${GITHUB_RUN_ID}" \
+            -f "client_payload[package]=$(node -p "require('./package.json').name")"

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CLI_PROJECT_MODES } from '../framework/mode'
 import { buildCacheKeyOptionSchema, buildCacheOptionSchema } from '../schemas/build'
+import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import {
   buildMonitorOptionsSchema,
   capacitorConfigOptionSchema,
@@ -87,6 +88,7 @@ export const mcpAddChannelInputSchema = z.object({
   channelId: z.string().describe('Channel name to create'),
   default: z.boolean().describe('Set as default channel').optional(),
   selfAssign: z.boolean().describe('Allow devices to self-assign to this channel').optional(),
+  createOnly: z.boolean().describe('Only create the channel if it does not already exist; preserve existing channels').optional(),
 })
 
 export const mcpUpdateChannelInputSchema = z.object({
@@ -217,3 +219,13 @@ export const mcpGenerateEncryptionKeysInputSchema = z.object({
 export const mcpProbeInputSchema = z.object({
   platform: z.enum(['ios', 'android']).describe('Target platform to probe'),
 })
+
+export const mcpMigrateAppflowInputSchema = migrateAppflowOptionsSchema
+  .pick({
+    apply: true,
+    createChannels: true,
+    appId: true,
+  })
+  .extend({
+    exportPath: migrateAppflowOptionsSchema.shape.export.describe('Optional path to an Ionic Appflow export .zip archive or .json file (relative paths resolve from the selected project directory)'),
+  })

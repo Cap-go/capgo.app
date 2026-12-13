@@ -15,18 +15,38 @@ import {
 } from '../cloudflare_workers/terminal/lib/teardown.ts'
 
 const pgQueries = vi.hoisted(() => ({
-  calls: [] as Array<{ sql: string, params: unknown[] }>,
+  calls: [] as Array<{ sql: string, params: unknown[], txOptions?: { readOnly?: boolean } }>,
   rows: [] as unknown[],
 }))
 
-vi.mock('pg', () => ({
-  Client: class {
-    async connect() {}
-    async end() {}
-    async query(sql: string, params: unknown[]) {
-      pgQueries.calls.push({ sql, params })
-      return { rows: pgQueries.rows }
+interface MockTerminalConn {
+  end: () => Promise<void>
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+  pipelinedTransaction: (options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>[]) => Promise<unknown[]>
+}
+
+vi.mock('drizzle-orm/postgres/client', () => ({
+  connect: async () => {
+    const conn: MockTerminalConn = {
+      async end() {},
+      async query(sql: string, params: unknown[] = []) {
+        pgQueries.calls.push({ sql, params })
+        return { rows: pgQueries.rows }
+      },
+      async pipelinedTransaction(options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>[]) {
+        pgQueries.calls.push({ sql: options?.readOnly === false ? 'BEGIN READ WRITE' : 'BEGIN', params: [], txOptions: options })
+        try {
+          const results = await Promise.all(issue(conn))
+          pgQueries.calls.push({ sql: 'COMMIT', params: [] })
+          return results
+        }
+        catch (error) {
+          pgQueries.calls.push({ sql: 'ROLLBACK', params: [] })
+          throw error
+        }
+      },
     }
+    return conn
   },
 }))
 
@@ -162,9 +182,9 @@ describe('terminal teardown finish retry', () => {
 
     await finalizeTerminalSession({ connectionString: 'postgres://unused' }, 'k', 'client_end', endedAtMs)
 
-    expect(pgQueries.calls).toHaveLength(3)
-    expect(pgQueries.calls[1].sql).toContain('terminal_session_finish($1::text, $2::text, $3::timestamptz)')
-    expect(pgQueries.calls[1].params).toEqual(['k', 'client_end', '2026-11-27T12:00:00.000Z'])
+    expect(pgQueries.calls).toHaveLength(4)
+    expect(pgQueries.calls[2].sql).toContain('terminal_session_finish($1::text, $2::text, $3::timestamptz)')
+    expect(pgQueries.calls[2].params).toEqual(['k', 'client_end', '2026-11-27T12:00:00.000Z'])
   })
 })
 
@@ -174,10 +194,12 @@ describe('terminal write RPCs reach the database, not the Hyperdrive cache', () 
   async function expectWrappedInTransaction(fn: string, call: () => Promise<unknown>) {
     pgQueries.calls = []
     await call()
-    expect(pgQueries.calls).toHaveLength(3)
-    expect(pgQueries.calls[0]!.sql).toBe('BEGIN READ WRITE; SET LOCAL statement_timeout = 10000')
-    expect(pgQueries.calls[1]!.sql).toContain(`public.${fn}(`)
-    expect(pgQueries.calls[2]!.sql).toBe('COMMIT')
+    expect(pgQueries.calls).toHaveLength(4)
+    expect(pgQueries.calls[0]!.sql).toBe('BEGIN READ WRITE')
+    expect(pgQueries.calls[0]!.txOptions).toEqual({ readOnly: false })
+    expect(pgQueries.calls[1]!.sql).toBe('SET LOCAL statement_timeout = 10000')
+    expect(pgQueries.calls[2]!.sql).toContain(`public.${fn}(`)
+    expect(pgQueries.calls[3]!.sql).toBe('COMMIT')
   }
 
   it('runs reserve, set/consume ws token and finish inside BEGIN READ WRITE ... COMMIT', async () => {
@@ -199,7 +221,7 @@ describe('terminal write RPCs reach the database, not the Hyperdrive cache', () 
   it('rolls back and rethrows when the write fails', async () => {
     const { queryInWriteTransaction } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     const sqls: string[] = []
-    const client = {
+    const tx = {
       query: async (sql: string) => {
         sqls.push(sql)
         if (sql.startsWith('SELECT'))
@@ -207,8 +229,22 @@ describe('terminal write RPCs reach the database, not the Hyperdrive cache', () 
         return { rows: [] }
       },
     }
+    const client = {
+      pipelinedTransaction: async (options: { readOnly?: boolean } | undefined, issue: (conn: typeof tx) => Promise<unknown>[]) => {
+        sqls.push(options?.readOnly === false ? 'BEGIN READ WRITE' : 'BEGIN')
+        try {
+          const results = await Promise.all(issue(tx))
+          sqls.push('COMMIT')
+          return results
+        }
+        catch (error) {
+          sqls.push('ROLLBACK')
+          throw error
+        }
+      },
+    }
     await expect(queryInWriteTransaction(client as never, 'SELECT 1', [])).rejects.toThrow('db down')
-    expect(sqls).toEqual(['BEGIN READ WRITE; SET LOCAL statement_timeout = 10000', 'SELECT 1', 'ROLLBACK'])
+    expect(sqls).toEqual(['BEGIN READ WRITE', 'SET LOCAL statement_timeout = 10000', 'SELECT 1', 'ROLLBACK'])
   })
 })
 

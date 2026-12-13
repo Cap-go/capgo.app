@@ -60,24 +60,22 @@ const embeddedCheckout = ref<{ clientSecret: string, publishableKey: string, pla
 
 const { currentOrganization } = storeToRefs(organizationStore)
 const annualPaygTreatment = computed(() => hasPlansAnnualPaygClarityTreatment(main.user))
-// The org can already be loaded before this page mounts. Honor its interval on
-// entry as well as on org switches; in the annual/PAYG clarity treatment, non-paying
-// orgs default to yearly (matching capgo.app/pricing) while keeping 1-click monthly switch.
-const segmentVal = ref<'m' | 'y'>('m')
+// The org can already be loaded before this page mounts. Honor its interval when paying;
+// non-paying orgs default to yearly globally (matching capgo.app/pricing) while keeping 1-click monthly switch.
+const segmentVal = ref<'m' | 'y'>('y')
 const isYearly = computed(() => segmentVal.value === 'y')
 watch(
   [
     () => currentOrganization.value?.gid,
     () => currentOrganization.value?.is_yearly,
     () => currentOrganization.value?.paying,
-    () => annualPaygTreatment.value,
   ],
   () => {
     if (currentOrganization.value?.paying) {
       segmentVal.value = currentOrganization.value.is_yearly ? 'y' : 'm'
       return
     }
-    segmentVal.value = (currentOrganization.value?.is_yearly || annualPaygTreatment.value) ? 'y' : 'm'
+    segmentVal.value = 'y'
   },
   { immediate: true },
 )
@@ -221,7 +219,7 @@ const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization?.value
 // recurring monthly credits. See ~/services/enterpriseScale.
 const ENTERPRISE_PLAN_NAME = 'Enterprise'
 const pricingSteps = ref<CreditPricingStep[]>([])
-const enterpriseMauIndex = ref(2)
+const enterpriseMauIndex = ref(0)
 // MAU the org currently runs on Enterprise (allowance + recurring credits), null when not on Enterprise.
 const currentEnterpriseMau = ref<number | null>(null)
 let enterpriseScaleLoadSeq = 0

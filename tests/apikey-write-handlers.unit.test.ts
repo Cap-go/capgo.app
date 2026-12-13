@@ -349,4 +349,63 @@ describe('api key update authorization recheck', () => {
     expect(assertApiKeyManagerCanAssignBindingsMock.mock.invocationCallOrder[0])
       .toBeLessThan(checkPermissionMock.mock.invocationCallOrder[0])
   })
+
+  it.each(['', '   '])('rejects empty or whitespace-only name %j on PUT /apikey', async (invalidName) => {
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 41,
+        name: invalidName,
+      }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(selectOwnedApiKeyByIdentifierMock).not.toHaveBeenCalled()
+    expect(getPgClientMock).not.toHaveBeenCalled()
+  })
+
+  it('trims name on PUT /apikey and awaits closeClient in runServiceQuery', async () => {
+    let closeResolved = false
+    const queryMock = vi.fn(async () => ({
+      rows: [{
+        row: {
+          created_at: '2026-01-01T00:00:00.000Z',
+          expires_at: null,
+          id: 41,
+          key_hash: null,
+          name: 'Renamed Key',
+          rbac_id: APIKEY_RBAC_ID,
+          updated_at: '2026-01-02T00:00:00.000Z',
+          user_id: USER_ID,
+        },
+      }],
+    }))
+    getPgClientMock.mockResolvedValue({ query: queryMock })
+    closeClientMock.mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      closeResolved = true
+    })
+    parseApiKeyGlobalPermissionsMock.mockReturnValue(undefined)
+
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 41,
+        name: '  Renamed Key  ',
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(closeResolved).toBe(true)
+    expect(queryMock).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE public.apikeys SET "name" = $3'),
+      [41, USER_ID, 'Renamed Key'],
+    )
+  })
 })

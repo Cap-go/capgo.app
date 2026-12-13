@@ -9,6 +9,6 @@ import IconKey from '~icons/heroicons/key'
 export const buildTabs: Tab[] = [
   { label: 'build-overview-tab', icon: IconChart, key: '' },
   { label: 'build-history-tab', icon: IconHistory, key: '/history' },
-  { label: 'simulators-tab', icon: IconSimulator, key: '/simulators' },
+  { label: 'simulators-tab', icon: IconSimulator, key: '/simulators', badge: 'beta' },
   { label: 'build-credentials-tab', icon: IconKey, key: '/credentials' },
 ]

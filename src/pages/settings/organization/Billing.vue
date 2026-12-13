@@ -18,10 +18,11 @@ import TrialPlanOfferModal from '~/components/billing/TrialPlanOfferModal.vue'
 import TrialPlanStartNowModal from '~/components/billing/TrialPlanStartNowModal.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
+import Spinner from '~/components/Spinner.vue'
 import { formatLocalDate } from '~/services/date'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
-import { cancelTrialPlan, formatStripeAmount, getBillingOverview, payOpenInvoice, removeBackupCard, resumeSubscription, scheduleTrialPlan } from '~/services/stripe'
+import { cancelTrialPlan, formatStripeAmount, getBillingOverview, payOpenInvoice, removeBackupCard, resumeSubscription, scheduleTrialPlan, switchSubscriptionToYearly } from '~/services/stripe'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 
@@ -38,6 +39,7 @@ const isLoading = ref(true)
 const loadFailed = ref(false)
 const isPaying = ref(false)
 const isResuming = ref(false)
+const isSwitchingToYearly = ref(false)
 const isRemovingBackup = ref(false)
 const isUpdatingTrialPlan = ref(false)
 // Org the post-card trial plan offer is for (pinned in case the user switches org).
@@ -72,6 +74,12 @@ const trialDaysLeft = computed(() => currentOrganization.value?.trial_left ?? 0)
 const openInvoiceAmount = computed(() => openInvoice.value ? formatStripeAmount(openInvoice.value.amountDue, openInvoice.value.currency) : '')
 const openInvoiceProcessing = computed(() => !!openInvoice.value?.paymentProcessing)
 
+const subscriptionPausedUntil = computed(() => subscription.value?.pausedUntil ? formatLocalDate(subscription.value.pausedUntil) : '')
+const isSubscriptionPaused = computed(() => !!subscription.value?.pausedUntil)
+const isSubscriptionCanceling = computed(() => !!(subscription.value && (subscription.value.cancelAtPeriodEnd || subscription.value.cancelAt)))
+const canResumeSubscription = computed(() => !!(subscription.value && (isSubscriptionCanceling.value || isSubscriptionPaused.value)))
+const resumeButtonLabel = computed(() => (isSubscriptionPaused.value && !isSubscriptionCanceling.value ? t('billing-resume-paused') : t('billing-resume')))
+
 const subscriptionLine = computed(() => {
   const sub = subscription.value
   if (!sub)
@@ -81,9 +89,23 @@ const subscriptionLine = computed(() => {
     return t('billing-currency-renews-in', { currency: sub.pendingCurrency.toUpperCase(), date: endDate })
   if (sub.cancelAtPeriodEnd || sub.cancelAt)
     return t('billing-subscription-ends', { date: endDate })
+  if (sub.pausedUntil) {
+    return subscriptionPausedUntil.value
+      ? t('billing-subscription-paused-until', { date: subscriptionPausedUntil.value })
+      : t('billing-subscription-paused')
+  }
   if ((sub.status === 'past_due' || sub.status === 'unpaid') && !openInvoiceProcessing.value)
     return t('billing-subscription-past-due')
   return endDate ? t('billing-subscription-renews', { date: endDate }) : t('billing-subscription-active')
+})
+const canSwitchToYearly = computed(() => {
+  const sub = subscription.value
+  return !!sub
+    && sub.status === 'active'
+    && !sub.cancelAtPeriodEnd
+    && !sub.cancelAt
+    && !sub.pausedUntil
+    && (sub.canSwitchToYearly ?? sub.interval === 'month')
 })
 
 function brandLabel(value: BillingCard) {
@@ -232,6 +254,7 @@ async function resume() {
   const id = orgId.value
   if (!id || isResuming.value)
     return
+  const wasPausedOnly = isSubscriptionPaused.value && !isSubscriptionCanceling.value
   isResuming.value = true
   try {
     if (!await requireUpdateBilling(id) || orgId.value !== id)
@@ -239,7 +262,7 @@ async function resume() {
     await resumeSubscription(id)
     if (orgId.value !== id)
       return
-    toast.success(t('billing-resume-success'))
+    toast.success(t(wasPausedOnly ? 'billing-resume-paused-success' : 'billing-resume-success'))
     await Promise.all([loadOverview(), refreshOrganization()])
   }
   catch (error) {
@@ -249,6 +272,30 @@ async function resume() {
   }
   finally {
     isResuming.value = false
+  }
+}
+
+async function switchToYearly() {
+  const id = orgId.value
+  if (!id || isSwitchingToYearly.value)
+    return
+  isSwitchingToYearly.value = true
+  try {
+    if (!await requireUpdateBilling(id) || orgId.value !== id)
+      return
+    await switchSubscriptionToYearly(id)
+    if (orgId.value !== id)
+      return
+    toast.success(t('billing-switch-yearly-success'))
+    await Promise.all([loadOverview(), refreshOrganization()])
+  }
+  catch (error) {
+    console.error('Cannot switch subscription to yearly', error)
+    if (orgId.value === id)
+      toast.error(t('billing-switch-yearly-error'))
+  }
+  finally {
+    isSwitchingToYearly.value = false
   }
 }
 
@@ -456,18 +503,51 @@ onMounted(async () => {
 
         <div class="grid gap-6 md:grid-cols-2">
           <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-800/60" data-test="billing-subscription">
-            <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {{ t('billing-subscription-heading') }}
-            </h2>
-            <p class="mt-3 text-base font-medium text-slate-900 dark:text-white">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {{ t('billing-subscription-heading') }}
+              </h2>
+              <span
+                v-if="isSubscriptionPaused"
+                class="d-badge d-badge-warning d-badge-sm font-medium"
+                data-test="billing-subscription-paused-badge"
+              >
+                {{ t('billing-subscription-paused-badge') }}
+              </span>
+            </div>
+            <p class="mt-3 text-base font-medium text-slate-900 dark:text-white" data-test="billing-subscription-status">
               {{ subscriptionLine }}
             </p>
             <BillingSubscriptionDiscounts v-if="subscription" :key="`${orgId}:${discountRevision}`" :org-id="orgId" />
             <p v-if="trialPlan" class="mt-2 text-sm text-slate-600 dark:text-slate-300" data-test="billing-trial-plan">
               {{ trialPlan.scheduled
-                ? t('trial-plan-scheduled-line', { plan: trialPlan.planName, price: trialPlanPrice, date: trialPlanDate })
-                : t('trial-plan-offer-line', { plan: trialPlan.planName, price: trialPlanPrice, date: trialPlanDate }) }}
+                ? t(trialPlan.interval === 'year' ? 'trial-plan-scheduled-line-yearly' : 'trial-plan-scheduled-line', { plan: trialPlan.planName, price: trialPlanPrice, date: trialPlanDate })
+                : t(trialPlan.interval === 'year' ? 'trial-plan-offer-line-yearly' : 'trial-plan-offer-line', { plan: trialPlan.planName, price: trialPlanPrice, date: trialPlanDate }) }}
             </p>
+            <div
+              v-if="canSwitchToYearly"
+              class="mt-4 flex flex-col gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-950 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-100"
+              data-test="billing-switch-yearly-banner"
+            >
+              <div>
+                <p class="text-sm font-semibold">
+                  {{ t('billing-switch-yearly-title') }}
+                </p>
+                <p class="mt-0.5 text-xs text-emerald-900/80 dark:text-emerald-200/80">
+                  {{ t('billing-switch-yearly-desc') }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="d-btn d-btn-xs d-btn-primary shrink-0"
+                :disabled="isSwitchingToYearly"
+                data-test="billing-switch-yearly-cta"
+                @click="switchToYearly"
+              >
+                <Spinner v-if="isSwitchingToYearly" size="h-3.5 w-3.5" color="fill-white text-white/30" />
+                {{ t('billing-switch-yearly-cta') }}
+              </button>
+            </div>
             <div class="mt-4 flex flex-wrap gap-2">
               <button
                 v-if="trialPlan && !trialPlan.scheduled && (card || canEnterCard)"
@@ -510,7 +590,7 @@ onMounted(async () => {
                 {{ t('trial-plan-cancel') }}
               </button>
               <button
-                v-if="subscription && (subscription.cancelAtPeriodEnd || subscription.cancelAt)"
+                v-if="canResumeSubscription"
                 type="button"
                 class="d-btn d-btn-sm d-btn-outline"
                 :disabled="isResuming"
@@ -518,10 +598,10 @@ onMounted(async () => {
                 @click="resume"
               >
                 <span v-if="isResuming" class="d-loading d-loading-spinner d-loading-xs" />
-                {{ t('billing-resume') }}
+                {{ resumeButtonLabel }}
               </button>
               <button
-                v-else-if="subscription"
+                v-if="subscription && !isSubscriptionCanceling"
                 type="button"
                 class="d-btn d-btn-sm d-btn-ghost text-slate-600 hover:text-red-600 dark:text-slate-300 dark:hover:text-red-400"
                 data-test="billing-cancel"

@@ -3,7 +3,6 @@ import type { ReleaseLiveResponse } from '~/composables/useReleaseLive'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconArrowRight from '~icons/lucide/arrow-right'
-import AlertsMenu from '~/components/dashboard/AlertsMenu.vue'
 import BundleInstallStatsPanel from '~/components/dashboard/BundleInstallStatsPanel.vue'
 import ChannelVersionChart from '~/components/dashboard/ChannelVersionChart.vue'
 import { provideChartCardCompact } from '~/components/dashboard/chartCardDensity'
@@ -13,7 +12,6 @@ import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import ReleaseLivePanel from '~/components/dashboard/ReleaseLivePanel.vue'
 import Spinner from '~/components/Spinner.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
-import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
 import { loadProblemOccurrences } from '~/services/compatibilityEvents'
@@ -231,15 +229,6 @@ onUnmounted(() => {
       @live="live = $event"
     >
       <template #actions>
-        <AlertsMenu
-          v-if="isNativeChromeEnabled && !forceDemo && !isChannelView"
-          variant="inline"
-          :app-id="appId"
-          :release="live?.release ?? null"
-          :adoption-percent="live?.adoption?.percent ?? null"
-          :rollout="live?.rollout ?? null"
-          @deployed="emit('deployed')"
-        />
         <PeriodDaySelector v-model="days" />
       </template>
     </ReleaseLivePanel>

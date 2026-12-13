@@ -209,9 +209,10 @@ it('binds the confirmation token to the exact renewal boundary', async () => {
 
 it.each([
   { country: 'DE', carriedTier: 'p50', fallback: true },
-  { country: 'DE', carriedTier: 'p85', fallback: false },
-  { country: 'FR', carriedTier: 'p70', fallback: false },
-  { country: 'FR', carriedTier: 'p85', fallback: false },
+  { country: 'DE', carriedTier: 'p85', fallback: true },
+  { country: 'AX', carriedTier: 'p85', fallback: false },
+  { country: 'RE', carriedTier: 'p70', fallback: false },
+  { country: 'RE', carriedTier: 'p85', fallback: false },
   { country: 'DE', carriedTier: 'p100', fallback: false },
 ])('checks the carried tier against the buyer in both preview and phased replacement: %j', async ({ country, carriedTier, fallback }) => {
   sub.currency = 'usd'
