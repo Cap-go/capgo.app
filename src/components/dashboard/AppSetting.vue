@@ -1554,9 +1554,8 @@ async function transferAppOwnership() {
               <div
                 v-else-if="isAppIconLoading"
                 class="flex items-center justify-center w-20 h-20 bg-gray-700 d-mask d-mask-squircle"
-                :aria-label="t('loading')"
               >
-                <Spinner inline class="w-8 h-8 text-blue-400" />
+                <Spinner inline class="w-8 h-8 text-blue-400" aria-hidden="true" />
                 <span class="sr-only">{{ t('loading') }}</span>
               </div>
               <div v-else class="p-6 text-xl bg-gray-700 d-mask d-mask-squircle">

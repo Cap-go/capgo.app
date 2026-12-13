@@ -227,7 +227,7 @@ onUnmounted(() => {
                 v-else-if="app.icon_url_loading"
                 class="flex size-6 shrink-0 items-center justify-center rounded-sm bg-slate-700 d-mask d-mask-squircle"
               >
-                <Spinner inline class="size-3 text-azure-400" />
+                <Spinner inline class="size-3 text-azure-400" aria-hidden="true" />
                 <span class="sr-only">{{ t('loading') }}</span>
               </span>
               <span

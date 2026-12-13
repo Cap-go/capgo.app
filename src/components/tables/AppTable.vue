@@ -159,11 +159,10 @@ function renderAvatar(item: any) {
 
   if (sourceItem.icon_url_loading) {
     return h('div', {
-      'class': 'flex items-center justify-center mr-2 bg-gray-700 rounded-sm shrink-0 sm:mr-3 d-mask d-mask-squircle',
-      'style': 'width: 42px; height: 42px;',
-      'aria-label': t('loading'),
+      class: 'flex items-center justify-center mr-2 bg-gray-700 rounded-sm shrink-0 sm:mr-3 d-mask d-mask-squircle',
+      style: 'width: 42px; height: 42px;',
     }, [
-      h(Spinner, { inline: true, class: 'size-5 text-blue-400' }),
+      h(Spinner, { 'inline': true, 'class': 'size-5 text-blue-400', 'aria-hidden': 'true' }),
       h('span', { class: 'sr-only' }, t('loading')),
     ])
   }

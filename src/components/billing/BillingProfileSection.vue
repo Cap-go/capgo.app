@@ -156,7 +156,7 @@ async function removeTax(id: string) {
       {{ t('billing-details-desc') }}
     </p>
     <output v-if="loading" class="block py-5" :aria-label="t('loading')">
-      <Spinner inline class="size-5" />
+      <Spinner inline class="size-5" aria-hidden="true" />
     </output>
     <div v-else-if="loadFailed" class="mt-4" role="alert">
       <p class="text-sm text-red-600 dark:text-red-300">

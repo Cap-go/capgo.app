@@ -1334,15 +1334,23 @@ async function deleteBundle() {
             <div
               v-for="chan in selectableChannels"
               :key="chan.id"
-              class="p-3 transition-colors border rounded-lg cursor-pointer"
+              class="relative p-3 transition-colors border rounded-lg cursor-pointer has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-500"
               :class="{
                 'border-blue-500 bg-blue-50 dark:bg-blue-900/20': selectedChannelForLink?.id === chan.id,
                 'border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700': selectedChannelForLink?.id !== chan.id,
                 'border-green-500 bg-green-50 dark:bg-green-900/20': version && chan.version === version.id,
               }"
-              @click="selectedChannelForLink = chan"
             >
-              <div class="flex items-center justify-between">
+              <input
+                :checked="selectedChannelForLink?.id === chan.id"
+                type="radio"
+                name="bundle-channel"
+                :value="chan.id"
+                :aria-labelledby="`bundle-channel-${chan.id}`"
+                class="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                @change="selectedChannelForLink = chan"
+              >
+              <div :id="`bundle-channel-${chan.id}`" class="flex items-center justify-between">
                 <div>
                   <div class="flex items-center gap-2 font-medium">
                     {{ chan.name }}
