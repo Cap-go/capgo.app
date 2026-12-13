@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -85,7 +86,7 @@ async function magicLookup(c: Context<MiddlewareKeyVariables>, pg: PgClient, mag
   let invitationIdentity: { future_uuid: string, email: string, org_id: string } | null = null
   let invitationIdentityError: unknown = null
   try {
-    const { rows } = await pg.query<{ future_uuid: string, email: string, org_id: string }>(
+    const { rows } = await pg.query<ReyloRows['magicLookup']>(
       'SELECT future_uuid, email, org_id FROM public.tmp_users WHERE invite_magic_string = $1 LIMIT 1',
       [magicInviteString],
     )
@@ -108,8 +109,8 @@ async function magicLookup(c: Context<MiddlewareKeyVariables>, pg: PgClient, mag
     { data: existingUser, error: existingUserError },
     { data: invitationOrganization, error: invitationOrganizationError },
   ] = await Promise.all([
-    settle(pg.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 1', [invitationIdentity.email])),
-    settle(pg.query<{ created_by: string }>('SELECT created_by FROM public.orgs WHERE id = $1', [invitationIdentity.org_id])),
+    settle(pg.query<ReyloRows['magicLookup.2']>('SELECT id FROM public.users WHERE email = $1 LIMIT 1', [invitationIdentity.email])),
+    settle(pg.query<ReyloRows['magicLookup.3']>('SELECT created_by FROM public.orgs WHERE id = $1', [invitationIdentity.org_id])),
   ])
 
   if (invitationOrganizationError) {

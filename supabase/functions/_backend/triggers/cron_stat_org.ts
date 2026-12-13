@@ -5,7 +5,7 @@ import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isFreshPgClientRetryError } from '../utils/pg_errors.ts'
 import { checkPlanStatusOnly } from '../utils/plans.ts'
 import { retryWithBackoff } from '../utils/retry.ts'
@@ -74,7 +74,7 @@ app.post('/', middlewareAPISecret, async (c) => {
   try {
     try {
       await runStepWithFreshPgClientRetry(c, holder, client =>
-        checkPlanStatusOnly(c, body.orgId!, getDrizzleClient(client)))
+        checkPlanStatusOnly(c, body.orgId!, getPgExecutor(client)))
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'checkPlanStatusOnly failed', orgId: body.orgId, error })

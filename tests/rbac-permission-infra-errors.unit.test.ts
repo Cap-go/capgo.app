@@ -4,10 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const executeMock = vi.fn()
 let pgClientSerial = 0
 const getPgClientMock = vi.fn(() => ({ clientId: ++pgClientSerial }))
-const drizzlePgClientsSeen: { clientId: number }[] = []
-const getDrizzleClientMock = vi.fn((pgClient?: { clientId: number }) => {
+const pgPgClientsSeen: { clientId: number }[] = []
+const getPgExecutorMock = vi.fn((pgClient?: { clientId: number }) => {
   if (pgClient)
-    drizzlePgClientsSeen.push(pgClient)
+    pgPgClientsSeen.push(pgClient)
   return {
     execute: executeMock,
   }
@@ -21,7 +21,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
 }))
 
@@ -59,7 +59,7 @@ const JWT_AUTH = { userId: USER_ID, authType: 'jwt', apikey: null }
 type Scope = Parameters<typeof checkPermissionPg>[2]
 
 function runPg(permission: Parameters<typeof checkPermissionPg>[1], scope: Scope) {
-  return checkPermissionPg(makeContext(), permission, scope, getDrizzleClientMock() as any, USER_ID, 'capgo_test_key')
+  return checkPermissionPg(makeContext(), permission, scope, getPgExecutorMock() as any, USER_ID, 'capgo_test_key')
 }
 
 function runFreshRetry(permission: Parameters<typeof checkPermissionPg>[1], scope: Scope) {
@@ -70,7 +70,7 @@ describe('rbac permission infra errors', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     pgClientSerial = 0
-    drizzlePgClientsSeen.length = 0
+    pgPgClientsSeen.length = 0
     getPgClientMock.mockImplementation(() => ({ clientId: ++pgClientSerial }))
   })
 
@@ -121,8 +121,8 @@ describe('rbac permission infra errors', () => {
     expect(getPgClientMock).toHaveBeenCalledTimes(2)
     expect(closeClientMock).toHaveBeenCalledTimes(2)
     expect(waitAuthPgRetryJitterMock).toHaveBeenCalledTimes(1)
-    expect(drizzlePgClientsSeen).toHaveLength(2)
-    expect(drizzlePgClientsSeen[0].clientId).not.toBe(drizzlePgClientsSeen[1].clientId)
+    expect(pgPgClientsSeen).toHaveLength(2)
+    expect(pgPgClientsSeen[0].clientId).not.toBe(pgPgClientsSeen[1].clientId)
   })
 
   it('checkPermissionPgFreshRetry retries transient pool acquisition failures', async () => {
@@ -251,7 +251,7 @@ describe('rbac permission infra errors', () => {
       makeContext(JWT_AUTH),
       'app.upload_bundle',
       { appId: 'ai.offthetools.app' },
-      getDrizzleClientMock() as any,
+      getPgExecutorMock() as any,
       '00000000-0000-4000-8000-000000000001',
       null,
     )).rejects.toMatchObject({

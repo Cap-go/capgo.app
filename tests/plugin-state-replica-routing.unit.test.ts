@@ -154,18 +154,18 @@ describe('unknown app status cache', () => {
   })
 
   it('records a missing app read by the owner query, not a found one', async () => {
-    /** Drizzle select chain answering `rows`. */
-    const drizzleAnswering = (rows: unknown[]) => {
-      const chain: any = { select: () => chain, from: () => chain, where: () => chain, leftJoin: () => chain, limit: () => chain, then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve(rows)) }
+    /** pg executor answering `rows`. */
+    const pgAnswering = (rows: unknown[]) => {
+      const chain: any = { execute: async () => ({ rows }) }
       return chain
     }
     const c = readFrom('HYPERDRIVE_CAPGO_READ_SA')
-    expect(await queryAppOwnerPostgres(c, 'com.unknown.app', drizzleAnswering([]), ['mau'])).toBeNull()
+    expect(await queryAppOwnerPostgres(c, 'com.unknown.app', pgAnswering([]), ['mau'])).toBeNull()
     expect(missingAppReadSource(c, 'com.unknown.app')).toBe('HYPERDRIVE_CAPGO_READ_SA')
     expect(missingAppReadSource(readFrom('HYPERDRIVE_CAPGO_READ_SA'), 'com.unknown.app')).toBeNull()
 
     const found = readFrom('HYPERDRIVE_CAPGO_READ_SA')
-    await queryAppOwnerPostgres(found, 'com.known.app', drizzleAnswering([{ owner_org: 'org-1', plan_valid: true, orgs: { id: 'org-1' } }]), ['mau'])
+    await queryAppOwnerPostgres(found, 'com.known.app', pgAnswering([{ owner_org: 'org-1', plan_valid: true, orgs: { id: 'org-1' } }]), ['mau'])
     expect(missingAppReadSource(found, 'com.known.app')).toBeNull()
   })
 
@@ -181,7 +181,7 @@ describe('unknown app status cache', () => {
     const euClient = await getPgClient(clientContext, true)
     try {
       setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 900 })
-      const missing: any = { $client: euClient, select: () => missing, from: () => missing, where: () => missing, leftJoin: () => missing, limit: () => missing, then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve([])) }
+      const missing: any = { $client: euClient, execute: async () => ({ rows: [] }) }
       await queryAppOwnerPostgres(c, 'com.new.app', missing, ['mau'])
       expect(missingAppReadSource(c, 'com.new.app')).toBe('HYPERDRIVE_CAPGO_READ_EU')
       // A lag figure cleared after the read does not vouch for the answer read while behind.

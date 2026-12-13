@@ -4,7 +4,7 @@ import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
-import { eq, sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { buildAppCreatorEventDetails } from '../../utils/app_creator.ts'
 import { buildAppOnboardingStepPosthogEvent } from '../../utils/app_onboarding_posthog.ts'
@@ -18,9 +18,8 @@ import { DEVICE_DATA_COLLECTION_KEYS, mergeDeviceDataCollection } from '../../ut
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '../../utils/org_onboarding_intent.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, applyRlsContext, authPrincipal, queryJson, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { apps } from '../../utils/postgres_schema.ts'
 import { trackPosthogEvent } from '../../utils/posthog.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
@@ -69,16 +68,6 @@ function validateDeviceDataCollectionPatch(patch: unknown): Record<string, boole
   return patch as Record<string, boolean>
 }
 
-// applyRlsContext speaks node-postgres (`$n` placeholders); bind them through the Drizzle transaction.
-function drizzleQueryClient(tx: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>) {
-  return {
-    query: (text: string, values: unknown[] = []) => {
-      const parts = text.split(/\$(\d+)/)
-      return tx.execute(sql.join(parts.map((part, index) => index % 2 === 0 ? sql.raw(part) : sql`${values[Number(part) - 1]}`)))
-    },
-  }
-}
-
 type AppRow = Database['public']['Tables']['apps']['Row']
 
 async function updateAppSettings(client: PgQueryClient, appId: string, settings: AppSettings): Promise<{ data: AppRow | undefined, error: unknown }> {
@@ -103,6 +92,76 @@ async function updateAppSettings(client: PgQueryClient, appId: string, settings:
   }
 }
 
+type OnboardingTransaction = Parameters<Parameters<typeof retryAppOnboardingWrite>[1]>[0]
+
+async function authorizeAndApplySettings(
+  c: Context<MiddlewareKeyVariables>,
+  tx: OnboardingTransaction,
+  appId: string,
+  ownerOrg: string,
+  apikey: Database['public']['Tables']['apikeys']['Row'],
+  settings?: AppSettings,
+): Promise<AppRow | undefined> {
+  const auth = c.get('auth')
+  const userId = auth?.userId ?? apikey.user_id
+  const key = auth?.apikey?.key ?? c.get('capgkey') ?? (auth?.authType === 'jwt' ? null : apikey.key)
+  // Recheck under the same lock held by RBAC revocations, not the earlier
+  // request-level permission snapshot.
+  const canUpdateSettings = await checkPermissionPg(c, 'app.update_settings', { appId }, tx, userId, key)
+  if (!canUpdateSettings && (settings
+    || !(await checkPermissionPg(c, 'org.create_app', { orgId: ownerOrg }, tx, userId, key)))) {
+    throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
+  }
+  if (!settings)
+    return undefined
+  let principal: RlsPrincipal = { kind: 'anon' }
+  if (auth?.authType === 'jwt')
+    principal = { kind: 'jwt', userId, claims: auth.claims }
+  else if (key)
+    principal = apikeyPrincipal(c, key)
+  return writeOnboardingSettings(c, tx, appId, ownerOrg, settings, principal)
+}
+
+async function writeOnboardingSettings(
+  c: Context<MiddlewareKeyVariables>,
+  tx: OnboardingTransaction,
+  appId: string,
+  ownerOrg: string,
+  settings: AppSettings,
+  callerPrincipal: RlsPrincipal,
+) {
+  if (settings.icon_url) {
+    settings = { ...settings, icon_url: resolveWritableImageValue(settings.icon_url, { orgId: ownerOrg, appId }, getStorageAllowedOrigins(c)) ?? undefined }
+    if (!settings.icon_url)
+      throw simpleError('invalid_icon_path', 'Icon path must belong to this app organization')
+  }
+  // Settings retain caller RLS inside this same transaction. Restore the
+  // internal role/context before merging backend-owned progress fields.
+  const saved = (await tx.execute<ReyloRows['persistAppOnboarding.saved']>(sql`
+    SELECT current_user AS role,
+      pg_catalog.current_setting('request.jwt.claims', true) AS claims,
+      pg_catalog.current_setting('request.jwt.claim.sub', true) AS sub,
+      pg_catalog.current_setting('request.jwt.claim.role', true) AS "claimRole",
+      pg_catalog.current_setting('request.headers', true) AS headers
+  `)).rows[0]
+  const connection = tx.$client as PgQueryClient
+  await applyRlsContext(connection, callerPrincipal)
+  const updated = await updateAppSettings(connection, appId, settings)
+  if (updated.error && !updated.data && (updated.error as { code?: string }).code !== 'PGRST116')
+    throw updated.error
+  const app = updated.data
+  if (!app)
+    throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
+  await tx.execute(sql`SET LOCAL ROLE ${sql.identifier(saved.role)}`)
+  await tx.execute(sql`SELECT
+    pg_catalog.set_config('request.jwt.claims', ${saved.claims ?? ''}, true) AS request_jwt_claims,
+    pg_catalog.set_config('request.jwt.claim.sub', ${saved.sub ?? ''}, true) AS request_jwt_claim_sub,
+    pg_catalog.set_config('request.jwt.claim.role', ${saved.claimRole ?? ''}, true) AS request_jwt_claim_role,
+    pg_catalog.set_config('request.headers', ${saved.headers ?? ''}, true) AS request_headers
+  `)
+  return app
+}
+
 export async function persistAppOnboarding(
   c: Context<MiddlewareKeyVariables>,
   appId: string,
@@ -114,60 +173,13 @@ export async function persistAppOnboarding(
 ) {
   const pool = transactionClient ? null : await getPgClient(c)
   try {
-    const drizzle = getDrizzleClient(transactionClient ?? pool!, { logger: false })
-    return await retryAppOnboardingWrite(drizzle, async (tx) => {
+    const pgSession = getPgExecutor(transactionClient ?? pool!, { logger: false })
+    return await retryAppOnboardingWrite(pgSession, async (tx) => {
       const current = await lockAppOnboardingForWrite(tx, appId)
       if (!current)
         return undefined
-      const auth = c.get('auth')
-      const userId = auth?.userId ?? apikey.user_id
-      const key = auth?.apikey?.key ?? c.get('capgkey') ?? (auth?.authType === 'jwt' ? null : apikey.key)
-      // Recheck under the same lock held by RBAC revocations, not the earlier
-      // request-level permission snapshot.
-      const canUpdateSettings = await checkPermissionPg(c, 'app.update_settings', { appId }, tx, userId, key)
-      if (!canUpdateSettings && (settings
-        || !(await checkPermissionPg(c, 'org.create_app', { orgId: current.owner_org }, tx, userId, key)))) {
-        throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
-      }
-      let app: Database['public']['Tables']['apps']['Row'] | undefined
-      let completed = false
-      if (settings) {
-        if (settings.icon_url) {
-          settings = { ...settings, icon_url: resolveWritableImageValue(settings.icon_url, { orgId: current.owner_org, appId }, getStorageAllowedOrigins(c)) ?? undefined }
-          if (!settings.icon_url)
-            throw simpleError('invalid_icon_path', 'Icon path must belong to this app organization')
-        }
-        // Settings retain caller RLS inside this same transaction. Restore the
-        // internal role/context before merging backend-owned progress fields.
-        const saved = (await tx.execute<ReyloRows['persistAppOnboarding.saved']>(sql`
-          SELECT current_user AS role,
-            pg_catalog.current_setting('request.jwt.claims', true) AS claims,
-            pg_catalog.current_setting('request.jwt.claim.sub', true) AS sub,
-            pg_catalog.current_setting('request.jwt.claim.role', true) AS "claimRole",
-            pg_catalog.current_setting('request.headers', true) AS headers
-        `)).rows[0]
-        const callerPrincipal: RlsPrincipal = auth?.authType === 'jwt'
-          ? { kind: 'jwt', userId, claims: auth.claims }
-          : key ? apikeyPrincipal(c, key) : { kind: 'anon' }
-        await applyRlsContext(drizzleQueryClient(tx), callerPrincipal)
-        const updated = await tx.update(apps).set(settings).where(eq(apps.app_id, appId)).returning({ app_id: apps.app_id })
-        if (!updated[0])
-          throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
-        const updatedApp = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-          SELECT * FROM public.apps WHERE app_id = ${appId}
-        `)
-        app = updatedApp.rows[0]
-        if (!app)
-          throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
-        completed = current.need_onboarding && !app.need_onboarding
-        await tx.execute(sql`SET LOCAL ROLE ${sql.identifier(saved.role)}`)
-        await tx.execute(sql`SELECT
-          pg_catalog.set_config('request.jwt.claims', ${saved.claims ?? ''}, true) AS request_jwt_claims,
-          pg_catalog.set_config('request.jwt.claim.sub', ${saved.sub ?? ''}, true) AS request_jwt_claim_sub,
-          pg_catalog.set_config('request.jwt.claim.role', ${saved.claimRole ?? ''}, true) AS request_jwt_claim_role,
-          pg_catalog.set_config('request.headers', ${saved.headers ?? ''}, true) AS request_headers
-        `)
-      }
+      let app = await authorizeAndApplySettings(c, tx, appId, current.owner_org, apikey, settings)
+      let completed = !!app && current.need_onboarding && !app.need_onboarding
       if (completePendingOnboarding) {
         const completionResult = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
           UPDATE public.apps

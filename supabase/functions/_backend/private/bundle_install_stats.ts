@@ -368,7 +368,7 @@ function buildBundleInstallResponse(input: {
   }
 }
 
-function buildSuccessRateQuery(hasVersionFilter: boolean) {
+export function buildSuccessRateQuery(hasVersionFilter: boolean) {
   const versionClause = hasVersionFilter ? '\n  AND version_name = ANY($4::text[])' : ''
   return `SELECT
   version_name,
@@ -381,7 +381,7 @@ WHERE app_id = $1
 GROUP BY version_name`
 }
 
-function buildInstallTimingQuery(hasVersionFilter: boolean) {
+export function buildInstallTimingQuery(hasVersionFilter: boolean) {
   const versionClause = hasVersionFilter
     ? `\n    AND COALESCE(NULLIF(s.version_name, ''), 'unknown') = ANY($6::text[])`
     : ''

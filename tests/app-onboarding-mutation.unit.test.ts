@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { markAppOnboardingLoginFromTracking } from '../supabase/functions/_backend/utils/app_onboarding_login.ts'
 import { persistAuthorizedOnboardingMutation, persistLockedAuthorizedOnboardingMutation } from '../supabase/functions/_backend/utils/appOnboardingMutation.ts'
@@ -10,12 +10,12 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
   transaction: vi.fn(),
   getPool: vi.fn(),
-  getDrizzle: vi.fn(),
+  getPgSession: vi.fn(),
   close: vi.fn(),
   track: vi.fn(),
   log: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.getPool, getDrizzleClient: mocks.getDrizzle, closeClient: mocks.close }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: (error: unknown) => error }))
@@ -26,7 +26,7 @@ const auth = { userId: 'fixture-user', authType: 'apikey', apikey: { key: 'fixtu
 const context = (identity = auth) => ({ get: (key: string) => key === 'auth' ? identity : key === 'capgkey' ? 'fallback-key' : undefined }) as Context<MiddlewareKeyVariables>
 const tx = { execute: mocks.execute }
 const pool = {}
-const dialect = new PgDialect()
+
 const overrides = { 'ota.login_cli_mcp': { permission: 'app.read' as const, authType: 'apikey' as const } }
 const buildPatch = () => ({ steps: { add_channel: { status: 'done' as const } } })
 let rows: Array<{ app_id: string, owner_org: string, onboarding: any }>
@@ -39,7 +39,7 @@ beforeEach(() => {
   statements = []
   order = []
   mocks.getPool.mockReturnValue(pool)
-  mocks.getDrizzle.mockReturnValue({ transaction: mocks.transaction, execute: mocks.execute })
+  mocks.getPgSession.mockReturnValue({ transaction: mocks.transaction, execute: mocks.execute })
   mocks.transaction.mockImplementation(async (callback: (client: unknown) => Promise<unknown>) => {
     order.push('begin')
     const result = await callback(tx)
@@ -47,7 +47,7 @@ beforeEach(() => {
     return result
   })
   mocks.execute.mockImplementation(async (statement) => {
-    const query = dialect.sqlToQuery(statement)
+    const query = compileSql(statement)
     statements.push(query)
     if (query.sql.includes('FOR UPDATE'))
       order.push('lock')
@@ -122,7 +122,7 @@ describe('authorized onboarding mutation', () => {
     const client = {} as Parameters<typeof persistAuthorizedOnboardingMutation>[3]
     await persistAuthorizedOnboardingMutation(context(), appId, { requestedSteps: ['ota.add_channel'], buildPatch }, client)
     expect(mocks.getPool).not.toHaveBeenCalled()
-    expect(mocks.getDrizzle).toHaveBeenCalledWith(client, { logger: false })
+    expect(mocks.getPgSession).toHaveBeenCalledWith(client, { logger: false })
     expect(mocks.close).not.toHaveBeenCalled()
     expect(statements.some(query => query.sql.includes('try_complete'))).toBe(false)
   })
@@ -131,7 +131,7 @@ describe('authorized onboarding mutation', () => {
     order.push('lock')
     await persistLockedAuthorizedOnboardingMutation(context(), tx as any, appId, rows[0], { requestedSteps: ['ota.add_channel'], buildPatch })
     expect(mocks.getPool).not.toHaveBeenCalled()
-    expect(mocks.getDrizzle).not.toHaveBeenCalled()
+    expect(mocks.getPgSession).not.toHaveBeenCalled()
     expect(mocks.transaction).not.toHaveBeenCalled()
     expect(mocks.close).not.toHaveBeenCalled()
     expect(order).toEqual(['lock', 'write'])
@@ -147,7 +147,7 @@ describe('authorized onboarding mutation', () => {
       mocks.permission.mockRejectedValue(error)
     if (failure === 'write') {
       const original = mocks.execute.getMockImplementation()!
-      mocks.execute.mockImplementation(async statement => dialect.sqlToQuery(statement).sql.includes('UPDATE public.apps') ? Promise.reject(error) : original(statement))
+      mocks.execute.mockImplementation(async statement => compileSql(statement).sql.includes('UPDATE public.apps') ? Promise.reject(error) : original(statement))
     }
     if (failure === 'commit') {
       mocks.transaction.mockImplementation(async (callback) => {

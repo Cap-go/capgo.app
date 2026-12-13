@@ -1,11 +1,12 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { CacheHelper } from '../../utils/cache.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
 
@@ -74,8 +75,8 @@ async function appExists(c: Context, appId: string): Promise<boolean> {
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<{ exists?: boolean }>(
+    const pgDb = getPgExecutor(pgClient)
+    const result = await pgDb.execute<ReyloRows['appExists']>(
       sql`SELECT EXISTS (
         SELECT 1
         FROM public.apps
@@ -105,8 +106,8 @@ async function hasCurrentWriteCapableOrgBinding(c: Context, apikey: Database['pu
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<{ allowed?: boolean }>(
+    const pgDb = getPgExecutor(pgClient)
+    const result = await pgDb.execute<ReyloRows['hasCurrentWriteCapableOrgBinding']>(
       sql`SELECT public.apikey_has_current_org_create_capability(${apikey.rbac_id}::uuid) AS allowed`,
     )
     return result.rows[0]?.allowed === true
@@ -145,7 +146,7 @@ async function getSupportUploadEmail(c: Context, userId: string): Promise<string
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ email: string | null }>('SELECT email FROM public.users WHERE id = $1', [userId])
+    const result = await pgClient.query<ReyloRows['getSupportUploadEmail']>('SELECT email FROM public.users WHERE id = $1', [userId])
     return result.rows[0]?.email?.trim() || undefined
   }
   catch (error) {
@@ -168,7 +169,7 @@ async function getSupportUploadPlatform(c: Context, body: SupportLogsBody, userI
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ platform: string }>(
+    const result = await pgClient.query<ReyloRows['getSupportUploadPlatform']>(
       `SELECT platform FROM public.build_requests
       WHERE builder_job_id = $1 AND requested_by = $2 AND ($3::text IS NULL OR app_id = $3)
       LIMIT 2`,

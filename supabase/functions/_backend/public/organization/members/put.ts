@@ -1,13 +1,13 @@
+import type { ReyloRows } from '../../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../../utils/hono.ts'
-import { and, eq, isNull } from 'drizzle-orm'
+import { sql } from '../../../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { getCallerMaxPriorityRank, isLastSuperAdminDemotionError, lockRbacOrgs, updateRoleBindingRole } from '../../../private/role_bindings.ts'
 import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../../utils/pg.ts'
-import { schema } from '../../../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 import { inviteTypeSchema, normalizeInviteRole } from './post.ts'
@@ -18,7 +18,7 @@ const updateRoleBodySchema = z.object({
   role: inviteTypeSchema,
 })
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 /**
  * Change the org-level role of an existing member (same action as "edit role" in Settings > Members).
@@ -46,24 +46,26 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
   let targetUserId: string
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     // single(): a missing or ambiguous email is not found.
-    const targetUsers = await drizzle
-      .select({ id: schema.users.id })
-      .from(schema.users)
-      .where(eq(schema.users.email, body.email))
-      .limit(2)
+    const targetUsers = await pgSession.execute<ReyloRows['updateMemberRole.targetUsers']>(sql`
+      SELECT users.id
+      FROM public.users
+      WHERE users.email = ${body.email}
+      LIMIT 2
+    `).then(result => result.rows)
     if (targetUsers.length !== 1)
       throw quickError(404, 'user_not_found', 'User not found')
     targetUserId = targetUsers[0].id
     if (targetUserId === auth.userId)
       throw simpleError('cannot_change_own_role', 'You cannot change your own role')
 
-    const [org] = await drizzle
-      .select({ created_by: schema.orgs.created_by })
-      .from(schema.orgs)
-      .where(eq(schema.orgs.id, body.orgId))
+    const [org] = await pgSession.execute<ReyloRows['updateMemberRole.org']>(sql`
+      SELECT orgs.created_by
+      FROM public.orgs
+      WHERE orgs.id = ${body.orgId}
+    `).then(result => result.rows)
     if (!org)
       throw quickError(404, 'organization_not_found', 'Organization not found', { orgId: body.orgId })
     if (org.created_by === targetUserId)
@@ -74,43 +76,38 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     if (!callerPrincipalId)
       throw simpleError('cannot_access_organization', 'You can\'t access this organization', { orgId: body.orgId })
 
-    await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as DrizzleClient
-      await lockRbacOrgs(txDrizzle, [body.orgId])
+    await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as PgSession
+      await lockRbacOrgs(txPgSession, [body.orgId])
 
       // Recheck under the RBAC org lock, not the request-level snapshot.
-      if (!(await checkPermissionPg(c, 'org.update_user_roles', { orgId: body.orgId }, txDrizzle, auth.userId, apikeyString)))
+      if (!(await checkPermissionPg(c, 'org.update_user_roles', { orgId: body.orgId }, txPgSession, auth.userId, apikeyString)))
         throw simpleError('cannot_access_organization', 'You can\'t access this organization', { orgId: body.orgId })
 
-      const [role] = await txDrizzle
-        .select()
-        .from(schema.roles)
-        .where(and(eq(schema.roles.name, roleName), eq(schema.roles.scope_type, 'org')))
-        .limit(1)
+      const [role] = await txPgSession.execute<ReyloRows['updateMemberRole.role']>(sql`
+        SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
+        FROM public.roles
+        WHERE (roles.name = ${roleName} AND roles.scope_type = 'org')
+        LIMIT 1
+      `).then(result => result.rows)
       if (!role || !role.is_assignable)
         throw simpleError('invalid_role', 'Role is not assignable', { role: roleName })
 
-      const [binding] = await txDrizzle
-        .select()
-        .from(schema.role_bindings)
-        .where(and(
-          eq(schema.role_bindings.principal_type, 'user'),
-          eq(schema.role_bindings.principal_id, targetUserId),
-          eq(schema.role_bindings.scope_type, 'org'),
-          eq(schema.role_bindings.org_id, body.orgId),
-          isNull(schema.role_bindings.app_id),
-          isNull(schema.role_bindings.channel_id),
-        ))
-        .limit(1)
+      const [binding] = await txPgSession.execute<ReyloRows['updateMemberRole.binding']>(sql`
+        SELECT id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id
+        FROM public.role_bindings
+        WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${targetUserId} AND role_bindings.scope_type = 'org' AND role_bindings.org_id = ${body.orgId} AND role_bindings.app_id IS NULL AND role_bindings.channel_id IS NULL)
+        LIMIT 1
+      `).then(result => result.rows)
       if (!binding)
         throw quickError(404, 'organization_member_not_found', 'User is not a member of this organization', { orgId: body.orgId })
 
-      const callerMaxRank = await getCallerMaxPriorityRank(txDrizzle, auth.authType, callerPrincipalId, body.orgId)
+      const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, auth.authType, callerPrincipalId, body.orgId)
       if (role.priority_rank > callerMaxRank)
         throw quickError(403, 'cannot_assign_higher_role', 'Cannot assign a role with higher privileges than your own', { orgId: body.orgId })
 
       // Only updates when the member's current role is not ranked above the caller.
-      const updated = await updateRoleBindingRole(txDrizzle, binding.id, binding, role.id, callerMaxRank)
+      const updated = await updateRoleBindingRole(txPgSession, binding.id, binding, role.id, callerMaxRank)
       if (!updated)
         throw quickError(403, 'cannot_modify_higher_role', 'Cannot modify a member with a role higher than your own', { orgId: body.orgId })
     })

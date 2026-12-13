@@ -1,4 +1,4 @@
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // Every delta_gc_* function but delta_gc_unreferenced_paths writes (claims,
@@ -26,15 +26,14 @@ const mocks = vi.hoisted(() => {
   }
 })
 
-const dialect = new PgDialect()
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({})),
   closeClient: vi.fn(async () => {}),
   withPgTransaction: mocks.withPgTransaction,
-  getDrizzleClient: () => ({
-    execute: async (query: Parameters<PgDialect['sqlToQuery']>[0]) => {
-      const text = dialect.sqlToQuery(query).sql
+  getPgExecutor: () => ({
+    execute: async (query: Parameters<typeof compileSql>[0]) => {
+      const text = compileSql(query).sql
       mocks.queries.push({ sql: text, inTransaction: mocks.state.inTransaction })
       if (text.includes('delta_gc_claim_orphan_prefixes') || text.includes('delta_gc_claim_unsettled'))
         return { rows: [] }

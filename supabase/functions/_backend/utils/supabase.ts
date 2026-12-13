@@ -1,6 +1,5 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-// @ts-types="npm:@types/pg"
 import type { BillingPlanBentoState } from './billing_bento_tags.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
@@ -90,14 +89,14 @@ function definedColumns(row: object): { columns: string[], values: unknown[] } {
 }
 
 /** `INSERT INTO table (...) VALUES (...)` for the defined columns of `row`, with placeholders starting at $1. */
-function buildInsertSql(table: string, row: object): { text: string, columns: string[], values: unknown[] } {
+export function buildInsertSql(table: string, row: object): { text: string, columns: string[], values: unknown[] } {
   const { columns, values } = definedColumns(row)
   const placeholders = values.map((_, index) => `$${index + 1}`)
   return { text: `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders.join(', ')})`, columns, values }
 }
 
 /** PostgREST upsert (`merge-duplicates`): insert, or overwrite the provided columns on conflict. */
-function buildUpsertSql(table: string, row: object, conflictColumns: string[]): { text: string, values: unknown[] } {
+export function buildUpsertSql(table: string, row: object, conflictColumns: string[]): { text: string, values: unknown[] } {
   const insert = buildInsertSql(table, row)
   const updates = insert.columns.map(column => `${column} = EXCLUDED.${column}`)
   return {
@@ -143,7 +142,7 @@ function hasDeviceVersionCompare(params: Pick<ReadDevicesParams, 'os_version_com
   return Boolean(params.os_version_compare || params.version_name_compare)
 }
 
-function buildDevicesSqlWhere(params: ReadDevicesParams, customIdMode: boolean) {
+export function buildDevicesSqlWhere(params: ReadDevicesParams, customIdMode: boolean) {
   const values: unknown[] = [params.app_id]
   const clauses = ['app_id = $1']
 

@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   checkoutPgClient: vi.fn(),
   releasePgClient: vi.fn(),
   beginWriteTransaction: vi.fn(async () => undefined),
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   queryJson: vi.fn(),
   queryJsonOne: vi.fn(),
 }))
@@ -24,7 +24,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   checkoutPgClient: mocks.checkoutPgClient,
   releasePgClient: mocks.releasePgClient,
   beginWriteTransaction: mocks.beginWriteTransaction,
-  getDrizzleClient: mocks.getDrizzleClient,
+  getPgExecutor: mocks.getPgExecutor,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
@@ -187,16 +187,8 @@ describe('product rules round 7 backend guards', () => {
 
   describe('organization members PUT', () => {
     it('propagates transient Postgres errors on user lookup as 500 instead of 404 user_not_found', async () => {
-      mocks.getDrizzleClient.mockReturnValue({
-        select: () => ({
-          from: () => ({
-            where: () => ({
-              limit: async () => {
-                throw new Error('pg unavailable')
-              },
-            }),
-          }),
-        }),
+      mocks.getPgExecutor.mockReturnValue({
+        execute: vi.fn().mockRejectedValue(new Error('pg unavailable')),
       })
 
       await expect(updateMemberRole(makeContext() as any, {
@@ -207,21 +199,8 @@ describe('product rules round 7 backend guards', () => {
     })
 
     it('propagates transient Postgres errors on org lookup as 500 instead of 404 organization_not_found', async () => {
-      let selectCall = 0
-      mocks.getDrizzleClient.mockReturnValue({
-        select: () => ({
-          from: () => ({
-            where: () => {
-              selectCall += 1
-              if (selectCall === 1) {
-                return {
-                  limit: async () => [{ id: TARGET_UUID }],
-                }
-              }
-              return Promise.reject(new Error('org query timeout'))
-            },
-          }),
-        }),
+      mocks.getPgExecutor.mockReturnValue({
+        execute: vi.fn().mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] }).mockRejectedValueOnce(new Error('org query timeout')),
       })
 
       await expect(updateMemberRole(makeContext() as any, {
@@ -232,21 +211,8 @@ describe('product rules round 7 backend guards', () => {
     })
 
     it('still returns 404 organization_not_found when org query succeeds with zero rows', async () => {
-      let selectCall = 0
-      mocks.getDrizzleClient.mockReturnValue({
-        select: () => ({
-          from: () => ({
-            where: () => {
-              selectCall += 1
-              if (selectCall === 1) {
-                return {
-                  limit: async () => [{ id: TARGET_UUID }],
-                }
-              }
-              return Promise.resolve([])
-            },
-          }),
-        }),
+      mocks.getPgExecutor.mockReturnValue({
+        execute: vi.fn().mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] }).mockResolvedValueOnce({ rows: [] }),
       })
 
       await expect(updateMemberRole(makeContext() as any, {

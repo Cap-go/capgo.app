@@ -144,7 +144,7 @@ function parseTimestampMs(value: string | Date): number {
   return timestamp
 }
 
-// node-postgres returns timestamptz as Date: keep one string shape for the calculation options.
+// The driver returns timestamptz as Date: keep one string shape for the calculation options.
 function toIsoTimestamp(value: string | Date | null | undefined): string | null {
   if (value === null || value === undefined)
     return null
@@ -402,24 +402,32 @@ async function readVersionStorageLifetimes(pg: PgClient, appId: string, calculat
 
 // Same as a PostgREST bulk upsert: missing keys become NULL and only the listed
 // columns are written. Table, column and conflict names are fixed by callers.
-async function upsertRows(
-  pg: PgClient,
-  table: string,
-  columns: Record<string, string>,
-  conflictColumns: string[],
-  rows: object[],
-) {
-  if (rows.length === 0)
-    return
+function buildDailyUpsert(table: string, columns: Record<string, string>, conflictColumns: string[]) {
   const names = Object.keys(columns)
   const recordset = names.map(name => `"${name}" ${columns[name]}`).join(', ')
   const updates = names.filter(name => !conflictColumns.includes(name)).map(name => `"${name}" = EXCLUDED."${name}"`).join(', ')
-  await pg.query(
-    `INSERT INTO public.${table} (${names.map(name => `"${name}"`).join(', ')})
-    SELECT ${names.map(name => `r."${name}"`).join(', ')} FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(${recordset})
-    ON CONFLICT (${conflictColumns.map(name => `"${name}"`).join(', ')}) DO UPDATE SET ${updates}`,
-    [JSON.stringify(rows)],
-  )
+  const targetColumns = names.map(name => `"${name}"`).join(', ')
+  const sourceColumns = names.map(name => `r."${name}"`).join(', ')
+  const conflictTarget = conflictColumns.map(name => `"${name}"`).join(', ')
+  return `INSERT INTO public.${table} (${targetColumns})
+    SELECT ${sourceColumns} FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(${recordset})
+    ON CONFLICT (${conflictTarget}) DO UPDATE SET ${updates}`
+}
+
+export const dailyMauSql = buildDailyUpsert('daily_mau', { app_id: 'varchar', date: 'date', mau: 'bigint' }, ['app_id', 'date'])
+export const dailyVersionSql = buildDailyUpsert('daily_version', {
+  app_id: 'varchar',
+  date: 'date',
+  version_name: 'varchar',
+  get: 'bigint',
+  fail: 'bigint',
+  install: 'bigint',
+  uninstall: 'bigint',
+}, ['app_id', 'date', 'version_name'])
+
+async function upsertRows(pg: PgClient, query: string, rows: object[]) {
+  if (rows.length)
+    await pg.query(query, [JSON.stringify(rows)])
 }
 
 // Former owners are finalized for transfers in this window. An older transfer's billing periods
@@ -997,7 +1005,7 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
   // (migration adds version_name column but types haven't been regenerated)
   await Promise.all([
     runSupabaseResultWithRetry(c, 'upsert_daily_mau', async () => {
-      await upsertRows(pg, 'daily_mau', { app_id: 'varchar', date: 'date', mau: 'bigint' }, ['app_id', 'date'], mau)
+      await upsertRows(pg, dailyMauSql, mau)
       return { data: null, error: null }
     }),
     writesBandwidth
@@ -1007,15 +1015,7 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
         })
       : Promise.resolve(),
     runSupabaseResultWithRetry(c, 'upsert_daily_version', async () => {
-      await upsertRows(pg, 'daily_version', {
-        app_id: 'varchar',
-        date: 'date',
-        version_name: 'varchar',
-        get: 'bigint',
-        fail: 'bigint',
-        install: 'bigint',
-        uninstall: 'bigint',
-      }, ['app_id', 'date', 'version_name'], resolvedVersionUsage)
+      await upsertRows(pg, dailyVersionSql, resolvedVersionUsage)
       return { data: null, error: null }
     }),
   ])

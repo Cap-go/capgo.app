@@ -5,7 +5,7 @@ import { emitCommittedAppOnboardingHistory, emitCommittedSystemAppOnboardingHist
 import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
 
 const mocks = vi.hoisted(() => ({ names: vi.fn(), send: vi.fn(), close: vi.fn(), track: vi.fn(), batch: vi.fn(), log: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), getDrizzleClient: () => ({ execute: mocks.names }), closeClient: mocks.close }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), getPgExecutor: () => ({ execute: mocks.names }), closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.send }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track, trackPosthogEventBatch: mocks.batch }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: String }))
@@ -109,7 +109,7 @@ describe('committed milestone hooks', () => {
     expect(mocks.batch).toHaveBeenCalledOnce()
     // Read the actual persisted JSON on replay so no transition is fabricated.
     const updateQuery = tx.execute.mock.calls[2][0]
-    const updates = JSON.parse(updateQuery.queryChunks.find((chunk: any) => typeof chunk === 'string' && chunk.startsWith('[{')))
+    const updates = JSON.parse(updateQuery.values.find((chunk: any) => typeof chunk === 'string' && chunk.startsWith('[{')))
     const replayRows = rows.map(row => ({ ...row, onboarding: updates.find((update: any) => update.app_id === row.app_id).onboarding }))
     database.execute.mockResolvedValueOnce({ rows: replayRows })
     tx.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: replayRows })

@@ -102,7 +102,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
     beginWriteTransaction: vi.fn(async () => {}),
     releasePgClient: vi.fn(),
     withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
-    getDrizzleClient: vi.fn(() => ({ execute: vi.fn() })),
+    getPgExecutor: vi.fn(() => ({ execute: vi.fn() })),
   }
 })
 

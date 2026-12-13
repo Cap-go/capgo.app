@@ -1,9 +1,9 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { cloudlog } from './logging.ts'
 import { isPostgresSafeText, normalizeLegacyEncodedManifestFileName } from './manifest_encoding.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 
 export interface ManifestPersistEntry {
   file_name?: string | null
@@ -43,7 +43,7 @@ export function buildTrustedManifestRows(
     )
 }
 
-type PersistTransaction = Parameters<Parameters<ReturnType<typeof getDrizzleClient>['transaction']>[0]>[0]
+type PersistTransaction = Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0]
 
 /**
  * Writes one version's entries: unique files go to delta_files (deduplicated
@@ -155,7 +155,7 @@ export async function persistVersionManifestEntries(
   const pgPool = await getPgClient(c, false)
   let alreadyPresent = false
   try {
-    alreadyPresent = await getDrizzleClient(pgPool).transaction(async (tx) => {
+    alreadyPresent = await getPgExecutor(pgPool).transaction(async (tx) => {
       // Shared side of the per-app delta GC lock: GC cannot decide to delete
       // while references are added, and sees this version as in progress.
       await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('delta_gc'), public.delta_gc_lock_key(${record.app_id}))`)

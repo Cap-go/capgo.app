@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { LegacyCheckFailures } from '../utils/legacyDownloadFail.ts'
@@ -472,7 +473,7 @@ async function readActivitySB(c: Context, appId: string, versionName: string, st
     const start = new Date(startMs).toISOString()
     const end = new Date(endMs).toISOString()
     const [series, failures, failedDevices] = await Promise.all([
-      db.query<RawBucketRow>(
+      db.query<ReyloRows['readActivitySB']>(
         `SELECT
   extract(epoch FROM date_bin(make_interval(mins => $5::int), vu.timestamp, TIMESTAMP '1970-01-01'))::bigint AS bucket,
   count(*) FILTER (WHERE vu.action = 'get') AS get,

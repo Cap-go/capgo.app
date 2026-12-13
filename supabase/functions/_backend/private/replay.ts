@@ -1,12 +1,12 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { eq } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { capturePosthogReplaySnapshot } from '../utils/posthog.ts'
 
 interface CliReplayBody {
@@ -80,12 +80,13 @@ async function getAuthenticatedUserEmail(c: Context<MiddlewareKeyVariables>, use
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c, true)
-    const drizzle = getDrizzleClient(pgClient)
-    const rows = await drizzle
-      .select({ email: schema.users.email })
-      .from(schema.users)
-      .where(eq(schema.users.id, userId))
-      .limit(1)
+    const pgSession = getPgExecutor(pgClient)
+    const rows = await pgSession.execute<ReyloRows['getAuthenticatedUserEmail.rows']>(sql`
+      SELECT users.email
+      FROM public.users
+      WHERE users.id = ${userId}
+      LIMIT 1
+    `).then(result => result.rows)
 
     return rows[0]?.email
   }

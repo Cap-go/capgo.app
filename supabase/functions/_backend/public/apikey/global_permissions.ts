@@ -1,5 +1,6 @@
-import { sql } from 'drizzle-orm'
-import type { getDrizzleClient } from '../../utils/pg.ts'
+import type { ReyloRows } from '../../reylo.generated.ts'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
+import type { getPgExecutor } from '../../utils/pg.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 
 export const APIKEY_GLOBAL_PERMISSION_ORG_CREATE = 'org.create'
@@ -18,7 +19,7 @@ interface ApiKeyGlobalPermissionBinding {
   scope_type: string
 }
 
-type DrizzleExecutor = Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+type QueryExecutor = Pick<ReturnType<typeof getPgExecutor>, 'execute'>
 
 export function parseApiKeyGlobalPermissions(value: unknown, requestId?: string): string[] | undefined {
   if (value === undefined) {
@@ -60,7 +61,7 @@ export function validateApiKeyGlobalPermissionsForBindings(
 }
 
 export async function replaceApiKeyGlobalPermissions(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   apikeyRbacId: string,
   permissions: string[],
   grantedBy: string,
@@ -95,7 +96,7 @@ export async function replaceApiKeyGlobalPermissions(
 }
 
 export async function assertApiKeyCanKeepOrgCreateGrant(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   apikeyRbacId: string,
   permissions: string[],
   requestId?: string,
@@ -104,7 +105,7 @@ export async function assertApiKeyCanKeepOrgCreateGrant(
     return
   }
 
-  const result = await db.execute<{ allowed: boolean }>(sql`
+  const result = await db.execute<ReyloRows['assertApiKeyCanKeepOrgCreateGrant']>(sql`
     SELECT public.apikey_has_current_org_create_capability(${apikeyRbacId}::uuid) AS allowed
   `)
   if (result.rows[0]?.allowed !== true) {

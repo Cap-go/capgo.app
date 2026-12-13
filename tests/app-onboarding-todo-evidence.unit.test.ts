@@ -1,8 +1,7 @@
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { buildTodoDeviceQuery, buildTodoSetQuery, gatherTodoEvidence, getTodoEvidenceNeeds, loadTodoEvidenceCandidates } from '../supabase/functions/_backend/utils/app_onboarding_todo_evidence.ts'
 
-const dialect = new PgDialect()
 
 function candidate(appId: string, onboarding: unknown, createdAt = '2026-09-01T00:00:00.000Z') {
   return { appId, onboarding, createdAt, ownerOrg: 'org-1' }
@@ -21,7 +20,7 @@ function setup(version: number, steps: Record<string, unknown> = {}, extra: Reco
 
 function databaseWithRows(rows: Array<{ app_id: string, version_name?: string, published?: boolean }>) {
   const execute = vi.fn(async (statement: any) => {
-    const compiled = dialect.sqlToQuery(statement)
+    const compiled = compileSql(statement)
     const query = compiled.sql
     if (query.includes('FROM public.channels'))
       return { rows: rows.filter(row => row.version_name === undefined) }
@@ -65,7 +64,7 @@ describe('batched todo evidence lookup', () => {
     const loaded = await loadTodoEvidenceCandidates({ execute } as any, ['app-a'])
     expect(loaded).toEqual([candidate('app-a', setup(3))])
     expect(execute).toHaveBeenCalledTimes(1)
-    const compiled = dialect.sqlToQuery(execute.mock.calls[0][0] as any)
+    const compiled = compileSql(execute.mock.calls[0][0] as any)
     expect(compiled.sql).toContain('FROM public.apps')
     expect(compiled.sql).toContain('app_id = ANY(')
   })
@@ -150,7 +149,7 @@ describe('batched todo evidence lookup', () => {
       : [])
     const found = await gatherTodoEvidence(c, database as any, [candidate('app-a', setup(3))], { runQuery, now: new Date('2026-09-22T00:00:00Z') })
     expect(found.update.has('app-a')).toBe(true)
-    const queries = database.execute.mock.calls.map(call => dialect.sqlToQuery(call[0] as any).sql)
+    const queries = database.execute.mock.calls.map(call => compileSql(call[0] as any).sql)
     expect(queries.some(query => query.includes('jsonb_to_recordset'))).toBe(false)
     expect(queries.some(query => query.includes('name AS version_name'))).toBe(false)
   })

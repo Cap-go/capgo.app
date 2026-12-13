@@ -116,7 +116,7 @@ function fakeClient(inTransaction: boolean) {
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => fakeClient(false),
   closeClient: () => {},
-  getDrizzleClient: () => ({ execute: async () => ({ rows: [] }) }),
+  getPgExecutor: () => ({ execute: async () => ({ rows: [] }) }),
   withPgTransaction: async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => run(fakeClient(true)),
 }))
 

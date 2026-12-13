@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AppOnboardingPatch, AppOnboardingState, AppOnboardingStepId } from '../utils/appOnboarding.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
@@ -81,12 +82,12 @@ async function hasRow(db: CallerDb, text: string, values: unknown[]) {
 async function observeChannel(db: CallerDb, appId: string): Promise<{ observed: boolean | undefined, defaultChannels: boolean }> {
   // Read outside RLS: per-channel read denials must not flip the app's rule.
   // The route already authorized app.read, and this only exposes a boolean.
-  const preset = (await db.pg.query<{ preset: boolean }>(
+  const preset = (await db.pg.query<ReyloRows['observeChannel.preset']>(
     `SELECT EXISTS (SELECT 1 FROM public.channels d JOIN public.orgs o ON o.id = d.owner_org
       WHERE d.app_id = $1 AND d.name = 'production' AND o.default_channels_enabled) AS preset`,
     [appId],
   )).rows[0]?.preset === true
-  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<{ proof: boolean }>(
+  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<ReyloRows['observeChannel.row']>(
     `SELECT (NOT $2::boolean OR ch.version IS NOT NULL) AS proof
     FROM public.channels ch
     WHERE ch.app_id = $1 ORDER BY 1 DESC LIMIT 1`,
@@ -197,7 +198,7 @@ async function canWriteOnboarding(c: Context<MiddlewareKeyVariables>, appId: str
     return true
   let data: { owner_org: string } | undefined
   try {
-    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), async client => (await client.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).rows[0])
+    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), async client => (await client.query<ReyloRows['canWriteOnboarding']>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).rows[0])
   }
   catch {}
   return !!data && checkPermission(c, 'org.create_app', { orgId: data.owner_org })

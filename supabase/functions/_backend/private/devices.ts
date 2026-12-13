@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Order, ReadDevicesParams } from '../utils/types.ts'
@@ -189,7 +190,7 @@ async function resolveOverrideDeviceIds(c: Context<MiddlewareKeyVariables>, body
   try {
     data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), async (client) => {
       // One row past the ceiling tells "exactly at the limit" from "over it".
-      const { rows } = await client.query<{ device_id: string }>(
+      const { rows } = await client.query<ReyloRows['resolveOverrideDeviceIds']>(
         `SELECT device_id FROM public.channel_devices
         WHERE app_id = $1
           AND ($2::bigint IS NULL OR channel_id = $2::bigint)

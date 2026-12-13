@@ -1,7 +1,7 @@
 /** Regression tests for files upload auth mapping transient Postgres errors to 503. */
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { CapgoDrizzleQueryLogger } from '../supabase/functions/_backend/utils/drizzle_query_logger.ts'
+import { CapgoPgQueryLogger } from '../supabase/functions/_backend/utils/pg_query_logger.ts'
 import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
 import { withAuthPgRetry } from '../supabase/functions/_backend/utils/pg_auth_retry.ts'
 import { getUserIdFromApikey } from '../supabase/functions/_backend/utils/pg_files.ts'
@@ -9,18 +9,18 @@ import { getUserIdFromApikey } from '../supabase/functions/_backend/utils/pg_fil
 const {
   executeMock,
   getPgClientMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   recordFailedAuthMock,
   cloudlogMock,
 } = vi.hoisted(() => ({
   executeMock: vi.fn(),
   getPgClientMock: vi.fn(() => ({})),
-  getDrizzleClientMock: vi.fn(() => ({ execute: vi.fn() })),
+  getPgExecutorMock: vi.fn(() => ({ execute: vi.fn() })),
   recordFailedAuthMock: vi.fn(async () => undefined),
   cloudlogMock: vi.fn(),
 }))
 
-getDrizzleClientMock.mockImplementation(() => ({ execute: executeMock }))
+getPgExecutorMock.mockImplementation(() => ({ execute: executeMock }))
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
@@ -31,7 +31,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
   closeClient: vi.fn(async () => undefined),
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),
 }))
@@ -85,8 +85,8 @@ describe('auth database unavailable hotfix', () => {
     ['find_apikey_by_value', 'SELECT * FROM find_apikey_by_value($1)', 'super-secret-api-key'],
     ['rbac_check_permission_direct', 'SELECT public.rbac_check_permission_direct($1, $2::uuid, $3::uuid, $4, $5::bigint, $6) AS allowed', 'capgo_secret_key'],
     ['rbac_check_permissions', 'SELECT idx, allowed FROM public.rbac_check_permissions($1::jsonb)', '[{"permission_key":"org.read","apikey":"capgo_batch_secret_key"}]'],
-  ])('redacts %s api key bind parameters in drizzle query logs', (_label, query, secret) => {
-    new CapgoDrizzleQueryLogger().logQuery(query, [secret])
+  ])('redacts %s api key bind parameters in pgSession query logs', (_label, query, secret) => {
+    new CapgoPgQueryLogger().logQuery(query, [secret])
     expect(cloudlogMock).toHaveBeenCalledWith({ message: `Query: ${query} -- params: [redacted]` })
     expect(JSON.stringify(cloudlogMock.mock.calls)).not.toContain(secret)
   })
@@ -118,7 +118,7 @@ describe('auth database unavailable hotfix', () => {
     const result = await getUserIdFromApikey(makeContext(), 'capgo_test_key', callerClient as any)
 
     expect(result).toEqual({ kind: 'ok', value: 'user-1' })
-    expect(getDrizzleClientMock.mock.calls.map(call => (call as unknown[])[0])).toEqual([callerClient, freshClient])
+    expect(getPgExecutorMock.mock.calls.map(call => (call as unknown[])[0])).toEqual([callerClient, freshClient])
     expect(getPgClientMock).toHaveBeenCalledWith(expect.anything(), false)
   })
 

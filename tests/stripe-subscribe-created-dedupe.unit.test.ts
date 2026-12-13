@@ -26,7 +26,7 @@ vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getPgClient: vi.fn(async () => ({ query: pgClientQuery })),
   closeClient: vi.fn(),
   checkoutPgClient: vi.fn(async () => ({ query: pgClientQuery })),

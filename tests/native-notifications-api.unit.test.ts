@@ -20,13 +20,13 @@ const {
   checkPermissionMock,
   closeClientMock,
   executeMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
 } = vi.hoisted(() => ({
   checkPermissionMock: vi.fn(),
   closeClientMock: vi.fn(),
   executeMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
 }))
 
@@ -49,7 +49,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   return {
     ...actual,
     closeClient: closeClientMock,
-    getDrizzleClient: getDrizzleClientMock,
+    getPgExecutor: getPgExecutorMock,
     getPgClient: getPgClientMock,
   }
 })
@@ -93,7 +93,7 @@ describe('native notifications API', () => {
     closeClientMock.mockResolvedValue(undefined)
     getPgClientMock.mockReturnValue({ id: 'pg-client' })
     executeMock.mockReset()
-    getDrizzleClientMock.mockReturnValue({ execute: executeMock })
+    getPgExecutorMock.mockReturnValue({ execute: executeMock })
   })
 
   afterEach(() => {

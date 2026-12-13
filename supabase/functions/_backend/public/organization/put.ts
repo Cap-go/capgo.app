@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
@@ -68,7 +69,7 @@ interface PgTransactionClient {
   query: <T = unknown>(text: string, params?: unknown[]) => Promise<{ rows: T[], rowCount?: number | null }>
 }
 
-const ORGANIZATION_UPDATE_COLUMNS = {
+export const ORGANIZATION_UPDATE_COLUMNS = {
   logo: 'logo',
   name: 'name',
   website: 'website',
@@ -93,7 +94,7 @@ function getOrganizationUpdateColumn(field: string) {
   return column
 }
 
-function buildOrganizationUpdateQuery(
+export function buildOrganizationUpdateQuery(
   orgId: string,
   updateFields: OrgUpdateFields,
   options?: { expectedCurrentName?: string, expectedCurrentFields?: OrgUpdateFields, replaceMergedColumns?: boolean },
@@ -265,7 +266,7 @@ async function sanitizeOrgNameForSync(
   let client: PgTransactionClient | null = null
   try {
     client = await checkoutPgClient(pgPool) as PgTransactionClient
-    const result = await client.query<{ strip_html: string | null }>(
+    const result = await client.query<ReyloRows['sanitizeOrgNameForSync']>(
       'SELECT public.strip_html($1) AS strip_html',
       [name],
     )
@@ -295,7 +296,7 @@ async function enforceSelf2faRequirement(authUserId: string, c: Context<Middlewa
   const pg = await getPgClient(c)
   let has2faEnabled: boolean | null | undefined
   try {
-    const result = await pg.query<{ has_2fa_enabled: boolean | null }>(
+    const result = await pg.query<ReyloRows['enforceSelf2faRequirement']>(
       'SELECT public.has_2fa_enabled(user_id => $1::uuid) AS has_2fa_enabled',
       [authUserId],
     )

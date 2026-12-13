@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CacheHelper, purgeLocalTaggedKeys } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
-import { createLazyPgClient, getDrizzleClient, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, isLazyPgConnectError } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { createLazyPgClient, getPgExecutor, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, isLazyPgConnectError } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { getAppOwnerWithEdgeCache, getAppVersionWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts'
 import { replicationLagCacheRequest, resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { updatesCacheTagForScope } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
@@ -592,14 +592,14 @@ describe('edge cache safety', () => {
   })
 })
 
-/** Drizzle over a fake pg client: every select answers `rows` (array mode). */
-function fakeDrizzle(rows: unknown[][] | Error) {
+/** The pg driver returns objects keyed by the SQL projection. */
+function fakePgSession(rows: unknown[] | Error) {
   const query = vi.fn(async () => {
     if (rows instanceof Error)
       throw rows
     return { rows, fields: [] }
   })
-  return { query, drizzle: getDrizzleClient({ query } as any, { logger: false }) }
+  return { query, pgSession: getPgExecutor({ query } as any, { logger: false }) }
 }
 
 describe('edge-cached plugin reads', () => {
@@ -613,31 +613,31 @@ describe('edge-cached plugin reads', () => {
     vi.unstubAllEnvs()
   })
 
-  function connectFailingDrizzle() {
+  function connectFailingPgSession() {
     const base = makeContext()
     const c = { ...base, get: (key: string) => key === 'requireReadReplica' ? true : base.get(key) }
-    return getDrizzleClient(createLazyPgClient(c, true).client, { logger: false })
+    return getPgExecutor(createLazyPgClient(c, true).client, { logger: false })
   }
 
   it('serves a bundle by name from the cache after the first read', async () => {
     stubCaches()
     const c = makeContext()
-    const { query, drizzle } = fakeDrizzle([[7, 'org-1']])
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', drizzle)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', drizzle)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
+    const { query, pgSession } = fakePgSession([{ id: 7, owner_org: 'org-1' }])
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', pgSession)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', pgSession)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
     expect(query).toHaveBeenCalledTimes(1)
   })
 
   it('answers a failed read like the uncached helper and never caches it', async () => {
     const { cache } = stubCaches()
     const c = makeContext()
-    const { drizzle } = fakeDrizzle(new Error('statement timeout'))
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', drizzle)).resolves.toBeNull()
+    const { pgSession } = fakePgSession(new Error('statement timeout'))
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', pgSession)).resolves.toBeNull()
     // A missing owner is answered as a cached on_premise_app 429, so a failed
     // owner read must fail the request instead.
-    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', drizzle, ['mau'])).rejects.toMatchObject({ cause: { message: 'statement timeout' } })
-    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', drizzle)).resolves.toBeNull()
-    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, drizzle)).resolves.toEqual([])
+    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', pgSession, ['mau'])).rejects.toMatchObject({ message: 'statement timeout' })
+    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', pgSession)).resolves.toBeNull()
+    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, pgSession)).resolves.toEqual([])
     expect(cache.put).not.toHaveBeenCalled()
   })
 
@@ -647,26 +647,26 @@ describe('edge-cached plugin reads', () => {
   ])('never reports a missing app when a replica answers %s', async (code, message) => {
     const { cache } = stubCaches()
     const c = makeContext()
-    const { drizzle } = fakeDrizzle(Object.assign(new Error(message), { code }))
-    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', drizzle, ['mau'])).rejects.toMatchObject({ cause: { message, code } })
+    const { pgSession } = fakePgSession(Object.assign(new Error(message), { code }))
+    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', pgSession, ['mau'])).rejects.toMatchObject({ message, code })
     expect(cache.put).not.toHaveBeenCalled()
   })
 
   it('rethrows a connect failure instead of reporting a missing app, bundle or channel', async () => {
     const { cache } = stubCaches()
     const c = makeContext()
-    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', connectFailingDrizzle(), ['mau'])).rejects.toSatisfy(isLazyPgConnectError)
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
-    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
-    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', connectFailingPgSession(), ['mau'])).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', connectFailingPgSession())).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', connectFailingPgSession())).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, connectFailingPgSession())).rejects.toSatisfy(isLazyPgConnectError)
     expect(cache.put).not.toHaveBeenCalled()
   })
 
   it('caches the app-level channel lookups of /stats but keeps device overrides live', async () => {
     const { store } = stubCaches()
     const c = makeContext()
-    const { query, drizzle } = fakeDrizzle([[11, 'beta']])
-    const lookup = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, drizzle, { edgeCache: true })
+    const { query, pgSession } = fakePgSession([{ id: 11, name: 'beta' }])
+    const lookup = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, pgSession, { edgeCache: true })
 
     await expect(lookup()).resolves.toEqual({ id: 11, name: 'beta' })
     await expect(lookup()).resolves.toEqual({ id: 11, name: 'beta' })
@@ -674,7 +674,7 @@ describe('edge-cached plugin reads', () => {
     expect([...store.values()][0].headers.get('Cache-Tag')).toBe('capgo-updates-com.example.app')
 
     // channel_devices overrides are per device: read on every request.
-    const overrides = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', true, drizzle, { edgeCache: true })
+    const overrides = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', true, pgSession, { edgeCache: true })
     await overrides()
     await overrides()
     expect(query).toHaveBeenCalledTimes(3)
@@ -683,9 +683,9 @@ describe('edge-cached plugin reads', () => {
   it('does not touch the cache when the edge cache is not used', async () => {
     const { cache } = stubCaches()
     const c = makeContext()
-    const { query, drizzle } = fakeDrizzle([[11, 'beta']])
-    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, drizzle)
-    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, drizzle)
+    const { query, pgSession } = fakePgSession([{ id: 11, name: 'beta' }])
+    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, pgSession)
+    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, pgSession)
     expect(query).toHaveBeenCalledTimes(2)
     expect(cache.match).not.toHaveBeenCalled()
     expect(cache.put).not.toHaveBeenCalled()

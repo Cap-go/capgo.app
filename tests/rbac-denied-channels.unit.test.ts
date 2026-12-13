@@ -5,8 +5,8 @@
  * channel.read_history (for example app_preview) is denied on every channel
  * that has no channel-level grant.
  */
-import type { SQL } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }))
@@ -18,7 +18,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(async () => undefined),
-  getDrizzleClient: vi.fn(() => ({ execute: executeMock })),
+  getPgExecutor: vi.fn(() => ({ execute: executeMock })),
   getPgClient: vi.fn(async () => ({})),
 }))
 
@@ -32,7 +32,7 @@ function context(auth: unknown) {
 }
 
 function executedQuery() {
-  return new PgDialect().sqlToQuery(executeMock.mock.calls[0][0] as SQL)
+  return compileSql(executeMock.mock.calls[0][0] as SQL)
 }
 
 function normalized(text: string) {

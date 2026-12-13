@@ -45,7 +45,7 @@ const pgClient = {
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   getPgClient: vi.fn(async () => pgClient),
   withPgTransaction: async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => run(pgClient),
 }))

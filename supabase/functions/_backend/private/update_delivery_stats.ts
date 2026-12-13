@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Dayjs } from 'dayjs'
 import type { Context } from 'hono'
 import type { UpdateDeliveryTimingEventCF } from '../utils/cloudflare.ts'
@@ -144,7 +145,7 @@ deliveries AS (
 )`
 }
 
-function buildStatsQuery(scope: UpdateDeliveryScope) {
+export function buildStatsQuery(scope: UpdateDeliveryScope) {
   // One deliveries CTE shared by daily + overview so org/app avoid a second full scan.
   return `${buildScopedDeliveriesCte(scope)},
 daily AS (
@@ -441,7 +442,7 @@ async function listOrgAppIds(c: Context<MiddlewareKeyVariables>, orgId: string):
   let rows: { app_id: string | null }[]
   const pg = await getPgClient(c)
   try {
-    rows = (await pg.query<{ app_id: string | null }>('SELECT app_id FROM public.apps WHERE owner_org = $1', [orgId])).rows
+    rows = (await pg.query<ReyloRows['listOrgAppIds']>('SELECT app_id FROM public.apps WHERE owner_org = $1', [orgId])).rows
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'list_org_app_ids_error', error })

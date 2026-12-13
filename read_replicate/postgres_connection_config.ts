@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { ConnectionOptions } from 'node:tls'
-import type { ClientConfig } from 'pg'
+import type { ClientConfig } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 function skipTlsHostnameVerification(): ConnectionOptions['checkServerIdentity'] {
   return () => undefined

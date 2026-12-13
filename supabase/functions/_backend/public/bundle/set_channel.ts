@@ -1,10 +1,11 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
 import { simpleError } from '../../utils/hono.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermissionPg } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 
@@ -18,14 +19,12 @@ export interface PgQueryClient {
   query: <TRow = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<{ rowCount?: number | null, rows: TRow[] }>
 }
 
-interface ChannelRow { name: string, owner_org: string }
-
 export interface SetChannelResult {
   channelName: string
   versionName: string
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 function validateSetChannelBody(body: SetChannelBody) {
   if (!body.app_id || !body.version_id || !body.channel_id) {
@@ -46,7 +45,7 @@ function getEffectiveApikey(c: Context<MiddlewareKeyVariables>, apikey: Database
 }
 
 async function fetchTargetChannel(dbClient: PgQueryClient, body: SetChannelBody) {
-  const channelResult = await dbClient.query<ChannelRow>(
+  const channelResult = await dbClient.query<ReyloRows['fetchTargetChannel.channelResult']>(
     `SELECT name, owner_org
      FROM public.channels
      WHERE id = $1
@@ -59,7 +58,7 @@ async function fetchTargetChannel(dbClient: PgQueryClient, body: SetChannelBody)
 }
 
 async function fetchVersionName(dbClient: PgQueryClient, body: SetChannelBody) {
-  const versionResult = await dbClient.query<{ name: string }>(
+  const versionResult = await dbClient.query<ReyloRows['fetchVersionName.versionResult']>(
     `SELECT name
      FROM public.app_versions
      WHERE id = $1
@@ -76,7 +75,7 @@ async function fetchVersionName(dbClient: PgQueryClient, body: SetChannelBody) {
 }
 
 async function updateChannelVersion(dbClient: PgQueryClient, body: SetChannelBody, channelOwnerOrg: string) {
-  const updateResult = await dbClient.query(
+  const updateResult = await dbClient.query<ReyloRows['updateChannelVersion.updateResult']>(
     `UPDATE public.channels
      SET version = $1
      WHERE id = $2
@@ -98,12 +97,12 @@ export async function assertCanPromoteChannelInTransaction(
   dbClient: PgQueryClient,
   checkAppScope = false,
 ) {
-  const drizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+  const pgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
   const canPromote = await checkPermissionPg(
     c,
     'channel.promote_bundle',
     checkAppScope ? { appId: body.app_id } : { appId: body.app_id, channelId: body.channel_id },
-    drizzle,
+    pgSession,
     apikey.user_id,
     getEffectiveApikey(c, apikey),
   )

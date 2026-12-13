@@ -1,8 +1,10 @@
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
-import { hostDbUrl, LOCAL_API_WORKER, pointDbUrlAtHost, scheduledTriggerUrl } from '../scripts/local-queue-dispatcher.ts'
+import { hostDbUrl, LOCAL_API_WORKER, pointDbUrlAtHost, scheduledTriggerUrl, setDbUrl } from '../scripts/local-queue-dispatcher.ts'
 
 const API_CONFIG = fileURLToPath(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url))
 
@@ -29,6 +31,35 @@ describe('local queue dispatcher', () => {
 
   it('fires the cron on the API worker by name, not on the router', () => {
     expect(scheduledTriggerUrl(8787)).toBe(`http://127.0.0.1:8787/cdn-cgi/local/explorer/api/local/scheduled?worker=${LOCAL_API_WORKER}`)
+  })
+
+  it('closes a stalled connection so the next tick can retry', async () => {
+    let packets = ''
+    const server = createServer((socket) => {
+      socket.once('data', () => {
+        // AuthenticationOk and ReadyForQuery, then withhold the query response.
+        socket.write(Buffer.from('5200000008000000005a0000000549', 'hex'))
+        socket.on('data', (data) => {
+          packets += Buffer.from(data).toString()
+        })
+      })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string')
+        throw new Error('Expected TCP listener')
+      const url = `postgres://fixture@127.0.0.1:${address.port}/db?ssl=0`
+      await expect(setDbUrl(url, 'http://localhost', 100)).rejects.toThrow('Queue dispatcher query timed out')
+      // Server close waits for the client's dedicated socket to disconnect.
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      expect(packets).toContain('INSERT INTO private.settings')
+    }
+    finally {
+      if (server.listening)
+        server.close()
+    }
   })
 
   it('points db_url at the host Supabase URL', async () => {

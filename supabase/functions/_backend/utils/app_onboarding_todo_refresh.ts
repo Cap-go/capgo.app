@@ -6,8 +6,8 @@ import type { TodoEvidenceResult } from './app_onboarding_todo_evidence.ts'
 import type { AppOnboardingPatch, AppOnboardingStepHistoryChange } from './appOnboarding.ts'
 import type { BuilderBuildOutcome } from './builder_onboarding_checklist.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import type { getDrizzleClient } from './pg.ts'
-import { sql } from 'drizzle-orm'
+import type { getPgExecutor } from './pg.ts'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { emitCommittedAppOnboardingBento } from './app_onboarding_bento.ts'
 import { buildAppOnboardingStepPosthogEvent } from './app_onboarding_posthog.ts'
 import { gatherTodoEvidence, getTodoEvidenceNeeds, loadTodoEvidenceCandidates } from './app_onboarding_todo_evidence.ts'
@@ -17,7 +17,7 @@ import { cloudlogErr } from './logging.ts'
 import { trackPosthogEventBatch } from './posthog.ts'
 import { backgroundTask } from './utils.ts'
 
-type Database = Pick<ReturnType<typeof getDrizzleClient>, 'execute' | 'transaction'>
+type Database = Pick<ReturnType<typeof getPgExecutor>, 'execute' | 'transaction'>
 type Body = z.infer<typeof onboardingRefreshBody>
 
 interface LockedApp extends Record<string, unknown> {
@@ -43,7 +43,7 @@ async function loadBuilderBuildEvidence(database: Pick<Database, 'execute'>, app
       bool_or(status IN ('succeeded', 'released')) AS succeeded,
       bool_or(status = 'failed') AS failed
     FROM public.build_requests
-    WHERE app_id = ANY(${sql.param(appIds)}::varchar[])
+    WHERE app_id = ANY(${appIds}::varchar[])
       AND platform IN ('ios', 'android')
       AND status IN ('succeeded', 'released', 'failed')
     GROUP BY app_id, platform
@@ -124,7 +124,7 @@ export async function refreshAppOnboardingTodoBatch(
     `)
     const { rows } = await tx.execute<ReyloRows['refreshAppOnboardingTodoBatch.events']>(sql`
       SELECT app_id, onboarding, owner_org FROM public.apps
-      WHERE app_id = ANY(${sql.param(positiveIds)}::varchar[])
+      WHERE app_id = ANY(${positiveIds}::varchar[])
       ORDER BY app_id FOR UPDATE
     `)
     const changed: StepEvent[] = []
@@ -151,7 +151,7 @@ export async function refreshAppOnboardingTodoBatch(
       `)
       await tx.execute<ReyloRows['refreshAppOnboardingTodoBatch.events.2']>(sql`
         SELECT public.try_complete_pending_onboarding_if_setup_done(changed.app_id)
-        FROM pg_catalog.unnest(${sql.param(updates.map(update => update.app_id))}::varchar[]) AS changed(app_id)
+        FROM pg_catalog.unnest(${updates.map(update => update.app_id)}::varchar[]) AS changed(app_id)
       `)
     }
     return changed

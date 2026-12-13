@@ -37,10 +37,10 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async original => ({
   ...await original<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
   withRlsTransaction: async (_pg: unknown, principal: unknown, run: (client: any) => unknown) => run(callerClient(principal)),
-  withRlsContext: async (_c: unknown, principal: unknown, run: (client: any, drizzle: any) => unknown) => run(callerClient(principal), {}),
+  withRlsContext: async (_c: unknown, principal: unknown, run: (client: any, pgSession: any) => unknown) => run(callerClient(principal), {}),
 }))
 vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({ readDevices: mocks.devices, readStats: mocks.logs }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: () => callerClient({ kind: 'service' }), getDrizzleClient: () => ({ transaction: mocks.transaction }), closeClient: mocks.close }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: () => callerClient({ kind: 'service' }), getPgExecutor: () => ({ transaction: mocks.transaction }), closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: any, task: any) => await task }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
 

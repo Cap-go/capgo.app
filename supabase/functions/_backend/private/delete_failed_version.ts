@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
@@ -123,7 +124,7 @@ export async function deleteFailedVersionRow(
   let deletedCount = 0
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query(
+    const result = await pg.query<ReyloRows['deleteFailedVersionRow']>(
       `DELETE FROM public.app_versions
       WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false
         AND r2_path IS NOT DISTINCT FROM $2::text

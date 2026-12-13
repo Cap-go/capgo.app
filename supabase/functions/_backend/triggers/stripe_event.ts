@@ -9,7 +9,7 @@ import type { OpenSubscriptionInvoiceSummary, StripeData, StripeWebhookStatus } 
 import type { PgClient, PgQueryClient } from '../utils/pg.ts'
 import type { BillingAccount } from '../utils/stripe_billing.ts'
 import type { Database } from '../utils/supabase.types.ts'
-import { eq, sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../utils/bento.ts'
@@ -21,13 +21,12 @@ import { middlewareStripeWebhook } from '../utils/hono_middleware_stripe.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { getOpenAIFirstPaymentAt, trackOpenAIFirstPayment } from '../utils/openai_ads_first_payment.ts'
 import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { queryJson } from '../utils/pg_rls.ts'
 import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_expiry_dunning.ts'
 import { tierPricePercent } from '../utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
-import * as schema from '../utils/postgres_schema.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
 import { enforceRegionalPrice, enforceRegionalPriceForCustomer } from '../utils/regional_price.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
@@ -162,7 +161,7 @@ const ZERO_REVENUE_MOVEMENT: RevenueMovement = {
   churnMrr: 0,
   lostPlan: null,
 }
-const STRIPE_INFO_TRANSACTION_COLUMNS = [
+export const STRIPE_INFO_TRANSACTION_COLUMNS = [
   'bandwidth_exceeded',
   'build_time_exceeded',
   'canceled_at',
@@ -421,9 +420,9 @@ export function shouldRefreshPlanStatusAfterStripeSubscriptionChange(
 
 async function recomputeOrgPlanStatusAfterStripePlanChange(c: Context, orgId: string): Promise<void> {
   const pgClient = await getPgClient(c, false)
-  const drizzleClient = getDrizzleClient(pgClient)
+  const pgDb = getPgExecutor(pgClient)
   try {
-    await checkPlanStatusOnly(c, orgId, drizzleClient)
+    await checkPlanStatusOnly(c, orgId, pgDb)
   }
   finally {
     closeClient(c, pgClient)
@@ -608,15 +607,16 @@ function getPlanByProductId(plans: RevenuePlanRow[], productId: string | null | 
 
 async function lookupOrgCreatorEmail(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   org: Org,
 ): Promise<string | null> {
   try {
-    const users = await drizzleClient
-      .select({ email: schema.users.email })
-      .from(schema.users)
-      .where(eq(schema.users.id, org.created_by))
-      .limit(1)
+    const users = await pgDb.execute<ReyloRows['lookupOrgCreatorEmail.users']>(sql`
+      SELECT users.email
+      FROM public.users
+      WHERE users.id = ${org.created_by}
+      LIMIT 1
+    `).then(result => result.rows)
 
     return users[0]?.email ?? null
   }
@@ -672,11 +672,11 @@ async function getBillingBentoEmails(
   const pgClient = await getPgClient(c, true)
 
   try {
-    const drizzleClient = getDrizzleClient(pgClient)
-    const { emails: memberEmails } = await getOrgAdminMemberEmailsForTags(c, org.id, drizzleClient, audience)
+    const pgDb = getPgExecutor(pgClient)
+    const { emails: memberEmails } = await getOrgAdminMemberEmailsForTags(c, org.id, pgDb, audience)
     emails.push(...memberEmails)
 
-    const creatorEmail = await lookupOrgCreatorEmail(c, drizzleClient, org)
+    const creatorEmail = await lookupOrgCreatorEmail(c, pgDb, org)
     emails.push(creatorEmail)
   }
   finally {
@@ -1015,7 +1015,7 @@ async function getRevenuePlans(c: Context): Promise<RevenuePlanRow[]> {
   }
 }
 
-function buildStripeInfoUpdateStatement(customerId: string, updateData: StripeInfoUpdate) {
+export function buildStripeInfoUpdateStatement(customerId: string, updateData: StripeInfoUpdate) {
   const entries = Object.entries(updateData)
     .filter(([key, value]) => value !== undefined && STRIPE_INFO_TRANSACTION_COLUMN_SET.has(key))
 
@@ -1241,10 +1241,10 @@ async function persistStripeInfoAndRevenueMovement(
 
 async function writePaidAtAtomically(c: Context, customerId: string, eventOccurredAtIso: string) {
   const pgClient = await getPgClient(c, false)
-  const drizzleClient = getDrizzleClient(pgClient)
+  const pgDb = getPgExecutor(pgClient)
 
   try {
-    await drizzleClient.execute(sql`
+    await pgDb.execute(sql`
       UPDATE public.stripe_info
       SET paid_at = LEAST(
         COALESCE(paid_at, ${new Date(eventOccurredAtIso)}),
@@ -2015,19 +2015,25 @@ async function createdOrUpdated(
 
 // Like a PostgREST PATCH: undefined values are left out. Keys are stripe_info
 // column names from typed payloads; values are always bound.
-async function updateStripeInfoColumns(c: Context, customerId: string, updateData: StripeInfoUpdate) {
+export function buildStripeInfoPatch(customerId: string, updateData: StripeInfoUpdate) {
   const entries = Object.entries(updateData).filter(([, value]) => value !== undefined)
   if (!entries.length)
-    return
+    return null
   for (const [column] of entries) {
     if (!/^[a-z_][a-z0-9_]*$/.test(column))
       throw new Error(`Invalid stripe_info column ${column}`)
   }
   const assignments = entries.map(([column], index) => `"${column}" = $${index + 2}`).join(', ')
-  await withAdminPg(c, pg => pg.query(
-    `UPDATE public.stripe_info SET ${assignments} WHERE customer_id = $1`,
-    [customerId, ...entries.map(([, value]) => value)],
-  ))
+  return {
+    text: `UPDATE public.stripe_info SET ${assignments} WHERE customer_id = $1`,
+    values: [customerId, ...entries.map(([, value]) => value)],
+  }
+}
+
+async function updateStripeInfoColumns(c: Context, customerId: string, updateData: StripeInfoUpdate) {
+  const patch = buildStripeInfoPatch(customerId, updateData)
+  if (patch)
+    await withAdminPg(c, pg => pg.query(patch.text, patch.values))
 }
 
 async function updateStripeInfo(c: Context, stripeData: StripeData) {

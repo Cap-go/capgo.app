@@ -1,5 +1,5 @@
 import type { ReyloRows } from '../reylo.generated.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { z } from 'zod'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
@@ -7,7 +7,7 @@ import {
   MAX_ORG_NOTIFICATION_STATS_APPS,
   readNotificationStatsCF,
 } from '../utils/nativeNotifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 
@@ -23,8 +23,8 @@ async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0],
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c, true)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<ReyloRows['readOrgNotificationOverview']>(sql`
+    const pgDb = getPgExecutor(pgClient)
+    const result = await pgDb.execute<ReyloRows['readOrgNotificationOverview']>(sql`
       SELECT
         (SELECT COUNT(*)::int FROM public.notification_campaigns WHERE owner_org = ${orgId}) AS campaigns,
         (SELECT COUNT(*)::int FROM public.notification_provider_configs WHERE owner_org = ${orgId} AND status = 'configured') AS configured_providers,

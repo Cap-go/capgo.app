@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { z } from 'zod'
 import { safeParseSchema } from '../utils/schema_validation.ts'
@@ -28,7 +29,7 @@ export async function verifyEmailOtpAuthSession(c: Context, accessToken: string)
     return { verified: false, error: { message: 'Invalid JWT' } }
   try {
     const verified = await withRlsContext(c, { kind: 'jwt', userId: claims.sub, claims }, async (client) => {
-      const { rows } = await client.query<{ verified: boolean | null }>('SELECT public.verify_email_otp_auth() AS verified')
+      const { rows } = await client.query<ReyloRows['verifyEmailOtpAuthSession.verified']>('SELECT public.verify_email_otp_auth() AS verified')
       return rows[0]?.verified
     })
     return { verified: verified === true, error: null }
@@ -153,7 +154,7 @@ app.post('/', middlewareAuth, async (c) => {
   try {
     // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
     // from its query cache without running it.
-    await withPgTransaction(pg, tx => tx.query('SELECT public.record_email_otp_verified(p_user_id => $1)', [verifiedUserId]))
+    await withPgTransaction(pg, tx => tx.query<ReyloRows['private_verify_email_otp']>('SELECT public.record_email_otp_verified(p_user_id => $1)', [verifiedUserId]))
   }
   catch (error) {
     recordError = error instanceof Error ? error : { message: String(error) }

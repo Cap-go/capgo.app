@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
 import { quickError } from '../../utils/hono.ts'
@@ -65,7 +66,7 @@ function expiredPage(reason: 'invalid' | 'expired'): Response {
 
 async function loadRegistrationApp(c: Context, appId: string): Promise<LoadedPhoneApp> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<{ name: string | null, icon_url: string | null, owner_org: string | null }>(
+    const row = await withAdminPg(c, async pg => (await pg.query<ReyloRows['loadRegistrationApp.row']>(
       'SELECT name, icon_url, owner_org FROM public.apps WHERE app_id = $1',
       [appId],
     )).rows[0])
@@ -120,7 +121,7 @@ export async function listIosDevices(c: Context, appIdInput: unknown): Promise<R
   if (!appId)
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.build_native', appId)
-  const devices = await withAdminPg(c, async pg => (await pg.query<{ udid: string, name: string, product: string, os_version: string, status: string, last_error: string | null, created_at: string }>(
+  const devices = await withAdminPg(c, async pg => (await pg.query<ReyloRows['listIosDevices.devices']>(
     'SELECT udid, name, product, os_version, status, last_error, created_at FROM public.build_ios_devices WHERE app_id = $1 ORDER BY created_at',
     [appId],
   )).rows)
@@ -133,7 +134,7 @@ export async function deleteIosDevice(c: Context, appIdInput: unknown, udidInput
   if (!appId || !udid)
     quickError(400, 'missing_parameter', 'app_id and udid are required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.update_settings', appId)
-  const deleted = await withAdminPg(c, async pg => (await pg.query<{ udid: string }>(
+  const deleted = await withAdminPg(c, async pg => (await pg.query<ReyloRows['deleteIosDevice.deleted']>(
     'DELETE FROM public.build_ios_devices WHERE app_id = $1 AND upper(udid) = $2 RETURNING udid',
     [appId, udid],
   )).rows[0])
@@ -358,7 +359,7 @@ export async function iosRegistrationCallback(c: Context, token: string): Promis
   const enrollment = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
     // Lock the app row on a single pinned connection so concurrent app transfers and
     // concurrent device enrollments serialize atomically on the same app.
-    const appRow = (await client.query<{ owner_org: string }>(
+    const appRow = (await client.query<ReyloRows['iosRegistrationCallback.appRow']>(
       'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
       [claims.app_id],
     )).rows[0]
@@ -366,7 +367,7 @@ export async function iosRegistrationCallback(c: Context, token: string): Promis
       return { status: 'not_found' as const }
     if (claims.owner_org && appRow.owner_org !== claims.owner_org)
       return { status: 'owner_mismatch' as const }
-    const inserted = (await client.query<{ inserted: boolean }>(
+    const inserted = (await client.query<ReyloRows['iosRegistrationCallback.inserted']>(
       `WITH current AS (SELECT count(*)::int AS n FROM public.build_ios_devices WHERE app_id = $1)
        INSERT INTO public.build_ios_devices (app_id, owner_org, udid, name, product, os_version)
        SELECT $1, $2, $3, $4, $5, $6

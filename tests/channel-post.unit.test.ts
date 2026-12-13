@@ -10,7 +10,7 @@ const setChannelInTransaction = vi.fn()
 const adminQuery = vi.fn()
 const isValidAppId = vi.fn()
 const getPgClient = vi.fn()
-const getDrizzleClient = vi.fn()
+const getPgExecutor = vi.fn()
 const closeClient = vi.fn()
 const logPgError = vi.fn()
 const transactionEvents: string[] = []
@@ -23,7 +23,7 @@ const pgClient = {
   connect: vi.fn(),
   query: adminQuery,
 }
-const drizzle = {}
+const pgSession = {}
 
 vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
@@ -52,7 +52,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient,
-  getDrizzleClient,
+  getPgExecutor,
   getPgClient,
   logPgError,
 }))
@@ -189,7 +189,7 @@ describe('public channel post', () => {
     updateOrCreateChannel.mockResolvedValue({ data: { id: 99 }, error: null })
     getPgClient.mockReturnValue(pgClient)
     pgClient.connect.mockResolvedValue(dbClient)
-    getDrizzleClient.mockReturnValue(drizzle)
+    getPgExecutor.mockReturnValue(pgSession)
     closeClient.mockResolvedValue(undefined)
     configureTransaction()
   })

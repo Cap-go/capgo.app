@@ -5,7 +5,7 @@ import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifToOrgMembersOnce } from '../utils/org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { shouldSkipVersionNotifications } from '../utils/version_notifications.ts'
@@ -77,7 +77,7 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
 
     await backgroundTask(c, (async () => {
       const pgClient = await getPgClient(c, true)
-      const drizzleClient = getDrizzleClient(pgClient)
+      const pgDb = getPgExecutor(pgClient)
       try {
         await sendNotifToOrgMembersOnce(c, 'bundle:deployed', 'bundle_deployed', {
           org_id: version.owner_org,
@@ -85,7 +85,7 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
           bundle_name: version.name,
           channel_id: record.channel_id,
           version_id: record.version_id,
-        }, version.owner_org, `bundle:deployed:${record.version_id}:${record.channel_id}`, drizzleClient)
+        }, version.owner_org, `bundle:deployed:${record.version_id}:${record.channel_id}`, pgDb)
       }
       finally {
         closeClient(c, pgClient)

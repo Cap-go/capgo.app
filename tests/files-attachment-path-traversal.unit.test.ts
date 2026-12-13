@@ -31,7 +31,7 @@ vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => Promise.resolve(),
-  getDrizzleClient: vi.fn(() => ({ execute: executeMock })),
+  getPgExecutor: vi.fn(() => ({ execute: executeMock })),
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),
 }))

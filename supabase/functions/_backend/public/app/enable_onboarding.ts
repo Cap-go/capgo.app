@@ -1,10 +1,10 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { lockAppOnboardingForWrite, retryAppOnboardingWrite } from '../../utils/appOnboardingWriteLock.ts'
 import { enableBuilderChecklist, enableOtaChecklist, UnsupportedOnboardingVersion } from '../../utils/enableAppOnboarding.ts'
 import { quickError } from '../../utils/hono.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 
@@ -26,7 +26,7 @@ export async function enableAppOnboarding(c: Context<MiddlewareKeyVariables>, ap
 
   const pool = await getPgClient(c)
   try {
-    const onboarding = await retryAppOnboardingWrite(getDrizzleClient(pool, { logger: false }), async (tx) => {
+    const onboarding = await retryAppOnboardingWrite(getPgExecutor(pool, { logger: false }), async (tx) => {
       const current = await lockAppOnboardingForWrite(tx, appId)
       if (!current)
         throw quickError(404, 'app_not_found', 'App not found')

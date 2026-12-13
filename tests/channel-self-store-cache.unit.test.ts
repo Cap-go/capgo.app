@@ -116,30 +116,24 @@ describe('channelSelfStore negative cache and plugin-version gating', () => {
   })
 
   it('skips CHANNEL_SELF_STORE KV in getEffectiveDeviceChannelNamePostgres for modern plugins (>= x.34.0)', async () => {
-    const selectChain = {
-      from: () => selectChain,
-      where: () => selectChain,
-      orderBy: () => selectChain,
-      limit: async () => [{ id: 1, name: 'production' }],
-    }
-    const fakeDrizzle = { select: () => selectChain } as any
+    const fakePgSession = { execute: async () => ({ rows: [{ id: 1, name: 'production' }] }) } as any
 
     const app = new Hono()
     app.get('/', async (c) => {
       // Modern plugins store channel overrides locally and never write to CHANNEL_SELF_STORE.
-      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-mod', 'production', 'ios', false, fakeDrizzle, { pluginVersion: '7.40.0' })
-      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-mod', 'production', 'ios', false, fakeDrizzle, { pluginVersion: '8.0.0' })
-      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-mod', 'production', 'ios', false, fakeDrizzle, { pluginVersion: '6.34.0' })
+      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-mod', 'production', 'ios', false, fakePgSession, { pluginVersion: '7.40.0' })
+      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-mod', 'production', 'ios', false, fakePgSession, { pluginVersion: '8.0.0' })
+      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-mod', 'production', 'ios', false, fakePgSession, { pluginVersion: '6.34.0' })
       expect(kv.get).not.toHaveBeenCalled()
 
       // Legacy plugins (< x.34.0) or missing pluginVersion still consult CHANNEL_SELF_STORE.
-      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-legacy', 'production', 'ios', false, fakeDrizzle, { pluginVersion: '7.33.9' })
+      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-legacy', 'production', 'ios', false, fakePgSession, { pluginVersion: '7.33.9' })
       expect(kv.get).toHaveBeenCalledTimes(1)
 
-      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-unknown', 'production', 'ios', false, fakeDrizzle)
+      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-unknown', 'production', 'ios', false, fakePgSession)
       expect(kv.get).toHaveBeenCalledTimes(2)
 
-      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-unparseable', 'production', 'ios', false, fakeDrizzle, { pluginVersion: 'not-semver' })
+      await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-unparseable', 'production', 'ios', false, fakePgSession, { pluginVersion: 'not-semver' })
       expect(kv.get).toHaveBeenCalledTimes(3)
       return c.json({ ok: true })
     })

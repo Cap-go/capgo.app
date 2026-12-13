@@ -69,7 +69,7 @@ function buildReason(channel: RolloutAutoPauseChannel, versionName: string, resu
   return `Auto-pause ${result.action} for ${channel.name} rollout ${versionName}: fail ${result.failureRateBps}bps, confidence lower bound ${result.lowerBoundBps}bps, threshold ${result.thresholdBps}bps, attempts ${result.attempts}.`
 }
 
-const CHANNEL_PATCH_COLUMNS = new Set([
+export const CHANNEL_PATCH_COLUMNS = new Set([
   'auto_pause_last_checked_at',
   'auto_pause_last_triggered_at',
   'rollout_pause_reason',

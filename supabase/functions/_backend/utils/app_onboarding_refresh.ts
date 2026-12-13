@@ -1,6 +1,6 @@
 import type { ReyloRows } from '../reylo.generated.ts'
-import type { getDrizzleClient } from './pg.ts'
-import { sql } from 'drizzle-orm'
+import type { getPgExecutor } from './pg.ts'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { z } from 'zod'
 
 export const ONBOARDING_APPS_PER_MESSAGE = 25
@@ -11,7 +11,7 @@ export const onboardingRefreshBody = z.object({
 })
 
 export async function refreshAppOnboardingBatch(
-  database: Pick<ReturnType<typeof getDrizzleClient>, 'transaction'>,
+  database: Pick<ReturnType<typeof getPgExecutor>, 'transaction'>,
   body: z.infer<typeof onboardingRefreshBody>,
 ) {
   return database.transaction(async (tx) => {
@@ -26,7 +26,7 @@ export async function refreshAppOnboardingBatch(
     await tx.execute(sql`
       INSERT INTO public.app_onboarding (app_id)
       SELECT app_id FROM public.apps
-      WHERE app_id = ANY(${sql.param(body.appIds)}::varchar[])
+      WHERE app_id = ANY(${body.appIds}::varchar[])
       ON CONFLICT (app_id) DO NOTHING
     `)
 
@@ -34,7 +34,7 @@ export async function refreshAppOnboardingBatch(
     // later refresh. Recheck this after locking because another worker may win.
     const { rows: dueApps } = await tx.execute<ReyloRows['refreshAppOnboardingBatch']>(sql`
       SELECT state.app_id FROM public.app_onboarding state
-      WHERE state.app_id = ANY(${sql.param(body.appIds)}::varchar[])
+      WHERE state.app_id = ANY(${body.appIds}::varchar[])
         AND (state.refreshed_at IS NULL OR state.refreshed_at < ${body.queuedAt}::timestamptz)
       ORDER BY state.app_id
     `)
@@ -51,7 +51,7 @@ export async function refreshAppOnboardingBatch(
         v.first_bundle_at, v.last_bundle_at,
         dv.first_install_at, dv.last_install_at,
         br.first_build_at, br.first_success_at, br.last_build_at
-      FROM pg_catalog.unnest(${sql.param(dueIds)}::varchar[]) AS batch(app_id)
+      FROM pg_catalog.unnest(${dueIds}::varchar[]) AS batch(app_id)
       LEFT JOIN LATERAL (
         SELECT
           bool_or(install_source = 'app_store') AS has_app_store,
@@ -87,7 +87,7 @@ export async function refreshAppOnboardingBatch(
 
     await tx.execute<ReyloRows['refreshAppOnboardingBatch.3']>(sql`
       SELECT app_id FROM public.apps
-      WHERE app_id = ANY(${sql.param(dueIds)}::varchar[])
+      WHERE app_id = ANY(${dueIds}::varchar[])
       ORDER BY app_id FOR UPDATE
     `)
     const result = await tx.execute<ReyloRows['refreshAppOnboardingBatch.4']>(sql`

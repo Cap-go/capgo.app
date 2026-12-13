@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const executeMock = vi.fn()
 const getPgClientMock = vi.fn((_c: unknown, _readOnly?: boolean) => ({}))
-const getDrizzleClientMock = vi.fn(() => ({
+const getPgExecutorMock = vi.fn(() => ({
   execute: executeMock,
 }))
 const isAPIKeyRateLimitedMock = vi.fn<(_c: unknown, _apiKeyId: number, _scope?: string) => Promise<{ limited: boolean }>>(async () => ({ limited: false }))
@@ -23,7 +23,7 @@ vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => Promise.resolve(),
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),
 }))

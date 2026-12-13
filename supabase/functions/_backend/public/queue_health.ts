@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import { honoFactory, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
@@ -293,7 +294,7 @@ function defaultThresholds(): QueueHealthThresholds {
 }
 
 async function listQueues(client: Awaited<ReturnType<typeof getPgClient>>): Promise<string[]> {
-  const { rows } = await client.query<{ queue_name: string }>(
+  const { rows } = await client.query<ReyloRows['listQueues']>(
     'SELECT queue_name FROM pgmq.list_queues() ORDER BY queue_name',
   )
   return rows
@@ -302,16 +303,7 @@ async function listQueues(client: Awaited<ReturnType<typeof getPgClient>>): Prom
 }
 
 async function loadQueueIntervals(client: Awaited<ReturnType<typeof getPgClient>>): Promise<Map<string, number>> {
-  const { rows } = await client.query<{
-    task_type: string
-    target: unknown
-    second_interval: number | null
-    minute_interval: number | null
-    hour_interval: number | null
-    run_at_hour: number | null
-    run_on_dow: number | null
-    run_on_day: number | null
-  }>(`
+  const { rows } = await client.query<ReyloRows['loadQueueIntervals']>(`
     SELECT task_type::text AS task_type,
            target,
            second_interval,
@@ -339,10 +331,7 @@ export async function fetchQueueMetrics(
 
   const neverReadStaleSeconds = resolveNeverReadStaleSeconds(expectedIntervalSeconds, thresholds)
 
-  const { rows: existenceRows } = await client.query<{
-    queue_table_exists: boolean
-    archive_table_exists: boolean
-  }>(
+  const { rows: existenceRows } = await client.query<ReyloRows['fetchQueueMetrics']>(
     `
     SELECT
       to_regclass($1) IS NOT NULL AS queue_table_exists,

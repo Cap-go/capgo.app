@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
@@ -126,7 +127,7 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
   if (!appId || !jobId || !JOB_ID_RE.test(jobId))
     quickError(400, 'missing_parameter', 'app_id and job_id are required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.build_native', appId)
-  const build = await withAdminPg(c, async pg => (await pg.query<{ platform: string, status: string, name: string | null, owner_org?: string | null, build_config?: unknown }>(
+  const build = await withAdminPg(c, async pg => (await pg.query<ReyloRows['createInstallLink.build']>(
     `SELECT br.platform, br.status, a.name, a.owner_org, br.build_config
      FROM public.build_requests AS br
      JOIN public.apps AS a ON a.app_id = br.app_id
@@ -236,7 +237,7 @@ async function loadInstallPageMeta(c: Context, appId: string, jobId: string): Pr
 
 async function loadBuildOwnerOrg(c: Context, appId: string, jobId: string): Promise<string | null> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string | null }>(
+    const row = await withAdminPg(c, async pg => (await pg.query<ReyloRows['loadBuildOwnerOrg.row']>(
       `SELECT owner_org
        FROM public.build_requests
        WHERE app_id = $1 AND builder_job_id = $2

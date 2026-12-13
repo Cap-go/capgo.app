@@ -7,9 +7,9 @@ import { PROSPECTIVE_COHORT_FIXTURE } from './helpers/ab-test-prospective-cohort
 const {
   backgroundTaskMock,
   closeClientMock,
-  drizzleExecuteMock,
-  drizzleTransactionMock,
-  getDrizzleClientMock,
+  pgExecuteMock,
+  pgTransactionMock,
+  getPgExecutorMock,
   getPgClientMock,
   pgConnectMock,
   pgQueryMock,
@@ -22,16 +22,16 @@ const {
   ) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [] }))
   const pgReleaseMock = vi.fn<(destroy?: Error | boolean) => void>(() => undefined)
   const pgConnectMock = vi.fn(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
-  const drizzleExecuteMock = vi.fn<(query: unknown) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [] }))
-  const drizzleTransactionMock = vi.fn(async (callback: (tx: { execute: typeof drizzleExecuteMock }) => Promise<unknown>) => {
-    return await callback({ execute: drizzleExecuteMock })
+  const pgExecuteMock = vi.fn<(query: unknown) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [] }))
+  const pgTransactionMock = vi.fn(async (callback: (tx: { execute: typeof pgExecuteMock }) => Promise<unknown>) => {
+    return await callback({ execute: pgExecuteMock })
   })
   return {
     backgroundTaskMock: vi.fn(async (_c: unknown, task: Promise<unknown>) => await task),
     closeClientMock: vi.fn(async () => undefined),
-    drizzleExecuteMock,
-    drizzleTransactionMock,
-    getDrizzleClientMock: vi.fn(() => ({ transaction: drizzleTransactionMock })),
+    pgExecuteMock,
+    pgTransactionMock,
+    getPgExecutorMock: vi.fn(() => ({ transaction: pgTransactionMock })),
     getPgClientMock: vi.fn(() => ({ connect: pgConnectMock })),
     pgConnectMock,
     pgQueryMock,
@@ -50,7 +50,7 @@ vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: closeClientMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
 }))
 
@@ -137,9 +137,9 @@ function collectSqlParameterValues(chunk: unknown): unknown[] {
   if (!chunk || typeof chunk !== 'object')
     return [chunk]
 
-  const sqlChunk = chunk as { queryChunks?: unknown, value?: unknown }
-  const values = Array.isArray(sqlChunk.queryChunks)
-    ? collectSqlParameterValues(sqlChunk.queryChunks)
+  const sqlChunk = chunk as { values?: unknown, value?: unknown }
+  const values = Array.isArray(sqlChunk.values)
+    ? collectSqlParameterValues(sqlChunk.values)
     : []
   if (sqlChunk.value !== undefined && !Array.isArray(sqlChunk.value))
     values.push(sqlChunk.value)
@@ -161,11 +161,11 @@ function persistedAssignments(branches: { channel?: 'A' | 'B' | null, developmen
 }
 
 function queueBentoSnapshot(user: Record<string, unknown>, writesState = false) {
-  drizzleExecuteMock
+  pgExecuteMock
     .mockResolvedValueOnce({ rows: [] })
     .mockResolvedValueOnce({ rows: [user] })
   if (writesState)
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [] })
 }
 
 describe('new-user A/B test assignment', () => {
@@ -175,9 +175,9 @@ describe('new-user A/B test assignment', () => {
     vi.resetAllMocks()
     pgConnectMock.mockImplementation(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
     getPgClientMock.mockImplementation(() => ({ connect: pgConnectMock }))
-    getDrizzleClientMock.mockImplementation(() => ({ transaction: drizzleTransactionMock }))
-    drizzleTransactionMock.mockImplementation(async callback => await callback({ execute: drizzleExecuteMock }))
-    drizzleExecuteMock.mockResolvedValue({ rows: [] })
+    getPgExecutorMock.mockImplementation(() => ({ transaction: pgTransactionMock }))
+    pgTransactionMock.mockImplementation(async callback => await callback({ execute: pgExecuteMock }))
+    pgExecuteMock.mockResolvedValue({ rows: [] })
     closeClientMock.mockResolvedValue(undefined)
     backgroundTaskMock.mockImplementation(async (_c, task) => await task)
     syncBentoSubscriberTagsMock.mockResolvedValue(true)
@@ -504,7 +504,7 @@ describe('new-user A/B test assignment', () => {
     const { getOrCreateUserABTests } = await loadABTestsModule()
     const persisted = persistedAssignments({ development: 'D', emails: 'B', publish: 'B' })
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ abtests: persisted, created_via_invite: false, intent: 'ota' }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ abtests: persisted, created_via_invite: false, intent: 'ota' }] })
 
     await expect(getOrCreateUserABTests(
       context,
@@ -514,7 +514,7 @@ describe('new-user A/B test assignment', () => {
     expect(pgQueryMock).not.toHaveBeenCalled()
     expect(getPgClientMock).toHaveBeenCalledOnce()
     expect(getPgClientMock).toHaveBeenCalledWith(context, false)
-    expect(getDrizzleClientMock).toHaveBeenCalledOnce()
+    expect(getPgExecutorMock).toHaveBeenCalledOnce()
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
@@ -530,7 +530,7 @@ describe('new-user A/B test assignment', () => {
       [INTENT_TEST_NAME]: intentAssignment('B'),
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: replicaAssignments, created_via_invite: false, email: 'User@Example.com', intent: 'builder' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: false, email: 'User@Example.com', intent: 'builder' }
@@ -541,7 +541,7 @@ describe('new-user A/B test assignment', () => {
 
     expect(getPgClientMock.mock.calls).toEqual([[context, false]])
     expect(pgQueryMock).not.toHaveBeenCalled()
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(7)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(7)
   })
 
   it('does not assign an intent-gated test before intent is persisted', async () => {
@@ -549,7 +549,7 @@ describe('new-user A/B test assignment', () => {
     installIntentTest(module)
     const persisted = persistedAssignments({ channel: null, development: 'D', emails: 'B', publish: 'B' })
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock.mockResolvedValueOnce({
+    pgExecuteMock.mockResolvedValueOnce({
       rows: [{ abtests: persisted, created_via_invite: false, email: 'User@Example.com', intent: null }],
     })
 
@@ -557,7 +557,7 @@ describe('new-user A/B test assignment', () => {
 
     expect(getPgClientMock.mock.calls).toEqual([[context, false]])
     expect(pgQueryMock).not.toHaveBeenCalled()
-    expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+    expect(pgExecuteMock).toHaveBeenCalledOnce()
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
@@ -567,13 +567,13 @@ describe('new-user A/B test assignment', () => {
     module.AB_TESTS_CONFIG[BUILDER_TODO_TEST_NAME] = { ...configured, treatment_percentage: 0 }
     const persisted = persistedAssignments({ channel: null })
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock.mockResolvedValueOnce({
+    pgExecuteMock.mockResolvedValueOnce({
       rows: [{ abtests: persisted, created_via_invite: false, email: 'user@example.com', intent: 'builder' }],
     })
 
     try {
       await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
-      expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+      expect(pgExecuteMock).toHaveBeenCalledOnce()
       expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
     }
     finally {
@@ -587,13 +587,13 @@ describe('new-user A/B test assignment', () => {
     module.AB_TESTS_CONFIG[NEW_CHANNEL_TEST_NAME] = { ...configured, treatment_percentage: 0 }
     const persisted = persistedAssignments({ channel: 'A' })
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock.mockResolvedValueOnce({
+    pgExecuteMock.mockResolvedValueOnce({
       rows: [{ abtests: persisted, created_via_invite: false, email: 'user@example.com', intent: 'ota' }],
     })
 
     try {
       await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
-      expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+      expect(pgExecuteMock).toHaveBeenCalledOnce()
       expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
     }
     finally {
@@ -615,7 +615,7 @@ describe('new-user A/B test assignment', () => {
       [BUILDER_TODO_TEST_NAME]: manualAssignment,
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'user@example.com', intent: 'builder' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: false, email: 'user@example.com', intent: 'builder' }
@@ -624,7 +624,7 @@ describe('new-user A/B test assignment', () => {
 
     await expect(getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
-    const updateParameters = collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])
+    const updateParameters = collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])
     const assignmentsJson = updateParameters.find(value => typeof value === 'string' && value.startsWith('{'))
     expect(JSON.parse(String(assignmentsJson))[BUILDER_TODO_TEST_NAME]).toEqual(manualAssignment)
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(context, expect.objectContaining({
@@ -648,14 +648,14 @@ describe('new-user A/B test assignment', () => {
       intent: 'ota',
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [user] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [user] })
     queueBentoSnapshot(user, true)
 
     await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(4)
-    const updateParameters = collectSqlParameterValues(drizzleExecuteMock.mock.calls[3]?.[0])
+    expect(pgExecuteMock).toHaveBeenCalledTimes(4)
+    const updateParameters = collectSqlParameterValues(pgExecuteMock.mock.calls[3]?.[0])
     const stateJson = updateParameters.find(value => typeof value === 'string' && value.includes('"pending"'))
     expect(JSON.parse(String(stateJson))).toEqual({ cleanup_emails: [], pending: false })
   })
@@ -672,7 +672,7 @@ describe('new-user A/B test assignment', () => {
     vi.useFakeTimers()
     vi.setSystemTime(FIXED_DATE)
     const random = vi.spyOn(Math, 'random').mockReturnValue(0)
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }
@@ -681,7 +681,7 @@ describe('new-user A/B test assignment', () => {
 
     await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(7)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(7)
     expect(random).toHaveBeenCalledOnce()
   })
 
@@ -704,7 +704,7 @@ describe('new-user A/B test assignment', () => {
       scheduledTask = task
     })
     syncBentoSubscriberTagsMock.mockImplementationOnce(async () => await bentoPending)
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     queueBentoSnapshot(user)
@@ -744,11 +744,11 @@ describe('new-user A/B test assignment', () => {
       intent: 'ota',
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     queueBentoSnapshot(user)
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [user] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [user] })
     queueBentoSnapshot(user)
     syncBentoSubscriberTagsMock.mockResolvedValue(undefined)
 
@@ -756,8 +756,8 @@ describe('new-user A/B test assignment', () => {
     await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(2)
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(7)
-    expect(drizzleTransactionMock).toHaveBeenCalledTimes(4)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(7)
+    expect(pgTransactionMock).toHaveBeenCalledTimes(4)
   })
 
   it('reconciles Bento after the bounded snapshot transaction commits', async () => {
@@ -771,11 +771,11 @@ describe('new-user A/B test assignment', () => {
     const context = { get: vi.fn(() => 'request-id') } as never
     const events: string[] = []
     let transactionNumber = 0
-    drizzleTransactionMock.mockImplementation(async (callback) => {
+    pgTransactionMock.mockImplementation(async (callback) => {
       transactionNumber += 1
       const transactionName = ['assignment', 'snapshot', 'verification'][transactionNumber - 1]
       events.push(`${transactionName}-started`)
-      const result = await callback({ execute: drizzleExecuteMock })
+      const result = await callback({ execute: pgExecuteMock })
       events.push(`${transactionName}-committed`)
       return result
     })
@@ -783,7 +783,7 @@ describe('new-user A/B test assignment', () => {
       events.push('bento-synced')
       return true
     })
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }
@@ -817,7 +817,7 @@ describe('new-user A/B test assignment', () => {
       [BUILDER_INTENT_TEST_NAME]: intentAssignment(),
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: standardAssignments, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: firstCommit }] })
     const firstUser = { abtests: firstCommit, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }
@@ -851,7 +851,7 @@ describe('new-user A/B test assignment', () => {
       [INTENT_TEST_NAME]: intentAssignment(),
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: standardAssignments, created_via_invite: false, email: 'User@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: assigned }] })
 
@@ -870,7 +870,7 @@ describe('new-user A/B test assignment', () => {
     await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(assigned)
 
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(3)
-    expect(drizzleTransactionMock).toHaveBeenCalledTimes(5)
+    expect(pgTransactionMock).toHaveBeenCalledTimes(5)
   })
 
   it('clears experiment tags from the previous email before syncing a changed email', async () => {
@@ -882,7 +882,7 @@ describe('new-user A/B test assignment', () => {
       [INTENT_TEST_NAME]: intentAssignment(),
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: standardAssignments, created_via_invite: false, email: 'Old@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: assigned }] })
 
@@ -944,7 +944,7 @@ describe('new-user A/B test assignment', () => {
       email: 'New@Example.com',
       intent: 'ota',
     }
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: standardAssignments, created_via_invite: false, email: 'Old@Example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: assigned }] })
     queueBentoSnapshot(oldEmailUser)
@@ -957,7 +957,7 @@ describe('new-user A/B test assignment', () => {
 
     await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(assigned)
 
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [newEmailUser] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [newEmailUser] })
     queueBentoSnapshot(newEmailUser)
     queueBentoSnapshot(newEmailUser, true)
 
@@ -995,7 +995,7 @@ describe('new-user A/B test assignment', () => {
       [INTENT_TEST_NAME]: { assigned_at: FIXED_DATE.toISOString(), branch: 'legacy' },
     }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com', intent: 'builder' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: standardAssignments }] })
     const currentUser = { abtests: malformedCurrent, created_via_invite: false, email: 'User@Example.com', intent: 'builder' }
@@ -1036,7 +1036,7 @@ describe('new-user A/B test assignment', () => {
     vi.useFakeTimers()
     vi.setSystemTime(FIXED_DATE)
     vi.spyOn(Math, 'random').mockReturnValue(0)
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com', intent }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: false, email: 'User@Example.com', intent }
@@ -1047,8 +1047,8 @@ describe('new-user A/B test assignment', () => {
 
     expect(getPgClientMock.mock.calls).toEqual([[context, false]])
     expect(pgQueryMock).not.toHaveBeenCalled()
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(7)
-    const updateParameters = collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])
+    expect(pgExecuteMock).toHaveBeenCalledTimes(7)
+    const updateParameters = collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])
     const assignmentsJson = updateParameters.find(value => typeof value === 'string' && value.startsWith('{'))
     expect(JSON.parse(String(assignmentsJson))).toEqual(persisted)
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(context, {
@@ -1090,7 +1090,7 @@ describe('new-user A/B test assignment', () => {
     vi.useFakeTimers()
     vi.setSystemTime(FIXED_DATE)
     const random = vi.spyOn(Math, 'random').mockReturnValue(0)
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com', intent: 'builder' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: false, email: 'User@Example.com', intent: 'builder' }
@@ -1100,7 +1100,7 @@ describe('new-user A/B test assignment', () => {
     await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
     expect(random).toHaveBeenCalledTimes(2)
-    const updateParameters = collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])
+    const updateParameters = collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])
     const assignmentsJson = updateParameters.find(value => typeof value === 'string' && value.startsWith('{'))
     expect(JSON.parse(String(assignmentsJson))).toEqual(persisted)
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(context, {
@@ -1132,7 +1132,7 @@ describe('new-user A/B test assignment', () => {
     vi.useFakeTimers()
     vi.setSystemTime(FIXED_DATE)
     vi.spyOn(Math, 'random').mockReturnValue(0.99)
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: { new_emails: intentAssignment('B'), new_emails_v2: intentAssignment() }, created_via_invite: invited, email: 'user@example.com', intent: 'ota' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: invited, email: 'user@example.com', intent: 'ota' }
@@ -1141,7 +1141,7 @@ describe('new-user A/B test assignment', () => {
 
     await expect(module.getOrCreateUserABTests(context, USER_ID)).resolves.toEqual({ new_emails: intentAssignment() })
 
-    const updateParameters = collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])
+    const updateParameters = collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])
     const assignmentsJson = updateParameters.find(value => typeof value === 'string' && value.startsWith('{'))
     expect(JSON.parse(String(assignmentsJson))).toEqual(persisted)
     const tagUpdate = syncBentoSubscriberTagsMock.mock.calls[0]?.[1]
@@ -1154,14 +1154,14 @@ describe('new-user A/B test assignment', () => {
     const { getOrCreateUserABTests } = await loadABTestsModule()
     const persisted = persistedAssignments({ channel: null, development: 'D', emails: 'B', publish: 'B' })
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ abtests: persisted, created_via_invite: false, email: 'user@example.com' }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ abtests: persisted, created_via_invite: false, email: 'user@example.com' }] })
 
     await expect(getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
     expect(getPgClientMock.mock.calls).toEqual([[context, false]])
     expect(pgQueryMock).not.toHaveBeenCalled()
-    expect(drizzleTransactionMock).toHaveBeenCalledOnce()
-    expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+    expect(pgTransactionMock).toHaveBeenCalledOnce()
+    expect(pgExecuteMock).toHaveBeenCalledOnce()
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
@@ -1176,7 +1176,7 @@ describe('new-user A/B test assignment', () => {
     const context = { get: vi.fn(() => 'request-id') } as never
     const random = vi.spyOn(Math, 'random').mockReturnValue(0)
     pgQueryMock.mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false }] })
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ abtests: existing, created_via_invite: false, email: 'User@Example.com' }] })
       .mockResolvedValueOnce({ rows: [{ abtests: persisted }] })
     const currentUser = { abtests: persisted, created_via_invite: false, email: 'User@Example.com' }
@@ -1186,8 +1186,8 @@ describe('new-user A/B test assignment', () => {
     await expect(getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
     expect(getPgClientMock.mock.calls).toEqual([[context, false]])
-    expect(drizzleTransactionMock).toHaveBeenCalledTimes(3)
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(7)
+    expect(pgTransactionMock).toHaveBeenCalledTimes(3)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(7)
     expect(random).toHaveBeenCalledTimes(2)
     expect(closeClientMock).toHaveBeenCalledOnce()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(context, {
@@ -1212,12 +1212,12 @@ describe('new-user A/B test assignment', () => {
     const context = { get: vi.fn(() => 'request-id') } as never
     const random = vi.spyOn(Math, 'random')
     pgQueryMock.mockResolvedValueOnce({ rows: [{ abtests: partial, created_via_invite: false }] })
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ abtests: persisted, created_via_invite: false }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ abtests: persisted, created_via_invite: false }] })
 
     await expect(getOrCreateUserABTests(context, USER_ID)).resolves.toEqual(persisted)
 
-    expect(drizzleTransactionMock).toHaveBeenCalledOnce()
-    expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+    expect(pgTransactionMock).toHaveBeenCalledOnce()
+    expect(pgExecuteMock).toHaveBeenCalledOnce()
     expect(random).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledOnce()
   })
@@ -1226,18 +1226,18 @@ describe('new-user A/B test assignment', () => {
     const { getOrCreateUserABTests } = await loadABTestsModule()
     const abtests = { ...persistedAssignments({ channel: null }), todo_list_v4_double_intent: intentAssignment() }
     const context = { get: vi.fn(() => 'request-id') } as never
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ abtests, intent, created_via_invite: false }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ abtests, intent, created_via_invite: false }] })
 
     expect(await getOrCreateUserABTests(context, USER_ID)).toEqual(abtests)
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(2)
-    expect(collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])).toContain(USER_ID)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(2)
+    expect(collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])).toContain(USER_ID)
   })
 
   it('rejects on-demand assignment when the authenticated profile is missing', async () => {
     const { getOrCreateUserABTests } = await loadABTestsModule()
     const context = { get: vi.fn(() => 'request-id') } as never
     pgQueryMock.mockResolvedValueOnce({ rows: [] })
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [] })
 
     await expect(getOrCreateUserABTests(
       context,
@@ -1245,7 +1245,7 @@ describe('new-user A/B test assignment', () => {
     )).rejects.toThrow('User not found')
     expect(pgQueryMock).not.toHaveBeenCalled()
     expect(getPgClientMock.mock.calls).toEqual([[context, false]])
-    expect(drizzleTransactionMock).toHaveBeenCalledOnce()
+    expect(pgTransactionMock).toHaveBeenCalledOnce()
     expect(closeClientMock).toHaveBeenCalledOnce()
   })
 })
@@ -1259,9 +1259,9 @@ describe('prospective email cohort persistence', () => {
     delete module.AB_TESTS_CONFIG.new_emails
     vi.resetAllMocks()
     getPgClientMock.mockImplementation(() => ({ connect: pgConnectMock }))
-    getDrizzleClientMock.mockImplementation(() => ({ transaction: drizzleTransactionMock }))
-    drizzleTransactionMock.mockImplementation(async callback => await callback({ execute: drizzleExecuteMock }))
-    drizzleExecuteMock.mockResolvedValue({ rows: [] })
+    getPgExecutorMock.mockImplementation(() => ({ transaction: pgTransactionMock }))
+    pgTransactionMock.mockImplementation(async callback => await callback({ execute: pgExecuteMock }))
+    pgExecuteMock.mockResolvedValue({ rows: [] })
     closeClientMock.mockResolvedValue(undefined)
     backgroundTaskMock.mockImplementation(async (_c, task) => await task)
     syncBentoSubscriberTagsMock.mockResolvedValue(true)
@@ -1276,39 +1276,39 @@ describe('prospective email cohort persistence', () => {
 
   it('marks signup enrollment before intent is known without inventing a control assignment', async () => {
     const module = await loadABTestsModule()
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ id: USER_ID, created_at: createdAt, created_via_invite: false, abtests: {} }] })
       .mockResolvedValueOnce({ rows: [{ abtests: {} }] })
     await module.syncNewUserABTests(context, 'signup@example.com', { id: USER_ID, created_via_invite: false })
-    const parameters = collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])
+    const parameters = collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])
     expect(parameters).toContain('["new_emails_v2"]')
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
-    expect(drizzleExecuteMock).toHaveBeenCalledTimes(2)
+    expect(pgExecuteMock).toHaveBeenCalledTimes(2)
   })
 
   it.each([undefined, '2026-10-01T00:00:00.000Z'])('never enrolls a queued old signup with created_at=%s', async (created_at) => {
     const module = await loadABTestsModule()
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ id: USER_ID, created_at, created_via_invite: false, abtests: {} }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ id: USER_ID, created_at, created_via_invite: false, abtests: {} }] })
     await module.syncNewUserABTests(context, 'signup@example.com', { id: USER_ID, created_via_invite: false })
-    expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+    expect(pgExecuteMock).toHaveBeenCalledOnce()
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
   it.each(['ota', 'builder'])('never enrolls an invited %s signup in v2', async (intent) => {
     const module = await loadABTestsModule()
     const abtests = intent === 'builder' ? { builder_todo_list_v4: intentAssignment() } : {}
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ id: USER_ID, created_at: createdAt, created_via_invite: true, intent, abtests }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ id: USER_ID, created_at: createdAt, created_via_invite: true, intent, abtests }] })
     await module.syncNewUserABTests(context, 'signup@example.com', { id: USER_ID, created_via_invite: true })
-    expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+    expect(pgExecuteMock).toHaveBeenCalledOnce()
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
   it('does not mark enrollment from an on-demand lookup of a new account', async () => {
     const module = await loadABTestsModule()
     const abtests = { builder_todo_list_v4: intentAssignment() }
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [{ id: USER_ID, created_at: createdAt, created_via_invite: false, intent: 'builder', abtests }] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [{ id: USER_ID, created_at: createdAt, created_via_invite: false, intent: 'builder', abtests }] })
     expect(await module.getOrCreateUserABTests(context, USER_ID)).toEqual(abtests)
-    expect(drizzleExecuteMock).toHaveBeenCalledOnce()
+    expect(pgExecuteMock).toHaveBeenCalledOnce()
   })
 
   it('assigns the prerequisite and v2 together using locked current intent when signup arrives late', async () => {
@@ -1318,13 +1318,13 @@ describe('prospective email cohort persistence', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0)
     const abtests = { builder_todo_list_v4: intentAssignment(), new_emails_v2: intentAssignment() }
     const current = { id: USER_ID, created_at: createdAt, created_via_invite: false, email: 'signup@example.com', intent: 'builder', abtests, abtests_enrolled: ['new_emails_v2'] }
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ ...current, abtests: {}, abtests_enrolled: undefined }] })
       .mockResolvedValueOnce({ rows: [{ abtests }] })
     queueBentoSnapshot(current)
     queueBentoSnapshot(current, true)
     await module.syncNewUserABTests(context, 'stale-address@example.com', { id: USER_ID, created_via_invite: false })
-    const parameters = collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])
+    const parameters = collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])
     expect(parameters).toContain(JSON.stringify(abtests))
     expect(parameters).toContain('["new_emails_v2"]')
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(context, expect.objectContaining({
@@ -1339,13 +1339,13 @@ describe('prospective email cohort persistence', () => {
     const module = await loadABTestsModule()
     const abtests = intent === 'builder' ? { builder_todo_list_v4: intentAssignment() } : {}
     const current = { id: USER_ID, created_at: createdAt, created_via_invite: true, email: 'signup@example.com', intent, abtests, abtests_enrolled: ['new_emails_v2'] }
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ ...current, abtests: { ...abtests, new_emails_v2: intentAssignment() } }] })
       .mockResolvedValueOnce({ rows: [{ abtests }] })
     queueBentoSnapshot(current)
     queueBentoSnapshot(current, true)
     expect(await module.getOrCreateUserABTests(context, USER_ID)).toEqual(abtests)
-    expect(collectSqlParameterValues(drizzleExecuteMock.mock.calls[1]?.[0])).toContain(JSON.stringify(abtests))
+    expect(collectSqlParameterValues(pgExecuteMock.mock.calls[1]?.[0])).toContain(JSON.stringify(abtests))
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(context, expect.objectContaining({
       segments: intent === 'builder' ? ['ab:builder_todo_list_v4'] : [],
       deleteSegments: expect.arrayContaining(['ab:new_emails_v2', 'ab:no_new_emails_v2']),
@@ -1356,7 +1356,7 @@ describe('prospective email cohort persistence', () => {
     const module = await loadABTestsModule()
     const abtests = { builder_todo_list_v4: intentAssignment('B') }
     const current = { id: USER_ID, created_at: createdAt, created_via_invite: false, email: 'signup@example.com', intent: 'builder', abtests, abtests_enrolled: ['new_emails_v2'] }
-    drizzleExecuteMock
+    pgExecuteMock
       .mockResolvedValueOnce({ rows: [{ ...current, abtests: { ...abtests, new_emails_v2: intentAssignment() } }] })
       .mockResolvedValueOnce({ rows: [{ abtests }] })
     queueBentoSnapshot(current)
@@ -1371,14 +1371,14 @@ describe('prospective email cohort persistence', () => {
   it('retries a rejected signup tag delivery with the persisted decision', async () => {
     const module = await loadABTestsModule()
     const current = { id: USER_ID, created_at: createdAt, created_via_invite: false, email: 'signup@example.com', intent: 'builder', abtests: { builder_todo_list_v4: intentAssignment(), new_emails_v2: intentAssignment() }, abtests_enrolled: ['new_emails_v2'], abtests_bento_sync: { pending: true } }
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [current] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [current] })
     queueBentoSnapshot(current)
     syncBentoSubscriberTagsMock.mockResolvedValueOnce(false)
     await expect(module.syncNewUserABTests(context, current.email, current)).rejects.toThrow('Bento A/B test delivery failed')
     expect(closeClientMock).toHaveBeenCalledOnce()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledOnce()
     const retry = { ...current, abtests_bento_sync: { pending: true } }
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [retry] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [retry] })
     queueBentoSnapshot(retry)
     queueBentoSnapshot(retry, true)
     await expect(module.syncNewUserABTests(context, current.email, current)).resolves.toBeUndefined()
@@ -1388,7 +1388,7 @@ describe('prospective email cohort persistence', () => {
   it('leaves a rapidly changing signup pending for queue retry after the bounded sync budget', async () => {
     const module = await loadABTestsModule()
     const current = { id: USER_ID, created_at: createdAt, created_via_invite: false, email: 'signup@example.com', intent: 'builder', abtests: { builder_todo_list_v4: intentAssignment(), new_emails_v2: intentAssignment() }, abtests_enrolled: ['new_emails_v2'], abtests_bento_sync: { pending: true, email: 'signup@example.com', cleanup_emails: [] } }
-    drizzleExecuteMock.mockResolvedValueOnce({ rows: [current] })
+    pgExecuteMock.mockResolvedValueOnce({ rows: [current] })
     queueBentoSnapshot(current)
     queueBentoSnapshot({ ...current, intent: 'exploring' })
     queueBentoSnapshot(current)
@@ -1400,7 +1400,7 @@ describe('prospective email cohort persistence', () => {
   it('commits accepted alias cleanup progress before a bounded signup retry', async () => {
     const module = await loadABTestsModule()
     const row: Record<string, unknown> = { id: USER_ID, created_at: createdAt, created_via_invite: false, email: 'signup@example.com', intent: 'builder', abtests: { builder_todo_list_v4: intentAssignment(), new_emails_v2: intentAssignment() }, abtests_enrolled: ['new_emails_v2'], abtests_bento_sync: { pending: true, email: 'signup@example.com', cleanup_emails: ['old1@example.com', 'old2@example.com', 'old3@example.com'] } }
-    drizzleExecuteMock.mockImplementation(async (query) => {
+    pgExecuteMock.mockImplementation(async (query) => {
       const state = collectSqlParameterValues(query).find(value => typeof value === 'string' && value.startsWith('{') && value.includes('cleanup_emails'))
       if (state)
         row.abtests_bento_sync = JSON.parse(String(state))
@@ -1422,17 +1422,17 @@ describe('prospective email cohort persistence', () => {
     const module = await loadABTestsModule()
     const row: Record<string, unknown> = { id: USER_ID, created_at: createdAt, created_via_invite: false, email: null, intent: 'builder', abtests: {}, abtests_enrolled: ['new_emails_v2'] }
     let lock = Promise.resolve()
-    drizzleTransactionMock.mockImplementation(async (callback) => {
+    pgTransactionMock.mockImplementation(async (callback) => {
       const previous = lock
       let unlock!: () => void
       lock = new Promise(resolve => unlock = resolve)
       await previous
       try {
-        return await callback({ execute: drizzleExecuteMock })
+        return await callback({ execute: pgExecuteMock })
       }
       finally { unlock() }
     })
-    drizzleExecuteMock.mockImplementation(async (query) => {
+    pgExecuteMock.mockImplementation(async (query) => {
       const values = collectSqlParameterValues(query)
       const assignments = values.find(value => typeof value === 'string' && value.startsWith('{') && value.includes('branch'))
       if (assignments) {

@@ -2,7 +2,7 @@ import type { Database } from '~/types/database.types'
 import { randomUUID } from 'node:crypto'
 import { env } from 'node:process'
 import { createClient } from './sql-data-client'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getSupabaseClient, POSTGRES_URL } from './test-utils.ts'
 

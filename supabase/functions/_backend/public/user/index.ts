@@ -17,7 +17,7 @@ import { createSignedImageUrl } from '../../utils/storage.ts'
  * they require an interactive, re-authenticated session, and an API key must never be able to take
  * over or delete the account that owns it.
  */
-const PROFILE_COLUMNS = 'id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at'
+export const PROFILE_COLUMNS = 'id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at'
 
 const updateBodySchema = z.object({
   first_name: z.string().trim().min(1).max(100).optional(),
@@ -33,7 +33,7 @@ const updateBodySchema = z.object({
 type ProfileRow = Record<string, unknown> & { id: string, image_url: string | null }
 
 // Column names come from this fixed list only, never from the request.
-const UPDATABLE_COLUMNS = ['first_name', 'last_name', 'country', 'discord_username', 'format_locale', 'enable_notifications', 'opt_for_newsletters'] as const
+export const UPDATABLE_COLUMNS = ['first_name', 'last_name', 'country', 'discord_username', 'format_locale', 'enable_notifications', 'opt_for_newsletters'] as const
 
 function getCallerId(c: Context<MiddlewareKeyVariables>) {
   const userId = c.get('auth')?.userId

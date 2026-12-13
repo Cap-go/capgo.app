@@ -89,7 +89,8 @@ export async function startOrgInvitationBentoFlow(c: Context<MiddlewareKeyVariab
     await withPgTransaction(pgPool, async (client) => {
       // Serialize subscriber writes and confirmed retries without locking the
       // request row while the provider is processing the event.
-      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = 60000')
+      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      await client.query('SET LOCAL idle_in_transaction_session_timeout = 60000')
       await lockBentoSubscriber(client, email)
       const invitation = await selectOrgInvitation(client, invitationId)
       if (!invitation?.sent_at || invitation.bento_synced_at || !invitation.is_pending) {
@@ -129,7 +130,8 @@ export async function syncOrgInvitationBentoField(c: Context<MiddlewareKeyVariab
   const pgPool = await getPgClient(c)
   try {
     await withPgTransaction(pgPool, async (client) => {
-      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = 60000')
+      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      await client.query('SET LOCAL idle_in_transaction_session_timeout = 60000')
       await lockBentoSubscriber(client, email)
       const openInvites = await readOpenInvites(client, email, null)
       const accepted = await updateBentoFields(c, email, { [OPEN_INVITES_FIELD]: openInvites.join(' ') }, AbortSignal.timeout(10_000))

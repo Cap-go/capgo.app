@@ -126,14 +126,14 @@ async function setChannelVersion(channel: string, versionName: string) {
   await sql`UPDATE public.channels SET version = ${id} WHERE app_id = ${APP_ID} AND name = ${channel}`
 }
 
-// Statements the update path sends (drizzle quotes identifiers; the replica
+// Statements the update path sends (accept quoted and unquoted names. The replica
 // lag probe reads pg_stat_subscription). Cron/background SQL and PostgREST
 // traffic from local trigger functions are excluded.
 async function updatePathStatementCount() {
   const [row] = await sql.unsafe(`
     SELECT COALESCE(SUM(calls), 0)::bigint AS calls
     FROM extensions.pg_stat_statements
-    WHERE (query ~ '"(apps|channels|channel_devices|manifest|app_versions|orgs|stripe_info)"' AND query NOT LIKE '%pgrst_source%' AND query NOT ILIKE '%pg_stat_statements%')
+    WHERE (query ~* '(from|join)[[:space:]]+("?public"?[.])?"?(apps|channels|channel_devices|manifest|app_versions|orgs|stripe_info)"?([[:space:])]|$)' AND query NOT LIKE '%pgrst_source%' AND query NOT ILIKE '%pg_stat_statements%')
        OR query ILIKE '%pg_stat_subscription%'`)
   return Number(row.calls)
 }
@@ -188,7 +188,7 @@ async function runRequestLoad(target: typeof allTargets[number], scenario: strin
   const statements = await updatePathStatementCount() - before
   if (process.env.BENCH_DEBUG) {
     const top = await sql.unsafe(`SELECT calls, left(regexp_replace(query, '\\s+', ' ', 'g'), 120) AS q FROM extensions.pg_stat_statements
-      WHERE (query ~ '"(apps|channels|channel_devices|manifest|app_versions|orgs|stripe_info)"' AND query NOT LIKE '%pgrst_source%' AND query NOT ILIKE '%pg_stat_statements%') OR query ILIKE '%pg_stat_subscription%' ORDER BY calls DESC LIMIT 5`)
+      WHERE (query ~* '(from|join)[[:space:]]+("?public"?[.])?"?(apps|channels|channel_devices|manifest|app_versions|orgs|stripe_info)"?([[:space:])]|$)' AND query NOT LIKE '%pgrst_source%' AND query NOT ILIKE '%pg_stat_statements%') OR query ILIKE '%pg_stat_subscription%' ORDER BY calls DESC LIMIT 5`)
     console.error(target.name, scenario, top.map((row: { calls: number, q: string }) => `${row.calls}x ${row.q}`))
   }
   return {

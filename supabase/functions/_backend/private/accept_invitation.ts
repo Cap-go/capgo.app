@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -116,7 +117,7 @@ async function ensurePublicUserRowExists(
 ) {
   let existingRows: { id: string }[]
   try {
-    ({ rows: existingRows } = await pg.query<{ id: string }>('SELECT id FROM public.users WHERE id = $1', [userId]))
+    ({ rows: existingRows } = await pg.query<ReyloRows['ensurePublicUserRowExists']>('SELECT id FROM public.users WHERE id = $1', [userId]))
   }
   catch (existingError) {
     return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing user row', { error: (existingError as Error).message })
@@ -277,7 +278,7 @@ app.post('/', async (c) => {
 
     let existingUser: { id: string } | undefined
     try {
-      ({ rows: [existingUser] } = await pg.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 1', [invitation.email]))
+      ({ rows: [existingUser] } = await pg.query<ReyloRows['private_accept_invitation.2']>('SELECT id FROM public.users WHERE email = $1 LIMIT 1', [invitation.email]))
     }
     catch (existingUserError) {
       return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing account', { error: (existingUserError as Error).message })
@@ -291,7 +292,7 @@ app.post('/', async (c) => {
     // Get the org's password policy
     let org: { password_policy_config: unknown } | undefined
     try {
-      ({ rows: [org] } = await pg.query<{ password_policy_config: unknown }>('SELECT password_policy_config FROM public.orgs WHERE id = $1', [invitation.org_id]))
+      ({ rows: [org] } = await pg.query<ReyloRows['private_accept_invitation.3']>('SELECT password_policy_config FROM public.orgs WHERE id = $1', [invitation.org_id]))
     }
     catch (orgError) {
       return quickError(500, 'failed_to_accept_invitation', 'Failed to get org password policy', { error: (orgError as Error).message })

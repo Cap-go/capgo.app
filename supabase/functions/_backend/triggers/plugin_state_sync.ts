@@ -25,7 +25,7 @@ import type { Context } from 'hono'
 import type { PluginStateAppDoc, PluginStateChannelRow, PluginStateDeviceDoc, PluginStateManifestDoc, PluginStateManifestFallbackDoc, PluginStatePlan, PluginStateStripe, PluginStateVersionDoc } from '../plugin_runtime/utils/pluginStateFormat.ts'
 import type { ServingPolicy } from '../plugin_runtime/utils/servingRegions.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import {
@@ -46,7 +46,7 @@ import { pluginStateAppCacheTag, pluginStateSnippetAppCacheTag } from '../plugin
 import { versionManifestRowsWithSizeSql } from '../plugin_runtime/utils/version_manifest_sql.ts'
 import { BRES, middlewareAPISecret, parseBody } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { backgroundTask, getEnv } from '../utils/utils.ts'
 import { purgeUpdatesCacheTags } from './updates_cache_purge.ts'
 
@@ -79,7 +79,7 @@ const MAX_BUSY_RETRIES = 40
 const FORWARD_TIMEOUT_MS = 25_000
 const FORWARDED_HEADER = 'x-capgo-plugin-state-forwarded'
 
-type Db = ReturnType<typeof getDrizzleClient>
+type Db = ReturnType<typeof getPgExecutor>
 type Pg = Awaited<ReturnType<typeof getPgClient>>
 type SyncContext = Context<MiddlewareKeyVariables>
 
@@ -87,7 +87,7 @@ type SyncContext = Context<MiddlewareKeyVariables>
 // cached by Hyperdrive even though its custom function mutates the database.
 // Commit each mutation before doing any KV/R2 work; keep shared read caching.
 function mutate<T>(pg: Pg, run: (db: Db) => Promise<T>): Promise<T> {
-  return withPgTransaction(pg, client => run(getDrizzleClient(client, { logger: false })))
+  return withPgTransaction(pg, client => run(getPgExecutor(client, { logger: false })))
 }
 
 interface ClaimedApp {
@@ -252,7 +252,7 @@ export function createPluginStateSourceReader(c: SyncContext, deadline: number, 
             throw new Error('plugin state claim has no source commit barrier')
           pg = await getPgClient(c, 'eu-replica')
           return await withPgTransaction(pg, async (client) => {
-            const db = getDrizzleClient(client, { logger: false })
+            const db = getPgExecutor(client, { logger: false })
             // During initial table copy a heartbeat can stream before source
             // tables finish copying. All inputs must stream in its subscription.
             // Local/CI uses an explicitly configured fixture database instead.
@@ -822,7 +822,7 @@ async function syncVersionNames(source: SourceReader, store: SyncStore, appId: s
   const found = await sourceRows<ReyloRows['pluginState.matchingVersions']>(source, sql`
     SELECT av.id, av.owner_org, av.name, av.deleted
     FROM public.app_versions av
-    WHERE av.app_id = ${appId} AND av.name = ANY (${sql.param(unique)}::text[])`)
+    WHERE av.app_id = ${appId} AND av.name = ANY (${unique}::text[])`)
   const byName = new Map(found.map(row => [row.name, row]))
   await runLimited(unique, KV_CONCURRENCY, async (name) => {
     const key = await pluginStateVersionKey(appId, name)
@@ -841,7 +841,7 @@ async function syncDevices(source: SourceReader, store: SyncStore, appId: string
   const found = await sourceRows<ReyloRows['pluginState.matchingDevices']>(source, sql`
     SELECT cd.device_id, cd.channel_id
     FROM public.channel_devices cd
-    WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${sql.param(unique)}::text[])`)
+    WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${unique}::text[])`)
   const byDevice = new Map(found.map(row => [row.device_id, row]))
   await runLimited(unique, KV_CONCURRENCY, async (deviceId) => {
     const key = await pluginStateDeviceKey(appId, deviceId)
@@ -938,7 +938,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
         const references = listedReferences(listed.keys, prefix)
         const names = references.map(entry => entry.ref)
         const kept = exists && names.length > 0
-          ? new Set((await sourceRows<ReyloRows['pluginState.knownVersions']>(source, sql`SELECT av.name FROM public.app_versions av WHERE av.app_id = ${appId} AND av.name = ANY (${sql.param(names)}::text[])`)).map(row => row.name))
+          ? new Set((await sourceRows<ReyloRows['pluginState.knownVersions']>(source, sql`SELECT av.name FROM public.app_versions av WHERE av.app_id = ${appId} AND av.name = ANY (${names}::text[])`)).map(row => row.name))
           : new Set<string>()
         await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
         cursor = listed.list_complete ? { p: 'clean_devices', cursor: null } : { p: 'clean_versions', cursor: listed.cursor }
@@ -950,7 +950,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
         const references = listedReferences(listed.keys, prefix)
         const deviceIds = references.map(entry => entry.ref)
         const kept = exists && deviceIds.length > 0
-          ? new Set((await sourceRows<ReyloRows['pluginState.knownDevices']>(source, sql`SELECT cd.device_id FROM public.channel_devices cd WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${sql.param(deviceIds)}::text[])`)).map(row => row.device_id))
+          ? new Set((await sourceRows<ReyloRows['pluginState.knownDevices']>(source, sql`SELECT cd.device_id FROM public.channel_devices cd WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${deviceIds}::text[])`)).map(row => row.device_id))
           : new Set<string>()
         await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
         cursor = listed.list_complete ? { p: 'manifests', after: null, revision: null } : { p: 'clean_devices', cursor: listed.cursor }
@@ -1012,7 +1012,7 @@ async function readSyncStatuses(pg: Pg, apps: ClaimedApp[]) {
       EXISTS (SELECT 1 FROM public.plugin_state_sync_apps s WHERE s.app_id = app.app_id AND s.full_synced_at IS NOT NULL) AS fully_synced,
       EXISTS (SELECT 1 FROM public.plugin_state_sync_pending p WHERE p.app_id = app.app_id AND p.kind = 'full') AS pending_full,
       EXISTS (SELECT 1 FROM public.plugin_state_sync_failed f WHERE f.app_id = app.app_id AND f.kind = 'full') AS archived_full
-    FROM pg_catalog.unnest(${sql.param(appIds)}::text[]) AS app(app_id)`))
+    FROM pg_catalog.unnest(${appIds}::text[]) AS app(app_id)`))
   return new Map(statuses.map(status => [status.app_id, status]))
 }
 
@@ -1109,12 +1109,12 @@ export async function inventoryPluginState(c: SyncContext, pg: Pg, deadline: num
     const apps = await sourceRows<ReyloRows['pluginState.inventory']>(source, sql`
       SELECT inventory.app_id FROM (
         (SELECT app_id FROM public.apps WHERE app_id > ${page.after ?? ''} ORDER BY app_id LIMIT ${limit})
-        UNION SELECT known.app_id FROM pg_catalog.unnest(${sql.param(page.known_ids)}::text[]) AS known(app_id)
+        UNION SELECT known.app_id FROM pg_catalog.unnest(${page.known_ids}::text[]) AS known(app_id)
       ) inventory ORDER BY inventory.app_id LIMIT ${limit}`)
     // Let Postgres order the merged page using the cursor/index collation.
     const ids = apps.map(app => app.app_id)
     await mutate(pg, db => db.execute<ReyloRows['inventoryPluginState']>(sql`SELECT public.commit_plugin_state_inventory(
-      ${kind}, ${page.after}::text, ${page.required_commit_at}::timestamptz, ${page.epoch}::text, ${sql.param(ids)}::text[])`))
+      ${kind}, ${page.after}::text, ${page.required_commit_at}::timestamptz, ${page.epoch}::text, ${ids}::text[])`))
   }
   catch (error) {
     // No cursor or coverage ACK on lag/outage. The existing tick retries it.
@@ -1302,16 +1302,16 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       const continuations = Object.fromEntries(done.filter(outcome => outcome.continuation !== undefined).map(outcome => [outcome.appId, outcome.continuation]))
       await mutate(pg, db => db.execute<ReyloRows['drainPluginStateSync']>(sql`SELECT public.ack_plugin_state_sync_progress(
         p_lease_token => ${claimed.lease_token}::uuid,
-        p_done => ${sql.param(done.map(outcome => outcome.appId))}::text[],
-        p_failed => ${sql.param(failed.map(outcome => outcome.appId))}::text[],
-        p_deferred => ${sql.param(deferred.map(outcome => outcome.appId))}::text[],
+        p_done => ${done.map(outcome => outcome.appId)}::text[],
+        p_failed => ${failed.map(outcome => outcome.appId)}::text[],
+        p_deferred => ${deferred.map(outcome => outcome.appId)}::text[],
         p_retry_after_seconds => 10,
-        p_full_done => ${sql.param(done.filter(outcome => outcome.fullDone && !outcome.removed).map(outcome => outcome.appId))}::text[],
-        p_removed => ${sql.param(done.filter(outcome => outcome.removed).map(outcome => outcome.appId))}::text[],
-        p_versions_changed => ${sql.param(done.filter(outcome => outcome.versionsChanged).map(outcome => outcome.appId))}::text[],
-        p_changed_apps => ${sql.param(outcomes.filter(outcome => outcome.changed).map(outcome => outcome.appId))}::text[],
+        p_full_done => ${done.filter(outcome => outcome.fullDone && !outcome.removed).map(outcome => outcome.appId)}::text[],
+        p_removed => ${done.filter(outcome => outcome.removed).map(outcome => outcome.appId)}::text[],
+        p_versions_changed => ${done.filter(outcome => outcome.versionsChanged).map(outcome => outcome.appId)}::text[],
+        p_changed_apps => ${outcomes.filter(outcome => outcome.changed).map(outcome => outcome.appId)}::text[],
         p_continuations => ${JSON.stringify(continuations)}::jsonb,
-        p_app_published => ${sql.param(done.filter(outcome => outcome.appPublished).map(outcome => outcome.appId))}::text[],
+        p_app_published => ${done.filter(outcome => outcome.appPublished).map(outcome => outcome.appId)}::text[],
         p_completed => ${JSON.stringify(Object.fromEntries(outcomes.filter(outcome => outcome.completed?.length).map(outcome => [outcome.appId, outcome.completed])))}::jsonb
       )`))
       result.apps += done.length
@@ -1429,7 +1429,7 @@ app.post('/', middlewareAPISecret, async (c) => {
   if (apps.length > 0) {
     const pg = await getPgClient(c)
     try {
-      await mutate(pg, db => db.execute<ReyloRows['triggers_plugin_state_sync']>(sql`SELECT public.enqueue_plugin_state_full_sync(${sql.param(apps)}::text[])`))
+      await mutate(pg, db => db.execute<ReyloRows['triggers_plugin_state_sync']>(sql`SELECT public.enqueue_plugin_state_full_sync(${apps}::text[])`))
     }
     finally {
       closeClient(c, pg)

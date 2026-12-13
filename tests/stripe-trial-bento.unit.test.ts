@@ -38,7 +38,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
 // getPgClient; route RLS-context queries to the same fake explicitly.
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, drizzle: unknown) => unknown) => run({ query: mocks.query }, null),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run({ query: mocks.query }, null),
 }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),

@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { getDrizzleClient } from './pg.ts'
+import type { getPgExecutor } from './pg.ts'
 import { sendNotifToOrgMembers } from './org_email_notifications.ts'
 import { sendEventToTracking } from './tracking.ts'
 import { getEnv } from './utils.ts'
@@ -164,7 +164,7 @@ export async function notifyObserveQuotaThreshold(
   c: Context,
   orgId: string,
   evaluation: ObserveQuotaEvaluation,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   options?: ObserveQuotaNotificationOptions,
 ): Promise<boolean> {
   if (!evaluation.threshold)
@@ -217,7 +217,7 @@ export async function notifyObserveQuotaThreshold(
     orgId,
     dedupId,
     cron,
-    drizzleClient,
+    pgDb,
     'admins_and_billing',
   )
 

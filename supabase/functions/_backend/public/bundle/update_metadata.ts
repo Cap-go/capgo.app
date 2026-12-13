@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import { BRES, getBodyOrQuery, honoFactory, simpleError } from '../../utils/hono.ts'
 import { middlewareKey } from '../../utils/hono_middleware.ts'
 import { checkPermission } from '../../utils/rbac.ts'
@@ -42,7 +43,7 @@ app.post('/', middlewareKey(), async (c) => {
   await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (client) => {
     let versionFound = false
     try {
-      const result = await client.query('SELECT id FROM public.app_versions WHERE app_id = $1 AND id = $2', [body.app_id, body.version_id])
+      const result = await client.query<ReyloRows['bundle_update_metadata']>('SELECT id FROM public.app_versions WHERE app_id = $1 AND id = $2', [body.app_id, body.version_id])
       versionFound = result.rows.length === 1
     }
     catch (versionError) {

@@ -1,13 +1,14 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { CreateBindingParams } from '../../private/role_bindings.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
 import { getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermissionsBatchPg } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import { parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
@@ -16,7 +17,7 @@ import { assertApiKeyManagerCanAssignBindings, ensureApiKeyManagementAllowed, re
 type BindingInput = ClientBindingInput
 type ApiKeyRow = Database['public']['Tables']['apikeys']['Row']
 
-type DrizzleExecutor = Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+type QueryExecutor = Pick<ReturnType<typeof getPgExecutor>, 'execute'>
 
 interface CreateApiKeyRecordParams {
   userId: string
@@ -28,7 +29,7 @@ interface CreateApiKeyRecordParams {
 const app = honoFactory.createApp()
 
 async function createApiKeyRecord(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   params: CreateApiKeyRecordParams,
 ): Promise<ApiKeyRow> {
   const plainKey = `capgo_${crypto.randomUUID()}`
@@ -65,7 +66,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 // bindings are limited to their own apps or channels.
 async function assertCanManageApiKeyBindingsPg(
   c: Parameters<typeof checkPermissionsBatchPg>[0],
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   userId: string,
   apikeyString: string | null,
   bindings: BindingInput[],
@@ -75,7 +76,7 @@ async function assertCanManageApiKeyBindingsPg(
   const orgAllowed = await checkPermissionsBatchPg(
     c,
     orgIds.map(orgId => ({ permission: 'org.manage_apikeys' as const, scope: { orgId } })),
-    drizzle,
+    pgSession,
     userId,
     apikeyString,
   )
@@ -89,7 +90,7 @@ async function assertCanManageApiKeyBindingsPg(
   const appUuids = [...new Set(appFallbackBindings.map(binding => binding.app_id as string))]
   const appIdByUuidAndOrg = new Map<string, string>()
   if (appUuids.length > 0) {
-    const apps = await drizzle.execute<{ id: string, app_id: string, owner_org: string }>(sql`
+    const apps = await pgSession.execute<ReyloRows['assertCanManageApiKeyBindingsPg.apps']>(sql`
       SELECT id::text AS id, app_id, owner_org::text AS owner_org
       FROM public.apps
       WHERE id = ANY(${`{${appUuids.join(',')}}`}::uuid[])
@@ -107,7 +108,7 @@ async function assertCanManageApiKeyBindingsPg(
   const appAllowed = await checkPermissionsBatchPg(
     c,
     appChecks.map(scope => ({ permission: 'app.manage_apikeys' as const, scope })),
-    drizzle,
+    pgSession,
     userId,
     apikeyString,
   )
@@ -130,7 +131,7 @@ async function assertCanManageApiKeyBindingsPg(
 }
 
 async function assertExpirationMatchesOrgPoliciesPg(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   orgIds: string[],
   expiresAt: string | null,
 ): Promise<void> {
@@ -138,10 +139,7 @@ async function assertExpirationMatchesOrgPoliciesPg(
     return
   }
 
-  const result = await db.execute<{
-    require_apikey_expiration: boolean | null
-    max_apikey_expiration_days: number | null
-  }>(sql`
+  const result = await db.execute<ReyloRows['assertExpirationMatchesOrgPoliciesPg']>(sql`
     SELECT require_apikey_expiration, max_apikey_expiration_days
     FROM public.orgs
     WHERE id IN (${sql.join(orgIds.map(orgId => sql`${orgId}::uuid`), sql`, `)})
@@ -200,17 +198,17 @@ app.post('/', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
     const createdBindings: unknown[] = []
     const callerPrincipalId = auth.userId
 
-    await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as ReturnType<typeof getDrizzleClient>
-      await lockRbacOrgs(txDrizzle, allOrgIds)
+    await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacOrgs(txPgSession, allOrgIds)
 
       const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
-      await assertCanManageApiKeyBindingsPg(c, txDrizzle, auth.userId, apikeyString, resolvedBindings)
-      await assertApiKeyManagerCanAssignBindings(c, auth, resolvedBindings, txDrizzle)
+      await assertCanManageApiKeyBindingsPg(c, txPgSession, auth.userId, apikeyString, resolvedBindings)
+      await assertApiKeyManagerCanAssignBindings(c, auth, resolvedBindings, txPgSession)
       await assertExpirationMatchesOrgPoliciesPg(tx, allOrgIds, expiresAt)
 
       apikeyData = await createApiKeyRecord(tx, {
@@ -226,7 +224,7 @@ app.post('/', middlewareAuth(), async (c) => {
 
       // Resolve every role once for the whole binding set.
       const batchCache = createRoleBindingBatchCache()
-      await prefetchRolesForBindings(txDrizzle, batchCache, resolvedBindings.map(binding => binding.role_name))
+      await prefetchRolesForBindings(txPgSession, batchCache, resolvedBindings.map(binding => binding.role_name))
 
       for (const binding of resolvedBindings) {
         const bindingParams: CreateBindingParams = {
@@ -240,7 +238,7 @@ app.post('/', middlewareAuth(), async (c) => {
           reason: binding.reason,
         }
         const result = await createRoleBindingForPrincipal(
-          txDrizzle,
+          txPgSession,
           bindingParams,
           auth.userId,
           'jwt',

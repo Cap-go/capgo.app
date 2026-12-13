@@ -295,17 +295,17 @@ describe('plugin Supabase write policy', () => {
     const channelSelfGet = vi.fn(async () => null)
     const channelSelfPut = vi.fn(async () => undefined)
     const context = createContext({ queuePluginNotifications: true }, { CHANNEL_SELF_STORE: { get: channelSelfGet, put: channelSelfPut } })
-    const drizzleClient = {
+    const pgDb = {
       insert: vi.fn(() => {
         throw new Error('normal notification path called')
       }),
     } as any
 
-    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', drizzleClient)).resolves.toBe(false)
+    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', pgDb)).resolves.toBe(false)
 
     expect(channelSelfGet).not.toHaveBeenCalled()
     expect(channelSelfPut).not.toHaveBeenCalled()
-    expect(drizzleClient.insert).not.toHaveBeenCalled()
+    expect(pgDb.insert).not.toHaveBeenCalled()
   })
 
   it.concurrent('does not rewrite plugin notification KV when the deterministic key already exists', async () => {

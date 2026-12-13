@@ -1,6 +1,7 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { ManifestUploadRequest, ManifestUploadResponse } from '../utils/manifest_upload.ts'
-import { eq } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { quickError } from '../utils/hono.ts'
@@ -8,11 +9,10 @@ import { middlewareKey } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { manifestReuseResolver } from '../utils/manifest_upload_reuse.ts'
 import { createManifestUploadResponse, ManifestUploadRequestError, parseManifestUploadRequestBody, resolveManifestUploadPublicBaseUrl, validateManifestUploadRequest } from '../utils/manifest_upload.ts'
-import { closeClient, getDrizzleClient, getPgClient, logPgError } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from '../utils/pg.ts'
 import { throwDatabaseLookupError, throwDatabaseUnavailable } from '../utils/pg_auth_lookup.ts'
 import { isTransientPgError } from '../utils/pg_errors.ts'
 import { getAppPlanStatePg } from '../utils/pg_files.ts'
-import * as schema from '../utils/postgres_schema.ts'
 import { chinaApiOriginForRequest } from '../utils/publicApiUrl.ts'
 import { onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPg } from '../utils/rbac.ts'
@@ -55,22 +55,21 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
 
   const pgClient = await getPgClient(c, false)
   try {
-    const drizzleClient = getDrizzleClient(pgClient)
-    const [version] = await drizzleClient
-      .select({
-        id: schema.app_versions.id,
-        appId: schema.app_versions.app_id,
-        deleted: schema.app_versions.deleted,
-        deletedAt: schema.app_versions.deleted_at,
-        storageProvider: schema.app_versions.storage_provider,
-        sessionKey: schema.app_versions.session_key,
-      })
-      .from(schema.app_versions)
-      .where(eq(schema.app_versions.id, request.version_id))
-      .limit(1)
+    const pgDb = getPgExecutor(pgClient)
+    const [version] = await pgDb.execute<ReyloRows['request_manifest_upload.version']>(sql`
+      SELECT app_versions.id,
+             app_versions.app_id AS "appId",
+             app_versions.deleted,
+             app_versions.deleted_at AS "deletedAt",
+             app_versions.storage_provider AS "storageProvider",
+             app_versions.session_key AS "sessionKey"
+      FROM public.app_versions
+      WHERE app_versions.id = ${request.version_id}
+      LIMIT 1
+    `).then(result => result.rows)
 
     const apikey = c.get('capgkey') ?? null
-    if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, drizzleClient, auth.userId, apikey)))
+    if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, pgDb, auth.userId, apikey)))
       return quickError(404, 'error_version_not_found', 'Version not found')
 
     const appPlanLookup = await getAppPlanStatePg(c, version.appId, pgClient, ATTACHMENT_PLAN_LIMIT)

@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
@@ -55,7 +56,7 @@ app.use('*', useCors)
 app.use('*', middlewareAuth)
 
 async function findCanonicalAuthUserIdByEmail(pgClient: PgExecutor, email: string, excludedUserId: string, trustedProviders: string[]): Promise<string | null> {
-  const result = await pgClient.query<{ id: string }>(
+  const result = await pgClient.query<ReyloRows['findCanonicalAuthUserIdByEmail']>(
     `
       select au.id
       from auth_cf.users au
@@ -167,7 +168,7 @@ async function resolveOrgTargets(
   authorizedSsoProviders: string[],
   identities: any[],
 ): Promise<OrgAccessTarget[]> {
-  const { rows } = await pgClient.query<{ org_id: string, role_mapping: unknown }>(
+  const { rows } = await pgClient.query<ReyloRows['resolveOrgTargets']>(
     `
       select org_id, role_mapping
       from public.sso_provider_org_links
@@ -294,7 +295,7 @@ async function ensurePublicUserRowExists(
 ): Promise<void> {
   let existingUser: { id: string, email: string } | undefined
   try {
-    const existing = await pgPool.query<{ id: string, email: string }>('select id, email from public.users where id = $1', [user.id])
+    const existing = await pgPool.query<ReyloRows['ensurePublicUserRowExists.existing']>('select id, email from public.users where id = $1', [user.id])
     existingUser = existing.rows[0]
   }
   catch (existingUserError) {
@@ -369,7 +370,7 @@ async function ensureOrgMembershipInTransaction(
   fallbackRole: OrgRoleName = 'org_member',
 ): Promise<EnsureOrgMembershipResult> {
   const ensureOrgRoleBinding = async (roleName: string, mode: 'replace' | 'repair' = 'replace') => {
-    const roleResult = await pgClient.query<{ id: string }>(
+    const roleResult = await pgClient.query<ReyloRows['ensureOrgMembershipInTransaction.roleResult']>(
       `
         select id
         from public.roles
@@ -386,7 +387,7 @@ async function ensureOrgMembershipInTransaction(
     }
 
     if (mode === 'repair') {
-      const existingBinding = await pgClient.query<{ id: string }>(
+      const existingBinding = await pgClient.query<ReyloRows['ensureOrgMembershipInTransaction.existingBinding']>(
         `
           select id
           from public.role_bindings
@@ -466,7 +467,7 @@ async function ensureOrgMembershipInTransaction(
 
   try {
     await lockOrgMembership(pgClient, userId, orgId)
-    const existingMembership = await pgClient.query<{ id: string, is_invite: boolean, rbac_role_name: string | null }>(
+    const existingMembership = await pgClient.query<ReyloRows['ensureOrgMembershipInTransaction.existingMembership']>(
       `
         select id, is_invite, rbac_role_name
         from public.org_users
@@ -496,7 +497,7 @@ async function ensureOrgMembershipInTransaction(
       return { alreadyMember: false }
     }
 
-    const racedMembership = await pgClient.query<{ id: string, is_invite: boolean, rbac_role_name: string | null }>(
+    const racedMembership = await pgClient.query<ReyloRows['ensureOrgMembershipInTransaction.racedMembership']>(
       `
         select id, is_invite, rbac_role_name
         from public.org_users
@@ -521,7 +522,7 @@ async function ensureOrgMembershipInTransaction(
 }
 
 async function countOtherOrgSuperAdmins(client: PgQueryClient, orgId: string, userId: string): Promise<number> {
-  const result = await client.query<{ count: string }>(
+  const result = await client.query<ReyloRows['countOtherOrgSuperAdmins']>(
     `
       select count(*) as count
       from public.role_bindings rb
@@ -539,7 +540,7 @@ async function countOtherOrgSuperAdmins(client: PgQueryClient, orgId: string, us
 }
 
 async function getOrgRoleName(client: PgQueryClient, orgId: string, userId: string): Promise<string | null> {
-  const result = await client.query<{ name: string }>(
+  const result = await client.query<ReyloRows['getOrgRoleName']>(
     `
       select r.name
       from public.role_bindings rb
@@ -567,7 +568,7 @@ async function applyMappedAccessInTransaction(
   access: SsoAccess,
 ): Promise<EnsureOrgMembershipResult> {
   await lockOrgMembership(client, userId, orgId)
-  const membership = await client.query<{ id: string, is_invite: boolean }>(
+  const membership = await client.query<ReyloRows['applyMappedAccessInTransaction.membership']>(
     `
       select id, is_invite
       from public.org_users
@@ -833,7 +834,7 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
       let mergeProvider: { id: string, org_id: string, provider_id: string | null, role_mapping: unknown } | undefined
       let mergeProviderError: unknown = null
       try {
-        const mergeProviderResult = await (await getSharedPgClient()).query<{ id: string, org_id: string, provider_id: string | null, role_mapping: unknown }>(
+        const mergeProviderResult = await (await getSharedPgClient()).query<ReyloRows['sso_provision-user.mergeProviderResult']>(
           `select id, org_id, provider_id, role_mapping from public.sso_providers where domain = $1 and status = 'active'`,
           [userDomain],
         )
@@ -911,7 +912,7 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
     let provider: { id: string, org_id: string, domain: string, status: string, provider_id: string | null, role_mapping: unknown } | undefined
     let providerError: unknown = null
     try {
-      const providerResult = await (await getSharedPgClient()).query<{ id: string, org_id: string, domain: string, status: string, provider_id: string | null, role_mapping: unknown }>(
+      const providerResult = await (await getSharedPgClient()).query<ReyloRows['sso_provision-user.providerResult']>(
         `select id, org_id, domain, status, provider_id, role_mapping from public.sso_providers where domain = $1 and status = 'active'`,
         [userDomain],
       )

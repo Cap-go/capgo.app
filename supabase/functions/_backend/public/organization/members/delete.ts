@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../../utils/hono.ts'
 import type { Database } from '../../../utils/supabase.types.ts'
@@ -6,7 +7,7 @@ import { z } from 'zod'
 import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import type { PgClient } from '../../../utils/pg.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient } from '../../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 
@@ -32,7 +33,7 @@ interface MemberRemovalRequest {
   email: string
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 function priorityRank(value: number | string | null | undefined): number {
   const rank = typeof value === 'number' ? value : Number(value)
@@ -48,7 +49,7 @@ async function resolveMemberRemovalTargetUserId(
   if (canManageRoles) {
     let rows: { id: string }[]
     try {
-      rows = (await pgPool.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 2', [body.email])).rows
+      rows = (await pgPool.query<ReyloRows['resolveMemberRemovalTargetUserId']>('SELECT id FROM public.users WHERE email = $1 LIMIT 2', [body.email])).rows
     }
     catch (error) {
       throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user', { orgId: body.orgId }, error)
@@ -65,7 +66,7 @@ async function resolveMemberRemovalTargetUserId(
 
   let callerData: { id: string, email: string | null } | null
   try {
-    callerData = (await pgPool.query<{ id: string, email: string | null }>('SELECT id, email FROM public.users WHERE id = $1', [auth.userId])).rows[0] ?? null
+    callerData = (await pgPool.query<ReyloRows['resolveMemberRemovalTargetUserId.2']>('SELECT id, email FROM public.users WHERE id = $1', [auth.userId])).rows[0] ?? null
   }
   catch (error) {
     throw quickError(500, 'error_deleting_user_from_organization', 'Error verifying caller account', { orgId: body.orgId }, error)
@@ -83,7 +84,7 @@ async function getMemberRemovalRanks(
   orgId: string,
   targetUserId: string,
 ): Promise<MemberRemovalRanks> {
-  const result = await pgClient.query<MemberRemovalRanks>(
+  const result = await pgClient.query<ReyloRows['getMemberRemovalRanks']>(
     `
     WITH active_caller_bindings AS (
       SELECT role_bindings.role_id, role_bindings.scope_type
@@ -162,13 +163,13 @@ async function assertMemberRemovalAuthorizedAfterLock(
   targetUserId: string,
   dbClient: PinnedPgClient,
 ): Promise<void> {
-  const pinnedDrizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+  const pinnedPgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
   const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
   const canManageRoles = await checkPermissionPg(
     c,
     'org.update_user_roles',
     { orgId: body.orgId },
-    pinnedDrizzle,
+    pinnedPgSession,
     auth.userId,
     apikeyString,
   )
@@ -205,7 +206,7 @@ export async function deleteMember(c: Context<MiddlewareKeyVariables>, bodyRaw: 
 
     let existingMembership: { org_id: string, user_id: string } | null = null
     try {
-      existingMembership = (await pgPool.query<{ org_id: string, user_id: string }>(
+      existingMembership = (await pgPool.query<ReyloRows['deleteMember']>(
         `SELECT org_id, user_id
          FROM public.org_users
          WHERE user_id = $1::uuid
@@ -249,7 +250,7 @@ async function removeMember(c: Context<MiddlewareKeyVariables>, pgPool: PgClient
 
     // The base-row AFTER DELETE trigger atomically revokes direct/group/key access,
     // channel overrides, and any remaining scoped org_users rows in this org.
-    const deletedMembership = await dbClient.query(
+    const deletedMembership = await dbClient.query<ReyloRows['removeMember.deletedMembership']>(
       `
       DELETE FROM public.org_users
       WHERE user_id = $1::uuid

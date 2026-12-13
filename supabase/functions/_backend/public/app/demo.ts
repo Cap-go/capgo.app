@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -531,7 +532,7 @@ async function seedOnboardingDemoDataInTransaction(
       options.seedId,
     )
 
-    const deployResult = await pgClient.query<{ id: number }>(
+    const deployResult = await pgClient.query<ReyloRows['seedOnboardingDemoDataInTransaction.deployResult']>(
       `WITH input AS (
         SELECT *
         FROM jsonb_to_recordset($1::jsonb) AS deploy_data(
@@ -577,7 +578,7 @@ async function seedOnboardingDemoDataInTransaction(
       options.seedId,
     )
 
-    const deviceResult = await pgClient.query<{ id: number }>(
+    const deviceResult = await pgClient.query<ReyloRows['seedOnboardingDemoDataInTransaction.deviceResult']>(
       `WITH input AS (
         SELECT *
         FROM jsonb_to_recordset($1::jsonb) AS device_data(
@@ -696,7 +697,7 @@ async function seedOnboardingDemoDataInTransaction(
       [JSON.stringify(options.dailyVersionRows), options.appId],
     )
 
-    const buildResult = await pgClient.query<{ id: string }>(
+    const buildResult = await pgClient.query<ReyloRows['seedOnboardingDemoDataInTransaction.buildResult']>(
       `WITH input AS (
         SELECT *
         FROM jsonb_to_recordset($1::jsonb) AS build_data(

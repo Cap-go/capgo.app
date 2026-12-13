@@ -1,6 +1,5 @@
+import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import * as backendSchema from '../supabase/functions/_backend/utils/postgres_schema.ts'
-import * as pluginSchema from '../supabase/functions/_backend/plugin_runtime/utils/postgres_schema.ts'
 import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledBackend, orgEmailNotificationTestUtils as backendOrgEmailTestUtils } from '../supabase/functions/_backend/utils/org_email_notifications.ts'
 import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledPlugin, orgEmailNotificationTestUtils as pluginOrgEmailTestUtils } from '../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts'
 
@@ -47,52 +46,32 @@ function createContext() {
   } as any
 }
 
-function createDrizzleStub(
-  schema: typeof backendSchema | typeof pluginSchema,
+function createPgStub(
   adminUsers: { id: string, email: string, email_preferences?: Record<string, boolean> }[],
 ) {
   return {
-    select() {
-      const query = {
-        currentTable: undefined as any,
-        from(table: any) {
-          this.currentTable = table
-          return this
-        },
-        innerJoin() {
-          return this
-        },
-        where() {
-          return this
-        },
-        limit(limitCount: number) {
-          const rows = getRowsForTable(schema, adminUsers, this.currentTable)
-          return Promise.resolve(rows.slice(0, limitCount))
-        },
-        then(resolve: (value: unknown[]) => unknown, reject?: (reason: unknown) => unknown) {
-          const rows = getRowsForTable(schema, adminUsers, this.currentTable)
-          return Promise.resolve(rows).then(resolve, reject)
-        },
-      }
-      return query
+    async execute(query: SQL) {
+      const table = /FROM public\.(\w+)/i.exec(compileSql(query).sql)?.[1]
+      if (!table)
+        throw new Error('Unexpected query')
+      return { rows: getRowsForTable(adminUsers, table) }
     },
   } as any
 }
 
 function getRowsForTable(
-  schema: typeof backendSchema | typeof pluginSchema,
   adminUsers: { id: string, email: string, email_preferences?: Record<string, boolean> }[],
   table: any,
 ): any[] {
-  if (table === schema.orgs)
+  if (table === 'orgs')
     return [{ management_email: '', email_preferences: { security_updates: true } }]
-  if (table === schema.org_users)
+  if (table === 'org_users')
     return adminUsers.map(user => ({ user_id: user.id }))
-  if (table === schema.role_bindings)
+  if (table === 'role_bindings')
     return adminUsers.map(user => ({ principal_id: user.id, expires_at: null }))
-  if (table === schema.group_members)
+  if (table === 'group_members')
     return []
-  if (table === schema.users) {
+  if (table === 'users') {
     return adminUsers.map(user => ({
       id: user.id,
       email: user.email,
@@ -129,7 +108,7 @@ describe('security_updates org recipient selection', () => {
   })
 
   it('backend getEligibleOrgMemberEmails keeps only explicit opt-ins', async () => {
-    const drizzle = createDrizzleStub(backendSchema, [
+    const pgSession = createPgStub([
       { id: 'u1', email: 'opted-in@example.com', email_preferences: { security_updates: true } },
       { id: 'u2', email: 'default-off@example.com', email_preferences: {} },
     ])
@@ -137,13 +116,13 @@ describe('security_updates org recipient selection', () => {
       createContext(),
       'org-123',
       'security_updates',
-      drizzle,
+      pgSession,
     )
     expect(emails).toEqual(['opted-in@example.com'])
   })
 
   it('plugin_runtime getEligibleOrgMemberEmails keeps only explicit opt-ins', async () => {
-    const drizzle = createDrizzleStub(pluginSchema, [
+    const pgSession = createPgStub([
       { id: 'u1', email: 'opted-in@example.com', email_preferences: { security_updates: true } },
       { id: 'u2', email: 'default-off@example.com', email_preferences: {} },
     ])
@@ -151,13 +130,13 @@ describe('security_updates org recipient selection', () => {
       createContext(),
       'org-123',
       'security_updates',
-      drizzle,
+      pgSession,
     )
     expect(emails).toEqual(['opted-in@example.com'])
   })
 
   it('plugin_runtime sendEmailToOrgMembers queues only opted-in admins', async () => {
-    const drizzle = createDrizzleStub(pluginSchema, [
+    const pgSession = createPgStub([
       { id: 'u1', email: 'opted-in@example.com', email_preferences: { security_updates: true } },
       { id: 'u2', email: 'default-off@example.com', email_preferences: {} },
     ])
@@ -167,7 +146,7 @@ describe('security_updates org recipient selection', () => {
       'security_updates',
       { org_id: 'org-123' },
       'org-123',
-      drizzle,
+      pgSession,
     )
     expect(sent).toBe(1)
     expect(trackBentoEventMock).toHaveBeenCalledTimes(1)
@@ -175,7 +154,7 @@ describe('security_updates org recipient selection', () => {
   })
 
   it('backend sendEmailToOrgMembers queues only opted-in admins', async () => {
-    const drizzle = createDrizzleStub(backendSchema, [
+    const pgSession = createPgStub([
       { id: 'u1', email: 'opted-in@example.com', email_preferences: { security_updates: true } },
       { id: 'u2', email: 'default-off@example.com', email_preferences: {} },
     ])
@@ -185,7 +164,7 @@ describe('security_updates org recipient selection', () => {
       'security_updates',
       { org_id: 'org-123' },
       'org-123',
-      drizzle,
+      pgSession,
     )
     expect(sent).toBe(1)
     expect(trackBentoEventMock).toHaveBeenCalledTimes(1)

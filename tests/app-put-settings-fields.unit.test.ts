@@ -74,7 +74,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: vi.fn(async (_c: unknown, principal: unknown, run: (client: unknown, drizzle: unknown) => Promise<unknown>) => run(createRlsClientMock(principal), {})),
+    withRlsContext: vi.fn(async (_c: unknown, principal: unknown, run: (client: unknown, pgSession: unknown) => Promise<unknown>) => run(createRlsClientMock(principal), {})),
   }
 })
 

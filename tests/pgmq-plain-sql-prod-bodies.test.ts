@@ -1,8 +1,9 @@
+import { runSqlScript } from '../scripts/run-sql-script.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it } from 'vitest'
 import { POSTGRES_URL } from './test-utils.ts'
 
@@ -42,10 +43,10 @@ async function withProdLikePgmq<T>(run: (client: Client) => Promise<T>) {
   try {
     await admin.query(`CREATE DATABASE ${database}`)
     await client.connect()
-    await client.query('CREATE SCHEMA pgmq; CREATE EXTENSION pgmq WITH SCHEMA pgmq;')
-    await client.query(PROD_OLD_FUNCTIONS_SQL)
+    await runSqlScript(client, 'CREATE SCHEMA pgmq; CREATE EXTENSION pgmq WITH SCHEMA pgmq;')
+    await runSqlScript(client, PROD_OLD_FUNCTIONS_SQL)
     // A queue with messages, its tables taken out of the extension like on prod.
-    await client.query(`
+    await runSqlScript(client, `
       SELECT pgmq.create('prod_queue');
       SELECT pgmq.send('prod_queue', '{"n":1}'::jsonb);
       SELECT pgmq.send('prod_queue', '{"n":2}'::jsonb);
@@ -81,7 +82,7 @@ describe('pgmq plain SQL migration on prod pgmq bodies', () => {
       )
       expect(Object.fromEntries(rows.map(row => [row.sig, row.src_md5]))).toEqual(PROD_PROSRC_MD5)
 
-      await client.query(MIGRATION_WITHOUT_REPLACEMENTS)
+      await runSqlScript(client, MIGRATION_WITHOUT_REPLACEMENTS)
       await expect(client.query(`SELECT pgmq.create('after_drop')`)).rejects.toThrow('extension "pgmq" does not exist')
     })
   }, 120_000)
@@ -92,7 +93,7 @@ describe('pgmq plain SQL migration on prod pgmq bodies', () => {
       const partitionedErrorBefore = await client.query(`SELECT pgmq.create_partitioned('part_queue')`)
         .then(() => null, (error: Error) => error.message)
 
-      await client.query(MIGRATION_SQL)
+      await runSqlScript(client, MIGRATION_SQL)
 
       expect(await scalar<number>(client, `SELECT count(*)::int FROM pg_catalog.pg_extension WHERE extname = 'pgmq'`)).toBe(0)
       expect(await scalar<number>(client, 'SELECT count(*)::int FROM pgmq.meta')).toBe(metaRowsBefore)

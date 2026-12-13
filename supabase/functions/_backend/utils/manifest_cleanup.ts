@@ -1,6 +1,6 @@
 import type { ReyloRows } from '../reylo.generated.ts'
-import type { getDrizzleClient } from './pg.ts'
-import { sql } from 'drizzle-orm'
+import type { getPgExecutor } from './pg.ts'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 
 /**
  * Finalizes a deleted version's manifest bookkeeping in one transaction.
@@ -10,7 +10,7 @@ import { sql } from 'drizzle-orm'
  * version has version_files (otherwise it is the only reference GC sees).
  * The version lock is shared with manifest persistence, never with R2 I/O.
  */
-export async function deleteVersionManifestBatch(database: ReturnType<typeof getDrizzleClient>, versionId: number) {
+export async function deleteVersionManifestBatch(database: ReturnType<typeof getPgExecutor>, versionId: number) {
   return database.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL statement_timeout = '15s'`)
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)

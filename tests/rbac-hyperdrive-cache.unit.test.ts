@@ -1,6 +1,6 @@
 /** Permission reads must remain eligible for Hyperdrive's bounded query cache. */
-import type { SQL } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }))
@@ -12,7 +12,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(async () => undefined),
-  getDrizzleClient: vi.fn(() => ({ execute: executeMock })),
+  getPgExecutor: vi.fn(() => ({ execute: executeMock })),
   getPgClient: vi.fn(async () => ({})),
 }))
 
@@ -27,7 +27,7 @@ function context(auth: unknown) {
 }
 
 function executedSql(): string {
-  return new PgDialect().sqlToQuery(executeMock.mock.calls[0][0] as SQL).sql
+  return compileSql(executeMock.mock.calls[0][0] as SQL).sql
 }
 
 describe('permission checks preserve Hyperdrive query caching', () => {

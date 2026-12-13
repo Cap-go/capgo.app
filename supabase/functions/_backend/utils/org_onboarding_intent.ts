@@ -1,10 +1,10 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-import { eq } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { isBentoConfigured, syncBentoSubscriberTags } from './bento.ts'
 import { cloudlog } from './logging.ts'
 import { getOrgAdminMemberEmailsForTags } from './org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
-import * as schema from './postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { getEnv, trimTrailingSlashes } from './utils.ts'
 
 export const ORG_ONBOARDING_INTENTS = ['unknown', 'ota', 'builder', 'both', 'exploring', 'publish'] as const
@@ -75,15 +75,16 @@ export function buildOnboardingIntentBentoEventData(
 
 async function lookupUserEmail(
   c: Context,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   userId: string,
 ): Promise<string | null> {
   try {
-    const users = await drizzle
-      .select({ email: schema.users.email })
-      .from(schema.users)
-      .where(eq(schema.users.id, userId))
-      .limit(1)
+    const users = await pgSession.execute<ReyloRows['lookupUserEmail.users']>(sql`
+      SELECT users.email
+      FROM public.users
+      WHERE users.id = ${userId}
+      LIMIT 1
+    `).then(result => result.rows)
 
     return users[0]?.email ?? null
   }
@@ -131,10 +132,10 @@ export async function syncOrgOnboardingIntentForOrg(
 ) {
   const intent = parseOrgOnboardingIntent(org.onboarding)
   const pgClient = await getPgClient(c, true)
-  const drizzleClient = getDrizzleClient(pgClient)
+  const pgDb = getPgExecutor(pgClient)
 
   try {
-    const { emails: adminEmails } = await getOrgAdminMemberEmailsForTags(c, org.id, drizzleClient)
+    const { emails: adminEmails } = await getOrgAdminMemberEmailsForTags(c, org.id, pgDb)
     const emailSet = new Set(adminEmails.map(email => email.trim().toLowerCase()))
 
     if (org.management_email) {
@@ -144,7 +145,7 @@ export async function syncOrgOnboardingIntentForOrg(
     }
 
     if (org.created_by) {
-      const creatorEmail = await lookupUserEmail(c, drizzleClient, org.created_by)
+      const creatorEmail = await lookupUserEmail(c, pgDb, org.created_by)
       if (creatorEmail)
         emailSet.add(creatorEmail.trim().toLowerCase())
     }

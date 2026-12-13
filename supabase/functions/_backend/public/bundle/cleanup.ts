@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -103,7 +104,7 @@ async function fetchVersionsAndLinks(c: Context<MiddlewareKeyVariables>, apikey:
 
     const linked = new Set<number>()
     try {
-      const channels = await queryJson<{ version: number | null, rollout_version: number | null }>(client, `SELECT version, rollout_version FROM public.channels
+      const channels = await queryJson<ReyloRows['json.fetchVersionsAndLinks.channels']>(client, `SELECT version, rollout_version FROM public.channels
         WHERE app_id = $1`, [appId])
       for (const channel of channels) {
         if (typeof channel.version === 'number')

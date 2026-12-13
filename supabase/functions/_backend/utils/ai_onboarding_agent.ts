@@ -1,10 +1,10 @@
 import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { getAppOnboardingLoginSource } from './app_onboarding_login.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { trackPosthogEvent } from './posthog.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -47,7 +47,7 @@ export async function markAiOnboardingAgentConnected(
     // setups started before that field existed keep accepting any prompt key.
     // A marker equal to this transaction's now() was written by this UPDATE, so RETURNING
     // tells which markers are new without a second query.
-    const result = await getDrizzleClient(pool, { logger: false }).execute<ReyloRows['markAiOnboardingAgentConnected']>(sql`
+    const result = await getPgExecutor(pool, { logger: false }).execute<ReyloRows['markAiOnboardingAgentConnected']>(sql`
       UPDATE public.users
       SET onboarding = onboarding
         || jsonb_build_object('ai_agent_connected_at', coalesce(onboarding -> 'ai_agent_connected_at', to_jsonb(now())))

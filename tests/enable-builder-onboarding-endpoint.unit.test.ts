@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../supabase/functions/_backend/public/app/index.ts'
 
@@ -11,10 +11,10 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
   transaction: vi.fn(),
   getPool: vi.fn(),
-  getDrizzle: vi.fn(),
+  getPgSession: vi.fn(),
   close: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({ ...await original<object>(), getPgClient: mocks.getPool, getDrizzleClient: mocks.getDrizzle, closeClient: mocks.close }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({ ...await original<object>(), getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', async original => ({ ...await original<object>(), checkPermission: mocks.permission, checkPermissionPg: mocks.lockedPermission }))
 vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (original) => {
   const actual = await original<typeof import('../supabase/functions/_backend/utils/hono_middleware.ts')>()
@@ -32,7 +32,7 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (origin
 const appId = 'com.test.builder.activation'
 const tx = { execute: mocks.execute }
 const pool = {}
-const dialect = new PgDialect()
+
 let row: { app_id: string, owner_org: string, onboarding: any, need_onboarding: boolean } | null
 let writes: Array<{ sql: string, params: unknown[] }>
 let order: string[]
@@ -52,7 +52,7 @@ beforeEach(() => {
     return true
   })
   mocks.getPool.mockReturnValue(pool)
-  mocks.getDrizzle.mockReturnValue({ transaction: mocks.transaction })
+  mocks.getPgSession.mockReturnValue({ transaction: mocks.transaction })
   mocks.transaction.mockImplementation(async (callback: (client: unknown) => Promise<unknown>) => {
     order.push('begin')
     const result = await callback(tx)
@@ -60,7 +60,7 @@ beforeEach(() => {
     return result
   })
   mocks.execute.mockImplementation(async (statement) => {
-    const query = dialect.sqlToQuery(statement)
+    const query = compileSql(statement)
     if (query.sql.includes('lock_rbac_orgs'))
       order.push('org-lock')
     if (query.sql.includes('FOR UPDATE'))
@@ -151,7 +151,7 @@ describe.each(['builder', 'ota'])('%s activation endpoint', (path) => {
     const execute = mocks.execute.getMockImplementation()!
     let scopeReads = 0
     mocks.execute.mockImplementation((statement) => {
-      const query = dialect.sqlToQuery(statement)
+      const query = compileSql(statement)
       if (query.sql.includes('SELECT owner_org FROM public.apps')) {
         scopeReads++
         if (repeated || scopeReads === 1)

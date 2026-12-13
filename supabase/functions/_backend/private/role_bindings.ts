@@ -3,14 +3,13 @@ import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { sValidator } from '@hono/standard-validator'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { getErrorCode } from '../utils/errors.ts'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import {
@@ -43,14 +42,14 @@ interface RoleBindingBody {
 
 type ValidationResult<T> = { ok: true, data: T } | { ok: false, status: number, error: string }
 type RouteValidationResult<T> = { ok: true, data: T } | { ok: false, response: Response }
-type RoleBindingRecord = typeof schema.role_bindings.$inferSelect
-type RoleRecord = typeof schema.roles.$inferSelect
+type RoleBindingRecord = ReyloRows['loadManagedBinding.binding']
+type RoleRecord = ReyloRows['resolveRoleByName.role']
 const INVALID_APIKEY_ACCESS_ERROR = 'Invalid API key or access'
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
-type DrizzleExecutor = Pick<DrizzleClient, 'execute'>
+type PgSession = ReturnType<typeof getPgExecutor>
+type QueryExecutor = Pick<PgSession, 'execute'>
 
 export async function lockRbacOrgs(
-  drizzle: DrizzleExecutor,
+  pgSession: QueryExecutor,
   orgIds: Array<string | null | undefined>,
 ): Promise<void> {
   const sortedOrgIds = [...new Set(orgIds.filter((orgId): orgId is string => Boolean(orgId)))].sort((left, right) => left.localeCompare(right))
@@ -61,10 +60,10 @@ export async function lockRbacOrgs(
     const secondOrgId = sortedOrgIds[index + 1]
 
     if (secondOrgId) {
-      await drizzle.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid, ${secondOrgId}::uuid)`)
+      await pgSession.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid, ${secondOrgId}::uuid)`)
     }
     else {
-      await drizzle.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid)`)
+      await pgSession.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid)`)
     }
   }
 }
@@ -132,7 +131,7 @@ function validateScope(scopeType: RoleBindingBody['scope_type'], appId?: string 
 }
 
 async function validateScopedAppOwnership(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   scopeType: RoleBindingBody['scope_type'],
   orgId: string,
   appId?: string | null,
@@ -146,19 +145,13 @@ async function validateScopedAppOwnership(
     return { ok: true, data: { channelRbacId: null, publicAppId: null, legacyChannelId: null } }
   }
 
-  const [app] = await drizzle
-    .select({
-      id: schema.apps.id,
-      publicAppId: schema.apps.app_id,
-    })
-    .from(schema.apps)
-    .where(
-      and(
-        eq(schema.apps.id, appId!),
-        eq(schema.apps.owner_org, orgId),
-      ),
-    )
-    .limit(1)
+  const [app] = await pgSession.execute<ReyloRows['validateScopedAppOwnership.app']>(sql`
+    SELECT apps.id,
+           apps.app_id AS "publicAppId"
+    FROM public.apps
+    WHERE (apps.id = ${appId!} AND apps.owner_org = ${orgId})
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (!app) {
     return { ok: false, status: 404, error: 'App not found in this org' }
@@ -171,22 +164,13 @@ async function validateScopedAppOwnership(
 
     const legacyChannelRowId = getLegacyChannelRowId(channelId)
     const normalizedChannelId = typeof channelId === 'string' ? channelId.trim() : `${channelId}`
-    const [channel] = await drizzle
-      .select({
-        rbacId: schema.channels.rbac_id,
-        legacyId: schema.channels.id,
-      })
-      .from(schema.channels)
-      .where(
-        and(
-          legacyChannelRowId !== null
-            ? eq(schema.channels.id, legacyChannelRowId)
-            : eq(schema.channels.rbac_id, normalizedChannelId),
-          eq(schema.channels.app_id, app.publicAppId),
-          eq(schema.channels.owner_org, orgId),
-        ),
-      )
-      .limit(1)
+    const [channel] = await pgSession.execute<ReyloRows['validateScopedAppOwnership.channel']>(sql`
+      SELECT channels.rbac_id AS "rbacId",
+             channels.id AS "legacyId"
+      FROM public.channels
+      WHERE (${legacyChannelRowId !== null ? sql`channels.id = ${legacyChannelRowId}` : sql`channels.rbac_id = ${normalizedChannelId}`} AND channels.app_id = ${app.publicAppId} AND channels.owner_org = ${orgId})
+      LIMIT 1
+    `).then(result => result.rows)
 
     if (!channel) {
       return { ok: false, status: 404, error: 'Channel not found in this app/org' }
@@ -197,7 +181,7 @@ async function validateScopedAppOwnership(
       data: {
         channelRbacId: channel.rbacId,
         publicAppId: app.publicAppId,
-        legacyChannelId: channel.legacyId,
+        legacyChannelId: Number(channel.legacyId),
       },
     }
   }
@@ -220,42 +204,28 @@ export function validateRoleScope(roleScopeType: string, bindingScopeType: strin
 }
 
 async function validateUserPrincipalAccess(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
-  const targetRbacAccess = await drizzle
-    .select({ id: schema.role_bindings.id })
-    .from(schema.role_bindings)
-    .innerJoin(schema.roles, and(
-      eq(schema.role_bindings.role_id, schema.roles.id),
-      eq(schema.role_bindings.scope_type, schema.roles.scope_type),
-    ))
-    .where(
-      and(
-        eq(schema.role_bindings.principal_type, 'user'),
-        eq(schema.role_bindings.principal_id, principalId),
-        eq(schema.role_bindings.org_id, orgId),
-        sql`(${schema.role_bindings.expires_at} IS NULL OR ${schema.role_bindings.expires_at} > now())`,
-      ),
-    )
-    .limit(1)
+  const targetRbacAccess = await pgSession.execute<ReyloRows['validateUserPrincipalAccess.targetRbacAccess']>(sql`
+    SELECT role_bindings.id
+    FROM public.role_bindings
+    INNER JOIN public.roles ON (role_bindings.role_id = roles.id AND role_bindings.scope_type = roles.scope_type)
+    WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${principalId} AND role_bindings.org_id = ${orgId} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (targetRbacAccess.length) {
     return { ok: true, data: null }
   }
 
-  const pendingInvite = await drizzle
-    .select({ id: schema.org_users.id })
-    .from(schema.org_users)
-    .where(
-      and(
-        eq(schema.org_users.user_id, principalId),
-        eq(schema.org_users.org_id, orgId),
-        eq(schema.org_users.is_invite, true),
-      ),
-    )
-    .limit(1)
+  const pendingInvite = await pgSession.execute<ReyloRows['validateUserPrincipalAccess.pendingInvite']>(sql`
+    SELECT org_users.id
+    FROM public.org_users
+    WHERE (org_users.user_id = ${principalId} AND org_users.org_id = ${orgId} AND org_users.is_invite = true)
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (pendingInvite.length) {
     return { ok: false, status: 400, error: 'User has not accepted the org invitation yet' }
@@ -265,20 +235,16 @@ async function validateUserPrincipalAccess(
 }
 
 async function validateGroupPrincipalAccess(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
-  const [group] = await drizzle
-    .select()
-    .from(schema.groups)
-    .where(
-      and(
-        eq(schema.groups.id, principalId),
-        eq(schema.groups.org_id, orgId),
-      ),
-    )
-    .limit(1)
+  const [group] = await pgSession.execute<ReyloRows['validateGroupPrincipalAccess.group']>(sql`
+    SELECT id, org_id, name, description, is_system, created_by, created_at
+    FROM public.groups
+    WHERE (groups.id = ${principalId} AND groups.org_id = ${orgId})
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (!group) {
     return { ok: false, status: 400, error: 'Group not found in this org' }
@@ -288,17 +254,16 @@ async function validateGroupPrincipalAccess(
 }
 
 async function validateApiKeyPrincipalAccess(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
-  const [apiKey] = await drizzle
-    .select({
-      user_id: schema.apikeys.user_id,
-    })
-    .from(schema.apikeys)
-    .where(eq(schema.apikeys.rbac_id, principalId))
-    .limit(1)
+  const [apiKey] = await pgSession.execute<ReyloRows['validateApiKeyPrincipalAccess.apiKey']>(sql`
+    SELECT apikeys.user_id
+    FROM public.apikeys
+    WHERE apikeys.rbac_id = ${principalId}
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (!apiKey) {
     cloudlogErr({
@@ -309,34 +274,23 @@ async function validateApiKeyPrincipalAccess(
     return { ok: false, status: 400, error: INVALID_APIKEY_ACCESS_ERROR }
   }
 
-  const [ownerRbacAccess] = await drizzle
-    .select({ id: schema.role_bindings.id })
-    .from(schema.role_bindings)
-    .where(
-      and(
-        eq(schema.role_bindings.principal_type, 'user'),
-        eq(schema.role_bindings.principal_id, apiKey.user_id),
-        eq(schema.role_bindings.org_id, orgId),
-        sql`(${schema.role_bindings.expires_at} IS NULL OR ${schema.role_bindings.expires_at} > now())`,
-      ),
-    )
-    .limit(1)
+  const [ownerRbacAccess] = await pgSession.execute<ReyloRows['validateApiKeyPrincipalAccess.ownerRbacAccess']>(sql`
+    SELECT role_bindings.id
+    FROM public.role_bindings
+    WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${apiKey.user_id} AND role_bindings.org_id = ${orgId} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (ownerRbacAccess) {
     return { ok: true, data: null }
   }
 
-  const [pendingInvite] = await drizzle
-    .select({ id: schema.org_users.id })
-    .from(schema.org_users)
-    .where(
-      and(
-        eq(schema.org_users.user_id, apiKey.user_id),
-        eq(schema.org_users.org_id, orgId),
-        eq(schema.org_users.is_invite, true),
-      ),
-    )
-    .limit(1)
+  const [pendingInvite] = await pgSession.execute<ReyloRows['validateApiKeyPrincipalAccess.pendingInvite']>(sql`
+    SELECT org_users.id
+    FROM public.org_users
+    WHERE (org_users.user_id = ${apiKey.user_id} AND org_users.org_id = ${orgId} AND org_users.is_invite = true)
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (pendingInvite) {
     cloudlogErr({
@@ -358,55 +312,57 @@ async function validateApiKeyPrincipalAccess(
 }
 
 export async function validatePrincipalAccess(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   principalType: RoleBindingBody['principal_type'],
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
   if (principalType === 'user') {
-    return validateUserPrincipalAccess(drizzle, principalId, orgId)
+    return validateUserPrincipalAccess(pgSession, principalId, orgId)
   }
 
   if (principalType === 'group') {
-    return validateGroupPrincipalAccess(drizzle, principalId, orgId)
+    return validateGroupPrincipalAccess(pgSession, principalId, orgId)
   }
 
   if (principalType === 'apikey') {
-    return validateApiKeyPrincipalAccess(drizzle, principalId, orgId)
+    return validateApiKeyPrincipalAccess(pgSession, principalId, orgId)
   }
 
   return { ok: true, data: null }
 }
 
 async function loadRoleBindingLockOrgId(
-  drizzle: DrizzleClient,
+  pgSession: PgSession,
   bindingId: string,
 ): Promise<string | null> {
-  const [binding] = await drizzle
-    .select({ orgId: schema.role_bindings.org_id })
-    .from(schema.role_bindings)
-    .where(eq(schema.role_bindings.id, bindingId))
-    .limit(1)
+  const [binding] = await pgSession.execute<ReyloRows['loadRoleBindingLockOrgId.binding']>(sql`
+    SELECT role_bindings.org_id AS "orgId"
+    FROM public.role_bindings
+    WHERE role_bindings.id = ${bindingId}
+    LIMIT 1
+  `).then(result => result.rows)
 
   return binding?.orgId ?? null
 }
 
 async function loadManagedBinding(
   c: Context<MiddlewareKeyVariables>,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   bindingId: string,
 ): Promise<RouteValidationResult<RoleBindingRecord>> {
-  const [binding] = await drizzle
-    .select()
-    .from(schema.role_bindings)
-    .where(eq(schema.role_bindings.id, bindingId))
-    .limit(1)
+  const [binding] = await pgSession.execute<ReyloRows['loadManagedBinding.binding']>(sql`
+    SELECT id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id
+    FROM public.role_bindings
+    WHERE role_bindings.id = ${bindingId}
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (!binding) {
     return { ok: false, response: c.json({ error: 'Role binding not found' }, 404) }
   }
 
-  if (!(await canManageRoleBindingScope(c, drizzle, binding))) {
+  if (!(await canManageRoleBindingScope(c, pgSession, binding))) {
     return { ok: false, response: c.json({ error: 'Forbidden - Admin rights required' }, 403) }
   }
 
@@ -415,7 +371,7 @@ async function loadManagedBinding(
 
 async function canManageRoleBindingScope(
   c: Context<MiddlewareKeyVariables>,
-  drizzle: DrizzleClient,
+  pgSession: PgSession,
   binding: Pick<RoleBindingRecord, 'scope_type' | 'org_id' | 'app_id'>,
 ): Promise<boolean> {
   const auth = c.get('auth')
@@ -424,7 +380,7 @@ async function canManageRoleBindingScope(
   }
 
   const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
-  if (binding.org_id && await checkPermissionPg(c, 'org.update_user_roles', { orgId: binding.org_id }, drizzle, auth.userId, apikeyString)) {
+  if (binding.org_id && await checkPermissionPg(c, 'org.update_user_roles', { orgId: binding.org_id }, pgSession, auth.userId, apikeyString)) {
     return true
   }
 
@@ -432,38 +388,33 @@ async function canManageRoleBindingScope(
     return false
   }
 
-  const [app] = await drizzle
-    .select({
-      publicAppId: schema.apps.app_id,
-      ownerOrg: schema.apps.owner_org,
-    })
-    .from(schema.apps)
-    .where(
-      and(
-        eq(schema.apps.id, binding.app_id),
-        binding.org_id ? eq(schema.apps.owner_org, binding.org_id) : sql`true`,
-      ),
-    )
-    .limit(1)
+  const [app] = await pgSession.execute<ReyloRows['canManageRoleBindingScope.app']>(sql`
+    SELECT apps.app_id AS "publicAppId",
+           apps.owner_org AS "ownerOrg"
+    FROM public.apps
+    WHERE (apps.id = ${binding.app_id} AND ${binding.org_id ? sql`apps.owner_org = ${binding.org_id}` : sql`true`})
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (!app) {
     return false
   }
 
-  return await checkPermissionPg(c, 'app.update_user_roles', { appId: app.publicAppId }, drizzle, auth.userId, apikeyString)
+  return await checkPermissionPg(c, 'app.update_user_roles', { appId: app.publicAppId }, pgSession, auth.userId, apikeyString)
 }
 
 async function loadAssignableRoleForBinding(
   c: Context<MiddlewareKeyVariables>,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   binding: RoleBindingRecord,
   roleName: string,
 ): Promise<RouteValidationResult<RoleRecord>> {
-  const [role] = await drizzle
-    .select()
-    .from(schema.roles)
-    .where(eq(schema.roles.name, roleName))
-    .limit(1)
+  const [role] = await pgSession.execute<ReyloRows['loadAssignableRoleForBinding.role']>(sql`
+    SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
+    FROM public.roles
+    WHERE roles.name = ${roleName}
+    LIMIT 1
+  `).then(result => result.rows)
 
   if (!role) {
     return { ok: false, response: c.json({ error: 'Role not found' }, 404) }
@@ -474,7 +425,7 @@ async function loadAssignableRoleForBinding(
   }
 
   const principalValidation = binding.org_id
-    ? await validatePrincipalAccess(drizzle, binding.principal_type as RoleBindingBody['principal_type'], binding.principal_id, binding.org_id)
+    ? await validatePrincipalAccess(pgSession, binding.principal_type as RoleBindingBody['principal_type'], binding.principal_id, binding.org_id)
     : { ok: true as const, data: null }
   if (!principalValidation.ok) {
     return { ok: false, response: c.json({ error: principalValidation.error }, principalValidation.status as ContentfulStatusCode) }
@@ -489,33 +440,24 @@ async function loadAssignableRoleForBinding(
 }
 
 export async function getCallerMaxPriorityRank(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   authType: 'apikey' | 'jwt',
   principalId: string,
   orgId: string,
 ): Promise<number> {
   if (authType === 'apikey') {
-    const result = await drizzle
-      .select({ max_rank: sql<number>`MAX(${schema.roles.priority_rank})` })
-      .from(schema.role_bindings)
-      .innerJoin(schema.roles, and(
-        eq(schema.role_bindings.role_id, schema.roles.id),
-        eq(schema.role_bindings.scope_type, schema.roles.scope_type),
-      ))
-      .where(
-        and(
-          eq(schema.role_bindings.principal_type, 'apikey'),
-          eq(schema.role_bindings.principal_id, principalId),
-          eq(schema.role_bindings.org_id, orgId),
-          sql`(${schema.role_bindings.expires_at} IS NULL OR ${schema.role_bindings.expires_at} > now())`,
-        ),
-      )
-      .limit(1)
+    const result = await pgSession.execute<ReyloRows['getCallerMaxPriorityRank.result']>(sql`
+      SELECT MAX(roles.priority_rank) AS "max_rank"
+      FROM public.role_bindings
+      INNER JOIN public.roles ON (role_bindings.role_id = roles.id AND role_bindings.scope_type = roles.scope_type)
+      WHERE (role_bindings.principal_type = 'apikey' AND role_bindings.principal_id = ${principalId} AND role_bindings.org_id = ${orgId} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
+      LIMIT 1
+    `).then(result => result.rows)
 
     return result[0]?.max_rank ?? 0
   }
 
-  const result = await drizzle.execute<ReyloRows['getCallerMaxPriorityRank']>(
+  const result = await pgSession.execute<ReyloRows['getCallerMaxPriorityRank']>(
     sql`
       WITH active_caller_bindings AS (
         SELECT role_bindings.role_id, role_bindings.scope_type
@@ -572,7 +514,7 @@ export interface CreateBindingParams {
 
 export type CreateBindingResult = {
   ok: true
-  data: typeof schema.role_bindings.$inferSelect
+  data: ReyloRows['loadManagedBinding.binding']
 } | {
   ok: false
   status: number
@@ -609,39 +551,41 @@ export function createRoleBindingBatchCache(): RoleBindingBatchCache {
  * Load every role named by a binding set with one query into the batch cache.
  */
 export async function prefetchRolesForBindings(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   cache: RoleBindingBatchCache,
   roleNames: string[],
 ): Promise<void> {
   const missing = [...new Set(roleNames)].filter(name => !cache.roles.has(name))
   if (missing.length === 0)
     return
-  const rows = await drizzle
-    .select()
-    .from(schema.roles)
-    .where(inArray(schema.roles.name, missing))
+  const rows = await pgSession.execute<ReyloRows['prefetchRolesForBindings.rows']>(sql`
+    SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
+    FROM public.roles
+    WHERE roles.name = ANY(${missing})
+  `).then(result => result.rows)
   for (const name of missing)
     cache.roles.set(name, rows.find(row => row.name === name) ?? null)
 }
 
 async function resolveRoleByName(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   roleName: string,
   cache?: RoleBindingBatchCache,
 ): Promise<RoleRecord | null> {
   if (cache?.roles.has(roleName))
     return cache.roles.get(roleName) ?? null
-  const [role] = await drizzle
-    .select()
-    .from(schema.roles)
-    .where(eq(schema.roles.name, roleName))
-    .limit(1)
+  const [role] = await pgSession.execute<ReyloRows['resolveRoleByName.role']>(sql`
+    SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
+    FROM public.roles
+    WHERE roles.name = ${roleName}
+    LIMIT 1
+  `).then(result => result.rows)
   cache?.roles.set(roleName, role ?? null)
   return role ?? null
 }
 
 export async function createRoleBindingForPrincipal(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   params: CreateBindingParams,
   grantedBy: string,
   authType: 'jwt' | 'apikey',
@@ -660,13 +604,13 @@ export async function createRoleBindingForPrincipal(
   } = params
 
   if (!options?.skipOrgLock) {
-    await lockRbacOrgs(drizzle, [org_id])
+    await lockRbacOrgs(pgSession, [org_id])
   }
 
   const batchCache = options?.batchCache
 
   // 1. Resolve role by name
-  const role = await resolveRoleByName(drizzle, role_name, batchCache)
+  const role = await resolveRoleByName(pgSession, role_name, batchCache)
 
   if (!role) {
     return { ok: false, status: 404, error: 'Role not found' }
@@ -688,7 +632,7 @@ export async function createRoleBindingForPrincipal(
   const rankKey = `${authType}|${callerPrincipalId}|${org_id}`
   let callerMaxRank = rankCacheable ? batchCache.callerMaxRank.get(rankKey) : undefined
   if (callerMaxRank === undefined) {
-    callerMaxRank = await getCallerMaxPriorityRank(drizzle, authType, callerPrincipalId, org_id)
+    callerMaxRank = await getCallerMaxPriorityRank(pgSession, authType, callerPrincipalId, org_id)
     if (rankCacheable)
       batchCache.callerMaxRank.set(rankKey, callerMaxRank)
   }
@@ -703,7 +647,7 @@ export async function createRoleBindingForPrincipal(
   }
 
   // 5. App/channel ownership check; also normalises channel_id -> rbac_id
-  const scopedAppValidation = await validateScopedAppOwnership(drizzle, scope_type, org_id, app_id, channel_id)
+  const scopedAppValidation = await validateScopedAppOwnership(pgSession, scope_type, org_id, app_id, channel_id)
   if (!scopedAppValidation.ok) {
     return { ok: false, status: scopedAppValidation.status, error: scopedAppValidation.error }
   }
@@ -713,7 +657,7 @@ export async function createRoleBindingForPrincipal(
   // 5b. API-key bindings: caller must already hold every permission the role grants
   if (principal_type === 'apikey' && authType === 'jwt') {
     const holdsAllPermissions = await callerHoldsAllRolePermissions(
-      drizzle,
+      pgSession,
       callerPrincipalId,
       role.id,
       {
@@ -729,40 +673,30 @@ export async function createRoleBindingForPrincipal(
 
   // 6. Principal existence & org-membership check
   if (!options?.skipPrincipalValidation) {
-    const principalValidation = await validatePrincipalAccess(drizzle, principal_type, principal_id, org_id)
+    const principalValidation = await validatePrincipalAccess(pgSession, principal_type, principal_id, org_id)
     if (!principalValidation.ok) {
       return { ok: false, status: principalValidation.status, error: principalValidation.error }
     }
   }
 
   // 7. Create the binding
-  const [binding] = await drizzle
-    .insert(schema.role_bindings)
-    .values({
-      principal_type,
-      principal_id,
-      role_id: role.id,
-      scope_type,
-      org_id,
-      app_id: app_id || null,
-      channel_id: normalizedChannelId,
-      granted_by: grantedBy,
-      reason: reason || null,
-      is_direct: true,
-    })
-    .returning()
+  const [binding] = await pgSession.execute<ReyloRows['createRoleBindingForPrincipal.binding']>(sql`
+    INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, reason, is_direct)
+    VALUES (${principal_type}, ${principal_id}, ${role.id}, ${scope_type}, ${org_id}, ${app_id || null}, ${normalizedChannelId}, ${grantedBy}, ${reason || null}, true)
+    RETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id
+  `).then(result => result.rows)
 
   return { ok: true, data: binding }
 }
 
 export async function updateRoleBindingRole(
-  drizzle: DrizzleExecutor,
+  pgSession: QueryExecutor,
   bindingId: string,
   binding: RoleBindingRecord,
   roleId: string,
   callerMaxRank: number,
 ): Promise<RoleBindingRecord | null> {
-  const updateResult = await drizzle.execute<RoleBindingRecord>(sql`
+  const updateResult = await pgSession.execute<RoleBindingRecord>(sql`
     UPDATE public.role_bindings AS rb
     SET role_id = ${roleId}::uuid
     FROM public.roles AS bound_role
@@ -806,7 +740,7 @@ export function isLastSuperAdminDemotionError(error: unknown): boolean {
 }
 
 async function deleteChannelPermissionOverridesForBinding(
-  tx: Parameters<Parameters<ReturnType<typeof getDrizzleClient>['transaction']>[0]>[0],
+  tx: Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0],
   binding: RoleBindingRecord,
 ) {
   if (binding.scope_type === 'app' && binding.app_id) {
@@ -894,20 +828,19 @@ async function deleteChannelPermissionOverridesForBinding(
 }
 
 async function loadRoleBindingApp(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   appId: string,
 ): Promise<{
   publicAppId: string
   ownerOrg: string
 } | null> {
-  const [appRow] = await drizzle
-    .select({
-      publicAppId: schema.apps.app_id,
-      ownerOrg: schema.apps.owner_org,
-    })
-    .from(schema.apps)
-    .where(eq(schema.apps.id, appId))
-    .limit(1)
+  const [appRow] = await pgSession.execute<ReyloRows['loadRoleBindingApp.appRow']>(sql`
+    SELECT apps.app_id AS "publicAppId",
+           apps.owner_org AS "ownerOrg"
+    FROM public.apps
+    WHERE apps.id = ${appId}
+    LIMIT 1
+  `).then(result => result.rows)
 
   return appRow ?? null
 }
@@ -919,9 +852,9 @@ app.get('/app/:app_id/channel', requireAuthAndGuardLimitedKeys, sValidator('para
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
-    const appRow = await loadRoleBindingApp(drizzle, appId)
+    const appRow = await loadRoleBindingApp(pgSession, appId)
     if (!appRow) {
       return c.json({ error: 'App not found' }, 404)
     }
@@ -930,47 +863,36 @@ app.get('/app/:app_id/channel', requireAuthAndGuardLimitedKeys, sValidator('para
       return c.json({ error: 'Forbidden' }, 403)
     }
 
-    const bindings = await drizzle
-      .select({
-        id: schema.role_bindings.id,
-        principal_type: schema.role_bindings.principal_type,
-        principal_id: schema.role_bindings.principal_id,
-        role_id: schema.role_bindings.role_id,
-        role_name: schema.roles.name,
-        role_description: schema.roles.description,
-        scope_type: schema.role_bindings.scope_type,
-        org_id: schema.role_bindings.org_id,
-        app_id: schema.role_bindings.app_id,
-        channel_id: schema.role_bindings.channel_id,
-        granted_at: schema.role_bindings.granted_at,
-        granted_by: schema.role_bindings.granted_by,
-        expires_at: schema.role_bindings.expires_at,
-        reason: schema.role_bindings.reason,
-        is_direct: schema.role_bindings.is_direct,
-        principal_name: sql<string>`
+    const bindings = await pgSession.execute<ReyloRows['role_bindings.bindings']>(sql`
+      SELECT role_bindings.id,
+             role_bindings.principal_type,
+             role_bindings.principal_id,
+             role_bindings.role_id,
+             roles.name AS "role_name",
+             roles.description AS "role_description",
+             role_bindings.scope_type,
+             role_bindings.org_id,
+             role_bindings.app_id,
+             role_bindings.channel_id,
+             role_bindings.granted_at,
+             role_bindings.granted_by,
+             role_bindings.expires_at,
+             role_bindings.reason,
+             role_bindings.is_direct,
+
           CASE
-            WHEN ${schema.role_bindings.principal_type} = 'user' THEN ${schema.users.email}
-            WHEN ${schema.role_bindings.principal_type} = 'group' THEN ${schema.groups.name}
-            ELSE ${schema.role_bindings.principal_id}::text
+            WHEN role_bindings.principal_type = 'user' THEN users.email
+            WHEN role_bindings.principal_type = 'group' THEN groups.name
+            ELSE role_bindings.principal_id::text
           END
-        `,
-      })
-      .from(schema.role_bindings)
-      .innerJoin(schema.roles, eq(schema.role_bindings.role_id, schema.roles.id))
-      .leftJoin(schema.users, and(
-        eq(schema.role_bindings.principal_type, 'user'),
-        eq(schema.role_bindings.principal_id, schema.users.id),
-      ))
-      .leftJoin(schema.groups, and(
-        eq(schema.role_bindings.principal_type, 'group'),
-        eq(schema.role_bindings.principal_id, schema.groups.id),
-      ))
-      .where(and(
-        eq(schema.role_bindings.scope_type, 'channel'),
-        eq(schema.role_bindings.app_id, appId),
-        eq(schema.role_bindings.org_id, appRow.ownerOrg),
-      ))
-      .orderBy(schema.role_bindings.granted_at)
+         AS "principal_name"
+      FROM public.role_bindings
+      INNER JOIN public.roles ON role_bindings.role_id = roles.id
+      LEFT JOIN public.users ON (role_bindings.principal_type = 'user' AND role_bindings.principal_id = users.id)
+      LEFT JOIN public.groups ON (role_bindings.principal_type = 'group' AND role_bindings.principal_id = groups.id)
+      WHERE (role_bindings.scope_type = 'channel' AND role_bindings.app_id = ${appId} AND role_bindings.org_id = ${appRow.ownerOrg})
+      ORDER BY role_bindings.granted_at
+    `).then(result => result.rows)
 
     cloudlog({
       requestId: c.get('requestId'),
@@ -1005,9 +927,9 @@ app.get('/app/:app_id/principals', requireAuthAndGuardLimitedKeys, sValidator('p
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
-    const appRow = await loadRoleBindingApp(drizzle, appId)
+    const appRow = await loadRoleBindingApp(pgSession, appId)
     if (!appRow) {
       return c.json({ error: 'App not found' }, 404)
     }
@@ -1085,35 +1007,34 @@ app.get('/:org_id', requireAuthAndGuardLimitedKeys, sValidator('param', orgIdPar
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     if (!(await checkPermission(c, 'org.read_members', { orgId }))) {
       return c.json({ error: 'Forbidden' }, 403)
     }
 
     // Retrieve all role bindings for the org with associated info
-    const bindings = await drizzle
-      .select({
-        id: schema.role_bindings.id,
-        principal_type: schema.role_bindings.principal_type,
-        principal_id: schema.role_bindings.principal_id,
-        role_id: schema.role_bindings.role_id,
-        role_name: schema.roles.name,
-        role_description: schema.roles.description,
-        scope_type: schema.role_bindings.scope_type,
-        org_id: schema.role_bindings.org_id,
-        app_id: schema.role_bindings.app_id,
-        channel_id: schema.role_bindings.channel_id,
-        granted_at: schema.role_bindings.granted_at,
-        granted_by: schema.role_bindings.granted_by,
-        expires_at: schema.role_bindings.expires_at,
-        reason: schema.role_bindings.reason,
-        is_direct: schema.role_bindings.is_direct,
-      })
-      .from(schema.role_bindings)
-      .innerJoin(schema.roles, eq(schema.role_bindings.role_id, schema.roles.id))
-      .where(eq(schema.role_bindings.org_id, orgId))
-      .orderBy(schema.role_bindings.granted_at)
+    const bindings = await pgSession.execute<ReyloRows['role_bindings.bindings2']>(sql`
+      SELECT role_bindings.id,
+             role_bindings.principal_type,
+             role_bindings.principal_id,
+             role_bindings.role_id,
+             roles.name AS "role_name",
+             roles.description AS "role_description",
+             role_bindings.scope_type,
+             role_bindings.org_id,
+             role_bindings.app_id,
+             role_bindings.channel_id,
+             role_bindings.granted_at,
+             role_bindings.granted_by,
+             role_bindings.expires_at,
+             role_bindings.reason,
+             role_bindings.is_direct
+      FROM public.role_bindings
+      INNER JOIN public.roles ON role_bindings.role_id = roles.id
+      WHERE role_bindings.org_id = ${orgId}
+      ORDER BY role_bindings.granted_at
+    `).then(result => result.rows)
 
     cloudlog({
       requestId: c.get('requestId'),
@@ -1164,12 +1085,12 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
-    const result = await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as DrizzleClient
-      await lockRbacOrgs(txDrizzle, [org_id])
+    const pgSession = getPgExecutor(pgClient)
+    const result = await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as PgSession
+      await lockRbacOrgs(txPgSession, [org_id])
 
-      if (!(await canManageRoleBindingScope(c, txDrizzle, {
+      if (!(await canManageRoleBindingScope(c, txPgSession, {
         scope_type,
         org_id,
         app_id: app_id || null,
@@ -1177,7 +1098,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         return { ok: false as const, status: 403, error: 'Forbidden - Admin rights required' }
       }
 
-      return createRoleBindingForPrincipal(txDrizzle, {
+      return createRoleBindingForPrincipal(txPgSession, {
         principal_type,
         principal_id,
         role_name,
@@ -1265,34 +1186,34 @@ app.patch(
     let pgClient
     try {
       pgClient = await getPgClient(c)
-      const drizzle = getDrizzleClient(pgClient)
-      const lockOrgId = await loadRoleBindingLockOrgId(drizzle, bindingId)
+      const pgSession = getPgExecutor(pgClient)
+      const lockOrgId = await loadRoleBindingLockOrgId(pgSession, bindingId)
       if (!lockOrgId) {
         return c.json({ error: 'Role binding not found' }, 404)
       }
 
-      const result = await drizzle.transaction(async (tx) => {
-        const txDrizzle = tx as unknown as DrizzleClient
-        await lockRbacOrgs(txDrizzle, [lockOrgId])
+      const result = await pgSession.transaction(async (tx) => {
+        const txPgSession = tx as unknown as PgSession
+        await lockRbacOrgs(txPgSession, [lockOrgId])
 
-        const bindingResult = await loadManagedBinding(c, txDrizzle, bindingId)
+        const bindingResult = await loadManagedBinding(c, txPgSession, bindingId)
         if (!bindingResult.ok) {
           return bindingResult
         }
         const binding = bindingResult.data
 
-        const roleResult = await loadAssignableRoleForBinding(c, txDrizzle, binding, roleName)
+        const roleResult = await loadAssignableRoleForBinding(c, txPgSession, binding, roleName)
         if (!roleResult.ok) {
           return roleResult
         }
         const role = roleResult.data
 
-        const callerMaxRank = await getCallerMaxPriorityRank(txDrizzle, 'jwt', auth.userId, binding.org_id!)
+        const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id!)
         if (role.priority_rank > callerMaxRank) {
           return { ok: false as const, response: c.json({ error: 'Cannot assign a role with higher privileges than your own' }, 403) }
         }
 
-        const updated = await updateRoleBindingRole(txDrizzle, bindingId, binding, role.id, callerMaxRank)
+        const updated = await updateRoleBindingRole(txPgSession, bindingId, binding, role.id, callerMaxRank)
         if (!updated) {
           return { ok: false as const, response: c.json({ error: 'Cannot modify a binding for a role with higher privileges than your own' }, 403) }
         }
@@ -1350,55 +1271,46 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, sValidator('param'
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
-    const lockOrgId = await loadRoleBindingLockOrgId(drizzle, bindingId)
+    const pgSession = getPgExecutor(pgClient)
+    const lockOrgId = await loadRoleBindingLockOrgId(pgSession, bindingId)
     if (!lockOrgId) {
       return c.json({ error: 'Role binding not found' }, 404)
     }
 
-    const result = await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as DrizzleClient
-      await lockRbacOrgs(txDrizzle, [lockOrgId])
+    const result = await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as PgSession
+      await lockRbacOrgs(txPgSession, [lockOrgId])
 
-      const bindingResult = await loadManagedBinding(c, txDrizzle, bindingId)
+      const bindingResult = await loadManagedBinding(c, txPgSession, bindingId)
       if (!bindingResult.ok) {
         return bindingResult
       }
       const binding = bindingResult.data
 
-      const callerMaxRank = await getCallerMaxPriorityRank(txDrizzle, 'jwt', auth.userId, binding.org_id!)
-      const [targetRole] = await txDrizzle
-        .select({ priority_rank: schema.roles.priority_rank })
-        .from(schema.roles)
-        .where(eq(schema.roles.id, binding.role_id!))
-        .limit(1)
+      const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id!)
+      const [targetRole] = await txPgSession.execute<ReyloRows['role_bindings.targetRole']>(sql`
+        SELECT roles.priority_rank
+        FROM public.roles
+        WHERE roles.id = ${binding.role_id!}
+        LIMIT 1
+      `).then(result => result.rows)
 
       if (targetRole && targetRole.priority_rank > callerMaxRank) {
         return { ok: false as const, response: c.json({ error: 'Cannot delete a binding for a role with higher privileges than your own' }, 403) }
       }
 
       await deleteChannelPermissionOverridesForBinding(tx, binding)
-      await tx
-        .delete(schema.role_bindings)
-        .where(eq(schema.role_bindings.id, bindingId))
+      await tx.execute(sql`
+        DELETE FROM public.role_bindings
+        WHERE role_bindings.id = ${bindingId}
+      `)
 
       if (binding.principal_type === 'user' && binding.scope_type === 'org' && binding.org_id) {
-        await tx
-          .update(schema.org_users)
-          .set({
-            rbac_role_name: null,
-            is_invite: false,
-            updated_at: sql`now()`,
-          })
-          .where(
-            and(
-              eq(schema.org_users.user_id, binding.principal_id),
-              eq(schema.org_users.org_id, binding.org_id),
-              sql`${schema.org_users.app_id} IS NULL`,
-              sql`${schema.org_users.channel_id} IS NULL`,
-              eq(schema.org_users.is_invite, false),
-            ),
-          )
+        await tx.execute(sql`
+          UPDATE public.org_users
+          SET rbac_role_name = null, is_invite = false, updated_at = now()
+          WHERE (org_users.user_id = ${binding.principal_id} AND org_users.org_id = ${binding.org_id} AND org_users.app_id IS NULL AND org_users.channel_id IS NULL AND org_users.is_invite = false)
+        `)
       }
 
       return { ok: true as const, data: binding }

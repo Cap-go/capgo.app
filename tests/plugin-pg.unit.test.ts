@@ -395,12 +395,12 @@ describe('plugin PostgreSQL error logging', () => {
 describe('plugin getAppByIdPg', () => {
   it('rethrows database errors instead of reporting a missing app', async () => {
     const failure = new Error('Connection terminated unexpectedly')
-    const drizzle = { select: () => ({ from: () => ({ where: () => ({ limit: () => Promise.reject(failure) }) }) }) } as any
+    const pgSession = { execute: async () => { throw failure } } as any
     let thrown: unknown
     const app = new Hono()
     app.get('/', async (c) => {
       try {
-        await getAppByIdPg(c, 'com.demo.app', drizzle, ['mau'])
+        await getAppByIdPg(c, 'com.demo.app', pgSession, ['mau'])
       }
       catch (error) {
         thrown = error
@@ -415,7 +415,7 @@ describe('plugin getAppByIdPg', () => {
 })
 
 // Any query builder chain that rejects when awaited.
-function failingDrizzle(failure: Error): any {
+function failingPgSession(failure: Error): any {
   const chain: any = new Proxy(() => chain, {
     get: (_target, property) => property === 'then'
       ? (onFulfilled?: (value: unknown) => unknown, onRejected?: (error: unknown) => unknown) => Promise.reject(failure).then(onFulfilled, onRejected)
@@ -434,7 +434,7 @@ describe('plugin getAppOwnerPostgres', () => {
     ['57014', 'canceling statement due to statement timeout'],
   ])('rethrows %s instead of reporting a missing app', async (code, message) => {
     const failure = Object.assign(new Error(message), { code })
-    await expect(getAppOwnerPostgres(createContext(), 'com.demo.app', failingDrizzle(failure), ['mau'])).rejects.toBe(failure)
+    await expect(getAppOwnerPostgres(createContext(), 'com.demo.app', failingPgSession(failure), ['mau'])).rejects.toBe(failure)
   })
 })
 
@@ -448,7 +448,7 @@ function recoveryConflict() {
 describe('replica recovery conflict retry', () => {
   const c = { get: () => 'request-id' } as any
 
-  it.concurrent('detects the conflict through the drizzle cause chain', () => {
+  it.concurrent('detects the conflict through the pgSession cause chain', () => {
     expect(isRecoveryConflictError(recoveryConflict())).toBe(true)
     expect(isRecoveryConflictError(Object.assign(new Error('could not serialize access'), { code: '40001' }))).toBe(false)
     expect(isRecoveryConflictError(new Error('boom'))).toBe(false)

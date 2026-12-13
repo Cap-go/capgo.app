@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -8,7 +9,7 @@ import { buildChannelInsertOrExistingSql, ChannelAlreadyExistsError, resolveChan
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
 import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import type { PgClient } from '../../utils/pg.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { queryJson, queryJsonOne, setRequestApikeyHeader } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { updateOrCreateChannel } from '../../utils/supabase.ts'
@@ -165,7 +166,7 @@ function resolveVersion(c: Context, pg: PgClient, appID: string, version: string
     : findVersion(c, pg, appID, version, ownerOrg)
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 const channelInsertColumns = [
   'owner_org',
@@ -301,12 +302,12 @@ async function createAndPromoteChannelInTransaction(
     transactionStarted = true
     await setRequestApikeyHeader(dbClient, effectiveApikey)
 
-    const drizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+    const pgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
     const canCreateChannel = await checkPermissionPg(
       c,
       'app.create_channel',
       { appId: channel.app_id },
-      drizzle,
+      pgSession,
       apikey.user_id,
       effectiveApikey,
     )
@@ -424,7 +425,7 @@ async function upsertChannel(
   apikey: Database['public']['Tables']['apikeys']['Row'],
   knownChannel?: ExistingChannel,
 ): Promise<Response> {
-  const existingChannel = knownChannel ?? await queryJson<ExistingChannel>(
+  const existingChannel = knownChannel ?? await queryJson<ReyloRows['json.upsertChannel.existingChannel']>(
     pg,
     'SELECT id, version, rollout_version, public, paused_at FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
     [body.app_id, body.channel],
@@ -465,7 +466,7 @@ async function upsertChannel(
   if (isPublicizing && !(await checkPermission(c, 'app.update_settings', { appId: body.app_id }))) {
     throw simpleError('cannot_access_app', 'Making a channel public (the default channel) requires the app.update_settings permission on this app', { app_id: body.app_id, channel: body.channel, required_permission: 'app.update_settings' })
   }
-  const org = await queryJsonOne<{ owner_org: string }>(pg, 'SELECT owner_org FROM public.apps WHERE app_id = $1', [body.app_id]).catch(() => null)
+  const org = await queryJsonOne<ReyloRows['json.upsertChannel.org']>(pg, 'SELECT owner_org FROM public.apps WHERE app_id = $1', [body.app_id]).catch(() => null)
   if (!org) {
     throw simpleError('invalid_app_id', 'You can\'t access this app', { app_id: body.app_id })
   }

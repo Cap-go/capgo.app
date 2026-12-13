@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { z } from 'zod'
@@ -27,7 +28,7 @@ app.get('/:orgId', async (c) => {
   const orgId = await authorize(c)
   const pool = await getPgClient(c)
   try {
-    const { rows } = await pool.query<{ provider_id: string | null }>('SELECT provider_id FROM public.org_custom_domains WHERE org_id = $1', [orgId])
+    const { rows } = await pool.query<ReyloRows['private_custom_domains']>('SELECT provider_id FROM public.org_custom_domains WHERE org_id = $1', [orgId])
     if (!rows[0])
       return c.json({ domain: null })
     if (!rows[0].provider_id)
@@ -55,12 +56,12 @@ app.post('/:orgId', async (c) => {
     const result = await withPgTransaction(pool, async (client) => {
       // Serialize create/delete for this org without scanning other tenants.
       await client.query('SELECT id FROM public.orgs WHERE id = $1 FOR UPDATE', [orgId])
-      const existing = await client.query('SELECT org_id FROM public.org_custom_domains WHERE org_id = $1', [orgId])
+      const existing = await client.query<ReyloRows['private_custom_domains.existing']>('SELECT org_id FROM public.org_custom_domains WHERE org_id = $1', [orgId])
       if (existing.rows.length)
         quickError(409, 'custom_domain_exists', 'Remove the existing domain before adding another.')
       // Reserve the unique hostname before calling Cloudflare to prevent tenant races.
       // Availability is public DNS information; report only a conflict, never the owning org.
-      const reserved = await client.query('INSERT INTO public.org_custom_domains (org_id, hostname) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING org_id', [orgId, parsed.data])
+      const reserved = await client.query<ReyloRows['private_custom_domains.reserved']>('INSERT INTO public.org_custom_domains (org_id, hostname) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING org_id', [orgId, parsed.data])
       if (!reserved.rows.length)
         quickError(409, 'custom_domain_exists', 'This hostname is unavailable.')
       const host = await cloudflareCustomHostname(c, 'POST', '', parsed.data)

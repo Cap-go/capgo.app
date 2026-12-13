@@ -1,4 +1,3 @@
-import type { Logger } from 'drizzle-orm/logger'
 import { cloudlog } from './logging.ts'
 
 const SENSITIVE_SQL_RE = /\bfind_apikey_by_value\b|\bget_user_id\s*\(|\brbac_check_permission_direct\b|\brbac_check_permissions\b/i
@@ -16,9 +15,9 @@ function formatParams(params: unknown[]): string {
 }
 
 /**
- * Drizzle query logger: redact bind parameters for API key lookup SQL.
+ * PostgreSQL query logger: redact bind parameters for API key lookup SQL.
  */
-export class CapgoDrizzleQueryLogger implements Logger {
+export class CapgoPgQueryLogger {
   logQuery(query: string, params: unknown[]) {
     const paramsSuffix = SENSITIVE_SQL_RE.test(query)
       ? ' -- params: [redacted]'

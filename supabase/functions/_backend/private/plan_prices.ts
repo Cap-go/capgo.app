@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PriceTier } from '../utils/country_price_tier.ts'
@@ -79,7 +80,7 @@ interface PlanPriceRow {
 // The plan catalog is readable by anyone through RLS; signed-in requests read it as the user.
 async function listPlans(c: Context, authorization: string | null): Promise<PlanPriceRow[]> {
   try {
-    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => queryJson<PlanPriceRow>(
+    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => queryJson<ReyloRows['json.listPlans']>(
       client,
       'SELECT stripe_id, price_m_id, price_y_id, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans',
     ))
@@ -202,7 +203,7 @@ app.get('/', middlewareAuth, async (c) => {
   // RLS: only members of the org can read its billing currency.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
+    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<ReyloRows['json.private_plan_prices']>(
       client,
       'SELECT customer_id FROM public.orgs WHERE id = $1',
       [orgId],

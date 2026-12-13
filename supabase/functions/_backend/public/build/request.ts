@@ -1,3 +1,4 @@
+import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { BuildPlatform } from '../../utils/build_credentials_validation.ts'
 import type { Database, Json } from '../../utils/supabase.types.ts'
@@ -336,7 +337,7 @@ export async function getBuildOwnerOrg(c: Context, principal: RlsPrincipal, appI
   let app: { owner_org: string } | null = null
   let appError: unknown = null
   try {
-    const rows = await withRlsContext(c, principal, async client => (await client.query<{ owner_org: string }>(
+    const rows = await withRlsContext(c, principal, async client => (await client.query<ReyloRows['getBuildOwnerOrg']>(
       'SELECT owner_org FROM public.apps WHERE app_id = $1',
       [appId],
     )).rows)
@@ -359,7 +360,7 @@ export async function ensureBuildTimePlanAllowed(c: Context, principal: RlsPrinc
   let buildTimeAllowed: boolean | null = null
   let buildTimePlanError: unknown = null
   try {
-    buildTimeAllowed = await withRlsContext(c, principal, async client => (await client.query<{ allowed: boolean | null }>(
+    buildTimeAllowed = await withRlsContext(c, principal, async client => (await client.query<ReyloRows['ensureBuildTimePlanAllowed']>(
       `SELECT public.is_allowed_action_org_action(orgid => $1, actions => $2::public.action_type[], appid => $3) AS allowed`,
       [orgId, ['build_time'], appId],
     )).rows[0]?.allowed ?? null)

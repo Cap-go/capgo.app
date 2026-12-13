@@ -9,7 +9,7 @@ const {
   closeClientMock,
   cloudlogErrMock,
   cloudlogMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
   releasePgClientMock,
   sendDiscordAlert500Mock,
@@ -22,7 +22,7 @@ const {
   closeClientMock: vi.fn(),
   cloudlogErrMock: vi.fn(),
   cloudlogMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
   releasePgClientMock: vi.fn(),
   sendDiscordAlert500Mock: vi.fn(),
@@ -68,7 +68,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
   releasePgClient: releasePgClientMock,
 }))
@@ -129,7 +129,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
     const execute3 = vi.fn().mockResolvedValueOnce({
       rows: [{ app_id: 'com.example.legacy', plugin_version: '5.9.5' }],
     })
-    getDrizzleClientMock
+    getPgExecutorMock
       .mockReturnValueOnce({ execute: execute1 })
       .mockReturnValueOnce({ execute: execute2 })
       .mockReturnValueOnce({ execute: execute3 })
@@ -170,7 +170,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
     const execute3 = vi.fn().mockResolvedValueOnce({
       rows: [{ app_id: 'com.example.legacy', plugin_version: '6.10.0' }],
     })
-    getDrizzleClientMock
+    getPgExecutorMock
       .mockReturnValueOnce({ execute: execute1 })
       .mockReturnValueOnce({ execute: execute2 })
       .mockReturnValueOnce({ execute: execute3 })
@@ -201,7 +201,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
       .mockResolvedValueOnce(pg1)
       .mockResolvedValueOnce(pg2)
 
-    getDrizzleClientMock
+    getPgExecutorMock
       .mockReturnValueOnce({ execute: vi.fn().mockRejectedValueOnce(transientError) })
       .mockReturnValueOnce({ execute: vi.fn().mockRejectedValueOnce(transientError) })
 
@@ -222,7 +222,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
   it('preserves quiet 503 HTTPException from checkPermissionsBatch without converting it into an alert', async () => {
     const { quickError } = await import('../supabase/functions/_backend/utils/hono.ts')
     getPgClientMock.mockResolvedValueOnce({ id: 'pg-1' })
-    getDrizzleClientMock.mockReturnValueOnce({
+    getPgExecutorMock.mockReturnValueOnce({
       execute: vi.fn().mockResolvedValueOnce({
         rows: [{ app_id: 'com.example.legacy', name: 'Legacy App', channel_id: 1, channel_name: 'production' }],
       }),
@@ -255,7 +255,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
   it('alerts with preserved cause on non-transient database errors without retrying', async () => {
     const sqlError = Object.assign(new Error('permission denied for table devices'), { code: '42501' })
     getPgClientMock.mockResolvedValueOnce({ id: 'pg-1' })
-    getDrizzleClientMock.mockReturnValueOnce({
+    getPgExecutorMock.mockReturnValueOnce({
       execute: vi.fn().mockRejectedValueOnce(sqlError),
     })
 
@@ -285,7 +285,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
       .mockResolvedValueOnce(pg1)
       .mockResolvedValueOnce(pg2)
 
-    getDrizzleClientMock
+    getPgExecutorMock
       .mockReturnValueOnce({
         execute: vi.fn().mockResolvedValueOnce({
           rows: [{ app_id: 'com.example.legacy', name: 'Legacy App', channel_id: 1, channel_name: 'production' }],
@@ -316,7 +316,7 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
 
   it('short-circuits when an org has no self-set channels', async () => {
     getPgClientMock.mockResolvedValueOnce({ id: 'pg-1' })
-    getDrizzleClientMock.mockReturnValueOnce({
+    getPgExecutorMock.mockReturnValueOnce({
       execute: vi.fn().mockResolvedValueOnce({ rows: [] }),
     })
 
