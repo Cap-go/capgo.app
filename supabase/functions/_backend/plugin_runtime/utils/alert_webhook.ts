@@ -327,8 +327,10 @@ export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgent
       'Content-Type': 'application/json',
     }
     const secret = getEnv(c, 'ALERT_AGENT_WEBHOOK_SECRET').trim()
-    if (secret)
+    if (secret) {
       headers['X-Capgo-Alert-Signature'] = await signAlertPayload(serialized, secret)
+      headers.Authorization = `Bearer ${secret}`
+    }
 
     const response = await fetch(agentWebhookUrl, {
       method: 'POST',
