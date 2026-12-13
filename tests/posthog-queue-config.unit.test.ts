@@ -3,32 +3,31 @@ import type { Bindings } from '../supabase/functions/_backend/utils/cloudflare.t
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { processApiQueueBatch } from '../cloudflare_workers/api/queue.ts'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 
 const { native, posthog } = vi.hoisted(() => ({ native: vi.fn(), posthog: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/nativeNotificationSender.ts', () => ({ processNativeNotificationQueueBatch: native }))
 vi.mock('../supabase/functions/_backend/utils/posthog_queue.ts', () => ({ processPostHogQueueBatch: posthog }))
 afterEach(() => vi.clearAllMocks())
 
-const config = parseJsonc(readFileSync(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url), 'utf8')) as any
 const commands = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts
 
 describe('queue configuration and strict dispatch', () => {
-  it.each(['alpha', 'preprod', 'prod', 'local'])('configures a dedicated PostHog main and DLQ in %s', (environment) => {
-    const queues = config.env[environment].queues
+  it.each(['alpha', 'preprod', 'prod', 'local'])('configures a dedicated PostHog main and DLQ in %s', async (environment) => {
+    const { queues } = await readWorkerConfig('api', environment)
     const main = `capgo-posthog-events-${environment}`
-    expect(queues.producers.filter((binding: { binding: string }) => binding.binding.startsWith('POSTHOG_'))).toEqual([
+    expect(queues?.producers?.filter(binding => binding.binding.startsWith('POSTHOG_'))).toEqual([
       { binding: 'POSTHOG_QUEUE', queue: main },
       { binding: 'POSTHOG_DLQ', queue: `${main}-dlq` },
     ])
-    expect(queues.consumers.filter((consumer: { queue: string }) => consumer.queue.startsWith('capgo-posthog'))).toEqual([
+    expect(queues?.consumers?.filter(consumer => consumer.queue.startsWith('capgo-posthog'))).toEqual([
       { queue: main, max_batch_size: 10, max_batch_timeout: 5, max_concurrency: 2, max_retries: 5, dead_letter_queue: `${main}-dlq` },
     ])
-    expect(queues.consumers.every((consumer: { max_retries: number }) => consumer.max_retries <= 5)).toBe(true)
+    expect(queues?.consumers?.every(consumer => consumer.max_retries !== undefined && consumer.max_retries <= 5)).toBe(true)
   })
 
   it.each([['prod', 'prod'], ['preprod', 'preprod'], ['dev', 'alpha']])('enforces resource verification before %s deployment', (script, environment) => {
-    expect(commands[`deploy:cloudflare:api:${script}`]).toMatch(new RegExp(`^bun scripts/ensure-posthog-queues.ts ${environment} && bunx wrangler deploy`))
+    expect(commands[`deploy:cloudflare:api:${script}`]).toMatch(new RegExp(`^bun scripts/ensure-posthog-queues.ts ${environment} && bun scripts/cloudflare.ts deploy api ${environment}`))
   })
 
   it.each(['alpha', 'preprod', 'prod', 'local'])('routes only matching queue names in %s', async (environment) => {
