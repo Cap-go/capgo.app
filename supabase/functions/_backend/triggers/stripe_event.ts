@@ -3098,7 +3098,7 @@ async function trialEventSubscription(stripe: Stripe, event: Stripe.Event) {
 async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, event: Stripe.Event) {
   const stripe = getStripe(c, getWebhookBillingAccount(c))
   const subscription = await trialEventSubscription(stripe, event)
-  if (subscription && await reconcileOrphanTrial(c, stripe, subscription))
+  if (subscription && await reconcileOrphanTrial(c, stripe, subscription, getWebhookBillingAccount(c)))
     return c.json(BRES)
   return null
 }
@@ -3119,13 +3119,15 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
     return c.json(BRES)
   }
 
+  // The signed event and durable trial records can outlive both billing and org rows.
+  const orphanResponse = await handleOrphanTrialEvent(c, stripeEvent)
+  if (orphanResponse)
+    return orphanResponse
+
   const org = await getOrg(c, stripeData)
   const customer = await loadStripeCustomer(c, stripeData)
 
   await assertStripeBillingAccount(c, customer)
-  const orphanResponse = await handleOrphanTrialEvent(c, stripeEvent)
-  if (orphanResponse)
-    return orphanResponse
   if (stripeEvent.type === 'customer.subscription.deleted' && await completeCurrencyTransition(c, {
     customerId: stripeData.data.customer_id,
     currentSubscriptionId: customer.subscription_id,

@@ -310,6 +310,32 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(mocks.query.mock.calls.filter(([sql]) => sql.includes("SET status = 'succeeded'"))).toHaveLength(1)
   })
 
+  it.each([true, false])('checks the durable trial route after org deletion (matching account %s)', async (matches) => {
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const cancel = vi.fn(async () => ({}))
+    Object.assign(mocks.getStripe.getMockImplementation()!(), {
+      subscriptionSchedules: { list: async () => ({ data: [{ id: 'late', status: 'not_started', metadata }] }), cancel },
+    })
+    mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: {
+      id: 'in_late', customer: org.customer_id, billing_reason: 'subscription_create',
+      parent: { subscription_details: { subscription: 'sub_late', metadata } },
+    } }] })
+    const stored = matches ? account : account === 'us' ? 'ee' : 'us'
+    mocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes('billing_account = $3')) {
+        expect(params).toEqual(['lost', org.customer_id, account])
+        return { rows: params[2] === stored ? [{}] : [] }
+      }
+      return { rows: sql.includes('UPDATE public.trial_activation_receipts') ? [{}] : [] }
+    })
+    const response = await deliver(account, chargeEvent())
+    expect(response.status).toBe(matches ? 200 : 500)
+    expect(cancel).toHaveBeenCalledTimes(matches ? 1 : 0)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('UPDATE public.trial_activation_receipts'))).toBe(matches)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.orgs') || sql.includes('SELECT * FROM public.stripe_info'))).toBe(false)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])('checks trial commitment before charge failure recovery (committed %s)', async (committed) => {
     const cards = vi.fn(async () => ({ data: [] }))
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }

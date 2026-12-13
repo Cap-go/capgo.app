@@ -1274,6 +1274,8 @@ describe('sync pending trial plan schedule with trial end', () => {
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
     const deleted = vi.fn()
     adminRows.override = (sql) => {
+      if (sql.includes('billing_account = $3'))
+        return [{}]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: null, attempt_id: 'lost' }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))

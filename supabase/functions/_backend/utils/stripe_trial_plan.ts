@@ -1679,13 +1679,24 @@ async function reconcileAbandonedAttempt(c: Context, stripe: Stripe, customerId:
 }
 
 // Duplicate and deletion events can outlive the temporary recovery record.
-export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscription: Pick<Stripe.Subscription, 'metadata' | 'customer'>) {
+export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscription: Pick<Stripe.Subscription, 'metadata' | 'customer'>, webhookAccount?: BillingAccount) {
   const attempt = subscription.metadata?.trial_activation_id
   if (!attempt || !isTrialPlanSubscription(subscription))
     return false
   const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id
   if (await activationCommitted(c, customerId, attempt))
     return false
+  if (webhookAccount) {
+    const route = await adminQuery(c, client => client.query(
+      `SELECT 1 FROM public.trial_schedule_recovery
+       WHERE attempt_id = $1 AND customer_id = $2 AND billing_account = $3
+       UNION ALL SELECT 1 FROM public.trial_activation_receipts
+       WHERE attempt_id = $1 AND customer_id = $2 AND billing_account = $3 AND NOT committed`,
+      [attempt, customerId, webhookAccount],
+    ))
+    if (!route.rows.length)
+      throw new Error('Trial activation outcome unavailable for webhook account')
+  }
   const recovery = await readTrialRecovery(c, customerId)
   if (recovery?.attempt_id === attempt && !recovery.activation) {
     const result = await syncPendingTrialPlanScheduleWithTrialAt(c, stripe, customerId)
