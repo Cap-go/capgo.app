@@ -79,7 +79,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
 })
 
 // When set, answers the direct-Postgres reads (as the rows of each statement).
-const adminRows = vi.hoisted(() => ({ override: null as null | ((text: string, params?: unknown[]) => unknown[]) }))
+const adminRows = vi.hoisted(() => ({ transactions: [] as string[][], override: null as null | ((text: string, params?: unknown[]) => unknown[]) }))
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
@@ -90,7 +90,12 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
       if (!override)
         return original.withRlsContext(...args)
       const [, , run] = args
-      return run({ query: async (text: string, params?: unknown[]) => ({ rows: override(text, params) }) } as any, {} as any)
+      const statements: string[] = []
+      adminRows.transactions.push(statements)
+      return run({ query: async (text: string, params?: unknown[]) => {
+        statements.push(text.includes('pg_advisory_xact_lock') ? String(params?.[0]) : text)
+        return { rows: override(text, params) }
+      } } as any, {} as any)
     }) as typeof original.withRlsContext,
   }
 })
@@ -1658,6 +1663,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     const reqCtx = cardTrialContext()
     const { stripe, createSchedule } = cardTrialStripe('year')
     let attemptId: unknown
+    adminRows.transactions.length = 0
     let persistedTrialEnd: unknown
     adminRows.override = (text, params) => {
       if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
@@ -1687,6 +1693,9 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
     const result = await startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'year', { currency: 'usd', amount: 39600 })
+    const activationTx = adminRows.transactions.find(queries => queries.some(sql => sql.includes('WITH activated AS')))
+    expect(activationTx?.slice(0, 2)).toEqual(['trial_plan:cus_1', 'billing-profile:ee:cus_1'])
+    expect(activationTx?.some(sql => sql.includes('INSERT INTO public.trial_schedule_recovery'))).toBe(false)
     expect(persistedTrialEnd).toBe(result.trialEndsAt)
     expect(result.trialEndsAt).toMatch(/T00:00:00\.000Z$/)
     expect(createSchedule).toHaveBeenCalledWith(expect.objectContaining({

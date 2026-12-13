@@ -1164,7 +1164,7 @@ export async function startTrialWithCard(
   if (nextProductId !== productId)
     throw simpleError('invalid_trial_plan', 'This plan cannot start automatically when the trial ends')
 
-  const activate = async (assertHeld: () => Promise<void>) => {
+  const activate = async (assertHeld: () => Promise<void>, lockedClient: PgQueryClient) => {
     await assertHeld()
     if (await findLiveSubscription(ctx.stripe, ctx.customerId))
       throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
@@ -1256,7 +1256,7 @@ export async function startTrialWithCard(
     await assertHeld()
     // A lost COMMIT acknowledgement can mean the trial is already active.
     // Leave uncertain outcomes to locked reconciliation against stripe_info.
-    const updated = await adminQuery(c, client => client.query<{ customer_id: string }>(
+    const updated = await lockedClient.query<{ customer_id: string }>(
       `WITH activated AS (
        UPDATE public.stripe_info s
        SET product_id = $2, trial_at = $3, canceled_at = NULL, status = NULL, is_good_plan = true
@@ -1282,7 +1282,7 @@ export async function startTrialWithCard(
        FROM receipt WHERE r.customer_id = receipt.customer_id
        RETURNING r.customer_id`,
       [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at, JSON.stringify(activation), attemptId],
-    ))
+    )
     if (!updated.rows.length) {
       await ctx.stripe.subscriptionSchedules.cancel(schedule.id, {}, billingRequestOptions).catch((cancelError) => {
         cloudlogErr({ requestId: c.get('requestId'), message: 'trial card schedule rollback failed', orgId, customerId: ctx.customerId, scheduleId: schedule.id, error: cancelError })
@@ -1294,7 +1294,9 @@ export async function startTrialWithCard(
     return activation
   }
 
-  const activation = await withTrialPlanLock(c, ctx.customerId, () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate))
+  // The reservation commits independently, but the access write must use
+  // the transaction holding both locks so a connection loss rolls it back.
+  const activation = await withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, activate, { lockTrialPlan: true })
   try {
     await finalizeTrial(c, ctx.stripe, ctx.customerId, activation)
   }
