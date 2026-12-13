@@ -1194,19 +1194,24 @@ describe('sync pending trial plan schedule with trial end', () => {
     const { stripe } = fakeStripe([{ id: 'late', metadata, status: 'released', released_subscription: 'sub_old' }])
     const cancel = vi.fn(async () => ({}))
     const voidInvoice = vi.fn()
+    let processing = true
     const list = vi.fn(async () => ({ data: [
       { id: 'prior', created: 99, status: 'open' },
       { id: 'boundary', created: 100, status: 'open' },
       { id: 'late', created: 101, status: 'open' },
       { id: 'same_second', created: 100, status: 'open', lines: { data: [{ period: { start: 101 } }] } },
-      ...[99, 100, 101].map(paid_at => ({
+      ...[99, 100, 101].map(paid_at => processing && paid_at === 101 ? { id: 'paid_101', created: 98, status: 'open' } : ({
         id: `paid_${paid_at}`, created: 98, status: 'paid', status_transitions: { paid_at }, amount_paid: 1400, currency: 'eur',
       })),
     ] }))
     Object.assign(stripe, {
       subscriptions: { retrieve: async () => ({ metadata, status: 'active' }), cancel },
       invoices: { list, voidInvoice },
-      invoicePayments: { list: vi.fn(async () => ({ data: [{ amount_paid: 1400, payment: { payment_intent: 'pi_late' } }] })) },
+      invoicePayments: { list: vi.fn(async ({ invoice, status }: { invoice: string, status?: string }) => ({
+        data: status === 'paid'
+          ? [{ amount_paid: 1400, payment: { payment_intent: 'pi_late' } }]
+          : [{ status: 'open', payment: { payment_intent: { status: invoice === 'paid_101' ? 'processing' : 'requires_payment_method' } } }],
+      })) },
       paymentIntents: { retrieve: async () => ({ latest_charge: { id: 'ch_late', amount: 1400, amount_refunded: 0, currency: 'eur' } }) },
       refunds: { list: async () => ({ data: [] }), create: vi.fn(async () => ({ status: 'succeeded' })) },
     })
@@ -1223,6 +1228,12 @@ describe('sync pending trial plan schedule with trial end', () => {
       }
       return []
     }
+    await expect(syncTrialPlanScheduleForCustomer(context, 'cus_1')).rejects.toThrow('awaiting settlement')
+    expect(acknowledged).toBe(false)
+    expect(stripe.refunds.create).not.toHaveBeenCalled()
+    processing = false
+    cancel.mockClear()
+    voidInvoice.mockClear()
     await syncTrialPlanScheduleForCustomer(context, 'cus_1')
     expect(stripeClientMock.lastAccount).toBe(account)
     expect(cancel).toHaveBeenCalledOnce()
@@ -1230,7 +1241,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(voidInvoice).toHaveBeenCalledTimes(2)
     expect(voidInvoice).toHaveBeenCalledWith('late', {}, expect.anything())
     expect(voidInvoice).toHaveBeenCalledWith('same_second', {}, expect.anything())
-    expect(stripe.invoicePayments.list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invoice: 'paid_101' }), expect.anything())
+    expect(stripe.invoicePayments.list).toHaveBeenCalledWith(expect.objectContaining({ invoice: 'paid_101', status: 'paid' }), expect.anything())
     expect(stripe.refunds.create).toHaveBeenCalledOnce()
     expect(effects.logError).toHaveBeenCalledWith(expect.objectContaining({
       billingAccount: account, invoiceId: 'paid_100', paidAt: 100, message: expect.stringContaining('manual reconciliation'),

@@ -438,6 +438,24 @@ function isPostDeletionInvoice(invoice: Stripe.Invoice, deletedAt: string, billi
   return false
 }
 
+// An earlier invoice may still settle after cancellation. A failed card
+// awaiting a new payment method does not by itself warrant another sweep.
+async function checkPendingSettlement(stripe: Stripe, invoice: Stripe.Invoice) {
+  const payments = await stripe.invoicePayments.list({
+    invoice: invoice.id, limit: 100, expand: ['data.payment.payment_intent'],
+  }, billingRequestOptions)
+  if (payments.has_more)
+    throw new Error('Trial payment history requires reconciliation')
+  for (const payment of payments.data) {
+    if (payment.status === 'canceled')
+      continue
+    const intent = payment.payment.payment_intent
+    const state = typeof intent === 'string' ? (await stripe.paymentIntents.retrieve(intent, {}, billingRequestOptions)).status : intent?.status
+    if (payment.status === 'paid' || !state || ['processing', 'requires_capture', 'succeeded'].includes(state))
+      throw new Error('Trial invoice payment awaiting settlement')
+  }
+}
+
 // Cancellation can cross the schedule start while Stripe is unavailable.
 // An active schedule owns its subscription, a released one no longer does.
 async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule, receipt?: { deleted_at: string | null, billing_account: BillingAccount }) {
@@ -466,6 +484,10 @@ async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.Subscriptio
   const deletedAt = receipt?.deleted_at
   const affected = deletedAt ? invoices.data.filter(invoice => isPostDeletionInvoice(invoice, deletedAt, receipt.billing_account)) : invoices.data
   await reconcileBatch(affected, invoice => reverseOrphanInvoice(stripe, invoice))
+  if (deletedAt) {
+    const earlier = invoices.data.filter(invoice => (invoice.status === 'open' || invoice.status === 'uncollectible') && !affected.includes(invoice))
+    await reconcileBatch(earlier, invoice => checkPendingSettlement(stripe, invoice))
+  }
 }
 
 export async function findPendingTrialPlanSchedule(stripe: Stripe, customerId: string) {
