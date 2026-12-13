@@ -1350,6 +1350,7 @@ async function editPhoto() {
             .from('images')
             .upload(iconPath, blob, {
               contentType: mimeType,
+              upsert: true,
             })
 
           if (error) {
@@ -1369,7 +1370,16 @@ async function editPhoto() {
           }
 
           if (appRef.value) {
-            appRef.value.icon_url = await createSignedImageUrl(iconPath)
+            const refreshIcon = () => createSignedImageUrl(iconPath, { forceRefresh: true }).catch(() => '')
+            let signedIconUrl = await refreshIcon()
+            if (!signedIconUrl)
+              signedIconUrl = await refreshIcon()
+            if (signedIconUrl) {
+              // Tokens issued in the same second can produce identical image URLs.
+              const preview = new URL(signedIconUrl)
+              preview.searchParams.set('v', String(Date.now()))
+              appRef.value.icon_url = preview.href
+            }
             isAppIconLoading.value = false
           }
 
