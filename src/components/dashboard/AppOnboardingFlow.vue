@@ -317,6 +317,7 @@ const hasEditedOrgName = ref(!!profileCompanyName.value)
 const estimatedUsersIndex = ref<number | null>(null)
 const isStoreImportOpen = ref(false)
 const appIdInput = ref<HTMLInputElement | null>(null)
+const conflictGuidance = ref<HTMLElement | null>(null)
 const isStoreIconImportOpen = ref(false)
 const isAppDetailsNavigationPending = computed(() => (
   isSubmitting.value || isImportingStore.value || isImportingStoreIcon.value || isConfirmingManualCliApp.value
@@ -1882,6 +1883,12 @@ function finishAppDetails() {
   else {
     void createAppAndHandOff()
   }
+}
+
+function retryAppAccess() {
+  // Keep focus before the next action even when Retry is replaced by the result.
+  conflictGuidance.value?.focus({ preventScroll: true })
+  retryLookup()
 }
 
 function returnToAppIdAfterConflict() {
@@ -3710,7 +3717,15 @@ defineExpose({
                     <output v-if="appIdFeedback" id="app-onboarding-app-id-feedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
                       {{ appIdFeedback }}
                     </output>
-                    <div v-if="conflictId && appIdFeedback" class="mt-2 space-y-2 text-sm text-slate-600 dark:text-slate-300" aria-live="polite">
+                    <div
+                      v-if="conflictId && appIdFeedback"
+                      ref="conflictGuidance"
+                      class="mt-2 space-y-2 text-sm text-slate-600 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-300"
+                      tabindex="-1"
+                      role="group"
+                      aria-labelledby="app-onboarding-app-id-feedback"
+                      aria-live="polite"
+                    >
                       <template v-if="accessibleApp">
                         <p class="break-words">
                           {{ t('app-id-conflict-owner', { organization: accessibleApp.organization }) }}
@@ -3731,9 +3746,13 @@ defineExpose({
                           {{ t('app-id-conflict-cooldown', { date: accessibleApp.availableAt.toLocaleString() }) }}
                         </p>
                       </template>
+                      <p v-else-if="lookupResult === 'pending'" class="flex items-center gap-2">
+                        <Spinner size="h-4 w-4" aria-hidden="true" />
+                        {{ t('app-id-conflict-checking') }}
+                      </p>
                       <template v-else-if="lookupResult === 'error'">
                         <p>{{ t('app-id-conflict-lookup-error') }}</p>
-                        <RefreshButton size="sm" :label="t('retry')" data-test="retry-app-access" @click="retryLookup" />
+                        <RefreshButton size="sm" :label="t('retry')" data-test="retry-app-access" @click="retryAppAccess" />
                       </template>
                       <p v-else-if="lookupResult === 'denied'">
                         {{ t('app-id-conflict-access') }}

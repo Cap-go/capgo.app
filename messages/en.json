@@ -622,6 +622,7 @@
   "app-id-conflict-access": "If this is your app, ask its organization admin to invite you or arrange an ownership transfer.",
   "app-id-conflict-alternatives": "Only use a different ID for a different app.",
   "app-id-conflict-check-transfer": "Check transfer permissions in App settings.",
+  "app-id-conflict-checking": "Checking your access to this app…",
   "app-id-conflict-cooldown": "The 32-day wait between transfers ends on {date}.",
   "app-id-conflict-lookup-error": "We couldn’t check your access to this app.",
   "app-id-conflict-open": "Open existing app",
