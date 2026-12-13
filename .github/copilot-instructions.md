@@ -135,19 +135,17 @@ bun types         # Generate Supabase types (after migrations)
 - Seed data should support current tests, not historical states
 - Run `bun types` after schema changes to regenerate TypeScript types
 
-### Drizzle ORM Patterns
+### PostgreSQL Query Patterns
 
-Schema in `postgress_schema.ts` mirrors SQL tables:
+Use parameterized SQL with `getPgExecutor()` / `sql` (or `getPgClient()`), checked against the migrated schema with Reylo (`bun run db:check-queries`, generated row types in `reylo.generated.ts`; see `docs/reylo.md`):
 ```typescript
-import { schema } from './postgress_schema.ts'
-const data = await drizzleClient
-  .select({ id: schema.apps.id, name: schema.apps.name })
-  .from(schema.apps)
-  .where(eq(schema.apps.owner_org, orgId))
-  .limit(1)
-```
+import type { ReyloRows } from '../reylo.generated.ts'
+import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 
-Use `aliasV2()` for self-joins or multiple table references in same query.
+const { rows } = await pgExecutor.execute<ReyloRows['myQuery']>(
+  sql`SELECT id, name FROM public.apps WHERE owner_org = ${orgId} LIMIT 1`,
+)
+```
 
 ## Frontend Conventions
 
