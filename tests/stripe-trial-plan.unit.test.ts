@@ -622,7 +622,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     let trialAt = new Date(newStartUnix * 1000)
     adminRows.override = (sql) => {
       if (sql.includes('trial_activation_receipts'))
-        return [{}]
+        return [{ attempt_id: 'committed', committed: true }]
       if (sql.includes('FROM public.orgs'))
         return [{ created_at: new Date(fixedNow).toISOString(), trial_at: trialAt, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
       return []
@@ -1072,7 +1072,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('SELECT r.activation'))
         return [{ activation }]
       if (sql.includes('trial_activation_receipts'))
-        return [{}]
+        return [{ attempt_id: 'committed', committed: true }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         cleaned()
       return []
@@ -1082,7 +1082,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(cleaned).toHaveBeenCalledOnce()
     stripe.prices = { retrieve: async () => ({ product: 'prod_solo', currency: 'eur', unit_amount: 1400 }) } as unknown as Stripe['prices']
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{}] : [{ created_at: new Date(fixedNow).toISOString(), trial_at: newTrialAt }]
+    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{ attempt_id: 'committed', committed: true }] : [{ created_at: new Date(fixedNow).toISOString(), trial_at: newTrialAt }]
     const plan = await getTrialPlanSummary(context, ctx)
     expect(plan?.scheduled).toBe(true)
     await expect(isOrgRequiringCardForTrial(context, ctx, 'org_1', plan)).resolves.toBe(false)
@@ -1107,6 +1107,26 @@ describe('sync pending trial plan schedule with trial end', () => {
     }
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
+  })
+
+  it('never promotes an older abandoned schedule over the confirmed renewal, even on a duplicate re-list', async () => {
+    const abandoned = pendingSchedule()
+    abandoned.metadata!.trial_activation_id = 'lost'
+    const valid = { ...pendingSchedule(newStartUnix), id: 'renewal', created: 2 }
+    valid.metadata!.trial_activation_id = 'committed'
+    const { stripe, cancel } = fakeStripe([abandoned, valid])
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+        return [{ row: { trial_at: newTrialAt } }]
+      if (sql.includes('SELECT attempt_id, committed'))
+        return [{ attempt_id: 'lost', committed: false }, { attempt_id: 'committed', committed: true }]
+      if (sql.includes('UPDATE public.trial_activation_receipts'))
+        return [{ attempt_id: 'lost' }]
+      return []
+    }
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('unchanged')
+    await cancelDuplicateTrialPlanSchedules(context, stripe, 'cus_1')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(abandoned.id, { invoice_now: false, prorate: false }, expect.anything())
   })
 
   it('rejects an orphan schedule even when an independent extension matches its date', async () => {

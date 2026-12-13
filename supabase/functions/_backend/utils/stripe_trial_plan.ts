@@ -336,6 +336,31 @@ async function listPendingTrialPlanSchedules(stripe: Stripe, customerId: string)
   return (await listTrialPlanSchedules(stripe, customerId)).filter(schedule => schedule.status === 'not_started')
 }
 
+// Stripe lists by creation time, so an abandoned create can precede a valid
+// replacement. Only legacy schedules and receipted activations can win.
+async function verifiedRenewals(c: Context, customerId: string, pending: Stripe.SubscriptionSchedule[]) {
+  const attempts = pending.flatMap(item => item.metadata?.trial_activation_id ? [item.metadata.trial_activation_id] : [])
+  if (!attempts.length)
+    return { confirmed: pending, abandoned: [] as Stripe.SubscriptionSchedule[] }
+  const result = await adminQuery(c, client => client.query<{ attempt_id: string, committed: boolean }>(
+    'SELECT attempt_id, committed FROM public.trial_activation_receipts WHERE customer_id = $1 AND attempt_id = ANY($2::uuid[])',
+    [customerId, attempts],
+  ))
+  const receipts = new Map(result.rows.map(row => [row.attempt_id, row.committed]))
+  return {
+    confirmed: pending.filter(item => !item.metadata?.trial_activation_id || receipts.get(item.metadata.trial_activation_id) === true),
+    abandoned: pending.filter(item => receipts.get(item.metadata?.trial_activation_id ?? '') === false),
+  }
+}
+
+async function confirmedRenewals(c: Context, stripe: Stripe, customerId: string) {
+  const pending = await listPendingTrialPlanSchedules(stripe, customerId)
+  const { confirmed } = await verifiedRenewals(c, customerId, pending)
+  if (pending.length && !confirmed.length)
+    throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
+  return confirmed
+}
+
 // Only called for a subscription tied to an uncommitted recovery attempt.
 // Retain recovery until Stripe confirms reversal, including after a lost response.
 async function reverseOrphanInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
@@ -490,7 +515,9 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
       const uncommitted = recovery && !recovery.activation ? recovery.attempt_id : null
       const orphans = uncommitted ? all.filter(item => item.metadata?.trial_activation_id === uncommitted) : []
       await reconcileBatch(orphans, schedule => cancelUncommittedSchedule(stripe, schedule))
-      const schedules = all.filter(item => item.status === 'not_started' && !orphans.includes(item))
+      const pending = all.filter(item => item.status === 'not_started' && !orphans.includes(item))
+      const { confirmed: schedules, abandoned } = await verifiedRenewals(c, customerId, pending)
+      await reconcileBatch(abandoned, item => reconcileAbandonedAttempt(c, stripe, customerId, item.metadata!.trial_activation_id))
       const acknowledge = async () => {
         if (!recovery)
           return
@@ -618,7 +645,7 @@ async function cancelSchedules(c: Context, stripe: Stripe, customerId: string, s
 
 // Keep the oldest pending schedule; concurrent requests may each have created one.
 export async function cancelDuplicateTrialPlanSchedules(c: Context, stripe: Stripe, customerId: string, assertHeld?: () => Promise<void>) {
-  const [, ...duplicates] = await listPendingTrialPlanSchedules(stripe, customerId)
+  const [, ...duplicates] = await confirmedRenewals(c, stripe, customerId)
   await cancelSchedules(c, stripe, customerId, duplicates, 'duplicate trial plan schedule canceled', assertHeld)
 }
 
@@ -637,7 +664,7 @@ async function cancelPendingTrialPlanSchedulesExcept(
   message: string,
   assertHeld?: () => Promise<void>,
 ) {
-  const schedules = (await listPendingTrialPlanSchedules(stripe, customerId))
+  const schedules = (await confirmedRenewals(c, stripe, customerId))
     .filter(schedule => schedule.id !== keepScheduleId)
   await cancelSchedules(c, stripe, customerId, schedules, message, assertHeld)
   return schedules.length
@@ -693,11 +720,7 @@ async function activationCommitted(c: Context, customerId: string, attemptId: st
 }
 
 async function confirmedSchedule(c: Context, ctx: InAppBillingContext) {
-  const schedule = await findPendingTrialPlanSchedule(ctx.stripe, ctx.customerId)
-  const attempt = schedule?.metadata?.trial_activation_id
-  if (attempt && !await activationCommitted(c, ctx.customerId, attempt))
-    throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
-  return schedule
+  return (await confirmedRenewals(c, ctx.stripe, ctx.customerId))[0] ?? null
 }
 
 export async function getTrialPlanSummary(c: Context, ctx: InAppBillingContext): Promise<TrialPlanSummary | null> {
@@ -945,7 +968,7 @@ async function finalizeTrial(c: Context, stripe: Stripe, customerId: string, act
     // Cancellation, replacement or Start Now can win while purges run.
     const end = getTrialPlanStartDate(await loadStripeInfoTrialAt(c, customerId))
     if (end && !await findLiveSubscription(stripe, customerId)) {
-      const remaining = await findPendingTrialPlanSchedule(stripe, customerId)
+      const remaining = (await confirmedRenewals(c, stripe, customerId))[0]
       if (!purgeAfter && remaining?.id === scheduleId)
         await notifyBento(c, orgId, userId, 'scheduled', { ...summary, startsAt: end.toISOString() }, { customerId, activation, emails, stripe, schedule: remaining })
       else if (current.active_product)
@@ -1609,26 +1632,28 @@ export function isTrialPlanSubscription(subscription: Pick<Stripe.Subscription, 
 // A timed-out schedule may surface after the reservation has been released.
 // Require a durable negative outcome before touching a late subscription.
 async function reconcileLateTrial(c: Context, stripe: Stripe, customerId: string, attempt: string) {
-  await withTrialPlanLockForScheduleSync(c, customerId, async () => {
-    const abandoned = await adminQuery(c, client => client.query(
-      `UPDATE public.trial_activation_receipts
-       SET retry_at = pg_catalog.now() + interval '15 minutes'
-       WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed RETURNING attempt_id`,
-      [attempt, customerId],
-    ))
-    if (!abandoned.rows.length)
-      throw new Error('Trial activation outcome unavailable')
-    const schedules = await listTrialPlanSchedules(stripe, customerId)
-    const matching = schedules.filter(schedule => schedule.metadata?.trial_activation_id === attempt)
-    if (!matching.length)
-      throw new Error('Late trial schedule unavailable')
-    await reconcileBatch(matching, schedule => cancelUncommittedSchedule(stripe, schedule))
-    await adminQuery(c, client => client.query(
-      `UPDATE public.trial_activation_receipts SET retry_at = NULL
-       WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed`,
-      [attempt, customerId],
-    ))
-  })
+  await withTrialPlanLockForScheduleSync(c, customerId, () => reconcileAbandonedAttempt(c, stripe, customerId, attempt))
+}
+
+async function reconcileAbandonedAttempt(c: Context, stripe: Stripe, customerId: string, attempt: string) {
+  const abandoned = await adminQuery(c, client => client.query(
+    `UPDATE public.trial_activation_receipts
+     SET retry_at = pg_catalog.now() + interval '15 minutes'
+     WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed RETURNING attempt_id`,
+    [attempt, customerId],
+  ))
+  if (!abandoned.rows.length)
+    throw new Error('Trial activation outcome unavailable')
+  const schedules = await listTrialPlanSchedules(stripe, customerId)
+  const matching = schedules.filter(schedule => schedule.metadata?.trial_activation_id === attempt)
+  if (!matching.length)
+    throw new Error('Late trial schedule unavailable')
+  await reconcileBatch(matching, schedule => cancelUncommittedSchedule(stripe, schedule))
+  await adminQuery(c, client => client.query(
+    `UPDATE public.trial_activation_receipts SET retry_at = NULL
+     WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed`,
+    [attempt, customerId],
+  ))
 }
 
 // Duplicate and deletion events can outlive the temporary recovery record.
