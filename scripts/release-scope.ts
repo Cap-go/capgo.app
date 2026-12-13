@@ -115,7 +115,8 @@ function getCommitShas(before: string, after: string, run: GitRunner = runGit): 
 }
 
 function getChangedFiles(commit: string, run: GitRunner = runGit): string[] {
-  const files = run(['show', '--format=', '--name-only', commit])
+  // A rename out of a shipped directory removes a release input. Keep both paths.
+  const files = run(['show', '--format=', '--name-only', '--no-renames', commit])
   return files ? files.split('\n').filter(Boolean) : []
 }
 

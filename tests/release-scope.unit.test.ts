@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import {
@@ -70,7 +73,7 @@ describe('release scope matching', () => {
 
     const run = gitStub({
       'rev-list --reverse release-parent..release-fix': 'release-fix',
-      'show --format= --name-only release-fix': files.join('\n'),
+      'show --format= --name-only --no-renames release-fix': files.join('\n'),
       'log -1 --format=%s release-fix': 'fix(release): scope release tooling to capgo',
       'log -1 --format=%b release-fix': '',
     })
@@ -107,14 +110,39 @@ describe('release scope matching', () => {
     ])).toBe(true)
   })
 
+  it.concurrent('releases when a rename removes a shipped notifications source', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'notifications-rename-'))
+    const git = (args: string[]) => execFileSync('git', [
+      '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+      '-c', 'diff.renames=true', ...args,
+    ], { cwd, encoding: 'utf8' }).trim()
+    const pkg = 'packages/capacitor-notifications'
+    try {
+      git(['init', '-q'])
+      mkdirSync(join(cwd, pkg, 'src'), { recursive: true })
+      writeFileSync(join(cwd, pkg, 'src/index.ts'), 'export const value = 1')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'initial'])
+      git(['mv', `${pkg}/src/index.ts`, `${pkg}/example.ts`])
+      git(['commit', '-qm', 'fix: remove shipped source'])
+      expect(resolveReleaseScope('notifications', 'HEAD^', 'HEAD', git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'patch',
+      })
+    }
+    finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
   it.concurrent('keeps a pending notifications patch at patch when a CLI feature edits the plugin README', () => {
     const run = gitStub({
       'describe --tags --match notifications-[0-9]* --exclude notifications-*-alpha.* --abbrev=0 head': 'notifications-9.1.0',
       'rev-list --reverse notifications-9.1.0..head': 'fix\nhead',
-      'show --format= --name-only fix': 'packages/capacitor-notifications/src/index.ts',
+      'show --format= --name-only --no-renames fix': 'packages/capacitor-notifications/src/index.ts',
       'log -1 --format=%s fix': 'fix: handle notifications',
       'log -1 --format=%b fix': '',
-      'show --format= --name-only head': 'cli/src/index.ts\npackages/capacitor-notifications/README.md',
+      'show --format= --name-only --no-renames head': 'cli/src/index.ts\npackages/capacitor-notifications/README.md',
       'log -1 --format=%s head': 'feat(cli): support another Capacitor version',
       'log -1 --format=%b head': '',
     })
@@ -168,7 +196,7 @@ describe('release scope matching', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 auto-sync-head': 'capgo-12.0.0',
       'rev-list --reverse capgo-12.0.0..auto-sync-head': 'auto-sync-head',
-      'show --format= --name-only auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
+      'show --format= --name-only --no-renames auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
       'log -1 --format=%s auto-sync-head': 'chore(auto-sync): update supabase schema and generated types',
       'log -1 --format=%b auto-sync-head': '',
     })
@@ -184,8 +212,8 @@ describe('release scope matching', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 auto-sync-head': 'capgo-12.0.0',
       'rev-list --reverse capgo-12.0.0..auto-sync-head': 'feature-head\nauto-sync-head',
-      'show --format= --name-only feature-head': 'src/pages/index.vue',
-      'show --format= --name-only auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
+      'show --format= --name-only --no-renames feature-head': 'src/pages/index.vue',
+      'show --format= --name-only --no-renames auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
       'log -1 --format=%s feature-head': 'feat: pending console change',
       'log -1 --format=%b feature-head': '',
       'log -1 --format=%s auto-sync-head': 'chore(auto-sync): update supabase schema and generated types',
@@ -203,8 +231,8 @@ describe('release scope matching', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 head-cli-only': 'capgo-12.0.0',
       'rev-list --reverse capgo-12.0.0..head-cli-only': 'capgo-change\ncli-change',
-      'show --format= --name-only capgo-change': 'src/pages/index.vue',
-      'show --format= --name-only cli-change': 'cli/src/index.ts',
+      'show --format= --name-only --no-renames capgo-change': 'src/pages/index.vue',
+      'show --format= --name-only --no-renames cli-change': 'cli/src/index.ts',
       'log -1 --format=%s capgo-change': 'feat: pending console change',
       'log -1 --format=%b capgo-change': '',
     })
@@ -281,8 +309,8 @@ describe('release scope matching', () => {
 
       const responses: Record<string, string> = {
         'rev-list --reverse divergent-head': 'root\ndivergent-head',
-        'show --format= --name-only root': 'README.md',
-        'show --format= --name-only divergent-head': 'src/main.ts',
+        'show --format= --name-only --no-renames root': 'README.md',
+        'show --format= --name-only --no-renames divergent-head': 'src/main.ts',
         'log -1 --format=%s divergent-head': 'fix: divergent release',
         'log -1 --format=%b divergent-head': '',
       }
@@ -309,8 +337,8 @@ describe('release scope matching', () => {
 
       const responses: Record<string, string> = {
         'rev-list --reverse first-head': 'root\nfirst-head',
-        'show --format= --name-only root': 'README.md',
-        'show --format= --name-only first-head': 'src/main.ts',
+        'show --format= --name-only --no-renames root': 'README.md',
+        'show --format= --name-only --no-renames first-head': 'src/main.ts',
         'log -1 --format=%s first-head': 'fix: first release',
         'log -1 --format=%b first-head': '',
       }
