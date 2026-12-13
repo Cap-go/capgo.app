@@ -699,14 +699,10 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   color: var(--drp-cal-muted) !important;
 }
 
-.date-range-calendar :deep(.dp__range_start .dp__cell_inner),
-.date-range-calendar :deep(.dp__range_end .dp__cell_inner),
-.date-range-calendar :deep(.dp__active_date .dp__cell_inner),
-.date-range-calendar :deep(.dp--range-border-start .dp--cell-inner),
-.date-range-calendar :deep(.dp--range-border-end .dp--cell-inner),
-.date-range-calendar :deep(.dp--active .dp--cell-inner) {
-  background: var(--color-azure-500) !important;
-  color: #fff !important;
+/* An endpoint can also be disabled or belong to an adjacent month. */
+.date-range-calendar :deep(.dp--cell-inner.dp--active) {
+  background: var(--color-azure-900);
+  color: var(--dp-primary-text-color) !important;
   font-weight: 600;
 }
 
@@ -808,8 +804,9 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   border-radius: 0.375rem;
 }
 
-.date-range-calendar :deep(.dp--tp-inline-btn-bar) {
-  background-color: var(--drp-text-subtle) !important;
+.date-range-calendar :deep(.dp--inc-dec-button-inline) {
+  justify-content: center;
+  height: 1.25rem;
 }
 
 @media (prefers-reduced-motion: reduce) {
