@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   closeClient: vi.fn(),
   ensureOrgStripeCustomerId: vi.fn(),
   getBillingAccountForCustomer: vi.fn(),
+  getCheckoutPlanPrice: vi.fn(),
   getCustomerBilling: vi.fn(),
   getInAppBillingContext: vi.fn(),
   getPgClient: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
   return {
     ...actual,
+    getCheckoutPlanPrice: mocks.getCheckoutPlanPrice,
     getStripe: mocks.getStripe,
     updateCustomerEmail: mocks.updateCustomerEmail,
   }
@@ -220,6 +222,27 @@ describe('pending_ customer_id handling across private billing routes', () => {
     expect(response.status).toBe(401)
     expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
     expect(mocks.updateCustomerEmail).not.toHaveBeenCalled()
+  })
+
+  it('does not cache an empty public catalog as a successful lookup', async () => {
+    const response = await planPricesApp.request('http://localhost/public')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ complete: false, currencies: [], prices: {} })
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+  })
+
+  it('keeps an amountless interval retryable and caches a complete catalog', async () => {
+    mocks.queryJson.mockResolvedValue([{ stripe_id: 'prod_example' }])
+    mocks.getCheckoutPlanPrice.mockResolvedValue({ currency: 'usd', unit_amount: 1400 })
+      .mockResolvedValueOnce({ currency: 'usd', unit_amount: null })
+    const partial = await planPricesApp.request('http://localhost/public')
+    expect(await partial.json()).toMatchObject({ complete: false, prices: { prod_example: { month: {}, year: { usd: 1400 } } } })
+    expect(partial.headers.get('Cache-Control')).toBe('no-store')
+
+    mocks.queryJson.mockResolvedValue([{ stripe_id: 'prod_complete' }])
+    const full = await planPricesApp.request('http://localhost/public')
+    expect(await full.json()).toMatchObject({ complete: true, currencies: ['usd'] })
+    expect(full.headers.get('Cache-Control')).toBe('private, max-age=300')
   })
 
   it('skips Stripe customer retrieval in GET /private/plan_prices when customer_id is pending_', async () => {

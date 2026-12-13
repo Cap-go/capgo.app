@@ -2,13 +2,12 @@
 import type { Database } from '~/types/database.types'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconCheck from '~icons/lucide/check'
-import IconLoader from '~icons/lucide/loader-2'
-import IconShield from '~icons/lucide/shield-check'
-import IconX from '~icons/lucide/x'
 import { authGhostButtonClass, authInsetCardClass, authPrimaryButtonClass, authSecondaryButtonClass } from '~/components/auth/pageStyles'
 import Toggle from '~/components/Toggle.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconCheck from '~/icons/check.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
@@ -301,7 +300,7 @@ function openPrivacy() {
         :class="authPrimaryButtonClass"
         @click="submitForm"
       >
-        <IconLoader v-if="isLoading" class="h-5 w-5 animate-spin" />
+        <Spinner v-if="isLoading" inline class="h-5 w-5" />
         <span>{{ t('accept-invitation') }}</span>
       </button>
     </div>

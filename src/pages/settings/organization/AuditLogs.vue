@@ -2,9 +2,9 @@
 import { storeToRefs } from 'pinia'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import PageHeader from '~/components/PageHeader.vue'
 import AuditLogTable from '~/components/tables/AuditLogTable.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 

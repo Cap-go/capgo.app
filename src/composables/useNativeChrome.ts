@@ -13,6 +13,10 @@ import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppNavigation } from '~/composables/useAppNavigation'
+import appsIcon from '~/icons/apps.svg?raw'
+import dashboardIcon from '~/icons/dashboard.svg?raw'
+import moreIcon from '~/icons/more.svg?raw'
+import scanIcon from '~/icons/qr-code.svg?raw'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
@@ -26,25 +30,17 @@ type TabbarKey = typeof TABBAR_KEYS[number]
 const MORE_ID = 'more'
 const MORE_PATH = '/more'
 
-// iOS uses SF Symbols. The plugin prefers any SVG over the SF Symbol, so the
-// Lucide SVGs live under android only.
+// The tab bar accepts SVG markup on web, Android and iOS. The platform supplies
+// the selected tint, so use the same monochrome shapes as the sidebar.
+function tabIcon(svg: string): NativeNavigationTab['icon'] {
+  return { svg: svg.replaceAll('var(--nav-icon-accent, currentColor)', 'currentColor') }
+}
+
 const TAB_ICONS: Record<TabbarKey | typeof MORE_ID, NativeNavigationTab['icon']> = {
-  '/dashboard': {
-    android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>' },
-    ios: { sfSymbol: 'chart.bar' },
-  },
-  '/apps': {
-    android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>' },
-    ios: { sfSymbol: 'square.grid.2x2' },
-  },
-  '/scan': {
-    android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="10" height="10" rx="1"/></svg>' },
-    ios: { sfSymbol: 'qrcode.viewfinder' },
-  },
-  [MORE_ID]: {
-    android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>' },
-    ios: { sfSymbol: 'ellipsis.circle' },
-  },
+  '/dashboard': tabIcon(dashboardIcon),
+  '/apps': tabIcon(appsIcon),
+  '/scan': tabIcon(scanIcon),
+  [MORE_ID]: tabIcon(moreIcon),
 }
 
 // Tab roots: no back button, and Android back leaves them for Apps, then the app.

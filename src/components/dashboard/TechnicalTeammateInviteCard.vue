@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconMail from '~icons/lucide/mail'
-import IconUserPlus from '~icons/lucide/user-plus'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconMail from '~/icons/mail.svg?component'
+import IconUserPlus from '~/icons/user-plus.svg?component'
 
 interface InviteSuccessPayload {
   email: string

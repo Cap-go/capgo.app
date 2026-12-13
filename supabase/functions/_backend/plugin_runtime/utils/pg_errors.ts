@@ -259,7 +259,9 @@ const READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_PATTERNS = [
 ]
 
 function isReadOnlyPgConnectionRetryMessage(message: string): boolean {
-  return READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_PATTERNS.some(pattern => pattern.test(message))
+  // pg-cloudflare can surface a closed socket without a Node error code.
+  return message === 'This socket has been closed.'
+    || READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_PATTERNS.some(pattern => pattern.test(message))
 }
 
 function hasReadOnlyPgConnectionRetrySignal(error: unknown, depth = 0): boolean {

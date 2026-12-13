@@ -2,10 +2,11 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconPassword from '~icons/heroicons/key'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconPassword from '~/icons/key.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -397,27 +398,19 @@ async function submit(form: { current_password: string, password: string, passwo
             </p>
             <ul class="text-sm space-y-1">
               <li class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ passwordPolicy.min_length }} {{ t('characters-minimum') }}
               </li>
               <li v-if="passwordPolicy.require_uppercase" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ t('one-uppercase') }}
               </li>
               <li v-if="passwordPolicy.require_number" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ t('one-number') }}
               </li>
               <li v-if="passwordPolicy.require_special" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ t('one-special-character') }}
               </li>
             </ul>

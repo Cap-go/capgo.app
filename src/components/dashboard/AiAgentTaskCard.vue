@@ -3,11 +3,10 @@ import type { AiAgentKeyTask } from '~/services/aiAgentKey'
 import { computed, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconBot from '~icons/lucide/bot'
-import IconCheck from '~icons/lucide/check'
-import IconCopy from '~icons/lucide/copy'
-import IconLoader from '~icons/lucide/loader-2'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconBot from '~/icons/assistant.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
 import { canPrepareAgentKey, loadAgentKey } from '~/services/aiAgentKey'
 import { buildAiAddAppPrompt, buildAiCreateChannelPrompt, buildAiRequestBuildPrompt, buildAiUploadBundlePrompt } from '~/services/cliAiPrompt'
 import { useConsole } from '~/services/console'
@@ -188,7 +187,7 @@ async function copyPrompt() {
           data-test="ai-task-copy-prompt"
           @click="copyPrompt"
         >
-          <IconLoader v-if="isCopying" class="h-4 w-4 animate-spin" aria-hidden="true" />
+          <Spinner v-if="isCopying" inline class="h-4 w-4" aria-hidden="true" />
           <IconCheck v-else-if="copied" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
           <IconCopy v-else class="h-4 w-4" aria-hidden="true" />
           {{ t('ai-onboarding-copy-prompt') }}
