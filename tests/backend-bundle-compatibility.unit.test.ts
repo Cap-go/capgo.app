@@ -11,6 +11,25 @@ function pkg(name: string, version: string, extra: Partial<NativePackage> = {}):
 }
 
 describe('backend bundle compatibility helpers', () => {
+  it.concurrent('accepts a new version with the same native fingerprint', () => {
+    const [entry] = compareNativePackages(
+      [pkg('a', '1.1.0', { native_fingerprint: 'v1:same' })],
+      [pkg('a', '1.0.0', { native_fingerprint: 'v1:same' })],
+    )
+    expect(entry).toMatchObject({ compatible: true, reasons: [], status: 'changed' })
+  })
+
+  it.concurrent('compares versions when fingerprints differ or are missing', () => {
+    for (const [candidate, baseline] of [['v1:new', 'v1:old'], ['v1:new', undefined], [undefined, undefined]]) {
+      const [entry] = compareNativePackages(
+        [pkg('a', '1.1.0', { native_fingerprint: candidate })],
+        [pkg('a', '1.0.0', { native_fingerprint: baseline })],
+      )
+      expect(entry.reasons).toContain('version_mismatch')
+      expect(entry.compatible).toBe(false)
+    }
+  })
+
   it.concurrent('flags newly added native packages as incompatible', () => {
     const comparisons = compareNativePackages(
       [pkg('@capacitor/camera', '8.0.0')],

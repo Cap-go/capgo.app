@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { isBuildNeeded } from '../src/build/needed.ts'
+import { buildNativePackagesPayload } from '../src/bundle/upload-artifact.ts'
+import { calculateNativeFingerprint } from '../src/native-fingerprint.ts'
+import { getCompatibilityDetails } from '../src/utils.ts'
+
+const root = mkdtempSync(join(tmpdir(), 'capgo-native-fingerprint-'))
+let count = 0
+
+const basePackage = {
+  name: 'plugin',
+  version: '1.0.0',
+  capacitor: { ios: { src: 'ios' }, android: { src: 'android' } },
+  scripts: { build: 'tsc' },
+}
+const baseFiles = {
+  'ios/Sources/Plugin.swift': 'class Plugin {}',
+  'android/build.gradle': 'implementation "androidx.core:core:1.0.0"',
+  'android/src/main/AndroidManifest.xml': '<manifest />',
+  'android/libs/sdk.aar': 'binary',
+  'Plugin.podspec': 's.version = package[\'version\']\ns.dependency \'Capacitor\'',
+  'dist/index.js': 'export {}',
+  'README.md': 'docs',
+}
+
+function fingerprint({ packageJson = {}, files = {} } = {}) {
+  const dir = join(root, String(count++))
+  const all = { ...baseFiles, 'package.json': JSON.stringify({ ...basePackage, ...packageJson }), ...files }
+  for (const [file, content] of Object.entries(all)) {
+    if (content === undefined)
+      continue
+    mkdirSync(dirname(join(dir, file)), { recursive: true })
+    writeFileSync(join(dir, file), content)
+  }
+  return calculateNativeFingerprint(dir)
+}
+
+try {
+  const base = fingerprint()
+  assert.match(base, /^v1:[0-9a-f]{64}$/)
+
+  // A release without native changes keeps the fingerprint.
+  assert.equal(fingerprint({
+    packageJson: { version: '1.1.0', scripts: { build: 'vite build' }, devDependencies: { typescript: '7.0.0' } },
+    files: {
+      'README.md': 'new docs',
+      'dist/index.js': 'export const a = 1',
+      'src/index.ts': 'export const a = 1',
+      'node_modules/dep/ios/A.swift': 'x',
+      '.DS_Store': 'x',
+    },
+  }), base)
+
+  // Anything that can reach the store binary changes it, including what the checksums miss.
+  for (const [label, change] of Object.entries({
+    'swift': { files: { 'ios/Sources/Plugin.swift': 'class Plugin { let a = 1 }' } },
+    'objective-c': { files: { 'ios/Sources/Plugin.m': '@implementation' } },
+    'c++ next to web code': { files: { 'src/core.cpp': 'int main() {}' } },
+    'manifest': { files: { 'android/src/main/AndroidManifest.xml': '<manifest package="a" />' } },
+    'bundled binary': { files: { 'android/libs/sdk.aar': 'binary 2' } },
+    'gradle dependency': { files: { 'android/build.gradle': 'implementation "androidx.core:core:2.0.0"' } },
+    'removed file': { files: { 'android/libs/sdk.aar': undefined } },
+    'renamed file': { files: { 'android/libs/sdk.aar': undefined, 'android/libs/sdk2.aar': 'binary' } },
+    'peer dependency': { packageJson: { peerDependencies: { '@capacitor/core': '^9.0.0' } } },
+    'capacitor hook': { packageJson: { scripts: { 'capacitor:sync:after': 'node patch.js' } } },
+  }))
+    assert.notEqual(fingerprint(change), base, label)
+
+  // The version counts when native code is built from it.
+  for (const files of [
+    { 'Plugin.podspec': 's.dependency \'SDK\', package[\'version\']' },
+    { 'android/build.gradle': 'def v = new JsonSlurper().parse(file("../package.json")).version' },
+  ])
+    assert.notEqual(fingerprint({ files }), fingerprint({ files, packageJson: { version: '1.1.0' } }))
+
+  // No fingerprint when native and web files cannot be told apart.
+  assert.equal(fingerprint({ files: { 'plugin.xml': '<plugin />' } }), undefined)
+  assert.equal(fingerprint({ packageJson: { capacitor: { ios: { src: 'src/ios' } } } }), undefined)
+  assert.equal(calculateNativeFingerprint(join(root, 'missing')), undefined)
+
+  const versions = { name: 'plugin', localVersion: '1.1.0', remoteVersion: '1.0.0' }
+  const same = { ...versions, localNativeFingerprint: base, remoteNativeFingerprint: base }
+  assert.equal(isBuildNeeded([same]), false)
+  assert.match(getCompatibilityDetails(same).message, /1\.0\.0 → 1\.1\.0, same native code/)
+  assert.equal(isBuildNeeded([{ ...same, remoteNativeFingerprint: 'v1:other' }]), true)
+  // Bundles uploaded by an older CLI have no fingerprint: compare versions as before.
+  assert.equal(isBuildNeeded([{ ...same, remoteNativeFingerprint: undefined }]), true)
+  assert.equal(isBuildNeeded([versions]), true)
+  assert.equal(isBuildNeeded([{ ...same, remoteVersion: undefined, remoteNativeFingerprint: undefined }]), true)
+
+  assert.deepEqual(buildNativePackagesPayload([{ name: 'plugin', version: '1.0.0', native: true, native_fingerprint: base }]), [
+    { name: 'plugin', version: '1.0.0', requested_version: undefined, native_fingerprint: base },
+  ])
+
+  console.log('✅ native fingerprint tests passed')
+}
+finally {
+  rmSync(root, { recursive: true, force: true })
+}

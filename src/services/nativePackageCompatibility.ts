@@ -1,11 +1,18 @@
 import subset from 'semver/ranges/subset'
 import { useConsole } from '~/services/console'
+import { hasSameNativeCode } from '../../supabase/functions/_backend/utils/bundle_compatibility.ts'
+
+interface ConsoleNativePackage {
+  name: string
+  version: string
+  native_fingerprint?: string
+}
 
 // Kept apart from console.ts so `semver` only loads with the bundle and channel pages.
-export function convertNativePackages(nativePackages: { name: string, version: string }[] | null | undefined) {
+export function convertNativePackages(nativePackages: ConsoleNativePackage[] | null | undefined) {
   // Missing metadata is normal for older bundles / empty channels — treat as empty.
   if (!nativePackages)
-    return new Map<string, { name: string, version: string }>()
+    return new Map<string, ConsoleNativePackage>()
 
   // Check types
   nativePackages.forEach((data) => {
@@ -48,13 +55,15 @@ export async function getRemoteDependencies(appId: string, channel: string) {
   const nativePackages = Array.isArray(version?.native_packages)
     ? version.native_packages
     : []
-  return convertNativePackages(nativePackages as { name: string, version: string }[])
+  return convertNativePackages(nativePackages as ConsoleNativePackage[])
 }
 
 interface Compatibility {
   name: string
   localVersion: string | undefined
   remoteVersion: string | undefined
+  localNativeFingerprint?: string
+  remoteNativeFingerprint?: string
 }
 
 export function isCompatible(pkg: Compatibility): boolean {
@@ -64,6 +73,8 @@ export function isCompatible(pkg: Compatibility): boolean {
     return true // If no local version, it's compatible (remote-only package)
   if (!pkg.remoteVersion)
     return false // If local version but no remote version, it's incompatible
+  if (hasSameNativeCode({ native_fingerprint: pkg.localNativeFingerprint }, { native_fingerprint: pkg.remoteNativeFingerprint }))
+    return true // Same native code under another version
   try {
     return subset(pkg.localVersion, pkg.remoteVersion)
   }
@@ -72,7 +83,7 @@ export function isCompatible(pkg: Compatibility): boolean {
   }
 }
 
-export async function checkCompatibilityNativePackages(appId: string, channel: string, nativePackages: { name: string, version: string }[]) {
+export async function checkCompatibilityNativePackages(appId: string, channel: string, nativePackages: ConsoleNativePackage[]) {
   const mappedRemoteNativePackages = await getRemoteDependencies(appId, channel)
 
   // Nothing on the channel to compare against → skip gate (same as missing local metadata).
@@ -91,6 +102,8 @@ export async function checkCompatibilityNativePackages(appId: string, channel: s
           name: local.name,
           localVersion: local.version,
           remoteVersion: remotePackage.version,
+          localNativeFingerprint: local.native_fingerprint,
+          remoteNativeFingerprint: remotePackage.native_fingerprint,
         }
       }
 
@@ -121,7 +134,7 @@ export async function checkCompatibilityNativePackages(appId: string, channel: s
  * Throws when the channel cannot be read: callers must stop the change rather
  * than skip the compatibility warning.
  */
-export async function findIncompatibleNativePackages(appId: string, channel: string, nativePackages: { name: string, version: string }[]): Promise<string[]> {
+export async function findIncompatibleNativePackages(appId: string, channel: string, nativePackages: ConsoleNativePackage[]): Promise<string[]> {
   const { finalCompatibility, localDependencies } = await checkCompatibilityNativePackages(appId, channel, nativePackages)
   if (!localDependencies.length)
     return []
@@ -144,7 +157,7 @@ export async function bundleChannelCompatibility(
   appId: string,
   channel: string,
   bundleId: number,
-  nativePackages: { name: string, version: string }[],
+  nativePackages: ConsoleNativePackage[],
   compareVersionId?: number | null,
 ): Promise<BundleChannelCompatibility | null> {
   const packages = await findIncompatibleNativePackages(appId, channel, nativePackages)
@@ -168,5 +181,5 @@ export async function readBundleChannelCompatibility(appId: string, channel: str
     .single()
   if (error)
     throw error
-  return bundleChannelCompatibility(appId, channel, bundleId, (data?.native_packages as { name: string, version: string }[] | null) ?? [], compareVersionId)
+  return bundleChannelCompatibility(appId, channel, bundleId, (data?.native_packages as ConsoleNativePackage[] | null) ?? [], compareVersionId)
 }

@@ -95,6 +95,11 @@ and `dev` channels compare it (`--disable-auto-update metadata`). You MUST NOT s
 them back to `major`, or remove `--min-update-version` from the OTA upload: phones
 could then install a bundle that needs native code they do not have.
 
+`capgo build needed` decides what a native change is, for us and for customers. It
+compares each plugin's `native_fingerprint` (all its native files), so a plugin
+release without native changes needs no store build. Fix a wrong answer there, not
+with an exception in our workflows.
+
 ## MUST NOT: ship an architecture change outside a major version
 
 Capgo is open source and people self-host it (the Docker Compose stack in

@@ -6,6 +6,8 @@ export interface NativePackage {
   requested_version?: string
   ios_checksum?: string
   android_checksum?: string
+  /** Fingerprint of all the native code of the package (Capgo CLI 8.129+). */
+  native_fingerprint?: string
 }
 
 export type IncompatibilityReason
@@ -81,6 +83,14 @@ export function hasPlatformChecksum(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+/** Two versions with the same native fingerprint ship the same native code. Mirrors the CLI. */
+export function hasSameNativeCode(
+  candidate: Pick<NativePackage, 'native_fingerprint'>,
+  baseline: Pick<NativePackage, 'native_fingerprint'>,
+): boolean {
+  return !!candidate.native_fingerprint && candidate.native_fingerprint === baseline.native_fingerprint
+}
+
 /**
  * Detects CLI metadata shape drift: platform checksums present on only one side.
  * Older Capgo CLIs omitted `ios_checksum` / `android_checksum`; newer ones record them.
@@ -105,6 +115,9 @@ function getIncompatibilityReasons(
 
   if (!baseline)
     return ['new_plugin']
+
+  if (hasSameNativeCode(candidate, baseline))
+    return []
 
   const reasons: IncompatibilityReason[] = []
 

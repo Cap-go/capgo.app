@@ -1,39 +1,7 @@
-import type { Compatibility } from '../cli/src/schemas/common'
 import { describe, expect, it } from 'vitest'
-import { getCapacitorMajor, getNativeChanges, resolveCapgoReleaseAs, resolveMinUpdateVersion } from '../scripts/native-release.ts'
-
-const notifications = '@capgo/capacitor-notifications'
-
-function entry(overrides: Partial<Compatibility> = {}): Compatibility {
-  return {
-    name: notifications,
-    localVersion: '9.2.0',
-    remoteVersion: '9.1.1',
-    localIosChecksum: 'ios',
-    remoteIosChecksum: 'ios',
-    localAndroidChecksum: 'android',
-    remoteAndroidChecksum: 'android',
-    ...overrides,
-  }
-}
+import { getCapacitorMajor, resolveCapgoReleaseAs, resolveMinUpdateVersion } from '../scripts/native-release.ts'
 
 describe('native Capgo releases', () => {
-  it.concurrent('ignores a notifications plugin release without native changes', () => {
-    expect(getNativeChanges([entry()], () => false)).toEqual([])
-  })
-
-  it.concurrent('keeps a notifications plugin release with native changes', () => {
-    expect(getNativeChanges([entry()], () => true)).toEqual([notifications])
-    expect(getNativeChanges([entry({ localIosChecksum: 'other' })], () => false)).toEqual([notifications])
-    expect(getNativeChanges([entry({ remoteVersion: undefined })], () => false)).toEqual([notifications])
-  })
-
-  it.concurrent('always trusts the version of plugins released outside this repository', () => {
-    const updater = entry({ name: '@capgo/capacitor-updater' })
-
-    expect(getNativeChanges([updater, entry()], () => false)).toEqual(['@capgo/capacitor-updater'])
-  })
-
   it.concurrent('cuts a major only for a new Capacitor major or a requested one', () => {
     expect(resolveCapgoReleaseAs('patch', false, false)).toBe('patch')
     expect(resolveCapgoReleaseAs('minor', false, false)).toBe('minor')
