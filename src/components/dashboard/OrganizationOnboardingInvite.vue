@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBuilding from '~icons/lucide/building-2'
-import IconLoader from '~icons/lucide/loader-2'
-import IconUserPlus from '~icons/lucide/user-plus'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBuilding from '~/icons/building.svg?component'
+import IconUserPlus from '~/icons/user-plus.svg?component'
 import { useOrganizationStore } from '~/stores/organization'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 
@@ -131,7 +130,7 @@ function continueOnboarding() {
           {{ t('organization-onboarding-open-invite') }}
         </button>
         <button type="button" class="d-btn min-h-11" :class="onboardingSecondaryButtonClass" data-test="onboarding-finish" :disabled="continuing" @click="continueOnboarding">
-          <IconLoader v-if="continuing" class="h-4 w-4 animate-spin" />
+          <Spinner v-if="continuing" inline class="h-4 w-4" />
           <template v-else>
             {{ continueLabel }}
             <IconArrowRight class="h-4 w-4" />

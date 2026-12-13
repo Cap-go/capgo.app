@@ -38,6 +38,12 @@ describe('notifications plugin backport to Capacitor 7', () => {
       expect(backport('.', dir)).toBeNull()
       expect(JSON.parse(read('package.json')).version).toBe('7.0.0')
 
+      writeFileSync(join(dir, PACKAGE, 'README.md'), 'old docs')
+      git('commit', '-qam', 'old docs')
+      expect(backport('.', dir)).toBeNull()
+      expect(JSON.parse(read('package.json')).version).toBe('7.0.0')
+      expect(read('README.md')).toBe('old docs')
+
       writeFileSync(join(dir, PACKAGE, 'src/index.ts'), 'old')
       git('commit', '-qam', 'old source')
       const version = nextV7Version(main.version, '7.0.0')
@@ -45,6 +51,7 @@ describe('notifications plugin backport to Capacitor 7', () => {
       expect(JSON.parse(read('package.json'))).toMatchObject({ ...ranges, version, files: main.files })
       expect(read('src/version.ts')).toContain(version)
       expect(read('src/index.ts')).toBe(readFileSync(join(PACKAGE, 'src/index.ts'), 'utf8'))
+      expect(read('README.md')).toBe(readFileSync(join(PACKAGE, 'README.md'), 'utf8'))
       expect(read('Package.swift')).toBe('capacitor 7')
     }
     finally {
