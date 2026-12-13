@@ -2,12 +2,10 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { cwd } from 'node:process'
 import vue from '@vitejs/plugin-vue'
-import Icons from 'unplugin-icons/vite'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
 import { cloudflareWorkerUrl } from './scripts/cloudflare-test-config.ts'
-
-const rawIconId = '\0vitest-raw-icon'
+import { consoleIcons } from './scripts/console-icons'
 
 export default defineConfig(({ mode }) => ({
   plugins: [
@@ -21,16 +19,6 @@ export default defineConfig(({ mode }) => ({
       },
     },
     {
-      name: 'vitest-raw-icon',
-      enforce: 'pre',
-      resolveId(id) {
-        return id.startsWith('~icons/') && id.endsWith('?raw') ? rawIconId : null
-      },
-      load(id) {
-        return id === rawIconId ? 'export default "<svg />"' : null
-      },
-    },
-    {
       name: 'vitest-route-block',
       enforce: 'pre',
       transform(_, id) {
@@ -40,7 +28,7 @@ export default defineConfig(({ mode }) => ({
       },
     },
     vue(),
-    Icons({ compiler: 'vue3' }),
+    consoleIcons(),
   ],
   resolve: {
     // Bun keeps a stale nested Vue next to Pinia/vue-i18n. A second Vue copy

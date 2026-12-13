@@ -5,25 +5,24 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBot from '~icons/lucide/bot'
-import IconCheck from '~icons/lucide/check'
-import IconCompass from '~icons/lucide/compass'
-import IconLayers from '~icons/lucide/layers'
-import IconLightbulb from '~icons/lucide/lightbulb'
-import IconListChecks from '~icons/lucide/list-checks'
-import IconLoader from '~icons/lucide/loader-2'
-import IconMailCheck from '~icons/lucide/mail-check'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconUserPlus from '~icons/lucide/user-plus'
-import IconUsers from '~icons/lucide/users'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import BillingRegionChoice from '~/components/dashboard/BillingRegionChoice.vue'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
 import { developmentEnvironmentOptions } from '~/components/dashboard/onboardingDevelopmentEnvironmentOptions'
 import OnboardingToolPattern from '~/components/dashboard/OnboardingToolPattern.vue'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBot from '~/icons/assistant.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCompass from '~/icons/compass.svg?component'
+import IconLayers from '~/icons/layers.svg?component'
+import IconLightbulb from '~/icons/lightbulb.svg?component'
+import IconListChecks from '~/icons/list-checks.svg?component'
+import IconMailCheck from '~/icons/mail-check.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconUserPlus from '~/icons/user-plus.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { isDirectOfferMetadata, onboardingPlanSubtitleKey } from '~/services/paymentRequired'
@@ -521,7 +520,7 @@ function onInviteSuccess(invite: { email: string }) {
               {{ t('button-back') }}
             </button>
             <button type="submit" class="d-btn min-h-12" :class="onboardingPrimaryButtonClass" :disabled="!canCreate" data-test="onboarding-ai-create-org">
-              <IconLoader v-if="isCreating" class="h-4 w-4 animate-spin" />
+              <Spinner v-if="isCreating" inline class="h-4 w-4" />
               {{ isInvite ? t('invite-onboarding-create-org') : t('ai-onboarding-create-org') }}
               <IconArrowRight v-if="!isCreating" class="h-4 w-4" />
             </button>
