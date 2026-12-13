@@ -749,4 +749,68 @@ describe('OnboardingMobilePathChoice component', () => {
 
     expect(onContinueHere).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves this_phone completion when a pending deleted-app lookup finishes afterward', async () => {
+    mainState.user.onboarding = {
+      mobile_path: 'vibe_coded',
+      mobile_path_org_id: 'org-123',
+      mobile_path_app_id: 'com.acme.deleted',
+      mobile_path_repo: 'acme/deleted',
+    }
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+
+    let resolveLookup!: (value: { data: null, error: null }) => void
+    mocks.appLookup.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveLookup = resolve
+    }))
+
+    let resolvePhoneWrite!: (value: { status: 'persisted', onboarding: Record<string, unknown> }) => void
+    const writes: Array<(current: Record<string, unknown>) => Record<string, unknown>> = []
+    mocks.replaceUserOnboardingWithRetry
+      .mockImplementationOnce(async (_uid: string, current: Record<string, unknown>, updater: (c: Record<string, unknown>) => Record<string, unknown>) => ({
+        status: 'persisted',
+        onboarding: updater(current),
+      }))
+      .mockImplementationOnce(async (_uid: string, current: Record<string, unknown>, updater: (c: Record<string, unknown>) => Record<string, unknown>) => {
+        writes.push(updater)
+        return new Promise((resolve) => {
+          resolvePhoneWrite = resolve
+        })
+      })
+      .mockImplementationOnce(async (_uid: string, current: Record<string, unknown>, updater: (c: Record<string, unknown>) => Record<string, unknown>) => {
+        const next = updater(current)
+        mainState.user.onboarding = next
+        return { status: 'persisted', onboarding: next }
+      })
+
+    const onContinueHere = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(OnboardingMobilePathChoice, { onContinueHere })
+    app.mount(container)
+    await flush()
+
+    // Tap Back while the deleted-app lookup is still pending.
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-workspace"] button[type="button"]')?.click()
+    await flush()
+
+    // Tap "Continue on this phone anyway".
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-this-phone"]')?.click()
+    await flush()
+
+    // Deleted-app lookup resolves while the phone write is in flight, queueing cleanup.
+    resolveLookup({ data: null, error: null })
+    await flush()
+
+    // Phone write finishes with this_phone + completedAt.
+    const savedPhoneState = writes[0]!(mainState.user.onboarding)
+    mainState.user.onboarding = savedPhoneState
+    resolvePhoneWrite({ status: 'persisted', onboarding: savedPhoneState })
+    await flush()
+    await flush()
+
+    expect(onContinueHere).toHaveBeenCalledTimes(1)
+    expect(readMobileOnboardingState(mainState.user.onboarding).path).toBe('this_phone')
+    expect(readMobileOnboardingState(mainState.user.onboarding).completedAt).not.toBeNull()
+  })
 })

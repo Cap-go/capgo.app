@@ -162,7 +162,7 @@ async function restoreSavedApp(token: number) {
 async function clearUnavailableSelection(appId: string, orgId: string) {
   const saved = await rememberMobileOnboarding((current) => {
     const selection = readMobileOnboardingState(current)
-    if (selection.orgId !== orgId || selection.appId !== appId)
+    if (selection.orgId !== orgId || selection.appId !== appId || selection.path === 'this_phone' || selection.completedAt)
       return current
     return withMobileOnboardingState(current, {
       orgId: null,
