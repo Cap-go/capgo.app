@@ -5,6 +5,7 @@ import { onClickOutside, onKeyStroke, useMutationObserver } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import { datePickerIcons } from '~/constants/datePickerIcons'
 import CalendarDaysIcon from '~/icons/calendar.svg?component'
 import ChevronDownIcon from '~/icons/chevron-down.svg?component'
 import { formatLocalDateTime } from '~/services/date'
@@ -387,7 +388,11 @@ function presetButtonClass(active: boolean, disabled: boolean) {
               :max-date="effectiveMaxDate"
               :action-row="{ showSelect: false, showCancel: false, showNow: false, showPreview: false }"
               @update:model-value="onRangeUpdate"
-            />
+            >
+              <template v-for="(icon, slot) in datePickerIcons" #[slot] :key="slot">
+                <component :is="icon" class="size-4" />
+              </template>
+            </VueDatePicker>
           </div>
         </div>
 

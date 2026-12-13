@@ -3619,7 +3619,7 @@ defineExpose({
                 <div v-if="appDetailsStep === 'icon'" class="onboarding-icon-identity flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/15 dark:bg-slate-950/90">
                   <div class="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-slate-200 ring-1 ring-slate-300 dark:bg-slate-800 dark:ring-white/10">
                     <img v-if="iconPreview" :src="iconPreview" :alt="t('app-onboarding-icon-preview-alt')" class="h-full w-full object-cover">
-                    <span v-else-if="isResumeIconLoading" class="h-5 w-5 rounded-full border-2 border-primary-500 border-t-transparent animate-spin" :aria-label="t('loading')" />
+                    <Spinner v-else-if="isResumeIconLoading" inline class="h-5 w-5 text-primary-500" :aria-label="t('loading')" />
                     <IconSmartphone v-else class="h-6 w-6 text-slate-400" aria-hidden="true" />
                   </div>
                   <div class="min-w-0 flex-1">

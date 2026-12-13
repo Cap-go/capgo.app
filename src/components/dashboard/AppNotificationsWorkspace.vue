@@ -786,7 +786,7 @@ watch(activeNotificationTab, () => {
                 {{ t('notification-provider-setup') }}
               </h2>
               <button type="button" class="self-start d-btn d-btn-sm d-btn-primary sm:self-auto" :disabled="isSaving" @click="saveProvider">
-                <span v-if="isSaving" class="d-loading d-loading-spinner d-loading-xs" />
+                <Spinner v-if="isSaving" inline class="size-4" />
                 <IconCheckCircle v-else class="w-4 h-4" aria-hidden="true" />
                 {{ t('notification-save-provider') }}
               </button>
@@ -921,12 +921,12 @@ watch(activeNotificationTab, () => {
               </label>
               <div class="grid grid-cols-2 gap-2 pt-1">
                 <button type="button" class="d-btn d-btn-sm d-btn-outline" :disabled="isSaving" @click="saveNotificationSettings">
-                  <span v-if="isSaving" class="d-loading d-loading-spinner d-loading-xs" />
+                  <Spinner v-if="isSaving" inline class="size-4" />
                   <IconCheckCircle v-else class="w-4 h-4" aria-hidden="true" />
                   {{ t('notification-save-settings') }}
                 </button>
                 <button type="button" class="d-btn d-btn-sm d-btn-primary" :disabled="isSaving || configuredProviders === 0 || !settings.pushUpdateEnabled" @click="pushUpdateNow">
-                  <span v-if="isSaving" class="d-loading d-loading-spinner d-loading-xs" />
+                  <Spinner v-if="isSaving" inline class="size-4" />
                   <IconZap v-else class="w-4 h-4" aria-hidden="true" />
                   {{ t('notification-push-update-now') }}
                 </button>
@@ -968,7 +968,7 @@ watch(activeNotificationTab, () => {
                 {{ t('notification-create-broadcast') }}
               </h2>
               <button type="button" class="self-start d-btn d-btn-sm d-btn-primary sm:self-auto" :disabled="isSaving || configuredProviders === 0 || !campaignForm.name.trim() || (!campaignForm.title.trim() && !campaignForm.body.trim())" @click="createBroadcast">
-                <span v-if="isSaving" class="d-loading d-loading-spinner d-loading-xs" />
+                <Spinner v-if="isSaving" inline class="size-4" />
                 <IconSend v-else class="w-4 h-4" aria-hidden="true" />
                 {{ t('notification-create-broadcast') }}
               </button>
@@ -1090,7 +1090,7 @@ watch(activeNotificationTab, () => {
                 </div>
 
                 <div v-if="selectedCampaignStatsLoading" class="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-                  <span class="d-loading d-loading-spinner d-loading-xs" />
+                  <Spinner inline class="size-4" />
                   {{ t('loading') }}
                 </div>
                 <div v-else-if="selectedCampaignStats.length" class="space-y-3">
@@ -1145,7 +1145,7 @@ watch(activeNotificationTab, () => {
                 <textarea v-model="sendBody" class="w-full d-textarea d-textarea-bordered min-h-24" :placeholder="t('notification-message-body')" />
               </label>
               <button type="button" class="w-full d-btn d-btn-sm d-btn-primary" :disabled="isSaving || configuredProviders === 0 || !sendExternalId.trim()" @click="sendTest">
-                <span v-if="isSaving" class="d-loading d-loading-spinner d-loading-xs" />
+                <Spinner v-if="isSaving" inline class="size-4" />
                 <IconSend v-else class="w-4 h-4" aria-hidden="true" />
                 {{ t('notification-send-test') }}
               </button>

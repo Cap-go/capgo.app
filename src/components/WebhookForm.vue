@@ -301,7 +301,7 @@ function handleDeliveryVersionChange() {
           :aria-busy="props.submitting || undefined"
           @click="handleSubmit"
         >
-          <span v-if="props.submitting" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+          <Spinner v-if="props.submitting" inline class="size-4" aria-hidden="true" />
           {{ isEditing ? t('save-webhook') : t('create-webhook') }}
         </button>
       </div>

@@ -156,7 +156,7 @@ async function submit() {
   <BillingModal :title="title" :description="description" :busy="isSubmitting" @close="emit('close')">
     <form data-test="billing-card-form" @submit.prevent="submit">
       <div v-if="isLoading" class="flex justify-center py-10">
-        <span class="d-loading d-loading-spinner d-loading-lg text-blue-500" />
+        <Spinner inline class="size-8 text-blue-500" />
       </div>
       <div ref="container" class="min-h-[1px]" data-test="billing-payment-element" />
       <p v-if="infoMessage" class="mt-4 rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-500/10 dark:text-sky-200" role="status" data-test="billing-card-info">
@@ -179,7 +179,7 @@ async function submit() {
           :disabled="isLoading || isSubmitting || !isComplete"
           data-test="billing-card-submit"
         >
-          <span v-if="isSubmitting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="isSubmitting" inline class="size-5" />
           {{ submitLabel }}
         </button>
       </div>

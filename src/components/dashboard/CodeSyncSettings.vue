@@ -169,7 +169,7 @@ onMounted(() => {
         </label>
         <div class="flex flex-wrap gap-2">
           <button type="submit" class="d-btn d-btn-primary" :aria-busy="busy ? 'true' : 'false'">
-            <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+            <Spinner v-if="busy" inline class="size-4" aria-hidden="true" />
             {{ t('save') }}
           </button>
           <button v-if="status?.configured" type="button" class="d-btn d-btn-outline" @click="remove">

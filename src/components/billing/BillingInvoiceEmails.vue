@@ -84,7 +84,7 @@ async function save() {
       {{ t('invoice-emails-description') }}
     </p>
     <output v-if="loading" class="block py-5" :aria-label="t('loading')">
-      <span class="d-loading d-loading-spinner d-loading-sm" />
+      <Spinner inline class="size-5" />
     </output>
     <div v-else-if="loadFailed" class="mt-4" role="alert">
       <p>{{ t('invoice-emails-load-error') }}</p>
@@ -111,7 +111,7 @@ async function save() {
         {{ t('invoice-emails-saved') }}
       </output>
       <button type="submit" class="d-btn d-btn-sm d-btn-primary" :disabled="saving">
-        <span v-if="saving" class="d-loading d-loading-spinner d-loading-xs" />
+        <Spinner v-if="saving" inline class="size-4" />
         {{ t('invoice-emails-save') }}
       </button>
     </form>

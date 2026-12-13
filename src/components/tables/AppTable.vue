@@ -6,6 +6,7 @@ import { computed, h, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import Spinner from '~/components/Spinner.vue'
 import IconSettings from '~/icons/settings.svg?component'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
@@ -162,7 +163,7 @@ function renderAvatar(item: any) {
       'style': 'width: 42px; height: 42px;',
       'aria-label': t('loading'),
     }, [
-      h('span', { class: 'w-5 h-5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin' }),
+      h(Spinner, { inline: true, class: 'size-5 text-blue-400' }),
       h('span', { class: 'sr-only' }, t('loading')),
     ])
   }

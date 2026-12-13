@@ -9,6 +9,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import BuilderIntroduction from '~/components/dashboard/BuilderIntroduction.vue'
 import BuildLiveProgress from '~/components/dashboard/BuildLiveProgress.vue'
+import Spinner from '~/components/Spinner.vue'
 import IconDownload from '~/icons/download.svg?component'
 import IconEye from '~/icons/eye.svg?component'
 import IconRocket from '~/icons/rocket.svg?component'
@@ -571,7 +572,7 @@ function savedBuildCell(elem: Element) {
         track('Build Next Step Clicked', { action: 'simulator', source: 'table' })
         void openSavedBuild(jobId)
       },
-    }, [opening ? h('span', { class: 'd-loading d-loading-spinner d-loading-xs' }) : h(IconDevice, { class: 'size-4' })]))
+    }, [opening ? h(Spinner, { inline: true, class: 'size-4' }) : h(IconDevice, { class: 'size-4' })]))
   }
   return h('div', { class: 'flex flex-wrap items-center gap-1' }, children)
 }

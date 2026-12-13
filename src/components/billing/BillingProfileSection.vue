@@ -156,7 +156,7 @@ async function removeTax(id: string) {
       {{ t('billing-details-desc') }}
     </p>
     <output v-if="loading" class="block py-5" :aria-label="t('loading')">
-      <span class="d-loading d-loading-spinner d-loading-sm" />
+      <Spinner inline class="size-5" />
     </output>
     <div v-else-if="loadFailed" class="mt-4" role="alert">
       <p class="text-sm text-red-600 dark:text-red-300">
@@ -239,7 +239,7 @@ async function removeTax(id: string) {
             {{ t('button-cancel') }}
           </button>
           <button type="submit" class="d-btn d-btn-primary" :disabled="busy" data-test="billing-save-details">
-            <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" />
+            <Spinner v-if="busy" inline class="size-4" />
             {{ t('billing-save-details') }}
           </button>
         </div>
@@ -289,7 +289,7 @@ async function removeTax(id: string) {
             {{ t('billing-done') }}
           </button>
           <button type="submit" class="d-btn d-btn-primary" :disabled="busy || !taxValue.trim()">
-            <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" />
+            <Spinner v-if="busy" inline class="size-4" />
             {{ t('billing-tax-add') }}
           </button>
         </div>
