@@ -250,7 +250,7 @@ const currentOrgName = computed(() => {
   return existing?.name ?? orgName.value.trim()
 })
 
-const derivedApp = computed(() => deriveAppFromGithubOrName(repoOrAppInput.value, orgName.value.trim() || 'capgo'))
+const derivedApp = computed(() => deriveAppFromGithubOrName(repoOrAppInput.value, currentOrgName.value || 'capgo'))
 const effectiveAppId = computed(() => (editingAppId.value ? customAppIdInput.value.trim() : derivedApp.value?.appId ?? ''))
 const isEffectiveAppIdValid = computed(() => isValidAppId(effectiveAppId.value))
 const canCreateWorkspace = computed(() => {

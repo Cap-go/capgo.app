@@ -129,6 +129,9 @@ describe('mobileOnboarding helpers', () => {
     expect(parseGithubRepository('https://github.com/acme/notes#readme')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
     expect(parseGithubRepository('https://github.com/acme/notes?tab=readme-ov-file')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
     expect(parseGithubRepository('https://github.com/acme/notes.git?foo=1#top')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
+    expect(parseGithubRepository('github.com/acme/notes')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
+    expect(parseGithubRepository('www.github.com/acme/notes#readme')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
+    expect(parseGithubRepository('github.com/acme/notes/tree/main')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
     expect(parseGithubRepository('just-an-app-name')).toBeNull()
     expect(parseGithubRepository('owner/repo/extra')).toBeNull()
     expect(parseGithubRepository('../evil')).toBeNull()
@@ -601,5 +604,119 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(mocks.checkPermissions).toHaveBeenCalledWith('org.create_app', { orgId: 'org-member-only' }, { throwOnError: true })
     expect(mocks.invokeCapgoApi).toHaveBeenCalledWith('organization', expect.objectContaining({ method: 'POST' }))
     expect(mocks.toastError).toHaveBeenCalledWith('cannot-create-org')
+  })
+
+  it('uses the reused organization name when deriving the app ID for a plain app name', async () => {
+    orgState.organizations = [{ gid: 'org-existing', name: 'Acme Studio' }]
+    mocks.checkPermissions.mockResolvedValue(true)
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true,
+      usedAppId: 'com.acmestudio.notes',
+      app: { name: 'Notes', icon_url: null, need_onboarding: true, onboarding: null },
+    })
+    mocks.invokeCapgoApi.mockResolvedValue({
+      data: { configured: false, repository: null, repository_url: null, branch: null, account_login: null },
+      error: null,
+    })
+
+    const container = mountComponent()
+    await flush()
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    // Existing org is reused so the workspace input is hidden.
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-input"]')).toBeNull()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ownerOrgId: 'org-existing',
+        baseAppId: 'com.acmestudio.notes',
+        orgName: 'Acme Studio',
+      }),
+      expect.anything(),
+    )
+  })
+
+  it('keeps a user-edited repository in CodeSyncSettings after a failed save so retry submits the edited repo', async () => {
+    mainState.user.onboarding = {
+      mobile_path: 'vibe_coded',
+      mobile_path_org_id: 'org-123',
+      mobile_path_app_id: 'com.acme.wrong',
+      mobile_path_repo: 'acme/wrong',
+    }
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mocks.appLookup.mockResolvedValue({
+      data: { app_id: 'com.acme.wrong', owner_org: 'org-123', name: 'Wrong' },
+      error: null,
+    })
+    let putAttempts = 0
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string, body?: Record<string, unknown> }) => {
+      if (path.startsWith('build/code-sync?'))
+        return { data: { configured: false, repository: null, repository_url: null, branch: null, account_login: null }, error: null }
+      if (path === 'build/code-sync/session' && opts?.method === 'PUT') {
+        putAttempts += 1
+        if (putAttempts === 1)
+          return { data: null, error: new Error('bad token') }
+        return {
+          data: {
+            configured: true,
+            repository: opts.body?.repository,
+            repository_url: `https://github.com/${opts.body?.repository}`,
+            branch: 'main',
+            account_login: 'acme',
+          },
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    })
+
+    const container = mountComponent()
+    await flush()
+
+    const repoField = container.querySelector<HTMLInputElement>('[data-test="code-sync"] input[name="repository"]')!
+    const tokenField = container.querySelector<HTMLInputElement>('[data-test="code-sync"] input[name="token"]')!
+    const form = container.querySelector<HTMLFormElement>('[data-test="code-sync"] form')!
+
+    expect(repoField.value).toBe('acme/wrong')
+    repoField.value = 'acme/right'
+    repoField.dispatchEvent(new Event('input'))
+    tokenField.value = 'bad-token-value-1234567890'
+    tokenField.dispatchEvent(new Event('input'))
+    await flush()
+
+    // First submit fails — edited repository must NOT revert to acme/wrong.
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    expect(repoField.value).toBe('acme/right')
+
+    // Retry with fixed token submits acme/right.
+    tokenField.value = 'good-token-value-1234567890'
+    tokenField.dispatchEvent(new Event('input'))
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith(
+      'build/code-sync/session',
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.objectContaining({ repository: 'acme/right' }),
+      }),
+    )
   })
 })

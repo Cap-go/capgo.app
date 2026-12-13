@@ -56,14 +56,12 @@ export function parseGithubRepository(raw: string): ParsedGithubRepository | nul
   let value = raw.trim()
   if (!value)
     return null
-  if (/^https?:\/\/(?:www\.)?github\.com\//i.test(value)) {
-    const withoutQueryOrHash = value.split(/[?#]/, 1)[0]
-    const [, , , owner, repo, section, branch] = withoutQueryOrHash.split('/')
-    value = section === 'tree' && branch ? `${owner}/${repo}` : withoutQueryOrHash
+  if (/^(?:https?:\/\/)?(?:www\.)?github\.com\//i.test(value)) {
+    const stripped = value.replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '').split(/[?#]/, 1)[0]
+    const [owner, repo, section, branch] = stripped.split('/')
+    value = section === 'tree' && branch ? `${owner}/${repo}` : stripped
   }
-  value = value
-    .replace(/^git@github\.com:/i, '')
-    .replace(/^https?:\/\/(?:www\.)?github\.com\//i, '')
+  value = value.replace(/^git@github\.com:/i, '')
   while (value.endsWith('/'))
     value = value.slice(0, -1)
   value = value.replace(/\.git$/i, '')

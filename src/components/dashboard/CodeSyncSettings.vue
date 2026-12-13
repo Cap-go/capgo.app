@@ -45,6 +45,15 @@ const errorDetail = ref('')
 let loadGeneration = 0
 let unmounted = false
 const repositoryValue = computed(() => status.value?.repository ?? props.initialRepository ?? '')
+const branchValue = computed(() => status.value?.branch ?? '')
+const repositoryInput = ref(repositoryValue.value)
+const branchInput = ref(branchValue.value)
+watch(repositoryValue, (next) => {
+  repositoryInput.value = next
+})
+watch(branchValue, (next) => {
+  branchInput.value = next
+})
 
 function formText(values: FormData, name: string): string {
   const value = values.get(name)
@@ -210,11 +219,11 @@ watch(() => props.appId, (nextAppId, prevAppId) => {
       <fieldset :disabled="busy || loading" class="grid gap-3 py-4">
         <label class="grid gap-1">
           {{ t('code-sync-repository') }}
-          <input name="repository" type="text" required :placeholder="repositoryValue || 'owner/my-app'" :value="repositoryValue" class="d-input d-input-bordered">
+          <input v-model="repositoryInput" name="repository" type="text" required :placeholder="repositoryValue || 'owner/my-app'" class="d-input d-input-bordered">
         </label>
         <label class="grid gap-1">
           {{ t('code-sync-branch') }}
-          <input name="branch" type="text" :placeholder="status?.branch ?? 'main'" :value="status?.branch ?? ''" class="d-input d-input-bordered">
+          <input v-model="branchInput" name="branch" type="text" :placeholder="status?.branch ?? 'main'" class="d-input d-input-bordered">
         </label>
         <label class="grid gap-1">
           {{ t('code-sync-token') }}
