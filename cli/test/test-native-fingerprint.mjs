@@ -85,8 +85,19 @@ try {
   assert.equal(fingerprint({ files: { 'plugin.xml': '<plugin />' } }), undefined)
   assert.equal(fingerprint({ packageJson: { capacitor: { ios: { src: 'src/ios' } } } }), undefined)
   assert.equal(fingerprint({ packageJson: { scripts: { 'capacitor:sync:after': 'node dist/patch.js' } } }), undefined)
-  assert.equal(fingerprint({ files: { 'Plugin.podspec': 's.resources = [\'dist/config.json\']' } }), undefined)
-  assert.equal(fingerprint({ files: { 'android/build.gradle': 'assets.srcDirs = ["../dist"]' } }), undefined)
+  for (const [file, content] of [
+    ['Plugin.podspec', 's.resources = [\'dist/config.json\']'],
+    ['Plugin.podspec', 's.resources = %w[dist/a.json]'],
+    ['Plugin.podspec', 's.resources = File.join(__dir__, \'dist\', \'a.json\')'],
+    ['Plugin.podspec', 's.resources = \'{src,dist}/*.json\''],
+    ['Package.swift', 'resources: [.process("dist")]'],
+    ['android/build.gradle', 'assets.srcDirs = ["../dist"]'],
+    ['android/build.gradle', 'assets.srcDirs = ["../src/main"]'],
+    ['android/build.gradle', 'new File(projectDir.parentFile, "dist")'],
+    ['android/Android.mk', 'LOCAL_SRC_FILES := ../dist/a.c'],
+    ['ios/Plugin.xcodeproj/project.pbxproj', 'path = ../dist/a.json;'],
+  ])
+    assert.equal(fingerprint({ files: { [file]: content } }), undefined, `${file}: ${content}`)
   assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'manifest.srcFile "src/main/AndroidManifest.xml"' } }), undefined)
 
   // Read in chunks: a change past the first one counts.

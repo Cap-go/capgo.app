@@ -15,10 +15,11 @@ const IGNORED_PACKAGE_FIELDS = new Set(['version', 'scripts', 'devDependencies',
 const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
 
 /** Files that decide what is compiled into the app. */
-const BUILD_FILE_REGEX = /\.(?:podspec|gradle|kts|swift|cmake|txt|rb|sh)$/
-/** Build files next to the web folders name them directly; nested ones go up first. */
-const ROOT_WEB_FOLDER_REGEX = /["'`{,\s](?:\.\/)?(?:dist|src)\//
-const PARENT_WEB_FOLDER_REGEX = /\.\.\/(?:dist|src)\b/
+const BUILD_FILE_REGEX = /(?:^Package\.swift|\.(?:podspec|gradle|kts|cmake|txt|rb|sh|mk|pbxproj|xcconfig|properties))$/
+/** Any mention of a web folder, however the path is built. */
+const WEB_FOLDER_REGEX = /\b(?:dist|src)\b/
+/** Standard Android source sets, such as `src/main`. */
+const ANDROID_SOURCE_SET_REGEX = /(?<!\.\.\/)\bsrc\/(?:main|debug|release|test|androidTest)\b/g
 /** Podspec fields that describe the pod without changing what it contains. */
 const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=.*$/gm
 
@@ -54,9 +55,8 @@ function hasNativeCodeInWebFolder(capacitor: unknown): boolean {
   return ['ios', 'android'].some(platform => /^(?:\.\/)?(?:dist|src)(?:\/|$)/.test(String(platforms[platform]?.src ?? '')))
 }
 
-function usesWebFolder(relativePath: string, content: string): boolean {
-  return PARENT_WEB_FOLDER_REGEX.test(content)
-    || (!relativePath.includes('/') && ROOT_WEB_FOLDER_REGEX.test(content))
+function usesWebFolder(content: string): boolean {
+  return WEB_FOLDER_REGEX.test(content.replace(ANDROID_SOURCE_SET_REGEX, ''))
 }
 
 function usesPackageVersion(relativePath: string, content: string): boolean {
@@ -114,7 +114,7 @@ export function calculateNativeFingerprint(packageDir: string): string | undefin
       const path = join(packageDir, file)
       if (BUILD_FILE_REGEX.test(file)) {
         const content = readFileSync(path, 'utf-8')
-        if (usesWebFolder(file, content))
+        if (usesWebFolder(content))
           return undefined
         dependsOnVersion ||= usesPackageVersion(file, content)
       }
