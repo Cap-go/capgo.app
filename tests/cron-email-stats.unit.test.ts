@@ -29,7 +29,7 @@ describe('weekly event reports', () => {
   // e.g. 184 update checks printed 2026-07-03T00:00:00.000+00:00 in the 12 Dec 2026 email.
   it.concurrent('sends no detail key that Bento would coerce into a date', () => {
     const stats = computeWeeklyInstallStats({ all_updates: '133', failed_updates: '0', update_checks: '184' })
-    const metadata = buildWeeklyEmailMetadata('ca.wrenchd.app', stats, getWeeklyReportRange(new Date('2026-12-12T14:00:00Z')))
+    const metadata = buildWeeklyEmailMetadata('com.example.weekly', stats, getWeeklyReportRange(new Date('2026-12-12T14:00:00Z')))
     expect(Object.keys(metadata).filter(key => /update/i.test(key))).toEqual([])
     expect(metadata).toMatchObject({ weekly_check_requests: '184', weekly_check_requests_formatted: '184' })
   })
