@@ -131,7 +131,7 @@ async function flushPromises() {
   await nextTick()
 }
 
-// `useNativeChrome` imports `useAppNavigation` (which imports `~icons/*`), so load dynamically for backend typecheck.
+// `useNativeChrome` imports `useAppNavigation` (which imports SVG components), so load dynamically for backend typecheck.
 const nativeChromeModule = '../src/composables/useNativeChrome.ts'
 interface NativeChromeApi {
   useNativeChrome: (options?: { navbar?: boolean, enabled?: { value: boolean }, darkSurface?: boolean, webTabbar?: boolean }) => {
@@ -204,7 +204,7 @@ describe('useNativeChrome web tabbar integration', () => {
       style: { shape: 'floating', height: 60, bottomGap: 16 },
       minimizeBehavior: 'onScrollDown',
       tabs: expect.arrayContaining([
-        expect.objectContaining({ id: '/apps', title: 'apps' }),
+        expect.objectContaining({ id: '/apps', title: 'apps', icon: { svg: expect.stringMatching(/^<svg(?![\s\S]*var\()/) } }),
         expect.objectContaining({ id: '/dashboard', title: 'dashboard' }),
         expect.objectContaining({ id: 'more', title: 'more-menu' }),
       ]),

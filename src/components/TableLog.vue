@@ -4,21 +4,20 @@ import type { DateRangePreset } from '~/services/dateRange'
 import { useDebounceFn, useNow } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconFastBackward from '~icons/ic/round-keyboard-double-arrow-left'
-import IconSearch from '~icons/ic/round-search'
-import IconCheck from '~icons/lucide/check'
-import IconSortDown from '~icons/lucide/chevron-down'
-import IconSortUp from '~icons/lucide/chevron-up'
-import IconSort from '~icons/lucide/chevrons-up-down'
-import IconDownload from '~icons/lucide/download'
-import IconSearchField from '~icons/lucide/search'
-import IconFilter from '~icons/system-uicons/filtering'
 import DateRangePicker from '~/components/DateRangePicker.vue'
 import FilterModal from '~/components/FilterModal.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import { RenderCell } from '~/components/RenderCell'
 import { createClearedFilters } from '~/composables/useFilterModal'
+import IconCheck from '~/icons/check.svg?component'
+import IconSortDown from '~/icons/chevron-down.svg?component'
+import IconSortUp from '~/icons/chevron-up.svg?component'
+import IconFastBackward from '~/icons/chevrons-left.svg?component'
+import IconSort from '~/icons/chevrons-up-down.svg?component'
+import IconDownload from '~/icons/download.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import IconFilter from '~/icons/sliders.svg?component'
 import { clampDateRange, getDateRangeForPreset, inferDateRangePreset, TABLE_DATE_RANGE_DEFAULT } from '~/services/dateRange'
 
 interface Props {
@@ -402,7 +401,7 @@ onMounted(() => {
           </div>
 
           <label for="log-filter-search" class="flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-slate-400 focus-within:border-azure-500 focus-within:ring-2 focus-within:ring-azure-500/30 dark:border-slate-600 dark:bg-slate-900/60">
-            <IconSearchField class="size-4 shrink-0" aria-hidden="true" />
+            <IconSearch class="size-4 shrink-0" aria-hidden="true" />
             <input
               id="log-filter-search"
               v-model="filterSearchVal"

@@ -3,12 +3,11 @@ import type { Organization } from '~/stores/organization'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBuilding from '~icons/lucide/building-2'
-import IconCheck from '~icons/lucide/check'
-import IconLoader from '~icons/lucide/loader-2'
-import IconUserPlus from '~icons/lucide/user-plus'
-import IconX from '~icons/lucide/x'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBuilding from '~/icons/building.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconUserPlus from '~/icons/user-plus.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { useConsole } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import {
@@ -312,7 +311,7 @@ onMounted(async () => {
 
               <div class="mt-8">
                 <div v-if="isLoading" class="flex min-h-48 items-center justify-center">
-                  <IconLoader class="h-6 w-6 animate-spin text-slate-300" />
+                  <Spinner inline class="h-6 w-6 text-slate-300" />
                   <span class="sr-only">{{ t('loading') }}</span>
                 </div>
 
@@ -356,7 +355,7 @@ onMounted(async () => {
                           data-test="pending-invite-decline"
                           @click="resolveInvitation(invitation, 'decline')"
                         >
-                          <IconLoader v-if="resolvingInvitationId === invitation.gid && resolvingInvitationAction === 'decline'" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="resolvingInvitationId === invitation.gid && resolvingInvitationAction === 'decline'" inline class="h-4 w-4" />
                           <IconX v-else class="h-4 w-4" />
                           {{ t('pending-invite-decline') }}
                         </button>
@@ -368,7 +367,7 @@ onMounted(async () => {
                           data-test="pending-invite-join"
                           @click="resolveInvitation(invitation, 'accept')"
                         >
-                          <IconLoader v-if="resolvingInvitationId === invitation.gid && resolvingInvitationAction === 'accept'" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="resolvingInvitationId === invitation.gid && resolvingInvitationAction === 'accept'" inline class="h-4 w-4" />
                           <IconCheck v-else class="h-4 w-4" />
                           {{ t('pending-invite-join') }}
                         </button>
@@ -386,7 +385,7 @@ onMounted(async () => {
                   data-test="pending-invite-decline-all"
                   @click="declineAllInvitations"
                 >
-                  <IconLoader v-if="isDecliningAll" class="h-4 w-4 animate-spin" />
+                  <Spinner v-if="isDecliningAll" inline class="h-4 w-4" />
                   <IconX v-else class="h-4 w-4" />
                   {{ t('pending-invite-create-org') }}
                 </button>
@@ -400,7 +399,7 @@ onMounted(async () => {
                   data-test="pending-invite-skip"
                   @click="skipInvitations"
                 >
-                  <IconLoader v-if="isSkipping" class="h-4 w-4 animate-spin" />
+                  <Spinner v-if="isSkipping" inline class="h-4 w-4" />
                   {{ t('pending-invite-skip') }}
                 </button>
               </div>

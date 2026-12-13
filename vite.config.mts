@@ -9,8 +9,6 @@ import VueI18n from '@intlify/unplugin-vue-i18n/vite'
 import tailwindcss from '@tailwindcss/vite'
 import Vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
-import IconsResolver from 'unplugin-icons/resolver'
-import Icons from 'unplugin-icons/vite'
 import Components from 'unplugin-vue-components/vite'
 import VueMacros from 'unplugin-vue-macros/vite'
 import { defineConfig } from 'vite'
@@ -21,6 +19,7 @@ import Layouts from 'vite-plugin-vue-layouts'
 import { VueRouterAutoImports } from 'vue-router/unplugin'
 import VueRouter from 'vue-router/vite'
 import pack from './package.json'
+import { consoleIcons } from './scripts/console-icons'
 import { branch, getRightKey } from './scripts/utils.mjs'
 import { servingPolicyStatusBaseUrl } from './scripts/serving-policy-status-url'
 import { withConsoleContentSecurityPolicy } from './scripts/console-security-policy'
@@ -316,10 +315,10 @@ export default defineConfig({
               priority: 2,
             },
             {
-              // unplugin-icons makes every icon its own module, which became 80+ chunks of a few
+              // Each icon is its own module, which became 80+ chunks of a few
               // hundred bytes each. Group icons by the pages that use them and merge the small groups.
               name: 'icons',
-              test: /^~icons\//,
+              test: /[\\/]src[\\/]icons[\\/]/,
               entriesAware: true,
               entriesAwareMergeThreshold: 4 * 1024,
               // Icons only import Vue, which is already in the entry chunk.
@@ -369,9 +368,6 @@ export default defineConfig({
       // allow auto import and register components used in markdown
       include: [/\.vue$/, /\.vue\?vue/],
       dts: 'src/components.d.ts',
-      resolvers: [
-        IconsResolver(),
-      ],
     }),
     frontendEnvironmentPlugin(),
     consoleResponseHeadersPlugin(),
@@ -383,10 +379,7 @@ export default defineConfig({
 
     // https://github.com/JohnCampionJr/vite-plugin-vue-layouts
     Layouts(),
-    // https://github.com/antfu/unplugin-icons
-    Icons({
-      autoInstall: true,
-    }),
+    consoleIcons(),
 
     // https://github.com/antfu/unplugin-auto-import
     AutoImport({

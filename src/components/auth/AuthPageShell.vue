@@ -2,9 +2,9 @@
 import type { Component } from 'vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconRollback from '~icons/heroicons/arrow-uturn-left'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconTeam from '~icons/heroicons/user-group'
+import IconDevice from '~/icons/smartphone.svg?component'
+import IconRollback from '~/icons/undo.svg?component'
+import IconTeam from '~/icons/users.svg?component'
 
 interface HighlightItem {
   icon?: Component
