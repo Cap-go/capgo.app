@@ -99,7 +99,7 @@ export function planPricesVersion(plans: PlanPriceRow[]) {
     plan.price_m_id_us,
     plan.price_y_id_us,
     plan.regional_price_ids ?? {},
-  ])).sort())
+  ])).sort((a, b) => a.localeCompare(b, 'en')))
   let hash = 0x811C9DC5
   for (let i = 0; i < ids.length; i++) {
     hash ^= ids.codePointAt(i) ?? 0
