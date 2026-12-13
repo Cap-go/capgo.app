@@ -192,7 +192,7 @@ jobs:
               - 'sql/**'
               - 'read_replicate/**'
               - 'scripts/local-db.ts'
-              - 'scripts/reylo.ts'
+              - 'scripts/reylo*.ts'
               - 'scripts/test-local-db-sql.sh'
               - 'scripts/check-read-replica-schema.sh'
               - 'scripts/write-read-replica-schema-catalog.ts'

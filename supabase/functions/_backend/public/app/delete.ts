@@ -62,7 +62,7 @@ async function removeSupabaseStorageFolder(
 }
 
 // Version-related and app-related user-facing tables (have RLS)
-const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels', 'devices'] as const
+export const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels', 'devices'] as const
 
 // Internal tables that need the service connection. Keep daily_mau / daily_bandwidth /
 // daily_build_time / daily_storage_hourly: they stay billable through deleted_apps for the rest of the cycle
@@ -71,7 +71,7 @@ const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels'
 // An app_id recreated in that window, even by another org, shares these rows on purpose;
 // see docs/billing-usage-retention.md. App deletion is already authorized, so app-scoped
 // org_users cleanup is internal; deploy_history has a "Deny delete" policy.
-const ADMIN_DELETE_TABLES = ['daily_version', 'version_usage', 'bandwidth_usage', 'storage_usage', 'device_usage', 'stats', 'org_users', 'deploy_history'] as const
+export const ADMIN_DELETE_TABLES = ['daily_version', 'version_usage', 'bandwidth_usage', 'storage_usage', 'device_usage', 'stats', 'org_users', 'deploy_history'] as const
 
 // Each delete used to be its own PostgREST request whose error was ignored; a savepoint
 // keeps that isolation for statements sharing the API-key transaction.

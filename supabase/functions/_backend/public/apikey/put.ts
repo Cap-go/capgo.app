@@ -281,7 +281,7 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
   }
 }
 
-const PUBLIC_SELECT_SQL = APIKEY_PUBLIC_COLUMNS.split(', ').map(column => `"${column}"`).join(', ')
+export const PUBLIC_SELECT_SQL = APIKEY_PUBLIC_COLUMNS.split(', ').map(column => `"${column}"`).join(', ')
 
 async function selectPublicApiKey(c: Context<MiddlewareKeyVariables>, principal: RlsPrincipal, apikeyId: number, userId: string): Promise<{ data: ApiKeyPublicSelectRow | null, error: unknown }> {
   try {

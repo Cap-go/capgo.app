@@ -1,4 +1,6 @@
 import { buildPlanValidationExpression } from '../supabase/functions/_backend/plugin_runtime/utils/plan_sql.ts'
+import type { DynamicTemplate } from './reylo-coverage'
+import { analyticsStatements, builderStatements, coverageCases, coverTemplates } from './reylo-coverage'
 import type { Node } from 'typescript'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -170,7 +172,7 @@ export function uniqueSlots(sql: string) {
     token => token.startsWith('$') ? '$' + ++index : token)
 }
 
-export function extractQueries(file: string, text: string) {
+export function extractQueries(file: string, text: string, templates?: DynamicTemplate[]) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
   const queries: Query[] = []
   const dynamic: string[] = []
@@ -185,7 +187,11 @@ export function extractQueries(file: string, text: string) {
       const parent = node.parent
       const tag = ts.isTaggedTemplateExpression(parent) ? parent : undefined
       const call = tag?.parent ?? parent
-      if (statement.test(head) && (!tag || tag.tag.getText() === 'sql')
+      // Include statements assembled by appending clauses to a local SQL prefix.
+      const prefix = !head.trim() && ts.isTemplateExpression(node) ? localValue(node.templateSpans[0].expression) : null
+      const startsWithSql = prefix && ts.isStringLiteralLike(prefix) && statement.test(prefix.text)
+      const dynamicUpdate = ts.isTemplateExpression(node) && /^\s*update\s+(?:"?public"?\.)?$/i.test(head) && /\bset\s/i.test(node.getText())
+      if ((statement.test(head) || startsWithSql || dynamicUpdate) && (!tag || tag.tag.getText() === 'sql')
         && !(ts.isCallExpression(call) && call.expression.getText().match(/(?:\.describe|simpleError|quickError)$/))) {
         const location = file + ':' + (source.getLineAndCharacterOfPosition(node.getStart()).line + 1)
         const resultType = ts.isCallExpression(call) ? call.typeArguments?.[0] : undefined
@@ -207,6 +213,8 @@ export function extractQueries(file: string, text: string) {
           if (key)
             throw new Error('Cannot infer a runtime SQL fragment at ' + location)
           dynamic.push(location)
+          if (ts.isTemplateExpression(node))
+            templates?.push({ node, location })
         }
         for (const query of sql)
           queries.push({ location, key, sql: uniqueSlots(query), json: ts.isCallExpression(call) && /^queryJson(One)?$/.test(call.expression.getText()) })
@@ -256,24 +264,25 @@ export function pgType({ type, nullable }: Column, json = false): string {
 }
 
 // Exercise the actual composed queries, including both manifest implementations.
-async function manifestQueries(): Promise<Query[]> {
+async function manifestQueries() {
   const api = await import('../supabase/functions/_backend/utils/manifest_size.ts')
   const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts')
-  const queries = [versionManifestRowsSql, pluginManifestRows, versionManifestRowsWithSizeSql].map(build => ({
-    location: build.name,
-    sql: compileSql(build(1)).sql,
-  }))
+  const queries: Record<string, string[]> = {
+    'utils/version_manifest_sql.ts': [compileSql(versionManifestRowsSql(1)).sql],
+    'plugin_runtime/utils/version_manifest_sql.ts': [pluginManifestRows, versionManifestRowsWithSizeSql].map(build => compileSql(build(1)).sql),
+    'utils/manifest_size.ts': [],
+    'plugin_runtime/utils/manifest_size.ts': [plugin.buildManifestVersionSizesQuery('com.example.test', [1]).text],
+  }
   const file = { file_name: null, file_hash: 'example', download_url: null, version_id: null }
-  for (const { buildManifestSizeLookupQuery: build } of [api, plugin]) {
+  for (const [path, { buildManifestSizeLookupQuery: build }] of [['utils/manifest_size.ts', api], ['plugin_runtime/utils/manifest_size.ts', plugin]] as const) {
     for (const files of [[file], [{ ...file, version_id: 1 }], [file, { ...file, version_id: 1 }]]) {
       for (const versionId of [1, undefined]) {
         const query = build('com.example.test', '1.0', versionId, files)
         if (query)
-          queries.push({ location: build.name, sql: uniqueSlots(query.text) })
+          queries[path].push(query.text)
       }
     }
   }
-  queries.push({ location: 'buildManifestVersionSizesQuery', sql: plugin.buildManifestVersionSizesQuery('com.example.test', [1]).text })
   return queries
 }
 
@@ -286,7 +295,7 @@ export function checkConsoleRpcs(names: Iterable<string>, functions: readonly { 
 
 // Feed the real console compiler the migrated catalog. Analyze the generated
 // SQL only. Never run these requests against user data.
-async function consoleQueries(database: string): Promise<Query[]> {
+async function consoleQueries(database: string) {
   const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
   const { readConsoleQueryCatalog } = await import('../supabase/functions/_backend/private/console_query_run.ts')
   const { compileConsoleQuery } = await import('../supabase/functions/_backend/private/console_query_sql.ts')
@@ -301,6 +310,19 @@ async function consoleQueries(database: string): Promise<Query[]> {
       const { text } = compileConsoleQuery(catalog, { kind: 'table', name, args: [], operations })
       queries.push({ location: 'console table ' + name, sql: uniqueSlots(text) })
     }
+    const row = { id: '00000000-0000-4000-8000-000000000001', email: 'fixture@example.com' }
+    for (const method of ['select', 'insert', 'upsert', 'update', 'delete']) {
+      const args: unknown[] = method === 'delete' ? [] : [row, { onConflict: 'id' }]
+      for (const options of [null, {}, { count: 'exact' }, { head: true, count: 'exact' }]) {
+        const operations = method === 'select' ? [] : [{ method, args }]
+        if (options)
+          operations.push({ method: 'select', args: ['*', options] })
+        if (!operations.length)
+          continue
+        const { text } = compileConsoleQuery(catalog, { kind: 'table', name: 'users', args: [], operations })
+        queries.push({ location: 'console ' + method, sql: uniqueSlots(text) })
+      }
+    }
     checkConsoleRpcs(CONSOLE_RPCS, catalog.functions)
     for (const fn of catalog.functions) {
       if (!CONSOLE_RPCS.has(fn.name))
@@ -309,7 +331,16 @@ async function consoleQueries(database: string): Promise<Query[]> {
       const { text } = compileConsoleQuery(catalog, { kind: 'rpc', name: fn.name, args, operations: [] })
       queries.push({ location: 'console RPC ' + fn.name, sql: uniqueSlots(text) })
     }
-    return queries
+    // No console RPC currently returns SETOF scalar. Exercise that compiler
+    // branch with an existing SETOF uuid function, without changing permissions.
+    const scalar = { name: 'long_canceled_org_ids', argNames: [], argTypes: [], returnsSet: true, returnsComposite: false, defaultCount: 0 }
+    const compiled = compileConsoleQuery({ ...catalog, functions: [scalar] }, { kind: 'rpc', name: scalar.name, args: [{}], operations: [] })
+    queries.push({ location: 'scalar set RPC', sql: compiled.text })
+    const queues = await client.query<{ queue_name: string }>('SELECT queue_name FROM pgmq.list_queues()')
+    const queueNames = queues.rows.map(row => row.queue_name)
+    if (!queueNames.length || queueNames.some(name => !/^[a-z0-9_]+$/i.test(name)))
+      throw new Error('Expected valid pgmq queue names in the migrated catalog')
+    return { queries, queueNames }
   }
   finally {
     await client.end()
@@ -400,29 +431,45 @@ async function main() {
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
     .split('\0').filter(file => file.endsWith('.ts') && file !== generated && file !== pluginGenerated && existsSync(file)).sort()
   const queries: Query[] = []
-  const dynamic: string[] = []
+  const templates: DynamicTemplate[] = []
   for (const file of files) {
     // These modules use Analytics Engine, D1 or SQLite, not PostgreSQL.
     if (file.startsWith('cloudflare_workers/translation/') || file.endsWith('/utils/cloudflare.ts') || file.endsWith('/utils/nativeNotifications.ts'))
       continue
-    const extracted = extractQueries(file, readFileSync(file, 'utf8'))
+    const before = templates.length
+    const extracted = extractQueries(file, readFileSync(file, 'utf8'), templates)
     queries.push(...extracted.queries)
-    dynamic.push(...extracted.dynamic)
+    if (extracted.dynamic.length !== templates.length - before)
+      throw new Error('Unclassified SQL in ' + file)
   }
   const database = localDbUrl(getLocalDbConfig())
   const { DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL } = await import('../supabase/functions/_backend/utils/deploy_report.ts')
   const { occupiedBuilderSlotsSql } = await import('../supabase/functions/_backend/public/build/concurrency.ts')
   const { buildChannelInsertOrExistingSql } = await import('../supabase/functions/_backend/utils/channel_insert.ts')
-  queries.push(
-    ...pluginQueries(),
+  const { buildReplicationQuery } = await import('../supabase/functions/_backend/public/replication.ts')
+  for (const mode of ['slots_only', 'wal_stats'] as const)
+    queries.push({ location: 'replication ' + mode, sql: compileSql(buildReplicationQuery(mode)).sql })
+  const consoleSql = await consoleQueries(database)
+  const builders: Record<string, string[]> = {
+    ...await builderStatements(),
+    'private/console_query_sql.ts': consoleSql.queries.map(q => q.sql),
     ...await manifestQueries(),
-    ...await consoleQueries(database),
-    { location: 'DEPLOY_REPORT_SELECT_SQL', sql: DEPLOY_REPORT_SELECT_SQL },
-    { location: 'DEPLOY_REPORT_CONSUME_SQL', sql: DEPLOY_REPORT_CONSUME_SQL },
-    { location: 'occupiedBuilderSlotsSql', sql: uniqueSlots(occupiedBuilderSlotsSql()) },
-    { location: 'occupiedBuilderSlotsSql (excluding request)', sql: uniqueSlots(occupiedBuilderSlotsSql('example')) },
-    { location: 'buildChannelInsertOrExistingSql', sql: buildChannelInsertOrExistingSql(['app_id', 'name'], ['app', 'test'], 'app', 'test').text },
-  )
+    'utils/deploy_report.ts': [DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL],
+    'public/build/concurrency.ts': [occupiedBuilderSlotsSql(), occupiedBuilderSlotsSql('example')],
+    'utils/channel_insert.ts': [buildChannelInsertOrExistingSql(['app_id', 'name'], ['app', 'test'], 'app', 'test').text],
+  }
+  queries.push(...pluginQueries())
+  for (const [file, statements] of Object.entries(builders)) {
+    for (const text of statements) {
+      // Only our fixed session fixtures contain a pipeline, with no user input.
+      const parts = file === 'private/console_query_run.ts' ? text.split(';\n') : [text]
+      for (const part of parts)
+        queries.push({ location: file, sql: uniqueSlots(part) })
+    }
+  }
+  const coverage = coverTemplates(templates, builders, await analyticsStatements(), await coverageCases(consoleSql.queueNames))
+  for (const { location, sql } of coverage.cases)
+    queries.push({ location, sql: uniqueSlots(sql) })
   const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-'))
   try {
     queries.forEach(({ sql }, index) => writeFileSync(join(dir, index + '.sql'), sql))
@@ -458,7 +505,7 @@ async function main() {
     if (result.status !== 0 || seen.size !== queries.length)
       throw new Error(result.stderr || 'Incomplete Reylo analysis')
     if (process.argv.includes('--verbose'))
-      console.log('Dynamic SQL templates:', dynamic.join('\n'))
+      console.log('Dynamic SQL templates:', coverage.report.join('\n'))
     for (const target of [generated, pluginGenerated]) {
       const scoped = new Map([...rows].filter(([key]) => key.startsWith('plugin.') === (target === pluginGenerated)))
       const output = renderRows(scoped)
@@ -467,7 +514,7 @@ async function main() {
       else
         checkGeneratedTypes(readFileSync(target, 'utf8'), output)
     }
-    console.log('Reylo checked', seen.size, 'statements and generated', rows.size, 'row types.', dynamic.length, 'dynamic templates.')
+    console.log('Reylo checked', seen.size, 'statements and generated', rows.size, 'row types.', coverage.postgres, 'PostgreSQL templates covered,', coverage.composed, 'via builders,', coverage.cloudflare, 'Analytics Engine templates. Zero uncovered.')
   }
   finally {
     rmSync(dir, { recursive: true, force: true })

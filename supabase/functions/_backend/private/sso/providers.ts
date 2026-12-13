@@ -240,7 +240,7 @@ async function requireManageSsoPermission(c: Context<MiddlewareKeyVariables>, or
   }
 }
 
-const UPDATABLE_PROVIDER_COLUMNS = ['metadata_url', 'attribute_mapping', 'role_mapping', 'enforce_sso', 'status'] as const
+export const UPDATABLE_PROVIDER_COLUMNS = ['metadata_url', 'attribute_mapping', 'role_mapping', 'enforce_sso', 'status'] as const
 const JSONB_PROVIDER_COLUMNS = new Set(['attribute_mapping', 'role_mapping'])
 
 // What a PATCH changed in Supabase Auth: how to undo it and, when the SAML

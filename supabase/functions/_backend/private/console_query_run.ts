@@ -244,12 +244,12 @@ export function consoleRoleSetupSql(session: ConsoleQuerySession): string {
   const role = session.role === 'anon' ? 'anon' : 'authenticated'
   const headers = session.role === 'anon' ? session.headers ?? {} : {}
   return `SELECT
-    pg_catalog.set_config('request.jwt.claims', ${escapeLiteral(JSON.stringify(claims))}, true),
-    pg_catalog.set_config('request.jwt.claim.sub', ${escapeLiteral(session.role === 'authenticated' ? session.claims.sub : '')}, true),
-    pg_catalog.set_config('request.jwt.claim.role', ${escapeLiteral(role)}, true),
-    pg_catalog.set_config('request.jwt.claim.email', ${escapeLiteral(session.role === 'authenticated' ? session.claims.email ?? '' : '')}, true),
-    pg_catalog.set_config('request.jwt.claim.aal', ${escapeLiteral(session.role === 'authenticated' ? session.claims.aal ?? '' : '')}, true),
-    pg_catalog.set_config('request.headers', ${escapeLiteral(JSON.stringify(headers))}, true);
+    pg_catalog.set_config('request.jwt.claims', ${escapeLiteral(JSON.stringify(claims))}, true) AS setting_request_jwt_claims,
+    pg_catalog.set_config('request.jwt.claim.sub', ${escapeLiteral(session.role === 'authenticated' ? session.claims.sub : '')}, true) AS setting_request_jwt_claim_sub,
+    pg_catalog.set_config('request.jwt.claim.role', ${escapeLiteral(role)}, true) AS setting_request_jwt_claim_role,
+    pg_catalog.set_config('request.jwt.claim.email', ${escapeLiteral(session.role === 'authenticated' ? session.claims.email ?? '' : '')}, true) AS setting_request_jwt_claim_email,
+    pg_catalog.set_config('request.jwt.claim.aal', ${escapeLiteral(session.role === 'authenticated' ? session.claims.aal ?? '' : '')}, true) AS setting_request_jwt_claim_aal,
+    pg_catalog.set_config('request.headers', ${escapeLiteral(JSON.stringify(headers))}, true) AS setting_request_headers;
 SET LOCAL ROLE ${role};
 SET LOCAL row_security = on`
 }

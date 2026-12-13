@@ -17,7 +17,7 @@ const DATA_CANARY_CACHE_TIMEOUT_MS = 250
 
 type SlotStatus = 'ok' | 'ko'
 type CheckStatus = 'ok' | 'ko' | 'skipped'
-type ReplicationQueryMode = 'wal_stats' | 'replication_stats' | 'slots_only'
+type ReplicationQueryMode = 'wal_stats' | 'slots_only'
 
 interface ReplicationSlotLag {
   slot_name: string
@@ -204,7 +204,7 @@ export function clearDataCanaryCacheForTests() {
   dataCanaryInflight.clear()
 }
 
-function buildReplicationQuery(mode: ReplicationQueryMode) {
+export function buildReplicationQuery(mode: ReplicationQueryMode) {
   const slotsCte = sql`
       WITH slots AS (
         SELECT
@@ -254,19 +254,6 @@ function buildReplicationQuery(mode: ReplicationQueryMode) {
         END AS lag_seconds_est
       FROM slots
       CROSS JOIN wal_stats
-      ORDER BY slots.slot_name
-    `
-  }
-
-  if (mode === 'replication_stats') {
-    return sql`
-      ${slotsCte}
-      SELECT
-        slots.*,
-        EXTRACT(EPOCH FROM COALESCE(sr.flush_lag, sr.write_lag, sr.replay_lag))::numeric AS lag_seconds,
-        NULL::numeric AS lag_seconds_est
-      FROM slots
-      LEFT JOIN pg_stat_replication sr ON sr.slot_name = slots.slot_name
       ORDER BY slots.slot_name
     `
   }

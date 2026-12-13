@@ -161,7 +161,7 @@ const ZERO_REVENUE_MOVEMENT: RevenueMovement = {
   churnMrr: 0,
   lostPlan: null,
 }
-const STRIPE_INFO_TRANSACTION_COLUMNS = [
+export const STRIPE_INFO_TRANSACTION_COLUMNS = [
   'bandwidth_exceeded',
   'build_time_exceeded',
   'canceled_at',
@@ -1015,7 +1015,7 @@ async function getRevenuePlans(c: Context): Promise<RevenuePlanRow[]> {
   }
 }
 
-function buildStripeInfoUpdateStatement(customerId: string, updateData: StripeInfoUpdate) {
+export function buildStripeInfoUpdateStatement(customerId: string, updateData: StripeInfoUpdate) {
   const entries = Object.entries(updateData)
     .filter(([key, value]) => value !== undefined && STRIPE_INFO_TRANSACTION_COLUMN_SET.has(key))
 

@@ -29,7 +29,11 @@ The same convention works with the pg executor's `execute` and the JSON query he
 
 The scanner checks inline PostgreSQL statements under `supabase/functions` and `cloudflare_workers`, including statements without a generated row type. It expands literal alternatives and analyzes examples from the console, manifest, channel, deployment and builder query generators. For repeated positional parameters, Reylo examines a copy with distinct parameter slots. It cannot verify that two occurrences accept the same value or that the caller supplied the correct arguments.
 
-Run `bun run db:check-queries --verbose` to see unresolved template locations. Runtime identifiers, arbitrary projections, filters and SQL assembled across functions cannot be exhaustively inferred. Add representative calls to the builder in `scripts/reylo.ts` and test actual execution separately. Analytics Engine and D1 queries use different SQL dialects. This check also does not validate replica availability, RLS behavior, or query performance.
+Run `bun run db:check-queries --verbose` to see how each detected dynamic template is covered. An uncovered site fails the check with its file and line. Add a call to the production builder in `scripts/reylo.ts` or `scripts/reylo-coverage.ts`. The checker looks for the template’s literal segments in order in a complete statement from that file. For queries without a standalone builder, declare representative values for each interpolation in `coverageCases`. The checker substitutes those values into the source template and sends each combination to Reylo against the migrated database.
+
+Coverage counts source sites. A passing run means each detected template has at least one example. It cannot prove every runtime combination, follow arbitrary string assembly across functions, or check SQL supplied entirely by a caller. Test actual execution separately, including role permissions and replica availability.
+
+Analytics Engine builders have separate structural checks for SELECT statements, dataset names and unresolved placeholders. PostgreSQL cannot validate their dialect. Dedicated Cloudflare analytics, notification storage and translation modules using other dialects remain outside the PostgreSQL scan. Query performance requires separate benchmarks.
 
 ## Driver boundary
 

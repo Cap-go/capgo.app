@@ -86,7 +86,7 @@ const setBundlesDeletedBodySchema = z.object({
 // (`*, version_info:app_versions!channels_version_fkey(id, name, deleted), rollout_version_info:...`).
 // Reads run with the caller API key so RLS (preview keys, channel-scoped keys) stays identical,
 // embedded versions included.
-const CLI_CHANNEL_SELECT = `ch.*,
+export const CLI_CHANNEL_SELECT = `ch.*,
   (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.version) v) AS version_info,
   (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.rollout_version) v) AS rollout_version_info`
 
@@ -188,7 +188,7 @@ interface PlanStatusRow {
  * app-scoped one did not allow, and the trial/paying/credits RPCs only when allowed.
  * `OFFSET 0` keeps each level from being flattened, so every RPC runs at most once.
  */
-function planStatusSql(plan: 'all' | 'upload', appId?: string): string {
+export function planStatusSql(plan: 'all' | 'upload', appId?: string): string {
   const appCheck = appId
     ? 'public.is_allowed_action_org_action(orgid => p.org_id, actions => p.actions, appid => p.app_id)'
     : 'NULL::boolean'

@@ -168,7 +168,7 @@ const filteredStatsCte = `WITH filtered AS (
     AND action = ANY($4::public.stats_action[])
 )`
 
-const dailyStatsQuery = `${filteredStatsCte}
+export const dailyStatsQuery = `${filteredStatsCte}
 SELECT
   day,
   action::text AS action,
@@ -181,7 +181,7 @@ FROM filtered
 GROUP BY day, action
 ORDER BY day ASC, action ASC`
 
-const actionStatsQuery = `${filteredStatsCte}
+export const actionStatsQuery = `${filteredStatsCte}
 SELECT
   action::text AS action,
   count(*)::integer AS events,
@@ -193,7 +193,7 @@ FROM filtered
 GROUP BY action
 ORDER BY events DESC, action ASC`
 
-const overviewStatsQuery = `${filteredStatsCte}
+export const overviewStatsQuery = `${filteredStatsCte}
 SELECT
   count(*)::integer AS events,
   count(DISTINCT device_id)::integer AS devices,
@@ -241,7 +241,7 @@ const filteredStatsWithDevicesCte = `WITH filtered AS (
     AND stats.action = ANY($4::public.stats_action[])
 )`
 
-function buildVersionStatsQuery(versionGroup: NativeObserveVersionGroup): string {
+export function buildVersionStatsQuery(versionGroup: NativeObserveVersionGroup): string {
   if (versionGroup === 'version')
     return versionStatsQuery
 

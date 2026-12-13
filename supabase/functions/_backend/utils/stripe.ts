@@ -768,7 +768,7 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
   }
 }
 
-const STRIPE_INFO_SYNC_COLUMNS = new Set([
+export const STRIPE_INFO_SYNC_COLUMNS = new Set([
   'status',
   'past_due_at',
   'churn_reason',

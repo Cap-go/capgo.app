@@ -69,7 +69,7 @@ interface PgTransactionClient {
   query: <T = unknown>(text: string, params?: unknown[]) => Promise<{ rows: T[], rowCount?: number | null }>
 }
 
-const ORGANIZATION_UPDATE_COLUMNS = {
+export const ORGANIZATION_UPDATE_COLUMNS = {
   logo: 'logo',
   name: 'name',
   website: 'website',
@@ -94,7 +94,7 @@ function getOrganizationUpdateColumn(field: string) {
   return column
 }
 
-function buildOrganizationUpdateQuery(
+export function buildOrganizationUpdateQuery(
   orgId: string,
   updateFields: OrgUpdateFields,
   options?: { expectedCurrentName?: string, expectedCurrentFields?: OrgUpdateFields, replaceMergedColumns?: boolean },

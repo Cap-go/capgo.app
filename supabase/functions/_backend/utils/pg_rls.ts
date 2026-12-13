@@ -134,13 +134,13 @@ export { quotePgLiteral }
 export function rlsContextSql(principal: RlsPrincipal): string {
   const settings = rlsContextSettings(principal)
   const parts = [
-    `pg_catalog.set_config('request.jwt.claims', ${quotePgLiteral(settings.claims)}, true)`,
-    `pg_catalog.set_config('request.jwt.claim.sub', ${quotePgLiteral(settings.sub)}, true)`,
-    `pg_catalog.set_config('request.jwt.claim.role', ${quotePgLiteral(settings.claimRole)}, true)`,
-    `pg_catalog.set_config('request.headers', ${quotePgLiteral(settings.headers)}, true)`,
+    `pg_catalog.set_config('request.jwt.claims', ${quotePgLiteral(settings.claims)}, true) AS setting_request_jwt_claims`,
+    `pg_catalog.set_config('request.jwt.claim.sub', ${quotePgLiteral(settings.sub)}, true) AS setting_request_jwt_claim_sub`,
+    `pg_catalog.set_config('request.jwt.claim.role', ${quotePgLiteral(settings.claimRole)}, true) AS setting_request_jwt_claim_role`,
+    `pg_catalog.set_config('request.headers', ${quotePgLiteral(settings.headers)}, true) AS setting_request_headers`,
   ]
   if (settings.role)
-    parts.push(`pg_catalog.set_config('role', ${quotePgLiteral(settings.role)}, true)`)
+    parts.push(`pg_catalog.set_config('role', ${quotePgLiteral(settings.role)}, true) AS setting_role`)
   return `SELECT ${parts.join(', ')}`
 }
 

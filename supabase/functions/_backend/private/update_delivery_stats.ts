@@ -145,7 +145,7 @@ deliveries AS (
 )`
 }
 
-function buildStatsQuery(scope: UpdateDeliveryScope) {
+export function buildStatsQuery(scope: UpdateDeliveryScope) {
   // One deliveries CTE shared by daily + overview so org/app avoid a second full scan.
   return `${buildScopedDeliveriesCte(scope)},
 daily AS (
