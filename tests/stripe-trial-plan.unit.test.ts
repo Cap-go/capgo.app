@@ -1176,7 +1176,10 @@ describe('sync pending trial plan schedule with trial end', () => {
     })
     stripeClientMock.stripe = stripe
     let retry = false
+    billingAccountMock.account = 'ee'
     adminRows.override = (sql, params) => {
+      if (sql.includes('SELECT billing_account FROM public.trial_schedule_recovery'))
+        return [{ billing_account: 'us' }]
       if (sql.includes('UPDATE public.trial_activation_receipts')) {
         expect(params).toEqual(['lost', 'cus_1'])
         retry = !sql.includes('SET retry_at = NULL')
@@ -1191,6 +1194,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(retry).toBe(true)
     expect(await syncTrialPlanScheduleForCustomer(context, 'cus_1')).toBe('no_schedule')
     expect(retry).toBe(false)
+    expect(stripeClientMock.lastAccount).toBe('us')
     expect(cancel).toHaveBeenCalledTimes(2)
   })
 

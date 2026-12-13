@@ -530,10 +530,10 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
              DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
              AND attempt_id = $3 AND activation IS NULL
              AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())
-             RETURNING customer_id, attempt_id
+             RETURNING customer_id, attempt_id, billing_account
            )
-           INSERT INTO public.trial_activation_receipts (customer_id, attempt_id, committed)
-           SELECT customer_id, attempt_id, false FROM abandoned`,
+           INSERT INTO public.trial_activation_receipts (customer_id, attempt_id, billing_account, committed)
+           SELECT customer_id, attempt_id, billing_account, false FROM abandoned`,
           [customerId, orphans.length === 0, recovery.attempt_id],
         ))
       }
@@ -621,7 +621,17 @@ export async function syncTrialPlanScheduleForCustomer(
   customerId: string,
   _trialAt?: string | null,
 ): Promise<SyncPendingTrialPlanScheduleResult> {
-  const billingAccount = await getBillingAccountForCustomer(c, customerId)
+  // The org deletion trigger can remove stripe_info before a delayed Stripe
+  // response arrives. Keep the original account with the durable work.
+  const routing = await adminQuery(c, client => client.query<{ billing_account: BillingAccount }>(
+    `SELECT billing_account FROM public.trial_schedule_recovery WHERE customer_id = $1
+     UNION SELECT billing_account FROM public.trial_activation_receipts
+     WHERE customer_id = $1 AND retry_at IS NOT NULL`,
+    [customerId],
+  ))
+  if (routing.rows.length > 1)
+    throw new Error('Ambiguous trial recovery billing account')
+  const billingAccount = routing.rows[0]?.billing_account ?? await getBillingAccountForCustomer(c, customerId)
   const stripe = getStripe(c, billingAccount)
   const late = await adminQuery(c, client => client.query<{ attempt_id: string }>(
     `SELECT attempt_id FROM public.trial_activation_receipts
@@ -1215,11 +1225,11 @@ export async function startTrialWithCard(
     const attemptId = crypto.randomUUID()
     const reservation = await adminQuery(c, client => client.query(
       `WITH recovery AS (
-         INSERT INTO public.trial_schedule_recovery (customer_id, attempt_id) VALUES ($1, $2)
+         INSERT INTO public.trial_schedule_recovery (customer_id, attempt_id, billing_account) VALUES ($1, $2, $3)
          ON CONFLICT (customer_id) DO NOTHING
          RETURNING customer_id
        ) SELECT public.wake_sync_trial_plan_schedule(customer_id, NULL) FROM recovery`,
-      [ctx.customerId, attemptId],
+      [ctx.customerId, attemptId, ctx.billingAccount],
     ))
     if (!reservation.rows.length)
       throw simpleError('trial_activation_pending', 'The previous trial request is still being verified. Try again later.')
@@ -1281,13 +1291,13 @@ export async function startTrialWithCard(
          AND EXISTS (SELECT 1 FROM public.trial_schedule_recovery WHERE customer_id = $1 AND attempt_id = $8 FOR UPDATE)
        RETURNING s.customer_id
        ), receipt AS (
-         INSERT INTO public.trial_activation_receipts (customer_id, attempt_id)
-         SELECT customer_id, $8 FROM activated RETURNING customer_id
+         INSERT INTO public.trial_activation_receipts (customer_id, attempt_id, billing_account)
+         SELECT customer_id, $8, $9 FROM activated RETURNING customer_id
        )
        UPDATE public.trial_schedule_recovery r SET activation = $7::jsonb
        FROM receipt WHERE r.customer_id = receipt.customer_id
        RETURNING r.customer_id`,
-      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at, JSON.stringify(activation), attemptId],
+      [ctx.customerId, nextProductId, trialStart.toISOString(), orgId, row.created_by ?? null, row.trial_at, JSON.stringify(activation), attemptId, ctx.billingAccount],
     )
     if (!updated.rows.length) {
       await ctx.stripe.subscriptionSchedules.cancel(schedule.id, {}, billingRequestOptions).catch((cancelError) => {

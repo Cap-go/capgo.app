@@ -3,6 +3,7 @@
 CREATE TABLE public.trial_activation_receipts (
   attempt_id uuid PRIMARY KEY,
   customer_id text NOT NULL,
+  billing_account text NOT NULL CHECK (billing_account IN ('ee', 'us')),
   committed boolean NOT NULL DEFAULT true,
   retry_at timestamptz CHECK (NOT committed OR retry_at IS NULL)
 );
@@ -20,6 +21,7 @@ GRANT SELECT, INSERT ON public.trial_activation_receipts TO service_role;
 CREATE TABLE public.trial_schedule_recovery (
   customer_id text PRIMARY KEY,
   attempt_id uuid NOT NULL DEFAULT gen_random_uuid(),
+  billing_account text NOT NULL CHECK (billing_account IN ('ee', 'us')),
   -- Only populated by the same statement that commits trial access.
   activation jsonb,
   -- A timed-out Stripe create may still complete after the initial sync.
