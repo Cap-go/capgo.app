@@ -91,6 +91,7 @@ try {
   for (const [file, content] of [
     ['Plugin.podspec', 's.resources = [\'dist/config.json\']'],
     ['Plugin.podspec', 's.resources = %w[dist/a.json]'],
+    ['Plugin.podspec', 's.resources = \'src/main/config.json\''],
     ['Plugin.podspec', 's.resources = File.join(__dir__, \'dist\', \'a.json\')'],
     ['Plugin.podspec', 's.resources = \'{src,dist}/*.json\''],
     ['Package.swift', 'resources: [.process("dist")]'],
