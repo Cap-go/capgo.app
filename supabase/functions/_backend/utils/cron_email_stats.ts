@@ -95,6 +95,9 @@ export const MONTHLY_REPORT_BATCH_SQL = `SELECT
 FROM public.apps a
 WHERE a.app_id = ANY($1::text[]) AND a.owner_org IS NOT NULL`
 
+// Bento turns string event details whose key contains "update" into timestamps
+// (the string "184" became 2026-07-03, day 184 of the year). Keep "update" out of
+// every key sent to Bento, and keep the template in sync (template 43123).
 export function buildWeeklyEmailMetadata(
   appId: string,
   stats: WeeklyInstallStatsResult,
@@ -109,8 +112,8 @@ export function buildWeeklyEmailMetadata(
     weekly_install_formatted: stats.successfulInstalls.toLocaleString('en-US'),
     weekly_fail: stats.failedUpdates.toString(),
     weekly_fail_formatted: stats.failedUpdates.toLocaleString('en-US'),
-    weekly_update_checks: stats.updateChecks.toString(),
-    weekly_update_checks_formatted: stats.updateChecks.toLocaleString('en-US'),
+    weekly_check_requests: stats.updateChecks.toString(),
+    weekly_check_requests_formatted: stats.updateChecks.toLocaleString('en-US'),
   }
 }
 
