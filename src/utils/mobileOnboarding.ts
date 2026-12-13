@@ -57,9 +57,9 @@ export function parseGithubRepository(raw: string): ParsedGithubRepository | nul
   if (!value)
     return null
   if (/^https?:\/\/(?:www\.)?github\.com\//i.test(value)) {
-    const [, , , owner, repo, section, branch] = value.split(/[?#]/, 1)[0].split('/')
-    if (section === 'tree' && branch)
-      value = `${owner}/${repo}`
+    const withoutQueryOrHash = value.split(/[?#]/, 1)[0]
+    const [, , , owner, repo, section, branch] = withoutQueryOrHash.split('/')
+    value = section === 'tree' && branch ? `${owner}/${repo}` : withoutQueryOrHash
   }
   value = value
     .replace(/^git@github\.com:/i, '')
@@ -189,6 +189,28 @@ export function shouldKeepMobileVibeOnboardingOnAppPage(onboarding: unknown, pat
     return false
   const state = readMobileOnboardingState(onboarding)
   return state.path === 'vibe_coded' && !state.completedAt
+}
+
+/**
+ * Decides whether `/onboarding/app` opens on the phone-specific chooser/resume screen.
+ * Honors an already-completed "Continue on this phone" (`this_phone`) choice across reloads
+ * while still automatically resuming an incomplete `vibe_coded` flow.
+ */
+export function shouldShowMobileOnboardingPath(options: {
+  onboarding: unknown
+  explicitResume: boolean
+  isNewOrganization: boolean
+  setupScreen: string
+  isPhone: boolean
+}): boolean {
+  if (options.isNewOrganization)
+    return false
+  const saved = readMobileOnboardingState(options.onboarding)
+  if (!options.explicitResume && saved.path === 'vibe_coded' && !saved.completedAt)
+    return true
+  if (saved.path === 'this_phone' && Boolean(saved.completedAt))
+    return false
+  return options.setupScreen === 'choice' && options.isPhone
 }
 
 export function buildMobileVibePrompt(options: {

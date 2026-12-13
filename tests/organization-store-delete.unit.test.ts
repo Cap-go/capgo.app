@@ -946,4 +946,68 @@ describe('organization store eviction and fallback selection', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('preserves an app upserted while an earlier catalog fetch is still in flight', async () => {
+    let resolveCatalog!: (value: { data: any[], error: null }) => void
+    const catalogPromise = new Promise<{ data: any[], error: null }>((resolve) => {
+      resolveCatalog = resolve
+    })
+    mockIn.mockReturnValueOnce(catalogPromise)
+    mockRpc.mockResolvedValueOnce({
+      data: [{
+        gid: 'org-fresh-1',
+        name: 'Fresh Org',
+        role: 'org_super_admin',
+        is_invite: false,
+        app_count: 1,
+        paying: false,
+        trial_left: 14,
+        can_use_more: true,
+        enforcing_2fa: false,
+        password_policy_config: null,
+      }],
+      error: null,
+    })
+
+    vi.stubGlobal('localStorage', { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() })
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    try {
+      await store.fetchOrganizations({ loadImages: false })
+
+      // App POST finishes and indexes the app before the in-flight catalog snapshot resolves.
+      store.upsertOrganizationApp({
+        app_id: 'com.acme.newapp',
+        owner_org: 'org-fresh-1',
+        name: 'New App',
+        icon_url: null,
+        need_onboarding: true,
+        onboarding: null,
+      })
+      expect(store.getAppByAppId('com.acme.newapp')?.name).toBe('New App')
+
+      // Stale catalog response arrives containing an older app without the newly created one.
+      resolveCatalog({
+        data: [{
+          app_id: 'com.acme.older',
+          owner_org: 'org-fresh-1',
+          name: 'Older App',
+          icon_url: null,
+          need_onboarding: false,
+          onboarding: null,
+        }],
+        error: null,
+      })
+      await store.awaitInitialLoad()
+
+      expect(store.getAppByAppId('com.acme.older')?.name).toBe('Older App')
+      expect(store.getAppByAppId('com.acme.newapp')?.name).toBe('New App')
+      expect(store.getOrgByAppId('com.acme.newapp')?.gid).toBe('org-fresh-1')
+      expect(store.getAppsByOrgId('org-fresh-1').map(a => a.app_id)).toEqual(['com.acme.newapp', 'com.acme.older'])
+    }
+    finally {
+      store.$dispose()
+      vi.unstubAllGlobals()
+    }
+  })
 })

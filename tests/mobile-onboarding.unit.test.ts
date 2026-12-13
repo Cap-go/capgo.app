@@ -7,6 +7,7 @@ import {
   parseGithubRepository,
   readMobileOnboardingState,
   shouldKeepMobileVibeOnboardingOnAppPage,
+  shouldShowMobileOnboardingPath,
   withMobileOnboardingState,
 } from '../src/utils/mobileOnboarding'
 
@@ -125,6 +126,9 @@ describe('mobileOnboarding helpers', () => {
     expect(parseGithubRepository('git@github.com:acme/my_app.git')).toEqual({ owner: 'acme', repo: 'my_app', fullName: 'acme/my_app' })
     expect(parseGithubRepository('https://github.com/acme/my-app/')).toEqual({ owner: 'acme', repo: 'my-app', fullName: 'acme/my-app' })
     expect(parseGithubRepository('https://github.com/acme/my-app/tree/feature/one')?.fullName).toBe('acme/my-app')
+    expect(parseGithubRepository('https://github.com/acme/notes#readme')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
+    expect(parseGithubRepository('https://github.com/acme/notes?tab=readme-ov-file')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
+    expect(parseGithubRepository('https://github.com/acme/notes.git?foo=1#top')).toEqual({ owner: 'acme', repo: 'notes', fullName: 'acme/notes' })
     expect(parseGithubRepository('just-an-app-name')).toBeNull()
     expect(parseGithubRepository('owner/repo/extra')).toBeNull()
     expect(parseGithubRepository('../evil')).toBeNull()
@@ -148,7 +152,36 @@ describe('mobileOnboarding helpers', () => {
     })
     expect(deriveAppFromGithubOrName('42studio/123')?.appId).toBe('com.app42studio.app123')
     expect(deriveAppFromGithubOrName('123 Notes', '42')?.appId).toBe('com.app42.app123notes')
+    expect(deriveAppFromGithubOrName('https://github.com/acme/notes#readme')).toEqual({
+      appName: 'Notes',
+      appId: 'com.acme.notes',
+      repository: 'acme/notes',
+    })
     expect(deriveAppFromGithubOrName('   ')).toBeNull()
+  })
+
+  it('honors a saved completed this_phone choice across reloads', () => {
+    expect(shouldShowMobileOnboardingPath({
+      onboarding: { mobile_path: 'this_phone', mobile_path_completed_at: '2026-12-13T12:00:00.000Z' },
+      explicitResume: false,
+      isNewOrganization: false,
+      setupScreen: 'choice',
+      isPhone: true,
+    })).toBe(false)
+    expect(shouldShowMobileOnboardingPath({
+      onboarding: {},
+      explicitResume: false,
+      isNewOrganization: false,
+      setupScreen: 'choice',
+      isPhone: true,
+    })).toBe(true)
+    expect(shouldShowMobileOnboardingPath({
+      onboarding: { mobile_path: 'vibe_coded', mobile_path_app_id: 'com.acme.notes' },
+      explicitResume: false,
+      isNewOrganization: false,
+      setupScreen: 'manual',
+      isPhone: false,
+    })).toBe(true)
   })
 
   it('persists and reads mobile onboarding state and keeps mid-flow reloads on /onboarding/app', () => {

@@ -157,6 +157,9 @@ export const useOrganizationStore = defineStore('organization', () => {
   // Each organization's app_count (from the organization list) when the catalog
   // was loaded. A later list with another count means apps were added or removed.
   let appsCatalogOrgAppCounts = new Map<string, number>()
+  // Apps indexed locally in this session so an in-flight catalog snapshot that predates
+  // the POST cannot drop the newly created app while still applying all other catalog rows.
+  const locallyUpsertedApps = new Map<string, { app: OrganizationApp, catalogLoadRun: number }>()
   const _initialized = ref(false)
 
   const organizations: ComputedRef<Organization[]> = computed(
@@ -443,6 +446,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     appsCatalogError.value = null
 
     if (orgIds.length === 0) {
+      locallyUpsertedApps.clear()
       _organizationsByAppId.value = new Map()
       _appsByOrgId.value = new Map()
       _appsByAppId.value = new Map()
@@ -514,6 +518,23 @@ export const useOrganizationStore = defineStore('organization', () => {
       appsByOrgId.set(indexedApp.owner_org, orgApps)
     }
 
+    for (const [appId, entry] of locallyUpsertedApps) {
+      if (appsByAppId.has(appId) || entry.catalogLoadRun < catalogLoadRun) {
+        locallyUpsertedApps.delete(appId)
+        continue
+      }
+      if (!activeOrganizationsById.has(entry.app.owner_org))
+        continue
+      const liveOrg = _organizations.value.get(entry.app.owner_org)
+      if (!liveOrg)
+        continue
+      organizationsByAppId.set(appId, liveOrg)
+      appsByAppId.set(appId, entry.app)
+      const orgApps = appsByOrgId.get(entry.app.owner_org) ?? []
+      orgApps.push(entry.app)
+      appsByOrgId.set(entry.app.owner_org, orgApps)
+    }
+
     for (const apps of appsByOrgId.values()) {
       apps.sort((a, b) => (a.name || a.app_id).localeCompare(b.name || b.app_id))
     }
@@ -521,7 +542,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     _organizationsByAppId.value = organizationsByAppId
     _appsByOrgId.value = appsByOrgId
     _appsByAppId.value = appsByAppId
-    appsCatalogOrgAppCounts = new Map(activeOrganizations.map(org => [org.gid, org.app_count ?? 0]))
+    appsCatalogOrgAppCounts = new Map(activeOrganizations.map(org => [org.gid, _organizations.value.get(org.gid)?.app_count ?? org.app_count ?? 0]))
     _appsCatalogLoadedAt.value = activeOrganizations.length > 0 ? Date.now() : 0
     appsCatalogError.value = null
     appsCatalogLoading.value = false
@@ -614,6 +635,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
     nextOrganizationsByAppId.set(indexedApp.app_id, targetOrg)
 
+    locallyUpsertedApps.set(indexedApp.app_id, { app: indexedApp, catalogLoadRun: organizationAppCatalogLoadRun })
     _appsByAppId.value = nextAppsByAppId
     _organizationsByAppId.value = nextOrganizationsByAppId
     _appsByOrgId.value = nextAppsByOrgId
@@ -627,6 +649,9 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (!existing)
       return
     const next = { ...existing, ...patch }
+    const locallyUpserted = locallyUpsertedApps.get(appId)
+    if (locallyUpserted)
+      locallyUpsertedApps.set(appId, { ...locallyUpserted, app: next })
     const nextByAppId = new Map(_appsByAppId.value)
     nextByAppId.set(appId, next)
     _appsByAppId.value = nextByAppId
@@ -820,6 +845,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       appsCatalogLoading.value = false
       appsCatalogVersion.value = 0
       appsCatalogOrgAppCounts = new Map()
+      locallyUpsertedApps.clear()
       organizationAppCatalogLoadRun += 1
       organizationInvalidationVersion += 1
       lastAppliedOrganizationListFetchRun = organizationListFetchRun
@@ -926,6 +952,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       currentOrganization.value = undefined
       currentRole.value = null
       currentOrganizationFailed.value = false
+      locallyUpsertedApps.clear()
       _organizationsByAppId.value = new Map()
       _appsByOrgId.value = new Map()
       _appsByAppId.value = new Map()
@@ -1069,6 +1096,11 @@ export const useOrganizationStore = defineStore('organization', () => {
         nextAppsByAppId.delete(appId)
     }
     _appsByAppId.value = nextAppsByAppId
+
+    for (const [appId, entry] of locallyUpsertedApps) {
+      if (entry.app.owner_org === orgId)
+        locallyUpsertedApps.delete(appId)
+    }
 
     appsCatalogOrgAppCounts.delete(orgId)
     invalidatePermissionCache()

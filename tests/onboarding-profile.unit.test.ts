@@ -355,7 +355,13 @@ describe('isPhoneOnboarding', () => {
     expect(isPhoneOnboarding('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', false)).toBe(false)
     expect(isPhoneOnboarding('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', true)).toBe(false)
     expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0', false)).toBe(false)
-    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true)).toBe(true)
+    // iPadOS in desktop-site mode sends a Macintosh UA; keep split-screen iPads on the normal flow.
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true, { minScreenSide: 768 })).toBe(false)
+    // iPhone in desktop-site mode still has a phone-sized physical screen.
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true, { minScreenSide: 390 })).toBe(true)
+    // Masked non-Mac phone browser on a narrow touch screen still gets the phone path.
+    expect(isPhoneOnboarding('Mozilla/5.0 (X11; Linux x86_64)', true)).toBe(true)
   })
 })
 

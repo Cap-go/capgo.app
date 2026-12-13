@@ -9,7 +9,7 @@ import OnboardingMobilePathChoice from '~/components/dashboard/OnboardingMobileP
 import OnboardingSetupModeChoice from '~/components/dashboard/OnboardingSetupModeChoice.vue'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
-import { readMobileOnboardingState } from '~/utils/mobileOnboarding'
+import { shouldShowMobileOnboardingPath } from '~/utils/mobileOnboarding'
 import { clearOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { isPhoneOnboarding } from '~/utils/onboardingProfile'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
@@ -33,14 +33,20 @@ const setupScreen = ref(initialOnboardingSetupScreen({
   resuming: explicitResume,
 }))
 // First-time users on a phone pick between finishing on a computer and the phone-only path.
-// Users who already started the phone AI-builder path resume it across tab reloads.
-const savedMobileOnboarding = readMobileOnboardingState(main.user?.onboarding)
-const isResumingMobileVibe = !explicitResume && !isNewOrganization && savedMobileOnboarding.path === 'vibe_coded' && !savedMobileOnboarding.completedAt
-const showMobilePath = ref(
-  isResumingMobileVibe
-  || (!isNewOrganization && setupScreen.value === 'choice'
-    && isPhoneOnboarding(navigator.userAgent, window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches)),
-)
+// Users who already started the phone AI-builder path resume it across tab reloads, while
+// users who opted to continue with the standard flow on their phone stay out of the chooser.
+const minScreenSide = Math.min(window.screen?.width ?? 0, window.screen?.height ?? 0)
+const showMobilePath = ref(shouldShowMobileOnboardingPath({
+  onboarding: main.user?.onboarding,
+  explicitResume,
+  isNewOrganization,
+  setupScreen: setupScreen.value,
+  isPhone: isPhoneOnboarding(
+    navigator.userAgent,
+    window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches,
+    minScreenSide > 0 ? { minScreenSide } : undefined,
+  ),
+}))
 
 async function logoutFromOnboarding() {
   if (isLoggingOut.value)
