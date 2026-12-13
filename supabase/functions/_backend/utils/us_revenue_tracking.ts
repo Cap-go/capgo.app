@@ -166,7 +166,8 @@ export async function trackUsChargeRefunded(c: Context, charge: Stripe.Charge) {
   })
   if (!refunds)
     return
-  const succeeded = refunds.data.filter(refund => refund.status === 'succeeded')
+  // Orphan trial sales were never attributed. Their reversals must also stay out.
+  const succeeded = refunds.data.filter(refund => refund.status === 'succeeded' && !refund.metadata?.orphan_trial_invoice)
   if (succeeded.length === 0)
     return
 

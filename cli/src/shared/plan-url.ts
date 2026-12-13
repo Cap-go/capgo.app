@@ -13,9 +13,10 @@ export function normalizePlansUrl(candidate: unknown, fallback: string): string 
   return fallback
 }
 
-/** Console plans link that also opens the trial "add a card" prompt for its `oid` org. */
+/** Billing shows scheduled renewals and can open the card prompt for unscheduled trials. */
 export function withTrialCardPrompt(plansUrl: string): string {
   const url = new URL(plansUrl)
+  url.pathname = url.pathname.replace(/\/plans\/?$/, '/billing')
   url.searchParams.set('trial_card', '1')
   return url.href
 }

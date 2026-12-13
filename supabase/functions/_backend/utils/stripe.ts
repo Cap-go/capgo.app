@@ -956,11 +956,25 @@ export async function cancelSubscription(c: Context, customerId: string) {
   if (!configured)
     return
 
+  return withBillingProfileLock(c, billingAccount, customerId, async (assertHeld) => {
+    // Deletion also owns future renewals, which have no subscription yet.
+    for await (const schedule of stripe.subscriptionSchedules.list({ customer: customerId, limit: 100 }, billingRequestOptions)) {
+      if (schedule.metadata?.[TRIAL_PLAN_SCHEDULE_METADATA_KEY] !== 'true' || !['not_started', 'active'].includes(schedule.status))
+        continue
+      await assertHeld()
+      await stripe.subscriptionSchedules.cancel(schedule.id, { invoice_now: false, prorate: false }, billingRequestOptions)
+    }
+    return cancelCustomerSubscriptions(c, stripe, customerId, assertHeld)
+  }, { lockTrialPlan: true })
+}
+
+async function cancelCustomerSubscriptions(c: Context, stripe: Stripe, customerId: string, assertHeld: () => Promise<void>) {
   let succeeded = true
   for await (const subscription of stripe.subscriptions.list({ customer: customerId, status: 'all' })) {
     if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired')
       continue
 
+    await assertHeld()
     try {
       await stripe.subscriptions.cancel(subscription.id)
     }

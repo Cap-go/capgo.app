@@ -261,7 +261,7 @@ beforeEach(() => {
   mocks.retrieve.mockResolvedValue({ id: org.customer_id, object: 'customer', email: org.management_email })
   mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: { id: 'in_synthetic', billing_reason: 'subscription_cycle', status: 'draft' } }] })
   mocks.openInvoice.mockResolvedValue({ amount_due: 9900, currency: 'usd', attempt_count: 1, next_payment_attempt: null })
-  mocks.getStripe.mockReturnValue({ webhooks: stripe.webhooks, customers: { retrieve: mocks.retrieve }, invoicePayments: { list: mocks.invoicePayments } })
+  mocks.getStripe.mockReturnValue({ webhooks: stripe.webhooks, subscriptions: { retrieve: vi.fn(async (id: string) => ({ id, metadata: {} })) }, customers: { retrieve: mocks.retrieve }, invoicePayments: { list: mocks.invoicePayments } })
   database('ee')
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -308,6 +308,59 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect((await deliver(account, event, { env })).status).toBe(200)
     expect(mocks.queueInvoiceEmail).toHaveBeenCalledTimes(2)
     expect(mocks.query.mock.calls.filter(([sql]) => sql.includes("SET status = 'succeeded'"))).toHaveLength(1)
+  })
+
+  it.each([true, false])('checks the durable trial route after org deletion (matching account %s)', async (matches) => {
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const cancel = vi.fn(async () => ({}))
+    Object.assign(mocks.getStripe.getMockImplementation()!(), {
+      subscriptionSchedules: { list: async () => ({ data: [{ id: 'late', status: 'not_started', metadata }] }), cancel },
+    })
+    mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: {
+      id: 'in_late', customer: org.customer_id, billing_reason: 'subscription_create',
+      parent: { subscription_details: { subscription: 'sub_late', metadata } },
+    } }] })
+    const stored = matches ? account : account === 'us' ? 'ee' : 'us'
+    mocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes('billing_account = $3')) {
+        expect(params).toEqual(['lost', org.customer_id, account])
+        return { rows: params[2] === stored ? [{}] : [] }
+      }
+      return { rows: sql.includes('UPDATE public.trial_activation_receipts') ? [{}] : [] }
+    })
+    const response = await deliver(account, chargeEvent())
+    expect(response.status).toBe(matches ? 200 : 500)
+    expect(cancel).toHaveBeenCalledTimes(matches ? 1 : 0)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('UPDATE public.trial_activation_receipts'))).toBe(matches)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.orgs') || sql.includes('SELECT * FROM public.stripe_info'))).toBe(false)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('checks trial commitment before charge failure recovery (committed %s)', async (committed) => {
+    const cards = vi.fn(async () => ({ data: [] }))
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const schedules = vi.fn(async () => ({ data: [{ id: 'sched_trial', status: 'canceled', metadata, subscription: 'sub_trial' }] }))
+    Object.assign(mocks.getStripe.getMockImplementation()!(), {
+      paymentMethods: { list: cards },
+      subscriptionSchedules: { list: schedules },
+      subscriptions: { retrieve: async () => ({ status: 'canceled', metadata }) },
+      invoices: { list: async () => ({ data: [] }) },
+    })
+    const query = mocks.query.getMockImplementation()!
+    mocks.query.mockImplementation(async (sql: string, params: unknown[]) => sql.includes('trial_activation_receipts')
+      ? { rows: committed !== sql.includes('NOT committed') ? [{}] : [] }
+      : query(sql, params))
+    mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: {
+      id: 'in_trial', customer: org.customer_id, billing_reason: 'subscription_create', status: 'open',
+      parent: { subscription_details: { subscription: 'sub_trial', metadata: { capgo_trial_plan: 'true', trial_activation_id: 'lost' } } },
+    } }] })
+    const response = await deliver(account, chargeEvent())
+    expect(response.status).toBe(200)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.startsWith('UPDATE public.stripe_info SET'))).toBe(committed)
+    expect(schedules).toHaveBeenCalledTimes(committed ? 0 : 1)
+    expect(cards).toHaveBeenCalledTimes(committed ? 1 : 0)
+    expect(mocks.fetch.mock.calls.length > 0).toBe(committed)
+    expect(mocks.openInvoice.mock.calls.length > 0).toBe(committed)
   })
 
   it('alerts every billing recipient even when the org has usage credits', async () => {

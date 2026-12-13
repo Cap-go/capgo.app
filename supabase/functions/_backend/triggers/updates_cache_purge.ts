@@ -25,13 +25,15 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
-import { FILES_ROUTE_ZONE_NAMES, PLUGIN_ROUTE_HOSTS, PLUGIN_ROUTE_ZONE_NAMES } from '../plugin_runtime/utils/pluginRouteHosts.generated.ts'
+import { getPurgeToken, resolvePurgeZoneIds } from '../utils/cloudflare_purge_zones.ts'
 import { updatesCacheTagForScope } from '../plugin_runtime/utils/updatesCacheTag.ts'
 import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { PREWARM_AFTER_PURGE_DELAY_MS, pluginStatePrewarmTargets, schedulePluginStatePrewarm } from '../utils/pluginStatePrewarm.ts'
 import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
+
+export { getPurgeToken, isPluginZone, parseCsv, resetPurgeZoneCache, resolvePurgeZoneIds } from '../utils/cloudflare_purge_zones.ts'
 
 /** Cloudflare purge API accepts at most 100 tags per call on every plan. */
 const PURGE_TAGS_PER_CALL = 100
@@ -44,93 +46,13 @@ const ZONE_DISCOVERY_RETRY_SECONDS = 30
 /** Stay well inside the 30s waitUntil budget; the cron tick picks up the rest. */
 const DRAIN_BUDGET_MS = 20_000
 const MAX_THROTTLE_WAIT_MS = 1500
-const ZONE_LIST_TTL_MS = 60 * 60 * 1000
 const FORWARDED_HEADER = 'x-capgo-purge-forwarded'
-
-/** Dedicated purge token, else the account's existing Cloudflare API token. */
-export function getPurgeToken(c: Context) {
-  return getEnv(c, 'CF_CACHE_PURGE_TOKEN') || getEnv(c, 'CF_ANALYTICS_TOKEN')
-}
-
-let zoneListCache: { token: string, zoneIds: string[], expiresAt: number } | null = null
-
-/**
- * True when a Cloudflare zone can hold plugin cache entries: it is named by a
- * plugin route, one of the plugin worker's hostnames sits in it, or the files
- * worker is routed on it (it caches serving policies under the same tags).
- */
-export function isPluginZone(zoneName: string, hosts: readonly string[] = PLUGIN_ROUTE_HOSTS, zoneNames: readonly string[] = PLUGIN_ROUTE_ZONE_NAMES, filesZoneNames: readonly string[] = FILES_ROUTE_ZONE_NAMES) {
-  const name = zoneName.toLowerCase()
-  return zoneNames.includes(name) || filesZoneNames.includes(name) || hosts.some(host => host === name || host.endsWith(`.${name}`))
-}
-
-/** Pages through the account zones the token can read and keeps the plugin's zones. */
-async function fetchPluginZoneIds(token: string): Promise<string[]> {
-  const zoneIds: string[] = []
-  for (let page = 1, totalPages = 1; page <= Math.min(totalPages, 20); page++) {
-    const response = await fetch(`https://api.cloudflare.com/client/v4/zones?status=active&per_page=50&page=${page}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(PURGE_TIMEOUT_MS),
-    })
-    if (!response.ok)
-      throw new Error(`zone list HTTP ${response.status}`)
-    const body = await response.json() as { result?: { id?: string, name?: string }[], result_info?: { total_pages?: number } }
-    totalPages = body.result_info?.total_pages ?? 1
-    zoneIds.push(...(body.result ?? []).filter(zone => zone.id && zone.name && isPluginZone(zone.name)).map(zone => zone.id as string))
-  }
-  return zoneIds
-}
-
-let zoneListInflight: { token: string, promise: Promise<string[]> } | null = null
-
-/**
- * Zone ids to purge: the explicit override, else the zones of the account
- * the plugin worker is routed on (from cloudflare_workers/plugin/cloudflare.config.ts),
- * looked up once per hour. Concurrent callers share one lookup. A token scoped
- * to all zones purges only those.
- */
-export async function resolvePurgeZoneIds(c: Context, token: string): Promise<string[]> {
-  const override = parseCsv(getEnv(c, 'CF_CACHE_PURGE_ZONE_IDS'))
-  if (override.length > 0)
-    return override
-  if (zoneListCache?.token === token && zoneListCache.expiresAt > Date.now())
-    return zoneListCache.zoneIds
-  if (zoneListInflight?.token !== token)
-    zoneListInflight = { token, promise: fetchPluginZoneIds(token) }
-  const inflight = zoneListInflight
-
-  try {
-    const zoneIds = await inflight.promise
-    zoneListCache = { token, zoneIds, expiresAt: Date.now() + ZONE_LIST_TTL_MS }
-    if (zoneIds.length === 0)
-      cloudlog({ requestId: c.get('requestId'), message: 'updates cache purge found no plugin zone for the token' })
-    return zoneIds
-  }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'updates cache purge zone discovery failed', error: serializeError(error) })
-    return zoneListCache?.token === token ? zoneListCache.zoneIds : []
-  }
-  finally {
-    if (zoneListInflight === inflight)
-      zoneListInflight = null
-  }
-}
-
-/** Test hook. */
-export function resetPurgeZoneCache() {
-  zoneListCache = null
-  zoneListInflight = null
-}
 
 export function chunk<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = []
   for (let i = 0; i < items.length; i += size)
     chunks.push(items.slice(i, i + size))
   return chunks
-}
-
-export function parseCsv(raw: string): string[] {
-  return raw.split(',').map(value => value.trim()).filter(Boolean)
 }
 
 export interface PurgeResult {
