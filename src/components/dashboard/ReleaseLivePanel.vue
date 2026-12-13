@@ -5,6 +5,7 @@ import { useDark, useDocumentVisibility, useNow } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import IconActivity from '~icons/lucide/activity'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconChevronDown from '~icons/lucide/chevron-down'
 import IconInfo from '~icons/lucide/info'
@@ -202,7 +203,21 @@ const legacyCheckFailures = computed(() => {
     version: value.fixed_in,
   })
 })
+const RECENT_RELEASE_WAITING_WINDOW_MS = 10 * 60 * 1000
 const hasActivity = computed(() => totals.value.get + totals.value.install + totals.value.fail > 0)
+// Only show the "waiting for devices" spinner for a freshly deployed release;
+// older or idle releases show a settled empty state instead of spinning forever.
+const isWaitingForInitialReports = computed(() => {
+  if (hasActivity.value)
+    return false
+  const deployedAt = release.value?.deployed_at
+  if (!deployedAt)
+    return false
+  const deployedMs = Date.parse(deployedAt)
+  if (!Number.isFinite(deployedMs))
+    return false
+  return now.value.getTime() - deployedMs < RECENT_RELEASE_WAITING_WINDOW_MS
+})
 const isPolling = computed(() => !props.forceDemo && visibility.value === 'visible')
 
 // Kept across selection changes so the pickers do not vanish while loading.
@@ -715,10 +730,19 @@ watch(() => props.appId, () => {
           <div v-if="hasActivity" :class="dense ? 'h-32' : 'h-56'">
             <Bar :data="chartData" :options="chartOptions" />
           </div>
-          <div v-else class="flex flex-col items-center justify-center gap-2 text-sm text-center text-slate-500 dark:text-slate-400" :class="dense ? 'h-32' : 'h-56'">
+          <div v-else-if="isWaitingForInitialReports" class="flex flex-col items-center justify-center gap-2 text-sm text-center text-slate-500 dark:text-slate-400" :class="dense ? 'h-32' : 'h-56'">
             <Spinner size="w-6 h-6" />
             <p class="max-w-sm">
               {{ t('release-live-waiting') }}
+            </p>
+          </div>
+          <div v-else class="flex flex-col items-center justify-center gap-1.5 px-4 text-center text-slate-500 dark:text-slate-400" :class="dense ? 'h-32' : 'h-56'">
+            <IconActivity class="w-6 h-6 text-slate-400 dark:text-slate-500" aria-hidden="true" />
+            <p class="max-w-sm text-sm font-medium text-slate-700 dark:text-slate-200">
+              {{ live?.window?.truncated ? t('release-live-no-activity-window') : t('release-live-no-activity') }}
+            </p>
+            <p class="max-w-md text-xs text-slate-500 dark:text-slate-400">
+              {{ t('release-live-no-activity-help') }}
             </p>
           </div>
         </div>

@@ -59,7 +59,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^supabase\//,
     /^capacitor\.config\.ts$/,
     /^vite\.config\.mts$/,
-    /^wrangler\.jsonc$/,
   ],
   cli: [
     /^cli\/src\//,

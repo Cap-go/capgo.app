@@ -165,7 +165,7 @@ jobs:
               - 'configs.json'
               - 'capacitor.config.ts'
               - 'ionic.config.json'
-              - 'wrangler.jsonc'
+              - 'cloudflare_workers/console/**'
               - 'eslint.config.js'
               - 'android/**'
               - 'ios/**'
