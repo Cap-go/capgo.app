@@ -102,6 +102,8 @@ try {
     ['Plugin.podspec', 's.resources = \'[A-Z]*\''],
     ['Plugin.podspec', 's.resources = %w[ios/a.json *]'],
     ['android/build.gradle', 'assets.srcDirs += [\'..\']'],
+    ['Plugin.podspec', 's.vendored_frameworks = \'node_modules/vendor/SDK.xcframework\''],
+    ['android/build.gradle', 'commandLine "npm", "run", "generate-native"'],
     ['ios/Package.swift', 'resources: [.process("../dist")]'],
     ['Package@swift-5.9.swift', 'resources: [.process("dist")]'],
     ['Plugin.podspec.json', '{ "resources": "dist/a.json" }'],
@@ -116,6 +118,7 @@ try {
 
   assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'implementation fileTree(dir: "libs", include: ["*.jar"])' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'Plugin.podspec': 's.source = { :tag => package[\'name\'] + \'@\' + package[\'version\'] }\ns.source_files = \'ios/Sources/**/*.{swift,h}\'' } }), undefined)
+  assert.notEqual(fingerprint({ files: { 'android/settings.gradle': 'new File("../node_modules/@capacitor/android/capacitor")' } }), undefined)
 
   // Read in chunks: a change past the first one counts.
   const large = Buffer.alloc(3 * 1024 * 1024)
