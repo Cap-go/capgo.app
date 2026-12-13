@@ -3764,12 +3764,11 @@ defineExpose({
                     <output v-if="appIdFeedback" id="app-onboarding-app-id-feedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
                       {{ appIdFeedback }}
                     </output>
-                    <div
+                    <fieldset
                       v-if="conflictId && appIdFeedback"
                       ref="conflictGuidance"
-                      class="mt-2 space-y-2 text-sm text-slate-600 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-300"
+                      class="mt-2 min-w-0 space-y-2 text-sm text-slate-600 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-300"
                       tabindex="-1"
-                      role="group"
                       aria-labelledby="app-onboarding-app-id-feedback"
                       aria-live="polite"
                     >
@@ -3807,7 +3806,7 @@ defineExpose({
                       <p v-if="appIdSuggestions.length">
                         {{ t('app-id-conflict-alternatives') }}
                       </p>
-                    </div>
+                    </fieldset>
                     <div v-if="appIdSuggestions.length > 0" class="mt-3 flex flex-wrap gap-2">
                       <button
                         v-for="suggestion in appIdSuggestions"
