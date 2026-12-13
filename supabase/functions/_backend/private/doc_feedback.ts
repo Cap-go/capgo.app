@@ -5,6 +5,7 @@ import { Hono } from 'hono/tiny'
 import {
   DOC_FEEDBACK_RATE_LIMITED,
   docFeedbackInputSchema,
+  isDocFeedbackKeyLookupRateLimited,
   isDocFeedbackRateLimited,
   submitAgentDocFeedback,
 } from '../utils/doc_agent_feedback.ts'
@@ -36,13 +37,16 @@ async function readDocFeedbackBody(c: Context<MiddlewareKeyVariables>): Promise<
   try {
     return JSON.parse(raw)
   }
-  catch (e) {
-    throw simpleError('invalid_json_parse_body', 'Invalid JSON body', { e })
+  catch {
+    // The parser error can quote part of the body, and this route's body must never reach logs.
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
   }
 }
 
 async function resolveIdentity(c: Context<MiddlewareKeyVariables>, input: DocFeedbackInput): Promise<DocFeedbackSubmitIdentity> {
   const capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key') ?? undefined
+  if (capgkey && await isDocFeedbackKeyLookupRateLimited(c))
+    throw simpleRateLimit({ reason: 'doc_feedback_key_lookup_rate_limit' })
   const apikey = capgkey ? await checkKey(c, capgkey) : null
   // Anonymous feedback cannot prove org membership, so an unverified orgId is dropped.
   if (!capgkey || !apikey)

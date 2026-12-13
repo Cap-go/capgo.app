@@ -52,6 +52,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', async importOriginal => 
 }))
 
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
+import { sha256Hex } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
 import { app } from '../supabase/functions/_backend/private/doc_feedback.ts'
 import {
   docFeedbackInputSchema,
@@ -481,6 +482,45 @@ describe('POST /private/docs/feedback identity and errors', () => {
     const fullSize = await post({ message: '\u0001'.repeat(4000), context: '\u0001'.repeat(2000) }, { 'cf-connecting-ip': '198.51.100.12' })
     // The largest valid fields, fully JSON escaped, still fit under the limit (and only fail scrubbing or validation rules, not size).
     expect(fullSize.status).not.toBe(413)
+  })
+
+  it('throttles API key lookups per IP before checkKey runs', async () => {
+    const { checkKey } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const ipHash = await sha256Hex('doc-feedback-ip:198.51.100.20')
+    const lookupKey = `https://example.com/rate-limit/doc-feedback/key-lookup?${new URLSearchParams({ ip: ipHash })}`
+    cacheStore.set(lookupKey, { count: 240, resetAt: Date.now() + 60_000 })
+    const lookupsBefore = vi.mocked(checkKey).mock.calls.length
+    const response = await post({ message: 'over lookup limit' }, { 'capgkey': 'capgo_not-a-real-key-000000000', 'cf-connecting-ip': '198.51.100.20' })
+    expect(response.status).toBe(429)
+    expect(vi.mocked(checkKey).mock.calls.length).toBe(lookupsBefore)
+    // Anonymous requests without a key are not counted against the lookup limit.
+    const anonymous = await post({ message: 'anonymous under lookup limit' }, { 'cf-connecting-ip': '198.51.100.20' })
+    expect(anonymous.status).toBe(200)
+  })
+
+  it('does not copy the JSON parser error (which can quote the body) into the error details', async () => {
+    const { Hono } = await import('hono/tiny')
+    let details = ''
+    let moreInfo: Record<string, unknown> = {}
+    const wrapper = new Hono()
+    wrapper.route('/', app)
+    wrapper.onError((err) => {
+      const cause = (err as { cause?: { moreInfo?: Record<string, unknown> } }).cause
+      moreInfo = cause?.moreInfo ?? {}
+      // Mirror how error reporters serialize nested errors (message included).
+      details = JSON.stringify({ message: err.message, cause }, (_key, value) => value instanceof Error ? { name: value.name, message: value.message } : value)
+      return new Response('error', { status: 400 })
+    })
+    const response = await wrapper.request('/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.21' },
+      body: '{"message":"password=leaky-secret-value',
+    })
+    expect(response.status).toBe(400)
+    expect(details).toContain('invalid_json_parse_body')
+    expect(details).not.toContain('leaky-secret-value')
+    expect(details).not.toMatch(/SyntaxError|Unexpected|JSON at position|Unterminated/)
+    expect(Object.values(moreInfo).some(value => value instanceof Error)).toBe(false)
   })
 
   it('rejects NUL characters in message or context with a 400 before storage', async () => {

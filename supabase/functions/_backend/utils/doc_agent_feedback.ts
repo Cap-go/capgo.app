@@ -22,6 +22,10 @@ const API_KEY_RATE_LIMIT = { max: 120, ttlSeconds: 60 * 60 }
 const IP_RATE_LIMIT = { max: 30, ttlSeconds: 60 * 60 }
 const RATE_LIMIT_IP_PATH = '/rate-limit/doc-feedback/ip'
 const RATE_LIMIT_KEY_PATH = '/rate-limit/doc-feedback/apikey'
+const RATE_LIMIT_KEY_LOOKUP_PATH = '/rate-limit/doc-feedback/key-lookup'
+// Requests that carry an API key, per client IP, before the key is looked up in the database.
+// Twice the per-key allowance, so one valid key on one IP always reaches its own 120 per hour.
+const KEY_LOOKUP_RATE_LIMIT = { max: 240, ttlSeconds: 60 * 60 }
 
 // Issued keys are `capgo_${crypto.randomUUID()}` (public/apikey/post.ts, apikey/put.ts, default_apikeys.ts).
 // Underscores end the match so MCP tool names such as capgo_submit_doc_feedback stay readable.
@@ -303,6 +307,15 @@ async function clientIpHash(c: Context): Promise<string | null> {
   if (ip === 'unknown')
     return null
   return sha256Hex(`doc-feedback-ip:${ip}`)
+}
+
+/**
+ * Runs before checkKey for requests that send an API key, so invalid or over-limit callers cannot
+ * force a database lookup per request.
+ */
+export async function isDocFeedbackKeyLookupRateLimited(c: Context): Promise<boolean> {
+  const ipKey = await clientIpHash(c) ?? UNKNOWN_IP_BUCKET
+  return bumpDocFeedbackRateLimit(c, RATE_LIMIT_KEY_LOOKUP_PATH, { ip: ipKey }, KEY_LOOKUP_RATE_LIMIT)
 }
 
 export async function isDocFeedbackRateLimited(c: Context, identity: DocFeedbackSubmitIdentity): Promise<boolean> {
