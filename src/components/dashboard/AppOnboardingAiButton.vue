@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconCopy from '~icons/ion/copy-outline'
-import IconCheck from '~icons/lucide/check'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
 import { onboardingPrimaryButtonClass } from '~/utils/onboardingButtonClasses'
 
 defineProps<{

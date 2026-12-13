@@ -5,10 +5,13 @@ import { toast } from 'vue-sonner'
 import Banner from '~/components/Banner.vue'
 import AppOnboardingFlow from '~/components/dashboard/AppOnboardingFlow.vue'
 import AppOnboardingPageFrame from '~/components/dashboard/AppOnboardingPageFrame.vue'
+import OnboardingMobilePathChoice from '~/components/dashboard/OnboardingMobilePathChoice.vue'
 import OnboardingSetupModeChoice from '~/components/dashboard/OnboardingSetupModeChoice.vue'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { shouldShowMobileOnboardingPath } from '~/utils/mobileOnboarding'
 import { clearOnboardingAppDraft } from '~/utils/onboardingAppDraft'
+import { isPhoneOnboarding } from '~/utils/onboardingProfile'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
 
 const router = useRouter()
@@ -23,10 +26,26 @@ const isLoggingOut = ref(false)
 const isNewOrganization = route.query.new_org === '1'
 // Users pick AI or manual setup before the wizard, also when creating another organization.
 // A first-time user already inside the manual wizard (saved progress, resume link) keeps it.
+const explicitResume = typeof route.query.resume === 'string' || typeof route.query.step === 'string'
 const setupScreen = ref(initialOnboardingSetupScreen({
   onboarding: main.user?.onboarding,
   newOrganization: isNewOrganization,
-  resuming: typeof route.query.resume === 'string' || typeof route.query.step === 'string',
+  resuming: explicitResume,
+}))
+// First-time users on a phone pick between finishing on a computer and the phone-only path.
+// Users who already started the phone AI-builder path resume it across tab reloads, while
+// users who opted to continue with the standard flow on their phone stay out of the chooser.
+const minScreenSide = Math.min(window.screen?.width ?? 0, window.screen?.height ?? 0)
+const showMobilePath = ref(shouldShowMobileOnboardingPath({
+  onboarding: main.user?.onboarding,
+  explicitResume,
+  isNewOrganization,
+  setupScreen: setupScreen.value,
+  isPhone: isPhoneOnboarding(
+    navigator.userAgent,
+    window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches,
+    minScreenSide > 0 ? { minScreenSide } : undefined,
+  ),
 }))
 
 async function logoutFromOnboarding() {
@@ -70,6 +89,7 @@ onMounted(async () => {
       </div>
     </template>
     <PageLoader v-if="!isReady" class="min-h-0 flex-1" />
+    <OnboardingMobilePathChoice v-else-if="showMobilePath" class="min-h-0 flex-1" @continue-here="showMobilePath = false" />
     <OnboardingSetupModeChoice
       v-else-if="setupScreen !== 'manual'"
       class="min-h-0 flex-1"

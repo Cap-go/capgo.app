@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import IconX from '~icons/lucide/x'
+import IconX from '~/icons/x.svg?component'
 
 defineProps<{
   label: string

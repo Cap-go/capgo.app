@@ -28,7 +28,6 @@
     ]
   },
   "ignoreUnresolved": [
-    "~icons/*",
     "virtual:*",
     "vue-router/auto-routes"
   ],

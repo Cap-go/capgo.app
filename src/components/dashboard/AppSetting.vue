@@ -9,18 +9,18 @@ import mime from 'mime'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import ArrowDownTray from '~icons/heroicons/arrow-down-tray'
-import ArrowUpTray from '~icons/heroicons/arrow-up-tray'
-import Pencil from '~icons/heroicons/pencil-square'
-import IconTransfer from '~icons/mingcute/transfer-horizontal-line'
-import IconGearSix from '~icons/ph/gear-six'
-import IconName from '~icons/ph/user'
 import AppServingRegions from '~/components/dashboard/AppServingRegions.vue'
 import AppSetupGuides from '~/components/dashboard/AppSetupGuides.vue'
 import FormCheckbox from '~/components/forms/FormCheckbox.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Toggle from '~/components/Toggle.vue'
+import ArrowDownTray from '~/icons/download.svg?component'
+import Pencil from '~/icons/pencil-square.svg?component'
+import IconGearSix from '~/icons/settings.svg?component'
+import IconTransfer from '~/icons/transfer.svg?component'
+import ArrowUpTray from '~/icons/upload.svg?component'
+import IconName from '~/icons/user.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { DEVICE_DATA_COLLECTION_KEYS, parseAppRowDeviceDataCollection } from '~/services/deviceDataCollection'
@@ -1350,6 +1350,7 @@ async function editPhoto() {
             .from('images')
             .upload(iconPath, blob, {
               contentType: mimeType,
+              upsert: true,
             })
 
           if (error) {
@@ -1369,7 +1370,16 @@ async function editPhoto() {
           }
 
           if (appRef.value) {
-            appRef.value.icon_url = await createSignedImageUrl(iconPath)
+            const refreshIcon = () => createSignedImageUrl(iconPath, { forceRefresh: true }).catch(() => '')
+            let signedIconUrl = await refreshIcon()
+            if (!signedIconUrl)
+              signedIconUrl = await refreshIcon()
+            if (signedIconUrl) {
+              // Tokens issued in the same second can produce identical image URLs.
+              const preview = new URL(signedIconUrl)
+              preview.searchParams.set('v', String(Date.now()))
+              appRef.value.icon_url = preview.href
+            }
             isAppIconLoading.value = false
           }
 

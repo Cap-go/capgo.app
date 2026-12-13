@@ -86,6 +86,7 @@ export interface PermissionScope {
 export type PermissionCheckMode = 'all' | 'any'
 
 export interface CheckPermissionsOptions {
+  throwOnError?: boolean
   mode?: PermissionCheckMode
 }
 
@@ -181,7 +182,7 @@ async function runSinglePermissionCheck({ permission, scope, userId }: AtomicChe
       console.error('[checkPermissions] single RPC error:', error)
       return null
     }
-    return data === true
+    return typeof data === 'boolean' ? data : null
   }
   catch (err) {
     console.error('[checkPermissions] single RPC exception:', err)
@@ -206,10 +207,10 @@ async function runPermissionChecks(checks: PendingCheck[]): Promise<Array<boolea
     if (error)
       throw error
 
-    const allowedByIdx = new Map<number, boolean>()
+    const allowedByIdx = new Map<number, boolean | null>()
     for (const row of (data ?? []) as Array<{ idx: number, allowed: boolean | null }>)
-      allowedByIdx.set(Number(row.idx), row.allowed === true)
-    return checks.map((_check, idx) => allowedByIdx.get(idx) ?? false)
+      allowedByIdx.set(Number(row.idx), typeof row.allowed === 'boolean' ? row.allowed : null)
+    return checks.map((_check, idx) => allowedByIdx.get(idx) ?? null)
   }
   catch (err) {
     console.error('[checkPermissions] batch RPC error, falling back to single checks:', err)
@@ -390,8 +391,16 @@ export async function checkPermissions(
   scope: PermissionScope,
   options: CheckPermissionsOptions = {},
 ): Promise<boolean> {
-  const [allowed] = await checkPermissionsBatch([{ permissions, scope, mode: options.mode }])
-  return allowed ?? false
+  if (!currentUserId()) {
+    if (options.throwOnError)
+      throw new Error('Permission check requires a signed-in user')
+    return false
+  }
+  const perms = Array.isArray(permissions) ? permissions : [permissions]
+  const results = await Promise.all(perms.map(permission => enqueueCheck({ permission, scope })))
+  if (options.throwOnError && results.includes(null))
+    throw new Error('Permission lookup failed')
+  return combine(results, options.mode ?? 'all')
 }
 
 /**

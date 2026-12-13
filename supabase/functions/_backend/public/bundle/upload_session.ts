@@ -1356,10 +1356,29 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
           checksum = CASE WHEN $3::boolean THEN $4 ELSE checksum END,
           min_update_version = CASE WHEN $5::boolean THEN $6 ELSE min_update_version END
         WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL
-        RETURNING id`,
+        RETURNING id, checksum`,
         [claims.version_id, claims.bundle_path, setChecksum, setChecksum ? checksum : null, setMinUpdateVersion, setMinUpdateVersion ? minUpdateVersion : null],
       )
-      return result.rows.length === 1
+      if (result.rows.length !== 1)
+        return false
+      if (staged.size > 0) {
+        const storedChecksum = (result.rows[0] as { checksum?: string | null }).checksum ?? checksum ?? ''
+        await client.query(
+          `INSERT INTO public.app_versions_meta (id, app_id, owner_org, size, checksum)
+          VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (id) DO UPDATE SET
+            app_id = EXCLUDED.app_id,
+            owner_org = EXCLUDED.owner_org,
+            size = CASE
+              WHEN EXCLUDED.size > 0 THEN EXCLUDED.size
+              WHEN public.app_versions_meta.size > 0 THEN public.app_versions_meta.size
+              ELSE EXCLUDED.size
+            END,
+            checksum = COALESCE(NULLIF(EXCLUDED.checksum, ''), public.app_versions_meta.checksum)`,
+          [claims.version_id, claims.app_id, claims.owner_org, staged.size, storedChecksum],
+        )
+      }
+      return true
     })
   }
   catch (finalizeError) {

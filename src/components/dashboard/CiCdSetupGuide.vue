@@ -7,28 +7,27 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/ion/copy-outline'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBot from '~icons/lucide/bot'
-import IconCheck from '~icons/lucide/check'
-import IconFileText from '~icons/lucide/file-text'
-import IconGitBranch from '~icons/lucide/git-branch'
-import IconGitMerge from '~icons/lucide/git-merge'
-import IconGitPullRequest from '~icons/lucide/git-pull-request'
-import IconInfo from '~icons/lucide/info'
-import IconKey from '~icons/lucide/key-round'
-import IconLoader from '~icons/lucide/loader-2'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconTerminal from '~icons/lucide/terminal'
-import IconTriangleAlert from '~icons/lucide/triangle-alert'
-import IconAndroid from '~icons/mdi/android'
-import IconApple from '~icons/mdi/apple'
-import IconAzure from '~icons/simple-icons/azurepipelines'
-import IconBitbucket from '~icons/simple-icons/bitbucket'
-import IconCircleci from '~icons/simple-icons/circleci'
-import IconGithub from '~icons/simple-icons/githubactions'
-import IconGitlab from '~icons/simple-icons/gitlab'
+import IconTriangleAlert from '~/icons/alert-triangle.svg?component'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBot from '~/icons/assistant.svg?component'
+import IconAndroid from '~/icons/brands/android.svg?component'
+import IconApple from '~/icons/brands/apple.svg?component'
+import IconAzure from '~/icons/brands/azurepipelines.svg?component'
+import IconBitbucket from '~/icons/brands/bitbucket.svg?component'
+import IconCircleci from '~/icons/brands/circleci.svg?component'
+import IconGithub from '~/icons/brands/githubactions.svg?component'
+import IconGitlab from '~/icons/brands/gitlab.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconFileText from '~/icons/file-text.svg?component'
+import IconGitBranch from '~/icons/git-branch.svg?component'
+import IconGitMerge from '~/icons/git-merge.svg?component'
+import IconGitPullRequest from '~/icons/git-pull-request.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconKey from '~/icons/key.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconTerminal from '~/icons/terminal.svg?component'
 import { createDefaultApiKey } from '~/services/apikeys'
 import { getCapgoApiErrorCode } from '~/services/capgoApi'
 import { setCiCdReminderDismissed } from '~/services/cicdReminder'
@@ -714,7 +713,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
           {{ t('cicd-guide-back') }}
         </RouterLink>
         <button type="button" :class="secondaryLinkClass" :disabled="skipping" data-test="cicd-guide-skip" @click="skipGuide">
-          <IconLoader v-if="skipping" class="size-4 motion-safe:animate-spin" aria-hidden="true" />
+          <Spinner v-if="skipping" inline class="size-4" aria-hidden="true" />
           {{ t('skip') }}
         </button>
       </div>
@@ -743,7 +742,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
         data-test="cicd-mark-done"
         @click="markDone"
       >
-        <IconLoader v-if="markingDone" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-if="markingDone" inline class="h-4 w-4" aria-hidden="true" />
         <IconCheck v-else class="h-4 w-4" aria-hidden="true" />
         {{ t('cicd-guide-mark-done') }}
       </button>
@@ -886,7 +885,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
           </p>
           <div class="mt-4 flex flex-wrap gap-3">
             <button type="button" class="d-btn h-auto min-h-11 gap-2 whitespace-normal rounded-lg border-azure-500 bg-azure-500 px-4 py-2 text-sm font-medium text-white shadow-none hover:border-azure-600 hover:bg-azure-600 focus-visible:ring-2 focus-visible:ring-azure-500 focus-visible:ring-offset-2 disabled:opacity-50 dark:focus-visible:ring-offset-slate-900" :disabled="!aiPrompt || copyingAiPrompt" data-test="cicd-copy-ai" @click="copyAiPrompt">
-              <IconLoader v-if="copyingAiPrompt" class="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+              <Spinner v-if="copyingAiPrompt" inline class="size-4 shrink-0" aria-hidden="true" />
               <IconCheck v-else-if="aiPromptCopied" class="size-4 shrink-0" aria-hidden="true" />
               <IconCopy v-else class="size-4 shrink-0" aria-hidden="true" />
               {{ t(aiPromptCopied ? 'cicd-guide-ai-copied' : 'cicd-guide-ai-copy') }}
@@ -1050,7 +1049,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   :data-test="`cicd-create-key-${spec.secret}`"
                   @click="createKey(spec)"
                 >
-                  <IconLoader v-if="creatingKey[keySlot(spec)]" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                  <Spinner v-if="creatingKey[keySlot(spec)]" inline class="h-4 w-4" aria-hidden="true" />
                   <IconKey v-else class="h-4 w-4" aria-hidden="true" />
                   {{ creatingKey[keySlot(spec)] ? t('cicd-guide-key-creating') : t('cicd-guide-key-create', { secret: spec.secret }) }}
                 </button>
@@ -1297,7 +1296,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
       <output class="mt-4 flex flex-wrap items-center gap-3 rounded-xl px-4 py-3 text-sm" :class="detectedAt ? 'bg-emerald-50 dark:bg-emerald-500/10' : 'bg-slate-50 dark:bg-slate-950/60'" aria-live="polite" data-test="cicd-detection">
         <IconCheck v-if="detectedAt" class="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
         <IconTriangleAlert v-else-if="statusError" class="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-        <IconLoader v-else class="h-4 w-4 shrink-0 text-slate-400 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-else inline class="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
         <span class="min-w-0 flex-1 text-slate-700 dark:text-slate-200">
           <template v-if="detectedAt">{{ detectedLabel }}</template>
           <template v-else-if="statusError">{{ t('cicd-guide-status-error') }}</template>
