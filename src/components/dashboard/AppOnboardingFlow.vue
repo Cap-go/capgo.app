@@ -2587,6 +2587,8 @@ async function handOffToGettingStarted(completionProperties: OnboardingStepCompl
     return
 
   isHandingOff.value = true
+  // Flush pending field events before abort disables standalone analytics.
+  detailsFieldTracker.dispose()
   const nextStep = nextStepAfterChannelEligibility()
   const previousAnalyticsStep = analyticsStepFor(flowStep.value)
   progressTracker?.completeStep(previousAnalyticsStep, {

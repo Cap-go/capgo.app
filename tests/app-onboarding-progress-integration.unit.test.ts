@@ -1303,12 +1303,32 @@ describe('app onboarding progress analytics integration', () => {
       suggestionButton!.click()
       await nextTick()
 
+      // Finish before the one-second field debounce can fire.
+      vi.useFakeTimers()
+      writerMocks.router.replace.mockClear()
+      const appIdInput = container.querySelector<HTMLInputElement>('#app-onboarding-app-id')!
+      appIdInput.value = 'com.acme.taken.app'
+      appIdInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+
       container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-continue"]')!.click()
       await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
       container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-continue"]')!.click()
 
       await vi.waitFor(() => expect(writerMocks.storageUpload).toHaveBeenCalledOnce())
       await vi.waitFor(() => expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_app_creation_succeeded', expect.anything()))
+
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledOnce())
+      const appIdEvents = () => writerMocks.sendOnboardingEvent.mock.calls.filter(([name]) => name === 'onboarding_app_id_entered')
+      expect(appIdEvents()).toEqual([['onboarding_app_id_entered', expect.objectContaining({
+        flow: 'existing_org',
+        step: 'app_name',
+        field_length: 'com.acme.taken.app'.length,
+      })]])
+      const eventIndex = writerMocks.sendOnboardingEvent.mock.calls.indexOf(appIdEvents()[0])
+      expect(writerMocks.sendOnboardingEvent.mock.invocationCallOrder[eventIndex]).toBeLessThan(writerMocks.router.replace.mock.invocationCallOrder[0])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(appIdEvents()).toHaveLength(1)
 
       expect(fetchMock).not.toHaveBeenCalled()
       expect(writerMocks.storageUpload).toHaveBeenCalledWith(
@@ -1338,6 +1358,7 @@ describe('app onboarding progress analytics integration', () => {
     }
     finally {
       app.unmount()
+      vi.useRealTimers()
       container.remove()
       clearOnboardingAppDraft(draftUserId)
       apiMock.mockImplementation(async () => ({ data: { assignments: writerMocks.abTestAssignments }, error: null }))
