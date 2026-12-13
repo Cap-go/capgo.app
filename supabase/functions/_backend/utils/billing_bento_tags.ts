@@ -86,7 +86,7 @@ export function applyDirectOfferBentoTags(
 export async function hasProvisionedCardTrial(pg: PgClient, userId: string) {
   const result = await pg.query(
     `SELECT 1 FROM public.orgs o
-     JOIN public.trial_activation_receipts r ON r.customer_id = o.customer_id
+     JOIN public.trial_activation_receipts r ON r.customer_id = o.customer_id AND r.committed
      WHERE o.created_by = $1 LIMIT 1`,
     [userId],
   )

@@ -1128,7 +1128,14 @@ describe('sync pending trial plan schedule with trial end', () => {
     const event = { type, data: { object: type.startsWith('invoice.') ? invoice : { id: 'pi_1', payment_intent: 'pi_1' } } }
     const handle = () => stripeEventTestUtils.handleOrphanTrialEvent({ ...context, json: (body: unknown) => body } as any, event as any)
     adminRows.override = () => []
+    await expect(handle()).rejects.toThrow('Trial activation outcome unavailable')
+    const cancel = vi.fn(async () => ({ subscription: 'sub_1' }))
+    const late = { ...pendingSchedule(), id: 'late', metadata, status: 'active', subscription: 'sub_1' }
+    Object.assign(stripe.subscriptionSchedules, { list: async () => ({ data: [late, pendingSchedule()] }), cancel })
+    vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({ customer: 'cus_1', metadata, status: 'canceled' } as any)
+    adminRows.override = sql => sql.includes('NOT committed') ? [{}] : sql.includes('SELECT r.activation') ? [{ attempt_id: 'new' }] : []
     await expect(handle()).resolves.toEqual({ status: 'ok' })
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('late', expect.anything(), expect.anything())
     expect(pay).not.toHaveBeenCalled()
     adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{}] : []
     await expect(handle()).resolves.toBeNull()
@@ -1227,7 +1234,9 @@ describe('sync pending trial plan schedule with trial end', () => {
     await expect(webhook('customer.subscription.created')).rejects.toThrow('Uncommitted trial cancellation failed')
     expect(deleted).not.toHaveBeenCalled()
     await expect(webhook('customer.subscription.updated')).resolves.toEqual({ status: 'ok' })
-    adminRows.override = () => []
+    adminRows.override = sql => sql.includes('NOT committed') ? [{}] : []
+    Object.assign(schedule, { status: 'canceled' })
+    vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({ id: 'sub_1', customer: 'cus_1', metadata, status: 'canceled' } as any)
     await expect(webhook('customer.subscription.deleted')).resolves.toEqual({ status: 'ok' })
     expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('orphan')
     expect(finalizeInvoice).not.toHaveBeenCalled()

@@ -1,8 +1,9 @@
 -- The webhook may arrive after recovery has finished. Retain only proof of
--- the committed activation, never addresses or the notification payload.
+-- the activation outcome, never addresses or the notification payload.
 CREATE TABLE public.trial_activation_receipts (
   attempt_id uuid PRIMARY KEY,
-  customer_id text NOT NULL
+  customer_id text NOT NULL,
+  committed boolean NOT NULL DEFAULT true
 );
 CREATE INDEX trial_activation_receipts_customer ON public.trial_activation_receipts (customer_id);
 ALTER TABLE public.trial_activation_receipts ENABLE ROW LEVEL SECURITY;

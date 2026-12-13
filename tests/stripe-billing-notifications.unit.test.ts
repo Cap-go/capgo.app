@@ -312,10 +312,17 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
 
   it.each([false, true])('checks trial commitment before charge failure recovery (committed %s)', async (committed) => {
     const cards = vi.fn(async () => ({ data: [] }))
-    Object.assign(mocks.getStripe.getMockImplementation()!(), { paymentMethods: { list: cards } })
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const schedules = vi.fn(async () => ({ data: [{ id: 'sched_trial', status: 'canceled', metadata, subscription: 'sub_trial' }] }))
+    Object.assign(mocks.getStripe.getMockImplementation()!(), {
+      paymentMethods: { list: cards },
+      subscriptionSchedules: { list: schedules },
+      subscriptions: { retrieve: async () => ({ status: 'canceled', metadata }) },
+      invoices: { list: async () => ({ data: [] }) },
+    })
     const query = mocks.query.getMockImplementation()!
     mocks.query.mockImplementation(async (sql: string, params: unknown[]) => sql.includes('trial_activation_receipts')
-      ? { rows: committed ? [{}] : [] }
+      ? { rows: committed !== sql.includes('NOT committed') ? [{}] : [] }
       : query(sql, params))
     mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: {
       id: 'in_trial', customer: org.customer_id, billing_reason: 'subscription_create', status: 'open',
@@ -324,6 +331,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     const response = await deliver(account, chargeEvent())
     expect(response.status).toBe(200)
     expect(mocks.query.mock.calls.some(([sql]) => sql.startsWith('UPDATE public.stripe_info SET'))).toBe(committed)
+    expect(schedules).toHaveBeenCalledTimes(committed ? 0 : 1)
     expect(cards).toHaveBeenCalledTimes(committed ? 1 : 0)
     expect(mocks.fetch.mock.calls.length > 0).toBe(committed)
     expect(mocks.openInvoice.mock.calls.length > 0).toBe(committed)

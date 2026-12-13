@@ -473,8 +473,14 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
           return
         }
         await adminQuery(c, client => client.query(
-          `DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
-           AND attempt_id = $3 AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())`,
+          `WITH abandoned AS (
+             DELETE FROM public.trial_schedule_recovery WHERE customer_id = $1
+             AND attempt_id = $3 AND activation IS NULL
+             AND (NOT $2::boolean OR verify_empty_after <= pg_catalog.now())
+             RETURNING customer_id, attempt_id
+           )
+           INSERT INTO public.trial_activation_receipts (customer_id, attempt_id, committed)
+           SELECT customer_id, attempt_id, false FROM abandoned`,
           [customerId, orphans.length === 0, recovery.attempt_id],
         ))
       }
@@ -653,7 +659,7 @@ async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, sc
 
 async function activationCommitted(c: Context, customerId: string, attemptId: string) {
   const result = await adminQuery(c, client => client.query(
-    'SELECT 1 FROM public.trial_activation_receipts WHERE attempt_id = $1 AND customer_id = $2',
+    'SELECT 1 FROM public.trial_activation_receipts WHERE attempt_id = $1 AND customer_id = $2 AND committed',
     [attemptId, customerId],
   ))
   return result.rows.length === 1
@@ -983,7 +989,7 @@ async function renewalActivation(c: Context, customerId: string) {
   const result = await adminQuery(c, client => client.query<{ attempt_id: string }>(
     `SELECT r.attempt_id FROM public.trial_activation_receipts r
      JOIN public.stripe_info s ON s.customer_id = r.customer_id
-     WHERE r.customer_id = $1 AND s.paid_at IS NULL AND s.subscription_id IS NULL
+     WHERE r.customer_id = $1 AND r.committed AND s.paid_at IS NULL AND s.subscription_id IS NULL
      LIMIT 2`,
     [customerId],
   ))
@@ -1573,6 +1579,25 @@ export function isTrialPlanSubscription(subscription: Pick<Stripe.Subscription, 
   return subscription.metadata?.[TRIAL_PLAN_SCHEDULE_METADATA_KEY] === 'true'
 }
 
+// A timed-out schedule may surface after the reservation has been released.
+// Require a durable negative outcome before touching a late subscription.
+async function reconcileLateTrial(c: Context, stripe: Stripe, customerId: string, attempt: string) {
+  await withTrialPlanLockForScheduleSync(c, customerId, async () => {
+    const abandoned = await adminQuery(c, client => client.query(
+      'SELECT 1 FROM public.trial_activation_receipts WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed',
+      [attempt, customerId],
+    ))
+    if (!abandoned.rows.length)
+      throw new Error('Trial activation outcome unavailable')
+    const schedules = await listTrialPlanSchedules(stripe, customerId)
+    const matching = schedules.filter(schedule => schedule.metadata?.trial_activation_id === attempt)
+    if (!matching.length)
+      throw new Error('Late trial schedule unavailable')
+    for (const schedule of matching)
+      await cancelUncommittedSchedule(stripe, schedule)
+  })
+}
+
 // Duplicate and deletion events can outlive the temporary recovery record.
 export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscription: Pick<Stripe.Subscription, 'metadata' | 'customer'>) {
   const attempt = subscription.metadata?.trial_activation_id
@@ -1584,8 +1609,11 @@ export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscript
   const recovery = await readTrialRecovery(c, customerId)
   if (recovery?.attempt_id === attempt && !recovery.activation) {
     const result = await syncPendingTrialPlanScheduleWithTrialAt(c, stripe, customerId)
-    if (result === 'failed')
+    if (result === 'failed' || result === 'no_schedule')
       throw new Error('Uncommitted trial cancellation failed')
+  }
+  else {
+    await reconcileLateTrial(c, stripe, customerId, attempt)
   }
   return true
 }
