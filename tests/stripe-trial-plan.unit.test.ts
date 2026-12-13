@@ -223,36 +223,54 @@ describe('trial plan schedules', () => {
 })
 
 describe('trial plan first invoice', () => {
+  it.each(['ee', 'us'] as const)('serializes card trial collection with deletion on %s', async (account) => {
+    const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
+    const live = { ...trialSubscription, customer: 'cus_1', status: 'active', metadata: { capgo_trial_plan: 'true', trial_activation_id: 'accepted' } } as Stripe.Subscription
+    const retrieve = vi.mocked(stripe.subscriptions.retrieve)
+    retrieve.mockResolvedValue(live as any)
+    let exists = false
+    adminRows.override = sql => sql.includes('trial_activation_receipts') || (exists && sql.includes('FOR KEY SHARE')) ? [{}] : []
+    expect(await settleTrialPlanFirstInvoice(context, stripe, live, account)).toBe('orphan')
+    expect(adminRows.transactions.at(-1)).toEqual(['trial_plan:cus_1', `billing-profile:${account}:cus_1`, expect.stringContaining('FOR KEY SHARE')])
+    exists = true
+    retrieve.mockResolvedValueOnce(live as any).mockResolvedValueOnce({ ...live, status: 'canceled' } as any)
+    expect(await settleTrialPlanFirstInvoice(context, stripe, live, account)).toBe('unpaid')
+    expect(finalizeInvoice).not.toHaveBeenCalled()
+    expect(pay).not.toHaveBeenCalled()
+    expect(await settleTrialPlanFirstInvoice(context, stripe, live, account)).toBe('first_paid')
+    expect(pay).toHaveBeenCalledOnce()
+  })
+
   it('charges the draft first invoice and converts once it is paid', async () => {
     const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
-    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('first_paid')
+    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription, 'ee')).toBe('first_paid')
     expect(finalizeInvoice).toHaveBeenCalledWith('in_1')
     expect(pay).toHaveBeenCalledWith('in_1', { off_session: true })
   })
 
   it('does not convert while the first invoice is unpaid', async () => {
     const { stripe, release } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'declined')
-    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('unpaid')
+    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription, 'ee')).toBe('unpaid')
     expect(release).not.toHaveBeenCalled()
   })
 
   it('releases the schedule once paid so the subscription can be canceled normally', async () => {
     const { stripe, release } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
     const scheduled = { ...trialSubscription, schedule: 'sub_sched_trial' } as unknown as Stripe.Subscription
-    expect(await settleTrialPlanFirstInvoice(context, stripe, scheduled)).toBe('first_paid')
+    expect(await settleTrialPlanFirstInvoice(context, stripe, scheduled, 'ee')).toBe('first_paid')
     expect(release).toHaveBeenCalledWith('sub_sched_trial')
   })
 
   it('never charges the first invoice once the live subscription is canceled', async () => {
     const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'open', billing_reason: 'subscription_create' }, 'paid', 'canceled')
-    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('unpaid')
+    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription, 'ee')).toBe('unpaid')
     expect(finalizeInvoice).not.toHaveBeenCalled()
     expect(pay).not.toHaveBeenCalled()
   })
 
   it('leaves renewals to the normal subscription flow', async () => {
     const { stripe, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'open', billing_reason: 'subscription_cycle' }, 'declined')
-    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('renewal')
+    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription, 'ee')).toBe('renewal')
     expect(pay).not.toHaveBeenCalled()
   })
 })
@@ -1305,7 +1323,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     Object.assign(schedule, { status: 'canceled' })
     vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({ id: 'sub_1', customer: 'cus_1', metadata, status: 'canceled' } as any)
     await expect(webhook('customer.subscription.deleted')).resolves.toEqual({ status: 'ok' })
-    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription)).toBe('orphan')
+    expect(await settleTrialPlanFirstInvoice(context, stripe, trialSubscription, 'ee')).toBe('orphan')
     expect(finalizeInvoice).not.toHaveBeenCalled()
     expect(pay).not.toHaveBeenCalled()
     expect(cancel).toHaveBeenCalledWith(status === 'active' ? 'orphan' : 'sub_1', { invoice_now: false, prorate: false }, expect.anything())

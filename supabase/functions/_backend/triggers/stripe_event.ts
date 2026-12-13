@@ -3007,7 +3007,7 @@ async function getTrialPlanPaymentState(c: Context<MiddlewareKeyVariablesStripe>
   const subscription = stripeEvent.data.object
   if (!isTrialPlanSubscription(subscription))
     return null
-  return await settleTrialPlanFirstInvoice(c, getStripe(c, getWebhookBillingAccount(c)), subscription)
+  return await settleTrialPlanFirstInvoice(c, getStripe(c, getWebhookBillingAccount(c)), subscription, getWebhookBillingAccount(c))
 }
 
 // Keep the live subscription visible to Billing (pay now, cancel) without converting the org.

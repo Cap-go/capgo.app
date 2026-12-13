@@ -1720,11 +1720,27 @@ export type TrialPlanFirstInvoiceState = 'orphan' | 'first_paid' | 'unpaid' | 'r
 // subscription must never be charged, even by a delayed webhook carrying an old snapshot.
 const COLLECTIBLE_SUBSCRIPTION_STATUSES = new Set<Stripe.Subscription.Status>(['active', 'past_due'])
 
-export async function settleTrialPlanFirstInvoice(c: Context, stripe: Stripe, eventSubscription: Stripe.Subscription): Promise<TrialPlanFirstInvoiceState> {
+export async function settleTrialPlanFirstInvoice(c: Context, stripe: Stripe, eventSubscription: Stripe.Subscription, account: BillingAccount): Promise<TrialPlanFirstInvoiceState> {
   // Work from the live subscription, not the webhook snapshot.
   const subscription = await stripe.subscriptions.retrieve(eventSubscription.id)
   if (await reconcileOrphanTrial(c, stripe, subscription))
     return 'orphan'
+  if (!subscription.metadata?.trial_activation_id)
+    return collectFirstInvoice(c, stripe, subscription)
+
+  const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id
+  return withBillingProfileLock(c, account, customerId, async (assertHeld, client) => {
+    // Deletion cancels Stripe under the same locks. Do not collect on a snapshot
+    // from before cancellation, or let deletion remove the org mid-payment.
+    const org = await client.query('SELECT 1 FROM public.orgs WHERE customer_id = $1 FOR KEY SHARE', [customerId])
+    if (!org.rows.length)
+      return 'orphan'
+    const current = await stripe.subscriptions.retrieve(subscription.id, {}, billingRequestOptions)
+    return collectFirstInvoice(c, stripe, current, assertHeld)
+  }, { lockTrialPlan: true })
+}
+
+async function collectFirstInvoice(c: Context, stripe: Stripe, subscription: Stripe.Subscription, assertHeld?: () => Promise<void>): Promise<TrialPlanFirstInvoiceState> {
   const invoiceId = typeof subscription.latest_invoice === 'string' ? subscription.latest_invoice : subscription.latest_invoice?.id
   if (!invoiceId)
     return 'unpaid'
@@ -1735,16 +1751,21 @@ export async function settleTrialPlanFirstInvoice(c: Context, stripe: Stripe, ev
     cloudlog({ requestId: c.get('requestId'), message: 'trial plan first invoice not collected: subscription no longer live', subscriptionId: subscription.id, status: subscription.status })
     return 'unpaid'
   }
-  try {
-    if (invoice.status === 'draft')
-      invoice = await stripe.invoices.finalizeInvoice(invoice.id)
-    if (invoice.status === 'open')
-      invoice = await stripe.invoices.pay(invoice.id, { off_session: true })
-  }
-  catch (error) {
-    // Card declined, authentication required, or another event already finalized/paid it.
-    cloudlog({ requestId: c.get('requestId'), message: 'trial plan first invoice not paid yet', subscriptionId: subscription.id, invoiceId, error })
-    invoice = await stripe.invoices.retrieve(invoiceId)
+  for (const status of ['draft', 'open'] as const) {
+    if (invoice.status !== status)
+      continue
+    await assertHeld?.()
+    try {
+      invoice = status === 'draft'
+        ? await stripe.invoices.finalizeInvoice(invoice.id)
+        : await stripe.invoices.pay(invoice.id, { off_session: true })
+    }
+    catch (error) {
+      // Card declined, authentication required, or another event already finalized/paid it.
+      cloudlog({ requestId: c.get('requestId'), message: 'trial plan first invoice not paid yet', subscriptionId: subscription.id, invoiceId, error })
+      invoice = await stripe.invoices.retrieve(invoiceId)
+      break
+    }
   }
   if (invoice.status !== 'paid')
     return 'unpaid'
