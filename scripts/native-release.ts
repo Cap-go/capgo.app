@@ -56,7 +56,34 @@ function getPreviousTag(channel: string): string {
   }
 }
 
-async function resolveNativeState(channel: string) {
+function readPackageJson(tag: string): string {
+  try {
+    git(['rev-parse', '--quiet', '--verify', `refs/tags/${tag}`])
+  }
+  catch {
+    // Deploy jobs use a shallow checkout without tags. Never do this when the tag
+    // exists: `--depth=1` would make a full checkout shallow.
+    git(['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', `+refs/tags/${tag}:refs/tags/${tag}`])
+  }
+  return git(['show', `${tag}:package.json`])
+}
+
+/**
+ * `build needed` compares plugins, not the Capacitor runtime. An unreadable live
+ * release counts as a new major: a new store build is safer than a wrong update.
+ */
+export function isNewCapacitorMajor(packageJson: string, readLivePackageJson: () => string): boolean {
+  const major = getCapacitorMajor(packageJson)
+  try {
+    return getCapacitorMajor(readLivePackageJson()) !== major
+  }
+  catch (error) {
+    console.error('Cannot read the Capacitor major of the live release:', error)
+    return true
+  }
+}
+
+async function resolveNativeState(channel: string, packageJson: string) {
   const apikey = findSavedKey(true)
   const { resolvedAppId, finalCompatibility } = await getBuildNeeded(undefined, { apikey, channel })
   const live = await fetchChannelCompatibilityContext({ apikey }, resolvedAppId, channel)
@@ -64,6 +91,9 @@ async function resolveNativeState(channel: string) {
     throw new Error(`Cannot read channel ${channel}`)
 
   const changes = finalCompatibility.filter(entry => !isCompatible(entry)).map(entry => entry.name)
+  const liveVersion = live.version?.name
+  if (!liveVersion || isNewCapacitorMajor(packageJson, () => readPackageJson(`capgo-${liveVersion}`)))
+    changes.push('Capacitor major')
   console.log(changes.length > 0 ? `Native changes: ${changes.join(', ')}` : 'No native change')
   return { live, nativeBuild: changes.length > 0 }
 }
@@ -83,7 +113,7 @@ if (import.meta.main) {
   }
 
   const packageJson = readFileSync('package.json', 'utf8')
-  const { live, nativeBuild } = await resolveNativeState(channel)
+  const { live, nativeBuild } = await resolveNativeState(channel, packageJson)
 
   if (mode === 'bump') {
     const requested = process.env.DEFAULT_RELEASE_AS

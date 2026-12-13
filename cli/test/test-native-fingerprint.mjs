@@ -106,6 +106,7 @@ try {
     ['Plugin.podspec', 's.vendored_frameworks = \'node_modules/vendor/SDK.xcframework\''],
     ['android/build.gradle', 'commandLine "npm", "run", "generate-native"'],
     ['android/build.gradle', '"node ../generate.js".execute()'],
+    ['android/build.gradle', 'tasks.register("generate", Exec) { executable "sh" }'],
     ['android/CMakeLists.txt', 'execute_process(COMMAND python3 generate.py)'],
     ['Plugin.podspec', 's.script_phase = { :script => \'./generate\' }'],
     ['Plugin.podspec', 'system("./generate")'],

@@ -28,7 +28,7 @@ const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\
 /** Native code taken from another package. Capacitor is a dependency of the app itself. */
 const OTHER_PACKAGE_REGEX = /\bnode_modules\b(?!\/@capacitor\/)/
 /** A build that runs a command or a script can generate native code from any file. */
-const COMMAND_REGEX = /\b(?:node|npm|npx|yarn|pnpm|bunx?|exec|commandLine|ProcessBuilder|script_phases?|prepare_command|shellScript|execute_process|add_custom_(?:command|target)|popen|Open3)\b|\bsystem\s*[("']|\.execute\(|\.plugin\(|`[^`\n]+`/
+const COMMAND_REGEX = /\b(?:node|npm|npx|yarn|pnpm|bunx?|exec|Exec|JavaExec|executable|commandLine|ProcessBuilder|script_phases?|prepare_command|shellScript|execute_process|add_custom_(?:command|target)|popen|Open3)\b|\bsystem\s*[("']|%x\W|\$\(shell\b|\.execute\(|\.plugin\(|`[^`\n]+`/
 /** A podspec pattern that starts with a wildcard can match ignored files at the root. */
 const PODSPEC_ROOT_PATTERN_REGEX = /["'](?:\.\/)*[^"'/\n]*[*?][^"'\n]*["']|%w[[({](?:[^\])}]*\s)?[^\s\])}/]*[*?]/
 /** Podspec fields that describe the pod without changing what it contains. */
