@@ -62,6 +62,8 @@ const screen = ref<MobileScreen>(savedState.path === 'vibe_coded' && !savedState
 const vibeStep = ref<VibeStep>('workspace')
 const scrollSection = ref<HTMLElement | null>(null)
 const isSending = ref(false)
+const isSavingPhoneChoice = ref(false)
+const isChoiceBusy = computed(() => isSending.value || isSavingPhoneChoice.value)
 const isProvisioning = ref(false)
 const isOpeningApp = ref(false)
 const isCheckingOrgs = ref(false)
@@ -338,11 +340,11 @@ async function sendDesktopLink() {
 }
 
 async function choose(path: 'desktop_handoff' | 'vibe_coded' | 'this_phone') {
-  if (isSending.value)
+  if (isChoiceBusy.value)
     return
   sendOnboardingEvent('onboarding_mobile_path_selected', { path })
   if (path === 'this_phone') {
-    isSending.value = true
+    isSavingPhoneChoice.value = true
     try {
       const saved = await rememberMobileOnboarding(current => withMobileOnboardingState(current, { path: 'this_phone', completedAt: new Date().toISOString() }))
       if (!saved) {
@@ -352,7 +354,7 @@ async function choose(path: 'desktop_handoff' | 'vibe_coded' | 'this_phone') {
       emit('continueHere')
     }
     finally {
-      isSending.value = false
+      isSavingPhoneChoice.value = false
     }
     return
   }
@@ -645,7 +647,7 @@ async function openCreatedApp() {
             </p>
           </div>
           <div class="grid gap-3">
-            <button type="button" :class="cardClass" :disabled="isSending" data-test="onboarding-mobile-path-vibe-coded" @click="choose('vibe_coded')">
+            <button type="button" :class="cardClass" :disabled="isChoiceBusy" data-test="onboarding-mobile-path-vibe-coded" @click="choose('vibe_coded')">
               <span class="flex items-center gap-2 text-base font-semibold text-slate-950 dark:text-white">
                 <IconSparkles class="h-5 w-5 text-primary-500" aria-hidden="true" />
                 {{ t('onboarding-mobile-vibe-label') }}
@@ -654,7 +656,7 @@ async function openCreatedApp() {
                 {{ t('onboarding-mobile-vibe-desc') }}
               </span>
             </button>
-            <button type="button" :class="cardClass" :disabled="isSending" data-test="onboarding-mobile-path-desktop" @click="choose('desktop_handoff')">
+            <button type="button" :class="cardClass" :disabled="isChoiceBusy" data-test="onboarding-mobile-path-desktop" @click="choose('desktop_handoff')">
               <span class="flex items-center gap-2 text-base font-semibold text-slate-950 dark:text-white">
                 <Spinner v-if="isSending" inline class="h-5 w-5 text-primary-500" aria-hidden="true" />
                 <IconAppWindow v-else class="h-5 w-5 text-primary-500" aria-hidden="true" />
@@ -665,7 +667,8 @@ async function openCreatedApp() {
               </span>
             </button>
           </div>
-          <button type="button" class="d-btn d-btn-ghost d-btn-sm px-0 text-sm font-medium text-slate-500 hover:bg-transparent hover:text-slate-950 dark:text-slate-400 dark:hover:text-white" :disabled="isSending" data-test="onboarding-mobile-path-this-phone" @click="choose('this_phone')">
+          <button type="button" class="d-btn d-btn-ghost d-btn-sm px-0 text-sm font-medium text-slate-500 hover:bg-transparent hover:text-slate-950 dark:text-slate-400 dark:hover:text-white" :disabled="isChoiceBusy" data-test="onboarding-mobile-path-this-phone" @click="choose('this_phone')">
+            <Spinner v-if="isSavingPhoneChoice" inline class="h-4 w-4" aria-hidden="true" />
             {{ t('onboarding-mobile-continue-here') }}
           </button>
         </div>
