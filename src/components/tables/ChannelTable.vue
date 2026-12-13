@@ -8,17 +8,18 @@ import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconSettings from '~icons/heroicons/cog-8-tooth'
-import IconTrash from '~icons/heroicons/trash'
 import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import ChannelIntroduction from '~/components/dashboard/ChannelIntroduction.vue'
 import FormField from '~/components/forms/FormField.vue'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconSettings from '~/icons/settings.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { checkPermissions, checkPermissionsBatch } from '~/services/permissions'
 import { refetchIfPageOutOfRange } from '~/services/tablePagination'
+import { useAppAlertsStore } from '~/stores/appAlerts'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
@@ -544,8 +545,14 @@ async function openOneVersion(one: Element) {
 async function openOne(one: Element) {
   router.push(`/app/${props.appId}/channel/${one.id}`)
 }
+const appAlertsStore = useAppAlertsStore()
+
 watch(props, async () => {
   await refreshData()
+})
+watch(() => appAlertsStore.deployedVersion, () => {
+  if (appAlertsStore.lastDeployedAppId === props.appId)
+    void refreshData(true)
 })
 </script>
 

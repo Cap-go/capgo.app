@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconLoader from '~icons/lucide/loader-2'
-import IconLogOut from '~icons/lucide/log-out'
-import IconX from '~icons/lucide/x'
+import IconLogOut from '~/icons/log-out.svg?component'
+import IconX from '~/icons/x.svg?component'
 
 const props = defineProps<{ canCancel?: boolean, isLoggingOut?: boolean, disabled?: boolean }>()
 const emit = defineEmits<{ cancel: [], logout: [] }>()
@@ -56,7 +55,7 @@ onBeforeUnmount(() => {
         :disabled="props.isLoggingOut || props.disabled"
         @click="emit('logout')"
       >
-        <IconLoader v-if="props.isLoggingOut" class="h-4 w-4 animate-spin" />
+        <Spinner v-if="props.isLoggingOut" inline class="h-4 w-4" />
         <IconLogOut v-else class="h-4 w-4" aria-hidden="true" />
         <span class="hidden sm:inline" :class="{ 'sm:sr-only': props.isLoggingOut }">{{ t('logout') }}</span>
       </button>
@@ -281,13 +280,9 @@ onBeforeUnmount(() => {
   }
 
   :deep(.onboarding-flow-app-creation.onboarding-flow-details-name .onboarding-details-preview-icon) {
-    width: 4rem;
-    height: 4rem;
-    border-radius: 1.125rem;
-  }
-
-  :deep(.onboarding-flow-app-creation.onboarding-flow-details-name .onboarding-details-preview > p:first-of-type) {
-    margin-top: 0.5rem;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 0.75rem;
   }
 
   :deep(.onboarding-flow-app-creation .onboarding-details-card-content > :not([hidden]) ~ :not([hidden])) {

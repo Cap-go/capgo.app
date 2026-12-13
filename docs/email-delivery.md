@@ -54,7 +54,6 @@ Sent emails appear in the Mailpit UI (`[local_smtp] port`).
 
 ## Supabase Edge Functions
 
-The Supabase `send_email` function
+The `send_email` route of the `triggers` Edge Function
 (`supabase/functions/_backend/triggers/send_email.ts`) does not send email: it
-returns 500 `cloudflare_required`. Installs that run only Edge Functions cannot
-send these emails.
+returns 500 `cloudflare_required`. The API worker sends these emails.

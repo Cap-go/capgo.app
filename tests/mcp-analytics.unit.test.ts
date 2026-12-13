@@ -23,15 +23,14 @@ const baseInput = {
 }
 
 describe('hosted MCP PostHog analytics', () => {
-  it.concurrent('advertises an optional llm_model argument on every tool', () => {
-    for (const tool of listTools() as Array<{ name: string, inputSchema: { properties?: Record<string, { type?: string }>, required?: string[] } }>) {
-      expect(tool.inputSchema.properties?.[LLM_MODEL_ARGUMENT]?.type, tool.name).toBe('string')
-      expect(tool.inputSchema.required ?? [], tool.name).not.toContain(LLM_MODEL_ARGUMENT)
+  it.concurrent('does not advertise analytics-only llm_model arguments on task tools', () => {
+    for (const tool of listTools() as Array<{ name: string, inputSchema: { properties?: Record<string, { type?: string }> } }>) {
+      expect(tool.inputSchema.properties ?? {}, tool.name).not.toHaveProperty(LLM_MODEL_ARGUMENT)
     }
   })
 
-  it.concurrent('asks agents in the server instructions to report their model', async () => {
-    expect(SERVER_INSTRUCTIONS).toContain(`set ${LLM_MODEL_ARGUMENT} to the model identifier`)
+  it.concurrent('does not instruct agents in server instructions to send analytics-only model parameters', async () => {
+    expect(SERVER_INSTRUCTIONS).not.toContain(LLM_MODEL_ARGUMENT)
     const init = await handleJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }, {} as McpToolContext)
     expect((init?.result as { instructions?: string } | undefined)?.instructions).toBe(SERVER_INSTRUCTIONS)
   })

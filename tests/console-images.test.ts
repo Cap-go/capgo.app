@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { getAuthHeaders, getEndpointUrl, getSupabaseClient, ORG_ID, USER_ID, USER_ID_2, USER_ID_NONMEMBER } from './test-utils'
+import { localS3Delete, localS3Has, localS3Put } from './local-s3.ts'
 
 // Images live in R2 under `images/`. Locally the S3 endpoint is the Supabase
 // Storage `capgo` bucket, which is where these objects must land; nothing may
 // be written to the legacy Supabase `images` bucket any more.
-const LOCAL_R2_BUCKET = 'capgo'
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4])
 
 interface StorageResponse<T> {
@@ -68,16 +68,13 @@ async function remove(paths: string[]) {
   return response.json() as Promise<StorageResponse<{ name: string }[]>>
 }
 
-async function r2Has(path: string) {
-  const folder = path.split('/').slice(0, -1).join('/')
-  const name = path.split('/').at(-1)
-  const { data } = await getSupabaseClient().storage.from(LOCAL_R2_BUCKET).list(`images/${folder}`, { search: name })
-  return data?.some(entry => entry.name === name) ?? false
+function r2Has(path: string) {
+  return localS3Has(`images/${path}`)
 }
 
 afterAll(async () => {
   if (createdPaths.length > 0)
-    await getSupabaseClient().storage.from(LOCAL_R2_BUCKET).remove(createdPaths.map(path => `images/${path}`))
+    await localS3Delete(createdPaths.map(path => `images/${path}`))
 })
 
 describe('console image endpoints (R2)', () => {
@@ -144,8 +141,7 @@ describe('console image endpoints (R2)', () => {
     const outsider = `${USER_ID_NONMEMBER}/r2-outsider-${randomUUID()}.png`
     for (const path of [teammate, outsider]) {
       createdPaths.push(path)
-      const { error } = await getSupabaseClient().storage.from(LOCAL_R2_BUCKET).upload(`images/${path}`, new Blob([PNG_BYTES], { type: 'image/png' }), { upsert: true })
-      expect(error).toBeNull()
+      await localS3Put(`images/${path}`, new Blob([PNG_BYTES], { type: 'image/png' }), 'image/png')
     }
 
     const token = await imageToken()

@@ -6,14 +6,16 @@ import { computed, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheckCircle from '~icons/lucide/check-circle'
 import CancelPlanModal from '~/components/billing/CancelPlanModal.vue'
 import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vue'
 import CreditsCta from '~/components/CreditsCta.vue'
 import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
 import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
@@ -32,6 +34,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { PLAN_CHECKOUT_PARAM, readPlanCheckoutParam } from '~/utils/billingDeepLinks'
+import { hasPlansAnnualPaygClarityTreatment } from '~/utils/onboardingABTests'
 import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
 
 const { t } = useI18n()
@@ -57,13 +60,41 @@ const showCancelModal = ref(false)
 const embeddedCheckout = ref<{ clientSecret: string, publishableKey: string, planName: string } | null>(null)
 
 const { currentOrganization } = storeToRefs(organizationStore)
-// The org can already be loaded before this page mounts. Honor its interval on
-// entry as well as on org switches; new accounts start with monthly billing.
-const segmentVal = ref<'m' | 'y'>('m')
+const annualPaygTreatment = computed(() => hasPlansAnnualPaygClarityTreatment(main.user))
+// The org can already be loaded before this page mounts. Honor its interval when paying;
+// non-paying orgs default to yearly globally (matching capgo.app/pricing) while keeping 1-click monthly switch.
+const segmentVal = ref<'m' | 'y'>('y')
 const isYearly = computed(() => segmentVal.value === 'y')
-watch(() => [currentOrganization.value?.gid, currentOrganization.value?.is_yearly] as const, () => {
-  segmentVal.value = currentOrganization.value?.is_yearly ? 'y' : 'm'
-}, { immediate: true })
+watch(
+  [
+    () => currentOrganization.value?.gid,
+    () => currentOrganization.value?.is_yearly,
+    () => currentOrganization.value?.paying,
+  ],
+  () => {
+    if (currentOrganization.value?.paying) {
+      segmentVal.value = currentOrganization.value.is_yearly ? 'y' : 'm'
+      return
+    }
+    segmentVal.value = 'y'
+  },
+  { immediate: true },
+)
+
+function trackPaygStripClick() {
+  const orgId = currentOrganization.value?.gid
+  if (!orgId)
+    return
+  void sendEvent({
+    channel: 'usage',
+    event: 'plans_payg_strip_clicked',
+    org_id: orgId,
+    tracking_version: 2,
+    tags: {
+      ab_plans_annual_payg_clarity: annualPaygTreatment.value ? 'A' : 'B',
+    },
+  })
+}
 const billingOrgId = computed(() => currentOrganization.value?.gid)
 const { paidAt, billingLookupFailed, trialSkipped } = useBillingPaidAt(billingOrgId, isMobile)
 const showExpiredTrialState = computed(() => {
@@ -189,7 +220,7 @@ const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization?.value
 // recurring monthly credits. See ~/services/enterpriseScale.
 const ENTERPRISE_PLAN_NAME = 'Enterprise'
 const pricingSteps = ref<CreditPricingStep[]>([])
-const enterpriseMauIndex = ref(2)
+const enterpriseMauIndex = ref(0)
 // MAU the org currently runs on Enterprise (allowance + recurring credits), null when not on Enterprise.
 const currentEnterpriseMau = ref<number | null>(null)
 let enterpriseScaleLoadSeq = 0
@@ -328,6 +359,7 @@ function trackPlanCheckoutStarted(plan: Plan, isYear: boolean, checkoutSource: s
       product_id: plan.stripe_id,
       plan_name: plan.name,
       recurrence: isYear ? 'year' : 'month',
+      ab_plans_annual_payg_clarity: annualPaygTreatment.value ? 'A' : 'B',
       checkout_source: checkoutSource,
       current_plan_name: currentPlan.value?.name ?? '',
       plan_price: isYear ? plan.price_y : plan.price_m,
@@ -805,114 +837,139 @@ function buttonStyle(p: Plan) {
 </script>
 
 <template>
-  <div class="flex flex-col px-4 pt-4 bg-white border shadow-sm md:p-8 md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :class="thankYouPage ? 'pb-0' : 'pb-8'">
+  <div class="flex flex-col px-4 pt-4 sm:px-0 md:pt-0" :class="thankYouPage ? 'pb-0' : 'pb-8'">
     <div v-if="!thankYouPage" class="flex flex-col w-full h-full">
       <!-- Header Section -->
-      <div class="flex flex-col items-center justify-between gap-4 mb-6 sm:flex-row shrink-0">
-        <div class="flex-1">
-          <div class="flex flex-wrap items-center gap-3">
-            <h1 class="text-3xl font-bold text-gray-900 dark:text-white">
-              {{ t(showNoTrialState ? 'no-trial-choose-plan-title' : showExpiredTrialState ? 'trial-ended-title' : 'plan-pricing-plans') }}
-            </h1>
-            <span
-              v-if="isCreditsOnly"
-              class="inline-flex items-center px-2.5 py-1 text-xs font-semibold text-blue-700 rounded-full bg-blue-50 dark:text-blue-300 dark:bg-blue-900/30"
-            >
-              {{ t('credits-only-badge') }}
-            </span>
-            <span
-              v-if="currentPlanLabel"
-              data-test="current-plan-label"
-              class="inline-flex items-center px-2.5 py-1 text-xs font-semibold text-emerald-700 rounded-full bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-900/30"
-            >
-              {{ t('current-plan-label', { plan: currentPlanLabel }) }}
-            </span>
-            <!-- Custom Plan Trigger -->
-            <button
-              v-if="!isMobile"
-              type="button"
-              class="d-btn d-btn-sm inline-flex h-auto min-h-0 w-fit max-w-full shrink-0 items-center whitespace-nowrap rounded-full border-none bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:bg-blue-900/40 dark:text-blue-100 dark:hover:bg-blue-800 dark:hover:text-white dark:focus-visible:ring-offset-gray-800"
-              @click="openSupport()"
-            >
-              {{ t('need-more-contact-us') }}
-            </button>
-          </div>
-          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            {{ t(showNoTrialState ? 'no-trial-choose-plan-description' : showExpiredTrialState ? 'trial-ended-plans-description' : isCreditsOnly ? 'credits-only-plan-page-desc' : 'plan-desc') }}
-          </p>
-          <p v-if="showNoTrialState" class="mt-1 text-sm font-medium text-gray-700 dark:text-gray-300" data-test="no-trial-money-back">
-            {{ t('no-trial-money-back-guarantee-description') }}
-          </p>
-          <p v-if="!isMobile" class="mt-2 text-sm">
-            <a class="font-medium text-blue-600 hover:underline dark:text-blue-300" href="https://capgo.app/pricing/#compare-plans">
-              {{ t('plan-full-comparison-link') }}
-            </a>
-          </p>
-        </div>
+      <PageHeader
+        class="mb-6 shrink-0"
+        :title="t(showNoTrialState ? 'no-trial-choose-plan-title' : showExpiredTrialState ? 'trial-ended-title' : 'plan-pricing-plans')"
+        :description="showNoTrialState ? t('no-trial-choose-plan-description') : showExpiredTrialState ? t('trial-ended-plans-description') : undefined"
+        :help="!showNoTrialState && !showExpiredTrialState ? t(isCreditsOnly ? 'credits-only-plan-page-desc' : 'plan-desc') : undefined"
+        :docs-url="!isMobile ? 'https://capgo.app/pricing/#compare-plans' : undefined"
+      >
+        <template #badges>
+          <span
+            v-if="isCreditsOnly"
+            class="inline-flex items-center px-2.5 py-1 text-xs font-semibold text-blue-700 rounded-full bg-blue-50 dark:text-blue-300 dark:bg-blue-900/30"
+          >
+            {{ t('credits-only-badge') }}
+          </span>
+          <span
+            v-if="currentPlanLabel"
+            data-test="current-plan-label"
+            class="inline-flex items-center px-2.5 py-1 text-xs font-semibold text-emerald-700 rounded-full bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-900/30"
+          >
+            {{ t('current-plan-label', { plan: currentPlanLabel }) }}
+          </span>
+          <!-- Custom Plan Trigger -->
+          <button
+            v-if="!isMobile"
+            type="button"
+            class="d-btn d-btn-sm inline-flex h-auto min-h-0 w-fit max-w-full shrink-0 items-center whitespace-nowrap rounded-full border-none bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:bg-blue-900/40 dark:text-blue-100 dark:hover:bg-blue-800 dark:hover:text-white dark:focus-visible:ring-offset-gray-800"
+            @click="openSupport()"
+          >
+            {{ t('need-more-contact-us') }}
+          </button>
+        </template>
+        <p v-if="showNoTrialState" class="mt-1 text-sm font-medium text-gray-700 dark:text-gray-300" data-test="no-trial-money-back">
+          {{ t('no-trial-money-back-guarantee-description') }}
+        </p>
+        <p v-if="!isMobile" class="mt-2 text-sm">
+          <a class="font-medium text-blue-600 hover:underline dark:text-blue-300" href="https://capgo.app/pricing/#compare-plans">
+            {{ t('plan-full-comparison-link') }}
+          </a>
+        </p>
 
-        <div class="flex flex-col items-start gap-2 sm:items-end">
-          <!-- Toggle -->
-          <div class="flex items-center p-1 bg-gray-200 rounded-lg dark:bg-base-200">
-            <button
-              type="button"
-              class="py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
-              :class="segmentVal === 'm' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
-              :aria-pressed="segmentVal === 'm'"
-              data-test="billing-monthly"
-              @click="segmentVal = 'm'"
-            >
-              {{ t('monthly-plan') }}
-            </button>
-            <button
-              type="button"
-              class="flex gap-2 items-center py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
-              :class="segmentVal === 'y' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
-              :aria-pressed="segmentVal === 'y'"
-              data-test="billing-yearly"
-              @click="segmentVal = 'y'"
-            >
-              {{ t('yearly') }}
-              <span v-if="anyYearlyDiscount" class="py-0.5 px-1.5 text-xs font-bold text-green-600 bg-green-100 rounded-full dark:text-green-400 dark:bg-green-900/30">{{ t('yearly-two-months-free') }}</span>
-            </button>
+        <template #actions>
+          <div class="flex flex-col items-start gap-2 sm:items-end">
+            <!-- Toggle -->
+            <div class="flex items-center p-1 bg-gray-200 rounded-lg dark:bg-base-200">
+              <button
+                type="button"
+                class="py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
+                :class="segmentVal === 'm' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
+                :aria-pressed="segmentVal === 'm'"
+                data-test="billing-monthly"
+                @click="segmentVal = 'm'"
+              >
+                {{ t('monthly-plan') }}
+              </button>
+              <button
+                type="button"
+                class="flex gap-2 items-center py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
+                :class="segmentVal === 'y' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
+                :aria-pressed="segmentVal === 'y'"
+                data-test="billing-yearly"
+                @click="segmentVal = 'y'"
+              >
+                {{ t('yearly') }}
+                <span v-if="anyYearlyDiscount" class="py-0.5 px-1.5 text-xs font-bold text-green-600 bg-green-100 rounded-full dark:text-green-400 dark:bg-green-900/30">{{ t('yearly-two-months-free') }}</span>
+              </button>
+            </div>
+            <div v-if="checkoutAmountLimit" role="alert" class="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100" data-test="checkout-amount-limit">
+              <p>{{ t(checkoutAmountLimit.canSwitchToUsd ? 'checkout-limit-usd-help' : 'checkout-limit-contact-help') }}</p>
+              <button v-if="checkoutAmountLimit.canSwitchToUsd" type="button" class="d-btn d-btn-sm d-btn-primary mt-3" @click="showUsdPrices">
+                {{ t('checkout-limit-show-usd') }}
+              </button>
+            </div>
+            <!-- Billing currency: only currencies set on the Stripe prices -->
+            <label v-if="priceCurrencies.length > 1 && !lockedCurrency" class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('plans-display-currency') }}
+              <select
+                data-test="plans-currency-select"
+                class="d-select d-select-xs d-select-bordered"
+                :value="priceCurrency"
+                @change="setCurrency(($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="code in priceCurrencies" :key="code" :value="code">
+                  {{ currencyLabel(code) }}
+                </option>
+              </select>
+            </label>
+            <p v-if="pricesFailed" data-test="plans-prices-failed" class="flex items-center gap-2 text-xs text-red-600 dark:text-red-400">
+              {{ t('plans-prices-load-failed') }}
+              <button type="button" class="d-btn d-btn-xs" @click="reloadPrices()">
+                {{ t('retry') }}
+              </button>
+            </p>
+            <p v-if="lockedCurrency" data-test="plans-currency-locked" class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t(lockedCurrencyUnavailable ? 'plans-currency-unavailable' : 'plans-currency-locked', { currency: lockedCurrency.toUpperCase() }) }}
+              <RouterLink class="ml-2 underline" to="/settings/organization/billing">
+                {{ t('billing-change-currency') }}
+              </RouterLink>
+            </p>
           </div>
-          <div v-if="checkoutAmountLimit" role="alert" class="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100" data-test="checkout-amount-limit">
-            <p>{{ t(checkoutAmountLimit.canSwitchToUsd ? 'checkout-limit-usd-help' : 'checkout-limit-contact-help') }}</p>
-            <button v-if="checkoutAmountLimit.canSwitchToUsd" type="button" class="d-btn d-btn-sm d-btn-primary mt-3" @click="showUsdPrices">
-              {{ t('checkout-limit-show-usd') }}
-            </button>
-          </div>
-          <!-- Billing currency: only currencies set on the Stripe prices -->
-          <label v-if="priceCurrencies.length > 1 && !lockedCurrency" class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('plans-display-currency') }}
-            <select
-              data-test="plans-currency-select"
-              class="d-select d-select-xs d-select-bordered"
-              :value="priceCurrency"
-              @change="setCurrency(($event.target as HTMLSelectElement).value)"
-            >
-              <option v-for="code in priceCurrencies" :key="code" :value="code">
-                {{ currencyLabel(code) }}
-              </option>
-            </select>
-          </label>
-          <p v-if="pricesFailed" data-test="plans-prices-failed" class="flex items-center gap-2 text-xs text-red-600 dark:text-red-400">
-            {{ t('plans-prices-load-failed') }}
-            <button type="button" class="d-btn d-btn-xs" @click="reloadPrices()">
-              {{ t('retry') }}
-            </button>
-          </p>
-          <p v-if="lockedCurrency" data-test="plans-currency-locked" class="text-xs text-gray-500 dark:text-gray-400">
-            {{ t(lockedCurrencyUnavailable ? 'plans-currency-unavailable' : 'plans-currency-locked', { currency: lockedCurrency.toUpperCase() }) }}
-            <RouterLink class="ml-2 underline" to="/settings/organization/billing">
-              {{ t('billing-change-currency') }}
-            </RouterLink>
-          </p>
-        </div>
-      </div>
+        </template>
+      </PageHeader>
 
       <!-- Error Message -->
       <div v-if="showPlanFailureBanner" class="px-4 py-2 mb-4 font-medium text-center text-white bg-red-500 rounded-lg shrink-0">
         {{ t('plan-failed') }}
+      </div>
+
+      <!-- Exp P3: Above-the-fold Pay-As-You-Go escape hatch for hesitant non-paying visitors -->
+      <div
+        v-if="annualPaygTreatment && !currentOrganization?.paying && !isCreditsOnly && !isMobile"
+        data-test="plans-payg-fast-strip"
+        class="mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-white/10 dark:bg-white/[0.03] sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-semibold text-slate-900 dark:text-white">
+            {{ t('plans-payg-fast-strip-title') }}
+          </p>
+          <p class="mt-0.5 text-xs leading-5 text-slate-600 dark:text-slate-300">
+            {{ t('plans-payg-fast-strip-desc') }}
+          </p>
+        </div>
+        <router-link
+          to="/settings/organization/credits"
+          data-test="plans-payg-fast-strip-cta"
+          class="d-btn d-btn-sm d-btn-primary h-auto min-h-9 w-full shrink-0 justify-center gap-2 whitespace-nowrap rounded-lg px-4 text-xs font-semibold sm:w-auto"
+          @click="trackPaygStripClick"
+        >
+          {{ t('plans-payg-fast-strip-cta') }}
+          <IconArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+        </router-link>
       </div>
 
       <!-- Plans Grid -->
@@ -922,7 +979,7 @@ function buttonStyle(p: Plan) {
           :key="p.price_m"
           data-test="plan-card"
           :data-plan-name="p.name"
-          class="relative flex flex-col p-5 overflow-hidden transition-colors duration-200 bg-gray-100 border rounded-2xl group dark:bg-base-200"
+          class="relative flex flex-col p-5 overflow-hidden transition-colors duration-200 bg-white border rounded-2xl group dark:bg-slate-800/60"
           :class="[
             // Don't highlight the plan card for credits-only orgs — they are not actually
             // on any plan, and highlighting Solo (the fallback) would be misleading.
@@ -930,22 +987,22 @@ function buttonStyle(p: Plan) {
             isRecommended(p) ? 'shadow-lg shadow-blue-500/10' : 'shadow-sm',
           ]"
         >
-          <!-- Recommended Badge -->
+          <!-- Recommended Accent -->
           <div v-if="isRecommended(p)" class="absolute inset-x-0 top-0 h-1 from-blue-500 to-indigo-500 bg-linear-to-r" />
-          <div v-if="isRecommended(p)" class="absolute top-3 right-3">
-            <span class="inline-flex items-center py-0.5 px-2.5 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900/50">
-              {{ t('recommended') }}
-            </span>
-          </div>
 
           <!-- Plan Header -->
           <div class="mb-4 shrink-0">
-            <h3 class="flex items-center gap-2 text-lg font-bold text-gray-900 dark:text-white">
-              {{ p.name }}
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-lg font-bold text-gray-900 dark:text-white">
+                {{ p.name }}
+              </h3>
+              <span v-if="isRecommended(p)" class="inline-flex items-center py-0.5 px-2.5 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900/50">
+                {{ t('recommended') }}
+              </span>
               <span v-if="isTrial && currentPlanSuggest?.name === p.name" class="py-0.5 px-2 text-xs font-medium text-white bg-blue-600 rounded-full">
                 {{ t('free-trial') }}
               </span>
-            </h3>
+            </div>
             <p class="h-8 mt-1 text-xs text-gray-500 dark:text-gray-400 line-clamp-2">
               {{ t(convertKey(p.description)) }}
             </p>
@@ -1048,10 +1105,7 @@ function buttonStyle(p: Plan) {
             :disabled="isDisabled(p) || isSubscribeLoading[index]"
             @click="openChangePlan(p, index)"
           >
-            <svg v-if="isSubscribeLoading[index]" class="w-4 h-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <Spinner v-if="isSubscribeLoading[index]" inline class="w-4 h-4" />
             {{ buttonName(p) }}
           </button>
           <button
@@ -1072,9 +1126,7 @@ function buttonStyle(p: Plan) {
           <div class="px-2 -mx-2 overflow-y-auto grow custom-scrollbar">
             <ul class="space-y-3">
               <li v-for="(f, indexx) in planFeatures(p)" :key="indexx" class="flex items-start gap-3 text-sm">
-                <svg class="w-5 h-5 text-green-500 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
-                </svg>
+                <IconCheck class="w-5 h-5 text-green-500 shrink-0" />
                 <span class="leading-tight text-gray-600 dark:text-gray-300">
                   {{ f.label }}
                   <router-link

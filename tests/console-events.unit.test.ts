@@ -1,7 +1,8 @@
+import type { DurableObjectNamespace } from '@cloudflare/workers-types'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConsoleEvents, MAX_EVENT_BYTES, MAX_SUBSCRIBERS, MAX_SUBSCRIPTION_MS, SESSION_EXPIRED_CODE } from '../cloudflare_workers/api/console_events'
-import { app as consoleDataApp, consoleEventsAuthorization, isTransientConsoleEventsError } from '../supabase/functions/_backend/private/console_data'
+import { app as consoleDataApp, consoleEventsAuthorization, fetchConsoleEventsSubscription, isTransientConsoleEventsError } from '../supabase/functions/_backend/private/console_data'
 import { onError } from '../supabase/functions/_backend/utils/on_error'
 
 class FakeSocket {
@@ -207,9 +208,44 @@ describe('console events route error alerting', () => {
 
   it('classifies transient Durable Object connection drops cleanly', () => {
     expect(isTransientConsoleEventsError(Object.assign(new Error('Network connection lost.'), { retryable: true }))).toBe(true)
+    expect(isTransientConsoleEventsError(Object.assign(new Error('reset'), { durableObjectReset: true }))).toBe(true)
+    expect(isTransientConsoleEventsError(Object.assign(new Error('overloaded'), { overloaded: true }))).toBe(true)
     expect(isTransientConsoleEventsError(new Error('Network connection lost.'))).toBe(true)
     expect(isTransientConsoleEventsError(new Error('Durable Object reset because its code was updated'))).toBe(true)
+    expect(isTransientConsoleEventsError(new Error('The Durable Object moved to a different machine'))).toBe(true)
+    expect(isTransientConsoleEventsError(new Error('internal error; reference = 0123abcd4567ef890123abcd'))).toBe(true)
     expect(isTransientConsoleEventsError(new Error('Unexpected database syntax error'))).toBe(false)
     expect(isTransientConsoleEventsError(null)).toBe(false)
+  })
+
+  it('retries a transient Durable Object internal error once with a fresh stub', async () => {
+    const okResponse = new Response(null, { status: 200 })
+    const firstFetch = vi.fn().mockRejectedValueOnce(new Error('internal error; reference = fake1234567890abcdef1234'))
+    const secondFetch = vi.fn().mockResolvedValueOnce(okResponse)
+    const get = vi.fn()
+      .mockReturnValueOnce({ fetch: firstFetch })
+      .mockReturnValueOnce({ fetch: secondFetch })
+    const idFromName = vi.fn((name: string) => ({ name }))
+    const namespace = { idFromName, get } as unknown as DurableObjectNamespace
+
+    const response = await fetchConsoleEventsSubscription(namespace, '00000000-0000-4000-8000-000000000001', { Upgrade: 'websocket' })
+    expect(response).toBe(okResponse)
+    expect(idFromName).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(firstFetch).toHaveBeenCalledTimes(1)
+    expect(secondFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not retry non-transient Durable Object subscription errors', async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new Error('Unexpected database syntax error'))
+    const get = vi.fn().mockReturnValue({ fetch })
+    const idFromName = vi.fn((name: string) => ({ name }))
+    const namespace = { idFromName, get } as unknown as DurableObjectNamespace
+
+    await expect(fetchConsoleEventsSubscription(namespace, '00000000-0000-4000-8000-000000000001', { Upgrade: 'websocket' }))
+      .rejects
+      .toThrow('Unexpected database syntax error')
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

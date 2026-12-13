@@ -760,21 +760,22 @@ describe('stripe redirect URL allowlist', () => {
   })
 
   it.each([
-    ['FR', 'eur', {}, 'price_monthly_p70'],
-    ['ES', 'eur', {}, 'price_monthly_from_plan'],
+    ['RE', 'eur', {}, 'price_monthly_p70'],
+    ['GR', 'eur', {}, 'price_monthly_from_plan'],
+    ['FR', 'eur', {}, 'price_monthly_from_plan'],
     ['US', 'usd', {}, 'price_monthly_from_plan'],
     // A regional price is only sold in its region's currency.
-    ['FR', 'usd', {}, 'price_monthly_from_plan'],
+    ['RE', 'usd', {}, 'price_monthly_from_plan'],
     // The buyer turned the regional discount down.
-    ['FR', 'eur', { standardPrice: true }, 'price_monthly_from_plan'],
+    ['RE', 'eur', { standardPrice: true }, 'price_monthly_from_plan'],
     // A currency only the full price lists falls back to it instead of failing on the regional price.
-    ['FR', 'gbp', {}, 'price_monthly_from_plan'],
+    ['RE', 'gbp', {}, 'price_monthly_from_plan'],
   ])('sells the regional price of the visitor country (%s in %s %o)', async (country, currency, options, expectedPrice) => {
     const plan = {
       stripe_id: 'prod_test',
       price_m_id: 'price_monthly_from_plan',
       price_y_id: 'price_yearly_from_plan',
-      // Spain (p60) has no price of its own here, so it must fall back to the full price, never a cheaper tier.
+      // Greece (p60) has no price of its own here, so it must fall back to the full price, never a cheaper tier.
       regional_price_ids: { p70: { price_m_id: 'price_monthly_p70', price_y_id: 'price_yearly_p70' }, p50: { price_m_id: 'price_monthly_p50' } },
     }
     mockedSupabaseAdmin.mockReturnValue({

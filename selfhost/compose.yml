@@ -5,8 +5,8 @@
 # Capgo's images (proxy, workers, setup, GoTrue) are built from this checkout's Dockerfiles;
 # nothing is published. Postgres, RustFS and curl are pulled from their public images.
 # Only `proxy` is published (80, 443). Everything else talks on the stack's network.
-# Start order: db -> setup-db -> auth -> setup -> db-settings -> workers -> proxy.
-# The one-shot services (setup-db, setup, db-settings, storage-init) exit when done and are
+# Start order: db -> setup-db -> auth -> setup -> workers -> proxy.
+# The one-shot services (setup-db, setup, storage-init) exit when done and are
 # safe to run again: `docker compose up -d --build` after a `git pull` applies only what is new.
 #
 # Every variable: .env.example. Check: selfhost/test/e2e.sh.
@@ -15,11 +15,6 @@ name: capgo
 
 x-restart: &restart
   restart: ${CAPGO_RESTART:-unless-stopped}
-
-x-psql: &psql
-  image: ${CAPGO_DB_IMAGE:-supabase/postgres:17.6.1.143}
-  restart: "no"
-  entrypoint: ["sh", "-ec"]
 
 services:
   proxy:
@@ -62,7 +57,7 @@ services:
       context: ..
       dockerfile: selfhost/capgo-workers/Dockerfile
     depends_on:
-      db-settings:
+      setup:
         condition: service_completed_successfully
       storage-init:
         condition: service_completed_successfully
@@ -271,20 +266,6 @@ services:
       # The public URL also works from inside the stack: the proxy answers to ${DOMAIN} there.
       CAPGO_INTERNAL_URL: ${CAPGO_PUBLIC_URL}
       API_SECRET: ${API_SECRET}
-
-  # Sends every queue wakeup through the proxy to the Workers' QueueDispatcher (no pg_net).
-  db-settings:
-    <<: *psql
-    depends_on:
-      setup:
-        condition: service_completed_successfully
-    environment:
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-    command:
-      - |
-        psql -X -q -v ON_ERROR_STOP=1 -h db -U postgres -d postgres <<'SQL'
-        INSERT INTO public.http_dispatch_targets (target) VALUES ('*') ON CONFLICT DO NOTHING;
-        SQL
 
 volumes:
   proxy-data:

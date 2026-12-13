@@ -15,7 +15,7 @@ import { gsap } from 'gsap'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconLoader from '~icons/lucide/loader-2'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import { getLocalConfig } from '~/services/console'
 import { pushEvent } from '~/services/posthog'
 import { sanitizeHtml } from '~/utils/sanitize'
@@ -398,7 +398,7 @@ function startBuild() {
     buildTimer = null
     close()
     router.push(dest)
-  }, 1000)
+  }, 320)
 }
 
 function onKey(e: KeyboardEvent) {
@@ -721,9 +721,9 @@ onUnmounted(() => {
                 </p>
                 <div>
                   <button type="button" class="bp-cta" :disabled="starting || startAction === 'none'" :aria-busy="starting || undefined" @click="startBuild">
-                    <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                    <Spinner v-if="starting" inline class="h-4 w-4" aria-hidden="true" />
                     {{ t('builder-promo-s5-cta') }}
-                    <svg v-if="!starting" aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 12h14M13 6l6 6-6 6" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    <IconArrowRight v-if="!starting" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -738,7 +738,7 @@ onUnmounted(() => {
           </button>
           <div class="bp-actions">
             <button v-if="embedded && startAction === 'emit' && !isLast" type="button" class="bp-ghost bp-start inline-flex items-center gap-2" :disabled="starting" :aria-busy="starting || undefined" @click="startBuild">
-              <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+              <Spinner v-if="starting" inline class="h-4 w-4" aria-hidden="true" />
               {{ t('builder-intro-start-first-build') }}
             </button>
             <button v-if="!isLast" type="button" class="bp-next" @click="next">
@@ -1776,7 +1776,7 @@ onUnmounted(() => {
 
 /* launch (CSS) */
 .bp-deck.launch .bp-rocketbob {
-  animation: bp-launch 1.25s cubic-bezier(0.4, 0, 0.85, 0.25) forwards;
+  animation: bp-launch 0.3s cubic-bezier(0.4, 0, 0.85, 0.25) forwards;
 }
 @keyframes bp-launch {
   0% {
@@ -1794,7 +1794,7 @@ onUnmounted(() => {
   transform: rotate(45deg);
 }
 .bp-deck.launch .bp-flame {
-  animation: bp-rkbig 0.55s ease-in forwards;
+  animation: bp-rkbig 0.25s ease-in forwards;
 }
 @keyframes bp-rkbig {
   0% {
@@ -1806,7 +1806,7 @@ onUnmounted(() => {
   }
 }
 .bp-deck.launch .bp-rk-blast {
-  animation: bp-rkblast 1.3s ease-out forwards;
+  animation: bp-rkblast 0.3s ease-out forwards;
 }
 @keyframes bp-rkblast {
   0% {

@@ -5,12 +5,13 @@ import colors from 'tailwindcss/colors'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import ArrowPathIconSolid from '~icons/heroicons/arrow-path-solid'
-import BanknotesIcon from '~icons/heroicons/banknotes'
-import CalendarDaysIcon from '~icons/heroicons/calendar-days'
-import ChartBarIcon from '~icons/heroicons/chart-bar'
-import InformationInfo from '~icons/heroicons/information-circle'
+import PageHeader from '~/components/PageHeader.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { useDashboardRequestState } from '~/composables/useDashboardRequestState'
+import BanknotesIcon from '~/icons/banknotes.svg?component'
+import CalendarDaysIcon from '~/icons/calendar.svg?component'
+import ChartBarIcon from '~/icons/chart-bar.svg?component'
+import InformationInfo from '~/icons/info.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getPlans } from '~/services/console'
 import { bytesToGb, getDaysBetweenDates } from '~/services/conversion'
@@ -117,7 +118,14 @@ const localAppStatsUpdatedAt = ref<string | null>(props.appStatsUpdatedAt ?? nul
 const localAppStatsRefreshRequestedAt = ref<string | null>(props.appStatsRefreshRequestedAt ?? null)
 const refreshStateClock = ref(Date.now())
 const isRefreshPolling = ref(false)
-const autoRefreshScopeKey = ref<string | null>(null)
+const INITIAL_RETRY_MS = 60_000
+const MAX_RETRY_MS = 8 * INITIAL_RETRY_MS
+interface AutoRefreshAttempt {
+  delayMs: number
+  retryAt: number
+}
+let autoRefresh: AutoRefreshAttempt | undefined
+let refreshScopeGeneration = 0
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let refreshPollStartedAt = 0
 let refreshClockTimer: ReturnType<typeof setInterval> | null = null
@@ -339,38 +347,38 @@ function startRefreshPolling() {
   }, CHART_REFRESH_POLL_MS)
 }
 
-async function queueScopeRefresh(auto = false): Promise<boolean> {
+async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
 
+  const generation = refreshScopeGeneration
+  const appId = props.appId
+  const targetId = appId || effectiveOrganization.value?.gid
+  if (!targetId)
+    return false
+
   try {
-    if (props.appId) {
-      const result = await requestAppChartRefresh(props.appId)
+    const result = appId
+      ? await requestAppChartRefresh(appId)
+      : await requestOrgChartRefresh(targetId)
+    if (disposed || generation !== refreshScopeGeneration)
+      return false
+
+    if (appId) {
       localAppStatsRefreshRequestedAt.value = result.requested_at
       touchRefreshStateClock()
-
-      if (result.requested_at && isChartRefreshInProgress(result.requested_at, localAppStatsUpdatedAt.value, refreshStateClock.value)) {
-        refreshAppCatalogAfterPoll = !auto
-        startRefreshPolling()
-        return true
-      }
     }
     else {
-      const orgId = effectiveOrganization.value?.gid
-      if (!orgId)
-        return false
-
-      const result = await requestOrgChartRefresh(orgId)
       syncLocalOrgRefreshState({
         stats_updated_at: localOrgStatsUpdatedAt.value,
         stats_refresh_requested_at: result.requested_at,
       })
+    }
 
-      if (result.requested_at && isChartRefreshInProgress(result.requested_at, localOrgStatsUpdatedAt.value, refreshStateClock.value)) {
-        refreshAppCatalogAfterPoll = !auto
-        startRefreshPolling()
-        return true
-      }
+    if (isCurrentScopeRefreshing.value) {
+      refreshAppCatalogAfterPoll = !auto
+      startRefreshPolling()
+      return true
     }
 
     if (!auto) {
@@ -380,9 +388,8 @@ async function queueScopeRefresh(auto = false): Promise<boolean> {
   }
   catch (error) {
     console.error('Error requesting chart refresh:', error)
-    if (auto) {
-      autoRefreshScopeKey.value = null
-    }
+    if (auto && auto === autoRefresh)
+      auto.retryAt = Date.now() + auto.delayMs
     return false
   }
 }
@@ -876,16 +883,16 @@ watch(() => [
   })
 }, { immediate: true })
 
-watch(currentScopeKey, (_newKey, oldKey) => {
-  if (oldKey && oldKey !== _newKey) {
-    autoRefreshScopeKey.value = null
-  }
+watch(currentScopeKey, () => {
+  // Returning to the same scope must not revive requests from the previous visit.
+  refreshScopeGeneration++
+  autoRefresh = undefined
   stopRefreshPolling()
-})
+}, { flush: 'sync' })
 
 watch(isCurrentScopeStale, (isStale) => {
   if (!isStale) {
-    autoRefreshScopeKey.value = null
+    autoRefresh = undefined
   }
 })
 
@@ -902,11 +909,15 @@ watch(() => ({
 }), async (state) => {
   if (!state.canRefresh || state.forceDemo || !state.shouldAutoRequest)
     return
-  if (autoRefreshScopeKey.value === state.key)
+  if (isRefreshPolling.value || (autoRefresh && state.now < autoRefresh.retryAt))
     return
 
-  autoRefreshScopeKey.value = state.key
-  await queueScopeRefresh(true)
+  // Keep the existing clock, but only retry failed requests after 1, 2, 4, then 8 minutes.
+  autoRefresh = {
+    delayMs: autoRefresh ? Math.min(autoRefresh.delayMs * 2, MAX_RETRY_MS) : INITIAL_RETRY_MS,
+    retryAt: Number.POSITIVE_INFINITY,
+  }
+  await queueScopeRefresh(autoRefresh)
 }, { immediate: true })
 
 watch(() => ({
@@ -947,9 +958,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- View Mode Selectors -->
-  <div v-if="!noData" class="mb-4">
-    <div class="flex items-center justify-end gap-2 flex-nowrap sm:gap-4">
+  <!-- Header & View Mode Selectors -->
+  <PageHeader
+    class="mb-5"
+    :title="t('usage')"
+    :help="t('usage-page-description')"
+    :help-label="t('section-intro-question-usage')"
+    docs-url="https://capgo.app/docs/webapp/payment/"
+  >
+    <template v-if="!noData" #actions>
       <!-- Daily vs Cumulative Switch -->
       <div class="flex items-center p-1 space-x-1 bg-gray-200 rounded-lg dark:bg-gray-800">
         <button
@@ -1001,22 +1018,20 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Reload Button -->
-      <button
-        type="button"
-        class="flex items-center justify-center w-8 h-8 text-gray-700 transition-colors bg-white rounded-md shadow-sm cursor-pointer sm:w-9 sm:h-9 dark:text-gray-200 dark:bg-gray-700 hover:text-gray-900 hover:bg-gray-50 focus:ring-2 focus:ring-blue-500 focus:outline-none dark:hover:bg-gray-600 dark:hover:text-white dark:focus:ring-blue-400"
-        :aria-label="t('reload')"
-        :class="{ 'opacity-60 cursor-not-allowed': isCurrentScopeRefreshing || isRefreshPolling }"
-        :disabled="isCurrentScopeRefreshing || isRefreshPolling"
+      <RefreshButton
+        size="md"
+        variant="surface"
+        icon-only
+        :label="t('reload')"
+        :loading="isCurrentScopeRefreshing || isRefreshPolling"
         @click="handleReloadClick"
-      >
-        <ArrowPathIconSolid class="w-4 h-4" :class="{ 'animate-spin': isCurrentScopeRefreshing || isRefreshPolling }" />
-      </button>
+      />
 
       <!-- Usage Info Tooltip -->
       <div class="relative flex items-center group">
         <button
           type="button"
-          class="flex items-center justify-center w-8 h-8 text-gray-700 transition-colors bg-white rounded-md shadow-sm cursor-pointer sm:w-9 sm:h-9 dark:text-gray-200 dark:bg-gray-700 hover:text-gray-900 hover:bg-gray-50 focus:ring-2 focus:ring-blue-500 focus:outline-none dark:hover:bg-gray-600 dark:hover:text-white dark:focus:ring-blue-400"
+          class="d-btn d-btn-ghost d-btn-square [--size:2.75rem] h-11 min-h-11 w-11 rounded-lg border border-slate-200 bg-white text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white dark:focus-visible:ring-blue-400"
           :aria-label="t('info')"
         >
           <InformationInfo class="w-4 h-4" />
@@ -1061,8 +1076,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-    </div>
-  </div>
+    </template>
+  </PageHeader>
 
   <div
     v-if="!noData || isLoading"

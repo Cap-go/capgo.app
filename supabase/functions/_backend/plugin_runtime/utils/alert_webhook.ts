@@ -86,6 +86,7 @@ export function getAlertEnvironment(c: Context): string {
 
 function normalizeFingerprintSegment(value: string, maxLength = 120): string {
   return value
+    .replace(/(internal error; reference)\s*=\s*\S+/gi, '$1')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':uuid')
     .replace(/\b[0-9a-f]{16,}\b/gi, ':hex')
     .replace(/(?<!pg:)\b\d+\b/g, ':n')

@@ -3,7 +3,7 @@ import type { CreateDemoApp } from './demo.ts'
 import type { CreateApp } from './post.ts'
 import type { SaveStoreListingsBody } from './store_listing_lookup.ts'
 import type { FetchStoreMetadataBody } from './store_metadata.ts'
-import { getBodyOrQuery, honoFactory, useCors } from '../../utils/hono.ts'
+import { getBodyOrQuery, honoFactory, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
 import { deleteApp } from './delete.ts'
 import { createDemoApp } from './demo.ts'
@@ -68,7 +68,7 @@ app.delete('/:id/ota-key-vault', middlewareAuth({ preferApiKey: true }), c => de
 
 app.put('/:id', middlewareAuth({ preferApiKey: true }), async (c) => {
   const id = c.req.param('id')
-  const body = await getBodyOrQuery<{
+  interface PutAppBody {
     name?: string
     icon?: string
     retention?: number
@@ -85,7 +85,25 @@ app.put('/:id', middlewareAuth({ preferApiKey: true }), async (c) => {
     ios_store_url?: string | null
     android_store_url?: string | null
     onboarding?: unknown
-  }>(c)
+  }
+  let fromQuery = false
+  let body: PutAppBody
+  try {
+    body = await c.req.json<PutAppBody>()
+  }
+  catch {
+    body = c.req.query() as unknown as PutAppBody
+    fromQuery = true
+  }
+  if (!body || Object.keys(body).length === 0) {
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
+  }
+  const rawRetention: unknown = body.retention
+  if (fromQuery && typeof rawRetention === 'string') {
+    const trimmedRetention = rawRetention.trim()
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmedRetention))
+      body.retention = Number(trimmedRetention)
+  }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   const subkey = c.get('subkey') as Database['public']['Tables']['apikeys']['Row'] | undefined
   const keyToUse = subkey || apikey

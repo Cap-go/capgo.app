@@ -21,6 +21,9 @@ interface CapgoHttpOptions {
   apikey: string
   silent?: boolean
   apiHost?: string
+  signal?: AbortSignal
+  timeoutMs?: number
+  maxPages?: number
 }
 
 interface HttpChannel {
@@ -64,7 +67,7 @@ function normalizeHttpChannel(row: HttpChannel): Channel {
   }
 }
 
-async function fetchChannelsPage(appid: string, page: number, options: CapgoHttpOptions, channel?: string) {
+async function fetchChannelsPage(appid: string, page: number, options: CapgoHttpOptions, channel?: string, signal?: AbortSignal) {
   const params = new URLSearchParams({ app_id: appid, page: String(page) })
   if (channel)
     params.set('channel', channel)
@@ -73,6 +76,7 @@ async function fetchChannelsPage(appid: string, page: number, options: CapgoHttp
     method: 'GET',
     body: undefined,
     apiHost: options.apiHost,
+    ...(signal ? { signal } : {}),
   })
 }
 
@@ -367,35 +371,97 @@ export async function fetchChannelCompatibilityContext(
   }
 }
 
+const DEFAULT_MAX_CHANNEL_PAGES = 200
+
 export async function getActiveChannels(
   options: CapgoHttpOptions,
   appid: string,
 ) {
   const all: Channel[] = []
-  let page = 0
-  while (true) {
-    const { data, error: vError } = await fetchChannelsPage(appid, page, options)
-    if (vError) {
-      const status = getCapgoCliHttpStatus(vError)
-      const payload = await readCapgoCliApiErrorPayload(vError)
-      if (status === 401 || status === 403 || payload?.error === 'cannot_access_app') {
-        const message = 'Cannot list channels. Check that your API key is valid and has app.read_channels permission for this app.'
-        if (!options.silent)
-          log.error(message)
-        throw new CliUserError(
-          message,
-          { appId: appid, requiredPermissionKey: 'app.read_channels' },
-        )
+  const seenChannelKeys = new Set<string>()
+  const maxPages = options.maxPages ?? DEFAULT_MAX_CHANNEL_PAGES
+  const timeoutController = options.timeoutMs !== undefined ? new AbortController() : undefined
+  let onExternalAbort: (() => void) | undefined
+  let effectiveSignal: AbortSignal | undefined = options.signal
+  if (timeoutController) {
+    if (options.signal) {
+      if (options.signal.aborted) {
+        timeoutController.abort(options.signal.reason)
       }
-      throw new Error(`Cannot list channels: ${await formatCapgoCliInvokeError(vError)}`, { cause: vError })
+      else {
+        onExternalAbort = () => timeoutController.abort(options.signal?.reason)
+        options.signal.addEventListener('abort', onExternalAbort, { once: true })
+      }
     }
-    const batch = Array.isArray(data) ? data : data ? [data] : []
-    if (!batch.length)
-      break
-    all.push(...batch.map(normalizeHttpChannel))
-    if (batch.length < 50)
-      break
-    page += 1
+    effectiveSignal = timeoutController.signal
   }
-  return all
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (timeoutController && options.timeoutMs !== undefined) {
+    timer = setTimeout(() => {
+      timeoutController.abort(new Error(`Cannot list channels: request timed out after ${options.timeoutMs}ms`))
+    }, options.timeoutMs)
+  }
+
+  let page = 0
+  try {
+    while (true) {
+      if (effectiveSignal?.aborted) {
+        const reason = effectiveSignal.reason
+        throw reason instanceof Error ? reason : new Error('Cannot list channels: request aborted')
+      }
+      if (page >= maxPages) {
+        throw new Error(`Cannot list channels: exceeded maximum pagination limit (${maxPages} pages)`)
+      }
+      const { data, error: vError } = await fetchChannelsPage(appid, page, options, undefined, effectiveSignal)
+      if (vError) {
+        if (effectiveSignal?.aborted) {
+          const reason = effectiveSignal.reason
+          throw reason instanceof Error
+            ? reason
+            : new Error(timeoutController?.signal.aborted
+                ? `Cannot list channels: request timed out after ${options.timeoutMs}ms`
+                : 'Cannot list channels: request aborted')
+        }
+        const status = getCapgoCliHttpStatus(vError)
+        const payload = await readCapgoCliApiErrorPayload(vError)
+        if (status === 401 || status === 403 || payload?.error === 'cannot_access_app') {
+          const message = 'Cannot list channels. Check that your API key is valid and has app.read_channels permission for this app.'
+          if (!options.silent)
+            log.error(message)
+          throw new CliUserError(
+            message,
+            { appId: appid, requiredPermissionKey: 'app.read_channels' },
+          )
+        }
+        throw new Error(`Cannot list channels: ${await formatCapgoCliInvokeError(vError)}`, { cause: vError })
+      }
+      const batch = Array.isArray(data) ? data : data ? [data] : []
+      if (!batch.length)
+        break
+      let newEntries = 0
+      for (const row of batch) {
+        const key = row.id !== undefined && row.id !== null
+          ? `id:${row.id}`
+          : `name:${row.name}`
+        if (!seenChannelKeys.has(key)) {
+          seenChannelKeys.add(key)
+          newEntries += 1
+          all.push(normalizeHttpChannel(row))
+        }
+      }
+      if (newEntries === 0) {
+        throw new Error(`Cannot list channels: pagination stalled at page ${page} with no new channels`)
+      }
+      if (batch.length < 50)
+        break
+      page += 1
+    }
+    return all
+  }
+  finally {
+    if (timer)
+      clearTimeout(timer)
+    if (onExternalAbort && options.signal)
+      options.signal.removeEventListener('abort', onExternalAbort)
+  }
 }

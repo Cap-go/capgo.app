@@ -6,18 +6,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconClipboard from '~icons/lucide/clipboard'
-import IconGitBranch from '~icons/lucide/git-branch'
-import IconLaptop from '~icons/lucide/laptop'
-import IconLoader from '~icons/lucide/loader-2'
-import IconMailCheck from '~icons/lucide/mail-check'
-import IconSparkles from '~icons/lucide/sparkles'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import CodeSyncSettings from '~/components/dashboard/CodeSyncSettings.vue'
 import McpConnectCard from '~/components/McpConnectCard.vue'
+import Spinner from '~/components/Spinner.vue'
+import IconAppWindow from '~/icons/app-window.svg?component'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconGitBranch from '~/icons/git-branch.svg?component'
+import IconMailCheck from '~/icons/mail-check.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
@@ -646,8 +646,8 @@ async function openCreatedApp() {
             </button>
             <button type="button" :class="cardClass" :disabled="isSending" data-test="onboarding-mobile-path-desktop" @click="choose('desktop_handoff')">
               <span class="flex items-center gap-2 text-base font-semibold text-slate-950 dark:text-white">
-                <IconLoader v-if="isSending" class="h-5 w-5 animate-spin text-primary-500" aria-hidden="true" />
-                <IconLaptop v-else class="h-5 w-5 text-primary-500" aria-hidden="true" />
+                <Spinner v-if="isSending" inline class="h-5 w-5 text-primary-500" aria-hidden="true" />
+                <IconAppWindow v-else class="h-5 w-5 text-primary-500" aria-hidden="true" />
                 {{ t('onboarding-mobile-desktop-label') }}
               </span>
               <span class="mt-1 block text-sm font-normal leading-6 text-slate-600 dark:text-slate-300">
@@ -677,7 +677,7 @@ async function openCreatedApp() {
           </div>
           <div class="flex flex-col gap-3">
             <button type="button" class="d-btn min-h-12" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-resend" @click="sendDesktopLink().then(sent => sent && toast.success(t('onboarding-mobile-email-resent')))">
-              <IconLoader v-if="isSending" class="h-4 w-4 animate-spin" />
+              <Spinner v-if="isSending" inline class="h-4 w-4" aria-hidden="true" />
               {{ t('onboarding-mobile-resend') }}
             </button>
             <button type="button" class="d-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 dark:text-slate-400" @click="screen = 'choice'">
@@ -778,7 +778,7 @@ async function openCreatedApp() {
               :formnovalidate="lookupFailed || pendingAppSave"
               data-test="onboarding-mobile-vibe-create-workspace"
             >
-              <IconLoader v-if="isProvisioning" class="h-4 w-4 animate-spin" aria-hidden="true" />
+              <Spinner v-if="isProvisioning" inline class="h-4 w-4" aria-hidden="true" />
               {{ pendingAppSave || pendingOrgId || lookupFailed ? t('retry') : t('continue') }}
               <IconArrowRight v-if="!isProvisioning" class="h-4 w-4" aria-hidden="true" />
             </button>
@@ -912,7 +912,7 @@ async function openCreatedApp() {
               data-test="onboarding-mobile-vibe-open-app"
               @click="openCreatedApp"
             >
-              <IconLoader v-if="isOpeningApp" class="h-4 w-4 animate-spin" aria-hidden="true" />
+              <Spinner v-if="isOpeningApp" inline class="h-4 w-4" aria-hidden="true" />
               {{ t('onboarding-mobile-vibe-open-app') }}
             </button>
             <button type="button" class="d-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 dark:text-slate-400" @click="vibeStep = 'github'">

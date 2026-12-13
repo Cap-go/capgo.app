@@ -190,11 +190,10 @@ describe('first-organization lifecycle trigger route', () => {
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
-  it('registers the same route in the Supabase trigger router', async () => {
-    // Importing this deployment entry point evaluates Deno.serve and starts a
-    // server, so verify its static wiring without executing the module.
-    const source = await readFile(new URL('../supabase/functions/triggers/index.ts', import.meta.url), 'utf8')
+  it('registers the same route in the Cloudflare API worker trigger router', async () => {
+    // Verify the static wiring without importing the whole worker entry point.
+    const source = await readFile(new URL('../cloudflare_workers/api/index.ts', import.meta.url), 'utf8')
 
-    expect(source).toContain('appGlobal.route(\'/on_user_org_access\', on_user_org_access)')
+    expect(source).toContain('appTriggers.route(\'/on_user_org_access\', on_user_org_access)')
   })
 })

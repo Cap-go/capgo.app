@@ -3,8 +3,7 @@
 // batch of up to 100 tags). Each queued row names an app and a scope: 'app'
 // purges the app's main tag, 'versions' its bundle-name lookup tag.
 //
-// Woken through http_dispatch_post (pg_net, or the QueueDispatcher where
-// routed) by public.notify_updates_edge_cache_purge() (after the
+// Woken through the QueueDispatcher by public.notify_updates_edge_cache_purge() (after the
 // change commits) and by the 10s cron tick while purges are due. Each wake
 // drains the queue in its own transactions:
 //   claim_updates_cache_purge() -> purge -> ack_updates_cache_purge()
@@ -19,7 +18,7 @@
 //
 // Token: CF_CACHE_PURGE_TOKEN, else the existing CF_ANALYTICS_TOKEN once it is
 // granted Zone Read + Cache Purge. Zones are the plugin worker's own zones,
-// derived from cloudflare_workers/plugin/wrangler.jsonc (CF_CACHE_PURGE_ZONE_IDS
+// derived from cloudflare_workers/plugin/cloudflare.config.ts (CF_CACHE_PURGE_ZONE_IDS
 // only overrides that). A runtime without any token forwards the wake to the
 // Cloudflare API worker at CLOUDFLARE_FUNCTION_URL.
 
@@ -86,7 +85,7 @@ let zoneListInflight: { token: string, promise: Promise<string[]> } | null = nul
 
 /**
  * Zone ids to purge: the explicit override, else the zones of the account
- * the plugin worker is routed on (from cloudflare_workers/plugin/wrangler.jsonc),
+ * the plugin worker is routed on (from cloudflare_workers/plugin/cloudflare.config.ts),
  * looked up once per hour. Concurrent callers share one lookup. A token scoped
  * to all zones purges only those.
  */

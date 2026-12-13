@@ -933,7 +933,7 @@ describe('[POST] /private/sso/provision-user', () => {
       expect(publicUserError).toBeNull()
       expect(publicUser?.id).toBe(createdUser.user.id)
       expect(publicUser?.email).toBe(email)
-      expect(publicUser?.country).toEqual(process.env.USE_CLOUDFLARE_WORKERS === 'true' ? expect.stringMatching(/^[A-Z]{2}$/) : 'IN')
+      expect(publicUser?.country).toEqual(expect.stringMatching(/^[A-Z]{2}$/))
 
       const repeated = await fetchTestRequest(getEndpointUrl('/private/sso/provision-user'), {
         method: 'POST',

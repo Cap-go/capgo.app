@@ -4,21 +4,20 @@ import type { DateRangePreset } from '~/services/dateRange'
 import { useDebounceFn, useNow } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconFastBackward from '~icons/ic/round-keyboard-double-arrow-left'
-import IconSearch from '~icons/ic/round-search'
-import IconCheck from '~icons/lucide/check'
-import IconSortDown from '~icons/lucide/chevron-down'
-import IconSortUp from '~icons/lucide/chevron-up'
-import IconSort from '~icons/lucide/chevrons-up-down'
-import IconDownload from '~icons/lucide/download'
-import IconSearchField from '~icons/lucide/search'
-import IconFilter from '~icons/system-uicons/filtering'
-import IconReload from '~icons/tabler/reload'
 import DateRangePicker from '~/components/DateRangePicker.vue'
 import FilterModal from '~/components/FilterModal.vue'
 import FormField from '~/components/forms/FormField.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { RenderCell } from '~/components/RenderCell'
 import { createClearedFilters } from '~/composables/useFilterModal'
+import IconCheck from '~/icons/check.svg?component'
+import IconSortDown from '~/icons/chevron-down.svg?component'
+import IconSortUp from '~/icons/chevron-up.svg?component'
+import IconFastBackward from '~/icons/chevrons-left.svg?component'
+import IconSort from '~/icons/chevrons-up-down.svg?component'
+import IconDownload from '~/icons/download.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import IconFilter from '~/icons/sliders.svg?component'
 import { clampDateRange, getDateRangeForPreset, inferDateRangePreset, TABLE_DATE_RANGE_DEFAULT } from '~/services/dateRange'
 
 interface Props {
@@ -316,12 +315,15 @@ onMounted(() => {
 <template>
   <div class="pb-4 md:pb-0">
     <div class="flex flex-wrap items-start justify-between gap-2 p-3 pb-4 overflow-visible md:items-center md:flex-nowrap">
-      <div class="flex h-10 shrink-0 md:mb-0">
-        <button class="d-btn d-btn-outline mr-2 px-3 font-medium" type="button" :aria-label="t('reload')" @click="reloadData">
-          <IconReload v-if="!isLoading" class="m-1 md:mr-2" />
-          <Spinner v-else size="w-[16.8px] h-[16.8px] m-1 mr-2" />
-          <span class="hidden text-sm md:block">{{ t('reload') }}</span>
-        </button>
+      <div class="flex h-10 items-center shrink-0 md:mb-0">
+        <RefreshButton
+          size="sm"
+          hide-label-on-mobile
+          class="mr-2"
+          :label="t('reload')"
+          :loading="isLoading"
+          @click="reloadData"
+        />
         <button
           v-if="exportable"
           class="d-btn d-btn-outline mr-2 px-3 font-medium"
@@ -399,7 +401,7 @@ onMounted(() => {
           </div>
 
           <label for="log-filter-search" class="flex h-9 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-slate-400 focus-within:border-azure-500 focus-within:ring-2 focus-within:ring-azure-500/30 dark:border-slate-600 dark:bg-slate-900/60">
-            <IconSearchField class="size-4 shrink-0" aria-hidden="true" />
+            <IconSearch class="size-4 shrink-0" aria-hidden="true" />
             <input
               id="log-filter-search"
               v-model="filterSearchVal"

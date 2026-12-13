@@ -1,7 +1,6 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { ManifestUploadRequest, ManifestUploadResponse } from '../utils/manifest_upload.ts'
 import { eq } from 'drizzle-orm'
-import { getRuntimeKey } from 'hono/adapter'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { quickError } from '../utils/hono.ts'
@@ -32,12 +31,7 @@ export function manifestUploadPublicUrl(c: Parameters<typeof getEnv>[0]): string
   const chinaApiOrigin = chinaApiOriginForRequest(c.req.url)
   if (chinaApiOrigin)
     return chinaApiOrigin
-  const configured = getEnv(c, 'FILES_PUBLIC_URL') || getEnv(c, 'PUBLIC_URL')
-  if (configured || getRuntimeKey() === 'workerd')
-    return configured
-
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL').replace(/\/+$/, '')
-  return supabaseUrl ? `${supabaseUrl}/functions/v1` : ''
+  return getEnv(c, 'FILES_PUBLIC_URL') || getEnv(c, 'PUBLIC_URL')
 }
 
 app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope: 'upload' }), async (c) => {

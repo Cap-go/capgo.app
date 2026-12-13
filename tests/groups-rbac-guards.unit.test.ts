@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
+  setGroupName: vi.fn(),
 }))
 
 const currentOrganization = ref<{ gid: string } | null>({ gid: 'org-1' })
@@ -70,7 +71,7 @@ vi.mock('~/services/ssoManaged', () => ({
 }))
 
 vi.mock('~/stores/display', () => ({
-  useDisplayStore: () => ({ NavTitle: '' }),
+  useDisplayStore: () => ({ NavTitle: '', setGroupName: mocks.setGroupName }),
 }))
 
 vi.mock('~/stores/main', () => ({
@@ -246,6 +247,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(events).toContain('apps:org-from-group-b')
     expect(events.indexOf(`role_bindings:org-from-group-b:${groupBId}`)).toBeGreaterThan(events.indexOf('groups:B'))
     expect(mocks.fetchSsoManagedAccess).toHaveBeenCalledWith('org-from-group-b')
+    expect(mocks.setGroupName).toHaveBeenCalledWith(groupBId, 'Group B')
     expect(document.body.textContent).toContain('Group B')
 
     // Late Group A resolution must be dropped.
@@ -256,6 +258,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     await settle()
     expect(document.body.textContent).toContain('Group B')
     expect(document.body.textContent).not.toContain('Stale Group A')
+    expect(mocks.setGroupName).not.toHaveBeenCalledWith(groupAId, 'Stale Group A')
   })
 
   it('guards GroupsRbacManager against stale org fetches and concurrent deleteGroup clicks', async () => {

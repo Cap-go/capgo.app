@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import type { AppAdvisoryFeedResponse } from '~/services/securityUpdates'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconMail from '~icons/lucide/mail'
-import IconShieldAlert from '~icons/lucide/shield-alert'
+import PageHeader from '~/components/PageHeader.vue'
 import SecurityAdvisoryMatchCard from '~/components/security/SecurityAdvisoryMatchCard.vue'
+import IconMail from '~/icons/mail.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import { fetchSecurityUpdatesFeed } from '~/services/securityUpdates'
 
@@ -23,6 +23,10 @@ const hasItems = computed(() => items.value.length > 0)
 
 let loadGeneration = 0
 
+onBeforeUnmount(() => {
+  loadGeneration++
+})
+
 const feedGeneratedLabel = computed(() => {
   const raw = feed.value?.feed.generated_at
   if (!raw)
@@ -34,23 +38,35 @@ async function loadFeed() {
   const generation = ++loadGeneration
   if (!props.appId) {
     feed.value = null
+    loadError.value = null
     isLoading.value = false
     return
   }
 
   isLoading.value = true
   loadError.value = null
-  const { data, error } = await fetchSecurityUpdatesFeed(props.appId)
-  if (generation !== loadGeneration)
-    return
-  if (error) {
+  try {
+    const { data, error } = await fetchSecurityUpdatesFeed(props.appId)
+    if (generation !== loadGeneration)
+      return
+    if (error) {
+      loadError.value = t('security-updates-load-error')
+      feed.value = null
+    }
+    else {
+      feed.value = data ?? null
+    }
+  }
+  catch {
+    if (generation !== loadGeneration)
+      return
     loadError.value = t('security-updates-load-error')
     feed.value = null
   }
-  else {
-    feed.value = data ?? null
+  finally {
+    if (generation === loadGeneration)
+      isLoading.value = false
   }
-  isLoading.value = false
 }
 
 watch(() => props.appId, () => {
@@ -59,18 +75,13 @@ watch(() => props.appId, () => {
 </script>
 
 <template>
-  <section class="space-y-6 p-4 sm:p-6" data-testid="security-updates-feed">
-    <header class="space-y-2">
-      <div class="flex items-center gap-2 text-slate-900 dark:text-white">
-        <IconShieldAlert class="h-6 w-6 text-azure-500" aria-hidden="true" />
-        <h2 class="text-2xl font-bold">
-          {{ t('security-updates-title') }}
-        </h2>
-      </div>
-      <p class="max-w-3xl text-sm text-slate-600 dark:text-slate-300">
-        {{ t('security-updates-intro') }}
-      </p>
-    </header>
+  <section class="space-y-6 px-4 py-4 sm:px-0 md:py-0" data-testid="security-updates-feed">
+    <PageHeader
+      :title="t('security-updates-title')"
+      :help="t('security-updates-intro')"
+      :help-label="t('section-intro-question-security-updates')"
+      docs-url="https://capgo.app/docs/webapp/observe-security-updates/"
+    />
 
     <div v-if="isLoading" class="d-skeleton h-40 w-full rounded-xl" role="status" :aria-label="t('loading')" />
 
@@ -101,7 +112,7 @@ watch(() => props.appId, () => {
 
     <div
       v-else
-      class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-white/15 dark:bg-slate-900/40"
+      class="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center shadow-xs dark:border-white/15 dark:bg-slate-800/60"
       data-testid="security-updates-empty"
     >
       <p class="text-sm text-slate-700 dark:text-slate-200">

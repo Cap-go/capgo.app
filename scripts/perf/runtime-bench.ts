@@ -1,9 +1,9 @@
 // Real-browser load timings for two console builds (before/after) against the same local API.
 //
 // 1. Start the local stack and seed it: bun run supabase:start && bun run supabase:db:reset,
-//    then bun run supabase:functions:serve.
+//    then bun run backend:workers.
 // 2. Build both versions against it, e.g.
-//    ENV=local API_DOMAIN=127.0.0.1:<api port>/functions/v1 bunx vite build --outDir /tmp/perf-before
+//    ENV=local API_DOMAIN=127.0.0.1:8787 bunx vite build --outDir /tmp/perf-before
 // 3. Serve each build with scripts/perf/serve-h2.mjs (ports 5181 and 5182).
 // 4. bun scripts/perf/runtime-bench.ts <runs> <out.json>
 //
@@ -48,7 +48,7 @@ function trackBytes(cdp: CDPSession) {
       return
     urls.set(event.requestId, event.request.url)
     state.requests++
-    if (event.request.url.includes('/functions/v1/') && event.request.method !== 'OPTIONS')
+    if (new URL(event.request.url).port === '8787' && event.request.method !== 'OPTIONS')
       state.api++
   })
   cdp.on('Network.loadingFinished', (event: any) => {

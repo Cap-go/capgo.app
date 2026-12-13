@@ -7,21 +7,21 @@ import {
 } from '../scripts/supabase-cloud-functions'
 
 describe('supabase cloud function allowlist', () => {
-  it.concurrent('deploys pg_net triggers plus the CLI-deprecated functions by default', () => {
-    expect(buildCapgoCloudSupabaseDeployArgs()).toEqual(['triggers', 'bundle', 'files', 'private'])
+  it.concurrent('deploys only the triggers function by default', () => {
+    expect(buildCapgoCloudSupabaseDeployArgs()).toEqual(['triggers'])
   })
 
-  it.concurrent('no longer publishes the unused channel function on Capgo cloud Supabase', () => {
-    expect(CAPGO_CLOUD_SUPABASE_FUNCTIONS).not.toContain('channel')
-    expect(listLocalSupabaseFunctions()).toContain('channel')
-    expect(listCapgoCloudSkippedSupabaseFunctions()).toContain('channel')
+  it.concurrent('keeps triggers as the only local function', () => {
+    expect(listLocalSupabaseFunctions()).toEqual(['triggers'])
   })
 
-  it.concurrent('no longer publishes console-only invoke targets on Capgo cloud Supabase', () => {
-    for (const name of ['apikey', 'app', 'organization', 'statistics', 'webhooks'] as const) {
-      expect(CAPGO_CLOUD_SUPABASE_FUNCTIONS).not.toContain(name)
-      expect(listCapgoCloudSkippedSupabaseFunctions()).toContain(name)
-    }
+  it.concurrent('deletes no function on Capgo cloud Supabase', () => {
+    expect(listCapgoCloudSkippedSupabaseFunctions()).toEqual([])
+    expect(CAPGO_CLOUD_SUPABASE_FUNCTIONS).toEqual(['triggers'])
+  })
+
+  it.concurrent('skips local functions that are not allowlisted', () => {
+    expect(listCapgoCloudSkippedSupabaseFunctions(['ok', 'triggers'])).toEqual(['ok'])
   })
 
   it.concurrent('builds deploy args from an explicit list', () => {
@@ -30,20 +30,5 @@ describe('supabase cloud function allowlist', () => {
 
   it.concurrent('rejects an empty Capgo cloud deploy selection', () => {
     expect(() => buildCapgoCloudSupabaseDeployArgs([])).toThrow('CAPGO_CLOUD_SUPABASE_FUNCTIONS must not be empty')
-  })
-
-  it.concurrent('skips Capgo-cloud-only unused local functions while keeping allowlisted ones', () => {
-    const local = listLocalSupabaseFunctions()
-    expect(local).toContain('triggers')
-    expect(local).toContain('private')
-    expect(local).toContain('updates')
-
-    const skipped = listCapgoCloudSkippedSupabaseFunctions(local)
-    for (const keep of CAPGO_CLOUD_SUPABASE_FUNCTIONS)
-      expect(skipped).not.toContain(keep)
-    expect(skipped).toContain('updates')
-    expect(skipped).toContain('stats')
-    expect(skipped).toContain('ok')
-    expect(skipped.length).toBe(local.length - CAPGO_CLOUD_SUPABASE_FUNCTIONS.length)
   })
 })

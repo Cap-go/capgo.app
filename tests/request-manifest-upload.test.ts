@@ -60,7 +60,9 @@ describe('[POST] /private/request_manifest_upload', () => {
     expect(body).toMatchObject({
       protocol_version: 1,
       version_id: version.id,
-      default_action: 'upload_if_doesnt_exist',
+      // The Workers list the app's delta prefix: a new app has nothing stored, so
+      // every file is proven missing and the CLI can upload without its own check.
+      default_action: 'upload',
       default_s3_path_prefix: `orgs/${ORG_ID}/apps/${APP_ID}/delta/`,
       default_upload_target: 'capgo_tus_v1',
       entries: [{

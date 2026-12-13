@@ -313,12 +313,13 @@ function isPreviewHost(hostname: string) {
 }
 
 export function createHono(functionName: string, _version: string) {
+  // Preserve Hono v4 hono/tiny trailing-slash-insensitive matching (e.g. /app/ and /app).
   let appGlobal
   if (getRuntimeKey() === 'deno') {
-    appGlobal = new Hono<MiddlewareKeyVariables>().basePath(`/${functionName}`)
+    appGlobal = new Hono<MiddlewareKeyVariables>({ strict: false }).basePath(`/${functionName}`)
   }
   else {
-    appGlobal = new Hono<MiddlewareKeyVariables>()
+    appGlobal = new Hono<MiddlewareKeyVariables>({ strict: false })
   }
 
   // Plugin hot paths (/updates|/stats|/channel_self and the CF plugin worker).
@@ -328,14 +329,19 @@ export function createHono(functionName: string, _version: string) {
     || functionName === 'stats'
     || functionName === 'channel_self'
 
-  appGlobal.use('*', (c, next): Promise<any> => {
+  appGlobal.use('*', async (c, next) => {
     // ADD HEADER TO IDENTIFY WORKER SOURCE
     const name = `${getEnv(c, 'ENV_NAME') || functionName}-${CapgoVersion}`
     c.header('X-Worker-Source', name)
+    await next()
     const hostname = new URL(c.req.url).hostname
-    if (!isPreviewHost(hostname))
+    // Apply the strict API CSP after the handler only when the route did not set its own
+    // (for example standalone phone HTML pages). Setting it before next() lets Hono copy it
+    // over a route's custom CSP whenever DB or middleware helpers materialize c.res first.
+    const isWebSocketResponse = c.res.status === 101
+      || Boolean((c.res as Response & { webSocket?: unknown }).webSocket)
+    if (!isPreviewHost(hostname) && !isWebSocketResponse && !c.res.headers.has('Content-Security-Policy'))
       c.header('Content-Security-Policy', API_CONTENT_SECURITY_POLICY)
-    return next()
   })
 
   // Echo ACAO after the handler so Capacitor WebView origins work on routes

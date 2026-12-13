@@ -15,8 +15,8 @@ test.describe('App overview', () => {
     await page.goto('/app/com.demo.app')
 
     await expect(page.locator('[data-testid="app-overview"]')).toBeVisible()
-    // Live release is the landing sub-tab of the single Observe main tab.
-    await expect(page.getByRole('button', { name: 'Observe', exact: true })).toHaveAttribute('aria-current', 'page')
+    // Live release is the landing sub-tab under the expanded Observe section.
+    await expect(page.getByRole('button', { name: 'Observe', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Live release', exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('[data-testid="overview-kpis"] a')).toHaveCount(3)
     await expect(page.locator('[data-testid="release-live"]')).toBeVisible()

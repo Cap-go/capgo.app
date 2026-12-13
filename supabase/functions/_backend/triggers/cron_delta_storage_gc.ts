@@ -74,7 +74,7 @@ interface GcDb {
 function gcDb(pool: PgClient): GcDb {
   return {
     read: getDrizzleClient(pool),
-    write: <T extends Record<string, unknown>>(query: SQL) => withPgTransaction(pool, async client => ({ rows: (await getDrizzleClient(client).execute<T>(query)).rows as T[] })),
+    write: <T extends Record<string, unknown>>(query: SQL) => withPgTransaction(pool, async client => ({ rows: (await getDrizzleClient(client).execute<Record<string, unknown>>(query)).rows as T[] })),
   }
 }
 

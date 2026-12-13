@@ -3,39 +3,17 @@ import { join } from 'node:path'
 import process from 'node:process'
 
 /**
- * Capgo cloud (prod/preprod/alpha) Supabase Edge Functions that must stay
- * published on sb.capgo.app.
+ * The Supabase Edge Functions Capgo cloud (prod/preprod/alpha) publishes on
+ * sb.capgo.app. Every other endpoint runs on the Cloudflare Workers.
  *
- * Forever:
- * - `triggers` — QueueDispatcher (Capgo Cloud) or pg_net (self-host) → /functions/v1/triggers/queue_consumer/sync
+ * - `triggers`: the QueueDispatcher (outbox) still wakes the queue consumers at
+ *   /functions/v1/triggers/queue_consumer/sync while the Queue DO rollout finishes.
  *
- * Deprecated for legacy Capgo CLIs that still call supabase.functions.invoke
- * on sb.capgo.app. Keep Capgo-cloud publish until 2026-10-28; new CLI uses
- * api.capgo.app / files.capgo.app. Capgo cloud console uses VITE_API_HOST.
- * Self-host / local consoles keep supabase.functions.invoke → /functions/v1.
- * - `bundle`, `files`, `private`
- *
- * No longer published on Capgo cloud (deleted by the skip-list):
- * - `channel` — 0 calls/day in prod logs
- *
- * Capgo cloud deploy deletes every other local function name (skip-list).
- * Self-hosted installs still deploy every function under supabase/functions/.
+ * The deploy deletes every other local function name (skip-list); with only
+ * `triggers` left under supabase/functions/, that list is empty.
  */
-export const CAPGO_CLOUD_SUPABASE_FUNCTIONS_CLI_DEPRECATION_UNTIL = '2026-10-28'
-
-export const CAPGO_CLOUD_SUPABASE_FUNCTIONS_FOREVER = [
-  'triggers',
-] as const
-
-export const CAPGO_CLOUD_SUPABASE_FUNCTIONS_CLI_DEPRECATION = [
-  'bundle',
-  'files',
-  'private',
-] as const
-
 export const CAPGO_CLOUD_SUPABASE_FUNCTIONS = [
-  ...CAPGO_CLOUD_SUPABASE_FUNCTIONS_FOREVER,
-  ...CAPGO_CLOUD_SUPABASE_FUNCTIONS_CLI_DEPRECATION,
+  'triggers',
 ] as const
 
 export type CapgoCloudSupabaseFunction = typeof CAPGO_CLOUD_SUPABASE_FUNCTIONS[number]

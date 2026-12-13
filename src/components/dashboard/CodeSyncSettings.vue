@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { GITHUB_FINE_GRAINED_TOKEN_URL } from '~/utils/mobileOnboarding'
@@ -191,17 +192,15 @@ watch(() => props.appId, (nextAppId, prevAppId) => {
   <section
     id="code-sync"
     data-test="code-sync"
-    :class="props.embedded ? '' : 'mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60'"
+    :class="props.embedded ? '' : 'mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-800/60'"
   >
-    <template v-if="!props.hideHeader">
-      <h2 class="text-lg font-semibold">
-        {{ t('code-sync') }}
-        <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-      </h2>
-      <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
-        {{ t('code-sync-intro') }}
-      </p>
-    </template>
+    <PageHeader
+      v-if="!props.hideHeader"
+      size="section"
+      :title="t('code-sync')"
+      :help="t('code-sync-intro')"
+      docs-url="https://capgo.app/docs/builder/"
+    />
     <p v-if="status?.configured" class="mt-3 text-sm" data-test="code-sync-status">
       {{ t('code-sync-connected') }}
       <a :href="status.repository_url ?? undefined" target="_blank" rel="noopener noreferrer" class="font-medium underline">{{ status.repository }}</a>

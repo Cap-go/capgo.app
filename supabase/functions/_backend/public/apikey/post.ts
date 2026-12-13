@@ -167,7 +167,7 @@ app.post('/', middlewareAuth(), async (c) => {
 
   const body = await parseBody<any>(c)
 
-  const name = body.name ?? ''
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
   const expiresAt = body.expires_at ?? null
   const isHashed = body.hashed === true
 

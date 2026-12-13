@@ -20,6 +20,7 @@
  */
 
 import type { Database } from '~/types/database.types'
+import { ref } from 'vue'
 import { useConsole } from '~/services/console'
 import { useMainStore } from '~/stores/main'
 
@@ -89,6 +90,8 @@ export interface CheckPermissionsOptions {
   mode?: PermissionCheckMode
 }
 
+export type PermissionCheckStatus = 'allowed' | 'denied' | 'error'
+
 /**
  * Maximum number of checks sent in one rbac_check_permissions call. The SQL
  * function rejects larger arrays, so bigger batches are split client-side.
@@ -121,6 +124,7 @@ interface PendingCheck {
 }
 
 const permissionCache = new Map<string, CacheEntry>()
+export const permissionCacheVersion = ref(0)
 let cacheOwnerId: string | null = null
 let pendingChecks = new Map<string, PendingCheck>()
 let flushScheduled = false
@@ -141,6 +145,7 @@ function atomicCheckKey(check: AtomicCheck) {
  */
 export function invalidatePermissionCache() {
   permissionCache.clear()
+  permissionCacheVersion.value += 1
 }
 
 function syncCacheOwner(ownerId: string) {
@@ -224,17 +229,23 @@ async function flushPendingChecks() {
       const results = await runPermissionChecks(chunk.map(([, pending]) => pending))
       chunk.forEach(([key, pending], idx) => {
         const allowed = results[idx]
-        // Errors deny, as in the single-check path, and are not cached.
-        if (allowed === null)
-          permissionCache.delete(key)
-        pending.resolve(allowed ?? null)
+        // Errors stay unresolved as null and are not cached so callers can distinguish
+        // transient failures from confirmed denials and retry later.
+        if (allowed === null) {
+          if (permissionCache.get(key)?.promise === pending.promise)
+            permissionCache.delete(key)
+          pending.resolve(null)
+          return
+        }
+        pending.resolve(allowed === true)
       })
     }
     catch (err) {
       console.error('[checkPermissions] unexpected error:', err)
-      // Errors deny, as in the single-check path, and are not cached.
+      // Errors stay unresolved as null and are not cached.
       for (const [key, pending] of chunk) {
-        permissionCache.delete(key)
+        if (permissionCache.get(key)?.promise === pending.promise)
+          permissionCache.delete(key)
         pending.resolve(null)
       }
     }
@@ -290,7 +301,22 @@ export interface PermissionCheckRequest {
 function combine(results: Array<boolean | null>, mode: PermissionCheckMode) {
   if (results.length === 0)
     return false
-  return mode === 'any' ? results.some(Boolean) : results.every(Boolean)
+  return mode === 'any'
+    ? results.includes(true)
+    : results.every(result => result === true)
+}
+
+function combineWithStatus(results: Array<boolean | null>, mode: PermissionCheckMode): PermissionCheckStatus {
+  if (results.length === 0)
+    return 'denied'
+  if (mode === 'any') {
+    if (results.includes(true))
+      return 'allowed'
+    return results.includes(null) ? 'error' : 'denied'
+  }
+  if (results.includes(false))
+    return 'denied'
+  return results.every(result => result === true) ? 'allowed' : 'error'
 }
 
 /**
@@ -375,6 +401,27 @@ export async function checkPermissions(
   if (options.throwOnError && results.includes(null))
     throw new Error('Permission lookup failed')
   return combine(results, options.mode ?? 'all')
+}
+
+/**
+ * Check permission availability while distinguishing a confirmed denial from a
+ * transient RPC/infra failure so callers can offer an explicit retry.
+ */
+export async function checkPermissionsWithStatus(
+  permissions: Permission | Permission[],
+  scope: PermissionScope,
+  options: CheckPermissionsOptions = {},
+): Promise<PermissionCheckStatus> {
+  const perms = Array.isArray(permissions) ? permissions : [permissions]
+  if (perms.length === 0)
+    return 'denied'
+  if (!currentUserId()) {
+    console.warn('[checkPermissionsWithStatus] No user ID found')
+    return 'denied'
+  }
+
+  const results = await Promise.all(perms.map(permission => enqueueCheck({ permission, scope })))
+  return combineWithStatus(results, options.mode ?? 'all')
 }
 
 /**

@@ -165,6 +165,49 @@ export async function createAiApiKey(
   })
 }
 
+const ORG_ADMIN_ROLES = new Set(['org_super_admin', 'org_admin'])
+
+interface ApiKeyBindingRow {
+  principal_id: string | null
+  scope_type: string | null
+  app_id: string | null
+  roles: { name?: string | null } | { name?: string | null }[] | null
+}
+
+async function resolveAppUuidForOrg(
+  capgo: ConsoleClient<Database>,
+  appId: string,
+  orgId: string,
+  throwOnError: boolean,
+): Promise<string | null> {
+  const { data: app, error } = await capgo
+    .from('apps')
+    .select('id, owner_org')
+    .eq('app_id', appId)
+    .single()
+
+  if (error && throwOnError)
+    throw error
+  if (error || !app?.id || app.owner_org !== orgId)
+    return null
+  return app.id
+}
+
+function matchesScopedApiKeyBinding(
+  binding: ApiKeyBindingRow,
+  appUuid: string | null,
+  appRoles?: readonly string[],
+): boolean {
+  const roleName = Array.isArray(binding.roles) ? binding.roles[0]?.name : binding.roles?.name
+  if (!roleName)
+    return false
+  if (binding.scope_type === 'org' && ORG_ADMIN_ROLES.has(roleName))
+    return true
+  if (!appUuid || binding.scope_type !== 'app' || binding.app_id !== appUuid)
+    return false
+  return !appRoles || appRoles.includes(roleName)
+}
+
 export async function findUsablePlainApiKey(
   capgo: ConsoleClient<Database>,
   userId: string,
@@ -174,7 +217,7 @@ export async function findUsablePlainApiKey(
    * `appRoles`: only reuse an app-level binding with one of these roles (org admin keys still
    * qualify). Without it, any app-level binding on the app counts, even a read-only one.
    */
-  options: { name?: string, appRoles?: readonly string[] } = {},
+  options: { name?: string, appRoles?: readonly string[], throwOnError?: boolean } = {},
 ): Promise<string | null> {
   const isLiveKey = (expiresAt: string | null) => !expiresAt || new Date(expiresAt).getTime() > Date.now()
   let appUuid: string | null = null
@@ -188,6 +231,8 @@ export async function findUsablePlainApiKey(
     query = query.eq('name', options.name)
   const { data: keys, error } = await query.order('created_at', { ascending: false })
 
+  if (error && options.throwOnError)
+    throw error
   if (error || !keys?.length)
     return null
 
@@ -199,19 +244,9 @@ export async function findUsablePlainApiKey(
     return liveKeys[0].key ?? null
 
   if (appId) {
-    const { data: app, error: appError } = await capgo
-      .from('apps')
-      .select('id, owner_org')
-      .eq('app_id', appId)
-      .single()
-
-    if (appError || !app?.id || !app.owner_org)
+    appUuid = await resolveAppUuidForOrg(capgo, appId, orgId, Boolean(options.throwOnError))
+    if (!appUuid)
       return null
-
-    if (app.owner_org !== orgId)
-      return null
-
-    appUuid = app.id
   }
 
   const rbacIds = liveKeys.map(key => key.rbac_id).filter((rbacId): rbacId is string => !!rbacId)
@@ -225,28 +260,13 @@ export async function findUsablePlainApiKey(
     .eq('org_id', orgId)
     .in('principal_id', rbacIds)
 
+  if (bindingsError && options.throwOnError)
+    throw bindingsError
   if (bindingsError || !bindings?.length)
     return null
 
-  const orgAdminRoles = new Set(['org_super_admin', 'org_admin'])
-  type BindingRole = { name?: string | null } | { name?: string | null }[] | null
-  interface BindingRow {
-    principal_id: string | null
-    scope_type: string | null
-    app_id: string | null
-    roles: BindingRole
-  }
-  const scopedKeyIds = new Set((bindings as BindingRow[])
-    .filter((binding) => {
-      const roleName = Array.isArray(binding.roles) ? binding.roles[0]?.name : binding.roles?.name
-      if (!roleName)
-        return false
-      if (binding.scope_type === 'org' && orgAdminRoles.has(roleName))
-        return true
-      if (!appUuid || binding.scope_type !== 'app' || binding.app_id !== appUuid)
-        return false
-      return !options.appRoles || options.appRoles.includes(roleName)
-    })
+  const scopedKeyIds = new Set((bindings as ApiKeyBindingRow[])
+    .filter(binding => matchesScopedApiKeyBinding(binding, appUuid, options.appRoles))
     .map(binding => binding.principal_id)
     .filter((principalId): principalId is string => typeof principalId === 'string'))
 

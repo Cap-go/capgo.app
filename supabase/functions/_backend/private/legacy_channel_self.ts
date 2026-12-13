@@ -172,7 +172,7 @@ app.post('/', middlewareAuth, async (c) => {
   try {
     // Plain read-only queries stay Hyperdrive-cacheable and do not pin a
     // BEGIN READ ONLY transaction across the separate checkPermissionsBatch call.
-    const channels = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute(sql`
+    const channels = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute<Record<string, unknown>>(sql`
       SELECT a.app_id, a.name, c.id AS channel_id, c.name AS channel_name
       FROM public.apps a
       JOIN public.channels c ON c.app_id = a.app_id AND c.allow_device_self_set
@@ -214,7 +214,7 @@ app.post('/', middlewareAuth, async (c) => {
       ),
       sql`, `,
     )
-    const versions = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute(sql`
+    const versions = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute<Record<string, unknown>>(sql`
       SELECT target.app_id, hit.plugin_version
       FROM unnest(ARRAY[${idList}]::varchar[]) AS target(app_id)
       CROSS JOIN (VALUES ${rangeList}) AS ranges(major, minor)

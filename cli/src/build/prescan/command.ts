@@ -17,7 +17,7 @@ export interface PrescanCommandOptions {
   path?: string
   apikey?: string
   androidFlavor?: string
-  iosDist?: 'app_store' | 'ad_hoc'
+  iosDist?: 'app_store' | 'ad_hoc' | 'unsigned'
   json?: boolean
   failOnWarnings?: boolean
   ignoreFatal?: boolean

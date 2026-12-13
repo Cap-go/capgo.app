@@ -2,12 +2,11 @@
 import type { OnboardingChannelEvent, OnboardingChannelEventProperties } from '~/utils/onboardingChannelAnalytics'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconCircleCheck from '~icons/lucide/circle-check-big'
-import IconGitBranch from '~icons/lucide/git-branch'
-import IconGlobe from '~icons/lucide/globe-2'
-import IconLoader from '~icons/lucide/loader-2'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCircleCheck from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconGitBranch from '~/icons/git-branch.svg?component'
+import IconGlobe from '~/icons/globe.svg?component'
 import { useConsole } from '~/services/console'
 import { checkPermissions } from '~/services/permissions'
 import { useMainStore } from '~/stores/main'
@@ -370,7 +369,7 @@ defineExpose({ isSubmitting, keepCreatorMounted })
     </header>
 
     <div v-if="isInitializing" class="flex min-h-[25rem] items-center justify-center gap-3 text-sm text-slate-500" role="status">
-      <IconLoader class="h-5 w-5 animate-spin text-primary-500" />
+      <Spinner inline class="h-5 w-5 text-primary-500" />
       {{ t('channel-create-onboarding-loading') }}
     </div>
 
@@ -515,7 +514,7 @@ defineExpose({ isSubmitting, keepCreatorMounted })
         <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
       </p>
       <button type="submit" class="d-btn min-h-12 w-full d-btn-primary disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400" data-test="channel-create-submit" :disabled="!canSubmit">
-        <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+        <Spinner v-if="isSubmitting" inline class="h-4 w-4" />
         <template v-else>
           {{ t('channel-create-onboarding-submit') }}
           <IconArrowRight class="h-4 w-4" />

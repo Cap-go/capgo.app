@@ -370,7 +370,6 @@ export function createMcpApp(dispatch: McpDispatch) {
     const ctx: McpToolContext = {
       call: createCaller(c, dispatch, token, apikey),
       caller,
-      apikey: token,
       hono: c,
       apikeyRow: apikey,
     }

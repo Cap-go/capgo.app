@@ -5,6 +5,12 @@ export const SNIPPET_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
 export const MAX_SNIPPET_BYTES = 32 * 1024
 export const MAX_RULE_EXPRESSION_LENGTH = 4096
 
+export const PLUGIN_SNIPPET_EXTRA_SOURCES = [
+  'supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts',
+  'supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts',
+  'supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js',
+] as const
+
 export interface SnippetRule {
   name: string
   expression: string

@@ -16,7 +16,6 @@ import {
 
 const SUPABASE_URL = (env.SUPABASE_URL ?? '').replace('localhost', '127.0.0.1').replace(/\/$/, '')
 const SUPABASE_ANON_KEY = env.SUPABASE_ANON_KEY ?? ''
-const USE_CLOUDFLARE_WORKERS = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 const APP_ID = 'com.demo.app'
 const ORG_ADMIN_USER_ID = 'c591b04e-cf29-4945-b9a0-776d0672061a'
@@ -68,7 +67,7 @@ async function directCheck(
   return data
 }
 
-describe.skipIf(USE_CLOUDFLARE_WORKERS)('direct RBAC checks are bound to the caller', () => {
+describe('direct RBAC checks are bound to the caller', () => {
   beforeAll(async () => {
     const { data, error } = await serviceRoleSupabase.auth.admin.createUser({
       email: OUTSIDER_EMAIL,

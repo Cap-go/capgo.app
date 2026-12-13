@@ -677,7 +677,10 @@ describe('snippet edge stats queue', () => {
     const body = { snippetEdgeStatsPacked: await Promise.all(chunks.map(packSnippetEdgeChunk)) }
     const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
     await consumeSnippetEdgeStatsMessage(env, 'm1', body, deliver)
-    expect(deliver.mock.calls).toEqual([['m1:0', { snippetEdgeStats: chunks[0] }], ['m1:1', { snippetEdgeStats: chunks[1] }]])
+    expect(deliver.mock.calls).toEqual([
+      ['m1:0', { snippetEdgeStats: chunks[0] }, { attempt: 1, maxAttempts: 3 }],
+      ['m1:1', { snippetEdgeStats: chunks[1] }, { attempt: 1, maxAttempts: 3 }],
+    ])
     expect(env.SNIPPET_EDGE_STATS_REPLAY.send).not.toHaveBeenCalled()
   })
 
@@ -716,7 +719,7 @@ describe('snippet edge stats queue', () => {
     expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[1][0].attempts).toEqual([2, 0])
     // Third failure of chunk 0: dropped, and chunk 1 (never attempted) still gets its own tries.
     await consumeSnippetEdgeStatsMessage(env, 'm3', { snippetEdgeStatsPacked: parts, attempts: [2, 0] }, failing)
-    expect(failing).toHaveBeenLastCalledWith('m3:1', { snippetEdgeStats: [stat(2)] })
+    expect(failing).toHaveBeenLastCalledWith('m3:1', { snippetEdgeStats: [stat(2)] }, { attempt: 1, maxAttempts: 3 })
     const [last] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[2]
     expect(last.attempts).toEqual([1])
     expect(await recordsOf([last])).toEqual([stat(2)])
@@ -760,7 +763,7 @@ describe('snippet edge stats queue', () => {
     const parts = [new Uint8Array([1, 2, 3]), await packSnippetEdgeChunk([stat(1)])]
     const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
     await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)
-    expect(deliver.mock.calls).toEqual([['m1:1', { snippetEdgeStats: [stat(1)] }]])
+    expect(deliver.mock.calls).toEqual([['m1:1', { snippetEdgeStats: [stat(1)] }, { attempt: 1, maxAttempts: 3 }]])
   })
 
   it('replays a packed message in process', async () => {

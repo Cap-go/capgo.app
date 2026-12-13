@@ -5,18 +5,16 @@ import { refDebounced } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconLayoutDashboard from '~icons/lucide/layout-dashboard'
-import IconPackage from '~icons/lucide/package'
-import IconPuzzle from '~icons/lucide/puzzle'
-import IconRefreshCw from '~icons/lucide/refresh-cw'
-import IconSearch from '~icons/lucide/search'
-import IconTerminal from '~icons/lucide/terminal'
-import IconX from '~icons/lucide/x'
 import ChangelogDigestCard from '~/components/changelog/ChangelogDigestCard.vue'
 import ChangelogReleaseList from '~/components/changelog/ChangelogReleaseList.vue'
 import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
+import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
+import IconSearch from '~/icons/search.svg?component'
+import IconX from '~/icons/x.svg?component'
 import {
   cleanVersion,
   fetchPlugins,
@@ -38,14 +36,7 @@ const displayStore = useDisplayStore()
 displayStore.NavTitle = t('changelog')
 displayStore.defaultBack = '/apps'
 
-const tabs = computed<Tab[]>(() => [
-  { label: 'changelog-product-console', icon: IconLayoutDashboard, key: 'console' },
-  { label: 'changelog-product-cli', icon: IconTerminal, key: 'cli' },
-  { label: 'changelog-product-updater', icon: IconRefreshCw, key: 'updater' },
-  { label: 'changelog-product-plugins', icon: IconPuzzle, key: 'plugin' },
-  { label: 'changelog-product-dependency', icon: IconPackage, key: 'dependency' },
-  { label: 'changelog-product-capacitor', icon: IconPackage, key: 'capacitor' },
-])
+const tabs = computed<Tab[]>(() => changelogTabs)
 
 function queryString(key: string) {
   const value = route.query[key]
@@ -58,6 +49,13 @@ const product = computed<ChangelogProduct>(() => {
   const value = queryString('product')
   return isChangelogProduct(value) ? value : 'console'
 })
+
+watch(product, (current) => {
+  const item = tabs.value.find(tab => tab.key === current)
+  displayStore.pathTitle = item
+    ? [{ path: '/changelog', name: 'changelog' }, { path: '/changelog', name: item.label }]
+    : [{ path: '/changelog', name: 'changelog' }]
+}, { immediate: true })
 const pluginRepo = computed(() => queryString('repo') || null)
 const dependencyInput = ref(queryString('repo'))
 watch(pluginRepo, (value) => {
@@ -99,7 +97,7 @@ function selectProduct(key: string) {
   if (!isChangelogProduct(key) || key === product.value)
     return
   // A version belongs to one product: never carry "since" across tabs.
-  setQuery({ product: key, repo: null, since: null, to: null, features: null, platforms: null })
+  void router.replace({ query: buildChangelogProductQuery(route.query, key) })
 }
 
 function selectPlugin(plugin: ChangelogPlugin) {
@@ -251,9 +249,9 @@ function clearFilters() {
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <Tabs :tabs="tabs" :active-tab="product" no-wrap @update:active-tab="selectProduct" />
+    <Tabs v-if="!isNativeChromeEnabled" :tabs="tabs" :active-tab="product" no-wrap @update:active-tab="selectProduct" />
     <main class="relative flex flex-1 w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
-      <div data-native-scroll class="flex-1 w-full min-h-0 px-4 pt-4 pb-12 overflow-y-auto sm:px-6 md:pt-8 lg:px-8">
+      <div data-native-scroll class="flex-1 w-full min-h-0 px-4 pt-4 pb-12 overflow-y-auto sm:px-6 lg:px-8">
         <div
           class="mx-auto flex w-full max-w-6xl gap-6"
           :class="product === 'plugin' ? 'flex-col lg:flex-row' : 'flex-col'"
@@ -304,18 +302,16 @@ function clearFilters() {
           </aside>
 
           <div class="flex min-w-0 flex-1 flex-col gap-5">
-            <header class="flex flex-col gap-1">
-              <h1 class="flex flex-wrap items-center gap-2 text-2xl font-bold text-slate-900 dark:text-white">
-                <IconPackage v-if="product === 'plugin'" class="h-6 w-6 text-slate-400" aria-hidden="true" />
-                {{ productTitle }}
-                <span v-if="data?.latest" class="rounded-full bg-slate-200/70 px-2.5 py-0.5 font-mono text-sm font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">
+            <PageHeader
+              :title="productTitle"
+              :help="product === 'plugin' && selectedPlugin ? selectedPlugin.description : t(`changelog-product-${product}-description`)"
+            >
+              <template v-if="data?.latest" #badges>
+                <span class="rounded-full bg-slate-200/70 px-2.5 py-0.5 font-mono text-sm font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">
                   v{{ data.latest }}
                 </span>
-              </h1>
-              <p class="text-sm text-slate-500 dark:text-slate-400">
-                {{ product === 'plugin' && selectedPlugin ? selectedPlugin.description : t(`changelog-product-${product}-description`) }}
-              </p>
-            </header>
+              </template>
+            </PageHeader>
 
             <form v-if="product === 'dependency'" class="flex flex-col gap-2 sm:flex-row sm:items-end" @submit.prevent="setQuery({ repo: dependencyInput.trim(), since: null, to: null })">
               <div class="flex-1">

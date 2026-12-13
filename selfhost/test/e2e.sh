@@ -26,7 +26,7 @@ compose() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT/selfho
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ] && [ -f "$ENV_FILE" ]; then
-    for service in setup-db auth setup db-settings storage-init workers proxy; do
+    for service in setup-db auth setup storage-init workers proxy; do
       echo "--- $service log (last 60 lines) ---"
       compose logs --no-color --tail 60 "$service" 2>&1 || true
     done
@@ -105,6 +105,25 @@ if [ -z "${E2E_SKIP_BUILD:-}" ] || [ ! -f "$ROOT/cli/dist/index.js" ]; then
   (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
 fi
 E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts" # NOSONAR: plain HTTP to loopback, nothing leaves this machine
+
+# Queue wakeups only go through the outbox and the Workers' QueueDispatcher (no pg_net):
+# the bundle upload queued an on_version_create message, and the stack must consume it.
+echo "Waiting for the queue consumers to process the upload"
+db_query() { compose exec -T db psql -X -At -U postgres -d postgres -c "$1"; }
+queue_state=''
+for _ in $(seq 1 60); do
+  queue_state="$(db_query "SELECT m.total_messages, m.queue_length, (SELECT count(*) FROM pgmq.a_on_version_create), (SELECT count(*) FROM public.http_dispatch_outbox) FROM pgmq.metrics('on_version_create') m")"
+  IFS='|' read -r sent waiting failed outbox <<< "$queue_state"
+  if [ "${sent:-0}" -ge 1 ] && [ "$waiting" = 0 ] && [ "$outbox" = 0 ]; then
+    break
+  fi
+  sleep 3
+done
+IFS='|' read -r sent waiting failed outbox <<< "$queue_state"
+[ "${sent:-0}" -ge 1 ] || fail "the upload queued no on_version_create message (state: $queue_state)"
+[ "$waiting" = 0 ] && [ "$outbox" = 0 ] || fail "queue wakeups were not drained in 3 minutes (sent|waiting|failed|outbox: $queue_state)"
+[ "$failed" = 0 ] || fail "on_version_create failed and was archived (sent|waiting|failed|outbox: $queue_state)"
+echo "ok: the QueueDispatcher woke the consumer and the upload's queue message was processed"
 
 # A changed password in .env must take effect on the next `up`: the role gets the new password
 # before GoTrue starts, and GoTrue is recreated with it.

@@ -12,6 +12,8 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { getSnippetBuildConfig } from './build-snippets.ts'
+import { PLUGIN_SNIPPET_EXTRA_SOURCES } from './catalog.ts'
 
 const MAX_BYTES = 32 * 1024
 const root = resolve(import.meta.dir, '../..')
@@ -19,16 +21,21 @@ const sourcePath = resolve(root, 'cloudflare_workers/snippet/index.js')
 const outPath = resolve(root, 'cloudflare_workers/snippet/index.min.js')
 const check = process.argv.includes('--check')
 
-const source = readFileSync(sourcePath, 'utf8')
-const sourceHash = createHash('sha256').update(source).digest('hex').slice(0, 12)
+const sourceInputs = [
+  sourcePath,
+  ...PLUGIN_SNIPPET_EXTRA_SOURCES.map(path => resolve(root, path)),
+]
+const hash = createHash('sha256')
+for (const file of sourceInputs) {
+  hash.update(file.slice(root.length))
+  hash.update('\0')
+  hash.update(readFileSync(file))
+  hash.update('\0')
+}
+const sourceHash = hash.digest('hex').slice(0, 12)
 const { version } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 
-const result = await Bun.build({
-  entrypoints: [sourcePath],
-  minify: true,
-  target: 'browser',
-  format: 'esm',
-})
+const result = await Bun.build(getSnippetBuildConfig(sourcePath))
 if (!result.success) {
   for (const log of result.logs)
     console.error(log)

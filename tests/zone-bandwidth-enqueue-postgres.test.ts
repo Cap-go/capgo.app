@@ -218,7 +218,6 @@ describe('enqueue_zone_bandwidth_jobs', () => {
         [JSON.stringify(jobMessage)],
       )
       await client.query(`DELETE FROM public.http_dispatch_outbox`)
-      await client.query(`INSERT INTO public.http_dispatch_targets (target) VALUES ('cron_bandwidth_zone') ON CONFLICT DO NOTHING`)
       await client.query(`SELECT public.wake_cron_bandwidth_zone_queue()`)
       const { rows } = await client.query<{ calls: number, body: { batch_size: number, queue_name: string } }>(
         `SELECT calls, body FROM public.http_dispatch_outbox WHERE target = 'cron_bandwidth_zone'`,

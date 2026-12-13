@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from '../support/commands'
-import { deleteAuthUser, localSqlClient, localSupabaseUrl } from '../support/localSupabase'
+import { deleteAuthUser, localApiUrl, localSqlClient } from '../support/localSupabase'
 
 // Every test signs up a fresh user; remove it and everything it created afterwards.
 const createdEmails: string[] = []
@@ -34,8 +34,14 @@ async function registerAndName(page: Page, email: string) {
   await expect(welcome.or(name)).toBeVisible()
   if (await welcome.isVisible())
     await welcome.click()
-  await page.fill('[data-test="onboarding-first-name"]', 'Example')
-  await page.fill('[data-test="onboarding-last-name"]', 'User')
+  const lastName = page.locator('[data-test="onboarding-last-name"]')
+  if (await lastName.isVisible()) {
+    await page.fill('[data-test="onboarding-first-name"]', 'Example')
+    await lastName.fill('User')
+  }
+  else {
+    await page.fill('[data-test="onboarding-first-name"]', 'Example User')
+  }
   await page.getByRole('textbox', { name: 'Company name', exact: true }).fill('Example Company')
   await page.click('[data-test="onboarding-name-continue"]')
   await page.waitForURL(/\/onboarding\/app/)
@@ -103,7 +109,7 @@ test.describe('AI onboarding', () => {
     const { data: org } = await admin.from('orgs').select('id').eq('created_by', user!.id).single()
     const { data: promptKey } = await admin.from('apikeys').select('key').eq('user_id', user!.id).eq('name', 'ai-onboarding').single()
     const appId = `com.example.ai${Date.now()}`
-    const created = await fetch(`${localSupabaseUrl}/functions/v1/app`, {
+    const created = await fetch(`${localApiUrl}/app`, {
       method: 'POST',
       headers: { 'authorization': promptKey!.key!, 'content-type': 'application/json' },
       body: JSON.stringify({ app_id: appId, name: 'Agent App', owner_org: org!.id, onboarding: { source: 'mcp' } }),

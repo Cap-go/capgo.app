@@ -72,10 +72,7 @@ export function normalizeLocalhostUrl(raw: string | undefined): string | undefin
   }
 }
 
-// Determine which backend to use based on environment variable
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
-
-// For Cloudflare Workers, we need to determine the correct URL based on the endpoint
+// The backend runs only as Cloudflare Workers (`bun run backend:workers`), like prod.
 // API endpoints go to CLOUDFLARE_API_URL, plugin endpoints go to CLOUDFLARE_PLUGIN_URL
 export const CLOUDFLARE_API_URL = env.CLOUDFLARE_API_URL ?? 'http://127.0.0.1:8787'
 export const CLOUDFLARE_PLUGIN_URL = env.CLOUDFLARE_PLUGIN_URL ?? 'http://127.0.0.1:8788'
@@ -99,9 +96,6 @@ function getLocalSupabaseStatus() {
 
 function hydrateLocalSupabaseEnvFromStatus(): void {
   try {
-    if (USE_CLOUDFLARE)
-      return
-
     const currentSupabaseUrl = normalizeLocalhostUrl(env.SUPABASE_URL) ?? ''
     const currentAnonKey = env.SUPABASE_ANON_KEY ?? ''
     const existingServiceKey = env.SUPABASE_SERVICE_KEY ?? env.SUPABASE_SERVICE_ROLE_KEY ?? env.SERVICE_ROLE_KEY ?? ''
@@ -158,10 +152,9 @@ function hydrateLocalSupabaseEnvFromStatus(): void {
 
 hydrateLocalSupabaseEnvFromStatus()
 
-// Default to Supabase Edge Functions for backward compatibility
 export const SUPABASE_BASE_URL = normalizeLocalhostUrl(env.SUPABASE_URL) ?? ''
-export const BASE_URL = USE_CLOUDFLARE ? CLOUDFLARE_API_URL : `${SUPABASE_BASE_URL}/functions/v1`
-export const PLUGIN_BASE_URL = USE_CLOUDFLARE ? CLOUDFLARE_PLUGIN_URL : `${SUPABASE_BASE_URL}/functions/v1`
+export const BASE_URL = CLOUDFLARE_API_URL
+export const PLUGIN_BASE_URL = CLOUDFLARE_PLUGIN_URL
 export const API_SECRET = 'testsecret'
 export const MANIFEST_SIZE_RECEIPT_SECRET = 'manifest-size-receipt-testsecret'
 export const SUPABASE_ANON_KEY = env.SUPABASE_ANON_KEY ?? ''
@@ -175,12 +168,6 @@ export function getEndpointUrl(path: string): string {
   // Tests never call PostgREST: use createClient from ./sql-data-client or sqlRestRequest.
   if (path.startsWith('/rest/'))
     throw new Error(`Tests must not call PostgREST (${path}); use ./sql-data-client or ./sql-rest-request`)
-
-  if (!USE_CLOUDFLARE) {
-    // In CI, Node/Undici prefers IPv6 for localhost (::1). Supabase Edge runtime
-    // is bound to IPv4 (127.0.0.1) in the workflow, so normalize to IPv4.
-    return `${SUPABASE_BASE_URL}/functions/v1${path}`
-  }
 
   // Files endpoints (separate worker in Cloudflare)
   const filesEndpoints = ['/files', '/private/upload_link', '/private/download_link', '/private/files']

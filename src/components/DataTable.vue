@@ -12,23 +12,23 @@ import {
   watch,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconTrash from '~icons/heroicons/trash'
-import IconPrev from '~icons/ic/round-keyboard-arrow-left'
-import IconNext from '~icons/ic/round-keyboard-arrow-right'
-import IconFastBackward from '~icons/ic/round-keyboard-double-arrow-left'
-import IconFastForward from '~icons/ic/round-keyboard-double-arrow-right'
-import IconSearch from '~icons/ic/round-search'
-import plusOutline from '~icons/ion/add-outline'
-import IconSortDown from '~icons/lucide/chevron-down'
-import IconSortUp from '~icons/lucide/chevron-up'
-import IconSort from '~icons/lucide/chevrons-up-down'
-import IconDownload from '~icons/lucide/download'
-import IconFilter from '~icons/system-uicons/filtering'
-import IconReload from '~icons/tabler/reload'
 import FilterModal from '~/components/FilterModal.vue'
 import FormField from '~/components/forms/FormField.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { RenderCell } from '~/components/RenderCell'
 import { createClearedFilters } from '~/composables/useFilterModal'
+import IconSortDown from '~/icons/chevron-down.svg?component'
+import IconPrev from '~/icons/chevron-left.svg?component'
+import IconNext from '~/icons/chevron-right.svg?component'
+import IconSortUp from '~/icons/chevron-up.svg?component'
+import IconFastBackward from '~/icons/chevrons-left.svg?component'
+import IconFastForward from '~/icons/chevrons-right.svg?component'
+import IconSort from '~/icons/chevrons-up-down.svg?component'
+import IconDownload from '~/icons/download.svg?component'
+import plusOutline from '~/icons/plus.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import IconFilter from '~/icons/sliders.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 
 interface Props {
   isLoading?: boolean
@@ -557,17 +557,13 @@ const paginationClass = computed(() => props.mobileFixedPagination
   <div class="native-table-pad pb-4 overflow-x-auto md:pb-0">
     <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 overflow-visible md:flex-nowrap">
       <div class="flex h-10 shrink-0 items-center gap-2">
-        <button
-          class="d-btn d-btn-outline h-9 min-h-9 gap-2 px-3 text-sm font-medium rounded-lg"
-          type="button"
-          :aria-label="t('reload')"
-          :title="t('reload')"
+        <RefreshButton
+          size="sm"
+          hide-label-on-mobile
+          :label="t('reload')"
+          :loading="isReloading"
           @click="handleResetClick"
-        >
-          <IconReload v-if="!isReloading" class="w-4 h-4" />
-          <Spinner v-else size="w-4 h-4" />
-          <span class="hidden text-sm md:block">{{ t("reload") }}</span>
-        </button>
+        />
         <div
           v-if="exportable"
           class="d-dropdown"
@@ -635,6 +631,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
           </button>
           <span v-if="addDisabled && addTooltip" :id="addTooltipId" class="sr-only">{{ addTooltip }}</span>
         </div>
+        <slot name="toolbar-actions" />
         <div v-if="showFilterMenu" class="relative">
           <button
             ref="filterOpenButtonRef"

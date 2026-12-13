@@ -59,15 +59,54 @@ function hasIntentGatedTests() {
     || test.required_assignments !== undefined || test.enroll_new_users_after !== undefined)
 }
 
-function enrollmentsForSignup(user: AssignmentUser) {
+function enrollmentsForSignup(user: AssignmentUser, config = AB_TESTS_CONFIG) {
   const enrolled = Array.isArray(user.abtests_enrolled) ? user.abtests_enrolled.filter((name): name is string => typeof name === 'string') : []
-  for (const [name, test] of Object.entries(AB_TESTS_CONFIG)) {
+  for (const [name, test] of Object.entries(config)) {
     if (test.enroll_new_users_after !== undefined && isProspectiveUser(user.created_at, test.enroll_new_users_after)
       && (test.audience === 'all' || !user.created_via_invite) && !enrolled.includes(name)) {
       enrolled.push(name)
     }
   }
   return enrolled
+}
+
+/** Precompute signup A/B enrollments and deterministic assignments so /auth/register persists them before /onboarding/name mounts. */
+export function buildInitialSignupABTestOnboarding(
+  options: { id: string, email: string, createdAt?: Date | string },
+  config = AB_TESTS_CONFIG,
+  random = Math.random,
+  now = () => new Date(),
+) {
+  let createdAt: string
+  if (options.createdAt instanceof Date)
+    createdAt = options.createdAt.toISOString()
+  else if (typeof options.createdAt === 'string')
+    createdAt = options.createdAt
+  else
+    createdAt = now().toISOString()
+  const abtestsEnrolled = enrollmentsForSignup({
+    id: options.id,
+    created_at: createdAt,
+    created_via_invite: false,
+    abtests: {},
+  }, config)
+  const abtests = allocateABTests({
+    id: options.id,
+    created_at: createdAt,
+    created_via_invite: false,
+    abtests_enrolled: abtestsEnrolled,
+  }, config, random, now)
+  const email = normalizeEmail(options.email)
+  const abtestsBentoSync: ABTestBentoSyncState = {
+    cleanup_emails: [],
+    ...(email ? { email } : {}),
+    pending: Object.keys(abtests).length > 0,
+  }
+  return {
+    abtests,
+    abtests_enrolled: abtestsEnrolled,
+    abtests_bento_sync: abtestsBentoSync,
+  }
 }
 
 async function readAssignmentUser(

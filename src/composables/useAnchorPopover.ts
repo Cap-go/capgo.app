@@ -1,6 +1,6 @@
-import type { Ref, ShallowRef } from 'vue'
+import type { MaybeRefOrGetter, Ref, ShallowRef } from 'vue'
 import { onClickOutside, onKeyStroke } from '@vueuse/core'
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, toValue } from 'vue'
 import { OVERLAY_INSETS_CHANGE, overlayBounds } from '~/utils/overlayBounds'
 
 export interface UseAnchorPlacementOptions {
@@ -11,8 +11,8 @@ export interface UseAnchorPlacementOptions {
   active: () => boolean
   /** Fallback panel width before first layout measure. */
   defaultWidth?: number
-  /** `below`: under the anchor (flips above when it does not fit). `end`: beside its right edge. */
-  side?: 'below' | 'end'
+  /** `below`: under the anchor (flips above when it does not fit). `end`: beside its right edge. Read on every update. */
+  side?: MaybeRefOrGetter<'below' | 'end'>
   /** Horizontal alignment for `below` placement. */
   align?: 'start' | 'end'
   /** Element whose right edge `end` placement starts from (defaults to the anchor). */
@@ -30,7 +30,6 @@ export interface UseAnchorPlacementOptions {
  */
 export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
   const defaultWidth = options.defaultWidth ?? 280
-  const side = options.side ?? 'below'
   const align = options.align ?? 'start'
   const margin = options.margin ?? 12
   const gap = 8
@@ -54,26 +53,49 @@ export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
     const panelWidth = Math.min(panel?.offsetWidth || defaultWidth, viewportW - margin * 2)
     const panelHeight = Math.min(panel?.offsetHeight || 0, maxHeight)
 
+    let effectiveMaxHeight = maxHeight
+    let effectivePanelHeight = panelHeight
     let left: number
     let top: number
-    if (side === 'end') {
+    if ((toValue(options.side) ?? 'below') === 'end') {
       const sideRect = (options.sideAnchor?.() ?? anchor).getBoundingClientRect()
       left = sideRect.right + gap
       top = rect.top
     }
     else {
       left = align === 'end' ? rect.right - panelWidth : rect.left
-      top = rect.bottom + gap
-      if (panelHeight && top + panelHeight > maxBottom)
+      const spaceBelow = Math.max(0, maxBottom - (rect.bottom + gap))
+      const spaceAbove = Math.max(0, (rect.top - gap) - minTop)
+      if (!panelHeight || panelHeight <= spaceBelow) {
+        top = rect.bottom + gap
+      }
+      else if (panelHeight <= spaceAbove) {
         top = rect.top - panelHeight - gap
+      }
+      else {
+        // Neither side fits at full height: clamp to the roomier side so the
+        // panel scrolls inside itself instead of covering its own trigger.
+        const placeBelow = spaceBelow >= spaceAbove
+        const availableSpace = placeBelow ? spaceBelow : spaceAbove
+        if (availableSpace >= 180) {
+          effectiveMaxHeight = Math.min(maxHeight, availableSpace)
+          effectivePanelHeight = Math.min(panelHeight, effectiveMaxHeight)
+          top = placeBelow ? rect.bottom + gap : rect.top - effectivePanelHeight - gap
+        }
+        else {
+          top = rect.top - panelHeight - gap
+        }
+      }
     }
     left = Math.max(margin, Math.min(left, viewportW - margin - panelWidth))
-    top = Math.max(minTop, Math.min(top, maxBottom - (panelHeight || 0)))
+    top = Math.max(minTop, Math.min(top, maxBottom - (effectivePanelHeight || 0)))
+    if (panel)
+      panel.style.maxHeight = `${Math.round(effectiveMaxHeight)}px`
 
     style.value = {
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
-      maxHeight: `${Math.round(maxHeight)}px`,
+      maxHeight: `${Math.round(effectiveMaxHeight)}px`,
     }
   }
 

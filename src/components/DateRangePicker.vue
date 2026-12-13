@@ -4,9 +4,9 @@ import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { onClickOutside, onKeyStroke, useMutationObserver } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import CalendarDaysIcon from '~icons/heroicons/calendar-days'
-import ChevronDownIcon from '~icons/heroicons/chevron-down'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import CalendarDaysIcon from '~/icons/calendar.svg?component'
+import ChevronDownIcon from '~/icons/chevron-down.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import {
   clampDateRange,
@@ -676,7 +676,7 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   font-size: 0.7rem;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
   color: var(--drp-cal-header) !important;
 }
 

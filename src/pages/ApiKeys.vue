@@ -7,20 +7,22 @@ import dayjs from 'dayjs'
 import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconArrowPath from '~icons/heroicons/arrow-path'
-import IconCalendar from '~icons/heroicons/calendar'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconCommandLine from '~icons/heroicons/command-line'
-import IconLockClosed from '~icons/heroicons/lock-closed'
-import IconPencil from '~icons/heroicons/pencil'
-import IconShield from '~icons/heroicons/shield-check'
-import IconTrash from '~icons/heroicons/trash'
-import IconXMark from '~icons/heroicons/x-mark'
 import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
+import IconCalendar from '~/icons/calendar.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconLockClosed from '~/icons/lock.svg?component'
+import IconPencil from '~/icons/pencil.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconArrowPath from '~/icons/refresh.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconCommandLine from '~/icons/terminal.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconXMark from '~/icons/x.svg?component'
 import {
   clearApiKeyScopeFilters,
   confirmApiKeyDeletion,
@@ -1765,7 +1767,7 @@ getKeys()
 <template>
   <div>
     <div class="h-full pb-4 overflow-hidden">
-      <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <div class="flex flex-col">
           <SectionIntro section="apikeys" />
           <section
@@ -1816,7 +1818,6 @@ getKeys()
 
           <div
             class="flex flex-col overflow-hidden overflow-y-auto bg-white md:rounded-xl md:border md:shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60"
-            :class="{ 'md:mt-5': !showCliLoginGuidance }"
           >
             <DataTable
               v-model:current-page="currentPage"
@@ -2007,9 +2008,7 @@ getKeys()
                   <span class="flex-1 truncate" :class="selectedOrgsForCreation.length ? 'text-slate-800 dark:text-white' : 'text-slate-500'">
                     {{ selectedOrgNamesForCreation || t('select-organization') }}
                   </span>
-                  <svg class="w-4 h-4 text-slate-500 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
-                  </svg>
+                  <IconChevronDown class="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
                 </button>
                 <div v-if="showOrgDropdown" class="fixed inset-0 z-10" @click="showOrgDropdown = false" />
                 <div
@@ -2116,9 +2115,7 @@ getKeys()
                     type="button"
                     @click="showAppDropdown = !showAppDropdown"
                   >
-                    <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                      <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
-                    </svg>
+                    <IconPlus class="w-4 h-4" />
                     {{ t('add-app') }}
                   </button>
                   <div v-if="showAppDropdown" class="fixed inset-0 z-10" @click="showAppDropdown = false" />

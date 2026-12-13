@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { env } from 'node:process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   APIKEY_TEST_ORG_SUPER_ADMIN,
@@ -11,9 +10,6 @@ import {
 
 // TUS protocol constants
 const TUS_VERSION = '1.0.0'
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
-const cloudflareIt = USE_CLOUDFLARE ? it.concurrent : it.skip
-const localIt = USE_CLOUDFLARE ? it.skip : it.concurrent
 
 /**
  * Helper to create a TUS upload via the Capgo API (goes through middleware)
@@ -301,7 +297,7 @@ describe('tus upload protocol tests', () => {
   })
 
   describe('error handling', () => {
-    cloudflareIt('should accept upload filenames containing literal percent signs without returning malformed URLs', async () => {
+    it.concurrent('should accept upload filenames containing literal percent signs without returning malformed URLs', async () => {
       const { response, uploadUrl } = await createTusUploadViaApi(
         APPNAME,
         `test-percent-${Date.now()}-100%.zip`,
@@ -313,7 +309,7 @@ describe('tus upload protocol tests', () => {
       expect(uploadUrl).not.toMatch(/%(?![0-9A-Fa-f]{2})/)
     })
 
-    cloudflareIt('should accept upload filenames containing percent-like sequences without returning malformed URLs', async () => {
+    it.concurrent('should accept upload filenames containing percent-like sequences without returning malformed URLs', async () => {
       const { response, uploadUrl } = await createTusUploadViaApi(
         APPNAME,
         `test-percent-${Date.now()}-%zz.zip`,
@@ -325,7 +321,7 @@ describe('tus upload protocol tests', () => {
       expect(uploadUrl).not.toMatch(/%(?![0-9A-Fa-f]{2})/)
     })
 
-    cloudflareIt('should reject read paths containing malformed percent encoding with a client error body', async () => {
+    it.concurrent('should reject read paths containing malformed percent encoding with a client error body', async () => {
       const response = await fetch(getEndpointUrl(`/files/read/attachments/orgs/${ORG_ID}/apps/${APPNAME}/test-%zz.zip`))
 
       expect(response.status).toBe(400)
@@ -333,18 +329,12 @@ describe('tus upload protocol tests', () => {
       expect(body.error).toBe('invalid_file_path_encoding')
     })
 
-    cloudflareIt('should reject malformed read paths before an embedded attachment route prefix', async () => {
+    it.concurrent('should reject malformed read paths before an embedded attachment route prefix', async () => {
       const response = await fetch(getEndpointUrl(`/files/read/attachments/orgs/${ORG_ID}/apps/${APPNAME}/test-%zz/files/upload/attachments/ok.zip`))
 
       expect(response.status).toBe(400)
       const body = await response.json() as { error?: string }
       expect(body.error).toBe('invalid_file_path_encoding')
-    })
-
-    localIt('should reject read paths containing malformed percent encoding without a server error', async () => {
-      const response = await fetch(getEndpointUrl(`/files/read/attachments/orgs/${ORG_ID}/apps/${APPNAME}/test-%zz.zip`))
-
-      expect(response.status).toBe(400)
     })
 
     it('should reject upload without Upload-Length header', async () => {

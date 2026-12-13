@@ -33,7 +33,7 @@ export function getContinentSB(c: Context): RegionsAWS | undefined {
 }
 
 export function getClientDbRegionSB(c: Context): DbRegionSB {
-  // 1. Supabase Edge Functions provide region in ENV VAR SB_REGION (e.g., eu-west-3, us-east-1, ap-southeast-1)
+  // 1. Outside workerd (Node unit tests) SB_REGION (e.g. eu-west-3) selects the region.
   // 2. Cloudflare Workers: we use the name of the worker to ensure there is no weird placement (primary deployment, 99% of traffic)
   // IMPORTANT: prefer Cloudflare worker identity (ENV_NAME) when present.
   // We have seen SB_REGION accidentally set in Cloudflare environments (e.g. to a non-AWS string like "asia-east2"),
