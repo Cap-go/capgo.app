@@ -329,7 +329,9 @@ export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgent
     const secret = getEnv(c, 'ALERT_AGENT_WEBHOOK_SECRET').trim()
     if (secret) {
       headers['X-Capgo-Alert-Signature'] = await signAlertPayload(serialized, secret)
-      headers.Authorization = `Bearer ${secret}`
+      // Bearer is the webhook secret. Send it only on HTTPS. HTTP still gets the signature.
+      if (new URL(agentWebhookUrl).protocol === 'https:')
+        headers.Authorization = `Bearer ${secret}`
     }
 
     const response = await fetch(agentWebhookUrl, {
