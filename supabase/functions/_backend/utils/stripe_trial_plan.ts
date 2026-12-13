@@ -61,7 +61,7 @@ export function parseTrialPlanInterval(value: unknown): TrialPlanInterval | unde
 }
 
 // Internal proof context only. Never serialize activation metadata into billing responses.
-export const cardActivation = Symbol('cardActivation')
+const cardActivation = Symbol('cardActivation')
 
 export interface TrialPlanSummary {
   [cardActivation]?: boolean
@@ -143,6 +143,10 @@ async function readTrialEligibility(c: Context, ctx: Pick<InAppBillingContext, '
   return { row, eligible: await resolveCardTrialEligibility(c, row) }
 }
 
+export function hasActiveCardTrial(plan: TrialPlanSummary | null) {
+  return plan?.[cardActivation] === true && Date.parse(plan.startsAt) > Date.now()
+}
+
 export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBillingContext, 'customerId'> | null, orgId: string, plan?: TrialPlanSummary | null): Promise<boolean> {
   const { row, eligible } = await readTrialEligibility(c, ctx, orgId)
   // A pending Stripe schedule alone does not prove access was granted. The
@@ -150,7 +154,7 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBill
   // Ordinary schedules can still have the previous date while an extension syncs.
   if (plan?.[cardActivation]) {
     const trialAt = row.trial_at
-    const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt)
+    const end = getTrialPlanStartDate(trialAt instanceof Date ? trialAt.toISOString() : trialAt, 0)
     if (eligible || end?.getTime() !== Date.parse(plan.startsAt))
       throw simpleError('trial_activation_pending', 'Trial activation is still being verified. Try again later.')
     return false
@@ -390,10 +394,9 @@ async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.Subscr
   const invoices = await stripe.invoices.list({ subscription: id, limit: 100 }, billingRequestOptions)
   if (invoices.has_more)
     throw new Error('Orphan invoice history requires reconciliation')
-  for (const invoice of invoices.data) {
-    if (invoice.billing_reason === 'subscription_create')
-      await reverseOrphanInvoice(stripe, invoice)
-  }
+  // The subscription never granted access. A long outage can span renewals.
+  for (const invoice of invoices.data)
+    await reverseOrphanInvoice(stripe, invoice)
 }
 
 export async function findPendingTrialPlanSchedule(stripe: Stripe, customerId: string) {

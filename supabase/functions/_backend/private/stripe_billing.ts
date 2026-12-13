@@ -39,7 +39,7 @@ import { addBillingTaxId, getBillingProfile, removeBillingTaxId, updateBillingDe
 import { getBillingDiscounts } from '../utils/stripe_billing_discounts.ts'
 import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
 import { TRIAL_CARD_DAYS } from '../utils/direct_offer.ts'
-import { cancelTrialPlan, cardActivation, getTrialPlanSummary, isOrgRequiringCardForTrial, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow, startTrialWithCard } from '../utils/stripe_trial_plan.ts'
+import { cancelTrialPlan, getTrialPlanSummary, hasActiveCardTrial, isOrgRequiringCardForTrial, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow, startTrialWithCard } from '../utils/stripe_trial_plan.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
 // In-app billing: replaces the Stripe billing portal and hosted invoice page.
@@ -218,7 +218,7 @@ app.post('/trial-plan', middlewareAuth, async (c) => {
     plan,
     plans,
     requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!, plan),
-    cardTrialActive: plan?.[cardActivation] === true,
+    cardTrialActive: hasActiveCardTrial(plan),
     trialDays: TRIAL_CARD_DAYS,
   })
 })

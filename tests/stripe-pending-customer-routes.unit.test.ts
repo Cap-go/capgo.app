@@ -76,6 +76,7 @@ vi.mock('../supabase/functions/_backend/utils/affonso.ts', () => ({ scheduleAffo
 vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
   parseTrialPlanInterval: vi.fn(),
   startTrialPlanNow: mocks.startTrialPlanNow,
+  hasActiveCardTrial: vi.fn(() => false),
   isOrgRequiringCardForTrial: vi.fn(async () => true),
   getTrialPlanSummary: mocks.getTrialPlanSummary,
 }))

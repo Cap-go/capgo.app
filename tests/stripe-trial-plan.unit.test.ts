@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   cancelDuplicateTrialPlanSchedules,
   cancelTrialPlan,
+  hasActiveCardTrial,
   isOrgRequiringCardForTrial,
   isTrialPlanFirstInvoiceUnpaid,
   releaseTrialPlanSchedule,
@@ -1079,6 +1080,13 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('unchanged')
     expect(cancel).not.toHaveBeenCalled()
     expect(cleaned).toHaveBeenCalledOnce()
+    stripe.prices = { retrieve: async () => ({ product: 'prod_solo', currency: 'eur', unit_amount: 1400 }) } as unknown as Stripe['prices']
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{}] : [{ created_at: new Date(fixedNow).toISOString(), trial_at: newTrialAt }]
+    const plan = await getTrialPlanSummary(context, ctx)
+    expect(plan?.scheduled).toBe(true)
+    await expect(isOrgRequiringCardForTrial(context, ctx, 'org_1', plan)).resolves.toBe(false)
+    expect(hasActiveCardTrial(plan)).toBe(false)
   })
 
   it('cancels the pending schedule when stripe_info.trial_at is missing or past', async () => {
@@ -1124,6 +1132,27 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(pay).not.toHaveBeenCalled()
     adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{}] : []
     await expect(handle()).resolves.toBeNull()
+  })
+
+  it('reverses initial and renewal charges on a released orphan subscription', async () => {
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const { stripe } = fakeStripe([{ id: 'sched_1', metadata, status: 'released', released_subscription: 'sub_1' }])
+    const create = vi.fn(async () => ({ status: 'succeeded' }))
+    const invoices = ['subscription_create', 'subscription_cycle'].map((reason, index) => ({
+      id: `in_${index}`, status: 'paid', billing_reason: reason, currency: 'eur', amount_paid: 1400,
+    }))
+    adminRows.override = sql => sql.includes('SELECT r.activation') ? [{ activation: null, attempt_id: 'lost' }] : []
+    Object.assign(stripe, {
+      subscriptions: { retrieve: async () => ({ metadata, status: 'canceled' }) },
+      invoices: { list: async () => ({ data: invoices }) },
+      invoicePayments: { list: async ({ invoice }: { invoice: string }) => ({ data: [{ amount_paid: 1400, payment: { payment_intent: `pi_${invoice}` } }] }) },
+      paymentIntents: { retrieve: async (id: string) => ({ latest_charge: { id: `ch_${id}`, amount: 1400, currency: 'eur' } }) },
+      refunds: { create },
+    })
+    expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
+    expect(create).toHaveBeenCalledTimes(2)
+    for (const invoice of invoices)
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: `ch_pi_${invoice.id}` }), expect.anything())
   })
 
   it('retains recovery after a lost refund response and verifies the paid orphan charge on retry', async () => {
