@@ -125,6 +125,7 @@ interface AutoRefreshAttempt {
   retryAt: number
 }
 let autoRefresh: AutoRefreshAttempt | undefined
+let refreshScopeGeneration = 0
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
 let refreshPollStartedAt = 0
 let refreshClockTimer: ReturnType<typeof setInterval> | null = null
@@ -350,7 +351,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
   if (!hasRefreshableScope.value || props.forceDemo || isRefreshPolling.value)
     return false
 
-  const scopeKey = currentScopeKey.value
+  const generation = refreshScopeGeneration
   const appId = props.appId
   const targetId = appId || effectiveOrganization.value?.gid
   if (!targetId)
@@ -360,7 +361,7 @@ async function queueScopeRefresh(auto?: AutoRefreshAttempt): Promise<boolean> {
     const result = appId
       ? await requestAppChartRefresh(appId)
       : await requestOrgChartRefresh(targetId)
-    if (disposed || scopeKey !== currentScopeKey.value)
+    if (disposed || generation !== refreshScopeGeneration)
       return false
 
     if (appId) {
@@ -882,12 +883,12 @@ watch(() => [
   })
 }, { immediate: true })
 
-watch(currentScopeKey, (_newKey, oldKey) => {
-  if (oldKey && oldKey !== _newKey) {
-    autoRefresh = undefined
-  }
+watch(currentScopeKey, () => {
+  // Returning to the same scope must not revive requests from the previous visit.
+  refreshScopeGeneration++
+  autoRefresh = undefined
   stopRefreshPolling()
-})
+}, { flush: 'sync' })
 
 watch(isCurrentScopeStale, (isStale) => {
   if (!isStale) {

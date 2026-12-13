@@ -133,7 +133,7 @@ describe('independent global usage loading', () => {
     }
   })
 
-  it('ignores a pending refresh response after switching organizations', async () => {
+  it.each([false, true])('ignores a pending refresh after switching organizations (switch back: %s)', async (switchBack) => {
     let finish!: (result: { requested_at: string }) => void
     mocks.refresh.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
       .mockResolvedValue({ requested_at: null })
@@ -146,6 +146,12 @@ describe('independent global usage loading', () => {
     organization.gid = 'org-second'
     await flush()
     expect(mocks.refresh).toHaveBeenLastCalledWith('org-second')
+
+    if (switchBack) {
+      organization.gid = 'org-first'
+      await flush()
+      expect(mocks.refresh).toHaveBeenLastCalledWith('org-first')
+    }
 
     finish({ requested_at: new Date().toISOString() })
     await flush()
