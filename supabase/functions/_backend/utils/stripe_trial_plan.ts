@@ -1,5 +1,5 @@
 import { currentAttachedCard, isCurrentCard } from './card_expiry.ts'
-import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
+import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { InAppBillingContext } from './stripe_in_app.ts'
@@ -1202,6 +1202,12 @@ export async function startTrialWithCard(
     }
 
     await assertHeld()
+    // A hosted subscription checkout can complete without either advisory
+    // lock. Close it and check Stripe again before reserving this trial.
+    await expireBillingCheckouts(ctx.stripe, ctx.customerId, assertHeld, 'subscription')
+    if (await findLiveSubscription(ctx.stripe, ctx.customerId))
+      throw simpleError('trial_plan_already_subscribed', 'This organization already has a subscription')
+    await assertHeld()
     // Persist recovery before Stripe can accept a schedule, even if its response is lost.
     // The consumer takes this same lock, then cancels on an expired trial or syncs a committed one.
     // Do not start a second create while the first might still arrive at Stripe.
@@ -1459,12 +1465,13 @@ interface StartNowQuote {
 
 // Billing displays the pending phase, which can have a different currency or
 // regional price from a fresh quote. Read it again under both billing locks.
-async function startNowPrice(c: Context, ctx: InAppBillingContext, state: TrialState, explicitProduct: boolean, quote?: StartNowQuote) {
+async function startNowPrice(c: Context, ctx: InAppBillingContext, state: TrialState, quote?: StartNowQuote) {
   const billing = await getCustomerBilling(ctx.stripe, ctx.customerId)
   const schedule = await confirmedSchedule(c, ctx)
   const scheduled = schedule ? await pendingSchedulePrice(ctx, schedule) : null
-  // Legacy clients can explicitly switch plans without submitting a quote.
-  const override = !quote && explicitProduct && scheduled && !matchesTrialPlan(scheduled, state)
+  // Unquoted legacy requests use the resolved selection, including the
+  // monthly default when the caller supplied only an organization ID.
+  const override = !quote && scheduled && !matchesTrialPlan(scheduled, state)
   const price = schedule && !override ? scheduled : await priceInCurrency(ctx, state.priceId, state.currency)
   if (!price || (schedule && !matchesTrialPlan(price, state)))
     throw simpleError('trial_plan_unavailable', 'Review the latest trial plan before starting it')
@@ -1509,7 +1516,7 @@ export async function startTrialPlanNow(
     throw simpleError('missing_payment_method', 'Add a card before starting the plan')
 
   const { subscription, reused } = await withTrialPlanLock(c, ctx.customerId, async () => withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const confirmed = await startNowPrice(c, ctx, state, !!productId, quote)
+    const confirmed = await startNowPrice(c, ctx, state, quote)
     state.priceId = confirmed.id
     state.currency = confirmed.currency
     await assertHeld()

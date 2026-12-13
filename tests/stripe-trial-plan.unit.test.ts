@@ -1474,6 +1474,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     }))
     const listSubscriptions = vi.fn(async () => ({ data: [] }))
     const stripe = {
+      checkout: { sessions: { list: vi.fn(async () => ({ data: [] })), expire: vi.fn() } },
       customers: { retrieve: retrieveCustomer, update: vi.fn(async () => ({})) },
       paymentMethods: { list: listPaymentMethods },
       prices: { retrieve: retrievePrice },
@@ -1611,6 +1612,28 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     expect(stripe.customers.update).not.toHaveBeenCalled()
     expect(queries).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'))
     expect(queries).not.toHaveBeenCalledWith(expect.stringMatching(/INSERT|UPDATE|DELETE/i))
+  })
+
+  it('closes subscription checkouts only and refuses activation if a checkout won before its webhook', async () => {
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    vi.mocked(stripe.checkout.sessions.list).mockResolvedValue({ data: [
+      { id: 'cs_plan', mode: 'subscription' }, { id: 'cs_credit', mode: 'payment' },
+    ] } as any)
+    vi.mocked(stripe.checkout.sessions.expire).mockImplementation(async () => {
+      vi.mocked(stripe.subscriptions.list).mockResolvedValue({ data: [{ status: 'active' }] } as any)
+      return {} as any
+    })
+    adminRows.override = (sql) => {
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      return []
+    }
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('already has a subscription')
+    expect(stripe.checkout.sessions.expire).toHaveBeenCalledExactlyOnceWith('cs_plan', {}, expect.anything())
+    expect(createSchedule).not.toHaveBeenCalled()
   })
 
   it('leaves the reservation uncommitted if the billing lock drops during schedule creation', async () => {

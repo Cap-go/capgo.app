@@ -148,3 +148,17 @@ it('allows an explicit legacy Start Now switch without a quote and cancels the o
   }), expect.anything())
   expect(stripe.subscriptionSchedules.cancel).toHaveBeenCalledTimes(1)
 })
+
+it('preserves monthly billing for a legacy org-only Start Now with an annual renewal', async () => {
+  pendingEuroPlan()
+  stripe.prices.retrieve.mockImplementation(async (id: string) => ({
+    id, product: 'prod_solo', recurring: { interval: id === 'price_scheduled' ? 'year' : 'month' },
+    currency: 'usd', unit_amount: 1400, currency_options: { eur: { unit_amount: 12000 } },
+  }))
+  stripe.subscriptions.create.mockResolvedValue({ id: 'sub_month', created: 1800000000, currency: 'usd' })
+  await startTrialPlanNow(c, ctx, 'org_example')
+  expect(stripe.subscriptions.create).toHaveBeenCalledWith(expect.objectContaining({
+    currency: 'usd', items: [{ price: 'price_full', quantity: 1 }],
+  }), expect.anything())
+  expect(stripe.subscriptionSchedules.cancel).toHaveBeenCalledTimes(1)
+})
