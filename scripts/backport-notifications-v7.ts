@@ -11,9 +11,10 @@ import { execFileSync } from 'node:child_process'
 import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
+import { matchesComponent } from './release-scope.ts'
 
 const PACKAGE = 'packages/capacitor-notifications'
-const SHARED_PATHS = ['README.md', 'tsconfig.json', 'src', 'ios/Sources', 'android/src', 'android/consumer-rules.pro']
+const SHARED_PATHS = ['tsconfig.json', 'src', 'ios/Sources', 'android/src', 'android/consumer-rules.pro']
 
 interface Manifest {
   version: string
@@ -58,9 +59,12 @@ export function backport(mainDir: string, v7Dir: string): string | null {
 
   // Keep the current version first: a version bump alone is not a reason to release.
   write(v7Dir, toV7Manifest(main, v7, v7.version))
-  if (!execFileSync('git', ['status', '--porcelain', '--', PACKAGE], { cwd: v7Dir, encoding: 'utf8' }).trim())
+  const status = execFileSync('git', ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', PACKAGE], { cwd: v7Dir, encoding: 'utf8' })
+  const paths = status.split('\0').map(entry => entry.slice(3))
+  if (!matchesComponent('notifications', paths))
     return null
 
+  cpSync(join(mainDir, PACKAGE, 'README.md'), join(v7Dir, PACKAGE, 'README.md'))
   const version = nextV7Version(main.version, v7.version)
   write(v7Dir, toV7Manifest(main, v7, version))
   return version
