@@ -1,8 +1,12 @@
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import * as pluginPgErrors from '../supabase/functions/_backend/plugin_runtime/utils/pg_errors.ts'
 import {
   drizzleErrorFingerprintSegment,
   isDatabaseOriginError,
+  isFreshPgClientRetryError,
   isReadOnlyPgConnectionRetryError,
   isTransientDatabaseError,
   isTransientPgError,
@@ -160,6 +164,49 @@ describe('pg_errors', () => {
       expect(errors.isTransientPgError(error)).toBe(false)
       expect(errors.isTransientDatabaseError(error)).toBe(false)
       expect(errors.isReadOnlyPgConnectionRetryError(error)).toBe(false)
+    }
+  })
+
+  it('records raw Client.query closed-connection errors as database-origin retryable in both copies', async () => {
+    const server = createServer((socket) => {
+      socket.once('data', () => {
+        // AuthenticationOk + ReadyForQuery, then close the socket before the next query.
+        socket.write(Buffer.from('5200000008000000005a0000000549', 'hex'))
+        setTimeout(() => socket.destroy(), 10)
+      })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string')
+      throw new Error('Expected TCP listener')
+    const client = new Client({ connectionString: `postgres://fixture@127.0.0.1:${address.port}/db?ssl=0` })
+    try {
+      await client.connect()
+      await new Promise(resolve => setTimeout(resolve, 40))
+      const failure = await client.query('SELECT 1').catch(error => error)
+      expect(failure).toBeInstanceOf(Error)
+      for (const errors of [{ isDatabaseOriginError, isReadOnlyPgConnectionRetryError, isFreshPgClientRetryError }, pluginPgErrors]) {
+        expect(errors.isDatabaseOriginError(failure)).toBe(true)
+        expect(errors.isReadOnlyPgConnectionRetryError(failure)).toBe(true)
+        expect(errors.isFreshPgClientRetryError(failure)).toBe(true)
+      }
+    }
+    finally {
+      await client.end().catch(() => {})
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it.each([
+    ['checked-out pool acquire timeout', new Error('@drizzle/postgres: pool acquire timed out after 5000ms — all 10 connection(s) are checked out.')],
+    ['recovery pool acquire timeout', new Error('pool acquire timed out after 5000ms waiting for the database to recover')],
+  ])('classifies %s as transient database error and fresh-client retryable in both copies', (_name, error) => {
+    for (const errors of [{ isDatabaseOriginError, isTransientPgError, isTransientDatabaseError, isFreshPgClientRetryError }, pluginPgErrors]) {
+      expect(errors.isDatabaseOriginError(error)).toBe(true)
+      expect(errors.isTransientPgError(error)).toBe(true)
+      expect(errors.isTransientDatabaseError(error)).toBe(true)
+      expect(errors.isFreshPgClientRetryError(error)).toBe(true)
     }
   })
 })

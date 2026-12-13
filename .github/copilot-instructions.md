@@ -37,8 +37,8 @@ Use `cloudflare_workers/{api,plugin,files}/index.ts` to see routing. All routes 
 ### Database Layer: Postgres
 
 Primary data stays in Postgres via Supabase, with read paths using region replicas and Cloudflare bindings.
-- **functions**: `pg.ts` - `getPgClient()`, `getDrizzleClient()` using `postgres` package
-- Schema defined in `utils/postgress_schema.ts` with Drizzle ORM
+- **functions**: `pg.ts` - `getPgClient()`, `getPgExecutor()` using Drizzle's standalone PostgreSQL driver (`plugin_runtime/utils/pg_driver.ts`, `pg_sql.ts`, `pg_executor.ts`)
+- Raw PostgreSQL queries are checked against the migrated schema with Reylo (`bun run db:check-queries`, generated row types in `reylo.generated.ts`; see `docs/reylo.md`)
 
 **Never edit committed migrations** in `supabase/migrations/`. Create new migrations with `supabase migration new <feature_slug>`.
 

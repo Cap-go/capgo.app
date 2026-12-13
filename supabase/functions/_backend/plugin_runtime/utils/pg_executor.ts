@@ -1,15 +1,10 @@
 import type { Client, PoolClient, QueryResult, QueryResultRow } from './pg_driver.ts'
-import { Pool } from './pg_driver.ts'
+import { isQueryFailure, Pool, recordQueryFailure } from './pg_driver.ts'
 import type { SQL } from './pg_sql.ts'
 import { compileSql } from './pg_sql.ts'
 import { getPgAccessMode, inheritPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } from './pg_transaction_mode.ts'
 
-// Preserve driver error identity and SQLSTATE, including for failures
-// without protocol metadata such as a client-side statement timeout.
-const queryFailures = new WeakSet<object>()
-export function isQueryFailure(error: object) {
-  return queryFailures.has(error)
-}
+export { isQueryFailure }
 
 interface Logger {
   logQuery: (text: string, params: unknown[]) => void
@@ -57,8 +52,7 @@ export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
         return await client.query<R>(sql, params)
       }
       catch (error) {
-        if (error && typeof error === 'object')
-          queryFailures.add(error)
+        recordQueryFailure(error)
         throw error
       }
     },

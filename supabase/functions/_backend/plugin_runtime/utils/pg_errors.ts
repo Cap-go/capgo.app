@@ -35,6 +35,7 @@ const PG_BACKEND_UNAVAILABLE_RE = /remaining connection slots are reserved|the d
 const TRANSIENT_ERROR_MESSAGE_PATTERNS = [
   /connection (?:terminated|ended|closed|refused|reset)/i,
   /timeout exceeded when trying to connect/i,
+  /pool acquire timed out/i,
   /connect(?:ion)? timed? ?out/i,
   /canceling statement due to (?:(?:statement|lock) timeout|conflict with recovery)/i,
   /network[ _]?error/i,
@@ -51,7 +52,7 @@ function isTransientErrorMessage(message: string): boolean {
 
 const DRIZZLE_ERROR_NAMES = new Set(['DrizzleError', 'DrizzleQueryError', 'TransactionRollbackError'])
 
-const DATABASE_MESSAGE_RE = /Failed query:|(?:FROM|INTO|UPDATE|SELECT|INSERT|DELETE)\s+(?:[\w"$]+\.)?[\w"$]+|relation\s+"[^"]+"\s+does not exist|Connection terminated unexpectedly|timeout exceeded when trying to connect|too many clients already|canceling statement due to/i
+const DATABASE_MESSAGE_RE = /Failed query:|(?:FROM|INTO|UPDATE|SELECT|INSERT|DELETE)\s+(?:[\w"$]+\.)?[\w"$]+|relation\s+"[^"]+"\s+does not exist|Connection terminated unexpectedly|timeout exceeded when trying to connect|pool acquire timed out|too many clients already|canceling statement due to/i
 
 const PG_CONNECTION_MESSAGE_PATTERNS = [
   /postgres(?:ql)?(?:[.:@/\s]|$|-)|hyperdrive|pgbouncer|encountered a connection error|not queryable/i,

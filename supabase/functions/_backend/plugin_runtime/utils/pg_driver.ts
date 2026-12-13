@@ -188,6 +188,17 @@ function setupStatements(text: string) {
   return parts
 }
 
+// Track driver-origin errors so bare transport messages like "connection is closed"
+// are classified as database errors without matching unrelated transports.
+const queryFailures = new WeakSet<object>()
+export function recordQueryFailure(error: unknown) {
+  if (error && typeof error === 'object')
+    queryFailures.add(error)
+}
+export function isQueryFailure(error: object) {
+  return queryFailures.has(error)
+}
+
 export class Client extends EventEmitter {
   protected connection?: Connection
   private readonly config: ClientConfig
@@ -208,7 +219,14 @@ export class Client extends EventEmitter {
     const settings = postgresConnectionSettings(this.config)
     // The workerd and Deno entry points replace custom transports.
     const open = settings.transport ? connectWithTransport : connect
-    const connection = await open(settings)
+    let connection: Connection
+    try {
+      connection = await open(settings)
+    }
+    catch (error) {
+      recordQueryFailure(error)
+      throw error
+    }
     if (this.ended)
       return connection.end()
     this.connection = connection
@@ -224,8 +242,11 @@ export class Client extends EventEmitter {
 
   async query<R = any>(text: string, values: readonly unknown[] = []): Promise<QueryResult<R>> {
     const connection = this.connection
-    if (!connection || this.ended)
-      throw new Error('PostgreSQL connection is not active')
+    if (!connection || this.ended) {
+      const error = new Error('PostgreSQL connection is not active')
+      recordQueryFailure(error)
+      throw error
+    }
     this.pending++
     try {
       if (!values.length && (text.startsWith('BEGIN ') || text.startsWith(consoleSetupPrefix)) && text.includes(';')) {
@@ -239,6 +260,7 @@ export class Client extends EventEmitter {
       return await connection.query(text, values, { mode: 'object' }) as QueryResult<R>
     }
     catch (error) {
+      recordQueryFailure(error)
       if (connection.state === 'closed' && this.listenerCount('error'))
         this.emit('error', error)
       throw error
@@ -285,7 +307,14 @@ export class Pool extends EventEmitter {
   }
 
   async connect() {
-    const connection = await this.pool.acquire()
+    let connection: Connection
+    try {
+      connection = await this.pool.acquire()
+    }
+    catch (error) {
+      recordQueryFailure(error)
+      throw error
+    }
     if (this.lifetime && !this.expiry.has(connection))
       this.expiry.set(connection, Date.now() + this.lifetime)
     const client = new PoolClient({}, connection)
