@@ -1371,7 +1371,9 @@ async function editPhoto() {
 
           if (appRef.value) {
             const refreshIcon = () => createSignedImageUrl(iconPath, { forceRefresh: true }).catch(() => '')
-            const signedIconUrl = await refreshIcon() || await refreshIcon()
+            let signedIconUrl = await refreshIcon()
+            if (!signedIconUrl)
+              signedIconUrl = await refreshIcon()
             if (signedIconUrl)
               appRef.value.icon_url = signedIconUrl
             isAppIconLoading.value = false
