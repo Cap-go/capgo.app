@@ -11,6 +11,9 @@ const READ_CHUNK_BYTES = 1024 * 1024
 /** package.json fields that cannot change the native code of a plugin. */
 const IGNORED_PACKAGE_FIELDS = new Set(['version', 'scripts', 'devDependencies', 'gitHead', 'readme', 'readmeFilename'])
 
+/** Root entries that are never native. package.json is hashed on its own. */
+const IGNORED_ROOT_ENTRIES = new Set(['package.json', 'README.md', 'CHANGELOG.md', '.git', '.DS_Store'])
+
 /** Web code in the root `dist` and `src` folders: it ships in the web bundle. */
 const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
 
@@ -18,6 +21,8 @@ const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
 const BUILD_FILE_REGEX = /(?:(?:^|\/)Package(?:@swift-[\w.]+)?\.swift|\.(?:podspec|podspec\.json|gradle|kts|cmake|txt|rb|sh|mk|pbxproj|xcconfig|properties))$/
 /** Any mention of a web folder, however the path is built. Android's own source sets (`src/main`) are native. */
 const WEB_FOLDER_REGEX = /\bdist\b|\.\.\/src\b|\bsrc\b(?!\/(?:main|debug|release|test|androidTest)\b)/
+/** Any mention of the ignored docs, or a pattern that takes every file of the package. */
+const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\*)?["'`]/i
 /** Podspec fields that describe the pod without changing what it contains. */
 const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=.*$/gm
 
@@ -32,8 +37,7 @@ function listFiles(root: string, relativeDir = ''): string[] {
     .flatMap((entry) => {
       if (entry.name === 'node_modules')
         return []
-      // Docs and tool files only at the root: in a native folder they can be app resources.
-      if (!relativeDir && (entry.name.startsWith('.') || entry.name === 'package.json' || /\.mdx?$/i.test(entry.name)))
+      if (!relativeDir && IGNORED_ROOT_ENTRIES.has(entry.name))
         return []
       const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
       if (entry.isDirectory())
@@ -108,7 +112,7 @@ export function calculateNativeFingerprint(packageDir: string): string | undefin
       const path = join(packageDir, file)
       if (BUILD_FILE_REGEX.test(file)) {
         const content = readFileSync(path, 'utf-8')
-        if (WEB_FOLDER_REGEX.test(content))
+        if (WEB_FOLDER_REGEX.test(content) || IGNORED_DOC_REGEX.test(content))
           return undefined
         dependsOnVersion ||= usesPackageVersion(file, content)
       }
