@@ -986,6 +986,22 @@ describe('organization store eviction and fallback selection', () => {
       })
       expect(store.getAppByAppId('com.acme.newapp')?.name).toBe('New App')
 
+      // Refreshed onboarding fields while the catalog request is in flight must survive the merge.
+      mockIn.mockResolvedValueOnce({
+        data: [{
+          app_id: 'com.acme.newapp',
+          need_onboarding: false,
+          onboarding: { completed: true },
+        }],
+        error: null,
+      })
+      await store.refreshAppsOnboarding('org-fresh-1')
+      expect(store.getAppByAppId('com.acme.newapp')?.need_onboarding).toBe(false)
+
+      // An unrelated external app_count increase on the live org must not be certified by the older snapshot.
+      const liveOrg = store.getAllOrgs().get('org-fresh-1')!
+      store.getAllOrgs().set('org-fresh-1', { ...liveOrg, app_count: 3 })
+
       // Stale catalog response arrives containing an older app without the newly created one.
       resolveCatalog({
         data: [{
@@ -1002,8 +1018,12 @@ describe('organization store eviction and fallback selection', () => {
 
       expect(store.getAppByAppId('com.acme.older')?.name).toBe('Older App')
       expect(store.getAppByAppId('com.acme.newapp')?.name).toBe('New App')
+      expect(store.getAppByAppId('com.acme.newapp')?.need_onboarding).toBe(false)
+      expect(store.getAppByAppId('com.acme.newapp')?.onboarding).toEqual({ completed: true })
       expect(store.getOrgByAppId('com.acme.newapp')?.gid).toBe('org-fresh-1')
       expect(store.getAppsByOrgId('org-fresh-1').map(a => a.app_id)).toEqual(['com.acme.newapp', 'com.acme.older'])
+      // Catalog recorded 1 (request-time) + 1 (locally merged) = 2, so live app_count 3 invalidates cache freshness.
+      expect(store.getFreshOrgApps('org-fresh-1')).toBeUndefined()
     }
     finally {
       store.$dispose()

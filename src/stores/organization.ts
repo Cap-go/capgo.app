@@ -518,6 +518,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       appsByOrgId.set(indexedApp.owner_org, orgApps)
     }
 
+    const mergedLocalAppCountsByOrg = new Map<string, number>()
     for (const [appId, entry] of locallyUpsertedApps) {
       if (appsByAppId.has(appId) || entry.catalogLoadRun < catalogLoadRun) {
         locallyUpsertedApps.delete(appId)
@@ -528,11 +529,14 @@ export const useOrganizationStore = defineStore('organization', () => {
       const liveOrg = _organizations.value.get(entry.app.owner_org)
       if (!liveOrg)
         continue
+      const currentIndexed = _appsByAppId.value.get(appId)
+      const mergedApp = currentIndexed?.owner_org === entry.app.owner_org ? currentIndexed : entry.app
       organizationsByAppId.set(appId, liveOrg)
-      appsByAppId.set(appId, entry.app)
+      appsByAppId.set(appId, mergedApp)
       const orgApps = appsByOrgId.get(entry.app.owner_org) ?? []
-      orgApps.push(entry.app)
+      orgApps.push(mergedApp)
       appsByOrgId.set(entry.app.owner_org, orgApps)
+      mergedLocalAppCountsByOrg.set(entry.app.owner_org, (mergedLocalAppCountsByOrg.get(entry.app.owner_org) ?? 0) + 1)
     }
 
     for (const apps of appsByOrgId.values()) {
@@ -542,7 +546,10 @@ export const useOrganizationStore = defineStore('organization', () => {
     _organizationsByAppId.value = organizationsByAppId
     _appsByOrgId.value = appsByOrgId
     _appsByAppId.value = appsByAppId
-    appsCatalogOrgAppCounts = new Map(activeOrganizations.map(org => [org.gid, _organizations.value.get(org.gid)?.app_count ?? org.app_count ?? 0]))
+    appsCatalogOrgAppCounts = new Map(activeOrganizations.map(org => [
+      org.gid,
+      (org.app_count ?? 0) + (mergedLocalAppCountsByOrg.get(org.gid) ?? 0),
+    ]))
     _appsCatalogLoadedAt.value = activeOrganizations.length > 0 ? Date.now() : 0
     appsCatalogError.value = null
     appsCatalogLoading.value = false
@@ -694,6 +701,9 @@ export const useOrganizationStore = defineStore('organization', () => {
     const affectedOrgs = new Set<string>()
     for (const [appId, app] of refreshedApps) {
       nextByAppId.set(appId, app)
+      const locallyUpserted = locallyUpsertedApps.get(appId)
+      if (locallyUpserted && locallyUpserted.app.owner_org === app.owner_org)
+        locallyUpsertedApps.set(appId, { ...locallyUpserted, app })
       affectedOrgs.add(app.owner_org)
     }
     const nextByOrgId = new Map(_appsByOrgId.value)
