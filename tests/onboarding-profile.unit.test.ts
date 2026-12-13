@@ -5,7 +5,7 @@ import { createApp, isProxy, nextTick, reactive } from 'vue'
 import OnboardingProfile from '../src/components/OnboardingProfile.vue'
 import { mergeUserOnboardingProgress, serializeUserOnboardingWrite } from '../src/services/userOnboardingWriteQueue'
 import { resolveOnboardingAnalyticsVersion } from '../src/utils/onboardingABTests'
-import { isPhoneOnboarding } from '../src/utils/onboardingProfile'
+import { isCurrentBrowserPhone, isPhoneOnboarding } from '../src/utils/onboardingProfile'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 
 const mocks = vi.hoisted(() => ({ single: vi.fn(), update: vi.fn(), draftWrite: vi.fn(), latest: vi.fn(), setUser: vi.fn(), toast: vi.fn() }))
@@ -33,11 +33,11 @@ vi.mock('~/services/console', () => ({
 }))
 
 let app: ReturnType<typeof createApp> | undefined
-function mount(initial = false) {
+function mount(initial = false, fastMode = false) {
   const container = document.createElement('div')
   const fields = vi.fn()
-  app = createApp(OnboardingProfile, { onFieldInput: fields, initial })
-  const profile = app.mount(container) as unknown as { isValid: boolean, save: () => Promise<boolean>, resetDraft: () => Promise<boolean> }
+  app = createApp(OnboardingProfile, { onFieldInput: fields, initial, fastMode })
+  const profile = app.mount(container) as unknown as { isFastProfileMode: boolean, isValid: boolean, save: () => Promise<boolean>, resetDraft: () => Promise<boolean> }
   return { container, profile, fields }
 }
 async function enter(container: HTMLElement, field: string, value: string) {
@@ -363,6 +363,63 @@ describe('isPhoneOnboarding', () => {
     // Masked non-Mac phone browser on a narrow touch screen still gets the phone path.
     expect(isPhoneOnboarding('Mozilla/5.0 (X11; Linux x86_64)', true)).toBe(true)
   })
+
+  it('detects phones in the current browser via isCurrentBrowserPhone', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    expect(isCurrentBrowserPhone()).toBe(true)
+
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0' })
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+    vi.stubGlobal('screen', { width: 768, height: 1024 })
+    expect(isCurrentBrowserPhone()).toBe(false)
+
+    vi.stubGlobal('screen', { width: 390, height: 844 })
+    expect(isCurrentBrowserPhone()).toBe(true)
+  })
+})
+
+it('enables single-field fast profile mode when fastMode prop is passed for control users', async () => {
+  state.user = {
+    id: 'profile-user',
+    email: 'alex@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests: {
+        fast_first_app_onboarding: { branch: 'B', assigned_at: '2026-12-13T10:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true, true)
+  expect(profile.isFastProfileMode).toBe(true)
+  expect(container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  expect(profile.isValid).toBe(false)
+
+  await enter(container, 'first-name', 'Alex')
+  expect(profile.isValid).toBe(true)
+
+  mocks.single.mockResolvedValueOnce({
+    data: { id: 'profile-user', first_name: 'Alex', last_name: '' },
+    error: null,
+  })
+  expect(await profile.save()).toBe(true)
+  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Alex', last_name: '' })
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Alex\'s Workspace' })
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+})
+
+it('clears profile_fast_mode when restarting profile onboarding', () => {
+  const merged = mergeUserOnboardingProgress(
+    { onboarding_attempt_id: 'new-attempt' },
+    { profile_draft: { first_name: 'Alex' }, profile_completed_at: '2026-12-13T10:00:00.000Z', profile_fast_mode: true, version: 6 },
+    { clearProfileDraft: true },
+  )
+  expect(merged).toMatchObject({ onboarding_attempt_id: 'new-attempt', version: 6 })
+  expect(merged).not.toHaveProperty('profile_draft')
+  expect(merged).not.toHaveProperty('profile_completed_at')
+  expect(merged).not.toHaveProperty('profile_fast_mode')
 })
 
 it('reconciles resolved fast-profile draft before user update so retry succeeds after reload when draft reset fails', async () => {

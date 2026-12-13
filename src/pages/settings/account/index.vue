@@ -24,7 +24,7 @@ import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { isSuperAdminRole, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
-import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
+import { allowsBlankOnboardingLastName } from '~/utils/onboardingProfile'
 import { safeResetTurnstile } from '~/utils/turnstile'
 // tabs handled by settings layout
 
@@ -71,7 +71,7 @@ seedAccountForm()
 watch(() => main.user?.id, seedAccountForm)
 
 const firstNameErrors = computed(() => validateField(firstName.value, [rules.required(t('first-name'), { trim: true })]))
-const allowsBlankLastName = computed(() => hasFastFirstAppOnboardingTreatment(main.user) && !main.user?.last_name?.trim())
+const allowsBlankLastName = computed(() => allowsBlankOnboardingLastName(main.user) && !main.user?.last_name?.trim())
 const lastNameErrors = computed(() => allowsBlankLastName.value
   ? []
   : validateField(lastName.value, [rules.required(t('last-name'), { trim: true })]))
