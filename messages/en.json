@@ -623,6 +623,7 @@
   "app-id-conflict-alternatives": "Only use a different ID for a different app.",
   "app-id-conflict-check-transfer": "Check transfer permissions in App settings.",
   "app-id-conflict-cooldown": "The 32-day wait between transfers ends on {date}.",
+  "app-id-conflict-lookup-error": "We couldn’t check your access to this app.",
   "app-id-conflict-open": "Open existing app",
   "app-id-conflict-owner": "This app belongs to {organization}.",
   "app-id-conflict-permission": "To move this app, ask an admin with transfer permission in both organizations.",

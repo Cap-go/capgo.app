@@ -559,7 +559,7 @@ describe('app onboarding API key runtime loading', () => {
       expect(element<HTMLInputElement>(container, '#app-onboarding-app-id').value).toBe('com.acme.taken')
       expect(container.querySelector('output[for="app-onboarding-app-id"]')?.textContent).toContain('app-onboarding-appid-taken-pick-another')
       expect(container.textContent).toContain('com.acme.taken.app')
-      expect(container.textContent).toContain('app-id-conflict-access')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-access'))
       expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
     }
     finally {
@@ -622,9 +622,27 @@ describe('app onboarding API key runtime loading', () => {
     runtimeMocks.permission.mockResolvedValueOnce(result)
     const container = await submitTakenId()
     await vi.waitFor(() => expect(runtimeMocks.permission).toHaveBeenCalledTimes(1))
-    expect(container.textContent).toContain('app-id-conflict-access')
+    await vi.waitFor(() => expect(container.textContent).toContain(result === 'denied' ? 'app-id-conflict-access' : 'app-id-conflict-lookup-error'))
     expect(container.textContent).not.toContain('app-id-conflict-owner')
     expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
+  })
+
+  it('waits for the lookup and retries a failure without resubmitting the app', async () => {
+    runtimeMocks.organizationStore.organizations = [runtimeMocks.organizationStore.currentOrganization]
+    let finish!: () => void
+    runtimeMocks.conflictLookup.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ data: null, error: new Error('Temporary error') })
+    }))
+    const container = await submitTakenId()
+    expect(container.textContent).not.toContain('app-id-conflict-access')
+    expect(container.textContent).not.toContain('app-id-conflict-lookup-error')
+    finish()
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-lookup-error'))
+    expect(container.textContent).not.toContain('app-id-conflict-access')
+    await click(container, '[data-test="retry-app-access"]')
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-owner'))
+    expect(runtimeMocks.createApp).toHaveBeenCalledTimes(1)
+    expect(container.textContent).not.toContain('app-id-conflict-lookup-error')
   })
 
   it('keeps ownership private when the app query returns no visible row', async () => {
@@ -632,7 +650,7 @@ describe('app onboarding API key runtime loading', () => {
     runtimeMocks.conflictLookup.mockResolvedValue({ data: null, error: null })
     const container = await submitTakenId()
     expect(runtimeMocks.permission).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('app-id-conflict-access')
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-access'))
     expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
   })
 

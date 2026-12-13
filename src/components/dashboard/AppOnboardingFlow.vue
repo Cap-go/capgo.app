@@ -595,7 +595,7 @@ const suggestedAppId = computed(() => {
 })
 const displaySuggestedAppId = computed(() => confirmedGeneratedAppId.value || suggestedAppId.value)
 const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || confirmedGeneratedAppId.value || suggestedAppId.value)
-const { conflictId, accessibleApp } = useAppIdConflict(generatedAppId, onboardingUserId)
+const { conflictId, accessibleApp, lookupResult, retryLookup } = useAppIdConflict(generatedAppId, onboardingUserId)
 watch(conflictId, (id, previousId) => {
   if (!id && previousId && appIdFeedback.value) {
     appIdFeedback.value = ''
@@ -3731,7 +3731,11 @@ defineExpose({
                           {{ t('app-id-conflict-cooldown', { date: accessibleApp.availableAt.toLocaleString() }) }}
                         </p>
                       </template>
-                      <p v-else>
+                      <template v-else-if="lookupResult === 'error'">
+                        <p>{{ t('app-id-conflict-lookup-error') }}</p>
+                        <RefreshButton size="sm" :label="t('retry')" data-test="retry-app-access" @click="retryLookup" />
+                      </template>
+                      <p v-else-if="lookupResult === 'denied'">
                         {{ t('app-id-conflict-access') }}
                       </p>
                       <p v-if="appIdSuggestions.length">

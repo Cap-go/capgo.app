@@ -1,5 +1,5 @@
 import type { ComputedRef } from 'vue'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useConsole } from '~/services/console'
 import { checkPermissionsWithStatus } from '~/services/permissions'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
@@ -27,14 +27,51 @@ export function useAppIdConflict(appId: ComputedRef<string>, userId: ComputedRef
   const client = useConsole()
   const organizations = useOrganizationStore()
   const conflictId = ref('')
-  const accessibleApp = ref<AccessibleApp | null>(null)
+  const result = ref<AccessibleApp | 'pending' | 'denied' | 'error' | null>(null)
+  const accessibleApp = computed(() => typeof result.value === 'object' ? result.value : null)
+  const retries = ref(0)
+
+  function retryLookup() {
+    if (result.value === 'error')
+      retries.value++
+  }
 
   watch([appId, userId, () => organizations.currentOrganization?.gid], () => {
     conflictId.value = ''
   }, { flush: 'sync' })
 
-  watch(conflictId, async (id, _, onCleanup) => {
-    accessibleApp.value = null
+  async function lookup(id: string, destination: string, cancelled: () => boolean): Promise<AccessibleApp | 'denied' | 'error'> {
+    // A duplicate response alone says nothing about access. Verify both RLS and app.read.
+    const { data, error } = await client.from('apps')
+      .select('app_id, owner_org, transfer_history')
+      .eq('app_id', id)
+      .maybeSingle()
+    if (error || cancelled())
+      return 'error'
+    if (data?.app_id !== id)
+      return 'denied'
+    const owner = organizations.organizations.find(org => org.gid === data.owner_org)
+    if (!owner || isPendingOrganizationInvite(owner))
+      return 'denied'
+    const access = await checkPermissionsWithStatus('app.read', { appId: id })
+    if (access !== 'allowed')
+      return access
+    if (cancelled())
+      return 'error'
+
+    const same = owner.gid === destination
+    const availableAt = same ? null : appTransferAvailableAt(data.transfer_history)
+    const transfer = same ? 'same' : await transferStatus(id, destination).catch(() => 'error' as const)
+    return {
+      appId: id,
+      organization: owner.name,
+      transfer,
+      availableAt: availableAt && availableAt.getTime() > Date.now() ? availableAt : null,
+    }
+  }
+
+  watch([conflictId, retries], async ([id], _, onCleanup) => {
+    result.value = null
     const destination = organizations.currentOrganization?.gid
     if (!id || id !== appId.value || !userId.value || !destination || !isValidAppId(id))
       return
@@ -43,35 +80,11 @@ export function useAppIdConflict(appId: ComputedRef<string>, userId: ComputedRef
     onCleanup(() => {
       cancelled = true
     })
-    // A duplicate response alone says nothing about access. Only display details
-    // returned under the caller's RLS and confirmed by the app permission check.
-    try {
-      const { data, error } = await client.from('apps')
-        .select('app_id, owner_org, transfer_history')
-        .eq('app_id', id)
-        .maybeSingle()
-      if (cancelled || error || data?.app_id !== id)
-        return
-      const owner = organizations.organizations.find(org => org.gid === data.owner_org)
-      if (!owner || isPendingOrganizationInvite(owner) || await checkPermissionsWithStatus('app.read', { appId: id }) !== 'allowed' || cancelled)
-        return
-
-      const same = owner.gid === destination
-      const availableAt = same ? null : appTransferAvailableAt(data.transfer_history)
-      const transfer = same ? 'same' : await transferStatus(id, destination).catch(() => 'error' as const)
-      if (cancelled)
-        return
-      accessibleApp.value = {
-        appId: id,
-        organization: owner.name,
-        transfer,
-        availableAt: availableAt && availableAt.getTime() > Date.now() ? availableAt : null,
-      }
-    }
-    catch {
-      // Keep the generic access instructions on a failed lookup.
-    }
+    result.value = 'pending'
+    const next = await lookup(id, destination, () => cancelled).catch(() => 'error' as const)
+    if (!cancelled)
+      result.value = next
   }, { flush: 'sync' })
 
-  return { conflictId, accessibleApp }
+  return { conflictId, accessibleApp, lookupResult: result, retryLookup }
 }
