@@ -15,7 +15,7 @@ const IGNORED_PACKAGE_FIELDS = new Set(['version', 'scripts', 'devDependencies',
 const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
 
 /** Files that decide what is compiled into the app. */
-const BUILD_FILE_REGEX = /(?:^Package\.swift|\.(?:podspec|gradle|kts|cmake|txt|rb|sh|mk|pbxproj|xcconfig|properties))$/
+const BUILD_FILE_REGEX = /(?:(?:^|\/)Package(?:@swift-[\w.]+)?\.swift|\.(?:podspec|podspec\.json|gradle|kts|cmake|txt|rb|sh|mk|pbxproj|xcconfig|properties))$/
 /** Any mention of a web folder, however the path is built. */
 const WEB_FOLDER_REGEX = /\b(?:dist|src)\b/
 /** Standard Android source sets, such as `src/main`. */
