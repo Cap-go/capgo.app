@@ -202,6 +202,23 @@ function findBlockScalarEnd(text: string, headerEnd: number, keyIndent: number):
   return end
 }
 
+/**
+ * Index after any leading YAML node properties at `start`: tags (`!!str`, `!tag`) and anchors
+ * (`&name`), each followed by spaces or tabs. Returns `start` when there are none.
+ */
+function skipYamlNodeProperties(text: string, start: number): number {
+  let index = start
+  while (text[index] === '!' || text[index] === '&') {
+    let end = index + 1
+    while (end < text.length && !/[\s,;}\]]/.test(text[end]))
+      end++
+    while (text[end] === ' ' || text[end] === '\t')
+      end++
+    index = end
+  }
+  return index
+}
+
 function redactSecretAssignments(text: string): string {
   let output = ''
   let copiedUntil = 0
@@ -212,7 +229,9 @@ function redactSecretAssignments(text: string): string {
     // in their value is still found.
     if (!SECRET_FIELD_NAME.test(field))
       continue
-    const valueStart = head.index + whole.length
+    // YAML tags (`!!str`) and anchors (`&name`) may precede the value and are part of the secret.
+    const valueStart = skipYamlNodeProperties(text, head.index + whole.length)
+    const hasProperties = valueStart > head.index + whole.length
     let valueEnd: number
     if (text[valueStart] === '{' || text[valueStart] === '[') {
       // A secret field holding an object or array (`"credentials": {...}`) is redacted whole,
@@ -229,12 +248,18 @@ function redactSecretAssignments(text: string): string {
     else {
       ASSIGNMENT_VALUE.lastIndex = valueStart
       const value = ASSIGNMENT_VALUE.exec(text)
-      if (!value)
-        continue
-      valueEnd = valueStart + value[0].length
+      if (!value) {
+        if (!hasProperties)
+          continue
+        // Only a tag or anchor follows the field: redact it rather than leave it behind.
+        valueEnd = valueStart
+      }
+      else {
+        valueEnd = valueStart + value[0].length
+      }
       // A quoted value with no closing quote is redacted to the end, not cut at the first space.
       const opening = text[valueStart]
-      if (opening === '"' || opening === '\'') {
+      if (value && (opening === '"' || opening === '\'')) {
         QUOTED_VALUE.lastIndex = valueStart
         if (!QUOTED_VALUE.test(text))
           valueEnd = text.length

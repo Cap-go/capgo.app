@@ -167,6 +167,11 @@ describe('doc agent feedback helpers', () => {
     ['literal block', 'password: |\n  demo-secret\n  secret-tail', ['demo-secret', 'secret-tail']],
     ['folded block with chomping', 'token: >-\n  demo-secret\n  secret-tail', ['demo-secret', 'secret-tail']],
     ['block with indent indicator and comment', 'api_key: |2+ # keep\n    demo-secret\n\n    secret-tail', ['demo-secret', 'secret-tail']],
+    ['tagged quoted value', 'password: !!str "demo secret tail"', ['demo', 'secret', 'tail']],
+    ['anchored block', 'password: &p |\n  demo-secret\n  secret-tail', ['demo-secret', 'secret-tail']],
+    ['tag and anchor before a block', 'token: !!str &p >-\n  demo-secret', ['demo-secret']],
+    ['anchored plain value', 'api_key: &k demo-secret', ['demo-secret']],
+    ['bare anchor or tag as the value', 'password=&demosecret', ['demosecret']],
     ['nested key', 'db:\n  password: |\n    demo-secret\n    secret-tail\nname: ok', ['demo-secret', 'secret-tail']],
   ])('redacts the whole YAML block scalar for %s', (_label, raw, secrets) => {
     const scrubbed = scrubDocFeedbackText(raw)
