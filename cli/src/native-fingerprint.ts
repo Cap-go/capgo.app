@@ -16,10 +16,8 @@ const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
 
 /** Files that decide what is compiled into the app. */
 const BUILD_FILE_REGEX = /(?:(?:^|\/)Package(?:@swift-[\w.]+)?\.swift|\.(?:podspec|podspec\.json|gradle|kts|cmake|txt|rb|sh|mk|pbxproj|xcconfig|properties))$/
-/** Any mention of a web folder, however the path is built. */
-const WEB_FOLDER_REGEX = /\b(?:dist|src)\b/
-/** Standard Android source sets, such as `src/main`. */
-const ANDROID_SOURCE_SET_REGEX = /(?<!\.\.\/)\bsrc\/(?:main|debug|release|test|androidTest)\b/g
+/** Any mention of a web folder, however the path is built. Android's own source sets (`src/main`) are native. */
+const WEB_FOLDER_REGEX = /\bdist\b|\.\.\/src\b|\bsrc\b(?!\/(?:main|debug|release|test|androidTest)\b)/
 /** Podspec fields that describe the pod without changing what it contains. */
 const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=.*$/gm
 
@@ -53,10 +51,6 @@ function hasCapacitorHook(scripts: unknown): boolean {
 function hasNativeCodeInWebFolder(capacitor: unknown): boolean {
   const platforms = (capacitor ?? {}) as Record<string, { src?: unknown } | undefined>
   return ['ios', 'android'].some(platform => /^(?:\.\/)?(?:dist|src)(?:\/|$)/.test(String(platforms[platform]?.src ?? '')))
-}
-
-function usesWebFolder(content: string): boolean {
-  return WEB_FOLDER_REGEX.test(content.replace(ANDROID_SOURCE_SET_REGEX, ''))
 }
 
 function usesPackageVersion(relativePath: string, content: string): boolean {
@@ -114,7 +108,7 @@ export function calculateNativeFingerprint(packageDir: string): string | undefin
       const path = join(packageDir, file)
       if (BUILD_FILE_REGEX.test(file)) {
         const content = readFileSync(path, 'utf-8')
-        if (usesWebFolder(content))
+        if (WEB_FOLDER_REGEX.test(content))
           return undefined
         dependsOnVersion ||= usesPackageVersion(file, content)
       }
