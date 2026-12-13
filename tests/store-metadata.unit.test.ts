@@ -87,7 +87,7 @@ describe('store metadata', () => {
     })
     expect(json.icon_data_url).toMatch(/^data:image\/png;base64,/)
     expect(fetchMock).toHaveBeenCalledTimes(4)
-    expect(fetchMock).toHaveBeenNthCalledWith(4, iconUrl, expect.objectContaining({ redirect: 'error' }))
+    expect(fetchMock).toHaveBeenNthCalledWith(4, iconUrl, expect.objectContaining({ redirect: 'manual' }))
   })
 
   it('fetches Google Play icon URLs into icon_data_url', async () => {
@@ -110,9 +110,10 @@ describe('store metadata', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('rejects untrusted icon hosts, non-image responses, and oversized icons when building icon_data_url', async () => {
+  it('rejects untrusted icon hosts, redirects, non-image responses, and oversized icons when building icon_data_url', async () => {
     for (const [iconUrl, mockIconResponse] of [
       ['https://evil.example.com/icon.png', null],
+      ['https://is1-ssl.mzstatic.com/image/thumb/example/redirect.png', new Response('redirect', { status: 302, headers: { 'location': 'https://example.org/icon.png', 'content-type': 'image/png' } })],
       ['https://mzstatic.com.evil.com/icon.png', null],
       ['https://is1-ssl.mzstatic.com/image/thumb/example/icon.png', new Response('<html>oops</html>', { status: 200, headers: { 'content-type': 'text/html' } })],
       ['https://is1-ssl.mzstatic.com/image/thumb/example/big.png', new Response(Uint8Array.from([1]), { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(6 * 1024 * 1024) } })],

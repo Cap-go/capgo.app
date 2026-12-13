@@ -68,7 +68,8 @@ async function fetchIconDataUrl(iconUrl: string | null) {
         'user-agent': 'Mozilla/5.0 (compatible; CapgoOnboardingBot/1.0)',
         'accept-language': 'en-US,en;q=0.9',
       },
-      redirect: 'error',
+      // Workers only supports follow or manual. Reject redirects via response.ok below.
+      redirect: 'manual',
       signal: controller.signal,
     })
 
