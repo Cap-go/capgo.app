@@ -1334,7 +1334,7 @@ async function deleteBundle() {
             <div
               v-for="chan in selectableChannels"
               :key="chan.id"
-              class="relative p-3 transition-colors border rounded-lg cursor-pointer has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-500"
+              class="relative p-3 transition-colors border rounded-lg cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blue-500"
               :class="{
                 'border-blue-500 bg-blue-50 dark:bg-blue-900/20': selectedChannelForLink?.id === chan.id,
                 'border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700': selectedChannelForLink?.id !== chan.id,
