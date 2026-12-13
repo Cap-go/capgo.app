@@ -137,7 +137,7 @@ const authCardShellClass = [
 ].join(' ')
 const authCardHeaderClass = 'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'
 const authStepCardClass = 'min-w-0'
-const loginFieldClass = 'focus-within:[--nav-icon-accent:var(--color-azure-800)] dark:focus-within:[--nav-icon-accent:var(--color-azure-sidebar)]'
+const loginIconClass = 'size-5 [&>svg]:size-full group-focus-within/field:text-azure-800 dark:group-focus-within/field:text-azure-sidebar'
 const authCardBodyClass = 'py-1'
 const authPanelClass = 'flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-slate-200/70 pt-4 text-center text-sm dark:border-slate-700/80'
 const authPrimaryButtonClass = [
@@ -1010,7 +1010,7 @@ onMounted(checkLogin)
                         enterkeyhint="next"
                         :placeholder="t('email')"
                         :prefix-icon="IconEmail"
-                        :inner-class="loginFieldClass"
+                        :prefix-icon-class="loginIconClass"
                         inputmode="email"
                         :label="t('email')"
                         autocomplete="username"
@@ -1053,7 +1053,7 @@ onMounted(checkLogin)
                           name="password"
                           :label="t('password')"
                           :prefix-icon="IconPassword"
-                          :inner-class="loginFieldClass"
+                          :prefix-icon-class="loginIconClass"
                           :errors="passwordErrors"
                           :submitted="submitted"
                           enterkeyhint="send"
@@ -1115,7 +1115,7 @@ onMounted(checkLogin)
                         name="code"
                         :disabled="isLoading && statusAuth === '2fa'"
                         :prefix-icon="IconMfa"
-                        :inner-class="loginFieldClass"
+                        :prefix-icon-class="loginIconClass"
                         inputmode="numeric"
                         :label="t('2fa-code')"
                         placeholder="xxx xxx"
