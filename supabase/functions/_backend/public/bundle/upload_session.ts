@@ -78,6 +78,7 @@ const nativePackageSchema = z.object({
   requested_version: z.string().max(256).optional(),
   ios_checksum: z.string().max(256).optional(),
   android_checksum: z.string().max(256).optional(),
+  native_fingerprint: z.string().max(256).optional(),
 })
 
 const prepareSchema = z.object({

@@ -35,6 +35,7 @@ import { findMonorepoRoot, findNXMonorepoRoot, isMonorepo, isNXMonorepo } from '
 import { getChecksum } from './checksum'
 import { loadConfig, loadConfigForWrite, writeConfig } from './config'
 import { setupDebug, setupError } from './onboarding/setup-diagnostics'
+import { calculateNativeFingerprint, hasSameNativeCode } from './native-fingerprint'
 import { IOS_SYNC_VALIDATION_FAILED_MESSAGE, isTruthyEnvValue } from './posthog'
 import { getCliLoginCommand } from './runner-command'
 import { nativePackageSchema } from './schemas/common'
@@ -2752,10 +2753,12 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
       // Calculate platform checksums for native packages
       let ios_checksum: string | undefined
       let android_checksum: string | undefined
+      let native_fingerprint: string | undefined
       if (hasNativeFiles && foundDependencyPath) {
         const checksums = await calculatePlatformChecksums(foundDependencyPath)
         ios_checksum = checksums.ios_checksum
         android_checksum = checksums.android_checksum
+        native_fingerprint = calculateNativeFingerprint(foundDependencyPath)
       }
 
       return {
@@ -2765,6 +2768,7 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
         native: hasNativeFiles,
         ios_checksum,
         android_checksum,
+        native_fingerprint,
       }
     }))
 
@@ -2774,7 +2778,7 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
     throw new Error('Missing dependencies or invalid dependencies')
   }
 
-  return dependenciesObject as { name: string, version: string, requested_version?: string, native: boolean, ios_checksum?: string, android_checksum?: string }[]
+  return dependenciesObject as { name: string, version: string, requested_version?: string, native: boolean, ios_checksum?: string, android_checksum?: string, native_fingerprint?: string }[]
 }
 
 export async function getRemoteDependencies(
@@ -2882,6 +2886,18 @@ export function getCompatibilityDetails(pkg: Compatibility): CompatibilityDetail
       compatible: false,
       reasons,
       message: `New native plugin added (requires app store update)`,
+    }
+  }
+
+  // Same native code under another version (docs or web code release): the installed
+  // binary already has everything this package needs.
+  if (hasSameNativeCode(pkg.localNativeFingerprint, pkg.remoteNativeFingerprint)) {
+    return {
+      compatible: true,
+      reasons: [],
+      message: pkg.localVersion === pkg.remoteVersion
+        ? 'Compatible'
+        : `version changed: ${pkg.remoteVersion} → ${pkg.localVersion}, same native code`,
     }
   }
 
@@ -3010,6 +3026,8 @@ export async function checkCompatibilityCloud(
           remoteIosChecksum: remotePackage.ios_checksum,
           localAndroidChecksum: local.android_checksum,
           remoteAndroidChecksum: remotePackage.android_checksum,
+          localNativeFingerprint: local.native_fingerprint,
+          remoteNativeFingerprint: remotePackage.native_fingerprint,
         }
       }
 
@@ -3020,6 +3038,7 @@ export async function checkCompatibilityCloud(
         remoteVersion: undefined,
         localIosChecksum: local.ios_checksum,
         localAndroidChecksum: local.android_checksum,
+        localNativeFingerprint: local.native_fingerprint,
       }
     })
 
@@ -3034,6 +3053,7 @@ export async function checkCompatibilityCloud(
       remoteRequestedVersion: pkg.requested_version,
       remoteIosChecksum: pkg.ios_checksum,
       remoteAndroidChecksum: pkg.android_checksum,
+      remoteNativeFingerprint: pkg.native_fingerprint,
     }))
 
   finalDependencies.push(...removeNotInLocal)
@@ -3067,6 +3087,8 @@ export async function checkCompatibilityNativePackages(
           remoteIosChecksum: remotePackage.ios_checksum,
           localAndroidChecksum: local.android_checksum,
           remoteAndroidChecksum: remotePackage.android_checksum,
+          localNativeFingerprint: local.native_fingerprint,
+          remoteNativeFingerprint: remotePackage.native_fingerprint,
         }
       }
 
@@ -3077,6 +3099,7 @@ export async function checkCompatibilityNativePackages(
         remoteVersion: undefined,
         localIosChecksum: local.ios_checksum,
         localAndroidChecksum: local.android_checksum,
+        localNativeFingerprint: local.native_fingerprint,
       }
     })
 
@@ -3091,6 +3114,7 @@ export async function checkCompatibilityNativePackages(
       remoteRequestedVersion: pkg.requested_version,
       remoteIosChecksum: pkg.ios_checksum,
       remoteAndroidChecksum: pkg.android_checksum,
+      remoteNativeFingerprint: pkg.native_fingerprint,
     }))
 
   finalDependencies.push(...removeNotInLocal)

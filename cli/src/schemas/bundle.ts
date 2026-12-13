@@ -89,6 +89,7 @@ export const nativePackageMetadataSchema = z.object({
   requested_version: z.string().optional(),
   ios_checksum: z.string().optional(),
   android_checksum: z.string().optional(),
+  native_fingerprint: z.string().optional(),
 })
 
 export const zipResultSchema = z.object({

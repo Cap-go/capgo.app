@@ -29,7 +29,7 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     ...capgoRootMatchers,
     /^\.github\/workflows\/build_and_deploy\.yml$/,
     /^\.github\/workflows\/build_mobile_ios\.yml$/,
-    /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope)\.ts$/,
+    /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope|native-release)\.ts$/,
     /^scripts\/push-release-migrations\.sh$/,
     /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^aliproxy\//,
