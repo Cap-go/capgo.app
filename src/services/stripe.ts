@@ -75,6 +75,7 @@ const BANK_TRANSFER_ERROR_CODES = new Set([
   'bank_transfer_unavailable',
   'bank_transfer_yearly_only',
   'bank_transfer_schedule',
+  'bank_transfer_already_paid',
 ])
 
 export class BankTransferCheckoutError extends Error {

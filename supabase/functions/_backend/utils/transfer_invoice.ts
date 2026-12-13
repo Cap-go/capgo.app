@@ -1,13 +1,8 @@
 // Yearly bank transfer subscriptions are created in Capgo with this metadata.
 // Manually invoiced customers do not have it, and keep access before the wire lands.
 export const BANK_TRANSFER_METADATA_KEY = 'capgo_bank_transfer'
-export const BANK_TRANSFER_DAYS_UNTIL_DUE = 30
 
-const BANK_TRANSFER_CURRENCIES = new Set(['eur', 'gbp', 'jpy', 'mxn', 'usd'])
-
-export function isBankTransferCurrency(currency: string) {
-  return BANK_TRANSFER_CURRENCIES.has(currency.toLowerCase())
-}
+export { BANK_TRANSFER_DAYS_UNTIL_DUE, isBankTransferCurrency } from '../../shared/bank-transfer.ts'
 
 export function isSelfServeBankTransfer(metadata: Record<string, string> | null | undefined) {
   return metadata?.[BANK_TRANSFER_METADATA_KEY] === '1'
