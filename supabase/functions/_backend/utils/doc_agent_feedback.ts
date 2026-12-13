@@ -41,6 +41,7 @@ const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
 const ASSIGNMENT_HEAD = /(?<![\w-])(["']?)([\w-]+)\1\s*[:=]\s*/g
 const SECRET_FIELD_NAME = /password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credential/i
 const ASSIGNMENT_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+/y
+const QUOTED_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/y
 // Only plain heading anchors are kept in the stored page URL.
 // Docs heading slugs are lowercase words joined by hyphens.
 const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -77,11 +78,45 @@ export interface DocFeedbackAck {
 }
 
 export function scrubDocFeedbackText(value: string): string {
-  return redactSecretAssignments(value
+  return redactSecretAssignments(redactPrivateKeyBlocks(value)
     .replace(CAPGO_API_KEY, '[redacted-api-key]')
     .replace(BEARER_TOKEN, 'Bearer [redacted-token]')
     .replace(GENERIC_JWT, '[redacted-jwt]')
     .replace(EMAIL_PATTERN, '[redacted-email]'))
+}
+
+const PEM_BEGIN = '-----BEGIN'
+const PEM_END = '-----END'
+
+/**
+ * End index (exclusive) of the PEM block starting at `start`: through the matching `-----END ...-----`
+ * marker, or to the end of the text when the marker is missing. Uses indexOf, so it stays linear.
+ */
+function findPemEnd(text: string, start: number): number {
+  const endMarker = text.indexOf(PEM_END, start + PEM_BEGIN.length)
+  if (endMarker === -1)
+    return text.length
+  const markerClose = text.indexOf('-----', endMarker + PEM_END.length)
+  return markerClose === -1 ? text.length : markerClose + 5
+}
+
+/** PEM private keys pasted anywhere, not only after a field name. */
+function redactPrivateKeyBlocks(text: string): string {
+  let output = ''
+  let copiedUntil = 0
+  let searchFrom = 0
+  for (let begin = text.indexOf(PEM_BEGIN); begin !== -1; begin = text.indexOf(PEM_BEGIN, searchFrom)) {
+    const headerEnd = text.indexOf('-----', begin + PEM_BEGIN.length)
+    const header = headerEnd === -1 ? '' : text.slice(begin, headerEnd)
+    if (!/PRIVATE KEY/i.test(header)) {
+      searchFrom = begin + PEM_BEGIN.length
+      continue
+    }
+    output += `${text.slice(copiedUntil, begin)}[redacted-private-key]`
+    copiedUntil = findPemEnd(text, begin)
+    searchFrom = copiedUntil
+  }
+  return output + text.slice(copiedUntil)
 }
 
 /**
@@ -133,12 +168,22 @@ function redactSecretAssignments(text: string): string {
       // so nothing nested inside it survives.
       valueEnd = findContainerEnd(text, valueStart)
     }
+    else if (text.startsWith(PEM_BEGIN, valueStart)) {
+      valueEnd = findPemEnd(text, valueStart)
+    }
     else {
       ASSIGNMENT_VALUE.lastIndex = valueStart
       const value = ASSIGNMENT_VALUE.exec(text)
       if (!value)
         continue
       valueEnd = valueStart + value[0].length
+      // A quoted value with no closing quote is redacted to the end, not cut at the first space.
+      const opening = text[valueStart]
+      if (opening === '"' || opening === '\'') {
+        QUOTED_VALUE.lastIndex = valueStart
+        if (!QUOTED_VALUE.test(text))
+          valueEnd = text.length
+      }
     }
     output += `${text.slice(copiedUntil, head.index)}${quote}${field}${quote}: [redacted]`
     copiedUntil = valueEnd

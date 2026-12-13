@@ -148,6 +148,33 @@ describe('doc agent feedback helpers', () => {
     expect(scrubbed).toContain('[redacted]')
   })
 
+  it.concurrent.each([
+    ['unclosed double quote', 'password: "demo secret tail', 'secret tail'],
+    ['unclosed single quote', "token='demo secret tail", 'secret tail'],
+    ['escaped final quote', 'password: "demo secret tail\\"', 'secret tail'],
+    ['PEM after a field', 'private_key=-----BEGIN PRIVATE KEY-----\nQUJDREVGR0g=\n-----END PRIVATE KEY----- after', 'QUJDREVGR0g='],
+    ['PEM after a field without END', 'private_key=-----BEGIN PRIVATE KEY-----\nQUJDREVGR0g=', 'QUJDREVGR0g='],
+    ['standalone PEM', 'my key is -----BEGIN RSA PRIVATE KEY-----\nQUJDREVGR0g=\n-----END RSA PRIVATE KEY----- thanks', 'QUJDREVGR0g='],
+  ])('redacts the whole value for %s', (_label, raw, secret) => {
+    const scrubbed = scrubDocFeedbackText(raw)
+    expect(scrubbed).not.toContain(secret)
+    expect(scrubbed).not.toContain('END PRIVATE KEY')
+    expect(scrubbed).toContain('[redacted')
+  })
+
+  it.concurrent('keeps text after a closed PEM block and leaves public certificates alone', () => {
+    expect(scrubDocFeedbackText('-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY----- after')).toBe('[redacted-private-key] after')
+    const cert = '-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----'
+    expect(scrubDocFeedbackText(cert)).toBe(cert)
+  })
+
+  it.concurrent('scrubs many PEM headers in linear time', () => {
+    const message = '-----BEGIN PRIVATE KEY----- '.repeat(140)
+    const started = performance.now()
+    scrubDocFeedbackText(message)
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
   it.concurrent('scrubs nested secret containers in linear time', () => {
     const message = '"token":{'.repeat(444)
     const started = performance.now()
@@ -303,6 +330,15 @@ describe('doc feedback rate limit', () => {
 })
 
 describe('capgo_submit_doc_feedback tool', () => {
+  it.concurrent('advertises the same version constraints as the endpoint', () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_submit_doc_feedback')!
+    const base = { page: '/docs/cli', kind: 'question', message: 'version contract' }
+    for (const bad of [{ cliVersion: '7.0.0 beta' }, { sdkVersion: '' }, { sdkVersion: '   ' }])
+      expect(tool.inputSchema.safeParse({ ...base, ...bad }).success).toBe(false)
+    expect(tool.inputSchema.safeParse(base).success).toBe(true)
+    expect(tool.inputSchema.safeParse({ ...base, cliVersion: '7.0.0-beta.1', sdkVersion: '8.1.0+build.2' }).success).toBe(true)
+  })
+
   it.concurrent('relays feedback through the private docs API', async () => {
     const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_submit_doc_feedback')!
     let apiPath = ''
