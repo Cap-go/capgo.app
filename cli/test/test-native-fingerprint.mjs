@@ -105,6 +105,12 @@ try {
     ['android/build.gradle', 'assets.srcDirs += [\'..\']'],
     ['Plugin.podspec', 's.vendored_frameworks = \'node_modules/vendor/SDK.xcframework\''],
     ['android/build.gradle', 'commandLine "npm", "run", "generate-native"'],
+    ['android/build.gradle', '"node ../generate.js".execute()'],
+    ['android/CMakeLists.txt', 'execute_process(COMMAND python3 generate.py)'],
+    ['Plugin.podspec', 's.script_phase = { :script => \'./generate\' }'],
+    ['Plugin.podspec', 'system("./generate")'],
+    ['Plugin.podspec', 's.prepare_command = \'./generate\''],
+    ['Package.swift', 'plugins: [.plugin(name: "Generate")]'],
     ['ios/Package.swift', 'resources: [.process("../dist")]'],
     ['Package@swift-5.9.swift', 'resources: [.process("dist")]'],
     ['Plugin.podspec.json', '{ "resources": "dist/a.json" }'],
@@ -120,6 +126,7 @@ try {
   assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'implementation fileTree(dir: "libs", include: ["*.jar"])' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'Plugin.podspec': 's.source = { :tag => package[\'name\'] + \'@\' + package[\'version\'] }\ns.source_files = \'ios/Sources/**/*.{swift,h}\'' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'android/settings.gradle': 'new File("../node_modules/@capacitor/android/capacitor")' } }), undefined)
+  assert.notEqual(fingerprint({ files: { 'android/gradle.properties': '# Android operating system, packaged with your app' } }), undefined)
 
   // Read in chunks: a change past the first one counts.
   const large = Buffer.alloc(3 * 1024 * 1024)
