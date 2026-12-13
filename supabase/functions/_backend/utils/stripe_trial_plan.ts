@@ -343,7 +343,7 @@ async function verifiedRenewals(c: Context, customerId: string, pending: Stripe.
   if (!attempts.length)
     return { confirmed: pending, abandoned: [] as Stripe.SubscriptionSchedule[] }
   const result = await adminQuery(c, client => client.query<{ attempt_id: string, committed: boolean }>(
-    'SELECT attempt_id, committed FROM public.trial_activation_receipts WHERE customer_id = $1 AND attempt_id = ANY($2::uuid[])',
+    'SELECT attempt_id, committed AND deleted_at IS NULL AS committed FROM public.trial_activation_receipts WHERE customer_id = $1 AND attempt_id = ANY($2::uuid[])',
     [customerId, attempts],
   ))
   const receipts = new Map(result.rows.map(row => [row.attempt_id, row.committed]))
@@ -361,7 +361,7 @@ async function confirmedRenewals(c: Context, stripe: Stripe, customerId: string)
   return confirmed
 }
 
-// Only called for a subscription tied to an uncommitted recovery attempt.
+// Only reverse invoices for periods without trial or organization access.
 // Retain recovery until Stripe confirms reversal, including after a lost response.
 async function reverseOrphanInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
   if (invoice.status === 'open' || invoice.status === 'uncollectible') {
@@ -417,7 +417,7 @@ async function reconcileBatch<T>(items: T[], run: (item: T) => Promise<void>): P
 
 // Cancellation can cross the schedule start while Stripe is unavailable.
 // An active schedule owns its subscription, a released one no longer does.
-async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule) {
+async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule, deletedAt?: string | null) {
   const noInvoice = { invoice_now: false, prorate: false }
   // Stripe can start a subscription between listing and cancellation.
   const canceled = schedule.status === 'not_started' || schedule.status === 'active'
@@ -435,11 +435,15 @@ async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.Subscr
       throw new Error('Cannot verify ownership of orphan trial subscription')
     await stripe.subscriptions.cancel(id, noInvoice, billingRequestOptions)
   }
-  const invoices = await stripe.invoices.list({ subscription: id, limit: 100 }, billingRequestOptions)
+  // Never reverse historical charges for access before deletion. Stripe timestamps
+  // have second precision, so exclude the ambiguous second of deletion.
+  const created = deletedAt ? { gt: Math.floor(new Date(deletedAt).getTime() / 1000) } : undefined
+  const invoices = await stripe.invoices.list({ subscription: id, limit: 100, ...(created ? { created } : {}) }, billingRequestOptions)
   if (invoices.has_more)
     throw new Error('Orphan invoice history requires reconciliation')
-  // The subscription never granted access. A long outage can span renewals.
-  await reconcileBatch(invoices.data, invoice => reverseOrphanInvoice(stripe, invoice))
+  // A long outage can span renewals.
+  const affected = created ? invoices.data.filter(invoice => invoice.created > created.gt) : invoices.data
+  await reconcileBatch(affected, invoice => reverseOrphanInvoice(stripe, invoice))
 }
 
 export async function findPendingTrialPlanSchedule(stripe: Stripe, customerId: string) {
@@ -514,7 +518,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
       const all = await listTrialPlanSchedules(stripe, customerId)
       const uncommitted = recovery && !recovery.activation ? recovery.attempt_id : null
       const orphans = uncommitted ? all.filter(item => item.metadata?.trial_activation_id === uncommitted) : []
-      await reconcileBatch(orphans, schedule => cancelUncommittedSchedule(stripe, schedule))
+      await reconcileBatch(orphans, schedule => cancelOrphanSchedule(stripe, schedule))
       const pending = all.filter(item => item.status === 'not_started' && !orphans.includes(item))
       const { confirmed: schedules, abandoned } = await verifiedRenewals(c, customerId, pending)
       await reconcileBatch(abandoned, item => reconcileAbandonedAttempt(c, stripe, customerId, item.metadata!.trial_activation_id))
@@ -635,7 +639,7 @@ export async function syncTrialPlanScheduleForCustomer(
   const stripe = getStripe(c, billingAccount)
   const late = await adminQuery(c, client => client.query<{ attempt_id: string }>(
     `SELECT attempt_id FROM public.trial_activation_receipts
-     WHERE customer_id = $1 AND NOT committed AND retry_at IS NOT NULL
+     WHERE customer_id = $1 AND retry_at IS NOT NULL
      ORDER BY retry_at, attempt_id LIMIT 4`,
     [customerId],
   ))
@@ -723,7 +727,7 @@ async function summarizePendingSchedule(c: Context, ctx: InAppBillingContext, sc
 
 async function activationCommitted(c: Context, customerId: string, attemptId: string) {
   const result = await adminQuery(c, client => client.query(
-    'SELECT 1 FROM public.trial_activation_receipts WHERE attempt_id = $1 AND customer_id = $2 AND committed',
+    'SELECT 1 FROM public.trial_activation_receipts WHERE attempt_id = $1 AND customer_id = $2 AND committed AND deleted_at IS NULL',
     [attemptId, customerId],
   ))
   return result.rows.length === 1
@@ -1049,7 +1053,7 @@ async function renewalActivation(c: Context, customerId: string) {
   const result = await adminQuery(c, client => client.query<{ attempt_id: string }>(
     `SELECT r.attempt_id FROM public.trial_activation_receipts r
      JOIN public.stripe_info s ON s.customer_id = r.customer_id
-     WHERE r.customer_id = $1 AND r.committed AND s.paid_at IS NULL AND s.subscription_id IS NULL
+     WHERE r.customer_id = $1 AND r.committed AND r.deleted_at IS NULL AND s.paid_at IS NULL AND s.subscription_id IS NULL
      LIMIT 2`,
     [customerId],
   ))
@@ -1291,8 +1295,8 @@ export async function startTrialWithCard(
          AND EXISTS (SELECT 1 FROM public.trial_schedule_recovery WHERE customer_id = $1 AND attempt_id = $8 FOR UPDATE)
        RETURNING s.customer_id
        ), receipt AS (
-         INSERT INTO public.trial_activation_receipts (customer_id, attempt_id, billing_account)
-         SELECT customer_id, $8, $9 FROM activated RETURNING customer_id
+         INSERT INTO public.trial_activation_receipts (customer_id, attempt_id, billing_account, org_id)
+         SELECT customer_id, $8, $9, $4 FROM activated RETURNING customer_id
        )
        UPDATE public.trial_schedule_recovery r SET activation = $7::jsonb
        FROM receipt WHERE r.customer_id = receipt.customer_id
@@ -1652,16 +1656,16 @@ export function isTrialPlanSubscription(subscription: Pick<Stripe.Subscription, 
 }
 
 // A timed-out schedule may surface after the reservation has been released.
-// Require a durable negative outcome before touching a late subscription.
+// Require a durable negative outcome or deletion before touching a late subscription.
 async function reconcileLateTrial(c: Context, stripe: Stripe, customerId: string, attempt: string) {
   await withTrialPlanLockForScheduleSync(c, customerId, () => reconcileAbandonedAttempt(c, stripe, customerId, attempt))
 }
 
 async function reconcileAbandonedAttempt(c: Context, stripe: Stripe, customerId: string, attempt: string) {
-  const abandoned = await adminQuery(c, client => client.query(
+  const abandoned = await adminQuery(c, client => client.query<{ deleted_at: string | null }>(
     `UPDATE public.trial_activation_receipts
      SET retry_at = pg_catalog.now() + interval '15 minutes'
-     WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed RETURNING attempt_id`,
+     WHERE attempt_id = $1 AND customer_id = $2 AND (NOT committed OR deleted_at IS NOT NULL) RETURNING deleted_at`,
     [attempt, customerId],
   ))
   if (!abandoned.rows.length)
@@ -1670,10 +1674,10 @@ async function reconcileAbandonedAttempt(c: Context, stripe: Stripe, customerId:
   const matching = schedules.filter(schedule => schedule.metadata?.trial_activation_id === attempt)
   if (!matching.length)
     throw new Error('Late trial schedule unavailable')
-  await reconcileBatch(matching, schedule => cancelUncommittedSchedule(stripe, schedule))
+  await reconcileBatch(matching, schedule => cancelOrphanSchedule(stripe, schedule, abandoned.rows[0].deleted_at))
   await adminQuery(c, client => client.query(
     `UPDATE public.trial_activation_receipts SET retry_at = NULL
-     WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed`,
+     WHERE attempt_id = $1 AND customer_id = $2 AND (NOT committed OR deleted_at IS NOT NULL)`,
     [attempt, customerId],
   ))
 }
@@ -1691,7 +1695,7 @@ export async function reconcileOrphanTrial(c: Context, stripe: Stripe, subscript
       `SELECT 1 FROM public.trial_schedule_recovery
        WHERE attempt_id = $1 AND customer_id = $2 AND billing_account = $3
        UNION ALL SELECT 1 FROM public.trial_activation_receipts
-       WHERE attempt_id = $1 AND customer_id = $2 AND billing_account = $3 AND NOT committed`,
+       WHERE attempt_id = $1 AND customer_id = $2 AND billing_account = $3 AND (NOT committed OR deleted_at IS NOT NULL)`,
       [attempt, customerId, webhookAccount],
     ))
     if (!route.rows.length)

@@ -5,8 +5,30 @@ CREATE TABLE public.trial_activation_receipts (
   customer_id text NOT NULL,
   billing_account text NOT NULL CHECK (billing_account IN ('ee', 'us')),
   committed boolean NOT NULL DEFAULT true,
-  retry_at timestamptz CHECK (NOT committed OR retry_at IS NULL)
+  org_id uuid REFERENCES public.orgs(id) ON DELETE SET NULL,
+  deleted_at timestamptz,
+  retry_at timestamptz CHECK (NOT committed OR deleted_at IS NOT NULL OR retry_at IS NULL),
+  CHECK (NOT committed OR (org_id IS NULL) = (deleted_at IS NOT NULL))
 );
+CREATE INDEX trial_activation_receipts_org ON public.trial_activation_receipts (org_id);
+
+-- The FK runs in the deletion transaction, even if the async deletion handler
+-- never reaches Stripe. Keep the receipt and its original billing account.
+CREATE FUNCTION public.mark_deleted_trial_receipt() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  NEW.deleted_at := pg_catalog.clock_timestamp();
+  NEW.retry_at := pg_catalog.now();
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.mark_deleted_trial_receipt() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER mark_deleted_trial_receipt BEFORE UPDATE OF org_id ON public.trial_activation_receipts
+FOR EACH ROW WHEN (OLD.org_id IS NOT NULL AND NEW.org_id IS NULL)
+EXECUTE FUNCTION public.mark_deleted_trial_receipt();
+
 CREATE INDEX trial_activation_receipts_customer ON public.trial_activation_receipts (customer_id);
 CREATE INDEX trial_activation_receipts_due ON public.trial_activation_receipts (retry_at, customer_id) WHERE retry_at IS NOT NULL;
 ALTER TABLE public.trial_activation_receipts ENABLE ROW LEVEL SECURITY;
@@ -57,7 +79,7 @@ BEGIN
   -- Late events must remain retryable independently of newer activations.
   FOR late_attempt IN
     SELECT r.customer_id, r.attempt_id FROM public.trial_activation_receipts AS r
-    WHERE r.retry_at <= pg_catalog.now() AND NOT r.committed
+    WHERE r.retry_at <= pg_catalog.now()
     ORDER BY r.retry_at, r.customer_id
     LIMIT 20 FOR UPDATE SKIP LOCKED
   LOOP

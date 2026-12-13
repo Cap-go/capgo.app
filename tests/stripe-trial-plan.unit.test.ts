@@ -1184,6 +1184,41 @@ describe('sync pending trial plan schedule with trial end', () => {
     await expect(handle()).resolves.toBeNull()
   })
 
+  it.each(['us', 'ee'] as const)('recovers a deleted committed trial on %s without reversing earlier invoices', async (account) => {
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'accepted' }
+    const { stripe } = fakeStripe([{ id: 'late', metadata, status: 'released', released_subscription: 'sub_old' }])
+    const cancel = vi.fn(async () => ({}))
+    const voidInvoice = vi.fn()
+    const list = vi.fn(async () => ({ data: [
+      { id: 'prior', created: 99, status: 'open' },
+      { id: 'boundary', created: 100, status: 'open' },
+      { id: 'late', created: 101, status: 'open' },
+    ] }))
+    Object.assign(stripe, {
+      subscriptions: { retrieve: async () => ({ metadata, status: 'active' }), cancel },
+      invoices: { list, voidInvoice },
+    })
+    stripeClientMock.stripe = stripe
+    let acknowledged = false
+    adminRows.override = (sql) => {
+      if (sql.includes('SELECT billing_account FROM public.trial_schedule_recovery'))
+        return [{ billing_account: account }]
+      if (sql.includes('SELECT attempt_id FROM public.trial_activation_receipts'))
+        return [{ attempt_id: 'accepted' }]
+      if (sql.includes('UPDATE public.trial_activation_receipts')) {
+        acknowledged = sql.includes('SET retry_at = NULL')
+        return [{ deleted_at: new Date(100500).toISOString() }]
+      }
+      return []
+    }
+    await syncTrialPlanScheduleForCustomer(context, 'cus_1')
+    expect(stripeClientMock.lastAccount).toBe(account)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ created: { gt: 100 } }), expect.anything())
+    expect(voidInvoice).toHaveBeenCalledExactlyOnceWith('late', {}, expect.anything())
+    expect(acknowledged).toBe(true)
+  })
+
   it('retries a late abandoned subscription after webhook retries end, independently of newer attempts', async () => {
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
     const { stripe } = fakeStripe([{ id: 'late', metadata, status: 'released', released_subscription: 'sub_old' }])
