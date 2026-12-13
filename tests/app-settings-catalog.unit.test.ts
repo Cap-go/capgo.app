@@ -8,32 +8,30 @@ import { computed, createApp, nextTick, reactive, ref, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import AppSetting from '../src/components/dashboard/AppSetting.vue'
 import { invokeCapgoApi } from '../src/services/capgoApi'
+import { createSignedImageUrl } from '../src/services/storage'
 import { useDashboardAppsStore } from '../src/stores/dashboardApps'
 
 const mocks = vi.hoisted(() => ({
-  createSignedImageUrl: vi.fn(async () => 'https://signed.example.com/icon.png'),
   deleteApp: vi.fn(),
+  upload: vi.fn(),
+  update: vi.fn(),
   openDialog: vi.fn(),
   rpc: vi.fn(),
   push: vi.fn(),
   fetchOrganizations: vi.fn(),
-  updateApp: vi.fn(async (..._args: unknown[]) => ({ error: null })),
-  uploadStorage: vi.fn(async (..._args: unknown[]) => ({ error: null })),
   apps: [{ app_id: 'com.example.deleting', name: 'Example' }],
+}))
+vi.mock('@capacitor/camera', () => ({
+  Camera: { pickImages: async () => ({ photos: [{ webPath: 'blob:example', format: 'png' }] }) },
 }))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({
     rpc: (...args: unknown[]) => mocks.rpc(...args),
-    storage: {
-      from: () => ({
-        remove: async () => ({ error: null }),
-        upload: (...args: unknown[]) => mocks.uploadStorage(...args),
-      }),
-    },
+    storage: { from: () => ({ upload: mocks.upload, remove: async () => ({ error: null }) }) },
     from: () => ({
+      update: mocks.update,
       delete: () => ({ eq: () => mocks.deleteApp() }),
       select: () => ({ eq: () => ({ order: () => ({ range: async () => ({ data: mocks.apps, error: null }) }) }) }),
-      update: (payload: unknown) => ({ eq: (...args: unknown[]) => mocks.updateApp(payload, ...args) }),
     }),
   }),
 }))
@@ -52,7 +50,7 @@ vi.mock('~/services/permissions', () => ({
   checkPermissionsBatch: async (requests: unknown[]) => requests.map(() => true),
 }))
 vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: vi.fn() }))
-vi.mock('~/services/storage', () => ({ createSignedImageUrl: mocks.createSignedImageUrl, getImmediateImageUrl: vi.fn() }))
+vi.mock('~/services/storage', () => ({ createSignedImageUrl: vi.fn(), getImmediateImageUrl: vi.fn() }))
 
 let mounted: App | undefined
 
@@ -107,6 +105,55 @@ async function mountSettings() {
   return { catalog, deleteApp: settings.deleteApp, queryCache, settings }
 }
 
+describe('app settings icon', () => {
+  const previous = 'https://api.example.com/private/console/images/read?path=icon&t=previous'
+  const refreshed = 'https://api.example.com/private/console/images/read?path=icon&t=refreshed'
+
+  it.each([
+    { scenario: 'refreshes immediately', first: refreshed, retry: '', expected: refreshed },
+    { scenario: 'reloads the same signed URL', first: previous, retry: '', expected: previous },
+    { scenario: 'recovers on retry', first: '', retry: refreshed, expected: refreshed },
+    { scenario: 'keeps the previous preview after two failed refreshes', first: '', retry: '', expected: previous },
+  ])('replaces the stored icon and $scenario', async ({ first, retry, expected }) => {
+    vi.mocked(createSignedImageUrl).mockResolvedValueOnce(first)
+    if (!first)
+      vi.mocked(createSignedImageUrl).mockResolvedValueOnce(retry)
+    const path = 'org/org-example/com.example.deleting/icon'
+    const bytes = new ArrayBuffer(8)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ arrayBuffer: async () => bytes }))
+    mocks.upload.mockImplementation(async (_path, _file, options) => ({
+      error: options.upsert ? null : { message: 'The resource already exists' },
+    }))
+    const eq = vi.fn().mockResolvedValue({ error: null })
+    mocks.update.mockReturnValue({ eq })
+    const { settings } = await mountSettings()
+    assert('appRef' in settings && 'editPhoto' in settings && typeof settings.editPhoto === 'function')
+    const app = { owner_org: { id: 'org-example' }, icon_url: previous }
+    settings.appRef = app
+    await vi.waitFor(() => expect(Reflect.get(settings, 'canUpdateSettings')).toBe(true))
+    await settings.editPhoto()
+    const dialog = mocks.openDialog.mock.calls[0]?.[0] as { buttons: Array<{ role: string, handler: () => Promise<unknown> }> }
+    const change = dialog.buttons.find(button => button.role === 'primary')
+    assert(change)
+    await change.handler()
+
+    expect(mocks.upload).toHaveBeenCalledWith(path, bytes, { contentType: 'image/png', upsert: true })
+    expect(mocks.update).toHaveBeenCalledWith({ icon_url: path })
+    expect(eq).toHaveBeenCalledWith('app_id', 'com.example.deleting')
+    expect(createSignedImageUrl).toHaveBeenCalledWith(path, { forceRefresh: true })
+    expect(createSignedImageUrl).toHaveBeenCalledTimes(first ? 1 : 2)
+    const preview = new URL(app.icon_url)
+    if (first || retry) {
+      expect(preview.href).not.toBe(previous)
+      expect(preview.searchParams.get('v')).toBeTruthy()
+      preview.searchParams.delete('v')
+    }
+    expect(preview.href).toBe(expected)
+    expect(mocks.upload).toHaveBeenCalledTimes(1)
+    expect(mocks.update).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('app settings catalog invalidation', () => {
   it('revalidates the shared dashboard catalog and removes apps-page cache after deleting the last app', async () => {
     const { catalog, deleteApp, queryCache } = await mountSettings()
@@ -151,6 +198,10 @@ describe('app settings catalog invalidation', () => {
   })
 
   it('imports an inline store icon data URL without calling fetch', async () => {
+    vi.mocked(createSignedImageUrl).mockResolvedValueOnce('https://signed.example.com/icon.png')
+    mocks.upload.mockResolvedValue({ error: null })
+    const eq = vi.fn().mockResolvedValue({ error: null })
+    mocks.update.mockReturnValue({ eq })
     const { settings } = await mountSettings()
     assert('appRef' in settings && 'importIconFromStore' in settings && typeof settings.importIconFromStore === 'function')
     settings.appRef = {
@@ -179,16 +230,13 @@ describe('app settings catalog invalidation', () => {
     await settings.importIconFromStore()
 
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(mocks.uploadStorage).toHaveBeenCalledWith(
+    expect(mocks.upload).toHaveBeenCalledWith(
       'org/org-example/com.example.deleting/icon',
       expect.any(Blob),
       expect.objectContaining({ contentType: 'image/png', upsert: true }),
     )
-    expect(mocks.updateApp).toHaveBeenCalledWith(
-      { icon_url: 'org/org-example/com.example.deleting/icon' },
-      'app_id',
-      'com.example.deleting',
-    )
+    expect(mocks.update).toHaveBeenCalledWith({ icon_url: 'org/org-example/com.example.deleting/icon' })
+    expect(eq).toHaveBeenCalledWith('app_id', 'com.example.deleting')
     expect(settings.appRef).toMatchObject({ icon_url: 'https://signed.example.com/icon.png' })
   })
 })

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconAlertTriangle from '~icons/lucide/alert-triangle'
+import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
 import { loadProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc } from '~/services/imageCache'

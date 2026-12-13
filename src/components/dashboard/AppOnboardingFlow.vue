@@ -28,25 +28,24 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/ion/copy-outline'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconChevronUp from '~icons/lucide/chevron-up'
-import IconCompass from '~icons/lucide/compass'
-import IconGlobe from '~icons/lucide/globe-2'
-import IconInfo from '~icons/lucide/info'
-import IconLayers from '~icons/lucide/layers'
-import IconLoader from '~icons/lucide/loader-2'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconStore from '~icons/lucide/store'
-import IconTerminal from '~icons/lucide/terminal'
-import IconTrash from '~icons/lucide/trash-2'
-import IconUsers from '~icons/lucide/users-round'
 import EmptyState from '~/components/EmptyState.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconChevronUp from '~/icons/chevron-up.svg?component'
+import IconCompass from '~/icons/compass.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconGlobe from '~/icons/globe.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconLayers from '~/icons/layers.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconStore from '~/icons/store.svg?component'
+import IconTerminal from '~/icons/terminal.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { checkAgentKeyAvailability } from '~/services/aiAgentKey'
 import { createDefaultApiKey, findUsablePlainApiKey, shareInFlightApiKeyLoad } from '~/services/apikeys'
 import {
@@ -3784,7 +3783,7 @@ defineExpose({
                           @keydown.enter.prevent="onStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStore || !storeUrl.trim()" @click="importStoreMetadata()">
-                          <IconLoader v-if="isImportingStore" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="isImportingStore" inline class="h-4 w-4" />
                           <IconSparkles v-else class="h-4 w-4" />
                           <span>{{ t('app-onboarding-store-import-button') }}</span>
                         </button>
@@ -3890,7 +3889,7 @@ defineExpose({
                           @keydown.enter.prevent="onIconStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStoreIcon || !iconStoreUrl.trim()" data-test="app-onboarding-import-icon-only" @click="importStoreIcon">
-                          <IconLoader v-if="isImportingStoreIcon" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="isImportingStoreIcon" inline class="h-4 w-4" />
                           <IconSparkles v-else class="h-4 w-4" />
                           {{ t('app-onboarding-import-icon-only-button') }}
                         </button>
@@ -3903,7 +3902,7 @@ defineExpose({
                   <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
                 </p>
 
-                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15">
+                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15 max-sm:bg-white max-sm:dark:bg-slate-900">
                   <button
                     type="button"
                     class="d-btn min-h-12"
@@ -3922,7 +3921,7 @@ defineExpose({
                       data-test="app-onboarding-continue"
                       @click="continueFromCurrentAppDetailsStep"
                     >
-                      <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+                      <Spinner v-if="isSubmitting" inline class="h-4 w-4" />
                       <span v-else>{{ appDetailsPrimaryActionLabel }}</span>
                       <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
                     </button>
@@ -3990,7 +3989,7 @@ defineExpose({
               </template>
             </EmptyState>
             <output v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting">
-              <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
+              <Spinner inline class="h-4 w-4 shrink-0 text-primary-500" aria-hidden="true" />
               {{ t('app-onboarding-manual-cli-waiting') }}
             </output>
             <output
@@ -4170,7 +4169,7 @@ defineExpose({
                     data-test="onboarding-import-organization-website"
                     @click="importOrganizationWebsite"
                   >
-                    <IconLoader v-if="isImportingOrganizationWebsite" class="h-4 w-4 animate-spin" />
+                    <Spinner v-if="isImportingOrganizationWebsite" inline class="h-4 w-4" />
                     <IconSparkles v-else class="h-4 w-4" />
                     {{ t('organization-onboarding-import-website') }}
                   </button>
@@ -4278,7 +4277,7 @@ defineExpose({
                   :disabled="!canCreatePreOrgOrganization || isSubmitting"
                   @click="createOrganizationAndApp()"
                 >
-                  <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+                  <Spinner v-if="isSubmitting" inline class="h-4 w-4" />
                   <span v-else>{{ t('unified-onboarding-continue-organization') }}</span>
                   <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
                 </button>
@@ -4529,7 +4528,7 @@ defineExpose({
                 :disabled="isHidingSplash"
                 @click="skipOnboardingSplash"
               >
-                <IconLoader v-if="isHidingSplash" class="h-4 w-4 animate-spin" />
+                <Spinner v-if="isHidingSplash" inline class="h-4 w-4" />
                 <template v-else>
                   {{ t('app-onboarding-dont-show-again') }}
                 </template>

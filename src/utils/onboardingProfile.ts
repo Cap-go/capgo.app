@@ -88,3 +88,24 @@ export function initialProfileOnboardingProgressSteps(onboarding: unknown): Arra
     { id: 'setup', labelKey: 'unified-onboarding-step-setup' },
   ]
 }
+
+// Phones get their own onboarding path: the CLI setup needs a computer. Tablets (including
+// split-screen iPads in desktop-site mode) keep the normal flow. A narrow touch screen also
+// counts for phone browsers that mask their device string unless the device is an iPad.
+export function isPhoneOnboarding(
+  userAgent: string,
+  narrowTouchScreen: boolean,
+  options?: { minScreenSide?: number },
+): boolean {
+  if (/iPad|Tablet|PlayBook|Silk/i.test(userAgent))
+    return false
+  if (/Android/i.test(userAgent) && !/Mobile/i.test(userAgent))
+    return false
+  if (/iPhone|iPod|Android.+Mobile|Windows Phone/i.test(userAgent))
+    return true
+  if (/Macintosh/i.test(userAgent)) {
+    const minScreenSide = options?.minScreenSide
+    return narrowTouchScreen && typeof minScreenSide === 'number' && minScreenSide > 0 && minScreenSide < 640
+  }
+  return narrowTouchScreen
+}

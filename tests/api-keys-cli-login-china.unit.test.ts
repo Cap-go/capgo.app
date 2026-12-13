@@ -62,15 +62,15 @@ vi.mock('~/services/console', () => ({
 vi.mock('vue-router', () => ({
   RouterLink: { template: '<a><slot /></a>' },
 }))
-vi.mock('~icons/heroicons/arrow-path', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/calendar', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/clipboard-document', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/command-line', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/lock-closed', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/pencil', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/shield-check', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/trash', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/heroicons/x-mark', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/refresh.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/calendar.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/clipboard.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/terminal.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/lock.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/pencil.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/shield-check.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/trash.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/x.svg?component', () => ({ default: { setup: () => () => null } }))
 
 function setChinaConsoleLocation() {
   Object.defineProperty(window, 'location', {
