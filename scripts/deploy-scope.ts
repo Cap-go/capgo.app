@@ -38,6 +38,44 @@ const mcpCatalogMatchers = [
   /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
 ]
 
+// plugin_runtime files that the shared _backend/utils modules and the hosted MCP worker load,
+// directly or through other modules. A change to one of them must redeploy the API and MCP
+// workers, not only the plugin workers. tests/deploy-scope.unit.test.ts walks those imports
+// and fails when a reached file is missing here.
+const apiPluginRuntimeFiles = [
+  'plugins/stats_actions.ts',
+  'utils/alert_webhook.ts',
+  'utils/analyticsEngineSqlString.ts',
+  'utils/analyticsWriteDedup.ts',
+  'utils/appLogDebugLease.ts',
+  'utils/appLogSampling.ts',
+  'utils/attachmentPath.ts',
+  'utils/cache.ts',
+  'utils/deviceComparison.ts',
+  'utils/deviceDataCollection.ts',
+  'utils/hyperdriveFreshRead.ts',
+  'utils/logging.ts',
+  'utils/pg_errors.ts',
+  'utils/pg_transaction_mode.ts',
+  'utils/pluginRegionTargets.ts',
+  'utils/pluginRouteHosts.generated.ts',
+  'utils/pluginStatePrewarmLimits.ts',
+  'utils/pluginStateSwitch.ts',
+  'utils/plugin_compatibility.ts',
+  'utils/postgres_error.ts',
+  'utils/providerAsns.ts',
+  'utils/replicaFreshness.ts',
+  'utils/servingPolicyAdmission.ts',
+  'utils/servingRegions.ts',
+  'utils/snippetEdgeAnswer.ts',
+  'utils/updatesCacheTag.ts',
+  'utils/updatesEdgeCache.ts',
+  'utils/utils.ts',
+  'utils/zoneBandwidthConfig.ts',
+]
+
+const apiPluginRuntimeMatchers = apiPluginRuntimeFiles.map(file => new RegExp('^supabase/functions/_backend/plugin_runtime/' + file.replaceAll('.', '\\.') + '$'))
+
 export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   supabase: [
     ...backendDependencyMatchers,
@@ -59,9 +97,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
     /^cloudflare_workers\/mcp\//,
-    // plugin_runtime helpers that utils/pg.ts (API and hosted MCP database access) imports,
-    // directly or through each other. tests/deploy-scope.unit.test.ts walks the imports to keep this list complete.
-    /^supabase\/functions\/_backend\/plugin_runtime\/utils\/(cache|logging|pg_transaction_mode|postgres_error|replicaFreshness|servingPolicyAdmission|servingRegions)\.ts$/,
+    ...apiPluginRuntimeMatchers,
     /^supabase\/functions\/_backend\/files\/util\.ts$/,
     /^supabase\/functions\/_backend\/mcp\//,
     /^supabase\/functions\/_backend\/private\//,
