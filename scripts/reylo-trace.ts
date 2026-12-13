@@ -1,5 +1,6 @@
 import type { DynamicTemplate } from './reylo-coverage'
-import { resolve } from 'node:path'
+import { realpathSync } from 'node:fs'
+import ts from 'typescript'
 
 // Keep Bun's global types out of the Worker typecheck.
 interface Loader {
@@ -12,7 +13,11 @@ declare const Bun: { plugin: (options: { name: string, setup: (build: Loader) =>
 export function traceBuilders(templates: DynamicTemplate[]) {
   const sources = new Map<string, number[]>()
   for (const [id, { node }] of templates.entries()) {
-    const path = resolve(node.getSourceFile().fileName)
+    // A tagged template returns a SQL object. Keep its tag and parameter
+    // binding intact and require an explicit expansion case for analysis.
+    if (ts.isTaggedTemplateExpression(node.parent))
+      continue
+    const path = realpathSync(node.getSourceFile().fileName)
     const sites = sources.get(path) ?? []
     sites.push(id)
     sources.set(path, sites)

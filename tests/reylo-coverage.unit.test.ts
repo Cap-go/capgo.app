@@ -1,4 +1,8 @@
 import type { DynamicTemplate } from '../scripts/reylo-coverage.ts'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { coverTemplates, expandTemplate, validateAnalytics } from '../scripts/reylo-coverage.ts'
 import { extractQueries } from '../scripts/reylo.ts'
@@ -26,6 +30,39 @@ describe('Reylo template coverage', () => {
       'UPDATE "public".orgs AS t SET name = $2 WHERE id = $1',
       'UPDATE "public".orgs AS t SET logo = $2 WHERE id = $1',
     ])
+  })
+
+  it('traces executed string templates without rewriting tagged SQL in the same module', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reylo-loader-'))
+    try {
+      const file = join(dir, 'plans.ts')
+      writeFileSync(file, [
+        'const sql = (parts, ...values) => ({ parts, values })',
+        'export const wrapped = (query: ReturnType<typeof sql>) => sql`WITH q AS (${query}) SELECT * FROM q`',
+        'export const first = columns => `SELECT ${columns} FROM apps`',
+        'export const second = unknown => `SELECT ${unknown} FROM apps`',
+      ].join('\n'))
+      const output = execFileSync('bun', ['--eval', `
+        import { extractQueries } from './scripts/reylo.ts'
+        import { traceBuilders } from './scripts/reylo-trace.ts'
+        const file = ${JSON.stringify(file)}
+        const sites = []
+        extractQueries(file, await Bun.file(file).text(), sites)
+        const seen = traceBuilders(sites)
+        const fixture = await import(file)
+        const wrapped = fixture.wrapped({ parameter: 1 })
+        fixture.first('id')
+        console.log(JSON.stringify([sites.length, wrapped, [...seen].map(([id, values]) => [id, ...values])]))
+      `], { encoding: 'utf8' })
+      expect(JSON.parse(output)).toEqual([
+        3,
+        { parts: ['WITH q AS (', ') SELECT * FROM q'], values: [{ parameter: 1 }] },
+        [[1, 'SELECT id FROM apps']],
+      ])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it.each(['postgres', 'analytics'])('requires each matching %s template to execute', (dialect) => {
