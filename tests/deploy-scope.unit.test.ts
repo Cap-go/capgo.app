@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { dirname, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   hasMigrationChanges,
+  matchesDeployTarget,
   requiresSchemaTypesSync,
   resolveDeployScopeFromFiles,
 } from '../scripts/deploy-scope.ts'
@@ -55,6 +59,7 @@ describe('deploy scope matching', () => {
     ['hosted MCP server changes deploy with the API worker', ['supabase/functions/_backend/mcp/tools.ts'], { api: true, supabase: true }],
     ['the dedicated MCP worker deploys with the API worker', ['cloudflare_workers/mcp/index.ts'], { api: true }],
     ['the transaction mode helper shared by utils/pg.ts deploys the API and MCP workers', ['supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'], { api: true, plugins: true, supabase: true }],
+    ['the Postgres error helper shared by utils/pg.ts deploys the API and MCP workers', ['supabase/functions/_backend/plugin_runtime/utils/postgres_error.ts'], { api: true, plugins: true, supabase: true }],
     ['shared Hono utilities deploy to API/files workers but not isolated plugins', ['supabase/functions/_backend/utils/hono.ts'], { api: true, files: true, supabase: true }],
     ['plugin_runtime Hono changes deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { plugins: true, supabase: true }],
     ['the Deno-only plugin stats bridge stays off the Cloudflare plugin deploy', ['supabase/functions/shared/plugin_deno_stats_fallbacks.ts'], { supabase: true }],
@@ -65,5 +70,28 @@ describe('deploy scope matching', () => {
     ['package dependency changes deploy Cloudflare workers without forcing Supabase', ['package.json'], { api: true, files: true, plugins: true, translation: true, terminal: true }],
   ] as const)('%s', (_name, files, deploys) => {
     expect(resolveDeployScopeFromFiles([...files])).toEqual({ ...noBackendDeploys, ...deploys })
+  })
+})
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const RUNTIME_IMPORT = /^(?:import|export)\s+(?!type\b)[^'"]*?from\s+'(\.[^']+)'/gm
+
+/** plugin_runtime files a module loads at runtime, directly or through other plugin_runtime files. */
+function pluginRuntimeImports(file: string, found = new Set<string>()) {
+  for (const [, specifier] of readFileSync(file, 'utf8').matchAll(RUNTIME_IMPORT)) {
+    const target = resolve(dirname(file), specifier.replace(/\.js$/, '.ts'))
+    if (target.includes('/plugin_runtime/') && !found.has(target)) {
+      found.add(target)
+      pluginRuntimeImports(target, found)
+    }
+  }
+  return found
+}
+
+describe('API worker dependencies in plugin_runtime', () => {
+  it('deploys the API and MCP workers for every plugin_runtime file utils/pg.ts loads', () => {
+    const files = [...pluginRuntimeImports(resolve(ROOT, 'supabase/functions/_backend/utils/pg.ts'))].map(file => relative(ROOT, file))
+    expect(files).toContain('supabase/functions/_backend/plugin_runtime/utils/postgres_error.ts')
+    expect(files.filter(file => !matchesDeployTarget('api', [file]))).toEqual([])
   })
 })

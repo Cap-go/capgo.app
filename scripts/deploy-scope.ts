@@ -59,8 +59,9 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
     /^cloudflare_workers\/mcp\//,
-    // utils/pg.ts (API and hosted MCP database access) imports this plugin_runtime helper.
-    /^supabase\/functions\/_backend\/plugin_runtime\/utils\/pg_transaction_mode\.ts$/,
+    // plugin_runtime helpers that utils/pg.ts (API and hosted MCP database access) imports,
+    // directly or through each other. tests/deploy-scope.unit.test.ts walks the imports to keep this list complete.
+    /^supabase\/functions\/_backend\/plugin_runtime\/utils\/(cache|logging|pg_transaction_mode|postgres_error|replicaFreshness|servingPolicyAdmission|servingRegions)\.ts$/,
     /^supabase\/functions\/_backend\/files\/util\.ts$/,
     /^supabase\/functions\/_backend\/mcp\//,
     /^supabase\/functions\/_backend\/private\//,
