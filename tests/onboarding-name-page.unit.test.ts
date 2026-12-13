@@ -356,6 +356,8 @@ describe('required About you', () => {
       profile_fast_mode: true,
       profile_development_environment: null,
     })
+    const completedCall = mocks.capture.mock.calls.find(call => call[0] === 'onboarding_step_completed' && call[1]?.step === 'name')
+    expect(completedCall?.[1]).not.toHaveProperty('development_environment')
   })
 
   it('keeps the full form and dev environment grid on desktop browsers', async () => {

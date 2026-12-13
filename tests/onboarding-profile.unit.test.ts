@@ -406,8 +406,16 @@ it('enables single-field fast profile mode when fastMode prop is passed for cont
   })
   expect(await profile.save()).toBe(true)
   expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Alex', last_name: '' })
-  expect(state.user.onboarding).toMatchObject({ org_name: 'Alex\'s Workspace' })
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Alex\'s Workspace', profile_fast_mode: true })
   expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+
+  // Even before name.vue confirms profile_completed_at, switching to desktop keeps fast mode active.
+  app?.unmount()
+  const desktopRemount = mount(true, false)
+  expect(desktopRemount.profile.isFastProfileMode).toBe(true)
+  expect(desktopRemount.container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  expect(await desktopRemount.profile.resetDraft()).toBe(true)
+  expect(state.user.onboarding).not.toHaveProperty('profile_fast_mode')
 })
 
 it('clears profile_fast_mode when restarting profile onboarding', () => {

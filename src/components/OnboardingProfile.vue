@@ -191,7 +191,7 @@ onBeforeUnmount(() => {
   }
 })
 
-async function resetDraft(savedCompanyName?: string) {
+async function resetDraft(savedCompanyName?: string, options?: { fastMode?: boolean }) {
   draftGeneration++
   lastReconciledOnboarding = undefined
   clearTimeout(draftTimer)
@@ -213,7 +213,10 @@ async function resetDraft(savedCompanyName?: string) {
         const onboarding = { ...onboardingObject(current) }
         delete onboarding.profile_draft
         delete onboarding.profile_completed_at
-        delete onboarding.profile_fast_mode
+        if (options?.fastMode)
+          onboarding.profile_fast_mode = true
+        else
+          delete onboarding.profile_fast_mode
         if (savedCompanyName !== undefined)
           onboarding.org_name = savedCompanyName
         return onboarding
@@ -321,7 +324,7 @@ async function save() {
     draftGeneration++
     main.user = { ...main.user, ...data }
     // A saved profile has no unfinished draft. Use the same queue as wizard writes.
-    if (!await resetDraft(resolvedCompany))
+    if (!await resetDraft(resolvedCompany, { fastMode: wasFastProfile }))
       throw new Error('onboarding_profile_draft_reset_failed')
     try {
       setUser(userId, {

@@ -153,7 +153,11 @@ async function continueAfterName() {
     }
     fields.dispose()
     tracker?.trackStepEvent('onboarding_profile_saved', 'name')
-    tracker?.completeStep('name', { developmentEnvironment: developmentEnvironment.value ?? 'skipped', nextStep: targetPath.value.startsWith('/onboarding/organization') ? 'organization' : 'intent' })
+    const completedDevelopmentEnvironment = developmentEnvironment.value ?? (showsMobileChoiceNext.value ? undefined : 'skipped')
+    tracker?.completeStep('name', {
+      ...(completedDevelopmentEnvironment ? { developmentEnvironment: completedDevelopmentEnvironment } : {}),
+      nextStep: targetPath.value.startsWith('/onboarding/organization') ? 'organization' : 'intent',
+    })
     const destination = router.resolve(targetPath.value)
     await router.replace({ path: destination.path, query: destination.query, hash: destination.hash, state: { [PROFILE_ONBOARDING_HANDOFF_KEY]: { attemptId: identity.attemptId, runId: identity.runId } } })
   }
