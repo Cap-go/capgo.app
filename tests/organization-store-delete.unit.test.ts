@@ -982,7 +982,7 @@ describe('organization store eviction and fallback selection', () => {
         name: 'New App',
         icon_url: null,
         need_onboarding: true,
-        onboarding: null,
+        onboarding: undefined,
       })
       expect(store.getAppByAppId('com.acme.newapp')?.name).toBe('New App')
 
