@@ -373,6 +373,16 @@ async function confirmOrphanRefund(stripe: Stripe, invoiceId: string, charge: St
     throw new Error('Orphan invoice refund not confirmed')
 }
 
+// Settle all outstanding Stripe calls before releasing the customer lock.
+async function reconcileBatch<T>(items: T[], run: (item: T) => Promise<void>): Promise<void> {
+  const results = await Promise.allSettled(items.slice(0, 4).map(run))
+  const failed = results.find(result => result.status === 'rejected')
+  if (failed)
+    throw failed.reason
+  if (items.length > 4)
+    await reconcileBatch(items.slice(4), run)
+}
+
 // Cancellation can cross the schedule start while Stripe is unavailable.
 // An active schedule owns its subscription, a released one no longer does.
 async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule) {
@@ -397,8 +407,7 @@ async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.Subscr
   if (invoices.has_more)
     throw new Error('Orphan invoice history requires reconciliation')
   // The subscription never granted access. A long outage can span renewals.
-  for (const invoice of invoices.data)
-    await reverseOrphanInvoice(stripe, invoice)
+  await reconcileBatch(invoices.data, invoice => reverseOrphanInvoice(stripe, invoice))
 }
 
 export async function findPendingTrialPlanSchedule(stripe: Stripe, customerId: string) {
@@ -443,6 +452,16 @@ async function isDueCardRenewal(c: Context, customerId: string, schedule: Stripe
   return activationCommitted(c, customerId, attempt)
 }
 
+// Stripe can still report not_started while processing the first invoice.
+async function reconcileEndedTrial(c: Context, stripe: Stripe, customerId: string, schedules: Stripe.SubscriptionSchedule[], trialAt: string | null) {
+  if (await isDueCardRenewal(c, customerId, schedules[0]!, trialAt)) {
+    await cancelSchedules(c, stripe, customerId, schedules.slice(1), 'duplicate trial plan schedule at renewal')
+    return 'unchanged' as const
+  }
+  await cancelSchedules(c, stripe, customerId, schedules, 'trial plan schedule canceled because trial ended')
+  return 'canceled' as const
+}
+
 // Moves a pending trial-end subscription schedule to match stripe_info.trial_at.
 // stripe_info.trial_at is the only source of truth under the advisory lock; queue payloads are not authoritative.
 // Stripe failures leave stripe_info unchanged and return failed (queue retries).
@@ -463,7 +482,7 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
       const all = await listTrialPlanSchedules(stripe, customerId)
       const uncommitted = recovery && !recovery.activation ? recovery.attempt_id : null
       const orphans = uncommitted ? all.filter(item => item.metadata?.trial_activation_id === uncommitted) : []
-      await Promise.all(orphans.map(schedule => cancelUncommittedSchedule(stripe, schedule)))
+      await reconcileBatch(orphans, schedule => cancelUncommittedSchedule(stripe, schedule))
       const schedules = all.filter(item => item.status === 'not_started' && !orphans.includes(item))
       const acknowledge = async () => {
         if (!recovery)
@@ -493,17 +512,8 @@ export async function syncPendingTrialPlanScheduleWithTrialAt(
       }
       const primary = schedules[0]!
       if (!lockedStart) {
-        // Stripe can still report not_started while processing the first invoice.
-        // A late recovery wake must not cancel a committed, due renewal.
-        if (await isDueCardRenewal(c, customerId, primary, trialAtNow)) {
-          await cancelSchedules(c, stripe, customerId, schedules.slice(1), 'duplicate trial plan schedule at renewal')
-          await acknowledge()
-          outcome = 'unchanged'
-          return
-        }
-        await cancelSchedules(c, stripe, customerId, schedules, 'trial plan schedule canceled because trial ended')
+        outcome = await reconcileEndedTrial(c, stripe, customerId, schedules, trialAtNow)
         await acknowledge()
-        outcome = 'canceled'
         return
       }
       const lockedStartUnix = Math.floor(lockedStart.getTime() / 1000)
@@ -1593,8 +1603,7 @@ async function reconcileLateTrial(c: Context, stripe: Stripe, customerId: string
     const matching = schedules.filter(schedule => schedule.metadata?.trial_activation_id === attempt)
     if (!matching.length)
       throw new Error('Late trial schedule unavailable')
-    for (const schedule of matching)
-      await cancelUncommittedSchedule(stripe, schedule)
+    await reconcileBatch(matching, schedule => cancelUncommittedSchedule(stripe, schedule))
   })
 }
 
