@@ -406,9 +406,12 @@ function buildDailyUpsert(table: string, columns: Record<string, string>, confli
   const names = Object.keys(columns)
   const recordset = names.map(name => `"${name}" ${columns[name]}`).join(', ')
   const updates = names.filter(name => !conflictColumns.includes(name)).map(name => `"${name}" = EXCLUDED."${name}"`).join(', ')
-  return `INSERT INTO public.${table} (${names.map(name => `"${name}"`).join(', ')})
-    SELECT ${names.map(name => `r."${name}"`).join(', ')} FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(${recordset})
-    ON CONFLICT (${conflictColumns.map(name => `"${name}"`).join(', ')}) DO UPDATE SET ${updates}`
+  const targetColumns = names.map(name => `"${name}"`).join(', ')
+  const sourceColumns = names.map(name => `r."${name}"`).join(', ')
+  const conflictTarget = conflictColumns.map(name => `"${name}"`).join(', ')
+  return `INSERT INTO public.${table} (${targetColumns})
+    SELECT ${sourceColumns} FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(${recordset})
+    ON CONFLICT (${conflictTarget}) DO UPDATE SET ${updates}`
 }
 
 export const dailyMauSql = buildDailyUpsert('daily_mau', { app_id: 'varchar', date: 'date', mau: 'bigint' }, ['app_id', 'date'])
