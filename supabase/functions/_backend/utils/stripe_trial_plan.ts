@@ -359,20 +359,22 @@ async function reverseOrphanInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
 }
 
 async function confirmOrphanRefund(stripe: Stripe, invoiceId: string, charge: Stripe.Charge) {
-  let outstanding = charge.amount
-  if (charge.refunded || charge.amount_refunded) {
-    const refunds = await stripe.refunds.list({ charge: charge.id, limit: 100 }, billingRequestOptions)
-    if (refunds.has_more || refunds.data.some(item => item.status === 'pending' || item.status === 'requires_action'))
-      throw new Error('Orphan invoice refund not fully settled')
-    const returned = refunds.data.reduce((sum, item) => item.status === 'succeeded' ? sum + item.amount : sum, 0)
-    if (returned === charge.amount)
-      return
-    if (returned !== charge.amount_refunded || returned > charge.amount || charge.refunded)
-      throw new Error('Inconsistent orphan refund balance')
-    outstanding -= returned
-  }
+  // Pending refunds can be visible before the charge totals change.
+  const refunds = await stripe.refunds.list({ charge: charge.id, limit: 100 }, billingRequestOptions)
+  if (refunds.has_more || refunds.data.some(item => !['succeeded', 'failed', 'canceled'].includes(item.status ?? '')))
+    throw new Error('Orphan invoice refund not fully settled')
+  const returned = refunds.data.reduce((sum, item) => item.status === 'succeeded' ? sum + item.amount : sum, 0)
+  if (returned === charge.amount)
+    return
+  if (returned !== charge.amount_refunded || returned > charge.amount || charge.refunded)
+    throw new Error('Inconsistent orphan refund balance')
+  const outstanding = charge.amount - returned
+  // Retain the key on transport errors. Only a definitive failure of our
+  // previous reversal permits another attempt for the same balance.
+  const failures = refunds.data.filter(item => item.metadata?.orphan_trial_invoice === invoiceId
+    && (item.status === 'failed' || item.status === 'canceled')).length
   const refund = await stripe.refunds.create({ charge: charge.id, amount: outstanding, metadata: { orphan_trial_invoice: invoiceId } }, {
-    ...billingRequestOptions, idempotencyKey: `orphan-trial-${invoiceId}-${charge.id}-${outstanding}`,
+    ...billingRequestOptions, idempotencyKey: `orphan-trial-${invoiceId}-${charge.id}-${outstanding}-${failures}`,
   })
   if (refund.status !== 'succeeded')
     throw new Error('Orphan invoice refund not confirmed')

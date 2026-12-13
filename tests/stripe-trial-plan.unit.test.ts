@@ -1156,13 +1156,17 @@ describe('sync pending trial plan schedule with trial end', () => {
       paymentIntents: { retrieve: async (id: string) => ({ latest_charge: {
         id: `ch_${id}`, amount: 1400, currency: 'eur', amount_refunded: id === 'pi_in_1' ? 400 : 0,
       } }) },
-      refunds: { create, list: async () => ({ data: [{ status: 'succeeded', amount: 400 }] }) },
+      refunds: { create, list: async ({ charge }: { charge: string }) => ({
+        data: charge === 'ch_pi_in_1'
+          ? [{ status: 'succeeded', amount: 400 }]
+          : [{ status: 'failed', amount: 1400, metadata: { orphan_trial_invoice: 'in_0' } }],
+      }) },
     })
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
     expect(create).toHaveBeenCalledTimes(2)
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: 'ch_pi_in_0', amount: 1400 }), expect.anything())
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: 'ch_pi_in_0', amount: 1400 }), expect.objectContaining({ idempotencyKey: 'orphan-trial-in_0-ch_pi_in_0-1400-1' }))
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: 'ch_pi_in_1', amount: 1000 }), expect.objectContaining({
-      idempotencyKey: 'orphan-trial-in_1-ch_pi_in_1-1000',
+      idempotencyKey: 'orphan-trial-in_1-ch_pi_in_1-1000-0',
     }))
   })
 
@@ -1176,9 +1180,8 @@ describe('sync pending trial plan schedule with trial end', () => {
         deleted()
       return []
     }
-    const charge = { id: 'ch_test', amount: 1400, currency: 'eur', refunded: false }
+    const charge = { id: 'ch_test', amount: 1400, currency: 'eur', refunded: false, amount_refunded: 0 }
     const create = vi.fn(async () => {
-      charge.refunded = true
       throw new Error('response lost')
     })
     const orphan: Partial<Stripe.SubscriptionSchedule> = { id: 'sched_1', metadata, status: 'not_started', subscription: null }
@@ -1195,6 +1198,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       invoicePayments: { list: async () => ({ data: [{ amount_paid: 1400, payment: { payment_intent: 'pi_test' } }] }) },
       paymentIntents: { retrieve: async () => ({ latest_charge: charge }) },
       refunds: { create, list: vi.fn()
+        .mockResolvedValueOnce({ data: [] })
         .mockResolvedValueOnce({ data: [{ status: 'pending', amount: 1400 }] })
         .mockResolvedValueOnce({ data: [{ status: 'succeeded', amount: 1400 }] }) },
     })
@@ -1205,7 +1209,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(deleted).not.toHaveBeenCalled()
     expect(await sync()).toBe('canceled')
     expect(deleted).toHaveBeenCalledOnce()
-    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ charge: charge.id }), expect.objectContaining({ idempotencyKey: 'orphan-trial-in_1-ch_test-1400' }))
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ charge: charge.id }), expect.objectContaining({ idempotencyKey: 'orphan-trial-in_1-ch_test-1400-0' }))
   })
 
   it.each(['active', 'released'] as const)('reconciles an uncommitted %s schedule before collecting its first invoice', async (status) => {
