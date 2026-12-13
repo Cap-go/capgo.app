@@ -1251,6 +1251,9 @@ export async function startTrialWithCard(
         scheduled: true,
       },
     }
+    // The profile lock can be lost during Stripe's create. Leave the durable
+    // reservation for cleanup instead of committing a potentially stale quote.
+    await assertHeld()
     // A lost COMMIT acknowledgement can mean the trial is already active.
     // Leave uncertain outcomes to locked reconciliation against stripe_info.
     const updated = await adminQuery(c, client => client.query<{ customer_id: string }>(

@@ -1608,6 +1608,28 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     expect(queries).not.toHaveBeenCalledWith(expect.stringMatching(/INSERT|UPDATE|DELETE/i))
   })
 
+  it('leaves the reservation uncommitted if the billing lock drops during schedule creation', async () => {
+    const { stripe, createSchedule } = cardTrialStripe('month')
+    const writes = vi.fn()
+    adminRows.override = (sql) => {
+      if (sql === 'SELECT 1' && createSchedule.mock.calls.length)
+        throw new Error('billing lock lost')
+      if (sql.includes('FROM public.plans'))
+        return [{ row: planRow }]
+      if (sql.includes('SELECT o.created_at'))
+        return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
+      if (sql.includes('INSERT INTO public.trial_schedule_recovery'))
+        return [{}]
+      if (sql.includes('UPDATE public.stripe_info') || sql.includes('DELETE FROM public.trial_schedule_recovery'))
+        writes()
+      return []
+    }
+    const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
+    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('billing lock lost')
+    expect(createSchedule).toHaveBeenCalledOnce()
+    expect(writes).not.toHaveBeenCalled()
+  })
+
   it('blocks a retry while an earlier Stripe create may still complete', async () => {
     const { stripe, createSchedule } = cardTrialStripe('month', true)
     let reserved = false
