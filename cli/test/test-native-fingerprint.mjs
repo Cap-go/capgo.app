@@ -129,6 +129,7 @@ try {
     ['android/build.gradle', 'srcDirs += "$projectDir/../.."'],
     ['android/build.gradle', 'srcDirs += rootDir.parentFile.parentFile'],
     ['android/build.gradle', 'srcDirs += "../../scripts/android/publish-shared"'],
+    ['android/build.gradle', 'srcDirs += "../../scripts/android/publish-root.gradle"'],
     ['android/build.gradle', 'srcDirs += "../../scripts/android/publish-root.gradle/../java"'],
     ['android/build.gradle', 'srcDirs += "../../node_modules/@capacitor/../vendor"'],
     ['android/Android.mk', 'LOCAL_SRC_FILES := ../dist/a.c'],

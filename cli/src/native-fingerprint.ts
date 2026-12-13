@@ -30,8 +30,10 @@ const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\
  * The lookbehind keeps it linear on long lines without spaces.
  */
 const PATH_REGEX = /(?<![\w.$@{}()/-])[\w.$@{}()/-]*\.\.(?![.<])[\w.$@{}()/-]*/g
-/** Capacitor itself, and the scripts its official plugins are published with: never code of the plugin. */
-const ALLOWED_PARENT_PATH_REGEX = /^(?:\.\.\/)+(?:node_modules\/@capacitor\/[\w/-]+|scripts\/android\/publish-(?:root|module)\.gradle)$/
+/** Capacitor itself: never code of the plugin. */
+const CAPACITOR_PATH_REGEX = /^(?:\.\.\/)+node_modules\/@capacitor\/[\w/-]+$/
+/** How the official Capacitor plugins apply the scripts they are published with. */
+const PUBLISH_SCRIPT_REGEX = /\bapply from: file\((["'])(?:\.\.\/)+scripts\/android\/publish-(?:root|module)\.gradle\1\)/g
 /** The same without writing a path. */
 const PARENT_FOLDER_REGEX = /\bparentFile\b|\bgetParent|\.parent\b/
 /** Native code taken from another package. */
@@ -75,8 +77,8 @@ function hasNativeFolders(capacitor: unknown): boolean {
 /** True when a path in a build file goes above the package, where files are not hashed. */
 function leavesPackage(relativePath: string, content: string): boolean {
   const depth = relativePath.split('/').length - 1
-  return (content.match(PATH_REGEX) ?? [])
-    .filter(path => !ALLOWED_PARENT_PATH_REGEX.test(path))
+  return (content.replace(PUBLISH_SCRIPT_REGEX, '').match(PATH_REGEX) ?? [])
+    .filter(path => !CAPACITOR_PATH_REGEX.test(path))
     .some(path => path.split(/[/()]/).filter(segment => segment === '..').length > depth)
 }
 
