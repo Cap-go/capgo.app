@@ -111,6 +111,7 @@ describe.each([
     expect(agentCall).toBeDefined()
     const headers = agentCall![1].headers as Record<string, string>
     expect(headers['X-Capgo-Alert-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+    expect(headers.Authorization).toBe(`Bearer ${secret}`)
     const parsed = JSON.parse(String(agentCall![1].body))
     expect(parsed).toMatchObject({
       source: 'capgo_alert',
