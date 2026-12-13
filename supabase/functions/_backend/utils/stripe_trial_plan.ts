@@ -377,9 +377,11 @@ async function confirmOrphanRefund(stripe: Stripe, invoiceId: string, charge: St
 // An active schedule owns its subscription, a released one no longer does.
 async function cancelUncommittedSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule) {
   const noInvoice = { invoice_now: false, prorate: false }
-  if (schedule.status === 'not_started' || schedule.status === 'active')
-    await stripe.subscriptionSchedules.cancel(schedule.id, noInvoice, billingRequestOptions)
-  const subscription = schedule.subscription ?? schedule.released_subscription
+  // Stripe can start a subscription between listing and cancellation.
+  const canceled = schedule.status === 'not_started' || schedule.status === 'active'
+    ? await stripe.subscriptionSchedules.cancel(schedule.id, noInvoice, billingRequestOptions)
+    : schedule
+  const subscription = canceled.subscription ?? canceled.released_subscription ?? schedule.subscription ?? schedule.released_subscription
   const id = typeof subscription === 'string' ? subscription : subscription?.id
   if (!id)
     return
@@ -975,6 +977,21 @@ async function purgeTrialPage(c: Context, customerId: string, activation: TrialA
   return purgeTrialPage(c, customerId, activation, signal, cursor)
 }
 
+// Canceling renewal leaves access and the original activation receipt intact.
+// A previously paid customer cannot carry that identity into another trial.
+async function renewalActivation(c: Context, customerId: string) {
+  const result = await adminQuery(c, client => client.query<{ attempt_id: string }>(
+    `SELECT r.attempt_id FROM public.trial_activation_receipts r
+     JOIN public.stripe_info s ON s.customer_id = r.customer_id
+     WHERE r.customer_id = $1 AND s.paid_at IS NULL AND s.subscription_id IS NULL
+     LIMIT 2`,
+    [customerId],
+  ))
+  if (result.rows.length > 1)
+    throw new Error('Ambiguous trial activation receipt')
+  return result.rows[0]?.attempt_id
+}
+
 export async function scheduleTrialPlan(
   c: Context,
   ctx: InAppBillingContext,
@@ -1012,6 +1029,12 @@ export async function scheduleTrialPlan(
         await assertHeld()
         await ctx.stripe.customers.update(ctx.customerId, { metadata }, billingRequestOptions)
       }
+      const attempt = existing?.metadata?.trial_activation_id ?? await renewalActivation(c, ctx.customerId)
+      const scheduleMetadata = {
+        [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true',
+        org_id: orgId,
+        ...(attempt ? { trial_activation_id: attempt } : {}),
+      }
       // Create the replacement before canceling any pending schedule so a Stripe failure
       // leaves the previously confirmed automatic start intact.
       await assertHeld()
@@ -1024,8 +1047,8 @@ export async function scheduleTrialPlan(
           collection_method: 'charge_automatically',
         },
         // Phase metadata lands on the subscription so the webhook can recognize it.
-        phases: [{ currency: state.currency, items: [{ price: state.priceId, quantity: 1 }], metadata: { ...metadata, org_id: orgId, [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true' } }],
-        metadata: { [TRIAL_PLAN_SCHEDULE_METADATA_KEY]: 'true', org_id: orgId },
+        phases: [{ currency: state.currency, items: [{ price: state.priceId, quantity: 1 }], metadata: { ...metadata, ...scheduleMetadata } }],
+        metadata: scheduleMetadata,
       }, billingRequestOptions)
       cloudlog({ requestId: c.get('requestId'), message: 'trial plan scheduled', orgId, scheduleId: schedule.id, startsAt: state.startsAt.toISOString(), productId: state.productId, interval })
       if (needsReplacement) {

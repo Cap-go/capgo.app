@@ -86,6 +86,15 @@ it.each([
   }), expect.anything())
 })
 
+it('restores the activation receipt when automatic renewal is re-enabled after cancellation', async () => {
+  mocks.query.mockResolvedValueOnce({ rows: [{ attempt_id: 'committed' }] } as any)
+  await scheduleTrialPlan(c, ctx, 'org_example')
+  const metadata = expect.objectContaining({ trial_activation_id: 'committed' })
+  expect(stripe.subscriptionSchedules.create).toHaveBeenCalledWith(expect.objectContaining({
+    metadata, phases: [expect.objectContaining({ metadata })],
+  }), expect.anything())
+})
+
 function pendingEuroPlan() {
   mocks.billing.mockResolvedValue({ currency: null, countries: ['US'] })
   stripe.subscriptionSchedules.list.mockResolvedValue({ data: [{

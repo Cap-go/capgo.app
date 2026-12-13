@@ -1155,7 +1155,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: `ch_pi_${invoice.id}` }), expect.anything())
   })
 
-  it('retains recovery after a lost refund response and verifies the paid orphan charge on retry', async () => {
+  it('discovers a subscription during cancellation and verifies the orphan refund after a lost response', async () => {
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
     const deleted = vi.fn()
     adminRows.override = (sql) => {
@@ -1170,7 +1170,14 @@ describe('sync pending trial plan schedule with trial end', () => {
       charge.refunded = true
       throw new Error('response lost')
     })
-    const { stripe } = fakeStripe([{ id: 'sched_1', metadata, status: 'canceled', subscription: 'sub_1' }])
+    const orphan: Partial<Stripe.SubscriptionSchedule> = { id: 'sched_1', metadata, status: 'not_started', subscription: null }
+    const snapshots = [orphan]
+    const { stripe } = fakeStripe(snapshots)
+    stripe.subscriptionSchedules.cancel = vi.fn(async () => {
+      const canceled = { ...orphan, status: 'canceled' as const, subscription: 'sub_1' }
+      snapshots[0] = canceled
+      return canceled
+    }) as any
     Object.assign(stripe, {
       subscriptions: { retrieve: async () => ({ metadata, status: 'canceled' }) },
       invoices: { list: async () => ({ data: [{ id: 'in_1', status: 'paid', billing_reason: 'subscription_create', currency: 'eur', amount_paid: 1400 }] }) },
