@@ -46,6 +46,8 @@ const ASSIGNMENT_HEAD = /(?<![\w-])(["']?)([\w-]+)\1\s*[:=]\s*/g
 const SECRET_FIELD_NAME = /password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credential/i
 const ASSIGNMENT_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+/y
 const QUOTED_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/y
+// YAML block scalar header (`|`, `>`, `|-`, `>+`, `|2`, optionally followed by a comment).
+const BLOCK_SCALAR_HEADER = /[|>](?:[+-]?\d?|\d[+-])[ \t]*(?:#[^\r\n]*)?(?=\r?\n|$)/y
 // Only plain heading anchors are kept in the stored page URL.
 // Docs heading slugs are lowercase words joined by hyphens.
 const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -53,14 +55,18 @@ const SECRET_SHAPED_URL_PART = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
 const VERSION_PATTERN = /^[\w.+-]{1,64}$/
 // PostgreSQL text and jsonb cannot store U+0000, so it is an input error rather than a 500.
 const hasNoNul = (value: string) => !value.includes(String.fromCharCode(0))
+// PostgreSQL jsonb rejects unpaired UTF-16 surrogates (such as the JSON escape \ud800), so they are
+// an input error rather than a 500. Valid pairs, such as emoji, are kept.
+const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const hasWellFormedUnicode = (value: string) => !UNPAIRED_SURROGATE.test(value)
 // A stalled edge cache write must not eat the request budget; Postgres still enforces the quota.
 const RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS = 500
 
 export const docFeedbackInputSchema = z.object({
   page: z.string().trim().min(1).max(2048),
   kind: z.enum(DOC_FEEDBACK_KINDS),
-  message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH).refine(hasNoNul, 'must not contain NUL characters'),
-  context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).refine(hasNoNul, 'must not contain NUL characters').optional(),
+  message: z.string().trim().min(1).max(DOC_FEEDBACK_MAX_MESSAGE_LENGTH).refine(hasNoNul, 'must not contain NUL characters').refine(hasWellFormedUnicode, 'must not contain unpaired surrogates'),
+  context: z.string().trim().max(DOC_FEEDBACK_MAX_CONTEXT_LENGTH).refine(hasNoNul, 'must not contain NUL characters').refine(hasWellFormedUnicode, 'must not contain unpaired surrogates').optional(),
   orgId: z.string().uuid().optional(),
   cliVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
   sdkVersion: z.string().trim().regex(VERSION_PATTERN).optional(),
@@ -155,6 +161,47 @@ function findContainerEnd(text: string, start: number): number {
   return text.length
 }
 
+function blockScalarHeaderEnd(text: string, valueStart: number): number {
+  BLOCK_SCALAR_HEADER.lastIndex = valueStart
+  return BLOCK_SCALAR_HEADER.test(text) ? BLOCK_SCALAR_HEADER.lastIndex : -1
+}
+
+/** Number of leading spaces and tabs on the line that contains `index`. */
+function lineIndent(text: string, index: number): number {
+  const lineStart = text.lastIndexOf('\n', index - 1) + 1
+  let end = lineStart
+  while (end < index && (text[end] === ' ' || text[end] === '\t'))
+    end++
+  return end - lineStart
+}
+
+/**
+ * End index (exclusive) of a YAML block scalar whose header (`|`, `>-`, ...) starts at
+ * `headerEnd` in a line indented by `keyIndent`: every following line that is blank or indented
+ * deeper than the key belongs to the value. One linear pass over the lines.
+ */
+function findBlockScalarEnd(text: string, headerEnd: number, keyIndent: number): number {
+  let end = headerEnd
+  let lineStart = text.indexOf('\n', headerEnd)
+  while (lineStart !== -1) {
+    lineStart++
+    let next = text.indexOf('\n', lineStart)
+    if (next === -1)
+      next = text.length
+    const line = text.slice(lineStart, next)
+    const trimmed = line.trimStart()
+    const indent = line.length - trimmed.length
+    if (trimmed.length > 0 && indent <= keyIndent)
+      break
+    if (trimmed.length > 0)
+      end = next
+    if (next === text.length)
+      break
+    lineStart = next
+  }
+  return end
+}
+
 function redactSecretAssignments(text: string): string {
   let output = ''
   let copiedUntil = 0
@@ -174,6 +221,10 @@ function redactSecretAssignments(text: string): string {
     }
     else if (text.startsWith(PEM_BEGIN, valueStart)) {
       valueEnd = findPemEnd(text, valueStart)
+    }
+    else if (blockScalarHeaderEnd(text, valueStart) !== -1) {
+      // `password: |` followed by indented lines: the whole block is the secret, not just the `|`.
+      valueEnd = findBlockScalarEnd(text, blockScalarHeaderEnd(text, valueStart), lineIndent(text, head.index))
     }
     else {
       ASSIGNMENT_VALUE.lastIndex = valueStart

@@ -163,6 +163,24 @@ describe('doc agent feedback helpers', () => {
     expect(scrubbed).toContain('[redacted')
   })
 
+  it.concurrent.each([
+    ['literal block', 'password: |\n  demo-secret\n  secret-tail', ['demo-secret', 'secret-tail']],
+    ['folded block with chomping', 'token: >-\n  demo-secret\n  secret-tail', ['demo-secret', 'secret-tail']],
+    ['block with indent indicator and comment', 'api_key: |2+ # keep\n    demo-secret\n\n    secret-tail', ['demo-secret', 'secret-tail']],
+    ['nested key', 'db:\n  password: |\n    demo-secret\n    secret-tail\nname: ok', ['demo-secret', 'secret-tail']],
+  ])('redacts the whole YAML block scalar for %s', (_label, raw, secrets) => {
+    const scrubbed = scrubDocFeedbackText(raw)
+    for (const secret of secrets)
+      expect(scrubbed).not.toContain(secret)
+    expect(scrubbed).toContain('[redacted]')
+  })
+
+  it.concurrent('keeps lines after a YAML block scalar and ordinary pipes', () => {
+    expect(scrubDocFeedbackText('password: |\n  demo-secret\nname: keep-me')).toContain('name: keep-me')
+    expect(scrubDocFeedbackText('db:\n  password: |\n    demo-secret\n  name: keep-me')).toContain('name: keep-me')
+    expect(scrubDocFeedbackText('title: |\n  plain text')).toContain('plain text')
+  })
+
   it.concurrent('keeps text after a closed PEM block and leaves public certificates alone', () => {
     expect(scrubDocFeedbackText('-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY----- after')).toBe('[redacted-private-key] after')
     const cert = '-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----'
@@ -245,6 +263,13 @@ describe('doc agent feedback helpers', () => {
     const base = { page: '/docs/x', kind: 'question', message: 'ok' }
     expect(docFeedbackInputSchema.safeParse({ ...base, cliVersion: '7.12.0', sdkVersion: '8.0.0-beta.1+build' }).success).toBe(true)
     expect(docFeedbackInputSchema.safeParse({ ...base, sdkVersion: 'token: abc' }).success).toBe(false)
+  })
+
+  it.concurrent('rejects unpaired surrogates in message and context but keeps emoji', () => {
+    const base = { page: '/docs/x', kind: 'question', message: 'ok' }
+    expect(docFeedbackInputSchema.safeParse({ ...base, message: 'bad \ud800' }).success).toBe(false)
+    expect(docFeedbackInputSchema.safeParse({ ...base, context: '\udc00 lone low' }).success).toBe(false)
+    expect(docFeedbackInputSchema.safeParse({ ...base, message: 'fine \u{1F600}', context: 'also \u{1F680}' }).success).toBe(true)
   })
 
   it.concurrent('validates MCP payload bounds', () => {

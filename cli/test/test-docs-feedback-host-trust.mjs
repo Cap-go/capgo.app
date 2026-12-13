@@ -138,6 +138,22 @@ await check('invalid input is rejected before any request', async () => {
   assert.equal(requests.length, 0)
 })
 
+await check('a failed config probe stops the submission and sends no feedback', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    requests.push({ url: String(input), capgkey: null })
+    return new Response('unavailable', { status: 503 })
+  }
+  try {
+    await assert.rejects(() => postDocFeedbackApi({ ...base, apiHost: 'https://probe-down.example' }), /Could not verify minimum Capgo CLI version/)
+    assert.ok(requests.every(r => r.url.endsWith('/private/config')), `feedback sent after a failed probe: ${JSON.stringify(requests)}`)
+    assert.ok(requests.length > 0)
+  }
+  finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 await check('a stalled response body is released when the caller cancels', async () => {
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input, init = {}) => {

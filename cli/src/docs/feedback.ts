@@ -78,7 +78,9 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelS
   try {
     // Do not start the config lookup at all for a caller that already cancelled.
     signal.throwIfAborted()
-    const config = await untilAborted(getRemoteConfig(true, signal, explicitKey, apiHost ? { apiHost } : undefined), signal)
+    // strict: a failed config probe stops the submission, so a CLI below the backend's minimum
+    // version floor is never let through by an empty fallback config.
+    const config = await untilAborted(getRemoteConfig(true, signal, explicitKey, { ...(apiHost ? { apiHost } : {}), strict: true }), signal)
     // A config lookup that finishes after the deadline must not start the POST.
     signal.throwIfAborted()
     const host = apiHost ? normalizeCapgoApiHost(apiHost) : config.hostApi
