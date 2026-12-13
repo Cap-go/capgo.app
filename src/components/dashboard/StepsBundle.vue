@@ -2,14 +2,14 @@
 import { computed, onUnmounted, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import arrowBack from '~icons/ion/arrow-back?width=2em&height=2em'
-import IconCopy from '~icons/ion/copy-outline'
-import IconCheck from '~icons/lucide/check'
-import IconLoader from '~icons/lucide/loader-2'
 import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
 import { useOnboardingStepApiKey } from '~/composables/useOnboardingStepApiKey'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import arrowBack from '~/icons/arrow-left.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconLoader from '~/icons/loader.svg?component'
 import { useConsole } from '~/services/console'
 import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
@@ -264,7 +264,7 @@ onUnmounted(() => {
     <div class="px-4 mx-auto max-w-7xl sm:px-6 lg:px-8">
       <div class="flex justify-items-center items-center place-content-center">
         <button v-if="!onboarding" type="button" class="mr-6 d-btn d-btn-outline" :aria-label="t('go-back')" @click="emit('closeStep')">
-          <arrowBack />
+          <arrowBack width="2em" height="2em" />
         </button>
         <div v-if="props.onboarding" class="text-center">
           <h2 class="text-3xl font-bold text-gray-900 sm:text-4xl xl:text-5xl dark:text-gray-50 font-pj">

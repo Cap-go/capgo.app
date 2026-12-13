@@ -6,20 +6,20 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconBot from '~icons/capgo/assistant'
-import IconChart from '~icons/capgo/dashboard'
-import IconDoc from '~icons/gg/loadbar-doc'
-import IconShield from '~icons/heroicons/shield-check'
-import IconDiscord from '~icons/ic/round-discord'
-import IconGift from '~icons/lucide/gift'
-import IconHeadset from '~icons/lucide/headset'
-import IconScanQrCode from '~icons/lucide/scan-qr-code'
-import IconSettings from '~icons/lucide/settings'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconVenetianMask from '~icons/lucide/venetian-mask'
-import IconApiKey from '~icons/mdi/shield-key'
-import IconAppStore from '~icons/simple-icons/appstore'
 import { ADMIN_DASHBOARD_URL } from '~/constants/adminDashboard'
+import IconApps from '~/icons/apps.svg?component'
+import IconBot from '~/icons/assistant.svg?component'
+import IconDiscord from '~/icons/brands/discord.svg?component'
+import IconChart from '~/icons/dashboard.svg?component'
+import IconDoc from '~/icons/file-text.svg?component'
+import IconGift from '~/icons/gift.svg?component'
+import IconHeadset from '~/icons/headset.svg?component'
+import IconScanQrCode from '~/icons/qr-code.svg?component'
+import IconSettings from '~/icons/settings.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconApiKey from '~/icons/shield-key.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconVenetianMask from '~/icons/venetian-mask.svg?component'
 import { isSpoofed, unspoofUser, useConsole } from '~/services/console'
 import { logAsUser } from '~/services/logAs'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -328,7 +328,7 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
   // most clicked destination, then Dashboard, API keys, Settings and the AI
   // assistant. Help, community and staff links are rare, so they share one menu.
   const tabs = computed<Tab[]>(() => [
-    { label: 'apps', icon: IconAppStore, key: '/apps' },
+    { label: 'apps', icon: IconApps, key: '/apps' },
     { label: 'dashboard', icon: IconChart, key: '/dashboard' },
     // Previewing a bundle on a phone is the main reason to open the native app.
     ...(isNativePlatform ? [{ label: 'test-preview', icon: IconScanQrCode, key: '/scan' }] : []),

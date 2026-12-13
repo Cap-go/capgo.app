@@ -8,16 +8,17 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconRollback from '~icons/heroicons/arrow-uturn-left'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconTeam from '~icons/heroicons/user-group'
-import IconScanQrCode from '~icons/lucide/scan-qr-code'
-import IconEmail from '~icons/oui/email'
-import IconPassword from '~icons/ph/key'
-import IconMfa from '~icons/simple-icons/2fas'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
+import IconPassword from '~/icons/key.svg?component'
+import IconLoader from '~/icons/loader.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
+import IconMfa from '~/icons/passcode.svg?component'
+import IconScanQrCode from '~/icons/qr-code.svg?component'
+import IconDevice from '~/icons/smartphone.svg?component'
+import IconRollback from '~/icons/undo.svg?component'
+import IconTeam from '~/icons/users.svg?component'
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
@@ -983,16 +984,7 @@ onMounted(checkLogin)
                   :class="authPrimaryButtonClass"
                   @click="acceptQuerySession"
                 >
-                  <svg
-                    v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                    xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                  >
-                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                    <path
-                      class="opacity-75" fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    />
-                  </svg>
+                  <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
                   {{ t('continue') }}
                 </button>
                 <button
@@ -1039,16 +1031,7 @@ onMounted(checkLogin)
                           :class="authPrimaryButtonClass"
                           @click="handleSsoLogin"
                         >
-                          <svg
-                            v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                            xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                          >
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                            <path
-                              class="opacity-75" fill="currentColor"
-                              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                            />
-                          </svg>
+                          <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
                           {{ t('continue-with-sso') }}
                         </button>
                       </div>
@@ -1156,16 +1139,7 @@ onMounted(checkLogin)
                           :aria-busy="isLoading ? 'true' : 'false'"
                           :class="authPrimaryButtonClass"
                         >
-                          <svg
-                            v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                            xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                          >
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                            <path
-                              class="opacity-75" fill="currentColor"
-                              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                            />
-                          </svg>
+                          <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
                           {{ t('log-in') }}
                         </button>
                       </div>
@@ -1180,16 +1154,7 @@ onMounted(checkLogin)
                           :aria-busy="isLoading ? 'true' : 'false'"
                           :class="authPrimaryButtonClass"
                         >
-                          <svg
-                            v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                            xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                          >
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                            <path
-                              class="opacity-75" fill="currentColor"
-                              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                            />
-                          </svg>
+                          <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
                           {{ t('verify') }}
                         </button>
                       </div>

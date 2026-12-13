@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBuilding from '~icons/lucide/building-2'
-import IconLoader from '~icons/lucide/loader-2'
-import IconUserPlus from '~icons/lucide/user-plus'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBuilding from '~/icons/building.svg?component'
+import IconLoader from '~/icons/loader.svg?component'
+import IconUserPlus from '~/icons/user-plus.svg?component'
 import { useOrganizationStore } from '~/stores/organization'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 

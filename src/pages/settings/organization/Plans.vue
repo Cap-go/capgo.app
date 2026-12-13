@@ -6,8 +6,6 @@ import { computed, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheckCircle from '~icons/lucide/check-circle'
 import CancelPlanModal from '~/components/billing/CancelPlanModal.vue'
 import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vue'
 import CreditsCta from '~/components/CreditsCta.vue'
@@ -15,6 +13,10 @@ import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconLoader from '~/icons/loader.svg?component'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
 import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
@@ -1104,10 +1106,7 @@ function buttonStyle(p: Plan) {
             :disabled="isDisabled(p) || isSubscribeLoading[index]"
             @click="openChangePlan(p, index)"
           >
-            <svg v-if="isSubscribeLoading[index]" class="w-4 h-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <IconLoader v-if="isSubscribeLoading[index]" class="w-4 h-4 animate-spin" />
             {{ buttonName(p) }}
           </button>
           <button
@@ -1128,9 +1127,7 @@ function buttonStyle(p: Plan) {
           <div class="px-2 -mx-2 overflow-y-auto grow custom-scrollbar">
             <ul class="space-y-3">
               <li v-for="(f, indexx) in planFeatures(p)" :key="indexx" class="flex items-start gap-3 text-sm">
-                <svg class="w-5 h-5 text-green-500 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd" />
-                </svg>
+                <IconCheck class="w-5 h-5 text-green-500 shrink-0" />
                 <span class="leading-tight text-gray-600 dark:text-gray-300">
                   {{ f.label }}
                   <router-link

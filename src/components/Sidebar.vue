@@ -4,11 +4,11 @@ import { onClickOutside, useMediaQuery } from '@vueuse/core'
 import { computed, reactive, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconChevronDown from '~icons/lucide/chevron-down'
 import { isSpoofTab, useAppNavigation } from '~/composables/useAppNavigation'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~/constants/dashboardTabs'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import CapgoWordtype from './CapgoWordtype.vue'
@@ -298,7 +298,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                           :is="appTab.icon"
                           v-if="appTab.icon"
                           class="h-3.5 w-3.5 shrink-0"
-                          :class="appSectionNav.activeTab.value === appTab.key ? 'text-white' : 'text-slate-400 group-hover/item:text-slate-300'"
+                          :class="appSectionNav.activeTab.value === appTab.key ? 'text-white [--nav-icon-accent:var(--color-azure-sidebar)]' : 'text-slate-400 group-hover/item:text-slate-300'"
                           aria-hidden="true"
                         />
                         <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(appTab.label) }}</span>
@@ -443,7 +443,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                           :is="item.icon"
                           v-if="item.icon"
                           class="h-3.5 w-3.5 shrink-0"
-                          :class="settingsNav.isInSettings.value && settingsNav.activeSettingsKey.value === item.key ? 'text-white' : 'text-slate-400 group-hover/item:text-slate-300'"
+                          :class="settingsNav.isInSettings.value && settingsNav.activeSettingsKey.value === item.key ? 'text-white [--nav-icon-accent:var(--color-azure-sidebar)]' : 'text-slate-400 group-hover/item:text-slate-300'"
                           aria-hidden="true"
                         />
                         <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(item.label) }}</span>

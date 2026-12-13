@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCheck from '~icons/lucide/check'
-import IconCopy from '~icons/lucide/copy'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
 import AppOnboardingAiButton from './AppOnboardingAiButton.vue'
 import { builderSetupAssistants } from './onboardingDevelopmentEnvironmentOptions'
 

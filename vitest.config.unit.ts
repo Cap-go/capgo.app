@@ -3,12 +3,10 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { cwd } from 'node:process'
 import vue from '@vitejs/plugin-vue'
-import { FileSystemIconLoader } from 'unplugin-icons/loaders'
-import Icons from 'unplugin-icons/vite'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
+import { consoleIcons } from './scripts/console-icons'
 
-const rawIconId = '\0vitest-raw-icon'
 const repoRoot = cwd()
 const testsDir = path.resolve(repoRoot, 'tests')
 
@@ -36,16 +34,6 @@ const authEmailTemplatesPlugin = {
 const vueDomPlugins = [
   authEmailTemplatesPlugin,
   {
-    name: 'vitest-raw-icon',
-    enforce: 'pre' as const,
-    resolveId(id: string) {
-      return id.startsWith('~icons/') && id.endsWith('?raw') ? rawIconId : null
-    },
-    load(id: string) {
-      return id === rawIconId ? 'export default "<svg />"' : null
-    },
-  },
-  {
     name: 'vitest-route-block',
     enforce: 'pre' as const,
     transform(_: string, id: string) {
@@ -55,7 +43,7 @@ const vueDomPlugins = [
     },
   },
   vue(),
-  Icons({ compiler: 'vue3', customCollections: { capgo: FileSystemIconLoader('./src/icons') } }),
+  consoleIcons(),
 ]
 
 // Classify tests/*.unit.test.ts once at config load (~15ms) so new unit tests

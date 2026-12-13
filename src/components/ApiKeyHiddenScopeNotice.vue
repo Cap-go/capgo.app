@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconInformationCircle from '~icons/heroicons/information-circle'
+import IconInformationCircle from '~/icons/info.svg?component'
 
 interface Props {
   hiddenCount: number
