@@ -2015,19 +2015,25 @@ async function createdOrUpdated(
 
 // Like a PostgREST PATCH: undefined values are left out. Keys are stripe_info
 // column names from typed payloads; values are always bound.
-async function updateStripeInfoColumns(c: Context, customerId: string, updateData: StripeInfoUpdate) {
+export function buildStripeInfoPatch(customerId: string, updateData: StripeInfoUpdate) {
   const entries = Object.entries(updateData).filter(([, value]) => value !== undefined)
   if (!entries.length)
-    return
+    return null
   for (const [column] of entries) {
     if (!/^[a-z_][a-z0-9_]*$/.test(column))
       throw new Error(`Invalid stripe_info column ${column}`)
   }
   const assignments = entries.map(([column], index) => `"${column}" = $${index + 2}`).join(', ')
-  await withAdminPg(c, pg => pg.query(
-    `UPDATE public.stripe_info SET ${assignments} WHERE customer_id = $1`,
-    [customerId, ...entries.map(([, value]) => value)],
-  ))
+  return {
+    text: `UPDATE public.stripe_info SET ${assignments} WHERE customer_id = $1`,
+    values: [customerId, ...entries.map(([, value]) => value)],
+  }
+}
+
+async function updateStripeInfoColumns(c: Context, customerId: string, updateData: StripeInfoUpdate) {
+  const patch = buildStripeInfoPatch(customerId, updateData)
+  if (patch)
+    await withAdminPg(c, pg => pg.query(patch.text, patch.values))
 }
 
 async function updateStripeInfo(c: Context, stripeData: StripeData) {

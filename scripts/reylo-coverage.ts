@@ -32,29 +32,12 @@ export function validateAnalytics(sql: string) {
     throw new Error('Invalid Analytics Engine query fixture')
 }
 
-// A CTE or subquery is covered only when its literal segments actually occur
-// in order in a complete statement produced by the corresponding builder.
-export function containsTemplate(node: TemplateExpression, sql: string) {
-  // A bare SELECT with one arbitrary hole is not evidence that the builder
-  // emitted this template. The session settings list has its own known shape.
-  if (node.templateSpans.length === 1 && !node.templateSpans[0].literal.text.trim()
-    && /^\s*SELECT\s*$/i.test(node.head.text))
-    return node.templateSpans[0].expression.getText() === "parts.join(', ')" && sql.startsWith('SELECT pg_catalog.set_config(')
-  let offset = 0
-  for (const chunk of [node.head.text, ...node.templateSpans.map(span => span.literal.text)]) {
-    const at = sql.indexOf(chunk, offset)
-    if (at < 0)
-      return false
-    offset = at + chunk.length
-  }
-  return true
-}
-
 export function coverTemplates(
   templates: DynamicTemplate[],
   builders: Record<string, string[]>,
   analytics: Record<string, string[]>,
   expand: (file: string, node: TemplateExpression) => string[],
+  observed: Map<number, Set<string>> = new Map(),
 ) {
   const cases: { location: string, sql: string }[] = []
   const report: string[] = []
@@ -63,14 +46,16 @@ export function coverTemplates(
   let composed = 0
   for (const statement of Object.values(analytics).flat())
     validateAnalytics(statement)
-  for (const { location, node } of templates) {
+  for (const [id, { location, node }] of templates.entries()) {
+    const emitted = [...(observed.get(id) ?? [])]
+    const containsSite = (sql: string) => emitted.some(value => value && sql.includes(value))
     const file = node.getSourceFile().fileName.replace('supabase/functions/_backend/', '')
-    if (analytics[file]?.some(sql => containsTemplate(node, sql))) {
+    if (analytics[file]?.some(containsSite)) {
       report.push('Analytics Engine ' + location)
       cloudflare++
       continue
     }
-    if (builders[file]?.some(sql => containsTemplate(node, sql))) {
+    if (builders[file]?.some(containsSite)) {
       report.push('PostgreSQL builder ' + location)
       composed++
       continue
@@ -229,7 +214,7 @@ export async function builderStatements() {
   const { buildInsertSql, buildUpsertSql } = await import('../supabase/functions/_backend/utils/supabase.ts')
   const { consoleRoleSetupSql } = await import('../supabase/functions/_backend/private/console_query_run.ts')
   const { buildOrganizationUpdateQuery, ORGANIZATION_UPDATE_COLUMNS } = await import('../supabase/functions/_backend/public/organization/put.ts')
-  const { buildStripeInfoUpdateStatement, STRIPE_INFO_TRANSACTION_COLUMNS } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+  const { buildStripeInfoPatch, buildStripeInfoUpdateStatement, STRIPE_INFO_TRANSACTION_COLUMNS } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
   const fixture = '00000000-0000-4000-8000-000000000001'
   return {
     'triggers/cron_stat_app.ts': [dailyMauSql, dailyVersionSql],
@@ -238,11 +223,12 @@ export async function builderStatements() {
       ...Object.keys(ORGANIZATION_UPDATE_COLUMNS).map(column =>
         buildOrganizationUpdateQuery(fixture, { [column]: null }, { expectedCurrentName: 'fixture' }).query),
     ],
-    'triggers/stripe_event.ts': STRIPE_INFO_TRANSACTION_COLUMNS.map(column => {
+    'triggers/stripe_event.ts': STRIPE_INFO_TRANSACTION_COLUMNS.flatMap(column => {
       const statement = buildStripeInfoUpdateStatement('fixture', { [column]: null })
-      if (!statement)
+      const patch = buildStripeInfoPatch('fixture', { [column]: null })
+      if (!statement || !patch)
         throw new Error('No Stripe assignment for ' + column)
-      return statement.text
+      return [...new Set([statement.text, patch.text])]
     }),
     'private/bundle_install_stats.ts': [true, false].flatMap(filter => [bundle.buildSuccessRateQuery(filter), bundle.buildInstallTimingQuery(filter)]),
     'private/update_delivery_stats.ts': [delivery.buildStatsQuery('app'), delivery.buildStatsQuery('org')],

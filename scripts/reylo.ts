@@ -442,6 +442,8 @@ async function main() {
     if (extracted.dynamic.length !== templates.length - before)
       throw new Error('Unclassified SQL in ' + file)
   }
+  const { traceBuilders } = await import('./reylo-trace')
+  const observed = traceBuilders(templates)
   const database = localDbUrl(getLocalDbConfig())
   const { DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL } = await import('../supabase/functions/_backend/utils/deploy_report.ts')
   const { occupiedBuilderSlotsSql } = await import('../supabase/functions/_backend/public/build/concurrency.ts')
@@ -467,7 +469,7 @@ async function main() {
         queries.push({ location: file, sql: uniqueSlots(part) })
     }
   }
-  const coverage = coverTemplates(templates, builders, await analyticsStatements(), await coverageCases(consoleSql.queueNames))
+  const coverage = coverTemplates(templates, builders, await analyticsStatements(), await coverageCases(consoleSql.queueNames), observed)
   for (const { location, sql } of coverage.cases)
     queries.push({ location, sql: uniqueSlots(sql) })
   const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-'))

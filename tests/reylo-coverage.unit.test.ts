@@ -28,25 +28,33 @@ describe('Reylo template coverage', () => {
     ])
   })
 
-  it('fails on unrecognized holes even in a file with other covered queries', () => {
-    const input = templates('db.query(`SELECT ${columns} FROM apps`)\ndb.query(`SELECT ${unknown}`)')
-    const builders = { 'example.ts': ['SELECT id FROM apps'] }
-    expect(() => coverTemplates(input, builders, {}, () => [])).toThrow('example.ts:2')
+  it.each(['postgres', 'analytics'])('requires each matching %s template to execute', (dialect) => {
+    const input = templates('function first() { return `SELECT ${columns} FROM app_log` }\nfunction second() { return `SELECT ${unknown} FROM app_log` }')
+    const result = 'SELECT blob1 FROM app_log'
+    const fixtures = { 'example.ts': [result] }
+    const observed = new Map([[0, new Set([result])]])
+    const check = () => coverTemplates(input, dialect === 'postgres' ? fixtures : {}, dialect === 'analytics' ? fixtures : {}, () => [], observed)
+    expect(check).toThrow('example.ts:2')
+    observed.set(1, new Set(['SELECT invalid FROM app_log']))
+    expect(check).toThrow('example.ts:2')
+    observed.set(1, new Set([result]))
+    expect(check().report).toHaveLength(2)
   })
 
   it('requires a complete builder case and refuses to borrow one from another file', () => {
     const input = templates('db.query(`SELECT ${fields} FROM apps WHERE id = $1`)')
     const valid = 'SELECT name FROM apps WHERE id = $1'
+    const observed = new Map([[0, new Set([valid])]])
     const invalid: Record<string, string[]>[] = [{ 'example.ts': ['SELECT name FROM apps'] }, { 'other.ts': [valid] }]
     for (const builders of invalid)
-      expect(() => coverTemplates(input, builders, {}, () => [])).toThrow('Uncovered')
-    expect(coverTemplates(input, { 'example.ts': [valid] }, {}, () => []).composed).toBe(1)
+      expect(() => coverTemplates(input, builders, {}, () => [], observed)).toThrow('Uncovered')
+    expect(coverTemplates(input, { 'example.ts': [valid] }, {}, () => [], observed).composed).toBe(1)
   })
 
   it('checks Analytics Engine separately and never exempts a whole module', () => {
     const input = templates('db.query(`SELECT ${field} FROM app_log`)')
     const analytics = { 'example.ts': ['SELECT blob1 FROM app_log'] }
-    expect(coverTemplates(input, {}, analytics, () => [])).toMatchObject({ cloudflare: 1, postgres: 0 })
+    expect(coverTemplates(input, {}, analytics, () => [], new Map([[0, new Set(analytics['example.ts'])]]))).toMatchObject({ cloudflare: 1, postgres: 0 })
     expect(() => coverTemplates(templates('db.query(`SELECT ${field} FROM public.apps`)'), {}, analytics, () => [])).toThrow('Uncovered')
     for (const sql of ['SELECT undefined FROM app_log', 'SELECT blob1 FROM public.apps', 'SELECT $1 FROM app_log', 'DELETE FROM app_log'])
       expect(() => validateAnalytics(sql)).toThrow('Analytics Engine')
