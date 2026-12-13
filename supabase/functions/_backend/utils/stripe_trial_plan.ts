@@ -359,15 +359,20 @@ async function reverseOrphanInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
 }
 
 async function confirmOrphanRefund(stripe: Stripe, invoiceId: string, charge: Stripe.Charge) {
+  let outstanding = charge.amount
   if (charge.refunded || charge.amount_refunded) {
     const refunds = await stripe.refunds.list({ charge: charge.id, limit: 100 }, billingRequestOptions)
+    if (refunds.has_more || refunds.data.some(item => item.status === 'pending' || item.status === 'requires_action'))
+      throw new Error('Orphan invoice refund not fully settled')
     const returned = refunds.data.reduce((sum, item) => item.status === 'succeeded' ? sum + item.amount : sum, 0)
     if (returned === charge.amount)
       return
-    throw new Error('Orphan invoice refund not fully settled')
+    if (returned !== charge.amount_refunded || returned > charge.amount || charge.refunded)
+      throw new Error('Inconsistent orphan refund balance')
+    outstanding -= returned
   }
-  const refund = await stripe.refunds.create({ charge: charge.id, metadata: { orphan_trial_invoice: invoiceId } }, {
-    ...billingRequestOptions, idempotencyKey: `orphan-trial-${invoiceId}-${charge.id}`,
+  const refund = await stripe.refunds.create({ charge: charge.id, amount: outstanding, metadata: { orphan_trial_invoice: invoiceId } }, {
+    ...billingRequestOptions, idempotencyKey: `orphan-trial-${invoiceId}-${charge.id}-${outstanding}`,
   })
   if (refund.status !== 'succeeded')
     throw new Error('Orphan invoice refund not confirmed')

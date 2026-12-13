@@ -1153,13 +1153,17 @@ describe('sync pending trial plan schedule with trial end', () => {
       subscriptions: { retrieve: async () => ({ metadata, status: 'canceled' }) },
       invoices: { list: async () => ({ data: invoices }) },
       invoicePayments: { list: async ({ invoice }: { invoice: string }) => ({ data: [{ amount_paid: 1400, payment: { payment_intent: `pi_${invoice}` } }] }) },
-      paymentIntents: { retrieve: async (id: string) => ({ latest_charge: { id: `ch_${id}`, amount: 1400, currency: 'eur' } }) },
-      refunds: { create },
+      paymentIntents: { retrieve: async (id: string) => ({ latest_charge: {
+        id: `ch_${id}`, amount: 1400, currency: 'eur', amount_refunded: id === 'pi_in_1' ? 400 : 0,
+      } }) },
+      refunds: { create, list: async () => ({ data: [{ status: 'succeeded', amount: 400 }] }) },
     })
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
     expect(create).toHaveBeenCalledTimes(2)
-    for (const invoice of invoices)
-      expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: `ch_pi_${invoice.id}` }), expect.anything())
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: 'ch_pi_in_0', amount: 1400 }), expect.anything())
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ charge: 'ch_pi_in_1', amount: 1000 }), expect.objectContaining({
+      idempotencyKey: 'orphan-trial-in_1-ch_pi_in_1-1000',
+    }))
   })
 
   it('discovers a subscription during cancellation and verifies the orphan refund after a lost response', async () => {
@@ -1201,7 +1205,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(deleted).not.toHaveBeenCalled()
     expect(await sync()).toBe('canceled')
     expect(deleted).toHaveBeenCalledOnce()
-    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ charge: charge.id }), expect.objectContaining({ idempotencyKey: 'orphan-trial-in_1-ch_test' }))
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ charge: charge.id }), expect.objectContaining({ idempotencyKey: 'orphan-trial-in_1-ch_test-1400' }))
   })
 
   it.each(['active', 'released'] as const)('reconciles an uncommitted %s schedule before collecting its first invoice', async (status) => {
