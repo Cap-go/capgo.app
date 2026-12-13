@@ -1350,6 +1350,7 @@ async function editPhoto() {
             .from('images')
             .upload(iconPath, blob, {
               contentType: mimeType,
+              upsert: true,
             })
 
           if (error) {
@@ -1369,7 +1370,7 @@ async function editPhoto() {
           }
 
           if (appRef.value) {
-            appRef.value.icon_url = await createSignedImageUrl(iconPath)
+            appRef.value.icon_url = await createSignedImageUrl(iconPath, { forceRefresh: true })
             isAppIconLoading.value = false
           }
 

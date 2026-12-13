@@ -8,21 +8,28 @@ import { computed, createApp, nextTick, reactive, ref, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import AppSetting from '../src/components/dashboard/AppSetting.vue'
 import { invokeCapgoApi } from '../src/services/capgoApi'
+import { createSignedImageUrl } from '../src/services/storage'
 import { useDashboardAppsStore } from '../src/stores/dashboardApps'
 
 const mocks = vi.hoisted(() => ({
   deleteApp: vi.fn(),
+  upload: vi.fn(),
+  update: vi.fn(),
   openDialog: vi.fn(),
   rpc: vi.fn(),
   push: vi.fn(),
   fetchOrganizations: vi.fn(),
   apps: [{ app_id: 'com.example.deleting', name: 'Example' }],
 }))
+vi.mock('@capacitor/camera', () => ({
+  Camera: { pickImages: async () => ({ photos: [{ webPath: 'blob:example', format: 'png' }] }) },
+}))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({
     rpc: (...args: unknown[]) => mocks.rpc(...args),
-    storage: { from: () => ({ remove: async () => ({ error: null }) }) },
+    storage: { from: () => ({ upload: mocks.upload, remove: async () => ({ error: null }) }) },
     from: () => ({
+      update: mocks.update,
       delete: () => ({ eq: () => mocks.deleteApp() }),
       select: () => ({ eq: () => ({ order: () => ({ range: async () => ({ data: mocks.apps, error: null }) }) }) }),
     }),
@@ -97,6 +104,33 @@ async function mountSettings() {
   settings.deletionConfirmation = 'com.example.deleting'
   return { catalog, deleteApp: settings.deleteApp, queryCache, settings }
 }
+
+describe('app settings icon', () => {
+  it('replaces an existing icon at the same storage path when picking a new photo', async () => {
+    const path = 'org/org-example/com.example.deleting/icon'
+    const bytes = new ArrayBuffer(8)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ arrayBuffer: async () => bytes }))
+    mocks.upload.mockImplementation(async (_path, _file, options) => ({
+      error: options.upsert ? null : { message: 'The resource already exists' },
+    }))
+    const eq = vi.fn().mockResolvedValue({ error: null })
+    mocks.update.mockReturnValue({ eq })
+    const { settings } = await mountSettings()
+    assert('appRef' in settings && 'editPhoto' in settings && typeof settings.editPhoto === 'function')
+    settings.appRef = { owner_org: { id: 'org-example' }, icon_url: path }
+    await vi.waitFor(() => expect(Reflect.get(settings, 'canUpdateSettings')).toBe(true))
+    await settings.editPhoto()
+    const dialog = mocks.openDialog.mock.calls[0]?.[0] as { buttons: Array<{ role: string, handler: () => Promise<unknown> }> }
+    const change = dialog.buttons.find(button => button.role === 'primary')
+    assert(change)
+    await change.handler()
+
+    expect(mocks.upload).toHaveBeenCalledWith(path, bytes, { contentType: 'image/png', upsert: true })
+    expect(mocks.update).toHaveBeenCalledWith({ icon_url: path })
+    expect(eq).toHaveBeenCalledWith('app_id', 'com.example.deleting')
+    expect(createSignedImageUrl).toHaveBeenCalledWith(path, { forceRefresh: true })
+  })
+})
 
 describe('app settings catalog invalidation', () => {
   it('revalidates the shared dashboard catalog and removes apps-page cache after deleting the last app', async () => {
