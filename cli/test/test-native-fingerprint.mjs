@@ -67,13 +67,16 @@ try {
     'removed file': { files: { 'android/libs/sdk.aar': undefined } },
     'renamed file': { files: { 'android/libs/sdk.aar': undefined, 'android/libs/sdk2.aar': 'binary' } },
     'peer dependency': { packageJson: { peerDependencies: { '@capacitor/core': '^9.0.0' } } },
-    'capacitor hook': { packageJson: { scripts: { 'capacitor:sync:after': 'node patch.js' } } },
+    'doc used as an app resource': { files: { 'ios/Resources/terms.md': 'terms' } },
+    'dotfile used as an app resource': { files: { 'android/src/main/assets/.config': 'a=1' } },
+    'empty file': { files: { 'android/src/main/assets/flag': '' } },
   }))
     assert.notEqual(fingerprint(change), base, label)
 
   // The version counts when native code is built from it.
   for (const files of [
     { 'Plugin.podspec': 's.dependency \'SDK\', package[\'version\']' },
+    { 'Plugin.podspec': 's.version = package[\'version\']\ns.pod_target_xcconfig = { \'DEF\' => package[\'version\'] }' },
     { 'android/build.gradle': 'def v = new JsonSlurper().parse(file("../package.json")).version' },
   ])
     assert.notEqual(fingerprint({ files }), fingerprint({ files, packageJson: { version: '1.1.0' } }))
@@ -81,6 +84,17 @@ try {
   // No fingerprint when native and web files cannot be told apart.
   assert.equal(fingerprint({ files: { 'plugin.xml': '<plugin />' } }), undefined)
   assert.equal(fingerprint({ packageJson: { capacitor: { ios: { src: 'src/ios' } } } }), undefined)
+  assert.equal(fingerprint({ packageJson: { scripts: { 'capacitor:sync:after': 'node dist/patch.js' } } }), undefined)
+  assert.equal(fingerprint({ files: { 'Plugin.podspec': 's.resources = [\'dist/config.json\']' } }), undefined)
+  assert.equal(fingerprint({ files: { 'android/build.gradle': 'assets.srcDirs = ["../dist"]' } }), undefined)
+  assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'manifest.srcFile "src/main/AndroidManifest.xml"' } }), undefined)
+
+  // Read in chunks: a change past the first one counts.
+  const large = Buffer.alloc(3 * 1024 * 1024)
+  const largeChanged = Buffer.from(large)
+  largeChanged[large.length - 1] = 1
+  assert.notEqual(fingerprint({ files: { 'android/libs/sdk.aar': large } }), fingerprint({ files: { 'android/libs/sdk.aar': largeChanged } }))
+
   assert.equal(calculateNativeFingerprint(join(root, 'missing')), undefined)
 
   const versions = { name: 'plugin', localVersion: '1.1.0', remoteVersion: '1.0.0' }
@@ -88,6 +102,7 @@ try {
   assert.equal(isBuildNeeded([same]), false)
   assert.match(getCompatibilityDetails(same).message, /1\.0\.0 → 1\.1\.0, same native code/)
   assert.equal(isBuildNeeded([{ ...same, remoteNativeFingerprint: 'v1:other' }]), true)
+  assert.equal(isBuildNeeded([{ ...same, localNativeFingerprint: 'x', remoteNativeFingerprint: 'x' }]), true)
   // Bundles uploaded by an older CLI have no fingerprint: compare versions as before.
   assert.equal(isBuildNeeded([{ ...same, remoteNativeFingerprint: undefined }]), true)
   assert.equal(isBuildNeeded([versions]), true)

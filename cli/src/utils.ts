@@ -35,7 +35,7 @@ import { findMonorepoRoot, findNXMonorepoRoot, isMonorepo, isNXMonorepo } from '
 import { getChecksum } from './checksum'
 import { loadConfig, loadConfigForWrite, writeConfig } from './config'
 import { setupDebug, setupError } from './onboarding/setup-diagnostics'
-import { calculateNativeFingerprint } from './native-fingerprint'
+import { calculateNativeFingerprint, hasSameNativeCode } from './native-fingerprint'
 import { IOS_SYNC_VALIDATION_FAILED_MESSAGE, isTruthyEnvValue } from './posthog'
 import { getCliLoginCommand } from './runner-command'
 import { nativePackageSchema } from './schemas/common'
@@ -2891,7 +2891,7 @@ export function getCompatibilityDetails(pkg: Compatibility): CompatibilityDetail
 
   // Same native code under another version (docs or web code release): the installed
   // binary already has everything this package needs.
-  if (pkg.localNativeFingerprint && pkg.localNativeFingerprint === pkg.remoteNativeFingerprint) {
+  if (hasSameNativeCode(pkg.localNativeFingerprint, pkg.remoteNativeFingerprint)) {
     return {
       compatible: true,
       reasons: [],

@@ -73,7 +73,7 @@ export function isCompatible(pkg: Compatibility): boolean {
     return true // If no local version, it's compatible (remote-only package)
   if (!pkg.remoteVersion)
     return false // If local version but no remote version, it's incompatible
-  if (hasSameNativeCode({ native_fingerprint: pkg.localNativeFingerprint }, { native_fingerprint: pkg.remoteNativeFingerprint }))
+  if (hasSameNativeCode(pkg.localNativeFingerprint, pkg.remoteNativeFingerprint))
     return true // Same native code under another version
   try {
     return subset(pkg.localVersion, pkg.remoteVersion)

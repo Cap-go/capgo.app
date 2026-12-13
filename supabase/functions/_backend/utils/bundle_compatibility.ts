@@ -85,10 +85,10 @@ export function hasPlatformChecksum(value: string | null | undefined): boolean {
 
 /** Two versions with the same native fingerprint ship the same native code. Mirrors the CLI. */
 export function hasSameNativeCode(
-  candidate: Pick<NativePackage, 'native_fingerprint'>,
-  baseline: Pick<NativePackage, 'native_fingerprint'>,
+  candidate: string | undefined,
+  baseline: string | undefined,
 ): boolean {
-  return !!candidate.native_fingerprint && candidate.native_fingerprint === baseline.native_fingerprint
+  return !!candidate && candidate === baseline && /^v\d+:[0-9a-f]{64}$/.test(candidate)
 }
 
 /**
@@ -116,7 +116,7 @@ function getIncompatibilityReasons(
   if (!baseline)
     return ['new_plugin']
 
-  if (hasSameNativeCode(candidate, baseline))
+  if (hasSameNativeCode(candidate.native_fingerprint, baseline.native_fingerprint))
     return []
 
   const reasons: IncompatibilityReason[] = []

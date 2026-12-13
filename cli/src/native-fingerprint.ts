@@ -1,55 +1,86 @@
+import type { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Bump when the hashed content changes: fingerprints of two formats never match. */
 const FORMAT = 'v1'
+const FINGERPRINT_REGEX = /^v\d+:[0-9a-f]{64}$/
+const READ_CHUNK_BYTES = 1024 * 1024
 
 /** package.json fields that cannot change the native code of a plugin. */
 const IGNORED_PACKAGE_FIELDS = new Set(['version', 'scripts', 'devDependencies', 'gitHead', 'readme', 'readmeFilename'])
 
-/** Web code and docs: they ship in the web bundle, or not at all. */
-const WEB_FILE_REGEX = /\.(?:[cm]?[jt]sx?|map|json|css|html)$/
-const DOC_FILE_REGEX = /\.mdx?$/i
+/** Web code in the root `dist` and `src` folders: it ships in the web bundle. */
+const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
 
-/** A native file that builds something from the package version, such as a pod pinned to it. */
-const PODSPEC_VERSION_DEPENDENCY_REGEX = /dependency[^\n]*version/i
+/** Files that decide what is compiled into the app. */
+const BUILD_FILE_REGEX = /\.(?:podspec|gradle|kts|swift|cmake|txt|rb|sh)$/
+/** Build files next to the web folders name them directly; nested ones go up first. */
+const ROOT_WEB_FOLDER_REGEX = /["'`{,\s](?:\.\/)?(?:dist|src)\//
+const PARENT_WEB_FOLDER_REGEX = /\.\.\/(?:dist|src)\b/
+/** Podspec fields that describe the pod without changing what it contains. */
+const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=.*$/gm
 
-function isIgnoredFile(relativePath: string): boolean {
-  if (DOC_FILE_REGEX.test(relativePath))
-    return true
-  return /^(?:dist|src)\//.test(relativePath) && WEB_FILE_REGEX.test(relativePath)
+/** True when both packages contain the same native code, whatever their versions are. */
+export function hasSameNativeCode(local: string | undefined, remote: string | undefined): boolean {
+  return !!local && local === remote && FINGERPRINT_REGEX.test(local)
 }
 
 /** Every file that may be native, as sorted POSIX paths. Throws when a directory cannot be read. */
 function listFiles(root: string, relativeDir = ''): string[] {
   return readdirSync(join(root, relativeDir), { withFileTypes: true })
     .flatMap((entry) => {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules')
+      if (entry.name === 'node_modules')
+        return []
+      // Docs and tool files only at the root: in a native folder they can be app resources.
+      if (!relativeDir && (entry.name.startsWith('.') || entry.name === 'package.json' || /\.mdx?$/i.test(entry.name)))
         return []
       const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
       if (entry.isDirectory())
         return listFiles(root, relativePath)
-      return relativePath === 'package.json' || isIgnoredFile(relativePath) ? [] : [relativePath]
+      return WEB_FILE_REGEX.test(relativePath) ? [] : [relativePath]
     })
     .sort()
 }
 
-/** Plugins can patch the native project from `capacitor:*` hooks, the other scripts never run in the app. */
-function capacitorHooks(scripts: unknown): [string, unknown][] {
-  return Object.entries(scripts ?? {}).filter(([name]) => name.startsWith('capacitor:')).sort(([a], [b]) => a < b ? -1 : 1)
+function hasCapacitorHook(scripts: unknown): boolean {
+  return Object.keys(scripts ?? {}).some(name => name.startsWith('capacitor:'))
 }
 
-/** Native code kept next to the web code cannot be told apart from it. */
+/** Native code kept in a web folder cannot be told apart from web code. */
 function hasNativeCodeInWebFolder(capacitor: unknown): boolean {
   const platforms = (capacitor ?? {}) as Record<string, { src?: unknown } | undefined>
   return ['ios', 'android'].some(platform => /^(?:\.\/)?(?:dist|src)(?:\/|$)/.test(String(platforms[platform]?.src ?? '')))
 }
 
+function usesWebFolder(relativePath: string, content: string): boolean {
+  return PARENT_WEB_FOLDER_REGEX.test(content)
+    || (!relativePath.includes('/') && ROOT_WEB_FOLDER_REGEX.test(content))
+}
+
 function usesPackageVersion(relativePath: string, content: string): boolean {
   if (relativePath.endsWith('.podspec'))
-    return PODSPEC_VERSION_DEPENDENCY_REGEX.test(content)
-  return /\.(?:gradle|kts|swift|cmake|txt|rb|sh)$/.test(relativePath) && content.includes('package.json')
+    return /version/i.test(content.replace(PODSPEC_METADATA_REGEX, ''))
+  return content.includes('package.json')
+}
+
+/** Reads in chunks: plugins can bundle binaries of several hundred megabytes. */
+function readChunks(path: string, onSize: (size: number) => void, onChunk: (chunk: Buffer | Uint8Array) => void): void {
+  const fd = openSync(path, 'r')
+  try {
+    const { size } = fstatSync(fd)
+    onSize(size)
+    const buffer = new Uint8Array(Math.min(size, READ_CHUNK_BYTES))
+    let read = size > 0 ? readSync(fd, buffer, 0, buffer.length, null) : 0
+    while (read > 0) {
+      onChunk(buffer.subarray(0, read))
+      read = readSync(fd, buffer, 0, buffer.length, null)
+    }
+  }
+  finally {
+    closeSync(fd)
+  }
 }
 
 /**
@@ -69,21 +100,26 @@ export function calculateNativeFingerprint(packageDir: string): string | undefin
 
   try {
     const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf-8')) as Record<string, unknown>
+    // A hook runs any script of the package, and can patch the native project from it.
+    if (hasCapacitorHook(packageJson.scripts) || hasNativeCodeInWebFolder(packageJson.capacitor))
+      return undefined
+
     const files = listFiles(packageDir)
-    if (files.length === 0 || hasNativeCodeInWebFolder(packageJson.capacitor))
+    if (files.length === 0)
       return undefined
 
     const hash = createHash('sha256')
-    const update = (name: string, content: string | Buffer) => {
-      hash.update(`${Buffer.byteLength(name)}:${name}:${Buffer.byteLength(content)}:`)
-      hash.update(content)
-    }
-
     let dependsOnVersion = false
     for (const file of files) {
-      const content = readFileSync(join(packageDir, file))
-      update(file, content)
-      dependsOnVersion ||= usesPackageVersion(file, new TextDecoder().decode(content))
+      const path = join(packageDir, file)
+      if (BUILD_FILE_REGEX.test(file)) {
+        const content = readFileSync(path, 'utf-8')
+        if (usesWebFolder(file, content))
+          return undefined
+        dependsOnVersion ||= usesPackageVersion(file, content)
+      }
+      // Sizes delimit the entries, so moving bytes between files changes the hash.
+      readChunks(path, size => hash.update(`${JSON.stringify(file)}:${size}:`), chunk => hash.update(chunk))
     }
 
     const nativeFields = Object.keys(packageJson)
@@ -91,7 +127,7 @@ export function calculateNativeFingerprint(packageDir: string): string | undefin
       .filter(key => !key.startsWith('_') && (dependsOnVersion || !IGNORED_PACKAGE_FIELDS.has(key)))
       .sort()
       .map(key => [key, packageJson[key]])
-    update('package.json', JSON.stringify([nativeFields, capacitorHooks(packageJson.scripts)]))
+    hash.update(`package.json:${JSON.stringify(nativeFields)}`)
 
     return `${FORMAT}:${hash.digest('hex')}`
   }
