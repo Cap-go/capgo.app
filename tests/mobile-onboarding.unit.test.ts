@@ -814,5 +814,34 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(onContinueHere).toHaveBeenCalledTimes(1)
     expect(readMobileOnboardingState(mainState.user.onboarding).path).toBe('this_phone')
     expect(readMobileOnboardingState(mainState.user.onboarding).completedAt).not.toBeNull()
+    expect(readMobileOnboardingState(mainState.user.onboarding).appId).toBeNull()
+  })
+
+  it('clears stale app fields and completedAt when a previously completed vibe_coded app was deleted', async () => {
+    mainState.user.onboarding = {
+      mobile_path: 'vibe_coded',
+      mobile_path_org_id: 'org-123',
+      mobile_path_app_id: 'com.acme.deleted',
+      mobile_path_repo: 'acme/deleted',
+      mobile_path_github_skipped: true,
+      mobile_path_completed_at: '2026-12-13T10:00:00.000Z',
+    }
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mocks.appLookup.mockResolvedValueOnce({ data: null, error: null })
+    mocks.checkPermissions.mockResolvedValue(true)
+
+    const container = mountComponent()
+    await flush()
+    await flush()
+
+    const state = readMobileOnboardingState(mainState.user.onboarding)
+    expect(state.appId).toBeNull()
+    expect(state.orgId).toBeNull()
+    expect(state.githubSkipped).toBe(false)
+    expect(state.completedAt).toBeNull()
+    // User can pick AI app builder cleanly without stale app state.
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-workspace"]')).not.toBeNull()
   })
 })
