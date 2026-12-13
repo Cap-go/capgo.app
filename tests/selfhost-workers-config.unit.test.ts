@@ -1,5 +1,4 @@
 import type { WorkersPlan } from '../selfhost/capgo-workers/render-config.ts'
-import type { WranglerConfig } from '../scripts/selfhost/workers-plan.ts'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,8 +6,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { withReadReplica } from '../cloudflare_workers/plugin/selfhost_env.ts'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
-import { buildPlan, bundleModules, entryModule, WORKERS, workerPart } from '../scripts/selfhost/workers-plan.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
+import { buildPlan, bundleModules, entryModule, SELFHOST_MODE, WORKERS, workerPart } from '../scripts/selfhost/workers-plan.ts'
 import { defaultPluginRegionTargets, renderConfigTemplate, REQUIRED_ENV } from '../selfhost/capgo-workers/render-config.ts'
 import { pluginSkipsSupabaseStatsFallback } from '../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
 
@@ -24,20 +23,13 @@ const ENV = {
 }
 const ENTRYPOINT = fileURLToPath(new URL('../selfhost/capgo-workers/entrypoint.sh', import.meta.url))
 
-function wranglerConfig(name: string): WranglerConfig {
-  return parseJsonc(readFileSync(new URL(`../cloudflare_workers/${name}/wrangler.jsonc`, import.meta.url), 'utf8')) as WranglerConfig
-}
-
-/** The plan the real env.selfhost sections give, with stand-in bundle file lists. */
-function realPlan(): WorkersPlan {
-  const parts = WORKERS.map(({ name, port }) => {
-    const config = wranglerConfig(name)
-    const entry = entryModule(config.env?.selfhost?.main as string | undefined ?? config.main!)
-    const files = name === 'api' ? [entry, 'abc-signup.html', 'abc-signup.txt', `${entry}.map`, 'README.md'] : [entry]
-    return workerPart(name, port, config, bundleModules(files, name, entry))
-  })
-  return buildPlan(parts, 's3blobs.js')
-}
+/** The plan the real `selfhost` modes give, with stand-in bundle file lists. */
+const PLAN: WorkersPlan = buildPlan(await Promise.all(WORKERS.map(async ({ name, port }) => {
+  const config = await readWorkerConfig(name, SELFHOST_MODE)
+  const entry = entryModule(config.main!)
+  const files = name === 'api' ? [entry, 'abc-signup.html', 'abc-signup.txt', `${entry}.map`] : [entry]
+  return workerPart(name, port, config, bundleModules(files, name, entry))
+})), 's3blobs.js')
 
 function bindingLine(config: string, worker: string, binding: string): string | undefined {
   const section = config.slice(config.indexOf(`const ${worker}Worker`))
@@ -53,8 +45,8 @@ describe('plugin stats policy', () => {
 })
 
 describe('capgo-workers plan', () => {
-  it('builds from the env.selfhost sections of the three wrangler configs', () => {
-    const plan = realPlan()
+  it('builds from the selfhost mode of the three Worker configs', () => {
+    const plan = PLAN
     expect(plan.workers.map(w => [w.name, w.port, w.vars.ENV_NAME])).toEqual([
       ['api', 8787, 'capgo_api-prod'],
       ['plugin', 8788, 'capgo_plugin-eu-prod'],
@@ -80,7 +72,7 @@ describe('capgo-workers plan', () => {
   })
 
   it('keeps the entry module first and skips source maps', () => {
-    expect(bundleModules(['b.txt', 'index.js', 'a.html', 'index.js.map', 'README.md'], 'api').map(m => [m.name, m.kind])).toEqual([
+    expect(bundleModules(['b.txt', 'index.js', 'a.html', 'index.js.map'], 'api').map(m => [m.name, m.kind])).toEqual([
       ['index.js', 'esModule'],
       ['a.html', 'text'],
       ['b.txt', 'text'],
@@ -91,17 +83,17 @@ describe('capgo-workers plan', () => {
   })
 
   it('refuses Cloud-only bindings and unknown service targets', () => {
-    const base = { main: './index.ts', compatibility_date: '2026-11-10' }
-    expect(() => workerPart('api', 8787, { ...base, env: { selfhost: { vars: { ENV_NAME: 'x' }, ai: { binding: 'AI' } } } }, [])).toThrow('ai')
-    expect(() => workerPart('api', 8787, { ...base, env: { selfhost: { vars: { ENV_NAME: 'x' }, services: [{ binding: 'ADMIN', service: 'capgo-admin' }] } } }, [])).toThrow('ADMIN')
-    expect(() => workerPart('api', 8787, { ...base, env: {} }, [])).toThrow('no env.selfhost')
-    expect(() => workerPart('api', 8787, { ...base, env: { selfhost: {} } }, [])).toThrow('ENV_NAME')
+    const base = { main: './index.ts', compatibility_date: '2026-11-10', vars: { ENV_NAME: 'x' } }
+    expect(() => workerPart('api', 8787, { ...base, ai: { binding: 'AI' } }, [])).toThrow('ai')
+    expect(() => workerPart('api', 8787, { ...base, services: [{ binding: 'ADMIN', service: 'capgo-admin' }] }, [])).toThrow('ADMIN')
+    expect(() => workerPart('api', 8787, { ...base, vars: {} }, [])).toThrow('ENV_NAME')
+    expect(() => workerPart('api', 8787, { ...base, durable_objects: { bindings: [{ name: 'EVENTS', class_name: 'Events' }] } }, [])).toThrow('does not declare')
   })
 })
 
 describe('capgo-workers config template', () => {
   it('renders the three Workers and the shared services, with no secret in the file', () => {
-    const template = renderConfigTemplate(realPlan())
+    const template = renderConfigTemplate(PLAN)
     // Behind the TLS-terminating proxy, request URLs (and download URLs) stay on https.
     expect(template).toContain('(name = "api", address = "*:8787", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "api")')
     expect(template).toContain('(name = "files", address = "*:8789", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "files")')
@@ -125,7 +117,7 @@ describe('capgo-workers config template', () => {
   })
 
   it('points plugin-state prewarm at its own plugin Worker by default', () => {
-    expect(JSON.parse(defaultPluginRegionTargets(realPlan()))).toEqual([{ name: 'selfhost', envName: 'capgo_plugin-eu-prod', url: 'http://127.0.0.1:8788/ok' }])
+    expect(JSON.parse(defaultPluginRegionTargets(PLAN))).toEqual([{ name: 'selfhost', envName: 'capgo_plugin-eu-prod', url: 'http://127.0.0.1:8788/ok' }])
   })
 })
 
@@ -144,7 +136,7 @@ function runEntrypoint(env: Record<string, string>) {
   const bin = join(root, 'bin')
   mkdirSync(paths.planDir)
   mkdirSync(bin)
-  writeFileSync(join(paths.planDir, 'config.template.capnp'), renderConfigTemplate(realPlan(), paths))
+  writeFileSync(join(paths.planDir, 'config.template.capnp'), renderConfigTemplate(PLAN, paths))
   writeFileSync(join(bin, 'workerd'), '#!/bin/sh\necho "workerd $*"\n', { mode: 0o755 })
   const result = spawnSync('sh', [ENTRYPOINT], {
     encoding: 'utf8',
