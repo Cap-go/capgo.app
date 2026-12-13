@@ -2,8 +2,8 @@
 import { useLocalStorage } from '@vueuse/core'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconLightBulb from '~icons/heroicons/light-bulb'
-import IconClose from '~icons/heroicons/x-mark'
+import IconLightBulb from '~/icons/lightbulb.svg?component'
+import IconClose from '~/icons/x.svg?component'
 
 const props = withDefaults(defineProps<{
   /** Show a link to the credits page (useless when already on it). */

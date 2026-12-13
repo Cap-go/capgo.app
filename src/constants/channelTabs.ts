@@ -1,9 +1,9 @@
 import type { Tab } from '~/components/comp_def'
-import IconChartBar from '~icons/heroicons/chart-bar'
-import IconHistory from '~icons/heroicons/clock'
-import IconCog from '~icons/heroicons/cog-6-tooth'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconEye from '~icons/heroicons/eye'
+import IconChartBar from '~/icons/chart-bar.svg?component'
+import IconHistory from '~/icons/clock.svg?component'
+import IconEye from '~/icons/eye.svg?component'
+import IconCog from '~/icons/settings.svg?component'
+import IconDevice from '~/icons/smartphone.svg?component'
 
 export const channelTabs: Tab[] = [
   // The first tab holds every channel setting, so name it for what users come to change.

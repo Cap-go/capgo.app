@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconLoader from '~icons/lucide/loader-2'
-import IconLogOut from '~icons/lucide/log-out'
-import IconX from '~icons/lucide/x'
+import IconLogOut from '~/icons/log-out.svg?component'
+import IconX from '~/icons/x.svg?component'
 
 const props = defineProps<{ canCancel?: boolean, isLoggingOut?: boolean, disabled?: boolean }>()
 const emit = defineEmits<{ cancel: [], logout: [] }>()
@@ -34,7 +33,7 @@ const { t } = useI18n()
         :disabled="props.isLoggingOut || props.disabled"
         @click="emit('logout')"
       >
-        <IconLoader v-if="props.isLoggingOut" class="h-4 w-4 animate-spin" />
+        <Spinner v-if="props.isLoggingOut" inline class="h-4 w-4" />
         <IconLogOut v-else class="h-4 w-4" aria-hidden="true" />
         <span class="hidden sm:inline" :class="{ 'sm:sr-only': props.isLoggingOut }">{{ t('logout') }}</span>
       </button>

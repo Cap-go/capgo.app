@@ -2,6 +2,7 @@ import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
+import type { StorageSizeDiagnostics } from '../utils/s3.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { isVersionDeleted, purgeFileReadCache } from '../files/file_read_cache.ts'
@@ -11,8 +12,8 @@ import { cloudlog } from '../utils/logging.ts'
 import { deleteVersionManifestBatch } from '../utils/manifest_cleanup.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { queryJsonOne } from '../utils/pg_rls.ts'
-import { getPath, s3 } from '../utils/s3.ts'
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
+import { s3 } from '../utils/s3.ts'
 import { createStatsMeta } from '../utils/stats.ts'
 import { backgroundTask } from '../utils/utils.ts'
 
@@ -59,10 +60,30 @@ function upsertVersionMeta(pg: PgClient, record: Database['public']['Tables']['a
     ON CONFLICT (id) DO UPDATE SET
       app_id = EXCLUDED.app_id,
       owner_org = EXCLUDED.owner_org,
-      size = EXCLUDED.size,
-      checksum = EXCLUDED.checksum`,
+      size = CASE
+        WHEN EXCLUDED.size > 0 THEN EXCLUDED.size
+        WHEN public.app_versions_meta.size > 0 THEN public.app_versions_meta.size
+        ELSE EXCLUDED.size
+      END,
+      checksum = COALESCE(NULLIF(EXCLUDED.checksum, ''), public.app_versions_meta.checksum)`,
     [record.id, record.app_id, ownerOrg, size, record.checksum ?? ''],
   )
+}
+
+function isBundleObjectDefinitelyMissing(diagnostics: StorageSizeDiagnostics): boolean {
+  if (diagnostics.size > 0 || !Array.isArray(diagnostics.candidates) || diagnostics.candidates.length === 0)
+    return false
+  return diagnostics.candidates.every((candidate) => {
+    if (candidate.finalSize > 0)
+      return false
+    if (candidate.usedFallback)
+      return candidate.range?.status === 404
+    if (!candidate.head.success) {
+      const status = candidate.head.error?.status
+      return status === 404 || status === 'NoSuchKey' || status === 'NotFound'
+    }
+    return false
+  })
 }
 
 function getManifestEntryCount(value: unknown): number {
@@ -178,14 +199,21 @@ async function v2PathSize(c: Context, pg: PgClient, record: Database['public']['
   const diagnostics = await s3.getSizeDiagnostics(c, v2Path)
   const size = diagnostics.size
   if (!size) {
+    const definitelyMissing = isBundleObjectDefinitelyMissing(diagnostics)
     cloudlog({
       requestId: c.get('requestId'),
       message: 'no size found for r2_path',
       ...versionUpdateLogFields(record),
       resolved_r2_path: v2Path,
       size,
+      definitelyMissing,
       storageDiagnostics: diagnostics,
     })
+    if (!definitelyMissing) {
+      // Transient storage failure (5xx, timeout, missing Content-Length): fail the job
+      // so the queue retries instead of leaving app_versions_meta without a bundle size.
+      throw simpleError('cannot_read_bundle_size', 'Cannot read bundle size from storage', { id: record.id, r2_path: v2Path })
+    }
     return true
   }
 
@@ -215,7 +243,7 @@ async function v2PathSize(c: Context, pg: PgClient, record: Database['public']['
     cloudlog({ requestId: c.get('requestId'), message: 'errorUpdate', error: errorUpdate, ...versionUpdateLogFields(record), size })
     throw simpleError('cannot_update_version_meta', 'Cannot record the bundle size', { id: record.id }, errorUpdate)
   }
-  // Dated when the upload completed (the object's Last-Modified, from the same HEAD as its size), not
+  // Dated when the upload completed (the object's Last-Modified, from HEAD or the range GET), not
   // when this job runs: a delayed or retried job would otherwise drop the hours in between.
   // upsert_version_meta caps it at now and falls back to now when it is unknown.
   const { error } = await createStatsMeta(c, record.app_id, record.id, size, diagnostics.lastModified ?? null)
@@ -286,7 +314,10 @@ async function updateIt(c: Context, record: Database['public']['Tables']['app_ve
 }
 
 async function updateItWithClient(c: Context, pg: PgClient, record: Database['public']['Tables']['app_versions']['Row']) {
-  const v2Path = await getPath(c, record)
+  // Query storage size directly with getSizeDiagnostics (which sends Accept-Encoding: identity
+  // and falls back to Range: bytes=0-0) instead of gating on a bare HEAD check that swallows
+  // transient errors and previously wrote size=0.
+  const v2Path = record.r2_path || null
   const metadataBranch = getMetadataBranch(record.storage_provider, v2Path)
   cloudlog({
     requestId: c.get('requestId'),
@@ -539,6 +570,8 @@ app.post('/', middlewareAPISecret, triggerValidator('app_versions', 'UPDATE'), a
 export const onVersionUpdateTestUtils = {
   getDeletedVersionAction,
   v2PathSize,
+  updateItWithClient,
+  upsertVersionMeta,
   deleteManifest,
   unlinkChannelsFromDeletedVersion,
 }

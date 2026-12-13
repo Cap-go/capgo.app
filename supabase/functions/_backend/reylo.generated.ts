@@ -437,6 +437,7 @@ export interface ReyloRows {
   }
   'finishClaimedUpload': {
     "id": string
+    "checksum": string | null
   }
   'finishClaimedUpload.2': {
     "id": string

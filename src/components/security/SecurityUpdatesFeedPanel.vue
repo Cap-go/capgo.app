@@ -2,9 +2,9 @@
 import type { AppAdvisoryFeedResponse } from '~/services/securityUpdates'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconMail from '~icons/lucide/mail'
 import PageHeader from '~/components/PageHeader.vue'
 import SecurityAdvisoryMatchCard from '~/components/security/SecurityAdvisoryMatchCard.vue'
+import IconMail from '~/icons/mail.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import { fetchSecurityUpdatesFeed } from '~/services/securityUpdates'
 

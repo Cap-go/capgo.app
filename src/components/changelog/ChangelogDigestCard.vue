@@ -3,13 +3,13 @@ import type { ChangelogDigest, ChangelogProduct, DigestContext } from '~/service
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconAlertTriangle from '~icons/lucide/alert-triangle'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheckCircle from '~icons/lucide/check-circle'
-import IconClipboard from '~icons/lucide/clipboard'
-import IconSparkles from '~icons/lucide/sparkles'
 import ChangelogItemText from '~/components/changelog/ChangelogItemText.vue'
 import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
+import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
 import { fetchDigest } from '~/services/changelog'
 
 const props = defineProps<{

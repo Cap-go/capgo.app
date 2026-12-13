@@ -81,7 +81,7 @@ interface AppNavigation {
   openTab: (tab: { label: string, key: string }) => Promise<unknown>
   cancelPendingNavigation: () => void
 }
-// The composable imports `~icons/*`, which the backend typecheck (it covers tests/) cannot resolve.
+// The composable imports SVG components, which the backend typecheck (it covers tests/) cannot resolve.
 const appNavigationModule = '../src/composables/useAppNavigation.ts'
 const { useAppNavigation } = await import(/* @vite-ignore */ appNavigationModule) as { useAppNavigation: () => AppNavigation }
 const { canExploreOnboardingDashboard } = await import('../src/utils/onboardingRedirect.ts')

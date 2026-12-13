@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import BanknotesIcon from '~icons/heroicons/banknotes'
-import CalendarDaysIcon from '~icons/heroicons/calendar-days'
-import ChartBarIcon from '~icons/heroicons/chart-bar'
 import RefreshButton from '~/components/RefreshButton.vue'
+import BanknotesIcon from '~/icons/banknotes.svg?component'
+import CalendarDaysIcon from '~/icons/calendar.svg?component'
+import ChartBarIcon from '~/icons/chart-bar.svg?component'
 
 const props = defineProps({
   useBillingPeriod: { type: Boolean, default: false },

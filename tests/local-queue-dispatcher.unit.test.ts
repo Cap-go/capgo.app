@@ -1,27 +1,15 @@
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 import { hostDbUrl, LOCAL_API_WORKER, pointDbUrlAtHost, scheduledTriggerUrl, setDbUrl } from '../scripts/local-queue-dispatcher.ts'
 
-const API_CONFIG = fileURLToPath(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url))
-
-interface LocalApiConfig {
-  env: { local: {
-    name: string
-    durable_objects: { bindings: { name: string, class_name: string }[] }
-    services?: { binding: string, service: string }[]
-  } }
-}
-
 describe('local queue dispatcher', () => {
-  it('binds the dispatcher and its self service in the local API worker env', () => {
-    const { env } = parseJsonc(readFileSync(API_CONFIG, 'utf8')) as LocalApiConfig
-    expect(env.local.name).toBe(LOCAL_API_WORKER)
-    expect(env.local.durable_objects.bindings).toContainEqual({ name: 'QUEUE_DISPATCHER', class_name: 'QueueDispatcher' })
-    expect(env.local.services).toContainEqual({ binding: 'API_SELF', service: LOCAL_API_WORKER })
+  it('binds the dispatcher and its self service in the local API worker mode', async () => {
+    const local = await readWorkerConfig('api', 'local')
+    expect(local.name).toBe(LOCAL_API_WORKER)
+    expect(local.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_DISPATCHER', class_name: 'QueueDispatcher', script_name: LOCAL_API_WORKER })
+    expect(local.services).toContainEqual({ binding: 'API_SELF', service: LOCAL_API_WORKER })
   })
 
   it('uses the host Supabase origin as db_url, so the dispatcher allows it as SUPABASE_URL', () => {

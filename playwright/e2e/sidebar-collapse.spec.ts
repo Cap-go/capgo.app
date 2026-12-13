@@ -124,9 +124,10 @@ test.describe('Desktop sidebar collapse', () => {
     await settingsPicker.click()
     const settingsMenu = page.locator('[data-test="breadcrumb-dropdown-menu"]')
     await expect(settingsMenu.getByRole('menuitem', { name: 'Members', exact: true })).toBeVisible()
+    const settingsOrigin = new URL(page.url()).origin
     await settingsMenu.getByRole('menuitem', { name: 'Members', exact: true }).click()
-    // The Members table syncs pagination and sorting to the query string after mounting.
-    await expect(page).toHaveURL(url => /^\/settings\/organization\/members\/?$/.test(url.pathname))
+    // DataTable can write pagination and sorting into the query before Playwright observes navigation.
+    await expect(page).toHaveURL(url => url.origin === settingsOrigin && /^\/settings\/organization\/members\/?$/.test(url.pathname))
     await expect(settingsPicker).toContainText('Members')
 
     // Keyboard users can open the teleported breadcrumb picker with Enter, move through items, and Escape back to the trigger.

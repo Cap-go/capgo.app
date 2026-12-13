@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
 
 const { cloudlogMock } = vi.hoisted(() => ({
   cloudlogMock: vi.fn(),
@@ -44,106 +44,25 @@ function createPluginPolicyContext(env: Record<string, any> = {}) {
   }, env)
 }
 
-interface WranglerConfig {
-  triggers?: { crons: string[] }
-  env: Record<string, {
-    triggers?: { crons: string[] }
-    kv_namespaces?: { binding: string, id: string }[]
-    hyperdrive?: { binding: string, id: string }[]
-  }>
+type WorkerModes = Awaited<ReturnType<typeof readWorkerConfigs>>
+
+function getKvNamespaceId(config: WorkerModes, envName: string, binding: string) {
+  return config[envName]?.kv_namespaces?.find(namespace => namespace.binding === binding)?.id
 }
 
-function stripJsoncComments(raw: string) {
-  let result = ''
-  let inString = false
-  let inLineComment = false
-  let inBlockComment = false
-  let escaped = false
-
-  for (let index = 0; index < raw.length; index++) {
-    const char = raw[index]
-    const next = raw[index + 1]
-
-    if (inLineComment) {
-      if (char === '\n') {
-        inLineComment = false
-        result += char
-      }
-      continue
-    }
-
-    if (inBlockComment) {
-      if (char === '\n')
-        result += char
-      if (char === '*' && next === '/') {
-        inBlockComment = false
-        index++
-      }
-      continue
-    }
-
-    if (inString) {
-      result += char
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (char === '\\') {
-        escaped = true
-        continue
-      }
-      if (char === '"')
-        inString = false
-      continue
-    }
-
-    if (char === '"') {
-      inString = true
-      result += char
-      continue
-    }
-
-    if (char === '/' && next === '/') {
-      inLineComment = true
-      index++
-      continue
-    }
-
-    if (char === '/' && next === '*') {
-      inBlockComment = true
-      index++
-      continue
-    }
-
-    result += char
-  }
-
-  return result
-}
-
-function readJsoncConfig(path: string) {
-  const raw = readFileSync(new URL(path, import.meta.url), 'utf8')
-  return JSON.parse(stripJsoncComments(raw)) as WranglerConfig
-}
-
-function getKvNamespaceId(config: WranglerConfig, envName: string, binding: string) {
-  return config.env[envName]?.kv_namespaces?.find(namespace => namespace.binding === binding)?.id
-}
-
-function getHyperdriveId(config: WranglerConfig, envName: string, binding: string) {
-  return config.env[envName]?.hyperdrive?.find(hyperdrive => hyperdrive.binding === binding)?.id
+function getHyperdriveId(config: WorkerModes, envName: string, binding: string) {
+  return config[envName]?.hyperdrive?.find(hyperdrive => hyperdrive.binding === binding)?.id
 }
 
 describe('plugin Supabase write policy', () => {
-  it.concurrent('keeps notification queue KV separate and cron owned by the API worker', () => {
-    const pluginWrangler = readJsoncConfig('../cloudflare_workers/plugin/wrangler.jsonc')
-    const apiWrangler = readJsoncConfig('../cloudflare_workers/api/wrangler.jsonc')
+  it.concurrent('keeps notification queue KV separate and cron owned by the API worker', async () => {
+    const pluginWrangler = await readWorkerConfigs('plugin')
+    const apiWrangler = await readWorkerConfigs('api')
 
-    expect(pluginWrangler.triggers).toBeUndefined()
-    expect(Object.values(pluginWrangler.env).every(env => env.triggers === undefined)).toBe(true)
+    expect(Object.values(pluginWrangler).every(env => env.triggers === undefined)).toBe(true)
 
     for (const envName of ['prod', 'preprod', 'alpha', 'local'])
-      expect(apiWrangler.env[envName]?.triggers).toEqual({ crons: ['* * * * *'] })
+      expect(apiWrangler[envName]?.triggers).toEqual({ crons: ['* * * * *'] })
 
     for (const envName of ['prod', 'alpha'])
       expect(getHyperdriveId(apiWrangler, envName, 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('ae1fe6178b564adc9fc9a71ccc769a35')
@@ -151,7 +70,7 @@ describe('plugin Supabase write policy', () => {
     expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('2fc2676ee13f42c388b250d01d416433')
     expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).not.toBe(getHyperdriveId(apiWrangler, 'prod', 'HYPERDRIVE_CAPGO_DIRECT_EU'))
 
-    for (const envName of Object.keys(pluginWrangler.env))
+    for (const envName of Object.keys(pluginWrangler))
       expect(getHyperdriveId(pluginWrangler, envName, 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBeUndefined()
 
     const envPairs = [
