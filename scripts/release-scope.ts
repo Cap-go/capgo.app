@@ -70,7 +70,12 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^cli\/\.npmrc$/,
   ],
   notifications: [
-    /^packages\/capacitor-notifications\//,
+    // Match build inputs and shipped native files. README edits ship with
+    // the next plugin release and must not trigger a native app rebuild.
+    /^packages\/capacitor-notifications\/(?:package\.json|tsconfig\.json|Package\.swift|[^/]+\.podspec)$/,
+    /^packages\/capacitor-notifications\/src\/.+\.ts$/,
+    /^packages\/capacitor-notifications\/(?:ios\/Sources|android\/src\/main)\//,
+    /^packages\/capacitor-notifications\/android\/(?:build\.gradle(?:\.kts)?|gradle\.properties|consumer-rules\.pro)$/,
   ],
 }
 

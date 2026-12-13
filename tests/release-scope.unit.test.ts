@@ -87,6 +87,44 @@ describe('release scope matching', () => {
     }
   })
 
+  it.concurrent.each([
+    'README.md', 'CHANGELOG.md', '.gitignore', 'docs/setup.md', 'Package.resolved',
+    'android/src/test/java/ExampleTest.java', 'ios/Tests/PluginTests.swift', 'src/README.md',
+  ])('skips notifications releases for %s', (path) => {
+    expect(matchesComponent('notifications', [`packages/capacitor-notifications/${path}`])).toBe(false)
+  })
+
+  it.concurrent.each([
+    'package.json', 'tsconfig.json', 'src/definitions.ts', 'Package.swift',
+    'CapgoCapacitorNotifications.podspec', 'ios/Sources/Plugin/Plugin.swift',
+    'android/src/main/AndroidManifest.xml', 'android/src/main/res/values/strings.xml',
+    'android/src/main/java/Plugin.java', 'android/build.gradle', 'android/gradle.properties',
+    'android/consumer-rules.pro',
+  ])('releases notifications for %s even alongside docs', (path) => {
+    expect(matchesComponent('notifications', [
+      'packages/capacitor-notifications/README.md',
+      `packages/capacitor-notifications/${path}`,
+    ])).toBe(true)
+  })
+
+  it.concurrent('keeps a pending notifications patch at patch when a CLI feature edits the plugin README', () => {
+    const run = gitStub({
+      'describe --tags --match notifications-[0-9]* --exclude notifications-*-alpha.* --abbrev=0 head': 'notifications-9.1.0',
+      'rev-list --reverse notifications-9.1.0..head': 'fix\nhead',
+      'show --format= --name-only fix': 'packages/capacitor-notifications/src/index.ts',
+      'log -1 --format=%s fix': 'fix: handle notifications',
+      'log -1 --format=%b fix': '',
+      'show --format= --name-only head': 'cli/src/index.ts\npackages/capacitor-notifications/README.md',
+      'log -1 --format=%s head': 'feat(cli): support another Capacitor version',
+      'log -1 --format=%b head': '',
+    })
+    expect(resolvePendingReleaseScope('notifications', 'head', false, run)).toEqual({
+      base: 'notifications-9.1.0',
+      shouldRelease: true,
+      releaseAs: 'patch',
+    })
+  })
+
   it.concurrent('keeps the notifications plugin major aligned with Capacitor', () => {
     const packageJson = JSON.parse(
       readFileSync('packages/capacitor-notifications/package.json', 'utf8'),
