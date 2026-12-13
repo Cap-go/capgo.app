@@ -61,7 +61,8 @@ test('keeps the presentation open and allows retry when activation fails', async
 test('offers a secondary first-build action to the left of Next and opens the checklist inline', async ({ page }) => {
   await page.goto(fixture)
   const start = page.getByRole('button', { name: 'Get started with my first build', exact: true })
-  const next = page.getByRole('button', { name: 'Next →', exact: true })
+  const next = page.getByRole('button', { name: 'Next', exact: true })
+  await expect(next.locator('svg[aria-hidden="true"]')).toBeVisible()
   await expect(start).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Two native platforms. One build workflow.', exact: true })).toBeVisible()
   await expect(page).toHaveURL(url => url.searchParams.get('page') === '1' && url.searchParams.get('sort_created_at') === 'desc')
