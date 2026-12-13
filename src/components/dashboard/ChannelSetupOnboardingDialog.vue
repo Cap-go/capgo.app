@@ -5,7 +5,6 @@ import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconArrowLeft from '~/icons/arrow-left.svg?component'
 import IconExternal from '~/icons/arrow-up-right.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { useConsole } from '~/services/console'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import ChannelCreateOnboarding from './ChannelCreateOnboarding.vue'
@@ -130,7 +129,7 @@ onBeforeUnmount(() => {
       </header>
 
       <div v-if="stage === 'channel-select' && existingChannels === null" class="flex justify-center py-16" data-test="channel-select-loading">
-        <IconLoader class="h-6 w-6 animate-spin text-slate-400" aria-hidden="true" />
+        <Spinner inline class="h-6 w-6 text-slate-400" aria-hidden="true" />
       </div>
       <ChannelSelectOnboarding
         v-else-if="stage === 'channel-select' && existingChannels?.length"

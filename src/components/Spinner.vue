@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import IconLoader from '~/icons/loader.svg?component'
 import IconSpinner from '~/icons/spinner.svg?component'
 
 const props = defineProps<{
+  inline?: boolean
   size?: string
   color?: string
 }>()
@@ -13,8 +15,9 @@ const customClass = computed(() => {
 </script>
 
 <template>
-  <output>
-    <IconSpinner :class="customClass" class="animate-spin" />
+  <output :class="{ 'inline-flex': inline }">
+    <IconLoader v-if="inline" class="size-full motion-safe:animate-spin" />
+    <IconSpinner v-else :class="customClass" class="animate-spin" />
     <span class="sr-only">Loading...</span>
   </output>
 </template>

@@ -147,7 +147,6 @@ vi.mock('~/composables/useSSOProvisioning', () => ({
 }))
 
 vi.mock('~/icons/alert-circle.svg?component', () => ({ default: { name: 'IconAlertCircle', setup: () => () => null } }))
-vi.mock('~/icons/loader.svg?component', () => ({ default: { name: 'IconLoader', setup: () => () => null } }))
 vi.mock('~/icons/alert-triangle.svg?component', () => ({ default: { name: 'IconTriangleAlert', setup: () => () => null } }))
 vi.mock('~/icons/arrow-left.svg?component', () => ({ default: { setup: () => () => null } }))
 vi.mock('~/icons/check.svg?component', () => ({ default: { setup: () => () => null } }))

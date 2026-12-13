@@ -7,7 +7,6 @@ import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconBlocks from '~/icons/blocks.svg?component'
 import IconZap from '~/icons/bolt.svg?component'
 import IconLayers from '~/icons/layers.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconRefresh from '~/icons/refresh.svg?component'
 import { isDualOtaChecklistComplete, loadChecklistPreference, resolveDualChecklistResume, saveChecklistPreference } from '~/utils/dualOnboardingChecklists'
 
@@ -201,7 +200,7 @@ async function onTabKey(event: KeyboardEvent, path: ChecklistPath) {
 
     <footer v-if="!hideFooter" class="mt-auto flex flex-col items-start gap-3 pt-10 sm:flex-row sm:items-center sm:justify-between">
       <button type="button" class="inline-flex min-h-11 items-center gap-2 rounded-sm text-sm text-slate-500 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-azure-500 dark:text-slate-400" data-test="app-onboarding-dont-show-again" :disabled="hiding || leaving" @click="emit('hide')">
-        <IconLoader v-if="hiding" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-if="hiding" inline class="h-4 w-4" aria-hidden="true" />
         {{ t('app-onboarding-dont-show-again') }}
       </button>
       <button type="button" class="inline-flex min-h-11 items-center gap-2 rounded-sm text-sm font-medium text-slate-600 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-azure-500 dark:text-slate-300" data-test="setup-checklist-explore-dashboard" :disabled="hiding || leaving" @click="emit('explore')">

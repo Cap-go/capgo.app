@@ -16,7 +16,6 @@ import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
 import IconClipboard from '~/icons/clipboard.svg?component'
 import IconExternalLink from '~/icons/external-link.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconPlay from '~/icons/play.svg?component'
 import IconSettings from '~/icons/sliders.svg?component'
 import IconTerminal from '~/icons/terminal-square.svg?component'
@@ -530,7 +529,7 @@ onUnmounted(() => {
               class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-white"
               :class="step === i ? 'bg-azure-500' : 'bg-slate-500 dark:bg-slate-700'"
             >
-              <IconLoader v-if="step === waitStepIndex && i === waitStepIndex" class="h-5 w-5 animate-spin" />
+              <Spinner v-if="step === waitStepIndex && i === waitStepIndex" inline class="h-5 w-5" />
               <IconCheckCircle v-else-if="step > i" class="h-5 w-5" />
               <component :is="s.icon" v-else class="h-5 w-5" />
             </div>
@@ -557,7 +556,7 @@ onUnmounted(() => {
                 </button>
               </div>
               <output v-else-if="s.command && !apiKeyReady" class="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 p-4 text-sm text-slate-300">
-                <IconLoader class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                <Spinner inline class="h-4 w-4 shrink-0" aria-hidden="true" />
                 {{ t('app-onboarding-command-apikey-loading') }}
               </output>
               <button

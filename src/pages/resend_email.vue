@@ -6,7 +6,6 @@ import { toast } from 'vue-sonner'
 import { authGhostButtonClass, authInsetCardClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
-import IconLoader from '~/icons/loader.svg?component'
 import IconEmail from '~/icons/mail.svg?component'
 import { useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
@@ -456,7 +455,7 @@ onBeforeUnmount(() => {
             :aria-busy="otpSending ? 'true' : 'false'"
             @click="sendOtpCode"
           >
-            <IconLoader v-if="otpSending" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" />
+            <Spinner v-if="otpSending" inline class="mr-1 h-5 w-5 align-middle text-white" />
             {{
               otpSendCooldownSeconds > 0
                 ? t('email-otp-send-wait', { seconds: otpSendCooldownSeconds })
@@ -496,7 +495,7 @@ onBeforeUnmount(() => {
               :disabled="otpVerificationLoading || otpSending"
               :aria-busy="otpVerificationLoading ? 'true' : 'false'"
             >
-              <IconLoader v-if="otpVerificationLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" />
+              <Spinner v-if="otpVerificationLoading" inline class="mr-1 h-5 w-5 align-middle text-white" />
               {{ t('validate-email') }}
             </button>
 
@@ -559,7 +558,7 @@ onBeforeUnmount(() => {
 
           <div>
             <button type="submit" :disabled="isLoading" :aria-busy="isLoading ? 'true' : 'false'" :class="authPrimaryButtonClass">
-              <IconLoader v-if="isLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" />
+              <Spinner v-if="isLoading" inline class="mr-1 h-5 w-5 align-middle text-white" />
               {{ t('resend') }}
             </button>
           </div>

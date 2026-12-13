@@ -12,7 +12,6 @@ import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
 import IconPassword from '~/icons/key.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconEmail from '~/icons/mail.svg?component'
 import IconMfa from '~/icons/passcode.svg?component'
 import IconScanQrCode from '~/icons/qr-code.svg?component'
@@ -984,7 +983,7 @@ onMounted(checkLogin)
                   :class="authPrimaryButtonClass"
                   @click="acceptQuerySession"
                 >
-                  <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
+                  <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                   {{ t('continue') }}
                 </button>
                 <button
@@ -1031,7 +1030,7 @@ onMounted(checkLogin)
                           :class="authPrimaryButtonClass"
                           @click="handleSsoLogin"
                         >
-                          <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
+                          <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                           {{ t('continue-with-sso') }}
                         </button>
                       </div>
@@ -1139,7 +1138,7 @@ onMounted(checkLogin)
                           :aria-busy="isLoading ? 'true' : 'false'"
                           :class="authPrimaryButtonClass"
                         >
-                          <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
+                          <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                           {{ t('log-in') }}
                         </button>
                       </div>
@@ -1154,7 +1153,7 @@ onMounted(checkLogin)
                           :aria-busy="isLoading ? 'true' : 'false'"
                           :class="authPrimaryButtonClass"
                         >
-                          <IconLoader v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin" aria-hidden="true" />
+                          <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                           {{ t('verify') }}
                         </button>
                       </div>

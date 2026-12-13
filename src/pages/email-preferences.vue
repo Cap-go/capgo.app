@@ -5,7 +5,6 @@ import { useRoute } from 'vue-router'
 import Toggle from '~/components/Toggle.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import IconCheck from '~/icons/check.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { parseEmailPreferencesQuery } from '~/utils/emailPreferencesIdentity'
@@ -358,7 +357,7 @@ async function savePreferences() {
           class="d-btn inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-[#119eff] px-4 py-3 text-base font-semibold text-white hover:brightness-105 disabled:opacity-60"
           :disabled="!canSubmit"
         >
-          <IconLoader v-if="isSaving" class="h-4 w-4 animate-spin" aria-hidden="true" />
+          <Spinner v-if="isSaving" inline class="h-4 w-4" aria-hidden="true" />
           {{ isSaving ? t('saving') : t('email-preferences-save') }}
         </button>
       </form>

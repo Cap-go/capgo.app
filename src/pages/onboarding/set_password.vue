@@ -6,7 +6,6 @@ import { toast } from 'vue-sonner'
 import { authGhostButtonClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
 import FormField from '~/components/forms/FormField.vue'
 import IconPassword from '~/icons/key.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { useConsole } from '~/services/console'
 import { openSupport } from '~/services/support'
 import { rules, validateField } from '~/utils/formValidation'
@@ -140,7 +139,7 @@ watchEffect(async () => {
 
         <div>
           <button type="submit" :disabled="isLoading" :aria-busy="isLoading ? 'true' : 'false'" :class="authPrimaryButtonClass">
-            <IconLoader v-if="isLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" />
+            <Spinner v-if="isLoading" inline class="mr-1 h-5 w-5 align-middle text-white" />
             {{ t('change-password') }}
           </button>
         </div>

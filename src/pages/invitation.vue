@@ -6,7 +6,6 @@ import { authGhostButtonClass, authInsetCardClass, authPrimaryButtonClass, authS
 import Toggle from '~/components/Toggle.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import IconCheck from '~/icons/check.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconShield from '~/icons/shield-check.svg?component'
 import IconX from '~/icons/x.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
@@ -301,7 +300,7 @@ function openPrivacy() {
         :class="authPrimaryButtonClass"
         @click="submitForm"
       >
-        <IconLoader v-if="isLoading" class="h-5 w-5 animate-spin" />
+        <Spinner v-if="isLoading" inline class="h-5 w-5" />
         <span>{{ t('accept-invitation') }}</span>
       </button>
     </div>

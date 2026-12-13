@@ -9,7 +9,6 @@ import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference
 import arrowBack from '~/icons/arrow-left.svg?component'
 import IconCheck from '~/icons/check.svg?component'
 import IconCopy from '~/icons/copy.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { useConsole } from '~/services/console'
 import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
@@ -297,7 +296,7 @@ onUnmounted(() => {
                 </template>
                 <template v-else-if="step === 1 && i === 1">
                   <div class="flex justify-center">
-                    <IconLoader class="w-10 h-10 text-blue-500 animate-spin" />
+                    <Spinner inline class="w-10 h-10 text-blue-500" />
                   </div>
                 </template>
                 <template v-else>
@@ -316,7 +315,7 @@ onUnmounted(() => {
                   </button>
                 </div>
                 <output v-else-if="i === 0 && !apiKeyReady" class="mt-4 flex items-center gap-2 rounded-lg bg-black p-5 text-sm text-slate-300">
-                  <IconLoader class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                  <Spinner inline class="h-4 w-4 shrink-0" aria-hidden="true" />
                   {{ t('app-onboarding-command-apikey-loading') }}
                 </output>
                 <button

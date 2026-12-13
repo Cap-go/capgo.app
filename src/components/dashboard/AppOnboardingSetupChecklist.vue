@@ -12,7 +12,6 @@ import IconCircle from '~/icons/circle.svg?component'
 import IconCopy from '~/icons/copy.svg?component'
 import IconFileText from '~/icons/file-text.svg?component'
 import IconInfo from '~/icons/info.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconMinus from '~/icons/minus.svg?component'
 import { getAppOnboardingStepIds, hasSupportedOtaTodoList, isOpenOnboardingStepStatus } from '~/services/appOnboarding'
 import { isAppOnboardingChecklistStep } from '~/utils/appOnboardingChecklist'
@@ -329,7 +328,7 @@ function statusLabel(status: string | undefined) {
             <IconInfo v-if="refreshError" class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
             <IconCheck v-else-if="selectedStep.status === 'done'" class="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
             <IconMinus v-else-if="selectedStep.status === 'skipped'" class="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-            <IconLoader v-else-if="isSelectedCurrent || selectedStep.id === 'add_channel'" class="mt-0.5 h-4 w-4 shrink-0 text-slate-400 motion-safe:animate-spin" aria-hidden="true" />
+            <Spinner v-else-if="isSelectedCurrent || selectedStep.id === 'add_channel'" inline class="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
             <IconCircle v-else class="mt-0.5 h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" aria-hidden="true" />
             <span class="font-medium text-slate-800 dark:text-slate-200">{{ selectedStatusText }}</span>
           </output>
@@ -391,7 +390,7 @@ function statusLabel(status: string | undefined) {
           :disabled="hiding || leaving"
           @click="emit('hide')"
         >
-          <IconLoader v-if="hiding" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+          <Spinner v-if="hiding" inline class="h-4 w-4" aria-hidden="true" />
           {{ t('app-onboarding-dont-show-again') }}
         </button>
         <p class="sr-only">

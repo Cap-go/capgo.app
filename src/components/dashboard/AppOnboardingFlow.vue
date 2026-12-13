@@ -39,7 +39,6 @@ import IconCopy from '~/icons/copy.svg?component'
 import IconGlobe from '~/icons/globe.svg?component'
 import IconInfo from '~/icons/info.svg?component'
 import IconLayers from '~/icons/layers.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconRefresh from '~/icons/refresh.svg?component'
 import IconSmartphone from '~/icons/smartphone.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
@@ -3736,7 +3735,7 @@ defineExpose({
                           @keydown.enter.prevent="onStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStore || !storeUrl.trim()" @click="importStoreMetadata()">
-                          <IconLoader v-if="isImportingStore" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="isImportingStore" inline class="h-4 w-4" />
                           <IconSparkles v-else class="h-4 w-4" />
                           <span>{{ t('app-onboarding-store-import-button') }}</span>
                         </button>
@@ -3842,7 +3841,7 @@ defineExpose({
                           @keydown.enter.prevent="onIconStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStoreIcon || !iconStoreUrl.trim()" data-test="app-onboarding-import-icon-only" @click="importStoreIcon">
-                          <IconLoader v-if="isImportingStoreIcon" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="isImportingStoreIcon" inline class="h-4 w-4" />
                           <IconSparkles v-else class="h-4 w-4" />
                           {{ t('app-onboarding-import-icon-only-button') }}
                         </button>
@@ -3874,7 +3873,7 @@ defineExpose({
                       data-test="app-onboarding-continue"
                       @click="continueFromCurrentAppDetailsStep"
                     >
-                      <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+                      <Spinner v-if="isSubmitting" inline class="h-4 w-4" />
                       <span v-else>{{ appDetailsPrimaryActionLabel }}</span>
                       <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
                     </button>
@@ -3942,7 +3941,7 @@ defineExpose({
               </template>
             </EmptyState>
             <output v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting">
-              <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
+              <Spinner inline class="h-4 w-4 shrink-0 text-primary-500" aria-hidden="true" />
               {{ t('app-onboarding-manual-cli-waiting') }}
             </output>
             <output
@@ -4122,7 +4121,7 @@ defineExpose({
                     data-test="onboarding-import-organization-website"
                     @click="importOrganizationWebsite"
                   >
-                    <IconLoader v-if="isImportingOrganizationWebsite" class="h-4 w-4 animate-spin" />
+                    <Spinner v-if="isImportingOrganizationWebsite" inline class="h-4 w-4" />
                     <IconSparkles v-else class="h-4 w-4" />
                     {{ t('organization-onboarding-import-website') }}
                   </button>
@@ -4230,7 +4229,7 @@ defineExpose({
                   :disabled="!canCreatePreOrgOrganization || isSubmitting"
                   @click="createOrganizationAndApp()"
                 >
-                  <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+                  <Spinner v-if="isSubmitting" inline class="h-4 w-4" />
                   <span v-else>{{ t('unified-onboarding-continue-organization') }}</span>
                   <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
                 </button>
@@ -4481,7 +4480,7 @@ defineExpose({
                 :disabled="isHidingSplash"
                 @click="skipOnboardingSplash"
               >
-                <IconLoader v-if="isHidingSplash" class="h-4 w-4 animate-spin" />
+                <Spinner v-if="isHidingSplash" inline class="h-4 w-4" />
                 <template v-else>
                   {{ t('app-onboarding-dont-show-again') }}
                 </template>

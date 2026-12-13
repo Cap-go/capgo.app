@@ -18,7 +18,6 @@ import IconCompass from '~/icons/compass.svg?component'
 import IconLayers from '~/icons/layers.svg?component'
 import IconLightbulb from '~/icons/lightbulb.svg?component'
 import IconListChecks from '~/icons/list-checks.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconMailCheck from '~/icons/mail-check.svg?component'
 import IconRefresh from '~/icons/refresh.svg?component'
 import IconSmartphone from '~/icons/smartphone.svg?component'
@@ -521,7 +520,7 @@ function onInviteSuccess(invite: { email: string }) {
               {{ t('button-back') }}
             </button>
             <button type="submit" class="d-btn min-h-12" :class="onboardingPrimaryButtonClass" :disabled="!canCreate" data-test="onboarding-ai-create-org">
-              <IconLoader v-if="isCreating" class="h-4 w-4 animate-spin" />
+              <Spinner v-if="isCreating" inline class="h-4 w-4" />
               {{ isInvite ? t('invite-onboarding-create-org') : t('ai-onboarding-create-org') }}
               <IconArrowRight v-if="!isCreating" class="h-4 w-4" />
             </button>

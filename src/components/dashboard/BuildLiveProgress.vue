@@ -9,7 +9,6 @@ import IconArrowLeft from '~/icons/arrow-left.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCircle from '~/icons/circle.svg?component'
 import IconDownload from '~/icons/download.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconRotate from '~/icons/rotate-ccw.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
 import { applyBuildStreamMessage, buildTimeline, createBuildLiveState, resolveBuildOutcome, stepCopy } from '~/services/buildLiveStream'
@@ -498,7 +497,7 @@ onUnmounted(stop)
             class="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] gap-3 border-t border-slate-100 px-5 py-3 first:border-t-0 dark:border-white/5"
           >
             <IconCheckCircle v-if="r.state === 'done'" class="mt-0.5 h-5 w-5 text-emerald-500" />
-            <IconLoader v-else-if="r.state === 'running'" class="mt-0.5 h-5 w-5 animate-spin text-azure-500" />
+            <Spinner v-else-if="r.state === 'running'" inline class="mt-0.5 h-5 w-5 text-azure-500" />
             <IconAlert v-else-if="r.state === 'failed'" class="mt-0.5 h-5 w-5 text-red-500" />
             <IconCircle v-else class="mt-0.5 h-5 w-5 text-slate-300 dark:text-slate-600" />
             <div class="min-w-0">

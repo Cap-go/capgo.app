@@ -17,7 +17,6 @@ import IconEyeOff from '~/icons/eye-off.svg?component'
 import IconEye from '~/icons/eye.svg?component'
 import IconFileText from '~/icons/file-text.svg?component'
 import IconInfo from '~/icons/info.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconMinus from '~/icons/minus.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
 import IconTerminal from '~/icons/terminal.svg?component'
@@ -573,7 +572,7 @@ function statusLabel(status: BuilderStepStatus) {
                   <IconInfo v-if="refreshError" class="h-5 w-5 text-amber-600" aria-hidden="true" />
                   <IconCheck v-else-if="selectedStep.status === 'done'" class="h-5 w-5 text-emerald-600" aria-hidden="true" />
                   <IconMinus v-else-if="selectedStep.status === 'skipped'" class="h-5 w-5 text-slate-400" aria-hidden="true" />
-                  <IconLoader v-else-if="selectedStep.id === currentStep?.id" class="h-5 w-5 text-slate-400 motion-safe:animate-spin" aria-hidden="true" />
+                  <Spinner v-else-if="selectedStep.id === currentStep?.id" inline class="h-5 w-5 text-slate-400" aria-hidden="true" />
                   <IconCircle v-else class="h-5 w-5 text-slate-300 dark:text-slate-600" aria-hidden="true" />
                   {{ refreshError ? t('setup-checklist-refresh-error') : statusLabel(selectedStep.status) }}
                 </span>
@@ -616,7 +615,7 @@ function statusLabel(status: BuilderStepStatus) {
         </RouterLink>
       </p>
       <button type="button" class="inline-flex min-h-11 items-center gap-1.5 rounded-sm text-sm font-medium text-sky-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-azure-500 dark:text-azure-300" :disabled="hiding || leaving" data-test="builder-checklist-hide" @click="emit('hide')">
-        <IconLoader v-if="hiding" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-if="hiding" inline class="h-4 w-4" aria-hidden="true" />
         {{ t('app-onboarding-dont-show-again') }}
       </button>
       <button v-if="!completed" type="button" class="inline-flex min-h-11 items-center gap-1.5 rounded-sm text-sm font-medium text-sky-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-azure-500 dark:text-azure-300 sm:ml-auto" :disabled="hiding || leaving" @click="emit('explore')">

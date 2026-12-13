@@ -26,7 +26,6 @@ import IconGitMerge from '~/icons/git-merge.svg?component'
 import IconGitPullRequest from '~/icons/git-pull-request.svg?component'
 import IconInfo from '~/icons/info.svg?component'
 import IconKey from '~/icons/key.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconRefresh from '~/icons/refresh.svg?component'
 import IconTerminal from '~/icons/terminal.svg?component'
 import { createDefaultApiKey } from '~/services/apikeys'
@@ -714,7 +713,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
           {{ t('cicd-guide-back') }}
         </RouterLink>
         <button type="button" :class="secondaryLinkClass" :disabled="skipping" data-test="cicd-guide-skip" @click="skipGuide">
-          <IconLoader v-if="skipping" class="size-4 motion-safe:animate-spin" aria-hidden="true" />
+          <Spinner v-if="skipping" inline class="size-4" aria-hidden="true" />
           {{ t('skip') }}
         </button>
       </div>
@@ -743,7 +742,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
         data-test="cicd-mark-done"
         @click="markDone"
       >
-        <IconLoader v-if="markingDone" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-if="markingDone" inline class="h-4 w-4" aria-hidden="true" />
         <IconCheck v-else class="h-4 w-4" aria-hidden="true" />
         {{ t('cicd-guide-mark-done') }}
       </button>
@@ -886,7 +885,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
           </p>
           <div class="mt-4 flex flex-wrap gap-3">
             <button type="button" class="d-btn h-auto min-h-11 gap-2 whitespace-normal rounded-lg border-azure-500 bg-azure-500 px-4 py-2 text-sm font-medium text-white shadow-none hover:border-azure-600 hover:bg-azure-600 focus-visible:ring-2 focus-visible:ring-azure-500 focus-visible:ring-offset-2 disabled:opacity-50 dark:focus-visible:ring-offset-slate-900" :disabled="!aiPrompt || copyingAiPrompt" data-test="cicd-copy-ai" @click="copyAiPrompt">
-              <IconLoader v-if="copyingAiPrompt" class="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+              <Spinner v-if="copyingAiPrompt" inline class="size-4 shrink-0" aria-hidden="true" />
               <IconCheck v-else-if="aiPromptCopied" class="size-4 shrink-0" aria-hidden="true" />
               <IconCopy v-else class="size-4 shrink-0" aria-hidden="true" />
               {{ t(aiPromptCopied ? 'cicd-guide-ai-copied' : 'cicd-guide-ai-copy') }}
@@ -1050,7 +1049,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   :data-test="`cicd-create-key-${spec.secret}`"
                   @click="createKey(spec)"
                 >
-                  <IconLoader v-if="creatingKey[keySlot(spec)]" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                  <Spinner v-if="creatingKey[keySlot(spec)]" inline class="h-4 w-4" aria-hidden="true" />
                   <IconKey v-else class="h-4 w-4" aria-hidden="true" />
                   {{ creatingKey[keySlot(spec)] ? t('cicd-guide-key-creating') : t('cicd-guide-key-create', { secret: spec.secret }) }}
                 </button>
@@ -1297,7 +1296,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
       <output class="mt-4 flex flex-wrap items-center gap-3 rounded-xl px-4 py-3 text-sm" :class="detectedAt ? 'bg-emerald-50 dark:bg-emerald-500/10' : 'bg-slate-50 dark:bg-slate-950/60'" aria-live="polite" data-test="cicd-detection">
         <IconCheck v-if="detectedAt" class="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
         <IconTriangleAlert v-else-if="statusError" class="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-        <IconLoader v-else class="h-4 w-4 shrink-0 text-slate-400 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-else inline class="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
         <span class="min-w-0 flex-1 text-slate-700 dark:text-slate-200">
           <template v-if="detectedAt">{{ detectedLabel }}</template>
           <template v-else-if="statusError">{{ t('cicd-guide-status-error') }}</template>

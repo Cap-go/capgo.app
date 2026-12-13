@@ -12,7 +12,6 @@ import IconBack from '~/icons/chevron-left.svg?component'
 import IconCompass from '~/icons/compass.svg?component'
 import IconGlobe from '~/icons/globe.svg?component'
 import IconLayers from '~/icons/layers.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import IconPencil from '~/icons/pencil.svg?component'
 import IconRefresh from '~/icons/refresh.svg?component'
 import IconSmartphone from '~/icons/smartphone.svg?component'
@@ -740,7 +739,7 @@ onUnmounted(() => {
           :disabled="isLoggingOut"
           @click="logoutFromOnboarding"
         >
-          <IconLoader v-if="isLoggingOut" class="h-4 w-4 animate-spin" />
+          <Spinner v-if="isLoggingOut" inline class="h-4 w-4" />
           <span :class="{ 'sr-only': isLoggingOut }">{{ t('logout') }}</span>
         </button>
       </div>
@@ -930,7 +929,7 @@ onUnmounted(() => {
                       :disabled="isLoadingWebsitePreview || !websiteInput.trim()"
                       @click="fetchWebsitePreview"
                     >
-                      <IconLoader v-if="isLoadingWebsitePreview" class="h-4 w-4 animate-spin" />
+                      <Spinner v-if="isLoadingWebsitePreview" inline class="h-4 w-4" />
                       <IconSparkles v-else class="h-4 w-4" />
                       <span>{{ t('organization-onboarding-import-website') }}</span>
                     </button>
@@ -1075,7 +1074,7 @@ onUnmounted(() => {
                           : t('organization-onboarding-continue-logo') }}
                     </span>
                     <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
-                    <IconLoader v-else class="h-4 w-4 animate-spin" />
+                    <Spinner v-else inline class="h-4 w-4" />
                   </button>
                 </div>
               </template>

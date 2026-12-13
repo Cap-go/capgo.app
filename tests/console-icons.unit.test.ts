@@ -23,3 +23,12 @@ it('uses every console SVG and inherits the surrounding text color', () => {
     expect(svg, file).not.toMatch(/(?:fill|stroke)="#|<script|<foreignObject|\son\w+=/i)
   }
 })
+
+it('keeps both loading drawings inside the shared Spinner', () => {
+  const spinner = readFileSync('src/components/Spinner.vue', 'utf8')
+  for (const drawing of ['loader', 'spinner']) {
+    const path = `~/icons/${drawing}.svg?component`
+    expect(spinner).toContain(path)
+    expect(source.split(path)).toHaveLength(2)
+  }
+})

@@ -11,7 +11,6 @@ import { developmentEnvironmentOptions } from '~/components/dashboard/onboarding
 import OnboardingToolPattern from '~/components/dashboard/OnboardingToolPattern.vue'
 import OnboardingProfile from '~/components/OnboardingProfile.vue'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { getLocalConfig } from '~/services/console'
 import { mergeUserOnboardingProgress, replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -268,7 +267,7 @@ onBeforeUnmount(() => {
             </p>
             <div class="onboarding-details-actions flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-end dark:border-white/15">
               <button type="submit" class="d-btn min-h-12" :class="onboardingPrimaryButtonClass" :disabled="!profileForm?.isValid || isSaving" data-test="onboarding-name-continue">
-                <IconLoader v-if="isSaving" class="h-4 w-4 animate-spin" />
+                <Spinner v-if="isSaving" inline class="h-4 w-4" />
                 {{ t('continue') }}
                 <IconArrowRight v-if="!isSaving" class="h-4 w-4" />
               </button>

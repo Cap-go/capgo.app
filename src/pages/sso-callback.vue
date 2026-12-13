@@ -7,7 +7,6 @@ import { toast } from 'vue-sonner'
 import { authGhostButtonClass, authSecondaryButtonClass } from '~/components/auth/pageStyles'
 import { useSSOProvisioning } from '~/composables/useSSOProvisioning'
 import IconTriangleAlert from '~/icons/alert-triangle.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { useConsole } from '~/services/console'
 import { openSupport } from '~/services/support'
 import { validateRedirectPath } from '~/utils/safeRedirect'
@@ -146,7 +145,8 @@ onMounted(completeSsoLogin)
   >
     <div class="space-y-5 text-center text-slate-500 dark:text-slate-300">
       <div class="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl border border-slate-200/80 bg-slate-50/85 shadow-[0_20px_40px_-32px_rgba(15,23,42,0.45)] dark:border-slate-700/80 dark:bg-slate-900/80">
-        <component :is="isLoading ? IconLoader : IconTriangleAlert" class="h-8 w-8" :class="isLoading ? 'animate-spin text-[var(--color-azure-500)]' : 'text-rose-500 dark:text-rose-300'" />
+        <Spinner v-if="isLoading" inline class="h-8 w-8 text-[var(--color-azure-500)]" />
+        <IconTriangleAlert v-else class="h-8 w-8 text-rose-500 dark:text-rose-300" />
       </div>
 
       <div v-if="isLoading" class="space-y-3">

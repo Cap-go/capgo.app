@@ -16,7 +16,6 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { getLocalConfig } from '~/services/console'
 import { pushEvent } from '~/services/posthog'
 import { sanitizeHtml } from '~/utils/sanitize'
@@ -722,7 +721,7 @@ onUnmounted(() => {
                 </p>
                 <div>
                   <button type="button" class="bp-cta" :disabled="starting || startAction === 'none'" :aria-busy="starting || undefined" @click="startBuild">
-                    <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                    <Spinner v-if="starting" inline class="h-4 w-4" aria-hidden="true" />
                     {{ t('builder-promo-s5-cta') }}
                     <IconArrowRight v-if="!starting" aria-hidden="true" />
                   </button>
@@ -739,7 +738,7 @@ onUnmounted(() => {
           </button>
           <div class="bp-actions">
             <button v-if="embedded && startAction === 'emit' && !isLast" type="button" class="bp-ghost bp-start inline-flex items-center gap-2" :disabled="starting" :aria-busy="starting || undefined" @click="startBuild">
-              <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+              <Spinner v-if="starting" inline class="h-4 w-4" aria-hidden="true" />
               {{ t('builder-intro-start-first-build') }}
             </button>
             <button v-if="!isLast" type="button" class="bp-next" @click="next">

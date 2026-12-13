@@ -8,7 +8,6 @@ import OnboardingToolPattern from '~/components/dashboard/OnboardingToolPattern.
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
 import IconBot from '~/icons/assistant.svg?component'
 import IconListChecks from '~/icons/list-checks.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { useConsole } from '~/services/console'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { useOrganizationStore } from '~/stores/organization'
@@ -197,7 +196,7 @@ onBeforeUnmount(stopPolling)
         <AiAgentTaskCard task="add-app" @copied="watchForNewApp" />
 
         <p v-if="isWaiting" class="flex items-center gap-3 text-sm text-slate-600 dark:text-slate-300" data-test="add-app-ai-waiting" role="status">
-          <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
+          <Spinner inline class="h-4 w-4 shrink-0 text-primary-500" aria-hidden="true" />
           {{ t('ai-onboarding-waiting-for-app') }}
         </p>
 

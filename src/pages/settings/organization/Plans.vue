@@ -16,7 +16,6 @@ import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
-import IconLoader from '~/icons/loader.svg?component'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
 import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
@@ -1106,7 +1105,7 @@ function buttonStyle(p: Plan) {
             :disabled="isDisabled(p) || isSubscribeLoading[index]"
             @click="openChangePlan(p, index)"
           >
-            <IconLoader v-if="isSubscribeLoading[index]" class="w-4 h-4 animate-spin" />
+            <Spinner v-if="isSubscribeLoading[index]" inline class="w-4 h-4" />
             {{ buttonName(p) }}
           </button>
           <button

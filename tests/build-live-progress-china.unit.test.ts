@@ -48,7 +48,6 @@ vi.mock('~/icons/arrow-left.svg?component', () => ({ default: { setup: () => () 
 vi.mock('~/icons/check-circle.svg?component', () => ({ default: { setup: () => () => null } }))
 vi.mock('~/icons/circle.svg?component', () => ({ default: { setup: () => () => null } }))
 vi.mock('~/icons/download.svg?component', () => ({ default: { setup: () => () => null } }))
-vi.mock('~/icons/loader.svg?component', () => ({ default: { setup: () => () => null } }))
 vi.mock('~/icons/rotate-ccw.svg?component', () => ({ default: { setup: () => () => null } }))
 vi.mock('~/icons/sparkles.svg?component', () => ({ default: { setup: () => () => null } }))
 
