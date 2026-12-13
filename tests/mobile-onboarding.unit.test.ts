@@ -99,10 +99,13 @@ vi.mock('~/services/permissions', () => ({
   checkPermissions: mocks.checkPermissions,
 }))
 
-vi.mock('~/services/userOnboardingWriteQueue', () => ({
-  serializeUserOnboardingWrite: (_userId: string, fn: () => Promise<unknown>) => fn(),
-  replaceUserOnboardingWithRetry: mocks.replaceUserOnboardingWithRetry,
-}))
+vi.mock('~/services/userOnboardingWriteQueue', async () => {
+  const actual = await vi.importActual<typeof import('~/services/userOnboardingWriteQueue')>('~/services/userOnboardingWriteQueue')
+  return {
+    serializeUserOnboardingWrite: actual.serializeUserOnboardingWrite,
+    replaceUserOnboardingWithRetry: mocks.replaceUserOnboardingWithRetry,
+  }
+})
 
 vi.mock('~/stores/main', () => ({
   useMainStore: () => mainState,
@@ -765,6 +768,7 @@ describe('OnboardingMobilePathChoice component', () => {
     }))
 
     let resolvePhoneWrite!: (value: { status: 'persisted', onboarding: Record<string, unknown> }) => void
+    let cleanupStarted = false
     const writes: Array<(current: Record<string, unknown>) => Record<string, unknown>> = []
     mocks.replaceUserOnboardingWithRetry
       .mockImplementationOnce(async (_uid: string, current: Record<string, unknown>, updater: (c: Record<string, unknown>) => Record<string, unknown>) => ({
@@ -778,8 +782,8 @@ describe('OnboardingMobilePathChoice component', () => {
         })
       })
       .mockImplementationOnce(async (_uid: string, current: Record<string, unknown>, updater: (c: Record<string, unknown>) => Record<string, unknown>) => {
+        cleanupStarted = true
         const next = updater(current)
-        mainState.user.onboarding = next
         return { status: 'persisted', onboarding: next }
       })
 
@@ -800,17 +804,18 @@ describe('OnboardingMobilePathChoice component', () => {
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-this-phone"]')?.click()
     await flush()
 
-    // Deleted-app lookup resolves while the phone write is in flight, queueing cleanup.
+    // Deleted-app lookup resolves while the phone write is in flight; real queue holds cleanup.
     resolveLookup({ data: null, error: null })
     await flush()
+    expect(cleanupStarted).toBe(false)
 
-    // Phone write finishes with this_phone + completedAt.
+    // Phone write finishes with this_phone + completedAt, then queued cleanup runs against it.
     const savedPhoneState = writes[0]!(mainState.user.onboarding)
-    mainState.user.onboarding = savedPhoneState
     resolvePhoneWrite({ status: 'persisted', onboarding: savedPhoneState })
     await flush()
     await flush()
 
+    expect(cleanupStarted).toBe(true)
     expect(onContinueHere).toHaveBeenCalledTimes(1)
     expect(readMobileOnboardingState(mainState.user.onboarding).path).toBe('this_phone')
     expect(readMobileOnboardingState(mainState.user.onboarding).completedAt).not.toBeNull()
