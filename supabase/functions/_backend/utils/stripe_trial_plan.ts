@@ -595,7 +595,17 @@ export async function syncTrialPlanScheduleForCustomer(
   _trialAt?: string | null,
 ): Promise<SyncPendingTrialPlanScheduleResult> {
   const billingAccount = await getBillingAccountForCustomer(c, customerId)
-  return syncPendingTrialPlanScheduleWithTrialAt(c, getStripe(c, billingAccount), customerId)
+  const stripe = getStripe(c, billingAccount)
+  const late = await adminQuery(c, client => client.query<{ attempt_id: string }>(
+    `SELECT attempt_id FROM public.trial_activation_receipts
+     WHERE customer_id = $1 AND NOT committed AND retry_at IS NOT NULL
+     ORDER BY retry_at, attempt_id LIMIT 4`,
+    [customerId],
+  ))
+  // A pending refund on an old attempt must not block a new renewal or extension.
+  const result = await syncPendingTrialPlanScheduleWithTrialAt(c, stripe, customerId)
+  await reconcileBatch(late.rows, row => reconcileLateTrial(c, stripe, customerId, row.attempt_id))
+  return result
 }
 
 async function cancelSchedules(c: Context, stripe: Stripe, customerId: string, schedules: readonly Stripe.SubscriptionSchedule[], message: string, assertHeld: () => Promise<void> = async () => {}) {
@@ -1601,7 +1611,9 @@ export function isTrialPlanSubscription(subscription: Pick<Stripe.Subscription, 
 async function reconcileLateTrial(c: Context, stripe: Stripe, customerId: string, attempt: string) {
   await withTrialPlanLockForScheduleSync(c, customerId, async () => {
     const abandoned = await adminQuery(c, client => client.query(
-      'SELECT 1 FROM public.trial_activation_receipts WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed',
+      `UPDATE public.trial_activation_receipts
+       SET retry_at = pg_catalog.now() + interval '15 minutes'
+       WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed RETURNING attempt_id`,
       [attempt, customerId],
     ))
     if (!abandoned.rows.length)
@@ -1611,6 +1623,11 @@ async function reconcileLateTrial(c: Context, stripe: Stripe, customerId: string
     if (!matching.length)
       throw new Error('Late trial schedule unavailable')
     await reconcileBatch(matching, schedule => cancelUncommittedSchedule(stripe, schedule))
+    await adminQuery(c, client => client.query(
+      `UPDATE public.trial_activation_receipts SET retry_at = NULL
+       WHERE attempt_id = $1 AND customer_id = $2 AND NOT committed`,
+      [attempt, customerId],
+    ))
   })
 }
 

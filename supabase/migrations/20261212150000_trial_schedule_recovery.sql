@@ -3,13 +3,16 @@
 CREATE TABLE public.trial_activation_receipts (
   attempt_id uuid PRIMARY KEY,
   customer_id text NOT NULL,
-  committed boolean NOT NULL DEFAULT true
+  committed boolean NOT NULL DEFAULT true,
+  retry_at timestamptz CHECK (NOT committed OR retry_at IS NULL)
 );
 CREATE INDEX trial_activation_receipts_customer ON public.trial_activation_receipts (customer_id);
+CREATE INDEX trial_activation_receipts_due ON public.trial_activation_receipts (retry_at, customer_id) WHERE retry_at IS NOT NULL;
 ALTER TABLE public.trial_activation_receipts ENABLE ROW LEVEL SECURITY;
 CREATE POLICY deny_direct_access ON public.trial_activation_receipts
   AS RESTRICTIVE FOR ALL TO PUBLIC USING (false) WITH CHECK (false);
 REVOKE ALL ON public.trial_activation_receipts FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (retry_at) ON public.trial_activation_receipts TO service_role;
 GRANT SELECT, INSERT ON public.trial_activation_receipts TO service_role;
 
 -- A schedule can outlive a failed activation and its five queue attempts.
@@ -36,6 +39,7 @@ SET search_path = ''
 AS $$
 DECLARE
   customer text;
+  late_attempt record;
 BEGIN
   FOR customer IN
     SELECT r.customer_id FROM public.trial_schedule_recovery AS r
@@ -47,6 +51,18 @@ BEGIN
     UPDATE public.trial_schedule_recovery
     SET retry_at = pg_catalog.now() + interval '15 minutes'
     WHERE customer_id = customer;
+  END LOOP;
+  -- Late events must remain retryable independently of newer activations.
+  FOR late_attempt IN
+    SELECT r.customer_id, r.attempt_id FROM public.trial_activation_receipts AS r
+    WHERE r.retry_at <= pg_catalog.now() AND NOT r.committed
+    ORDER BY r.retry_at, r.customer_id
+    LIMIT 20 FOR UPDATE SKIP LOCKED
+  LOOP
+    PERFORM public.wake_sync_trial_plan_schedule(late_attempt.customer_id, NULL);
+    UPDATE public.trial_activation_receipts
+    SET retry_at = pg_catalog.now() + interval '15 minutes'
+    WHERE attempt_id = late_attempt.attempt_id;
   END LOOP;
 END;
 $$;

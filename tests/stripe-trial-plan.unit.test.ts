@@ -1141,6 +1141,34 @@ describe('sync pending trial plan schedule with trial end', () => {
     await expect(handle()).resolves.toBeNull()
   })
 
+  it('retries a late abandoned subscription after webhook retries end, independently of newer attempts', async () => {
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const { stripe } = fakeStripe([{ id: 'late', metadata, status: 'released', released_subscription: 'sub_old' }])
+    const cancel = vi.fn().mockRejectedValueOnce(new Error('outage')).mockResolvedValue({})
+    Object.assign(stripe, {
+      subscriptions: { retrieve: async () => ({ metadata, status: 'active' }), cancel },
+      invoices: { list: async () => ({ data: [] }) },
+    })
+    stripeClientMock.stripe = stripe
+    let retry = false
+    adminRows.override = (sql, params) => {
+      if (sql.includes('UPDATE public.trial_activation_receipts')) {
+        expect(params).toEqual(['lost', 'cus_1'])
+        retry = !sql.includes('SET retry_at = NULL')
+        return [{ attempt_id: 'lost' }]
+      }
+      if (sql.includes('SELECT attempt_id FROM public.trial_activation_receipts'))
+        return retry ? [{ attempt_id: 'lost' }] : []
+      return []
+    }
+    const { reconcileOrphanTrial } = await import('../supabase/functions/_backend/utils/stripe_trial_plan.ts')
+    await expect(reconcileOrphanTrial(context, stripe, { customer: 'cus_1', metadata })).rejects.toThrow('outage')
+    expect(retry).toBe(true)
+    expect(await syncTrialPlanScheduleForCustomer(context, 'cus_1')).toBe('no_schedule')
+    expect(retry).toBe(false)
+    expect(cancel).toHaveBeenCalledTimes(2)
+  })
+
   it('reverses initial and renewal charges on a released orphan subscription', async () => {
     const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
     const { stripe } = fakeStripe([{ id: 'sched_1', metadata, status: 'released', released_subscription: 'sub_1' }])

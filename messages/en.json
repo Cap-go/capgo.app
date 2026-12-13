@@ -3748,7 +3748,7 @@
   "trial-end-date": "Trial end date",
   "no-trial-choose-plan-description": "Choose Solo, Maker, or Team, then confirm your 14-day free trial with a credit card. $0 due today.",
   "no-trial-choose-plan-title": "Start your 14-day free trial",
-  "trial-card-modal-desc": "$0 due today. Your card starts your 14-day free trial now, then {plan} ({price}/{period}) starts automatically after 14 days unless you cancel in Billing.",
+  "trial-card-modal-desc": "$0 due today. Your card starts your 14-day free trial now, then {plan} ({price}/{period} plus applicable tax) starts automatically after 14 days unless you cancel in Billing.",
   "trial-card-modal-title": "Start your 14-day {plan} free trial",
   "trial-card-period-month": "month",
   "trial-card-period-year": "year",
