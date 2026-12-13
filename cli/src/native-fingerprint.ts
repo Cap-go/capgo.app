@@ -25,8 +25,12 @@ const WEB_FOLDER_REGEX = /\b(?:dist|src)\b/
 const NESTED_WEB_FOLDER_REGEX = /\bdist\b|\.\.\/src\b|\bsrc\b(?!\/(?:main|debug|release|test|androidTest)\b)/
 /** Any mention of the ignored docs, or of the whole package folder. */
 const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\*)?["'`]|["'`]\.\.?\/?["'`]/i
-/** Paths that go up, except to Capacitor itself and to the script its official plugins are published with. */
-const PARENT_PATH_REGEX = /(?:\.\.\/)+(?!\.\.\/|node_modules\/@capacitor\/|scripts\/android\/publish-)/g
+/** A path with a parent folder in it, not a Swift range such as `"1.0.0"..<"2.0.0"`. */
+const PATH_REGEX = /[\w.$@{}()/-]*\.\.(?![.<])[\w.$@{}()/-]*/g
+/** Capacitor itself, and the scripts its official plugins are published with: never code of the plugin. */
+const ALLOWED_PARENT_PATH_REGEX = /^(?:\.\.\/)+(?:node_modules\/@capacitor\/[\w/-]+|scripts\/android\/publish-(?:root|module)\.gradle)$/
+/** The same without writing a path. */
+const PARENT_FOLDER_REGEX = /\bparentFile\b|\bgetParent|\.parent\b/
 /** Native code taken from another package. */
 const OTHER_PACKAGE_REGEX = /\bnode_modules\b(?!\/@capacitor\/)/
 /** A build that runs a command or a script can generate native code from any file. */
@@ -65,15 +69,19 @@ function hasNativeFolders(capacitor: unknown): boolean {
   return ['ios', 'android'].every(platform => /^(?:\.\/)?(?!(?:dist|src)(?:\/|$))\w/.test(String(platforms[platform]?.src ?? platform)))
 }
 
+/** True when a path in a build file goes above the package, where files are not hashed. */
 function leavesPackage(relativePath: string, content: string): boolean {
   const depth = relativePath.split('/').length - 1
-  return (content.match(PARENT_PATH_REGEX) ?? []).some(path => path.length / '../'.length > depth)
+  return (content.match(PATH_REGEX) ?? [])
+    .filter(path => !ALLOWED_PARENT_PATH_REGEX.test(path))
+    .some(path => path.split(/[/()]/).filter(segment => segment === '..').length > depth)
 }
 
 function canUseIgnoredFiles(relativePath: string, content: string): boolean {
   return (relativePath.includes('/') ? NESTED_WEB_FOLDER_REGEX : WEB_FOLDER_REGEX).test(content)
     || IGNORED_DOC_REGEX.test(content)
     || leavesPackage(relativePath, content)
+    || PARENT_FOLDER_REGEX.test(content)
     || OTHER_PACKAGE_REGEX.test(content)
     || COMMAND_REGEX.test(content)
     || (/\.podspec(?:\.json)?$/.test(relativePath) && PODSPEC_ROOT_PATTERN_REGEX.test(content))

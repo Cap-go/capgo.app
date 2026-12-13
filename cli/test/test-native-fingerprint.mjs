@@ -121,6 +121,12 @@ try {
     ['android/build.gradle', 'assets.srcDirs = ["../src/main"]'],
     ['android/build.gradle', 'new File(projectDir.parentFile, "dist")'],
     ['android/build.gradle', 'sourceSets.main.java.srcDirs += "../../shared"'],
+    ['android/build.gradle', 'srcDirs += file("../..")'],
+    ['android/build.gradle', 'srcDirs += "$projectDir/../.."'],
+    ['android/build.gradle', 'srcDirs += rootDir.parentFile.parentFile'],
+    ['android/build.gradle', 'srcDirs += "../../scripts/android/publish-shared"'],
+    ['android/build.gradle', 'srcDirs += "../../scripts/android/publish-root.gradle/../java"'],
+    ['android/build.gradle', 'srcDirs += "../../node_modules/@capacitor/../vendor"'],
     ['android/Android.mk', 'LOCAL_SRC_FILES := ../dist/a.c'],
     ['ios/Plugin.xcodeproj/project.pbxproj', 'path = ../dist/a.json;'],
   ])
@@ -131,6 +137,7 @@ try {
   assert.notEqual(fingerprint({ files: { 'Plugin.podspec': 's.source = { :tag => package[\'name\'] + \'@\' + package[\'version\'] }\ns.source_files = \'ios/Sources/**/*.{swift,h}\'' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'android/settings.gradle': 'new File("../node_modules/@capacitor/android/capacitor")' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'apply from: file("../../scripts/android/publish-root.gradle")\nsrcDir "../ios/Fixtures"' } }), undefined)
+  assert.notEqual(fingerprint({ files: { 'Package.swift': '.package(url: "https://example.com/sdk.git", "2.2.3"..<"2.3.0")' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'android/gradle.properties': '# Android operating system, packaged with your app' } }), undefined)
 
   // Read in chunks: a change past the first one counts.
