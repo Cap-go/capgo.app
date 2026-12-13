@@ -170,7 +170,7 @@ const timingChartData = computed<ChartData<'bar'>>(() => ({
   ],
 }))
 
-function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => string): ChartOptions<'bar'> {
+function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => string, yPrecision?: number): ChartOptions<'bar'> {
   return {
     responsive: true,
     maintainAspectRatio: false,
@@ -181,6 +181,7 @@ function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => stri
     scales: createChartScales(isDark.value, {
       xStacked: stacked,
       yStacked: stacked,
+      yPrecision,
       yTickCallback: (value) => {
         const numeric = typeof value === 'number' ? value : Number(value)
         return Number.isFinite(numeric) ? tickFormatter(numeric) : String(value)
@@ -190,7 +191,7 @@ function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => stri
 }
 
 const installChartOptions = computed<ChartOptions<'bar'>>(() => {
-  const options = baseBarOptions(true, value => formatNumberValue(value))
+  const options = baseBarOptions(true, value => formatNumberValue(value), 0)
   options.plugins!.tooltip = {
     enabled: true,
     callbacks: {
@@ -405,7 +406,7 @@ watch(
         data-testid="bundle-install-charts"
       >
         <div class="flex items-center justify-between gap-3 mb-3" :title="t('bundle-install-stats-help')">
-          <h3 class="text-base font-semibold truncate text-slate-950 dark:text-white">
+          <h3 class="text-base font-semibold truncate text-slate-950 dark:text-white" :title="denseTitle">
             {{ denseTitle }}
           </h3>
           <span v-if="legacyCheckFailures" class="relative flex group shrink-0" data-testid="bundle-install-legacy-plugin">

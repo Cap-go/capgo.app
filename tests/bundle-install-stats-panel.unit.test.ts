@@ -196,8 +196,12 @@ function getTabs() {
   return { tablist, chartTab, tableTab }
 }
 
+function getHeading() {
+  return container.querySelector<HTMLHeadingElement>('[data-testid="bundle-install-charts"] h3')
+}
+
 function getHeadingText() {
-  return container.querySelector('[data-testid="bundle-install-charts"] h3')?.textContent?.trim()
+  return getHeading()?.textContent?.trim()
 }
 
 describe('BundleInstallStatsPanel dense view', () => {
@@ -212,6 +216,7 @@ describe('BundleInstallStatsPanel dense view', () => {
     expect(chartTab.getAttribute('aria-selected')).toBe('true')
     expect(tableTab.getAttribute('aria-selected')).toBe('false')
     expect(getHeadingText()).toBe('Installs and failures per bundle')
+    expect(getHeading()?.getAttribute('title')).toBe('Installs and failures per bundle')
 
     const denseChart = container.querySelector<HTMLElement>('[data-testid="bundle-install-dense-chart"]')!
     expect(denseChart).toBeTruthy()
@@ -220,6 +225,7 @@ describe('BundleInstallStatsPanel dense view', () => {
     expect(mocks.lastChartProps?.data.datasets.map((d: any) => d.label)).toEqual(['Installed', 'Failed'])
     expect(mocks.lastChartProps?.data.datasets[0].data).toEqual([12480, 3120, 840])
     expect(mocks.lastChartProps?.data.datasets[1].data).toEqual([42, 9, 6])
+    expect(mocks.lastChartProps?.options.scales.y.ticks.precision).toBe(0)
 
     // Switch to By bundle table
     tableTab.click()
@@ -227,6 +233,7 @@ describe('BundleInstallStatsPanel dense view', () => {
     expect(tableTab.getAttribute('aria-selected')).toBe('true')
     expect(chartTab.getAttribute('aria-selected')).toBe('false')
     expect(getHeadingText()).toBe('Bundle install performance')
+    expect(getHeading()?.getAttribute('title')).toBe('Bundle install performance')
     const table = container.querySelector<HTMLElement>('[data-testid="bundle-install-dense-table"]')!
     expect(table).toBeTruthy()
     expect(table.textContent).toContain('2.4.0')
@@ -310,6 +317,7 @@ describe('BundleInstallStatsPanel dense view', () => {
     expect(mocks.lastChartProps?.data.datasets.map((d: any) => d.data)).toEqual([[500], [10]])
     expect(mocks.lastChartProps?.options.scales.x.stacked).toBe(true)
     expect(mocks.lastChartProps?.options.scales.y.stacked).toBe(true)
+    expect(mocks.lastChartProps?.options.scales.y.ticks.precision).toBe(0)
 
     // Switch live data on the same mounted panel from installs-only to timing data.
     mocks.stats!.value = makeStats([
@@ -321,6 +329,7 @@ describe('BundleInstallStatsPanel dense view', () => {
     expect(mocks.barEvents.filter(event => event === 'unmount')).toHaveLength(1)
     expect(container.querySelector('[data-testid="bundle-install-dense-chart"]')?.getAttribute('data-chart-kind')).toBe('timing')
     expect(getHeadingText()).toBe('Install time per bundle')
+    expect(getHeading()?.getAttribute('title')).toBe('Install time per bundle')
     expect(mocks.lastChartProps?.data.datasets.map((d: any) => d.label)).toEqual([
       'P50 install time',
       'P90 install time',
@@ -329,6 +338,7 @@ describe('BundleInstallStatsPanel dense view', () => {
     expect(mocks.lastChartProps?.data.datasets.map((d: any) => d.data)).toEqual([[3100], [7200], [8800]])
     expect(mocks.lastChartProps?.options.scales.x.stacked).toBe(false)
     expect(mocks.lastChartProps?.options.scales.y.stacked).toBe(false)
+    expect(mocks.lastChartProps?.options.scales.y.ticks.precision).toBeUndefined()
 
     // Switch back from timing data to installs-only data.
     mocks.stats!.value = makeStats([
@@ -340,9 +350,11 @@ describe('BundleInstallStatsPanel dense view', () => {
     expect(mocks.barEvents.filter(event => event === 'unmount')).toHaveLength(2)
     expect(container.querySelector('[data-testid="bundle-install-dense-chart"]')?.getAttribute('data-chart-kind')).toBe('installs')
     expect(getHeadingText()).toBe('Installs and failures per bundle')
+    expect(getHeading()?.getAttribute('title')).toBe('Installs and failures per bundle')
     expect(mocks.lastChartProps?.data.datasets.map((d: any) => d.label)).toEqual(['Installed', 'Failed'])
     expect(mocks.lastChartProps?.data.datasets.map((d: any) => d.data)).toEqual([[620], [12]])
     expect(mocks.lastChartProps?.options.scales.x.stacked).toBe(true)
     expect(mocks.lastChartProps?.options.scales.y.stacked).toBe(true)
+    expect(mocks.lastChartProps?.options.scales.y.ticks.precision).toBe(0)
   })
 })
