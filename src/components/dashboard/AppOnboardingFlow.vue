@@ -73,6 +73,7 @@ import { isValidAppId } from '~/utils/appId'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { useBeforeUnloadWarning } from '~/utils/beforeUnloadWarning'
 import { hasDualOnboardingChecklists } from '~/utils/dualOnboardingChecklists'
+import { decodeImageDataUrlToFile } from '~/utils/imageDataUrl'
 import {
   hasNewChannelTreatment,
   hasWebNativeDevelopmentEnvironmentTreatment,
@@ -95,6 +96,7 @@ import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
 import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import {
+  captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
   createOnboardingProgressTracker,
   createOnboardingTelemetryIdentity,
@@ -112,6 +114,7 @@ import {
 import { openOnboardingResumeDialog } from '~/utils/onboardingResumeDialog'
 import { buildInitCliCommand, checklistTaskListMode, manualSetupCliCommand, manualSetupUsesBuilder } from '~/utils/onboardingSetupMode'
 import { slugifyOnboardingSegment } from '~/utils/onboardingSlug'
+import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 import {
   buildUserOnboardingProgress,
   clampResumableOnboardingStep,
@@ -738,8 +741,59 @@ const onboardingProgressPersistence = createOnboardingProgressPersistence({
   onError: error => console.error('Failed to persist onboarding progress', error),
 })
 
+function ensurePublishAppQuestionStepTracked(steps: OnboardingAnalyticsStep[] = trackedAnalyticsSteps) {
+  if (!webNativeDevelopmentEnvironmentTreatment.value)
+    return
+  if (steps.includes('publish_app_question'))
+    return
+  const intentIndex = steps.indexOf('intent')
+  if (intentIndex < 0)
+    return
+  steps.splice(intentIndex + 1, 0, 'publish_app_question')
+}
+
+function computeTrackedAnalyticsSteps(): OnboardingAnalyticsStep[] {
+  if (props.preOrg && !props.newOrganization)
+    return initialProfileOnboardingSteps(onboardingForABTests.value, false)
+
+  const steps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
+    if (step.id === 'details')
+      return Object.values(APP_DETAILS_ANALYTICS_STEPS)
+    return [step.id]
+  })
+  ensurePublishAppQuestionStepTracked(steps)
+  return steps
+}
+
+function emitStandaloneEvent(
+  name: OnboardingDetailsEvent | OnboardingInteractionEvent,
+  step: OnboardingAnalyticsStep,
+  details: OnboardingDetailsEventProperties | OnboardingInteractionProperties = {},
+) {
+  if (isHydratingOnboarding.value || onboardingProgressPersistence.isAborted())
+    return
+
+  captureStandaloneOnboardingEvent({
+    apiHost: config.apiHost,
+    details,
+    flow: props.preOrg ? 'pre_org' : 'existing_org',
+    name,
+    onboardingAttemptId: onboardingTelemetry.attemptId,
+    onboardingRunId: onboardingTelemetry.runId,
+    onboardingVersion: onboardingAnalyticsVersion(),
+    resumed: false,
+    step,
+    steps: trackedAnalyticsSteps.length > 0 ? trackedAnalyticsSteps : computeTrackedAnalyticsSteps(),
+  })
+}
+
 function trackDetailsEvent(name: OnboardingDetailsEvent, details: OnboardingDetailsEventProperties = {}) {
-  progressTracker?.trackDetailsEvent(name, analyticsStepFor('details'), details)
+  const step = analyticsStepFor('details')
+  if (progressTracker) {
+    progressTracker.trackDetailsEvent(name, step, details)
+    return
+  }
+  emitStandaloneEvent(name, step, details)
 }
 
 function trackOrganizationEvent(
@@ -751,24 +805,34 @@ function trackOrganizationEvent(
 
 function trackChannelEvent(name: OnboardingChannelEvent, details: OnboardingChannelEventProperties) {
   const enrichedDetails = withOnboardingChannelOrigin(details)
+  const availableSteps = trackedAnalyticsSteps.length > 0 ? trackedAnalyticsSteps : computeTrackedAnalyticsSteps()
   const preferredStep: OnboardingAnalyticsStep = enrichedDetails.channel_flow_origin === 'todo_list' || flowStep.value === 'setup'
     ? 'setup'
     : 'channel'
   let step: OnboardingAnalyticsStep = 'setup'
-  if (trackedAnalyticsSteps.includes(preferredStep))
+  if (availableSteps.includes(preferredStep))
     step = preferredStep
-  else if (trackedAnalyticsSteps.includes('channel'))
+  else if (availableSteps.includes('channel'))
     step = 'channel'
-  progressTracker?.trackStepEvent(name, step, {
+  const eventDetails: OnboardingInteractionProperties = {
     ...enrichedDetails,
     app_id: createdApp.value?.app_id,
     existing_app: existingApp.value ?? undefined,
     intent: selectedIntent.value ?? undefined,
-  })
+  }
+  if (progressTracker) {
+    progressTracker.trackStepEvent(name, step, eventDetails)
+    return
+  }
+  emitStandaloneEvent(name, step, eventDetails)
 }
 
 const detailsFieldTracker = createOnboardingDetailsFieldDebouncer((name, step, details) => {
-  progressTracker?.trackDetailsEvent(name, step, details)
+  if (progressTracker) {
+    progressTracker.trackDetailsEvent(name, step, details)
+    return
+  }
+  emitStandaloneEvent(name, step, details)
 })
 
 function analyticsStepFor(flow: OnboardingFlowStep, detailsStep = appDetailsStep.value): OnboardingAnalyticsStep {
@@ -789,27 +853,9 @@ function trackOnboardingVisibilityChange() {
   progressTracker.trackVisibilityChange(visibilityChange.state, visibilityChange.occurredAt)
 }
 
-function ensurePublishAppQuestionStepTracked() {
-  if (!webNativeDevelopmentEnvironmentTreatment.value)
-    return
-  if (trackedAnalyticsSteps.includes('publish_app_question'))
-    return
-  const intentIndex = trackedAnalyticsSteps.indexOf('intent')
-  if (intentIndex < 0)
-    return
-  trackedAnalyticsSteps.splice(intentIndex + 1, 0, 'publish_app_question')
-}
-
 function initializeProgressTracking(resumed: boolean) {
   const initialStep: OnboardingAnalyticsStep = analyticsStepFor(flowStep.value)
-  trackedAnalyticsSteps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
-    if (step.id === 'details')
-      return Object.values(APP_DETAILS_ANALYTICS_STEPS)
-    return [step.id]
-  })
-  ensurePublishAppQuestionStepTracked()
-  if (props.preOrg && !props.newOrganization)
-    trackedAnalyticsSteps = initialProfileOnboardingSteps(onboardingForABTests.value, false)
+  trackedAnalyticsSteps = computeTrackedAnalyticsSteps()
 
   progressTracker = createOnboardingProgressTracker({
     flow: props.preOrg ? 'pre_org' : 'existing_org',
@@ -1889,32 +1935,30 @@ async function uploadIcon(appId: string, iconSourceUrl?: string) {
   const iconSource = selectedIconFile.value || (iconSourceUrl && iconSourceUrl === localIconPreview.value) ? 'file' : 'store'
 
   if (!fileToUpload && iconSourceUrl) {
-    try {
-      const parsedIconUrl = new URL(iconSourceUrl)
-      const isRemoteImage = parsedIconUrl.protocol === 'https:'
-      const isInlineImage = parsedIconUrl.protocol === 'data:' && iconSourceUrl.startsWith('data:image/')
-      if (!isRemoteImage && !isInlineImage) {
-        console.warn('Skipping unsupported icon URL', iconSourceUrl)
+    if (iconSourceUrl.startsWith('data:')) {
+      fileToUpload = decodeImageDataUrlToFile(iconSourceUrl, 'store-icon.png')
+    }
+    else if (isSafeImageFetchUrl(iconSourceUrl)) {
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), STORE_ICON_FETCH_TIMEOUT_MS)
+      try {
+        const response = await fetch(iconSourceUrl, { signal: controller.signal })
+        if (!response.ok)
+          throw new Error(`Icon request failed with status ${response.status}`)
+        const blob = await response.blob()
+        if (!blob.type.startsWith('image/'))
+          throw new Error(`Icon response has unsupported content type: ${blob.type || 'unknown'}`)
+        fileToUpload = new File([blob], 'store-icon.png', { type: blob.type })
       }
-      else {
-        const controller = new AbortController()
-        const timeoutId = setTimeout(() => controller.abort(), STORE_ICON_FETCH_TIMEOUT_MS)
-        try {
-          const response = await fetch(parsedIconUrl.toString(), { signal: controller.signal })
-          if (!response.ok)
-            throw new Error(`Icon request failed with status ${response.status}`)
-          const blob = await response.blob()
-          if (!blob.type.startsWith('image/'))
-            throw new Error(`Icon response has unsupported content type: ${blob.type || 'unknown'}`)
-          fileToUpload = new File([blob], 'store-icon.png', { type: blob.type })
-        }
-        finally {
-          clearTimeout(timeoutId)
-        }
+      catch (error) {
+        console.warn('Cannot fetch remote icon', error)
+      }
+      finally {
+        clearTimeout(timeoutId)
       }
     }
-    catch (error) {
-      console.warn('Cannot fetch remote icon', error)
+    else {
+      console.warn('Skipping unsupported icon URL', iconSourceUrl)
     }
   }
 
@@ -2542,6 +2586,8 @@ async function handOffToGettingStarted(completionProperties: OnboardingStepCompl
     return
 
   isHandingOff.value = true
+  // Flush pending field events before abort disables standalone analytics.
+  detailsFieldTracker.dispose()
   const nextStep = nextStepAfterChannelEligibility()
   const previousAnalyticsStep = analyticsStepFor(flowStep.value)
   progressTracker?.completeStep(previousAnalyticsStep, {
@@ -3387,6 +3433,8 @@ watch(existingApp, (value) => {
 })
 
 watch(existingAppSetup, (value) => {
+  if (isHydratingOnboarding.value)
+    return
   if (value === 'manual')
     resetStoreImportState()
 })
