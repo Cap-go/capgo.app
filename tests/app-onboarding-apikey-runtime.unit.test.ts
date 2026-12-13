@@ -680,6 +680,29 @@ describe('app onboarding API key runtime loading', () => {
     expect(container.textContent).not.toContain('app-id-conflict-permission')
   })
 
+  it('counts a late creation conflict without showing it in a different organization', async () => {
+    runtimeMocks.createApp.mockImplementationOnce(async () => {
+      runtimeMocks.organizationStore.currentOrganization = { gid: 'another', name: 'Another' }
+      return {
+        ok: false,
+        reason: 'conflict',
+        originalAppId: runtimeMocks.app.app_id,
+        suggestions: ['com.example.alternate'],
+      } as any
+    })
+    const { container } = await mountFlow()
+    await reachIconStep(container)
+    await click(container, '[data-test="app-onboarding-continue"]')
+    await vi.waitFor(() => expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
+      'onboarding_app_creation_failed',
+      expect.objectContaining({ failure_reason: 'conflict' }),
+    ))
+    await nextTick()
+    expect(runtimeMocks.conflictLookup).not.toHaveBeenCalled()
+    expect(runtimeMocks.toast.error).not.toHaveBeenCalled()
+    expect(container.textContent).not.toContain('com.example.alternate')
+  })
+
   it('ignores a late permission result after switching organizations', async () => {
     runtimeMocks.organizationStore.organizations = [runtimeMocks.organizationStore.currentOrganization]
     let resolve!: (result: string) => void

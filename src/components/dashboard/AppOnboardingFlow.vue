@@ -2500,8 +2500,6 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
 
     if (createResult.ok === false) {
       if (createResult.reason === 'conflict') {
-        if (onboardingFlowDisposed || currentOrg.value?.gid !== ownerOrgId || onboardingUserId.value !== userId || generatedAppId.value !== appId)
-          return null
         creationFailureTracked = true
         trackDetailsEvent('onboarding_app_creation_failed', {
           app_id_source: creationAppIdSource,
@@ -2509,6 +2507,8 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
           has_icon: creationIconSource !== 'none',
           icon_source: creationIconSource,
         })
+        if (onboardingFlowDisposed || currentOrg.value?.gid !== ownerOrgId || onboardingUserId.value !== userId || generatedAppId.value !== appId)
+          return null
         conflictId.value = createResult.originalAppId
         appIdSuggestions.value = createResult.suggestions
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', {
