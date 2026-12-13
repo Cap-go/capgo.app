@@ -1,16 +1,22 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { unstable_readConfig } from 'wrangler'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
 import mcpWorker, { dispatchToApi } from '../cloudflare_workers/mcp/index.ts'
+import { readWorkerConfig, type WranglerConfig } from '../scripts/lib/cloudflare-config.ts'
 
 const MCP_ORIGIN = 'https://mcp.capgo.app'
 const RESOURCE = `${MCP_ORIGIN}/mcp`
-const configPath = fileURLToPath(new URL('../cloudflare_workers/mcp/wrangler.jsonc', import.meta.url))
-const prodConfig = unstable_readConfig({ config: configPath, env: 'prod' })
-const prodVars = prodConfig.vars as Record<string, string>
+
+let prodConfig: WranglerConfig
+let apiProd: WranglerConfig
+let prodVars: Record<string, string>
+
+beforeAll(async () => {
+  prodConfig = await readWorkerConfig('mcp', 'prod')
+  apiProd = await readWorkerConfig('api', 'prod')
+  prodVars = prodConfig.vars as Record<string, string>
+})
 
 const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }
 const mcp = (path: string, init?: RequestInit) => mcpWorker.fetch(new Request(`${MCP_ORIGIN}${path}`, init), {})
@@ -40,8 +46,7 @@ describe('dedicated MCP worker config', () => {
 
   it('replays tool calls on the production API worker and reuses its database binding', () => {
     expect(prodConfig.services).toEqual([{ binding: 'API', service: 'capgo_api-prod' }])
-    const apiProd = unstable_readConfig({ config: fileURLToPath(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url)), env: 'prod' })
-    const direct = (bindings: { binding: string, id?: string }[]) => bindings.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')?.id
+    const direct = (bindings: { binding: string, id?: string }[] | undefined) => bindings?.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')?.id
     expect(direct(prodConfig.hyperdrive)).toBeTruthy()
     expect(direct(prodConfig.hyperdrive)).toBe(direct(apiProd.hyperdrive))
   })

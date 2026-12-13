@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -30,9 +31,7 @@ function goToApps() {
         class="d-btn d-btn-primary gap-2"
         @click="goToApps"
       >
-        <svg class="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
-          <path fill-rule="evenodd" d="M9.707 16.707a1 1 0 01-1.414 0l-6-6a1 1 0 010-1.414l6-6a1 1 0 011.414 1.414L5.414 9H17a1 1 0 110 2H5.414l4.293 4.293a1 1 0 010 1.414z" clip-rule="evenodd" />
-        </svg>
+        <IconArrowLeft class="w-5 h-5" />
         {{ t('back-to-apps') }}
       </button>
     </div>

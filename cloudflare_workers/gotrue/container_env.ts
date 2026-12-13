@@ -2,7 +2,7 @@
 const WORKER_ONLY_ENV = new Set(['GOTRUE', 'SUPABASE_SERVICE_ROLE_KEY'])
 
 // Every other string var and secret of this Worker is GoTrue configuration (vars in
-// wrangler.jsonc, secrets from internal/cloudflare_gotrue_auth/.env.prod).
+// cloudflare.config.ts, secrets from internal/cloudflare_gotrue_auth/.env.prod).
 export function goTrueStringEnv(env: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(env).filter((entry): entry is [string, string] => {

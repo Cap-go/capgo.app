@@ -193,7 +193,7 @@ done
 # One Wrangler multi-config runtime owns the shared local SQLite storage. Two
 # loopback proxies retain the plugin/files ports without opening that storage.
 echo -e "${GREEN}Starting API, Plugin and Files workers in one local runtime...${NC}"
-bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${ROOT_DIR}" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" "${CLOUDFLARE_S3_PORT}" &
+bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" "${CLOUDFLARE_S3_PORT}" &
 WORKERS_PID=$!
 
 # The QueueDispatcher Durable Object is the only thing that drains the queue
