@@ -1370,7 +1370,10 @@ async function editPhoto() {
           }
 
           if (appRef.value) {
-            appRef.value.icon_url = await createSignedImageUrl(iconPath, { forceRefresh: true })
+            const refreshIcon = () => createSignedImageUrl(iconPath, { forceRefresh: true }).catch(() => '')
+            const signedIconUrl = await refreshIcon() || await refreshIcon()
+            if (signedIconUrl)
+              appRef.value.icon_url = signedIconUrl
             isAppIconLoading.value = false
           }
 

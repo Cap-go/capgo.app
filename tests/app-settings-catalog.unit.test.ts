@@ -106,7 +106,14 @@ async function mountSettings() {
 }
 
 describe('app settings icon', () => {
-  it('replaces an existing icon at the same storage path when picking a new photo', async () => {
+  it.each([
+    { scenario: 'refreshes immediately', first: 'new.png', retry: '', expected: 'new.png' },
+    { scenario: 'recovers on retry', first: '', retry: 'new.png', expected: 'new.png' },
+    { scenario: 'keeps the previous preview after two failed refreshes', first: '', retry: '', expected: 'old.png' },
+  ])('replaces the stored icon and $scenario', async ({ first, retry, expected }) => {
+    vi.mocked(createSignedImageUrl).mockResolvedValueOnce(first)
+    if (!first)
+      vi.mocked(createSignedImageUrl).mockResolvedValueOnce(retry)
     const path = 'org/org-example/com.example.deleting/icon'
     const bytes = new ArrayBuffer(8)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ arrayBuffer: async () => bytes }))
@@ -117,7 +124,7 @@ describe('app settings icon', () => {
     mocks.update.mockReturnValue({ eq })
     const { settings } = await mountSettings()
     assert('appRef' in settings && 'editPhoto' in settings && typeof settings.editPhoto === 'function')
-    settings.appRef = { owner_org: { id: 'org-example' }, icon_url: path }
+    settings.appRef = { owner_org: { id: 'org-example' }, icon_url: 'old.png' }
     await vi.waitFor(() => expect(Reflect.get(settings, 'canUpdateSettings')).toBe(true))
     await settings.editPhoto()
     const dialog = mocks.openDialog.mock.calls[0]?.[0] as { buttons: Array<{ role: string, handler: () => Promise<unknown> }> }
@@ -129,6 +136,10 @@ describe('app settings icon', () => {
     expect(mocks.update).toHaveBeenCalledWith({ icon_url: path })
     expect(eq).toHaveBeenCalledWith('app_id', 'com.example.deleting')
     expect(createSignedImageUrl).toHaveBeenCalledWith(path, { forceRefresh: true })
+    expect(createSignedImageUrl).toHaveBeenCalledTimes(first ? 1 : 2)
+    expect(settings.appRef).toMatchObject({ icon_url: expected })
+    expect(mocks.upload).toHaveBeenCalledTimes(1)
+    expect(mocks.update).toHaveBeenCalledTimes(1)
   })
 })
 
