@@ -370,6 +370,8 @@ describe('required About you', () => {
     await submit(container)
     await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalled())
     expect(main.user.onboarding).not.toHaveProperty('profile_fast_mode')
+    const completedCall = mocks.capture.mock.calls.find(call => call[0] === 'onboarding_step_completed' && call[1]?.step === 'name')
+    expect(completedCall?.[1]).toMatchObject({ development_environment: 'skipped' })
   })
 
   it('keeps the 4-step header and dev environment grid on phones that opted into standard setup', async () => {
