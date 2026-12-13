@@ -342,8 +342,18 @@ async function choose(path: 'desktop_handoff' | 'vibe_coded' | 'this_phone') {
     return
   sendOnboardingEvent('onboarding_mobile_path_selected', { path })
   if (path === 'this_phone') {
-    void rememberMobileOnboarding(current => withMobileOnboardingState(current, { path: 'this_phone', completedAt: new Date().toISOString() }))
-    emit('continueHere')
+    isSending.value = true
+    try {
+      const saved = await rememberMobileOnboarding(current => withMobileOnboardingState(current, { path: 'this_phone', completedAt: new Date().toISOString() }))
+      if (!saved) {
+        retryMessage()
+        return
+      }
+      emit('continueHere')
+    }
+    finally {
+      isSending.value = false
+    }
     return
   }
   if (path === 'desktop_handoff') {

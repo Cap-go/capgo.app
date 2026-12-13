@@ -719,4 +719,34 @@ describe('OnboardingMobilePathChoice component', () => {
       }),
     )
   })
+
+  it('keeps the phone chooser open and shows retry feedback when saving this_phone fails', async () => {
+    mocks.replaceUserOnboardingWithRetry.mockResolvedValueOnce({
+      status: 'error',
+      error: new Error('network error'),
+    })
+    const onContinueHere = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(OnboardingMobilePathChoice, { onContinueHere })
+    app.mount(container)
+    await flush()
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-this-phone"]')?.click()
+    await flush()
+
+    expect(onContinueHere).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledWith('something-went-wrong-try-again-later')
+    expect(container.querySelector('[data-test="onboarding-mobile-path-this-phone"]')).not.toBeNull()
+
+    // Retry succeeds and emits continueHere.
+    mocks.replaceUserOnboardingWithRetry.mockResolvedValueOnce({
+      status: 'persisted',
+      onboarding: { mobile_path: 'this_phone', mobile_path_completed_at: '2026-12-13T16:00:00.000Z' },
+    })
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-this-phone"]')?.click()
+    await flush()
+
+    expect(onContinueHere).toHaveBeenCalledTimes(1)
+  })
 })
