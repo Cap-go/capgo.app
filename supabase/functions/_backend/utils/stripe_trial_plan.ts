@@ -415,6 +415,18 @@ async function reconcileBatch<T>(items: T[], run: (item: T) => Promise<void>): P
     await reconcileBatch(items.slice(4), run)
 }
 
+function isPostDeletionInvoice(invoice: Stripe.Invoice, deletedAt: string) {
+  const cutoff = Math.floor(new Date(deletedAt).getTime() / 1000)
+  const paidAt = invoice.status_transitions?.paid_at
+  // Preserve payments completed before deletion. For a tie at Stripe's
+  // second precision, require evidence of a new period without access.
+  if (paidAt != null && paidAt !== cutoff)
+    return paidAt > cutoff
+  if (invoice.created > cutoff)
+    return true
+  return invoice.lines?.data.some(line => line.period.start > cutoff) ?? false
+}
+
 // Cancellation can cross the schedule start while Stripe is unavailable.
 // An active schedule owns its subscription, a released one no longer does.
 async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule, deletedAt?: string | null) {
@@ -435,14 +447,12 @@ async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.Subscriptio
       throw new Error('Cannot verify ownership of orphan trial subscription')
     await stripe.subscriptions.cancel(id, noInvoice, billingRequestOptions)
   }
-  // Never reverse historical charges for access before deletion. Stripe timestamps
-  // have second precision, so exclude the ambiguous second of deletion.
-  const created = deletedAt ? { gt: Math.floor(new Date(deletedAt).getTime() / 1000) } : undefined
-  const invoices = await stripe.invoices.list({ subscription: id, limit: 100, ...(created ? { created } : {}) }, billingRequestOptions)
+  // The invoice can predate the payment. Read the subscription's invoices
+  // without a creation cutoff so a late settlement stays visible on retries.
+  const invoices = await stripe.invoices.list({ subscription: id, limit: 100 }, billingRequestOptions)
   if (invoices.has_more)
     throw new Error('Orphan invoice history requires reconciliation')
-  // A long outage can span renewals.
-  const affected = created ? invoices.data.filter(invoice => invoice.created > created.gt) : invoices.data
+  const affected = deletedAt ? invoices.data.filter(invoice => isPostDeletionInvoice(invoice, deletedAt)) : invoices.data
   await reconcileBatch(affected, invoice => reverseOrphanInvoice(stripe, invoice))
 }
 

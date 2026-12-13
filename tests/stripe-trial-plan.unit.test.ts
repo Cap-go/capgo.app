@@ -1193,10 +1193,17 @@ describe('sync pending trial plan schedule with trial end', () => {
       { id: 'prior', created: 99, status: 'open' },
       { id: 'boundary', created: 100, status: 'open' },
       { id: 'late', created: 101, status: 'open' },
+      { id: 'same_second', created: 100, status: 'open', lines: { data: [{ period: { start: 101 } }] } },
+      ...[99, 101].map(paid_at => ({
+        id: `paid_${paid_at}`, created: 98, status: 'paid', status_transitions: { paid_at }, amount_paid: 1400, currency: 'eur',
+      })),
     ] }))
     Object.assign(stripe, {
       subscriptions: { retrieve: async () => ({ metadata, status: 'active' }), cancel },
       invoices: { list, voidInvoice },
+      invoicePayments: { list: vi.fn(async () => ({ data: [{ amount_paid: 1400, payment: { payment_intent: 'pi_late' } }] })) },
+      paymentIntents: { retrieve: async () => ({ latest_charge: { id: 'ch_late', amount: 1400, amount_refunded: 0, currency: 'eur' } }) },
+      refunds: { list: async () => ({ data: [] }), create: vi.fn(async () => ({ status: 'succeeded' })) },
     })
     stripeClientMock.stripe = stripe
     let acknowledged = false
@@ -1214,8 +1221,12 @@ describe('sync pending trial plan schedule with trial end', () => {
     await syncTrialPlanScheduleForCustomer(context, 'cus_1')
     expect(stripeClientMock.lastAccount).toBe(account)
     expect(cancel).toHaveBeenCalledOnce()
-    expect(list).toHaveBeenCalledWith(expect.objectContaining({ created: { gt: 100 } }), expect.anything())
-    expect(voidInvoice).toHaveBeenCalledExactlyOnceWith('late', {}, expect.anything())
+    expect(list).toHaveBeenCalledWith({ subscription: 'sub_old', limit: 100 }, expect.anything())
+    expect(voidInvoice).toHaveBeenCalledTimes(2)
+    expect(voidInvoice).toHaveBeenCalledWith('late', {}, expect.anything())
+    expect(voidInvoice).toHaveBeenCalledWith('same_second', {}, expect.anything())
+    expect(stripe.invoicePayments.list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invoice: 'paid_101' }), expect.anything())
+    expect(stripe.refunds.create).toHaveBeenCalledOnce()
     expect(acknowledged).toBe(true)
   })
 
