@@ -69,6 +69,7 @@ export function pickCurrency(currencies: string[], lockedCurrency: string | null
 
 interface PlanPriceRow {
   stripe_id: string
+  stripe_id_us: string | null
   price_m_id: string
   price_y_id: string
   price_m_id_us: string | null
@@ -81,7 +82,7 @@ async function listPlans(c: Context, authorization: string | null): Promise<Plan
   try {
     return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => queryJson<PlanPriceRow>(
       client,
-      'SELECT stripe_id, price_m_id, price_y_id, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans',
+      'SELECT stripe_id, stripe_id_us, price_m_id, price_y_id, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans',
     ))
   }
   catch (error) {
@@ -94,6 +95,7 @@ export function planPricesVersion(plans: PlanPriceRow[]) {
   // Sort whole rows so a reassignment between accounts, intervals or products invalidates the cache.
   const ids = JSON.stringify(plans.map(plan => JSON.stringify([
     plan.stripe_id,
+    plan.stripe_id_us,
     plan.price_m_id,
     plan.price_y_id,
     plan.price_m_id_us,
