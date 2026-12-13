@@ -2,9 +2,8 @@
 import type { OnboardingChannelEvent, OnboardingChannelEventProperties } from '~/utils/onboardingChannelAnalytics'
 import { onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconGitBranch from '~icons/lucide/git-branch'
-import IconLoader from '~icons/lucide/loader-2'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconGitBranch from '~/icons/git-branch.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { analyticsChannelName } from '~/utils/onboardingChannelAnalytics'
 
@@ -148,7 +147,7 @@ defineExpose({ isSubmitting })
 
       <div class="mt-5 flex justify-end">
         <button type="submit" class="d-btn min-h-12 d-btn-primary px-6" data-test="channel-select-continue" :disabled="isSubmitting || !selected">
-          <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" aria-hidden="true" />
+          <Spinner v-if="isSubmitting" inline class="h-4 w-4" aria-hidden="true" />
           <template v-else>
             {{ t('channel-create-onboarding-continue') }}
             <IconArrowRight class="h-4 w-4" aria-hidden="true" />

@@ -5,13 +5,12 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconLoader from '~icons/lucide/loader-2'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import AppOnboardingPageFrame from '~/components/dashboard/AppOnboardingPageFrame.vue'
 import { developmentEnvironmentOptions } from '~/components/dashboard/onboardingDevelopmentEnvironmentOptions'
 import OnboardingToolPattern from '~/components/dashboard/OnboardingToolPattern.vue'
 import OnboardingProfile from '~/components/OnboardingProfile.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import { getLocalConfig } from '~/services/console'
 import { mergeUserOnboardingProgress, replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -268,7 +267,7 @@ onBeforeUnmount(() => {
             </p>
             <div class="onboarding-details-actions flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-end dark:border-white/15">
               <button type="submit" class="d-btn min-h-12" :class="onboardingPrimaryButtonClass" :disabled="!profileForm?.isValid || isSaving" data-test="onboarding-name-continue">
-                <IconLoader v-if="isSaving" class="h-4 w-4 animate-spin" />
+                <Spinner v-if="isSaving" inline class="h-4 w-4" />
                 {{ t('continue') }}
                 <IconArrowRight v-if="!isSaving" class="h-4 w-4" />
               </button>

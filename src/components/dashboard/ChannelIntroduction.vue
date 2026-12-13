@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconExternal from '~icons/lucide/arrow-up-right'
-import IconGitBranch from '~icons/lucide/git-branch'
-import IconGlobe from '~icons/lucide/globe-2'
-import IconSliders from '~icons/lucide/sliders-horizontal'
-import IconUsers from '~icons/lucide/users-round'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconExternal from '~/icons/arrow-up-right.svg?component'
+import IconGitBranch from '~/icons/git-branch.svg?component'
+import IconGlobe from '~/icons/globe.svg?component'
+import IconSliders from '~/icons/sliders.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 
 defineProps<{ canCreate: boolean }>()
 

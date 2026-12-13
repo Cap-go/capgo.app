@@ -4,7 +4,6 @@
     "types": [
       "@intlify/unplugin-vue-i18n/messages",
       "@cloudflare/workers-types",
-      "unplugin-icons/types/vue",
       "vitest",
       "vite/client",
       "vite-plugin-vue-layouts/client",

@@ -4,11 +4,11 @@ import { gsap } from 'gsap'
 import { MotionPathPlugin } from 'gsap/MotionPathPlugin'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconCheck from '~icons/lucide/check'
-import IconRefreshCw from '~icons/lucide/refresh-cw'
-import IconServer from '~icons/lucide/server'
-import IconSmartphone from '~icons/lucide/smartphone'
 import { useOnboardingChannelAnimation } from '~/composables/useOnboardingChannelAnimation'
+import IconCheck from '~/icons/check.svg?component'
+import IconRefreshCw from '~/icons/refresh.svg?component'
+import IconServer from '~/icons/server.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
 
 const props = withDefaults(defineProps<{
   embedded?: boolean

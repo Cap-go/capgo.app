@@ -8,13 +8,14 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconLock from '~icons/heroicons/lock-closed'
-import IconTrash from '~icons/heroicons/trash'
-import IconUsers from '~icons/heroicons/users'
 import DataTable from '~/components/DataTable.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import IconLock from '~/icons/lock.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
@@ -946,9 +947,7 @@ async function removeMemberFromGroup(userId: string) {
                     :disabled="isSubmitting"
                     @click="showAppDropdown = !showAppDropdown"
                   >
-                    <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                      <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
-                    </svg>
+                    <IconPlus class="w-4 h-4" />
                     {{ t('add-app') }}
                   </button>
 

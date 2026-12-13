@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCreditCard from '~icons/lucide/credit-card'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCreditCard from '~/icons/credit-card.svg?component'
 
 // First onboarding step for direct-offer orgs (no free trial, never paid):
 // they cannot publish updates until they subscribe, so the plan comes first.
