@@ -106,10 +106,14 @@ async function mountSettings() {
 }
 
 describe('app settings icon', () => {
+  const previous = 'https://api.example.com/private/console/images/read?path=icon&t=previous'
+  const refreshed = 'https://api.example.com/private/console/images/read?path=icon&t=refreshed'
+
   it.each([
-    { scenario: 'refreshes immediately', first: 'new.png', retry: '', expected: 'new.png' },
-    { scenario: 'recovers on retry', first: '', retry: 'new.png', expected: 'new.png' },
-    { scenario: 'keeps the previous preview after two failed refreshes', first: '', retry: '', expected: 'old.png' },
+    { scenario: 'refreshes immediately', first: refreshed, retry: '', expected: refreshed },
+    { scenario: 'reloads the same signed URL', first: previous, retry: '', expected: previous },
+    { scenario: 'recovers on retry', first: '', retry: refreshed, expected: refreshed },
+    { scenario: 'keeps the previous preview after two failed refreshes', first: '', retry: '', expected: previous },
   ])('replaces the stored icon and $scenario', async ({ first, retry, expected }) => {
     vi.mocked(createSignedImageUrl).mockResolvedValueOnce(first)
     if (!first)
@@ -124,7 +128,8 @@ describe('app settings icon', () => {
     mocks.update.mockReturnValue({ eq })
     const { settings } = await mountSettings()
     assert('appRef' in settings && 'editPhoto' in settings && typeof settings.editPhoto === 'function')
-    settings.appRef = { owner_org: { id: 'org-example' }, icon_url: 'old.png' }
+    const app = { owner_org: { id: 'org-example' }, icon_url: previous }
+    settings.appRef = app
     await vi.waitFor(() => expect(Reflect.get(settings, 'canUpdateSettings')).toBe(true))
     await settings.editPhoto()
     const dialog = mocks.openDialog.mock.calls[0]?.[0] as { buttons: Array<{ role: string, handler: () => Promise<unknown> }> }
@@ -137,7 +142,13 @@ describe('app settings icon', () => {
     expect(eq).toHaveBeenCalledWith('app_id', 'com.example.deleting')
     expect(createSignedImageUrl).toHaveBeenCalledWith(path, { forceRefresh: true })
     expect(createSignedImageUrl).toHaveBeenCalledTimes(first ? 1 : 2)
-    expect(settings.appRef).toMatchObject({ icon_url: expected })
+    const preview = new URL(app.icon_url)
+    if (first || retry) {
+      expect(preview.href).not.toBe(previous)
+      expect(preview.searchParams.get('v')).toBeTruthy()
+      preview.searchParams.delete('v')
+    }
+    expect(preview.href).toBe(expected)
     expect(mocks.upload).toHaveBeenCalledTimes(1)
     expect(mocks.update).toHaveBeenCalledTimes(1)
   })

@@ -1374,8 +1374,12 @@ async function editPhoto() {
             let signedIconUrl = await refreshIcon()
             if (!signedIconUrl)
               signedIconUrl = await refreshIcon()
-            if (signedIconUrl)
-              appRef.value.icon_url = signedIconUrl
+            if (signedIconUrl) {
+              // Tokens issued in the same second can produce identical image URLs.
+              const preview = new URL(signedIconUrl)
+              preview.searchParams.set('v', String(Date.now()))
+              appRef.value.icon_url = preview.href
+            }
             isAppIconLoading.value = false
           }
 
