@@ -12,7 +12,7 @@ const READ_CHUNK_BYTES = 1024 * 1024
 const IGNORED_PACKAGE_FIELDS = new Set(['version', 'scripts', 'devDependencies', 'gitHead', 'readme', 'readmeFilename'])
 
 /** Root entries that are never native. package.json is hashed on its own. */
-const IGNORED_ROOT_ENTRIES = new Set(['package.json', 'README.md', 'CHANGELOG.md', '.git', '.DS_Store'])
+const IGNORED_ROOT_ENTRIES = new Set(['package.json', 'README.md', 'CHANGELOG.md', 'node_modules', '.git', '.DS_Store'])
 
 /** Web code in the root `dist` and `src` folders: it ships in the web bundle. */
 const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
@@ -21,8 +21,10 @@ const WEB_FILE_REGEX = /^(?:dist|src)\/.*\.(?:[cm]?[jt]sx?|map|json|css|html)$/
 const BUILD_FILE_REGEX = /(?:(?:^|\/)Package(?:@swift-[\w.]+)?\.swift|\.(?:podspec|podspec\.json|gradle|kts|cmake|txt|rb|sh|mk|pbxproj|xcconfig|properties))$/
 /** Any mention of a web folder, however the path is built. Android's own source sets (`src/main`) are native. */
 const WEB_FOLDER_REGEX = /\bdist\b|\.\.\/src\b|\bsrc\b(?!\/(?:main|debug|release|test|androidTest)\b)/
-/** Any mention of the ignored docs, or a pattern that takes every file of the package. */
-const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\*)?["'`]/i
+/** Any mention of the ignored docs, or of the whole package folder. */
+const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\*)?["'`]|["'`]\.\.?\/?["'`]/i
+/** A podspec pattern that starts with a wildcard can match ignored files at the root. */
+const PODSPEC_ROOT_PATTERN_REGEX = /["'](?:\.\/)*[^"'/\n]*[*?][^"'\n]*["']|%w[[({](?:[^\])}]*\s)?[^\s\])}/]*[*?]/
 /** Podspec fields that describe the pod without changing what it contains. */
 const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=.*$/gm
 
@@ -35,8 +37,6 @@ export function hasSameNativeCode(local: string | undefined, remote: string | un
 function listFiles(root: string, relativeDir = ''): string[] {
   return readdirSync(join(root, relativeDir), { withFileTypes: true })
     .flatMap((entry) => {
-      if (entry.name === 'node_modules')
-        return []
       if (!relativeDir && IGNORED_ROOT_ENTRIES.has(entry.name))
         return []
       const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
@@ -55,6 +55,12 @@ function hasCapacitorHook(scripts: unknown): boolean {
 function hasNativeCodeInWebFolder(capacitor: unknown): boolean {
   const platforms = (capacitor ?? {}) as Record<string, { src?: unknown } | undefined>
   return ['ios', 'android'].some(platform => /^(?:\.\/)?(?:dist|src)(?:\/|$)/.test(String(platforms[platform]?.src ?? '')))
+}
+
+function canUseIgnoredFiles(relativePath: string, content: string): boolean {
+  return WEB_FOLDER_REGEX.test(content)
+    || IGNORED_DOC_REGEX.test(content)
+    || (/\.podspec(?:\.json)?$/.test(relativePath) && PODSPEC_ROOT_PATTERN_REGEX.test(content))
 }
 
 function usesPackageVersion(relativePath: string, content: string): boolean {
@@ -112,7 +118,7 @@ export function calculateNativeFingerprint(packageDir: string): string | undefin
       const path = join(packageDir, file)
       if (BUILD_FILE_REGEX.test(file)) {
         const content = readFileSync(path, 'utf-8')
-        if (WEB_FOLDER_REGEX.test(content) || IGNORED_DOC_REGEX.test(content))
+        if (canUseIgnoredFiles(file, content))
           return undefined
         dependsOnVersion ||= usesPackageVersion(file, content)
       }

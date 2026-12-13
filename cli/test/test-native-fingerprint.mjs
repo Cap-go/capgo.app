@@ -67,6 +67,7 @@ try {
     'removed file': { files: { 'android/libs/sdk.aar': undefined } },
     'renamed file': { files: { 'android/libs/sdk.aar': undefined, 'android/libs/sdk2.aar': 'binary' } },
     'peer dependency': { packageJson: { peerDependencies: { '@capacitor/core': '^9.0.0' } } },
+    'vendored package': { files: { 'ios/node_modules/x/A.swift': 'class A {}' } },
     'root notice': { files: { 'NOTICE.md': 'notice' } },
     'root dotfile': { files: { '.config': 'a=1' } },
     'doc used as an app resource': { files: { 'ios/Resources/terms.md': 'terms' } },
@@ -96,6 +97,11 @@ try {
     ['Plugin.podspec', 's.resources = \'README.md\''],
     ['Plugin.podspec', 's.resources = \'*.{md,txt}\''],
     ['Plugin.podspec', 's.resources = \'**/*\''],
+    ['Plugin.podspec', 's.resources = \'**/*.json\''],
+    ['Plugin.podspec', 's.resources = \'CHANGE*\''],
+    ['Plugin.podspec', 's.resources = \'[A-Z]*\''],
+    ['Plugin.podspec', 's.resources = %w[ios/a.json *]'],
+    ['android/build.gradle', 'assets.srcDirs += [\'..\']'],
     ['ios/Package.swift', 'resources: [.process("../dist")]'],
     ['Package@swift-5.9.swift', 'resources: [.process("dist")]'],
     ['Plugin.podspec.json', '{ "resources": "dist/a.json" }'],
@@ -107,6 +113,9 @@ try {
   ])
     assert.equal(fingerprint({ files: { [file]: content } }), undefined, `${file}: ${content}`)
   assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'manifest.srcFile "src/main/AndroidManifest.xml"' } }), undefined)
+
+  assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'implementation fileTree(dir: "libs", include: ["*.jar"])' } }), undefined)
+  assert.notEqual(fingerprint({ files: { 'Plugin.podspec': 's.source = { :tag => package[\'name\'] + \'@\' + package[\'version\'] }\ns.source_files = \'ios/Sources/**/*.{swift,h}\'' } }), undefined)
 
   // Read in chunks: a change past the first one counts.
   const large = Buffer.alloc(3 * 1024 * 1024)
