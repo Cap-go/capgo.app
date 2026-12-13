@@ -21,7 +21,7 @@ bun scripts/ensure-native-notification-queues.ts prod
 ```
 
 The script creates the primary queue and dead-letter queue names referenced by
-`cloudflare_workers/api/wrangler.jsonc`.
+`cloudflare_workers/api/cloudflare.config.ts`.
 
 ## Platform secrets
 

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconLoader from '~icons/lucide/loader-2'
 
 const props = defineProps<{
   skipping: boolean
@@ -103,7 +102,7 @@ function submit() {
       </p>
       <div class="mt-3 flex flex-wrap gap-3">
         <button type="submit" class="d-btn h-auto min-h-11 border-slate-800 bg-slate-800 px-4 text-white hover:border-slate-900 hover:bg-slate-900 disabled:opacity-50 dark:border-white/20 dark:bg-white dark:text-slate-900" :disabled="skipping || !canSkip" :data-test="`${testId}-skip-confirm`">
-          <IconLoader v-if="skipping" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+          <Spinner v-if="skipping" inline class="h-4 w-4" aria-hidden="true" />
           {{ t('setup-checklist-skip-confirm') }}
         </button>
         <button type="button" class="d-btn d-btn-ghost min-h-11 px-4 text-slate-700 dark:text-slate-200" :disabled="skipping" @click="cancel">

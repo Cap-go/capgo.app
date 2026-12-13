@@ -15,8 +15,8 @@ vi.mock('~/stores/organization', () => ({
   useOrganizationStore: () => ({ currentOrganization: { gid: 'org-1' } }),
 }))
 vi.mock('~/services/tracking', () => ({ sendEvent: vi.fn().mockResolvedValue(undefined) }))
-vi.mock('~icons/heroicons/clipboard-document', () => ({ default: { name: 'IconClipboard', setup: () => () => null } }))
-vi.mock('~icons/heroicons/sparkles', () => ({ default: { name: 'IconSparkles', setup: () => () => null } }))
+vi.mock('~/icons/clipboard.svg?component', () => ({ default: { name: 'IconClipboard', setup: () => () => null } }))
+vi.mock('~/icons/sparkles.svg?component', () => ({ default: { name: 'IconSparkles', setup: () => () => null } }))
 
 describe('McpConnectCard hosted URL', () => {
   let container: HTMLDivElement

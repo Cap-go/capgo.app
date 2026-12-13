@@ -4,11 +4,11 @@ import { onClickOutside, useMediaQuery } from '@vueuse/core'
 import { computed, reactive, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconChevronDown from '~icons/lucide/chevron-down'
 import { isSpoofTab, useAppNavigation } from '~/composables/useAppNavigation'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~/constants/dashboardTabs'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import CapgoWordtype from './CapgoWordtype.vue'
@@ -218,7 +218,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
               >
                 <span
                   v-if="isTabActive(tab.key) && !isTopRowExpandedActive(tab)"
-                  class="pointer-events-none absolute left-1 top-1/2 h-5 w-1 -translate-y-1/2 rounded-full bg-azure-500"
+                  class="pointer-events-none absolute left-1 top-1/2 h-5 w-1 -translate-y-1/2 rounded-full bg-azure-sidebar"
                   aria-hidden="true"
                 />
                 <button
@@ -239,7 +239,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                       :is="tab.icon"
                       v-else
                       class="w-5 h-5 transition-colors duration-150 shrink-0"
-                      :class="isTabActive(tab.key) ? 'text-azure-500' : 'text-slate-400 group-hover:text-slate-300'"
+                      :class="isTabActive(tab.key) ? 'text-white [--nav-icon-accent:var(--color-azure-sidebar)]' : 'text-slate-400 group-hover:text-slate-300'"
                     />
                   </span>
                   <span
@@ -291,14 +291,14 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                       >
                         <span
                           v-if="appSectionNav.activeTab.value === appTab.key && !(appSectionNav.getSubTabsForAppTab(appTab.key).length > 1 && isAppSubSectionExpanded(appTab.key))"
-                          class="absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-500"
+                          class="absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-sidebar"
                           aria-hidden="true"
                         />
                         <component
                           :is="appTab.icon"
                           v-if="appTab.icon"
                           class="h-3.5 w-3.5 shrink-0"
-                          :class="appSectionNav.activeTab.value === appTab.key ? 'text-azure-400' : 'text-slate-400 group-hover/item:text-slate-300'"
+                          :class="appSectionNav.activeTab.value === appTab.key ? 'text-white [--nav-icon-accent:var(--color-azure-sidebar)]' : 'text-slate-400 group-hover/item:text-slate-300'"
                           aria-hidden="true"
                         />
                         <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(appTab.label) }}</span>
@@ -346,7 +346,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         >
                           <span
                             v-if="appSectionNav.activeSecondaryTab.value === subTab.key"
-                            class="absolute left-0.5 top-1/2 h-3.5 w-0.5 -translate-y-1/2 rounded-full bg-azure-500"
+                            class="absolute left-0.5 top-1/2 h-3.5 w-0.5 -translate-y-1/2 rounded-full bg-azure-sidebar"
                             aria-hidden="true"
                           />
                           <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(subTab.label) }}</span>
@@ -382,14 +382,14 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                   >
                     <span
                       v-if="isDashboardRoute && activeDashboardTab === dashTab.key"
-                      class="absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-500"
+                      class="absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-sidebar"
                       aria-hidden="true"
                     />
                     <component
                       :is="dashTab.icon"
                       v-if="dashTab.icon"
                       class="h-3.5 w-3.5 shrink-0"
-                      :class="isDashboardRoute && activeDashboardTab === dashTab.key ? 'text-azure-400' : 'text-slate-400 group-hover/item:text-slate-300'"
+                      :class="isDashboardRoute && activeDashboardTab === dashTab.key ? 'text-white [--nav-icon-accent:var(--color-azure-sidebar)]' : 'text-slate-400 group-hover/item:text-slate-300'"
                       aria-hidden="true"
                     />
                     <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(dashTab.label) }}</span>
@@ -436,14 +436,14 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                       >
                         <span
                           v-if="settingsNav.isInSettings.value && settingsNav.activeSettingsKey.value === item.key"
-                          class="absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-500"
+                          class="absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-sidebar"
                           aria-hidden="true"
                         />
                         <component
                           :is="item.icon"
                           v-if="item.icon"
                           class="h-3.5 w-3.5 shrink-0"
-                          :class="settingsNav.isInSettings.value && settingsNav.activeSettingsKey.value === item.key ? 'text-azure-400' : 'text-slate-400 group-hover/item:text-slate-300'"
+                          :class="settingsNav.isInSettings.value && settingsNav.activeSettingsKey.value === item.key ? 'text-white [--nav-icon-accent:var(--color-azure-sidebar)]' : 'text-slate-400 group-hover/item:text-slate-300'"
                           aria-hidden="true"
                         />
                         <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(item.label) }}</span>

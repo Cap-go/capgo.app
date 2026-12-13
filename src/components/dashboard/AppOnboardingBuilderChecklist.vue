@@ -5,22 +5,21 @@ import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/ion/copy-outline'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconCircle from '~icons/lucide/circle'
-import IconEye from '~icons/lucide/eye'
-import IconEyeOff from '~icons/lucide/eye-off'
-import IconFileText from '~icons/lucide/file-text'
-import IconInfo from '~icons/lucide/info'
-import IconLoader from '~icons/lucide/loader-2'
-import IconMinus from '~icons/lucide/minus'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconTerminal from '~icons/lucide/terminal'
-import IconAndroid from '~icons/mdi/android'
-import IconApple from '~icons/mdi/apple'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconAndroid from '~/icons/brands/android.svg?component'
+import IconApple from '~/icons/brands/apple.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconCircle from '~/icons/circle.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconEyeOff from '~/icons/eye-off.svg?component'
+import IconEye from '~/icons/eye.svg?component'
+import IconFileText from '~/icons/file-text.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconMinus from '~/icons/minus.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconTerminal from '~/icons/terminal.svg?component'
 import { isOpenOnboardingStepStatus } from '~/services/appOnboarding'
 import { BUILDER_STEP_IDS, maskBuilderCommand, parseBuilderOnboarding, startedBuilderPlatforms } from '~/services/builderOnboardingChecklist'
 import { resolveBuildOutcome } from '~/services/buildLiveStream'
@@ -573,7 +572,7 @@ function statusLabel(status: BuilderStepStatus) {
                   <IconInfo v-if="refreshError" class="h-5 w-5 text-amber-600" aria-hidden="true" />
                   <IconCheck v-else-if="selectedStep.status === 'done'" class="h-5 w-5 text-emerald-600" aria-hidden="true" />
                   <IconMinus v-else-if="selectedStep.status === 'skipped'" class="h-5 w-5 text-slate-400" aria-hidden="true" />
-                  <IconLoader v-else-if="selectedStep.id === currentStep?.id" class="h-5 w-5 text-slate-400 motion-safe:animate-spin" aria-hidden="true" />
+                  <Spinner v-else-if="selectedStep.id === currentStep?.id" inline class="h-5 w-5 text-slate-400" aria-hidden="true" />
                   <IconCircle v-else class="h-5 w-5 text-slate-300 dark:text-slate-600" aria-hidden="true" />
                   {{ refreshError ? t('setup-checklist-refresh-error') : statusLabel(selectedStep.status) }}
                 </span>
@@ -616,7 +615,7 @@ function statusLabel(status: BuilderStepStatus) {
         </RouterLink>
       </p>
       <button type="button" class="inline-flex min-h-11 items-center gap-1.5 rounded-sm text-sm font-medium text-sky-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-azure-500 dark:text-azure-300" :disabled="hiding || leaving" data-test="builder-checklist-hide" @click="emit('hide')">
-        <IconLoader v-if="hiding" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-if="hiding" inline class="h-4 w-4" aria-hidden="true" />
         {{ t('app-onboarding-dont-show-again') }}
       </button>
       <button v-if="!completed" type="button" class="inline-flex min-h-11 items-center gap-1.5 rounded-sm text-sm font-medium text-sky-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-azure-500 dark:text-azure-300 sm:ml-auto" :disabled="hiding || leaving" @click="emit('explore')">

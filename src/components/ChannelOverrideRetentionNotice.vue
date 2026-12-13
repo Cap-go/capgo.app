@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onMounted, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconExternalLink from '~icons/heroicons/arrow-top-right-on-square'
-import IconInformationCircle from '~icons/heroicons/information-circle'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
+import IconExternalLink from '~/icons/external-link.svg?component'
+import IconInformationCircle from '~/icons/info.svg?component'
 
 withDefaults(defineProps<{
   /** Optional visible label next to the icon. */

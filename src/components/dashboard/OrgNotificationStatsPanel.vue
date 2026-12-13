@@ -2,11 +2,11 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconBell from '~icons/heroicons/bell'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import Spinner from '~/components/Spinner.vue'
+import IconBell from '~/icons/notifications.svg?component'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
 
