@@ -791,7 +791,9 @@ describe('OnboardingMobilePathChoice component', () => {
     await flush()
 
     // Tap Back while the deleted-app lookup is still pending.
-    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-workspace"] button[type="button"]')?.click()
+    const backButton = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-workspace"] button[type="button"]'))
+      .find(button => button.textContent?.includes('button-back'))
+    backButton?.click()
     await flush()
 
     // Tap "Continue on this phone anyway".
