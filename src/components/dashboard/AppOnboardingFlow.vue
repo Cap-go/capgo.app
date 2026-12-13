@@ -30,6 +30,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import EmptyState from '~/components/EmptyState.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
+import { useAppIdConflict } from '~/composables/useAppIdConflict'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCheck from '~/icons/check.svg?component'
 import IconChevronDown from '~/icons/chevron-down.svg?component'
@@ -318,6 +319,7 @@ const hasEditedOrgName = ref(!!profileCompanyName.value)
 const estimatedUsersIndex = ref<number | null>(null)
 const isStoreImportOpen = ref(false)
 const appIdInput = ref<HTMLInputElement | null>(null)
+const conflictGuidance = ref<HTMLElement | null>(null)
 const isStoreIconImportOpen = ref(false)
 const isAppDetailsNavigationPending = computed(() => (
   isSubmitting.value || isImportingStore.value || isImportingStoreIcon.value || isConfirmingManualCliApp.value
@@ -596,6 +598,18 @@ const suggestedAppId = computed(() => {
 })
 const displaySuggestedAppId = computed(() => confirmedGeneratedAppId.value || suggestedAppId.value)
 const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || confirmedGeneratedAppId.value || suggestedAppId.value)
+const { conflictId, accessibleApp, lookupResult, retryLookup } = useAppIdConflict(generatedAppId, onboardingUserId)
+watch(conflictId, (id, previousId) => {
+  if (!id && previousId && appIdFeedback.value) {
+    appIdFeedback.value = ''
+    appIdSuggestions.value = []
+  }
+}, { flush: 'sync' })
+watch(appIdFeedback, (message) => {
+  if (!message)
+    conflictId.value = ''
+}, { flush: 'sync' })
+
 const appDetailsPrimaryActionLabel = computed(() => {
   if (appDetailsStep.value === 'icon')
     return iconPreview.value ? t('app-onboarding-continue') : t('app-onboarding-skip-icon')
@@ -1916,6 +1930,12 @@ function finishAppDetails() {
   }
 }
 
+function retryAppAccess() {
+  // Keep focus before the next action even when Retry is replaced by the result.
+  conflictGuidance.value?.focus({ preventScroll: true })
+  retryLookup()
+}
+
 function returnToAppIdAfterConflict() {
   const previousAnalyticsStep = analyticsStepFor(flowStep.value)
   flowStep.value = 'details'
@@ -2462,8 +2482,10 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
       : { iosStoreUrl: null, androidStoreUrl: null }
 
     let appId = generatedAppId.value
+    const ownerOrgId = currentOrg.value.gid
+    const userId = onboardingUserId.value
     const createResult = await createOnboardingAppWithFallbackIds(capgo, {
-      ownerOrgId: currentOrg.value.gid,
+      ownerOrgId,
       baseAppId: appId,
       appName: appName.value.trim(),
       existingApp: existingApp.value,
@@ -2485,6 +2507,9 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
           has_icon: creationIconSource !== 'none',
           icon_source: creationIconSource,
         })
+        if (onboardingFlowDisposed || currentOrg.value?.gid !== ownerOrgId || onboardingUserId.value !== userId || generatedAppId.value !== appId)
+          return null
+        conflictId.value = createResult.originalAppId
         appIdSuggestions.value = createResult.suggestions
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', {
           appId: createResult.originalAppId,
@@ -3335,6 +3360,7 @@ onMounted(async () => {
         && restoreDraftState()
         && manualAppId.value.trim()
       ) {
+        conflictId.value = manualAppId.value.trim()
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', { appId: manualAppId.value.trim() })
         appIdSuggestions.value = buildAlternativeAppIds(manualAppId.value.trim(), { orgName: currentOrg.value?.name })
       }
@@ -3738,6 +3764,49 @@ defineExpose({
                     <output v-if="appIdFeedback" id="app-onboarding-app-id-feedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
                       {{ appIdFeedback }}
                     </output>
+                    <fieldset
+                      v-if="conflictId && appIdFeedback"
+                      ref="conflictGuidance"
+                      class="mt-2 min-w-0 space-y-2 text-sm text-slate-600 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-300"
+                      tabindex="-1"
+                      aria-labelledby="app-onboarding-app-id-feedback"
+                      aria-live="polite"
+                    >
+                      <template v-if="accessibleApp">
+                        <p class="break-words">
+                          {{ t('app-id-conflict-owner', { organization: accessibleApp.organization }) }}
+                        </p>
+                        <button type="button" class="d-btn d-btn-primary d-btn-sm" data-test="open-existing-app" @click="router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`)">
+                          {{ t('app-id-conflict-open') }}
+                        </button>
+                        <p v-if="accessibleApp.transfer === 'denied'">
+                          {{ t('app-id-conflict-permission') }}
+                        </p>
+                        <p v-else-if="accessibleApp.transfer === 'error'">
+                          {{ t('app-id-conflict-check-transfer') }}
+                        </p>
+                        <p v-else-if="accessibleApp.transfer === 'allowed' && !accessibleApp.availableAt">
+                          {{ t('app-id-conflict-transfer') }}
+                        </p>
+                        <p v-if="accessibleApp.availableAt">
+                          {{ t('app-id-conflict-cooldown', { date: accessibleApp.availableAt.toLocaleString() }) }}
+                        </p>
+                      </template>
+                      <p v-else-if="lookupResult === 'pending'" class="flex items-center gap-2">
+                        <Spinner size="h-4 w-4" aria-hidden="true" />
+                        {{ t('app-id-conflict-checking') }}
+                      </p>
+                      <template v-else-if="lookupResult === 'error'">
+                        <p>{{ t('app-id-conflict-lookup-error') }}</p>
+                        <RefreshButton size="sm" :label="t('retry')" data-test="retry-app-access" @click="retryAppAccess" />
+                      </template>
+                      <p v-else-if="lookupResult === 'denied'">
+                        {{ t('app-id-conflict-access') }}
+                      </p>
+                      <p v-if="appIdSuggestions.length">
+                        {{ t('app-id-conflict-alternatives') }}
+                      </p>
+                    </fieldset>
                     <div v-if="appIdSuggestions.length > 0" class="mt-3 flex flex-wrap gap-2">
                       <button
                         v-for="suggestion in appIdSuggestions"
