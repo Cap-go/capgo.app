@@ -415,7 +415,7 @@ async function reconcileBatch<T>(items: T[], run: (item: T) => Promise<void>): P
     await reconcileBatch(items.slice(4), run)
 }
 
-function isPostDeletionInvoice(invoice: Stripe.Invoice, deletedAt: string) {
+function isPostDeletionInvoice(invoice: Stripe.Invoice, deletedAt: string, billingAccount: BillingAccount) {
   const cutoff = Math.floor(new Date(deletedAt).getTime() / 1000)
   const paidAt = invoice.status_transitions?.paid_at
   // Preserve payments completed before deletion. For a tie at Stripe's
@@ -424,12 +424,23 @@ function isPostDeletionInvoice(invoice: Stripe.Invoice, deletedAt: string) {
     return paidAt > cutoff
   if (invoice.created > cutoff)
     return true
-  return invoice.lines?.data.some(line => line.period.start > cutoff) ?? false
+  if (invoice.lines?.data.some(line => line.period.start > cutoff))
+    return true
+  if (invoice.status === 'paid' && invoice.amount_paid && (paidAt == null || paidAt === cutoff)) {
+    cloudlogErr({
+      message: 'Trial payment timing ambiguous after deletion, manual reconciliation required',
+      billingAccount,
+      invoiceId: invoice.id,
+      deletedAt,
+      paidAt,
+    })
+  }
+  return false
 }
 
 // Cancellation can cross the schedule start while Stripe is unavailable.
 // An active schedule owns its subscription, a released one no longer does.
-async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule, deletedAt?: string | null) {
+async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.SubscriptionSchedule, receipt?: { deleted_at: string | null, billing_account: BillingAccount }) {
   const noInvoice = { invoice_now: false, prorate: false }
   // Stripe can start a subscription between listing and cancellation.
   const canceled = schedule.status === 'not_started' || schedule.status === 'active'
@@ -452,7 +463,8 @@ async function cancelOrphanSchedule(stripe: Stripe, schedule: Stripe.Subscriptio
   const invoices = await stripe.invoices.list({ subscription: id, limit: 100 }, billingRequestOptions)
   if (invoices.has_more)
     throw new Error('Orphan invoice history requires reconciliation')
-  const affected = deletedAt ? invoices.data.filter(invoice => isPostDeletionInvoice(invoice, deletedAt)) : invoices.data
+  const deletedAt = receipt?.deleted_at
+  const affected = deletedAt ? invoices.data.filter(invoice => isPostDeletionInvoice(invoice, deletedAt, receipt.billing_account)) : invoices.data
   await reconcileBatch(affected, invoice => reverseOrphanInvoice(stripe, invoice))
 }
 
@@ -1672,10 +1684,10 @@ async function reconcileLateTrial(c: Context, stripe: Stripe, customerId: string
 }
 
 async function reconcileAbandonedAttempt(c: Context, stripe: Stripe, customerId: string, attempt: string) {
-  const abandoned = await adminQuery(c, client => client.query<{ deleted_at: string | null }>(
+  const abandoned = await adminQuery(c, client => client.query<{ deleted_at: string | null, billing_account: BillingAccount }>(
     `UPDATE public.trial_activation_receipts
      SET retry_at = pg_catalog.now() + interval '15 minutes'
-     WHERE attempt_id = $1 AND customer_id = $2 AND (NOT committed OR deleted_at IS NOT NULL) RETURNING deleted_at`,
+     WHERE attempt_id = $1 AND customer_id = $2 AND (NOT committed OR deleted_at IS NOT NULL) RETURNING deleted_at, billing_account`,
     [attempt, customerId],
   ))
   if (!abandoned.rows.length)
@@ -1684,7 +1696,7 @@ async function reconcileAbandonedAttempt(c: Context, stripe: Stripe, customerId:
   const matching = schedules.filter(schedule => schedule.metadata?.trial_activation_id === attempt)
   if (!matching.length)
     throw new Error('Late trial schedule unavailable')
-  await reconcileBatch(matching, schedule => cancelOrphanSchedule(stripe, schedule, abandoned.rows[0].deleted_at))
+  await reconcileBatch(matching, schedule => cancelOrphanSchedule(stripe, schedule, abandoned.rows[0]))
   await adminQuery(c, client => client.query(
     `UPDATE public.trial_activation_receipts SET retry_at = NULL
      WHERE attempt_id = $1 AND customer_id = $2 AND (NOT committed OR deleted_at IS NOT NULL)`,

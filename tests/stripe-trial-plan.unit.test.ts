@@ -23,10 +23,15 @@ import {
 } from '../supabase/functions/_backend/utils/stripe_trial_plan.ts'
 
 const effects = vi.hoisted(() => ({
+  logError: vi.fn(),
   plan: vi.fn(async (..._args: any[]) => true),
   onPrem: vi.fn(async (..._args: any[]) => true),
   tags: vi.fn(),
   event: vi.fn(),
+}))
+vi.mock('../supabase/functions/_backend/utils/logging.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+  cloudlogErr: effects.logError,
 }))
 vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
   purgePlanCacheForApps: effects.plan,
@@ -1194,7 +1199,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       { id: 'boundary', created: 100, status: 'open' },
       { id: 'late', created: 101, status: 'open' },
       { id: 'same_second', created: 100, status: 'open', lines: { data: [{ period: { start: 101 } }] } },
-      ...[99, 101].map(paid_at => ({
+      ...[99, 100, 101].map(paid_at => ({
         id: `paid_${paid_at}`, created: 98, status: 'paid', status_transitions: { paid_at }, amount_paid: 1400, currency: 'eur',
       })),
     ] }))
@@ -1214,7 +1219,7 @@ describe('sync pending trial plan schedule with trial end', () => {
         return [{ attempt_id: 'accepted' }]
       if (sql.includes('UPDATE public.trial_activation_receipts')) {
         acknowledged = sql.includes('SET retry_at = NULL')
-        return [{ deleted_at: new Date(100500).toISOString() }]
+        return [{ deleted_at: new Date(100500).toISOString(), billing_account: account }]
       }
       return []
     }
@@ -1227,6 +1232,9 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(voidInvoice).toHaveBeenCalledWith('same_second', {}, expect.anything())
     expect(stripe.invoicePayments.list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invoice: 'paid_101' }), expect.anything())
     expect(stripe.refunds.create).toHaveBeenCalledOnce()
+    expect(effects.logError).toHaveBeenCalledWith(expect.objectContaining({
+      billingAccount: account, invoiceId: 'paid_100', paidAt: 100, message: expect.stringContaining('manual reconciliation'),
+    }))
     expect(acknowledged).toBe(true)
   })
 
