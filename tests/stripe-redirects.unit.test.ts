@@ -116,6 +116,7 @@ function mockBillingAccountLookup(billingAccount = 'ee') {
 }
 
 afterEach(() => {
+  delete mockedEnv.STRIPE_SECRET_KEY_US
   delete mockedEnv.STRIPE_API_BASE_URL
   delete mockedEnv.STRIPE_PUBLISHABLE_KEY
   mockedEnv.ENV = 'local'
@@ -248,6 +249,24 @@ describe('stripe redirect URL allowlist', () => {
 
     expect(result.url).toBe('')
     expect(createSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['us', 'ee'])('cancels future trial starts in the %s account before deleting billing details', async (account) => {
+    mockBillingAccountLookup(account)
+    mockedEnv.STRIPE_SECRET_KEY_US = 'sk_test_us'
+    const cancel = vi.fn()
+    const stripe = {
+      subscriptionSchedules: { list: () => [
+        { id: 'future', status: 'not_started', metadata: { capgo_trial_plan: 'true' } },
+        { id: 'unrelated', status: 'not_started', metadata: {} },
+      ], cancel },
+      subscriptions: { list: () => [] },
+    }
+    vi.mocked(Stripe).mockImplementation(function () { return stripe } as any)
+    const { cancelSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await expect(cancelSubscription(createContext(), 'cus_delete')).resolves.toBe(true)
+    expect(vi.mocked(Stripe).mock.calls.at(-1)?.[0]).toBe(account === 'us' ? 'sk_test_us' : 'sk_test_123')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('future', { invoice_now: false, prorate: false }, expect.anything())
   })
 
   it('fails loudly when a US customer has no US Stripe key', async () => {

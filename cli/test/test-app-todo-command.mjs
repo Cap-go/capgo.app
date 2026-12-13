@@ -69,7 +69,7 @@ try {
   const partial = run(['--list', 'builder'], 'partial')
   assert.equal(partial.status, 0, partial.text)
   assert.match(partial.text, /Some live progress checks failed/)
-  const trialItem = '[ ] Pending: Add a payment method before Jan 1, 2099 so live updates keep reaching devices after the free trial (no charge before then): https://console.capgo.app/settings/organization/plans?trial_card=1'
+  const trialItem = '[ ] Pending: Review your renewal settings before Jan 1, 2099 so live updates keep reaching devices after the free trial (no charge before then): https://console.capgo.app/settings/organization/billing?trial_card=1'
   const agent = run(['--list', 'ota'], 'trial', 'todo', { CODEX_THREAD_ID: 'fixture-agent-thread', FORCE_COLOR: '1' })
   assert.equal(agent.status, 0, agent.text)
   assert.ok(agent.stdout.includes(`\nApp: ${appId} — Todo list v4 — OTA checklist\n`), agent.stdout)

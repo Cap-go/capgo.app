@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TableColumn } from './comp_def'
-import { useDebounceFn } from '@vueuse/core'
+import { useDebounceFn, useTimeoutFn } from '@vueuse/core'
 import {
   computed,
   nextTick,
@@ -234,8 +234,20 @@ function sortClick(key: number) {
   emit('update:columns', newColumns)
 }
 
+const tableWrites = new Map<string, { original: string[], written: string[] }>()
+let tablePath: string | undefined
+
+function sameValues(a: string[], b: string[]) {
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
+
 function updateUrlParams() {
-  const params = new URLSearchParams(window.location.search)
+  if (tablePath !== window.location.pathname) {
+    tableWrites.clear()
+    tablePath = window.location.pathname
+  }
+  const previous = new URLSearchParams(window.location.search)
+  const params = new URLSearchParams(previous)
   if (searchVal.value)
     params.set('search', searchVal.value)
   else params.delete('search')
@@ -254,12 +266,17 @@ function updateUrlParams() {
       params.set(`sort_${col.key}`, col.sortable)
     else params.delete(`sort_${col.key}`)
   })
+  for (const key of new Set([...previous.keys(), ...params.keys()])) {
+    const before = previous.getAll(key)
+    const written = params.getAll(key)
+    if (sameValues(before, written))
+      continue
+    const last = tableWrites.get(key)
+    const original = last && sameValues(before, last.written) ? last.original : before
+    tableWrites.set(key, { original, written })
+  }
   const paramsString = params.toString() ? `?${params.toString()}` : ''
-  window.history.replaceState(
-    {},
-    '',
-    `${window.location.pathname}${paramsString}`,
-  )
+  window.history.replaceState(window.history.state, '', `${window.location.pathname}${paramsString}${window.location.hash}`)
 }
 
 const isSelectAllEnabled = computed(() => {
@@ -306,31 +323,29 @@ function loadFromUrlParams() {
   }
 }
 
-// Cleanup on unmount
+// Only undo this table's own writes. A temporary table must not erase
+// query parameters supplied by the page or a subsequent navigation.
 onUnmounted(() => {
-  const params = new URLSearchParams(window.location.search)
-  // Remove our specific parameters
-  params.delete('search')
-  params.delete('page')
-  params.delete('filter')
-  props.columns.forEach((col) => {
-    params.delete(`sort_${col.key}`)
-  })
-  const paramsString = params.toString() ? `?${params.toString()}` : ''
-  window.history.replaceState(
-    {},
-    '',
-    `${window.location.pathname}${paramsString}`,
-  )
+  if (window.location.pathname !== tablePath)
+    return
+  const url = new URL(window.location.href)
+  for (const [key, { original, written }] of tableWrites) {
+    if (!sameValues(url.searchParams.getAll(key), written) || sameValues(original, written))
+      continue
+    url.searchParams.delete(key)
+    for (const value of original)
+      url.searchParams.append(key, value)
+  }
+  if (url.href !== window.location.href)
+    window.history.replaceState(window.history.state, '', url.href)
 })
 
 onMounted(() => {
   loadFromUrlParams()
 })
 
-const debouncedUpdateUrlParams = useDebounceFn(() => {
-  updateUrlParams()
-}, 1000)
+// Restart on changes and cancel on scope disposal so an old table cannot rewrite the next route.
+const { start: debouncedUpdateUrlParams } = useTimeoutFn(updateUrlParams, 1000, { immediate: false })
 
 const debouncedSearch = useDebounceFn(() => {
   emit('update:search', searchVal.value)

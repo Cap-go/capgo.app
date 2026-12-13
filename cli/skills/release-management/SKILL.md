@@ -99,6 +99,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
 ### `bundle compatibility [appId]`
 
 - Example: `npx @capgo/cli@latest bundle compatibility com.example.app --channel production`
+- A plugin version change is compatible when its native code is identical. See `build needed` in the `native-builds` skill for the exact rule; `bundle releaseType` and the upload checks use it too.
 - Use to check whether a bundle is safe for a given channel.
 - Key options:
   - `-c, --channel <channel>`

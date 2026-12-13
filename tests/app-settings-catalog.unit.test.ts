@@ -196,4 +196,47 @@ describe('app settings catalog invalidation', () => {
     expect(invokeCapgoApi).toHaveBeenCalledWith(expect.stringMatching(/^private\/simulator\/\?app_id=/), expect.objectContaining({ method: 'GET' }))
     expect(vi.mocked(invokeCapgoApi).mock.invocationCallOrder[0]).toBeLessThan(mocks.rpc.mock.invocationCallOrder[0]!)
   })
+
+  it('imports an inline store icon data URL without calling fetch', async () => {
+    vi.mocked(createSignedImageUrl).mockResolvedValueOnce('https://signed.example.com/icon.png')
+    mocks.upload.mockResolvedValue({ error: null })
+    const eq = vi.fn().mockResolvedValue({ error: null })
+    mocks.update.mockReturnValue({ eq })
+    const { settings } = await mountSettings()
+    assert('appRef' in settings && 'importIconFromStore' in settings && typeof settings.importIconFromStore === 'function')
+    settings.appRef = {
+      app_id: 'com.example.deleting',
+      name: 'Example',
+      icon_url: null,
+      ios_store_url: 'https://apps.apple.com/us/app/example/id123456789',
+      android_store_url: null,
+      owner_org: { id: 'org-example', name: 'Example Org' },
+    }
+    await nextTick()
+    await vi.waitFor(() => expect('canUpdateSettings' in settings && settings.canUpdateSettings).toBe(true))
+
+    const fetchMock = vi.fn(() => {
+      throw new Error('CSP blocked fetch(data:...)')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(invokeCapgoApi).mockResolvedValueOnce({
+      data: {
+        icon_data_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        icon_url: 'https://is1-ssl.mzstatic.com/image/thumb/example/icon.png',
+      },
+      error: null,
+    })
+
+    await settings.importIconFromStore()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mocks.upload).toHaveBeenCalledWith(
+      'org/org-example/com.example.deleting/icon',
+      expect.any(Blob),
+      expect.objectContaining({ contentType: 'image/png', upsert: true }),
+    )
+    expect(mocks.update).toHaveBeenCalledWith({ icon_url: 'org/org-example/com.example.deleting/icon' })
+    expect(eq).toHaveBeenCalledWith('app_id', 'com.example.deleting')
+    expect(settings.appRef).toMatchObject({ icon_url: 'https://signed.example.com/icon.png' })
+  })
 })

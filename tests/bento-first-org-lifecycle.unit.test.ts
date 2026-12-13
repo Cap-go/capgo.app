@@ -57,7 +57,7 @@ vi.mock('../supabase/functions/_backend/utils/ab_tests.ts', () => ({
   syncNewUserABTests: syncNewUserABTestsMock,
 }))
 
-const bentoState = vi.hoisted(() => ({ configured: true, plansLookups: 0 }))
+const bentoState = vi.hoisted(() => ({ configured: true, plansLookups: 0, activated: false }))
 
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: () => bentoState.configured,
@@ -82,6 +82,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
     const client = getPgClientMock(...(args as []))
     const query = client.query
     client.query = vi.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('trial_activation_receipts'))
+        return { rows: bentoState.activated ? [{}] : [] }
       if (sql === 'SELECT name FROM public.plans') {
         bentoState.plansLookups++
         return { rows: [{ name: 'Solo' }, { name: 'Team' }] }
@@ -113,6 +115,7 @@ beforeEach(() => {
   vi.stubGlobal('EdgeRuntime', undefined)
   bentoState.configured = true
   bentoState.plansLookups = 0
+  bentoState.activated = false
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -287,6 +290,15 @@ describe('first-organization lifecycle on user registration', () => {
         user_id: USER_ID,
       }, 'user:registered_from_mobile'])
     }
+  })
+
+  it('preserves activated card trial tags on delayed user creation', async () => {
+    bentoState.activated = true
+    mockRegistrationMetadata({}, { offer: 'trial_card' })
+    expect((await postUser()).status).toBe(200)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(expect.anything(), {
+      email: 'new.user@example.com', segments: ['offer=direct'], deleteSegments: [],
+    })
   })
 
   it('tags direct-offer signups offer=direct in Bento and removes trial tags', async () => {

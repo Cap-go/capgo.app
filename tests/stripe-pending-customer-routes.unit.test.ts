@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
+  scheduleAffonsoSignup: vi.fn(),
+  startTrialPlanNow: vi.fn(),
   closeClient: vi.fn(),
   ensureOrgStripeCustomerId: vi.fn(),
   getBillingAccountForCustomer: vi.fn(),
+  getCheckoutPlanPrice: vi.fn(),
   getCustomerBilling: vi.fn(),
   getInAppBillingContext: vi.fn(),
   getPgClient: vi.fn(),
@@ -69,7 +72,13 @@ vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({
   listInvoices: mocks.listInvoices,
 }))
 
+vi.mock('../supabase/functions/_backend/utils/affonso.ts', () => ({ scheduleAffonsoSignup: mocks.scheduleAffonsoSignup }))
+
 vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
+  parseTrialPlanInterval: vi.fn(),
+  startTrialPlanNow: mocks.startTrialPlanNow,
+  hasActiveCardTrial: vi.fn(() => false),
+  isOrgRequiringCardForTrial: vi.fn(async () => true),
   getTrialPlanSummary: mocks.getTrialPlanSummary,
 }))
 
@@ -89,6 +98,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
   return {
     ...actual,
+    getCheckoutPlanPrice: mocks.getCheckoutPlanPrice,
     getStripe: mocks.getStripe,
     updateCustomerEmail: mocks.updateCustomerEmail,
   }
@@ -146,6 +156,86 @@ describe('pending_ customer_id handling across private billing routes', () => {
     mocks.getBillingAccountForCustomer.mockResolvedValue('ee')
     mocks.isStripeConfiguredForAccount.mockReturnValue(true)
     mocks.queryJson.mockResolvedValue([])
+  })
+
+  it.each(['null', '{}', '{"orgId":42}'])('rejects invalid eligibility input %s before billing lookup', async (body) => {
+    const response = await stripeBillingApp.request('http://localhost/trial-eligibility', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+    })
+    expect(await response.json()).toMatchObject({ error: 'invalid_body' })
+    expect(mocks.queryJsonOne).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed trial currency before starting provider lookups', async () => {
+    const response = await stripeBillingApp.request('http://localhost/trial-plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID, currency: 'invalid' }),
+    })
+    expect(await response.json()).toMatchObject({ error: 'invalid_currency' })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.getSavedCards).not.toHaveBeenCalled()
+    expect(mocks.getTrialPlanSummary).not.toHaveBeenCalled()
+  })
+
+  it.each(['start-with-card', 'start-now'])('validates %s quotes before provisioning or attribution', async (action) => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+    const request = (currency: string, amount: number) => stripeBillingApp.request(`http://localhost/trial-plan/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID, currency, amount, affonsoReferral: 'example' }),
+    })
+    expect(await (await request('invalid', 1000)).json()).toMatchObject({ error: 'invalid_currency' })
+    expect(await (await request('usd', -1)).json()).toMatchObject({ error: 'invalid_trial_price' })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.getInAppBillingContext).not.toHaveBeenCalled()
+    expect(mocks.scheduleAffonsoSignup).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 42, '   '])('rejects an invalid card trial product %j before provisioning', async (productId) => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+    const response = await stripeBillingApp.request('http://localhost/trial-plan/start-with-card', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID, currency: 'usd', amount: 1000, productId, affonsoReferral: 'example' }),
+    })
+    expect(await response.json()).toMatchObject({ error: 'invalid_trial_plan' })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.scheduleAffonsoSignup).not.toHaveBeenCalled()
+  })
+
+  it('preserves the legacy start-now request without a quote', async () => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+    mocks.startTrialPlanNow.mockResolvedValue({ status: 'ok' })
+    const response = await stripeBillingApp.request('http://localhost/trial-plan/start-now', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID }),
+    })
+    expect(response.status).toBe(200)
+    expect(mocks.startTrialPlanNow).toHaveBeenCalledOnce()
+    expect(mocks.startTrialPlanNow.mock.calls[0]![6]).toBeUndefined()
+  })
+
+  it('lets billing readers check eligibility without exposing cards or authorizing activation', async () => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: 'cus_finalized_123' })
+    mocks.checkPermission.mockImplementation(async (_, permission) => permission === 'org.read_billing')
+    const request = (path: string) => stripeBillingApp.request(`http://localhost/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID }),
+    })
+    const eligibility = await request('trial-eligibility')
+    expect(eligibility.status).toBe(200)
+    expect(await eligibility.json()).toEqual({ requiresCardForTrial: true })
+    mocks.queryJsonOne.mockResolvedValueOnce({ customer_id: PENDING_CUSTOMER_ID })
+    expect(await (await request('trial-eligibility')).json()).toEqual({ requiresCardForTrial: true })
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.getInAppBillingContext).not.toHaveBeenCalled()
+    expect(mocks.getSavedCards).not.toHaveBeenCalled()
+    expect(await (await request('trial-plan/start-with-card')).json()).toMatchObject({ error: 'not_authorized' })
+    mocks.checkPermission.mockResolvedValue(false)
+    expect(await (await request('trial-eligibility')).json()).toMatchObject({ error: 'not_authorized' })
   })
 
   it('finalizes a pending customer id in /private/stripe_billing/overview before building billing context', async () => {
@@ -220,6 +310,27 @@ describe('pending_ customer_id handling across private billing routes', () => {
     expect(response.status).toBe(401)
     expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
     expect(mocks.updateCustomerEmail).not.toHaveBeenCalled()
+  })
+
+  it('does not cache an empty public catalog as a successful lookup', async () => {
+    const response = await planPricesApp.request('http://localhost/public')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ complete: false, currencies: [], prices: {} })
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+  })
+
+  it('keeps an amountless interval retryable and caches a complete catalog', async () => {
+    mocks.queryJson.mockResolvedValue([{ stripe_id: 'prod_example' }])
+    mocks.getCheckoutPlanPrice.mockResolvedValue({ currency: 'usd', unit_amount: 1400 })
+      .mockResolvedValueOnce({ currency: 'usd', unit_amount: null })
+    const partial = await planPricesApp.request('http://localhost/public')
+    expect(await partial.json()).toMatchObject({ complete: false, prices: { prod_example: { month: {}, year: { usd: 1400 } } } })
+    expect(partial.headers.get('Cache-Control')).toBe('no-store')
+
+    mocks.queryJson.mockResolvedValue([{ stripe_id: 'prod_complete' }])
+    const full = await planPricesApp.request('http://localhost/public')
+    expect(await full.json()).toMatchObject({ complete: true, currencies: ['usd'] })
+    expect(full.headers.get('Cache-Control')).toBe('private, max-age=300')
   })
 
   it('skips Stripe customer retrieval in GET /private/plan_prices when customer_id is pending_', async () => {
