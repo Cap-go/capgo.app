@@ -1,7 +1,7 @@
 import type { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 
 /** Bump when the hashed content changes: fingerprints of two formats never match. */
 const FORMAT = 'v1'
@@ -25,8 +25,11 @@ const WEB_FOLDER_REGEX = /\b(?:dist|src)\b/
 const NESTED_WEB_FOLDER_REGEX = /\bdist\b|\.\.\/src\b|\bsrc\b(?!\/(?:main|debug|release|test|androidTest)\b)/
 /** Any mention of the ignored docs, or of the whole package folder. */
 const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\*)?["'`]|["'`]\.\.?\/?["'`]/i
-/** A path with a parent folder in it, not a Swift range such as `"1.0.0"..<"2.0.0"`. */
-const PATH_REGEX = /[\w.$@{}()/-]*\.\.(?![.<])[\w.$@{}()/-]*/g
+/**
+ * A path with a parent folder in it, not a Swift range such as `"1.0.0"..<"2.0.0"`.
+ * The lookbehind keeps it linear on long lines without spaces.
+ */
+const PATH_REGEX = /(?<![\w.$@{}()/-])[\w.$@{}()/-]*\.\.(?![.<])[\w.$@{}()/-]*/g
 /** Capacitor itself, and the scripts its official plugins are published with: never code of the plugin. */
 const ALLOWED_PARENT_PATH_REGEX = /^(?:\.\.\/)+(?:node_modules\/@capacitor\/[\w/-]+|scripts\/android\/publish-(?:root|module)\.gradle)$/
 /** The same without writing a path. */
@@ -38,7 +41,7 @@ const COMMAND_REGEX = /\b(?:node|npm|npx|yarn|pnpm|bunx?|exec|Exec|JavaExec|exec
 /** A podspec pattern that starts with a wildcard can match ignored files at the root. */
 const PODSPEC_ROOT_PATTERN_REGEX = /["'](?:\.\/)*[^"'/\n]*[*?][^"'\n]*["']|%w[[({](?:[^\])}]*\s)?[^\s\])}/]*[*?]/
 /** Podspec fields that describe the pod without changing what it contains. */
-const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=[^;\n]*$/gm
+const PODSPEC_METADATA_REGEX = /^[ \t]*\w+\.(?:version|source|swift_versions?)\s*=[^;\n]*(?:;|$)/gm
 
 /** True when both packages contain the same native code, whatever their versions are. */
 export function hasSameNativeCode(local: string | undefined, remote: string | undefined): boolean {
@@ -66,7 +69,7 @@ function hasCapacitorHook(scripts: unknown): boolean {
 /** Native code at the root or in a web folder cannot be told apart from web code. */
 function hasNativeFolders(capacitor: unknown): boolean {
   const platforms = (capacitor ?? {}) as Record<string, { src?: unknown } | undefined>
-  return ['ios', 'android'].every(platform => /^(?:\.\/)?(?!(?:dist|src)(?:\/|$))\w/.test(String(platforms[platform]?.src ?? platform)))
+  return ['ios', 'android'].every(platform => /^(?!(?:dist|src)(?:\/|$))\w/.test(posix.normalize(String(platforms[platform]?.src ?? platform))))
 }
 
 /** True when a path in a build file goes above the package, where files are not hashed. */

@@ -85,9 +85,13 @@ try {
   ])
     assert.notEqual(fingerprint({ files }), fingerprint({ files, packageJson: { version: '1.1.0' } }))
 
+  // It does not when it only describes the pod.
+  const describedPod = { 'Plugin.podspec': 's.version = package[\'version\'];\ns.dependency \'SDK\'' }
+  assert.equal(fingerprint({ files: describedPod }), fingerprint({ files: describedPod, packageJson: { version: '1.1.0' } }))
+
   // No fingerprint when native and web files cannot be told apart.
   assert.equal(fingerprint({ files: { 'plugin.xml': '<plugin />' } }), undefined)
-  for (const src of ['src/ios', './dist', '.', './', '../shared'])
+  for (const src of ['src/ios', './dist', '.', './', '../shared', 'ios/../dist', 'ios/..'])
     assert.equal(fingerprint({ packageJson: { capacitor: { ios: { src } } } }), undefined, src)
   assert.equal(fingerprint({ packageJson: { scripts: { 'capacitor:sync:after': 'node dist/patch.js' } } }), undefined)
   for (const [file, content] of [
@@ -139,6 +143,12 @@ try {
   assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'apply from: file("../../scripts/android/publish-root.gradle")\nsrcDir "../ios/Fixtures"' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'Package.swift': '.package(url: "https://example.com/sdk.git", "2.2.3"..<"2.3.0")' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'android/gradle.properties': '# Android operating system, packaged with your app' } }), undefined)
+
+  // A data file without spaces must not slow the CLI down.
+  const start = performance.now()
+  assert.notEqual(fingerprint({ files: { 'ios/Resources/data.txt': 'a'.repeat(5 * 1024 * 1024) } }), undefined)
+  assert.equal(fingerprint({ files: { 'ios/Resources/data.txt': `${'a/'.repeat(1024 * 1024)}../../../x` } }), undefined)
+  assert.ok(performance.now() - start < 5000, 'fingerprint is too slow on a long line')
 
   // Read in chunks: a change past the first one counts.
   const large = Buffer.alloc(3 * 1024 * 1024)
