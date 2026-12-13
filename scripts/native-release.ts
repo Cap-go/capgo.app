@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import process from 'node:process'
-import { getBuildNeeded } from '../cli/src/build/needed'
 import { fetchChannelCompatibilityContext } from '../cli/src/api/channels'
-import { findSavedKey, isCompatible } from '../cli/src/utils'
+import { checkCompatibilityCloud, findSavedKey, getAppId, getConfig, isCompatible } from '../cli/src/utils'
 
 type ReleaseAs = 'patch' | 'minor' | 'major'
 
@@ -85,10 +84,15 @@ export function isNewCapacitorMajor(packageJson: string, readLivePackageJson: ()
 
 async function resolveNativeState(channel: string, packageJson: string) {
   const apikey = findSavedKey(true)
-  const { resolvedAppId, finalCompatibility } = await getBuildNeeded(undefined, { apikey, channel })
-  const live = await fetchChannelCompatibilityContext({ apikey }, resolvedAppId, channel)
+  const appId = getAppId(undefined, (await getConfig(true)).config)
+  if (!apikey || !appId)
+    throw new Error('Missing API key or app id')
+  const live = await fetchChannelCompatibilityContext({ apikey }, appId, channel)
   if (!live)
     throw new Error(`Cannot read channel ${channel}`)
+  // Same check as `build needed`, on the bundle whose minimum is inherited: the
+  // channel can move between two reads.
+  const { finalCompatibility } = await checkCompatibilityCloud(apikey, appId, channel, undefined, undefined, {}, live.version?.native_packages ?? [])
 
   const changes = finalCompatibility.filter(entry => !isCompatible(entry)).map(entry => entry.name)
   const liveVersion = live.version?.name

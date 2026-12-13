@@ -80,13 +80,15 @@ try {
   for (const files of [
     { 'Plugin.podspec': 's.dependency \'SDK\', package[\'version\']' },
     { 'Plugin.podspec': 's.version = package[\'version\']\ns.pod_target_xcconfig = { \'DEF\' => package[\'version\'] }' },
+    { 'Plugin.podspec': 's.version = package[\'version\']; s.dependency \'SDK\', package[\'version\']' },
     { 'android/build.gradle': 'def v = new JsonSlurper().parse(file("../package.json")).version' },
   ])
     assert.notEqual(fingerprint({ files }), fingerprint({ files, packageJson: { version: '1.1.0' } }))
 
   // No fingerprint when native and web files cannot be told apart.
   assert.equal(fingerprint({ files: { 'plugin.xml': '<plugin />' } }), undefined)
-  assert.equal(fingerprint({ packageJson: { capacitor: { ios: { src: 'src/ios' } } } }), undefined)
+  for (const src of ['src/ios', './dist', '.', './', '../shared'])
+    assert.equal(fingerprint({ packageJson: { capacitor: { ios: { src } } } }), undefined, src)
   assert.equal(fingerprint({ packageJson: { scripts: { 'capacitor:sync:after': 'node dist/patch.js' } } }), undefined)
   for (const [file, content] of [
     ['Plugin.podspec', 's.resources = [\'dist/config.json\']'],
@@ -118,6 +120,7 @@ try {
     ['android/build.gradle', 'assets.srcDirs = ["../dist"]'],
     ['android/build.gradle', 'assets.srcDirs = ["../src/main"]'],
     ['android/build.gradle', 'new File(projectDir.parentFile, "dist")'],
+    ['android/build.gradle', 'sourceSets.main.java.srcDirs += "../../shared"'],
     ['android/Android.mk', 'LOCAL_SRC_FILES := ../dist/a.c'],
     ['ios/Plugin.xcodeproj/project.pbxproj', 'path = ../dist/a.json;'],
   ])
@@ -127,6 +130,7 @@ try {
   assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'implementation fileTree(dir: "libs", include: ["*.jar"])' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'Plugin.podspec': 's.source = { :tag => package[\'name\'] + \'@\' + package[\'version\'] }\ns.source_files = \'ios/Sources/**/*.{swift,h}\'' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'android/settings.gradle': 'new File("../node_modules/@capacitor/android/capacitor")' } }), undefined)
+  assert.notEqual(fingerprint({ files: { 'android/build.gradle': 'apply from: file("../../scripts/android/publish-root.gradle")\nsrcDir "../ios/Fixtures"' } }), undefined)
   assert.notEqual(fingerprint({ files: { 'android/gradle.properties': '# Android operating system, packaged with your app' } }), undefined)
 
   // Read in chunks: a change past the first one counts.

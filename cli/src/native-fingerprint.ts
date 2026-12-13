@@ -25,14 +25,16 @@ const WEB_FOLDER_REGEX = /\b(?:dist|src)\b/
 const NESTED_WEB_FOLDER_REGEX = /\bdist\b|\.\.\/src\b|\bsrc\b(?!\/(?:main|debug|release|test|androidTest)\b)/
 /** Any mention of the ignored docs, or of the whole package folder. */
 const IGNORED_DOC_REGEX = /\b(?:readme|changelog|md)\b|["'`](?:\.\/)?\*\*?(?:\/\*)?["'`]|["'`]\.\.?\/?["'`]/i
-/** Native code taken from another package. Capacitor is a dependency of the app itself. */
+/** Paths that go up, except to Capacitor itself and to the script its official plugins are published with. */
+const PARENT_PATH_REGEX = /(?:\.\.\/)+(?!\.\.\/|node_modules\/@capacitor\/|scripts\/android\/publish-)/g
+/** Native code taken from another package. */
 const OTHER_PACKAGE_REGEX = /\bnode_modules\b(?!\/@capacitor\/)/
 /** A build that runs a command or a script can generate native code from any file. */
 const COMMAND_REGEX = /\b(?:node|npm|npx|yarn|pnpm|bunx?|exec|Exec|JavaExec|executable|commandLine|ProcessBuilder|script_phases?|prepare_command|shellScript|execute_process|add_custom_(?:command|target)|popen|Open3)\b|\bsystem\s*[("']|%x\W|\$\(shell\b|\.execute\(|\.plugin\(|`[^`\n]+`/
 /** A podspec pattern that starts with a wildcard can match ignored files at the root. */
 const PODSPEC_ROOT_PATTERN_REGEX = /["'](?:\.\/)*[^"'/\n]*[*?][^"'\n]*["']|%w[[({](?:[^\])}]*\s)?[^\s\])}/]*[*?]/
 /** Podspec fields that describe the pod without changing what it contains. */
-const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=.*$/gm
+const PODSPEC_METADATA_REGEX = /^\s*\w+\.(?:version|source|swift_versions?)\s*=[^;\n]*$/gm
 
 /** True when both packages contain the same native code, whatever their versions are. */
 export function hasSameNativeCode(local: string | undefined, remote: string | undefined): boolean {
@@ -57,15 +59,21 @@ function hasCapacitorHook(scripts: unknown): boolean {
   return Object.keys(scripts ?? {}).some(name => name.startsWith('capacitor:'))
 }
 
-/** Native code kept in a web folder cannot be told apart from web code. */
-function hasNativeCodeInWebFolder(capacitor: unknown): boolean {
+/** Native code at the root or in a web folder cannot be told apart from web code. */
+function hasNativeFolders(capacitor: unknown): boolean {
   const platforms = (capacitor ?? {}) as Record<string, { src?: unknown } | undefined>
-  return ['ios', 'android'].some(platform => /^(?:\.\/)?(?:dist|src)(?:\/|$)/.test(String(platforms[platform]?.src ?? '')))
+  return ['ios', 'android'].every(platform => /^(?:\.\/)?(?!(?:dist|src)(?:\/|$))\w/.test(String(platforms[platform]?.src ?? platform)))
+}
+
+function leavesPackage(relativePath: string, content: string): boolean {
+  const depth = relativePath.split('/').length - 1
+  return (content.match(PARENT_PATH_REGEX) ?? []).some(path => path.length / '../'.length > depth)
 }
 
 function canUseIgnoredFiles(relativePath: string, content: string): boolean {
   return (relativePath.includes('/') ? NESTED_WEB_FOLDER_REGEX : WEB_FOLDER_REGEX).test(content)
     || IGNORED_DOC_REGEX.test(content)
+    || leavesPackage(relativePath, content)
     || OTHER_PACKAGE_REGEX.test(content)
     || COMMAND_REGEX.test(content)
     || (/\.podspec(?:\.json)?$/.test(relativePath) && PODSPEC_ROOT_PATTERN_REGEX.test(content))
@@ -113,7 +121,7 @@ export function calculateNativeFingerprint(packageDir: string): string | undefin
   try {
     const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf-8')) as Record<string, unknown>
     // A hook runs any script of the package, and can patch the native project from it.
-    if (hasCapacitorHook(packageJson.scripts) || hasNativeCodeInWebFolder(packageJson.capacitor))
+    if (hasCapacitorHook(packageJson.scripts) || !hasNativeFolders(packageJson.capacitor))
       return undefined
 
     const files = listFiles(packageDir)
