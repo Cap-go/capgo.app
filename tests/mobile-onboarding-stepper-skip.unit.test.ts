@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, shallowReactive } from 'vue'
+import DropdownProfile from '../src/components/dashboard/DropdownProfile.vue'
 import OnboardingSetupModeChoice from '../src/components/dashboard/OnboardingSetupModeChoice.vue'
 import AiOnboardingPage from '../src/pages/onboarding/ai.vue'
 
@@ -69,9 +70,20 @@ vi.mock('~/services/apikeys', () => ({
 }))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({ from: mocks.from }),
+  isSpoofed: () => false,
+  getLocalConfig: () => ({ apiHost: 'https://api.capgo.test' }),
 }))
 vi.mock('~/composables/useSetupMethodPreference', () => ({
   useSetupMethodPreference: () => ({ manualFirst: { value: false }, rememberSetupMethod: vi.fn() }),
+}))
+vi.mock('~/composables/useAppNavigation', () => ({
+  useAppNavigation: () => ({
+    canSpoofUsers: { value: false },
+    spoofed: { value: false },
+    spoofLoading: { value: false },
+    showLogAsDialog: vi.fn(),
+    leaveSpoofSession: vi.fn(),
+  }),
 }))
 
 let mountedApp: ReturnType<typeof createApp> | undefined
@@ -180,5 +192,22 @@ describe('mobile onboarding stepper omits skipped About you step on setup-mode a
     const desktopSteps = [...desktopContainer.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')].map(el => el.textContent ?? '')
     expect(desktopSteps).toHaveLength(4)
     expect(desktopSteps[0]).toContain('unified-onboarding-step-about-you')
+  })
+
+  it('shows email once with an email-derived avatar initial in DropdownProfile when names are empty', async () => {
+    mainState.user = {
+      id: 'user-nameless',
+      email: 'alex@example.com',
+      first_name: '',
+      last_name: '',
+      image_url: null,
+      onboarding: { profile_skipped_name_gate: true },
+    }
+    const container = await mountComponent(DropdownProfile)
+    const trigger = container.querySelector<HTMLButtonElement>('[data-test="sidebar-account"]')!
+    expect(trigger.getAttribute('aria-label')).toBe('alex@example.com')
+    expect(trigger.textContent?.match(/alex@example\.com/g)).toHaveLength(1)
+    expect(trigger.textContent).toContain('A')
+    expect(trigger.textContent).not.toContain('MD')
   })
 })

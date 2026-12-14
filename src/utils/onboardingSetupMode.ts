@@ -75,17 +75,80 @@ export function shouldRedirectToAiOnboarding(options: {
   return options.path !== AI_ONBOARDING_PATH && options.path !== '/app/new' && options.path !== '/more' && options.path !== '/apikeys' && !options.path.startsWith('/settings')
 }
 
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'proton.me',
+  'protonmail.com',
+  'privaterelay.appleid.com',
+  'qq.com',
+  '163.com',
+  '126.com',
+  'gmx.de',
+  'gmx.net',
+  'web.de',
+  'yandex.ru',
+  'yandex.com',
+  'fastmail.com',
+])
+
+const ROLE_EMAIL_LOCAL_PARTS = new Set([
+  'admin',
+  'app',
+  'billing',
+  'contact',
+  'demo',
+  'dev',
+  'hello',
+  'help',
+  'hey',
+  'hi',
+  'info',
+  'mail',
+  'noreply',
+  'office',
+  'postmaster',
+  'root',
+  'sales',
+  'support',
+  'team',
+  'test',
+  'user',
+  'webmaster',
+])
+
+function organizationNameFromWorkEmailDomain(email: string | null | undefined): string {
+  const normalized = email?.trim().toLowerCase() ?? ''
+  const atIndex = normalized.indexOf('@')
+  if (atIndex <= 0)
+    return ''
+  const domain = normalized.slice(atIndex + 1)
+  if (!domain || FREE_EMAIL_DOMAINS.has(domain))
+    return ''
+  const stem = domain.split('.')[0]?.replace(/[-_]+/g, ' ').trim() ?? ''
+  if (stem.length < 3)
+    return ''
+  return stem.replace(/\b\w/g, ch => ch.toUpperCase()).slice(0, 80)
+}
+
 function organizationNameSeedFromEmail(email: string | null | undefined): string {
   const local = email?.split('@')[0]?.trim()
   if (!local)
     return ''
-  const segment = local.split(/[._+-]/).find(part => part.trim().length > 0)?.trim()
-  if (!segment)
+  const segment = local.split(/[._+-]/).find(part => part.trim().length > 0)?.trim() ?? ''
+  if (!/^[a-z]{2,24}$/i.test(segment))
     return ''
-  const normalized = segment.replace(/[^a-z0-9]+/gi, ' ').trim().split(/\s+/)[0]
-  if (!normalized || normalized.length < 2)
+  const lower = segment.toLowerCase()
+  if (ROLE_EMAIL_LOCAL_PARTS.has(lower))
     return ''
-  return normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase()
+  return lower.charAt(0).toUpperCase() + lower.slice(1)
 }
 
 /** Default organization name, so AI setup needs no typing. Must be at least 3 characters. */
@@ -96,8 +159,15 @@ export function defaultAiOrganizationName(
   email?: string | null,
 ) {
   const name = firstName?.replace(/\s+/g, ' ').trim()
-    || organizationNameSeedFromEmail(email)
-  const candidate = name ? template(name) : fallback
+  if (name) {
+    const candidate = template(name)
+    return candidate.length >= 3 ? candidate : fallback
+  }
+  const workDomainName = organizationNameFromWorkEmailDomain(email)
+  if (workDomainName.length >= 3)
+    return workDomainName
+  const emailSeed = organizationNameSeedFromEmail(email)
+  const candidate = emailSeed ? template(emailSeed) : fallback
   return candidate.length >= 3 ? candidate : fallback
 }
 

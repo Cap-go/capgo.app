@@ -59,14 +59,16 @@ export function applyProfileSkippedNameGateOnboarding(onboarding: Json | undefin
 export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null | undefined): boolean {
   if (hasFastFirstAppOnboardingTreatment(user))
     return true
-  if (hasSkippedInitialOnboardingNameGate(user?.onboarding))
-    return true
   const onboarding = user?.onboarding
   return Boolean(onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) && onboarding.profile_fast_mode === true)
 }
 
-export function allowsBlankOnboardingFirstName(user: OnboardingProfileUser | null | undefined): boolean {
+export function allowsBlankAccountFirstName(user: OnboardingProfileUser | null | undefined): boolean {
   return hasSkippedInitialOnboardingNameGate(user?.onboarding) && !user?.first_name?.trim()
+}
+
+export function allowsBlankAccountLastName(user: OnboardingProfileUser | null | undefined): boolean {
+  return (allowsBlankOnboardingLastName(user) || hasSkippedInitialOnboardingNameGate(user?.onboarding)) && !user?.last_name?.trim()
 }
 
 export function hasCompletedInitialOnboardingProfile(onboarding: Json | undefined): boolean {
@@ -86,12 +88,6 @@ export function showsInitialNameStep(
 export function filterInitialProfileProgressSteps(onboarding: unknown, isPhone: boolean) {
   const includeName = showsInitialNameStep(onboarding as Json | undefined, { isPhone })
   return initialProfileOnboardingProgressSteps(onboarding).filter(step => includeName || step.id !== 'name')
-}
-
-export function filterInitialProfileAnalyticsSteps(onboarding: unknown, isPhone: boolean, showWelcome = false) {
-  const includeName = showsInitialNameStep(onboarding as Json | undefined, { isPhone })
-  const steps = initialProfileOnboardingSteps(onboarding, showWelcome)
-  return includeName ? steps : steps.filter(step => step !== 'name')
 }
 
 export function needsInitialOnboardingName(

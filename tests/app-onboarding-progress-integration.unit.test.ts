@@ -1421,6 +1421,10 @@ describe('app onboarding progress analytics integration', () => {
         step_index: 1,
         onboarding_version: 6,
       }))
+      // Persists profile_skipped_name_gate so account settings allow blank names until filled.
+      await vi.waitFor(() => expect(writerMocks.replaceUserOnboardingIfUnchanged.mock.calls.some(
+        call => call[2] && typeof call[2] === 'object' && (call[2] as Record<string, unknown>).profile_skipped_name_gate === true,
+      )).toBe(true))
     }
     finally {
       phoneApp.unmount()

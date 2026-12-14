@@ -48,6 +48,8 @@ const acronym = computed(() => {
     res = main.user?.first_name[0]
   else if (main.user?.last_name)
     res = main.user?.last_name[0]
+  else if (main.user?.email?.trim())
+    res = main.user.email.trim()[0]
   return res.toUpperCase()
 })
 
@@ -184,7 +186,7 @@ async function logOut() {
         <span class="block font-medium truncate">
           {{ displayName }}
         </span>
-        <span class="block text-sm text-gray-400 truncate">
+        <span v-if="main.user?.email && main.user.email !== displayName" class="block text-sm text-gray-400 truncate">
           {{ main.user?.email }}
         </span>
       </span>
