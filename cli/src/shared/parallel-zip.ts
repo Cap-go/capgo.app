@@ -81,11 +81,11 @@ function toDosDateTime(date: Date): number {
   return ((dosDate << 16) | dosTime) >>> 0
 }
 
-function writeUInt64LE(buf: ReturnType<typeof Buffer.allocUnsafe>, value: number, offset: number): void {
+function writeUInt64LE(view: DataView, value: number, offset: number): void {
   const lo = value >>> 0
   const hi = Math.floor(value / 0x100000000) >>> 0
-  buf.writeUInt32LE(lo, offset)
-  buf.writeUInt32LE(hi, offset + 4)
+  view.setUint32(offset, lo, true)
+  view.setUint32(offset + 4, hi, true)
 }
 
 function normalizeZipEntryName(rawName: string, isDirectory: boolean): string {
@@ -284,6 +284,7 @@ export async function buildZipBufferParallel(
     + EOCD_SIZE
 
   const out = Buffer.allocUnsafe(totalSize)
+  const outView = new DataView(out.buffer, out.byteOffset, out.byteLength)
   let pos = 0
 
   // Pass 2: write local file headers + compressed payloads.
@@ -313,8 +314,8 @@ export async function buildZipBufferParallel(
     if (needsZip64Size) {
       out.writeUInt16LE(ZIP64_EXTRA_HEADER_ID, pos)
       out.writeUInt16LE(16, pos + 2)
-      writeUInt64LE(out, item.uncompressedSize, pos + 4)
-      writeUInt64LE(out, item.compressedSize, pos + 12)
+      writeUInt64LE(outView, item.uncompressedSize, pos + 4)
+      writeUInt64LE(outView, item.compressedSize, pos + 12)
       pos += 20
     }
 
@@ -361,13 +362,13 @@ export async function buildZipBufferParallel(
       out.writeUInt16LE(centralExtraSize - 4, pos + 2)
       let extraPos = pos + 4
       if (needsZip64Size) {
-        writeUInt64LE(out, item.uncompressedSize, extraPos)
+        writeUInt64LE(outView, item.uncompressedSize, extraPos)
         extraPos += 8
-        writeUInt64LE(out, item.compressedSize, extraPos)
+        writeUInt64LE(outView, item.compressedSize, extraPos)
         extraPos += 8
       }
       if (needsZip64Offset) {
-        writeUInt64LE(out, localOffset, extraPos)
+        writeUInt64LE(outView, localOffset, extraPos)
       }
       pos += centralExtraSize
     }
@@ -377,20 +378,20 @@ export async function buildZipBufferParallel(
   if (needsZip64Eocd) {
     const zip64EocdOffset = pos
     out.writeUInt32LE(ZIP64_EOCD_SIG, pos)
-    writeUInt64LE(out, ZIP64_EOCD_SIZE - 12, pos + 4)
+    writeUInt64LE(outView, ZIP64_EOCD_SIZE - 12, pos + 4)
     out.writeUInt16LE(ZIP_VERSION_ZIP64, pos + 12)
     out.writeUInt16LE(ZIP_VERSION_ZIP64, pos + 14)
     out.writeUInt32LE(0, pos + 16) // number of this disk
     out.writeUInt32LE(0, pos + 20) // disk where central directory starts
-    writeUInt64LE(out, entryCount, pos + 24)
-    writeUInt64LE(out, entryCount, pos + 32)
-    writeUInt64LE(out, centralDirSize, pos + 40)
-    writeUInt64LE(out, centralDirOffset, pos + 48)
+    writeUInt64LE(outView, entryCount, pos + 24)
+    writeUInt64LE(outView, entryCount, pos + 32)
+    writeUInt64LE(outView, centralDirSize, pos + 40)
+    writeUInt64LE(outView, centralDirOffset, pos + 48)
     pos += ZIP64_EOCD_SIZE
 
     out.writeUInt32LE(ZIP64_LOCATOR_SIG, pos)
     out.writeUInt32LE(0, pos + 4) // disk with start of zip64 EOCD
-    writeUInt64LE(out, zip64EocdOffset, pos + 8)
+    writeUInt64LE(outView, zip64EocdOffset, pos + 8)
     out.writeUInt32LE(1, pos + 16) // total number of disks
     pos += ZIP64_LOCATOR_SIZE
   }
