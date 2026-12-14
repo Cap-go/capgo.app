@@ -19,8 +19,10 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   log: vi.fn(),
   queueInvoiceEmail: vi.fn(),
+  purgeOrgPluginCaches: vi.fn(async () => true),
 }))
 
+vi.mock('../supabase/functions/_backend/utils/org_plugin_cache_purge.ts', () => ({ purgeOrgPluginCaches: mocks.purgeOrgPluginCaches }))
 vi.mock('../supabase/functions/_backend/utils/invoice_email.ts', () => ({ queueInvoiceEmail: mocks.queueInvoiceEmail }))
 
 vi.mock('hono/adapter', async importOriginal => ({
@@ -416,6 +418,18 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
     expect(mocks.fetch).toHaveBeenCalledTimes(3)
     expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).events[0].type).toBe('org:charge_succeeded')
+  })
+
+  it('purges the plugin caches of the org after a subscription charge succeeds', async () => {
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledTimes(1)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id)
+  })
+
+  it('does not purge the plugin caches after a credit purchase', async () => {
+    mocks.invoicePayments.mockResolvedValue({ data: [] })
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    expect(mocks.purgeOrgPluginCaches).not.toHaveBeenCalled()
   })
 
   it('still ignores failed credit purchases', async () => {

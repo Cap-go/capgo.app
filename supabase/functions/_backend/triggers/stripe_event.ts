@@ -20,6 +20,7 @@ import { middlewareStripeWebhook } from '../utils/hono_middleware_stripe.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { getOpenAIFirstPaymentAt, trackOpenAIFirstPayment } from '../utils/openai_ads_first_payment.ts'
 import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications.ts'
+import { purgeOrgPluginCaches } from '../utils/org_plugin_cache_purge.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { queryJson } from '../utils/pg_rls.ts'
@@ -2684,6 +2685,12 @@ async function handleChargeSucceededStripeEvent(
   // Canonical dunning exit. Do not also emit this from subscription.updated:
   // Stripe sends both, and a plan change is not proof of payment recovery.
   await emitDunningRecovery(c, org, stripeData.data.customer_id, invoiceCustomerEmail)
+  // The org just paid: do not wait for the stripe_info trigger to reach every cache.
+  await backgroundTask(c, Promise.all([
+    purgePlanCacheForOrg(c, org.id),
+    purgeOnPremCacheForOrg(c, org.id),
+    purgeOrgPluginCaches(c, org.id),
+  ]))
   return c.json(BRES)
 }
 

@@ -6,6 +6,7 @@ const {
   cloudlogMock,
   getDrizzleClientMock,
   getPgClientMock,
+  isOrgPlanStillValidMock,
   logPgErrorMock,
   trackBentoEventMock,
 } = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const {
   cloudlogMock: vi.fn(),
   getDrizzleClientMock: vi.fn(),
   getPgClientMock: vi.fn(),
+  isOrgPlanStillValidMock: vi.fn(),
   logPgErrorMock: vi.fn(),
   trackBentoEventMock: vi.fn(),
 }))
@@ -36,6 +38,11 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
     logPgError: logPgErrorMock,
   }
 })
+
+vi.mock('../supabase/functions/_backend/utils/notification_plan_check.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/notification_plan_check.ts')>(),
+  isOrgPlanStillValid: isOrgPlanStillValidMock,
+}))
 
 function createContext() {
   return {
@@ -228,6 +235,7 @@ describe.sequential('sendNotifOrg', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.resetModules()
+    isOrgPlanStillValidMock.mockResolvedValue(false)
   })
 
   it('deletes the first-send claim when Bento returns false', async () => {
@@ -235,7 +243,7 @@ describe.sequential('sendNotifOrg', () => {
     const readClient = createReadClient(null)
     const writeClient = createSendWriteClient()
     const pgClient = { id: 'pg-client' }
-    getPgClientMock.mockReturnValue(pgClient)
+    getPgClientMock.mockResolvedValue(pgClient)
     getDrizzleClientMock.mockReturnValue(writeClient.client)
     closeClientMock.mockResolvedValue(undefined)
 
@@ -253,6 +261,7 @@ describe.sequential('sendNotifOrg', () => {
     )
 
     expect(sent).toBe(false)
+    expect(isOrgPlanStillValidMock).toHaveBeenCalled()
     expect(writeClient.insertMock).toHaveBeenCalledTimes(1)
     expect(writeClient.deleteMock).toHaveBeenCalledTimes(1)
     expect(writeClient.deleteWhereMock).toHaveBeenCalledTimes(1)
@@ -266,7 +275,7 @@ describe.sequential('sendNotifOrg', () => {
     const readClient = createReadClient({ last_send_at: previousLastSendAt, total_send: 3 })
     const writeClient = createSendWriteClient()
     const pgClient = { id: 'pg-client' }
-    getPgClientMock.mockReturnValue(pgClient)
+    getPgClientMock.mockResolvedValue(pgClient)
     getDrizzleClientMock.mockReturnValue(writeClient.client)
     closeClientMock.mockResolvedValue(undefined)
 
@@ -284,6 +293,7 @@ describe.sequential('sendNotifOrg', () => {
     )
 
     expect(sent).toBe(false)
+    expect(isOrgPlanStillValidMock).toHaveBeenCalled()
     expect(writeClient.updateMock).toHaveBeenCalledTimes(2)
     expect(writeClient.updateSetMock).toHaveBeenNthCalledWith(2, {
       last_send_at: sql`${previousLastSendAt.toISOString()}::timestamptz`,

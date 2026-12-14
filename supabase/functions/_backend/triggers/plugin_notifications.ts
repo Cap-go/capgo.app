@@ -41,7 +41,7 @@ function isValidPluginNotificationItem(item: unknown): item is PluginNotificatio
   return false
 }
 
-export type PluginNotificationSettledReason = 'already_claimed' | 'no_recipients' | 'org_not_found'
+export type PluginNotificationSettledReason = 'already_claimed' | 'no_recipients' | 'org_not_found' | 'plan_valid'
 type PluginNotificationSendResult
   = | boolean
     | { lastSendAt: string, sent: true }
@@ -66,8 +66,13 @@ function getPluginNotificationItemResult(result: PluginNotificationSendResult): 
 }
 
 async function sendQueuedPluginNotification(c: Context, item: PluginNotificationQueueItem, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<PluginNotificationSendResult> {
-  if (item.type === 'org')
-    return await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
+  if (item.type === 'org') {
+    const result = await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
+    // The org paid after the notice was queued: nothing to retry, so drop it from the queue.
+    if (!result.sent && result.skipped === 'plan_valid')
+      return { settled: true, reason: 'plan_valid' }
+    return result
+  }
 
   const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, drizzleClient, item.audience)
   if (result === 'sent')

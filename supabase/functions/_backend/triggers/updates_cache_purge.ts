@@ -230,7 +230,7 @@ const PURGE_RPC_SQL = {
 } as const
 
 /** Records a pending app-scope purge and wakes the shared drain (service_role SQL). */
-export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' | 'plugin_state_snippet' | 'files' = 'app') {
+export async function enqueueUpdatesEdgeCachePurge(c: Context, appIds: string | string[], scope: 'app' | 'versions' | 'plugin_state' | 'plugin_state_snippet' | 'files' = 'app') {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pg = await getPgClient(c)
@@ -238,12 +238,12 @@ export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, sc
     // Writes a pending purge: a cached bare SELECT would silently drop it.
     await withPgTransaction(client, tx => tx.query(
       'SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)',
-      [[appId], scope],
+      [Array.isArray(appIds) ? appIds : [appIds], scope],
     ))
     return true
   }
   catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'enqueue updates cache purge failed', appId, error: serializeError(error) })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'enqueue updates cache purge failed', appIds, error: serializeError(error) })
     return false
   }
   finally {
