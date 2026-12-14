@@ -86,11 +86,12 @@ function testCli(name, fn) {
 }
 
 async function runCliTestQueue() {
-  // Inside CI's parallel CLI test pool, keep per-script subprocess fan-out modest
-  // so sibling tests on 4-vCPU runners do not hit 5s test timeouts from CPU starvation.
-  const concurrency = process.env.CI
-    ? 2
-    : Math.max(2, Math.min(8, availableParallelism() * 2))
+  // When invoked inside CI's parallel CLI suite runner, all runner cores are already
+  // saturated by sibling steps; stay serial to avoid oversubscribing 4-vCPU runners.
+  // Standalone invocations (local or targeted CI) fan out across available cores.
+  let concurrency = Math.max(2, Math.min(8, availableParallelism() * 2))
+  if (process.env.CI)
+    concurrency = process.env.CAPGO_TEST_SUITE_RUNNER === '1' ? 1 : 2
   let next = 0
   async function worker() {
     while (next < cliTestQueue.length) {

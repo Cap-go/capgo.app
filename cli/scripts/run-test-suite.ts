@@ -18,20 +18,10 @@ import process from 'node:process'
 // Steps that prepare shared state for later steps. They must finish before the pool starts.
 const SETUP_STEPS = new Set(['test:helper-dce', 'test:version-detection:setup'])
 
-// Multi-command wrapper scripts whose `&&`-chained parts are independent test files.
-// Expanding them lets the worker pool run them concurrently instead of serializing a
-// 50-second chain on one core while the rest of the pool sits idle.
+// Multi-command wrapper script whose `&&`-chained parts are independent test files.
+// Expanding the longest chain prevents a ~50s serial tail when scheduled late in the pool.
 const EXPANDABLE_CHAIN_STEPS = new Set([
   'test:app-todo',
-  'test:mcp-project-dir',
-  'test:init-monorepo-targeting',
-  'test:native-dependencies',
-  'test:android-onboarding-progress',
-  'test:mcp-analytics',
-  'test:auth-session',
-  'test:mcp',
-  'test:payload-split',
-  'test:onboarding-run-targets',
 ])
 
 // Heavy subprocess-spawning tests. Spread them apart in the queue instead of running
@@ -138,6 +128,7 @@ function runTask(task: PoolTask): Promise<StepResult> {
   return new Promise((resolve) => {
     const child = spawn(task.command, task.args, {
       cwd: join(import.meta.dir, '..'),
+      env: { ...process.env, CAPGO_TEST_SUITE_RUNNER: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const chunks: Buffer[] = []

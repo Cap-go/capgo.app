@@ -72,6 +72,9 @@ else {
 /**
  * See https://playwright.dev/docs/test-configuration.
  */
+const ciTraceMode = env.PLAYWRIGHT_TRACE === 'true' ? 'retain-on-failure' : 'off'
+const ciVideoMode = env.PLAYWRIGHT_VIDEO === 'true' ? 'retain-on-failure' : 'off'
+
 export default defineConfig({
   testDir: './playwright/e2e',
   /* Keep full-stack browser runs serial to avoid shared-DB/edge races; static fixture jobs opt in. */
@@ -92,8 +95,8 @@ export default defineConfig({
     // With retries: 0, 'retain-on-failure' still records full traces and WebM video
     // for every passing test before deleting them, burning heavy CPU on 4-vCPU CI runners.
     // Keep screenshots on failure (captured only on error) and opt into CI trace/video via env.
-    trace: isCi ? (env.PLAYWRIGHT_TRACE === 'true' ? 'retain-on-failure' : 'off') : 'on',
-    video: isCi ? (env.PLAYWRIGHT_VIDEO === 'true' ? 'retain-on-failure' : 'off') : 'on',
+    trace: isCi ? ciTraceMode : 'on',
+    video: isCi ? ciVideoMode : 'on',
     screenshot: isCi ? 'only-on-failure' : 'on',
     baseURL: 'http://localhost:5173/',
     viewport: { width: 1280, height: 720 },
