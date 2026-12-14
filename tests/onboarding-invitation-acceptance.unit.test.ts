@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { Json } from '../src/types/database.types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import InvitationPage from '../src/pages/onboarding/invitation.vue'
@@ -7,7 +8,7 @@ import { allowsBlankAccountFirstName, allowsBlankAccountLastName } from '../src/
 const mocks = vi.hoisted(() => ({
   userId: '550e8400-e29b-41d4-a716-446655440000',
   mainStore: {
-    user: { id: '550e8400-e29b-41d4-a716-446655440000', first_name: '', last_name: '', onboarding: {} as Record<string, unknown> },
+    user: { id: '550e8400-e29b-41d4-a716-446655440000', first_name: '', last_name: '', onboarding: {} as Json },
   },
   invitation: { gid: '550e8400-e29b-41d4-a716-446655440001', name: 'Example organization', is_invite: true },
   rpc: vi.fn(),
@@ -130,6 +131,42 @@ describe('pending organization invitation acceptance', () => {
     expect(allowsBlankAccountFirstName(mocks.mainStore.user)).toBe(true)
     expect(allowsBlankAccountLastName(mocks.mainStore.user)).toBe(true)
     expect(mocks.rpc).toHaveBeenCalledWith('accept_invitation_to_org', { org_id: mocks.invitation.gid })
+  })
+
+  it('awaits persisting profile_skipped_name_gate on accept if the mount write failed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    let resolveAcceptWrite!: (value: { status: 'persisted', onboarding: Json }) => void
+    mocks.replaceUserOnboardingWithRetry
+      .mockRejectedValueOnce(new Error('transient mount failure'))
+      .mockImplementationOnce((_id: string, current: unknown, build: (c: unknown) => Json) => new Promise((resolve) => {
+        resolveAcceptWrite = () => resolve({ status: 'persisted', onboarding: build(current) })
+      }))
+
+    const container = document.createElement('div')
+    app = createApp(InvitationPage)
+    app.mount(container)
+    await vi.waitFor(() => expect(container.querySelector('[data-test="pending-invite-join"]')).not.toBeNull())
+    await vi.waitFor(() => expect(mocks.replaceUserOnboardingWithRetry).toHaveBeenCalledTimes(1))
+
+    container.querySelector<HTMLButtonElement>('[data-test="pending-invite-join"]')!.click()
+    await vi.waitFor(() => expect(mocks.replaceUserOnboardingWithRetry).toHaveBeenCalledTimes(2))
+    expect(mocks.rpc).not.toHaveBeenCalled()
+
+    resolveAcceptWrite({ status: 'persisted', onboarding: { profile_skipped_name_gate: true } })
+    await vi.waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('accept_invitation_to_org', { org_id: mocks.invitation.gid }))
+    expect(allowsBlankAccountFirstName(mocks.mainStore.user)).toBe(true)
+    expect(allowsBlankAccountLastName(mocks.mainStore.user)).toBe(true)
   })
 
   it.each([
