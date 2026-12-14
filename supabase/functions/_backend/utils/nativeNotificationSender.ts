@@ -5,11 +5,24 @@ import type {
   NativeNotificationQueueMessage,
   NativeNotificationRegistryRow,
 } from './nativeNotifications.ts'
-import { buildNotificationRegistryLookupQuery, createNotificationDeliveryEventProofFromSecret, decryptProviderSecretWithSecretKey, getAllNotificationBuckets, getNotificationBucket, getNotificationEventIndex, getNotificationIndex } from './nativeNotifications.ts'
+import {
+  buildNotificationRegistryLookupQuery,
+  createNotificationDeliveryEventProofFromKey,
+  decryptProviderSecretWithKey,
+  getAllNotificationBuckets,
+  getNotificationBucket,
+  getNotificationEventIndex,
+  getNotificationIndex,
+  importNotificationAesKey,
+  importNotificationHmacKey,
+} from './nativeNotifications.ts'
 
 type NotificationEnv = Record<string, unknown>
 const MAX_NOTIFICATION_RETRY_ATTEMPTS = 3
 const DEFAULT_NOTIFICATION_SEND_BATCH_SIZE = 50
+// Matches Cloudflare Workers' 6 simultaneous outbound connection limit per invocation; configurable via NOTIFICATION_SEND_CONCURRENCY.
+export const NATIVE_NOTIFICATION_SEND_CONCURRENCY = 6
+const MAX_NOTIFICATION_SEND_CONCURRENCY = 32
 const DEFAULT_NOTIFICATION_RETRY_DELAY_SECONDS = 30
 const DEFAULT_NOTIFICATION_REGISTRY_DATASET = 'notification_registry'
 
@@ -27,8 +40,15 @@ interface SendOutcome {
 }
 
 interface SendCredentialCache {
+  aesDecryptKeys: Map<string, Promise<CryptoKey>>
+  hmacSignKeys: Map<string, Promise<CryptoKey>>
+  providerSecrets: Map<string, Promise<unknown>>
   fcmAccessTokens: Map<string, Promise<string>>
   apnsJwtTokens: Map<string, Promise<string>>
+}
+
+interface ConcurrencyLimiter {
+  run: <T>(task: () => Promise<T>) => Promise<T>
 }
 
 interface AnalyticsApiResponse {
@@ -49,6 +69,7 @@ interface ResolvedDevicePage {
 }
 
 const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
 function readEnv(env: NotificationEnv, name: string): string {
   const value = env[name]
@@ -71,6 +92,77 @@ function resolveSendBatchSize(env: NotificationEnv, message: NativeNotificationQ
     Math.max(1, Math.trunc(message.sendBatchSize ?? readEnvInt(env, 'NOTIFICATION_SEND_BATCH_SIZE', DEFAULT_NOTIFICATION_SEND_BATCH_SIZE, 500))),
     500,
   )
+}
+
+function resolveSendConcurrency(env: NotificationEnv): number {
+  return readEnvInt(env, 'NOTIFICATION_SEND_CONCURRENCY', NATIVE_NOTIFICATION_SEND_CONCURRENCY, MAX_NOTIFICATION_SEND_CONCURRENCY)
+}
+
+function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
+  const maxConcurrent = Math.max(1, Math.trunc(limit))
+  let active = 0
+  const waiting: Array<() => void> = []
+
+  return {
+    async run<T>(task: () => Promise<T>): Promise<T> {
+      if (active >= maxConcurrent) {
+        await new Promise<void>((resolve) => {
+          waiting.push(resolve)
+        })
+      }
+      active += 1
+      try {
+        return await task()
+      }
+      finally {
+        active -= 1
+        const next = waiting.shift()
+        if (next)
+          next()
+      }
+    },
+  }
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (!items.length)
+    return
+  const workerCount = Math.min(Math.max(1, Math.trunc(concurrency)), items.length)
+  let nextIndex = 0
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const currentIndex = nextIndex
+      if (currentIndex >= items.length)
+        return
+      nextIndex += 1
+      await worker(items[currentIndex]!, currentIndex)
+    }
+  }))
+}
+
+function getOrLoadCached<T>(
+  cache: Map<string, Promise<T>>,
+  key: string,
+  loader: () => Promise<T>,
+  evictOnError = false,
+): Promise<T> {
+  const existing = cache.get(key)
+  if (existing)
+    return existing
+  const created = loader()
+  const tracked = evictOnError
+    ? created.catch((error) => {
+      if (cache.get(key) === tracked)
+        cache.delete(key)
+      throw error
+    })
+    : created
+  cache.set(key, tracked)
+  return tracked
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -109,22 +201,26 @@ function jsonBase64Url(value: Record<string, unknown>): string {
   return toBase64Url(textEncoder.encode(JSON.stringify(value)))
 }
 
-async function aesKeyFromSecret(secret: string): Promise<CryptoKey> {
-  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(secret))
-  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['decrypt'])
+function getAesDecryptKey(secret: string, cache: SendCredentialCache): Promise<CryptoKey> {
+  return getOrLoadCached(cache.aesDecryptKeys, secret, () => importNotificationAesKey(secret, ['decrypt']))
 }
 
-async function decryptToken(env: NotificationEnv, encryptedToken: string): Promise<string> {
+function getHmacSignKey(env: NotificationEnv, cache: SendCredentialCache): Promise<CryptoKey> {
+  const secret = getNotificationHashSecret(env)
+  return getOrLoadCached(cache.hmacSignKeys, secret, () => importNotificationHmacKey(secret))
+}
+
+async function decryptToken(env: NotificationEnv, encryptedToken: string, cache: SendCredentialCache): Promise<string> {
   const secret = readEnv(env, 'NOTIFICATIONS_TOKEN_SECRET') || readEnv(env, 'API_SECRET')
   if (!secret)
     throw new Error('Missing notification token secret')
   const [version, ivValue, cipherValue] = encryptedToken.split(':')
   if (version !== 'v1' || !ivValue || !cipherValue)
     throw new Error('Invalid notification token ciphertext')
-  const key = await aesKeyFromSecret(secret)
+  const key = await getAesDecryptKey(secret, cache)
   try {
     const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(fromBase64Url(ivValue)) }, key, new Uint8Array(fromBase64Url(cipherValue)))
-    return new TextDecoder().decode(decrypted)
+    return textDecoder.decode(decrypted)
   }
   catch {
     throw new Error('Invalid notification token ciphertext')
@@ -153,24 +249,40 @@ function parseSecretValue(env: NotificationEnv, secretRef: string | null | undef
   }
 }
 
-async function resolveProviderSecretValue(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig): Promise<unknown> {
+function providerCredentialCacheKey(providerConfig: NativeNotificationProviderConfig): string {
+  return providerConfig.secretCiphertext
+    ? `ciphertext:${providerConfig.secretCiphertext}`
+    : `ref:${providerConfig.secretRef ?? ''}`
+}
+
+async function resolveProviderSecretValue(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, cache: SendCredentialCache): Promise<unknown> {
   if (providerConfig.secretCiphertext) {
     const secretKey = readEnv(env, 'NOTIFICATIONS_TOKEN_SECRET') || readEnv(env, 'API_SECRET')
     if (!secretKey)
       throw new Error('Missing notification token secret')
-    const plaintext = await decryptProviderSecretWithSecretKey(secretKey, providerConfig.secretCiphertext)
-    try {
-      return JSON.parse(plaintext)
-    }
-    catch {
-      return plaintext
-    }
+    const secretCiphertext = providerConfig.secretCiphertext
+    return getOrLoadCached(cache.providerSecrets, `ciphertext:${secretCiphertext}`, async () => {
+      const aesKey = await getAesDecryptKey(secretKey, cache)
+      const plaintext = await decryptProviderSecretWithKey(aesKey, secretCiphertext)
+      try {
+        return JSON.parse(plaintext)
+      }
+      catch {
+        return plaintext
+      }
+    })
   }
-  return parseSecretValue(env, providerConfig.secretRef)
+  if (!providerConfig.secretRef)
+    return null
+  const secretRef = providerConfig.secretRef
+  return getOrLoadCached(cache.providerSecrets, `ref:${secretRef}`, async () => parseSecretValue(env, secretRef))
 }
 
 function createSendCredentialCache(): SendCredentialCache {
   return {
+    aesDecryptKeys: new Map(),
+    hmacSignKeys: new Map(),
+    providerSecrets: new Map(),
     fcmAccessTokens: new Map(),
     apnsJwtTokens: new Map(),
   }
@@ -238,7 +350,12 @@ function normalizeMessageLimit(limit: unknown): number | undefined {
   return normalized > 0 ? normalized : undefined
 }
 
-async function resolveMessageDevicesPage(env: NotificationEnv, message: NativeNotificationQueueMessage, batchSize: number): Promise<ResolvedDevicePage> {
+async function resolveMessageDevicesPage(
+  env: NotificationEnv,
+  message: NativeNotificationQueueMessage,
+  batchSize: number,
+  limiter?: ConcurrencyLimiter,
+): Promise<ResolvedDevicePage> {
   if (Array.isArray(message.devices)) {
     return {
       devices: message.devices.slice(0, batchSize),
@@ -266,7 +383,9 @@ async function resolveMessageDevicesPage(env: NotificationEnv, message: NativeNo
     limit: queryLimit,
     orderByDeviceKey: true,
   })
-  const rows = await runAnalyticsQuery<NativeNotificationRegistryRow>(env, query)
+  const rows = limiter
+    ? await limiter.run(() => runAnalyticsQuery<NativeNotificationRegistryRow>(env, query))
+    : await runAnalyticsQuery<NativeNotificationRegistryRow>(env, query)
   const devices = rows.slice(0, batchSize)
   const nextCursor = devices.at(-1)?.device_key
   const nextLimit = remainingLimit ? remainingLimit - devices.length : undefined
@@ -298,12 +417,19 @@ function getNotificationHashSecret(env: NotificationEnv): string {
   return secret
 }
 
-async function withDeliveryMetadata(env: NotificationEnv, message: NativeNotificationQueueMessage, device: NativeNotificationRegistryRow, notificationId: string): Promise<NativeNotificationQueueMessage> {
+async function withDeliveryMetadata(
+  env: NotificationEnv,
+  message: NativeNotificationQueueMessage,
+  device: NativeNotificationRegistryRow,
+  notificationId: string,
+  cache: SendCredentialCache,
+): Promise<NativeNotificationQueueMessage> {
   const campaignId = message.campaignId
+  const hmacKey = await getHmacSignKey(env, cache)
   const deliveryEvents: DeliveryTrackedEvent[] = ['received', 'opened', 'background_started', 'background_finished']
   const eventProofEntries = await Promise.all(deliveryEvents.map(async event => [
     event,
-    await createNotificationDeliveryEventProofFromSecret(getNotificationHashSecret(env), {
+    await createNotificationDeliveryEventProofFromKey(hmacKey, {
       appId: message.appId,
       recipientKey: device.recipient_key,
       deviceKey: device.device_key,
@@ -365,8 +491,8 @@ async function signEcJwt(header: Record<string, unknown>, claims: Record<string,
   return `${unsigned}.${toBase64Url(new Uint8Array(signature))}`
 }
 
-async function loadFcmAccessToken(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig): Promise<string> {
-  const secretValue = await resolveProviderSecretValue(env, providerConfig)
+async function loadFcmAccessToken(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, cache: SendCredentialCache): Promise<string> {
+  const secretValue = await resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
   const directAccessToken = getString(secretObject.access_token)
   if (directAccessToken)
@@ -400,13 +526,8 @@ async function loadFcmAccessToken(env: NotificationEnv, providerConfig: NativeNo
 }
 
 async function getFcmAccessToken(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, cache: SendCredentialCache): Promise<string> {
-  const cacheKey = `fcm:${providerConfig.secretCiphertext ? 'ciphertext' : providerConfig.secretRef ?? ''}:${getString(providerConfig.config.serviceAccountEmail)}`
-  let tokenPromise = cache.fcmAccessTokens.get(cacheKey)
-  if (!tokenPromise) {
-    tokenPromise = loadFcmAccessToken(env, providerConfig)
-    cache.fcmAccessTokens.set(cacheKey, tokenPromise)
-  }
-  return tokenPromise
+  const cacheKey = `fcm:${providerCredentialCacheKey(providerConfig)}:${getString(providerConfig.config.serviceAccountEmail)}`
+  return getOrLoadCached(cache.fcmAccessTokens, cacheKey, () => loadFcmAccessToken(env, providerConfig, cache), true)
 }
 
 function buildFcmBody(token: string, message: NativeNotificationQueueMessage) {
@@ -497,7 +618,7 @@ function isInvalidFcmToken(json: FcmSendError): boolean {
 }
 
 async function sendFcm(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, token: string, message: NativeNotificationQueueMessage, cache: SendCredentialCache): Promise<SendOutcome> {
-  const secretValue = await resolveProviderSecretValue(env, providerConfig)
+  const secretValue = await resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
   const projectId = getString(providerConfig.config.projectId) || getString(secretObject.project_id)
   if (!projectId)
@@ -531,13 +652,9 @@ async function buildApnsJwt(providerConfig: NativeNotificationProviderConfig, pr
   const keyId = getString(providerConfig.config.keyId)
   if (!teamId || !keyId)
     throw new Error('Missing iOS push team id or key id')
-  const cacheKey = `apns:${providerConfig.secretCiphertext ? 'ciphertext' : providerConfig.secretRef ?? ''}:${teamId}:${keyId}`
-  let jwtPromise = cache.apnsJwtTokens.get(cacheKey)
-  if (!jwtPromise) {
-    jwtPromise = signEcJwt({ alg: 'ES256', kid: keyId }, { iss: teamId, iat: Math.floor(Date.now() / 1000) }, privateKey)
-    cache.apnsJwtTokens.set(cacheKey, jwtPromise)
-  }
-  return jwtPromise
+  const cacheKey = `apns:${providerCredentialCacheKey(providerConfig)}:${teamId}:${keyId}`
+  return getOrLoadCached(cache.apnsJwtTokens, cacheKey, () =>
+    signEcJwt({ alg: 'ES256', kid: keyId }, { iss: teamId, iat: Math.floor(Date.now() / 1000) }, privateKey))
 }
 
 function buildApnsPayload(message: NativeNotificationQueueMessage) {
@@ -573,7 +690,7 @@ function buildApnsPayload(message: NativeNotificationQueueMessage) {
 }
 
 async function sendApns(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, token: string, message: NativeNotificationQueueMessage, cache: SendCredentialCache): Promise<SendOutcome> {
-  const secretValue = await resolveProviderSecretValue(env, providerConfig)
+  const secretValue = await resolveProviderSecretValue(env, providerConfig, cache)
   const secretObject = secretValue && typeof secretValue === 'object' ? secretValue as Record<string, unknown> : {}
   const privateKey = getString(secretObject.private_key) || getString(secretValue)
   const bundleId = getString(providerConfig.config.bundleId)
@@ -690,8 +807,10 @@ async function sendToDevice(env: NotificationEnv, message: NativeNotificationQue
   const providerConfig = getProviderConfig(message, device.provider)
   if (!providerConfig)
     return { ok: false, transient: false, error: `Missing configured provider for ${device.provider}` }
-  const deliveryMessage = await withDeliveryMetadata(env, message, device, notificationId)
-  const token = await decryptToken(env, device.encrypted_token)
+  const [deliveryMessage, token] = await Promise.all([
+    withDeliveryMetadata(env, message, device, notificationId, cache),
+    decryptToken(env, device.encrypted_token, cache),
+  ])
   if (device.provider === 'fcm')
     return sendFcm(env, providerConfig, token, deliveryMessage, cache)
   if (device.provider === 'apns')
@@ -744,13 +863,26 @@ function shouldRetryOutcome(env: NotificationEnv, message: NativeNotificationQue
   return shouldRetry && outcome.transient
 }
 
-async function sendNativeNotificationDevices(message: NativeNotificationQueueMessage, env: NotificationEnv, devices: NativeNotificationRegistryRow[]): Promise<{ retryDevices: NativeNotificationRegistryRow[] }> {
-  const retryDevices: NativeNotificationRegistryRow[] = []
+async function sendNativeNotificationDevices(
+  message: NativeNotificationQueueMessage,
+  env: NotificationEnv,
+  devices: NativeNotificationRegistryRow[],
+  options?: {
+    credentialCache?: SendCredentialCache
+    limiter?: ConcurrencyLimiter
+  },
+): Promise<{ retryDevices: NativeNotificationRegistryRow[] }> {
+  if (!devices.length)
+    return { retryDevices: [] }
+
+  const retryFlags = new Array<boolean>(devices.length).fill(false)
   const shouldRetry = canRetry(message)
   const shouldWriteQueuedEvents = !message.skipQueuedEvents
-  const credentialCache = createSendCredentialCache()
+  const credentialCache = options?.credentialCache ?? createSendCredentialCache()
+  const concurrency = resolveSendConcurrency(env)
+  const limiter = options?.limiter
 
-  for (const device of devices) {
+  const sendSingleDevice = async (device: NativeNotificationRegistryRow, index: number) => {
     const notificationId = crypto.randomUUID()
     if (shouldWriteQueuedEvents)
       writeNotificationEvent(env, { appId: message.appId, campaignId: message.campaignId, event: 'queued', notificationId, device, badge: message.badge, badgeRevision: message.badgeRevision })
@@ -759,16 +891,23 @@ async function sendNativeNotificationDevices(message: NativeNotificationQueueMes
       const outcome = await sendToDevice(env, message, device, notificationId, credentialCache)
       outcome.notificationId = notificationId
       if (shouldRetryOutcome(env, message, device, outcome, shouldRetry))
-        retryDevices.push(device)
+        retryFlags[index] = true
     }
     catch (error) {
       writeFailedSend(env, message, device, error instanceof Error ? error.message : 'notification send failed', notificationId)
       if (shouldRetry && shouldRetryThrownError(error))
-        retryDevices.push(device)
+        retryFlags[index] = true
     }
   }
 
-  return { retryDevices }
+  await runWithConcurrency(devices, concurrency, async (device, index) => {
+    if (limiter)
+      await limiter.run(() => sendSingleDevice(device, index))
+    else
+      await sendSingleDevice(device, index)
+  })
+
+  return { retryDevices: devices.filter((_, index) => retryFlags[index]) }
 }
 
 export async function processNativeNotificationQueueMessage(message: NativeNotificationQueueMessage, env: NotificationEnv): Promise<NativeNotificationProcessResult> {
@@ -792,15 +931,18 @@ async function enqueueContinuationWork(queue: NotificationQueueBinding, env: Not
 }
 
 export async function processNativeNotificationQueueBatch(batch: MessageBatch<NativeNotificationQueueMessage>, env: NotificationEnv) {
+  const credentialCache = createSendCredentialCache()
+  const limiter = createConcurrencyLimiter(resolveSendConcurrency(env))
+
   await Promise.all(batch.messages.map(async (queueMessage) => {
     try {
       const batchSize = resolveSendBatchSize(env, queueMessage.body)
-      const { devices, remainingDevices, continuationMessage } = await resolveMessageDevicesPage(env, queueMessage.body, batchSize)
+      const { devices, remainingDevices, continuationMessage } = await resolveMessageDevicesPage(env, queueMessage.body, batchSize, limiter)
       const queue = env.NOTIFICATION_QUEUE as NotificationQueueBinding | undefined
-      const { retryDevices } = await sendNativeNotificationDevices(queueMessage.body, env, devices)
+      const { retryDevices } = await sendNativeNotificationDevices(queueMessage.body, env, devices, { credentialCache, limiter })
 
       if (continuationMessage || remainingDevices.length) {
-        // Queue continuation after this page is attempted so a crash cannot advance the cursor before sending it.
+        // Queue continuation after this page is attempted so a crash/retry cannot re-enqueue downstream pages and duplicate pushes.
         await enqueueContinuationWork(queue ?? {}, env, queueMessage.body, remainingDevices, continuationMessage)
       }
 
