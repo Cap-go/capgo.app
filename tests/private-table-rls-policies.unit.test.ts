@@ -1,14 +1,11 @@
-import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 import { describe, expect, it } from 'vitest'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 describe('public table RLS protection', () => {
   it('enables RLS and defines a policy on every migration-owned public table', async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    const database = await Database.create(await createPgliteEngine())
+    const { database } = await createMigratedPgliteDatabase()
 
     try {
-      await database.runMigrations(project.migrations)
       const missingRlsProtection = await database.query(`
         SELECT
           c.relname AS table_name,

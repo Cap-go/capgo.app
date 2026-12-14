@@ -1,6 +1,6 @@
-import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
+import type { Database } from 'tinbase'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 // 20261130151526_restore_pg_net recreates http_dispatch_targets after
 // 20261125134644_drop_pg_net. It routes '*' to the outbox only where a
@@ -31,13 +31,9 @@ describe('restore_pg_net migration', () => {
   }
 
   beforeAll(async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    const found = project.migrations.find(migration => migration.name.startsWith(RESTORE_VERSION))
-    if (!found)
-      throw new Error(`migration ${RESTORE_VERSION} not found`)
-    restore = found
-    database = await Database.create(await createPgliteEngine())
-    await database.runMigrations(project.migrations.filter(migration => migration.name < restore.name))
+    const loaded = await createMigratedPgliteDatabase({ beforeVersion: RESTORE_VERSION })
+    database = loaded.database
+    restore = loaded.targetMigration!
   }, 300_000)
 
   afterAll(async () => {
