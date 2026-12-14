@@ -35,16 +35,17 @@ export async function getAffonsoReferral() {
 
 export async function clearAffonsoReferral() {
   const name = 'affonso_referral'
-  try {
-    const domain = getCapgoSharedCookieDomain()
-    if ('cookieStore' in globalThis && globalThis.cookieStore) {
+  const domain = getCapgoSharedCookieDomain()
+  if ('cookieStore' in globalThis && globalThis.cookieStore) {
+    try {
       const spec = { name, path: '/' } as const
-      if (domain)
-        await globalThis.cookieStore.delete({ ...spec, domain })
+      const storeDomain = domain?.startsWith('.') ? domain.slice(1) : domain
+      if (storeDomain)
+        await globalThis.cookieStore.delete({ ...spec, domain: storeDomain })
       await globalThis.cookieStore.delete(spec)
       return
     }
-    clearCapgoSharedCookie(name)
+    catch {}
   }
-  catch {}
+  clearCapgoSharedCookie(name)
 }
