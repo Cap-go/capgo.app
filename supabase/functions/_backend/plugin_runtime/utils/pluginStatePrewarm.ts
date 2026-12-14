@@ -647,6 +647,24 @@ export async function applyPushedPluginStateApp(
   let keptAppRevision: string | null = pushedApp.revision
   let appSuperseded = false
 
+  const deleteDocOnly = async (
+    request: Request,
+    endsAt: number,
+    hold?: (pending: Promise<unknown>) => void,
+  ): Promise<'removed' | 'kept' | 'pending'> => {
+    const docStarted = await startOperation(ops, endsAt, () => helper.delete(request)).catch(() => null)
+    const docRes = docStarted
+      ? await raceTimeout(docStarted.running, endsAt - Date.now())
+      : false
+    if (docRes === 'timeout') {
+      const docLate = docStarted!.running.catch(() => false)
+      hold?.(docLate)
+      void backgroundTask(c, docLate)
+      return 'pending'
+    }
+    return docRes ? 'removed' : 'kept'
+  }
+
   const removeEntry = async (
     request: Request,
     logicalKey: string,
@@ -667,8 +685,8 @@ export async function applyPushedPluginStateApp(
     const isReplacementDocNewer = async (): Promise<boolean> => {
       if (writtenRevision === undefined)
         return false
-      if (isStrictlyNewerGeneration(getIsolatePushRevision(request.url), writtenRevision))
-        return true
+      // Inspect the actual cached document rather than the isolate high-water mark:
+      // an older stalled put can land after a newer push and overwrite the cache.
       const lookupPromise = runDocFallbackOp(() => helper.lookupResponse(request))
       const looked = await raceTimeout(lookupPromise, PREWARM_CACHE_LOOKUP_TIMEOUT_MS)
       if (looked === 'timeout') {
@@ -708,17 +726,7 @@ export async function applyPushedPluginStateApp(
     }
     if (!pointerRes)
       return 'kept'
-    const docStarted = await startOperation(ops, endsAt, () => helper.delete(request)).catch(() => null)
-    const docRes = docStarted
-      ? await raceTimeout(docStarted.running, endsAt - Date.now())
-      : false
-    if (docRes === 'timeout') {
-      const docLate = docStarted!.running.catch(() => false)
-      hold?.(docLate)
-      void backgroundTask(c, docLate)
-      return 'pending'
-    }
-    return docRes ? 'removed' : 'kept'
+    return deleteDocOnly(request, endsAt, hold)
   }
 
   const reconcilePushedEntry = async (
@@ -822,12 +830,22 @@ export async function applyPushedPluginStateApp(
       const pointerState = await readCachedPointerRevision(helper, entry.logicalKey, tags, workEndsAt, ops)
       if (pointerState.status === 'unavailable')
         throw new PluginStateMiss('cache pointer lookup unavailable')
-      if (pointerState.status === 'present' && !shouldReplaceCachedGeneration(pointerState.revision, entry.revision)) {
-        recordIsolatePushRevision(request.url, currentRevision ?? entry.revision)
-        if (entry.kind === 'app' && isStrictlyNewerGeneration(pointerState.revision, entry.revision)) {
+      if (pointerState.status === 'present' && isStrictlyNewerGeneration(pointerState.revision, entry.revision)) {
+        // Older cached document paired with a strictly newer cached pointer: evict only
+        // the stale document so device requests follow the newer pointer instead of stale doc state.
+        warmed.delete(request.url)
+        const docRemoval = await deleteDocOnly(request, budgetEndsAt, hold)
+        recordIsolatePushRevision(request.url, pointerState.revision!)
+        if (entry.kind === 'app') {
           keptAppRevision = pointerState.revision ?? null
           appSuperseded = true
         }
+        if (docRemoval !== 'removed')
+          throw new PluginStateMiss(`publication moved during the prewarm${removalSuffix(docRemoval)}`)
+        return
+      }
+      if (pointerState.status === 'present' && !shouldReplaceCachedGeneration(pointerState.revision, entry.revision)) {
+        recordIsolatePushRevision(request.url, currentRevision ?? entry.revision)
         return
       }
       const latestIsolateRevision = getIsolatePushRevision(request.url)

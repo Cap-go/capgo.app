@@ -25,6 +25,8 @@ import { backgroundTask, existInEnv, getEnv } from './utils.ts'
  * takes half, so a call never queues behind the drain after its timeout started.
  */
 export const PREWARM_CONNECTIONS = 3
+/** Cap EU assembly reads below PREWARM_CONNECTIONS so hung assembly reads cannot starve regional sends. */
+export const PUSH_ASSEMBLY_MAX_CONNECTIONS = Math.max(1, PREWARM_CONNECTIONS - 1)
 
 class PrewarmSlotTimeoutError extends Error {
   constructor() {
@@ -33,10 +35,16 @@ class PrewarmSlotTimeoutError extends Error {
   }
 }
 
+interface PrewarmSlotWaiter {
+  assembly: boolean
+  admit: () => boolean
+}
+
 interface PrewarmSlots {
   open: number
+  assemblyOpen: number
   /** Each waiter returns true to accept a handoff or false when already expired. */
-  waiting: (() => boolean)[]
+  waiting: PrewarmSlotWaiter[]
 }
 
 /**
@@ -63,25 +71,38 @@ function pushInflightBudget(c: Context): PushInflightBudget {
   return budget
 }
 
-function releasePrewarmSlot(slots: PrewarmSlots) {
-  for (let next = slots.waiting.shift(); next; next = slots.waiting.shift()) {
-    if (next())
-      return
-  }
+function releasePrewarmSlot(slots: PrewarmSlots, wasAssembly: boolean) {
   slots.open--
+  if (wasAssembly)
+    slots.assemblyOpen--
+  for (let i = 0; i < slots.waiting.length; i++) {
+    const waiter = slots.waiting[i]!
+    if (waiter.assembly && slots.assemblyOpen >= PUSH_ASSEMBLY_MAX_CONNECTIONS)
+      continue
+    slots.waiting.splice(i, 1)
+    i--
+    if (waiter.admit()) {
+      slots.open++
+      if (waiter.assembly)
+        slots.assemblyOpen++
+      return
+    }
+  }
 }
 
-async function acquirePrewarmSlot(c: Context, deadlineMs?: number): Promise<() => void> {
+async function acquirePrewarmSlot(c: Context, deadlineMs?: number, assembly = false): Promise<() => void> {
   const key = c.req.raw
   let slots = prewarmSlots.get(key)
   if (!slots) {
-    slots = { open: 0, waiting: [] }
+    slots = { open: 0, assemblyOpen: 0, waiting: [] }
     prewarmSlots.set(key, slots)
   }
   if (deadlineMs !== undefined && Date.now() >= deadlineMs)
     throw new PrewarmSlotTimeoutError()
-  if (slots.open < PREWARM_CONNECTIONS) {
+  if (slots.open < PREWARM_CONNECTIONS && (!assembly || slots.assemblyOpen < PUSH_ASSEMBLY_MAX_CONNECTIONS)) {
     slots.open++
+    if (assembly)
+      slots.assemblyOpen++
   }
   else {
     const admitted = await new Promise<boolean>((resolve) => {
@@ -90,23 +111,31 @@ async function acquirePrewarmSlot(c: Context, deadlineMs?: number): Promise<() =
         resolve(false)
         return
       }
+      let settled = false
       let timer: ReturnType<typeof setTimeout> | undefined
-      const admit = () => {
-        if (timer !== undefined)
-          clearTimeout(timer)
-        const ok = deadlineMs === undefined || Date.now() < deadlineMs
-        resolve(ok)
-        return ok
+      const waiter: PrewarmSlotWaiter = {
+        assembly,
+        admit: () => {
+          if (settled)
+            return false
+          settled = true
+          if (timer !== undefined)
+            clearTimeout(timer)
+          const ok = deadlineMs === undefined || Date.now() < deadlineMs
+          resolve(ok)
+          return ok
+        },
       }
       if (wait !== null) {
         timer = setTimeout(() => {
-          const index = slots!.waiting.indexOf(admit)
+          settled = true
+          const index = slots!.waiting.indexOf(waiter)
           if (index >= 0)
             slots!.waiting.splice(index, 1)
           resolve(false)
         }, wait)
       }
-      slots!.waiting.push(admit)
+      slots!.waiting.push(waiter)
     })
     if (!admitted)
       throw new PrewarmSlotTimeoutError()
@@ -116,8 +145,8 @@ async function acquirePrewarmSlot(c: Context, deadlineMs?: number): Promise<() =
     if (released)
       return
     released = true
-    // Hand the slot straight to the next waiting call still within its deadline, or free it.
-    releasePrewarmSlot(slots!)
+    // Hand the slot straight to the next eligible waiting call still within its deadline, or free it.
+    releasePrewarmSlot(slots!, assembly)
   }
 }
 
@@ -241,7 +270,7 @@ async function readWithTimeout<T>(
 ): Promise<T> {
   if (budgetEndsAt - Date.now() <= 0)
     throw new Error('push prewarm assembly budget exhausted')
-  const release = await acquirePrewarmSlot(c, budgetEndsAt)
+  const release = await acquirePrewarmSlot(c, budgetEndsAt, true)
   const remaining = Math.min(PUSH_READ_TIMEOUT_MS, budgetEndsAt - Date.now())
   if (remaining <= 0) {
     release()

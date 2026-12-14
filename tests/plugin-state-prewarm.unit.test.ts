@@ -14,7 +14,7 @@ import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetri
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { PREWARM_CONNECTIONS as API_PREWARM_CONNECTIONS, isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
+import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, PUSH_ASSEMBLY_MAX_CONNECTIONS, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
 
 // Node by default; a test sets 'workerd' to run as a Cloudflare worker.
 const runtime = vi.hoisted(() => ({ key: null as string | null }))
@@ -2964,7 +2964,102 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     }
   })
 
-  it('holds prewarm connection slots until timed-out assembly reads settle', async () => {
+  it('deletes a late older document on deferred delete even when isolate high-water mark is newer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    runtime.key = 'workerd'
+    try {
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      const { cache, entries } = memoryCache()
+      const pushed5 = await pushedFixture(APP_ID, '5')
+      const pushed6 = await pushedFixture(APP_ID, '6')
+      const appOnly5: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+      const appOnly6: PushedPluginStateApp = { ...pushed6, entries: [pushed6.entries[0]!] }
+
+      let releaseRev5DocPut!: () => void
+      let holdRev5Put = true
+      const basePut = cache.put.getMockImplementation()!
+      cache.put.mockImplementation(async (request: Request, response: Response) => {
+        if (holdRev5Put && request.url === APP_URL && response.headers.get(PLUGIN_STATE_CACHE.revisionHeader) === '5') {
+          holdRev5Put = false
+          await new Promise<void>((resolve) => { releaseRev5DocPut = resolve })
+        }
+        return basePut(request, response)
+      })
+      const baseDelete = cache.delete.getMockImplementation()!
+      cache.delete.mockImplementation(async (request: Request) => {
+        if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+          await new Promise(resolve => setTimeout(resolve, 2_500))
+        return baseDelete(request)
+      })
+      const r2Env = {
+        PLUGIN_STATE_POINTERS: { get: vi.fn(async () => ({ json: async () => pushed6.entries[0]!.pointer })) },
+      }
+      const waitUntilPromises: Promise<unknown>[] = []
+      const app = new Hono()
+      let outcome5: unknown
+      app.all('*', async (c) => {
+        outcome5 = await applyPushedPluginStateApp(c, appOnly5, Date.now() + 1_000, prewarmOperations())
+        return c.json({ ok: true })
+      })
+      const pending5 = app.request(
+        'https://plugin.na.capgo.app/updates',
+        { method: 'POST' },
+        r2Env,
+        { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+      )
+      await vi.waitFor(() => expect(releaseRev5DocPut).toBeTypeOf('function'), { timeout: 2_000, interval: 10 })
+      await vi.advanceTimersByTimeAsync(550)
+      await pending5
+      expect(outcome5).toMatchObject({ cached: 0, error: 'plugin state missing: cache write timed out' })
+      expect(waitUntilPromises.length).toBeGreaterThan(0)
+
+      // Generation 6 completes and records isolate high-water mark '6', then late rev-5 overwrites APP_URL.
+      const outcome6 = await onRegionalHost(r2Env, c => applyPushedPluginStateApp(c, appOnly6, Date.now() + 6_000, prewarmOperations()))
+      expect(outcome6).toEqual({ app_id: APP_ID, revision: '6', cached: 1, skipped: undefined })
+      releaseRev5DocPut()
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.waitFor(() => expect(entries.get(APP_URL)?.headers.get(PLUGIN_STATE_CACHE.revisionHeader)).toBe('5'), { timeout: 2_000, interval: 10 })
+
+      // Advance past the 2s reconciliation + 2.5s timed-out pointer deletion so deferred deleteDocFallback runs.
+      await vi.advanceTimersByTimeAsync(5_000)
+      await Promise.all(waitUntilPromises)
+      expect(entries.has(APP_URL)).toBe(false)
+    }
+    finally {
+      runtime.key = null
+      vi.useRealTimers()
+    }
+  })
+
+  it('evicts a stale equal-generation document when the cached pointer is strictly newer', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { entries } = memoryCache()
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const appOnly5: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+    const pointerUrl = await onRegionalHost({}, async (c) => {
+      const helper = new CacheHelper(c)
+      return buildPointerCacheRequest(helper, pushed5.entries[0]!.logicalKey, [pluginStateAppCacheTag(APP_ID)]).url
+    })
+
+    // Seed stale rev-5 document paired with a newer rev-6 pointer.
+    entries.set(APP_URL, {
+      body: JSON.stringify({ v: pushed5.entries[0]!.value }),
+      headers: new Headers({ [PLUGIN_STATE_CACHE.revisionHeader]: '5' }),
+    })
+    entries.set(pointerUrl, {
+      body: JSON.stringify({ p: pushed6.entries[0]!.pointer }),
+      headers: new Headers(),
+    })
+
+    const outcome = await onRegionalHost({}, c => applyPushedPluginStateApp(c, appOnly5))
+    expect(outcome).toEqual({ app_id: APP_ID, revision: '6', cached: 0, skipped: undefined })
+    expect(entries.has(APP_URL)).toBe(false)
+    expect(entries.has(pointerUrl)).toBe(true)
+    expect(JSON.parse(entries.get(pointerUrl)!.body)).toMatchObject({ p: { generation: '6' } })
+  })
+
+  it('holds prewarm connection slots until timed-out assembly reads settle and reserves a send slot', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
@@ -2974,7 +3069,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const { env: euEnv, publish } = providers()
       const slowApp = 'com.example.slowapp'
       const fastApp = 'com.example.fastapp'
-      const bundleNames = ['1.0.0', '1.0.1', '1.0.2', '1.0.3']
+      const bundleNames = ['1.0.0', '1.0.1', '1.0.2']
       await publish(await pluginStateAppKey(slowApp), '1', {
         ...appDoc(bundleNames.map((name, i) => channelRow(i + 1, { id: 970 + i, name })), []),
         app_id: slowApp,
@@ -2983,9 +3078,9 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
         await publish(await pluginStateVersionKey(slowApp, name), '1', { id: 970 + i, owner_org: OWNER, deleted: false })
       await publish(await pluginStateAppKey(fastApp), '1', { ...appDoc([], []), app_id: fastApp })
 
-      const slowKeySet = new Set(await Promise.all(bundleNames.slice(0, 3).map(name => pluginStateVersionKey(slowApp, name))))
+      const slowKeySet = new Set(await Promise.all(bundleNames.slice(0, 2).map(name => pluginStateVersionKey(slowApp, name))))
       const gatedKeySet = new Set([
-        await pluginStateVersionKey(slowApp, bundleNames[3]!),
+        await pluginStateVersionKey(slowApp, bundleNames[2]!),
         await pluginStateAppKey(fastApp),
       ])
       const baseR2Get = euEnv.PLUGIN_STATE_POINTERS.get.getMockImplementation()!
@@ -3014,31 +3109,37 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
         }
       })
 
+      const pullAppsSeen: string[] = []
       vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
         const decoded = await readPrewarmRequestBody(new Request(String(url), init)) as { app_ids?: string[] }
         const ids = decoded.app_ids ?? []
+        pullAppsSeen.push(...ids)
         return Response.json({ results: ids.map(id => ({ app_id: id, revision: '1', cached: 1 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
       }))
 
       const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
       const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-slot-hold', set: () => {}, executionCtx: undefined } as any
       const slowPromise = prewarmPluginStateRegions(apiContext, [slowApp])
-      await vi.waitFor(() => expect(slowStartedCount).toBe(3), { timeout: 2_000, interval: 10 })
+      await vi.waitFor(() => expect(slowStartedCount).toBe(PUSH_ASSEMBLY_MAX_CONNECTIONS), { timeout: 2_000, interval: 10 })
 
       // Start an overlapping run sharing `apiContext.req.raw`, then advance past PUSH_READ_TIMEOUT_MS (1,500 ms).
-      // Timed-out slow reads are still unsettled, so neither bundle 1.0.3 nor fastApp may exceed API_PREWARM_CONNECTIONS (3).
+      // Both timed-out assembly reads remain unsettled, yet bundle 1.0.2 and fastApp still wait on
+      // PUSH_ASSEMBLY_MAX_CONNECTIONS (2) while regional fallback sends succeed on the reserved third slot.
       const fastPromise = prewarmPluginStateRegions(apiContext, [fastApp])
       await vi.advanceTimersByTimeAsync(1_600)
-      expect(maxInflightReads).toBe(API_PREWARM_CONNECTIONS)
+      expect(maxInflightReads).toBe(PUSH_ASSEMBLY_MAX_CONNECTIONS)
       expect(gatedStartedDuringHold).toBe(false)
+      expect(pullAppsSeen).toContain(slowApp)
+
+      await vi.advanceTimersByTimeAsync(2_600)
+      const [slowResults, fastResults] = await Promise.all([slowPromise, fastPromise])
+      expect(maxInflightReads).toBe(PUSH_ASSEMBLY_MAX_CONNECTIONS)
+      expect(gatedStartedDuringHold).toBe(false)
+      expect(slowResults.every(r => r.status === 200)).toBe(true)
+      expect(fastResults.every(r => r.status === 200)).toBe(true)
 
       slowHoldFinished = true
       releaseSlow()
-      await vi.advanceTimersByTimeAsync(4_000)
-      const [slowResults, fastResults] = await Promise.all([slowPromise, fastPromise])
-      expect(maxInflightReads).toBeLessThanOrEqual(API_PREWARM_CONNECTIONS)
-      expect(slowResults.every(r => r.status === 200)).toBe(true)
-      expect(fastResults.every(r => r.status === 200)).toBe(true)
     }
     finally {
       vi.useRealTimers()

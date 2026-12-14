@@ -269,8 +269,11 @@ and otherwise reports the HTTP error even if the initial push started before
 `lastStart`.
 Workers allow six open connections per invocation, and the drain also holds
 its database socket and sends Cloudflare purge calls, so prewarm calls take at
-most three slots per invocation. Waiting for a slot during either assembly or
-dispatch is bounded by that phase's deadline (`assemblyEndsAt` / `lastStart`).
+most three slots per invocation. EU assembly reads use at most two of those
+three slots (holding a slot until an unsettled timed-out read finishes) so hung
+assembly reads cannot starve regional fallback sends on the reserved third slot.
+Waiting for a slot during either assembly or dispatch is bounded by that phase's
+deadline (`assemblyEndsAt` / `lastStart`).
 Overlapping prewarm runs of one drain share them; another invocation has its own,
 so a cancelled invocation cannot stall it. A call's 8-second timeout starts only
 once it holds a slot. A run has a 20-second total budget measured from the start
