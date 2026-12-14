@@ -134,9 +134,9 @@ jobs:
             while IFS= read -r sha; do
               [ -n "$sha" ] || continue
               if git rev-parse --verify --quiet "$sha^1" >/dev/null; then
-                sha_fp="$(bun scripts/release-test-fingerprint.ts "$sha")"
-                parent_fp="$(bun scripts/release-test-fingerprint.ts "$sha^1")"
-                if [ "$sha_fp" = "$parent_fp" ]; then
+                sha_fp="$(bun scripts/release-test-fingerprint.ts "$sha")" || return 1
+                parent_fp="$(bun scripts/release-test-fingerprint.ts "$sha^1")" || return 1
+                if [ -n "$sha_fp" ] && [ "$sha_fp" = "$parent_fp" ]; then
                   continue
                 fi
               fi
