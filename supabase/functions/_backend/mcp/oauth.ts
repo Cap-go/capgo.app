@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { McpContext } from './oauth_shared.ts'
 import { Hono } from 'hono/tiny'
+import { markHostedMcpConnected } from '../utils/ai_onboarding_agent.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { getEnv } from '../utils/utils.ts'
@@ -531,6 +532,7 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
     // Atomically consume the code: a replayed code finds no approved row.
     const { rows } = await pg.query<{
       id: string
+      user_id: string | null
       client_id: string
       redirect_uri: string
       code_challenge: string
@@ -538,13 +540,15 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
       scope: string | null
       apikey_created_at: string | null
       apikey_expires_at: string | null
+      apikey_rbac_id: string | null
     }>(
       `UPDATE public.mcp_oauth_requests r
        SET status = 'exchanged', exchanged_at = now()
        WHERE r.code_hash = $1 AND r.status = 'approved' AND r.code_expires_at > now()
-       RETURNING r.id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,
+       RETURNING r.id, r.user_id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,
          (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,
-         (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at`,
+         (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at,
+         (SELECT a.rbac_id FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_rbac_id`,
       [codeHash],
     )
     const consumed = rows[0]
@@ -574,6 +578,7 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
 
   const refreshToken = await issueRefreshToken(c, row.id, accessToken, row.apikey_created_at, row.apikey_expires_at)
   cloudlog({ requestId: c.get('requestId'), message: 'mcp_oauth_token_issued', clientId: row.client_id, refreshToken: refreshToken !== null })
+  await markHostedMcpConnected(c, row.user_id, row.apikey_rbac_id)
   return tokenResponse(c, accessToken, row.scope, row.apikey_expires_at, refreshToken)
 })
 
