@@ -5,6 +5,8 @@ import {
   PLUGIN_STATE_REGION_DO_LRU_MAX_BYTES,
   PLUGIN_STATE_REGION_DO_LRU_MAX_ENTRIES,
   PLUGIN_STATE_REGION_DO_MAX_ENTRY_BYTES,
+  PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS,
+  PLUGIN_STATE_REGION_DO_PRUNE_BATCH,
   PLUGIN_STATE_REGION_DO_TTL_MS,
   utf8ByteLength,
 } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
@@ -53,6 +55,10 @@ interface SqlKeyRow extends Record<string, unknown> {
   cache_key: string
 }
 
+interface SqlCountRow extends Record<string, unknown> {
+  count: number
+}
+
 function isExpiredTimestamp(updatedAt: unknown, now: number): boolean {
   return typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0 || now - updatedAt >= PLUGIN_STATE_REGION_DO_TTL_MS
 }
@@ -88,7 +94,40 @@ export class PluginStateRegion extends DurableObject<unknown> {
     this.state.storage.sql.exec(
       'CREATE INDEX IF NOT EXISTS idx_plugin_state_docs_app_id ON plugin_state_docs (app_id)',
     )
+    this.state.storage.sql.exec(
+      'CREATE INDEX IF NOT EXISTS idx_plugin_state_docs_updated_at ON plugin_state_docs (updated_at)',
+    )
     this.schemaReady = true
+  }
+
+  private pruneExpiredAndExcess(now: number): void {
+    const cutoff = now - PLUGIN_STATE_REGION_DO_TTL_MS
+    const expiredRows = this.state.storage.sql
+      .exec<SqlKeyRow>('SELECT cache_key FROM plugin_state_docs WHERE updated_at <= ? ORDER BY updated_at ASC LIMIT ?', cutoff, PLUGIN_STATE_REGION_DO_PRUNE_BATCH)
+      .toArray()
+    for (const row of expiredRows) {
+      if (typeof row.cache_key !== 'string')
+        continue
+      this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE cache_key = ?', row.cache_key)
+      this.deleteLru(row.cache_key)
+    }
+    const countRows = this.state.storage.sql
+      .exec<SqlCountRow>('SELECT COUNT(*) AS count FROM plugin_state_docs')
+      .toArray()
+    const total = typeof countRows[0]?.count === 'number' ? countRows[0].count : 0
+    const excess = total - PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS
+    if (excess <= 0)
+      return
+    const trimLimit = Math.min(excess, PLUGIN_STATE_REGION_DO_PRUNE_BATCH)
+    const oldestRows = this.state.storage.sql
+      .exec<SqlKeyRow>('SELECT cache_key FROM plugin_state_docs ORDER BY updated_at ASC LIMIT ?', trimLimit)
+      .toArray()
+    for (const row of oldestRows) {
+      if (typeof row.cache_key !== 'string')
+        continue
+      this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE cache_key = ?', row.cache_key)
+      this.deleteLru(row.cache_key)
+    }
   }
 
   private touchLru(cacheKey: string, entry: LruEntry): void {
@@ -218,6 +257,8 @@ export class PluginStateRegion extends DurableObject<unknown> {
       this.setLru(doc.cacheKey, appId, incomingRevision, doc.body, now)
       stored++
     }
+    if (stored > 0)
+      this.pruneExpiredAndExcess(now)
     return { stored, skippedStale, skippedOversize }
   }
 

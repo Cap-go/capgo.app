@@ -28,10 +28,35 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts
         ? publishedGenerationState.onReadGeneration()
         : publishedGenerationState.current
     ),
-    readPublishedPluginState: async (_context: unknown, store: { get: (key: string, options: object) => unknown }, key: string) => ({
-      value: await store.get(key, { type: 'json', cacheTtl: 30 }),
-      revision: publishedGenerationState.current,
-    }),
+    readPublishedPluginState: async (
+      context: any,
+      store: { get: (key: string, options: object) => unknown },
+      key: string,
+      _onLate?: unknown,
+      options?: {
+        cacheTags?: readonly string[]
+        onPointer?: (info: { source: 'cache' | 'r2', pointer: { f: 1, generation: string, kvKey: string } | null }) => void
+        readRegionalCache?: (pointer: { f: 1, generation: string, kvKey: string }) => Promise<{ hit: true, value: unknown } | { hit: false }>
+      },
+    ) => {
+      const generation = publishedGenerationState.current
+      if (generation !== null) {
+        const kvKey = await pluginStateImmutableKey(key, generation)
+        const pointer = { f: 1 as const, generation, kvKey }
+        const tags = options?.cacheTags?.length ? options.cacheTags : undefined
+        const cached = tags ? await actual.matchCachedPointer(new CacheHelper(context), key, tags) : { hit: false as const }
+        options?.onPointer?.({ source: cached.hit ? 'cache' : 'r2', pointer })
+        if (options?.readRegionalCache) {
+          const regional = await options.readRegionalCache(pointer).catch(() => ({ hit: false as const }))
+          if (regional.hit)
+            return { value: regional.value, revision: generation }
+        }
+      }
+      return {
+        value: await store.get(key, { type: 'json', cacheTtl: 30 }),
+        revision: generation,
+      }
+    },
   }
 })
 
@@ -511,73 +536,81 @@ describe('regional DO integration in pluginState', () => {
     )
   }
 
-  it('reads from the regional DO only on matching cached pointer HIT, caps warmed TTL, and skips R2/KV', async () => {
-    resetPluginStateMemory()
-    const { entries } = createStubCaches()
-    const appKey = await pluginStateAppKey(APP_ID)
-    await seedPointerCache(appKey, '42')
+  it('reads from the regional DO after pointer verification (cold R2 pointer miss and warm pointer hit), caps warmed TTL, and skips KV', async () => {
+    for (const seedPointer of [false, true] as const) {
+      resetPluginStateMemory()
+      const { entries } = createStubCaches()
+      const appKey = await pluginStateAppKey(APP_ID)
+      publishedGenerationState.current = '42'
+      if (seedPointer)
+        await seedPointerCache(appKey, '42')
 
-    const doStore = new Map<string, { revision: string | null, body: string, updatedAt: number }>()
-    const almostExpiredUpdatedAt = Date.now() - (PLUGIN_STATE_REGION_DO_TTL_MS - 120_000)
-    doStore.set(appKey, { revision: '42', body: JSON.stringify({ v: appDoc() }), updatedAt: almostExpiredUpdatedAt })
+      const doStore = new Map<string, { revision: string | null, body: string, updatedAt: number }>()
+      const almostExpiredUpdatedAt = Date.now() - (PLUGIN_STATE_REGION_DO_TTL_MS - 120_000)
+      doStore.set(appKey, { revision: '42', body: JSON.stringify({ v: appDoc() }), updatedAt: almostExpiredUpdatedAt })
 
-    const doStubFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input))
-      const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string, docs?: Array<{ cacheKey: string, revision: string | null, body: string }> }
-      if (url.pathname === '/get') {
-        const hit = payload.cacheKey ? doStore.get(payload.cacheKey) : undefined
-        return Response.json(hit ? { hit: true, doc: { cacheKey: payload.cacheKey, revision: hit.revision, body: hit.body, updatedAt: hit.updatedAt } } : { hit: false, doc: null })
-      }
-      if (url.pathname === '/put') {
-        for (const doc of payload.docs ?? [])
-          doStore.set(doc.cacheKey, { revision: doc.revision, body: doc.body, updatedAt: Date.now() })
-        return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
-      }
-      return Response.json({ deleted: 0 })
-    })
-    const ns = { idFromName: (name: string) => name, get: () => ({ fetch: doStubFetch }) }
-    const kvGet = vi.fn(() => { throw new Error('KV should not be called on DO hit') })
+      const doPaths: string[] = []
+      const doStubFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input))
+        doPaths.push(url.pathname)
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string, docs?: Array<{ cacheKey: string, revision: string | null, body: string }> }
+        if (url.pathname === '/get') {
+          const hit = payload.cacheKey ? doStore.get(payload.cacheKey) : undefined
+          return Response.json(hit ? { hit: true, doc: { cacheKey: payload.cacheKey, revision: hit.revision, body: hit.body, updatedAt: hit.updatedAt } } : { hit: false, doc: null })
+        }
+        if (url.pathname === '/put') {
+          for (const doc of payload.docs ?? [])
+            doStore.set(doc.cacheKey, { revision: doc.revision, body: doc.body, updatedAt: Date.now() })
+          return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
+        }
+        return Response.json({ deleted: 0 })
+      })
+      const ns = { idFromName: (name: string) => name, get: () => ({ fetch: doStubFetch }) }
+      const kvGet = vi.fn(() => { throw new Error('KV should not be called on DO hit') })
 
-    const app = new Hono()
-    app.get('/', async (c) => {
-      const session = await startPluginStateRequest(c, APP_ID, 'device-1')
-      return c.json({ served: Boolean(session), appId: session?.appId ?? null })
-    })
-    const res = await app.request('https://plugin.eu.capgo.app/', undefined, {
-      ENV_NAME: 'capgo_plugin-eu-prod',
-      PLUGIN_STATE: { get: kvGet },
-      PLUGIN_STATE_REGION_DO: ns,
-    })
-    expect(await res.json()).toEqual({ served: true, appId: APP_ID })
-    expect(kvGet).not.toHaveBeenCalled()
-    expect(doStubFetch).toHaveBeenCalledTimes(1)
-    const warmedEntry = [...entries.entries()].find(([url]) => url.includes('/.plugin-state-app-v2'))?.[1]
-    expect(warmedEntry).toBeTruthy()
-    const sMaxAgeMatch = warmedEntry?.headers.get('Cache-Control')?.match(/s-maxage=(\d+)/)
-    expect(sMaxAgeMatch).not.toBeNull()
-    expect(Number(sMaxAgeMatch?.[1])).toBeGreaterThan(0)
-    expect(Number(sMaxAgeMatch?.[1])).toBeLessThanOrEqual(120)
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+        return c.json({ served: Boolean(session), appId: session?.appId ?? null })
+      })
+      const res = await app.request('https://plugin.eu.capgo.app/', undefined, {
+        ENV_NAME: 'capgo_plugin-eu-prod',
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_REGION_DO: ns,
+      })
+      expect(await res.json()).toEqual({ served: true, appId: APP_ID })
+      expect(kvGet).not.toHaveBeenCalled()
+      expect(doPaths).toEqual(['/get'])
+      const warmedEntry = [...entries.entries()].find(([url]) => url.includes('/.plugin-state-app-v2'))?.[1]
+      expect(warmedEntry).toBeTruthy()
+      const sMaxAgeMatch = warmedEntry?.headers.get('Cache-Control')?.match(/s-maxage=(\d+)/)
+      expect(sMaxAgeMatch).not.toBeNull()
+      expect(Number(sMaxAgeMatch?.[1])).toBeGreaterThan(0)
+      expect(Number(sMaxAgeMatch?.[1])).toBeLessThanOrEqual(120)
+    }
   })
 
-  it('skips DO on pointer cache miss and deletes stale DO entries on pointer generation mismatch', async () => {
+  it('deletes stale DO entries on pointer generation mismatch and backfills current revision from KV', async () => {
     resetPluginStateMemory()
     createStubCaches()
     const appKey = await pluginStateAppKey(APP_ID)
     const doCalls: string[] = []
     const doDeletes: string[][] = []
+    const doPuts: Array<{ cacheKey: string, revision: string | null }> = []
     const ns = {
       idFromName: (name: string) => name,
       get: () => ({
         fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = new URL(String(input))
           doCalls.push(url.pathname)
-          const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string, cacheKeys?: string[], docs?: Array<{ cacheKey: string }> }
+          const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string, cacheKeys?: string[], docs?: Array<{ cacheKey: string, revision: string | null }> }
           if (url.pathname === '/get')
             return Response.json({ hit: true, doc: { cacheKey: payload.cacheKey, revision: '42', body: JSON.stringify({ v: appDoc() }), updatedAt: Date.now() } })
           if (url.pathname === '/delete') {
             doDeletes.push(payload.cacheKeys ?? [])
             return Response.json({ deleted: payload.cacheKeys?.length ?? 0 })
           }
+          doPuts.push(...(payload.docs ?? []))
           return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
         },
       }),
@@ -589,22 +622,7 @@ describe('regional DO integration in pluginState', () => {
       return c.json({ served: Boolean(session) })
     })
 
-    // 1. Pointer cache miss: must skip DO /get completely so purged data cannot resurrect.
-    publishedGenerationState.current = '50'
-    const missRes = await app.request('https://plugin.eu.capgo.app/', undefined, {
-      ENV_NAME: 'capgo_plugin-eu-prod',
-      PLUGIN_STATE: { get: kvGet },
-      PLUGIN_STATE_REGION_DO: ns,
-    })
-    expect(await missRes.json()).toEqual({ served: true })
-    expect(doCalls).not.toContain('/get')
-    expect(kvGet).toHaveBeenCalledTimes(1)
-
-    // 2. Pointer cache hit ('50') vs stale DO revision ('42'): deletes stale DO entry and reads KV.
-    resetPluginStateMemory()
-    createStubCaches()
-    doCalls.length = 0
-    await seedPointerCache(appKey, '50')
+    // Cold pointer ('50') vs stale DO revision ('42'): deletes stale DO entry, reads KV, and backfills DO '50'.
     publishedGenerationState.current = '50'
     const staleRes = await app.request('https://plugin.eu.capgo.app/', undefined, {
       ENV_NAME: 'capgo_plugin-eu-prod',
@@ -614,7 +632,8 @@ describe('regional DO integration in pluginState', () => {
     expect(await staleRes.json()).toEqual({ served: true })
     expect(doCalls).toContain('/get')
     expect(doDeletes).toContainEqual([appKey])
-    expect(kvGet).toHaveBeenCalledTimes(2)
+    expect(kvGet).toHaveBeenCalledTimes(1)
+    expect(doPuts).toContainEqual(expect.objectContaining({ cacheKey: appKey, revision: '50' }))
   })
 
   it('evicts DO when reconcileDocument sees superseded generation and skips DO put when cache write fails', async () => {
@@ -672,7 +691,7 @@ describe('regional DO integration in pluginState', () => {
     expect(appKey).toBeTruthy()
   })
 
-  it('syncs prewarmed app state to DO and skips when a newer pointer is already live', async () => {
+  it('syncs prewarmed app state to DO without a cached pointer and skips when a newer pointer is already live', async () => {
     resetPluginStateMemory()
     const { cache } = createStubCaches()
     const appKey = await pluginStateAppKey(APP_ID)
@@ -695,7 +714,6 @@ describe('regional DO integration in pluginState', () => {
       req: { url: 'https://plugin.eu.capgo.app/' },
       env: { ENV_NAME: 'capgo_plugin-eu-prod' },
     } as any)
-    await seedPointerCache(appKey, '50')
     await helper.putSerializedJson(
       helper.buildRequest('/.plugin-state-app-v2', { app_id: APP_ID }),
       JSON.stringify({ v: appDoc() }),

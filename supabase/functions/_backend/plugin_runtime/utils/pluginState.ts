@@ -3,7 +3,7 @@ import type { KVNamespace } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import type { PluginStateAppDoc, PluginStateDeviceDoc, PluginStateManifestDoc, PluginStateManifestFallbackDoc, PluginStateVersionDoc } from './pluginStateFormat.ts'
 import type { PluginStateQueries } from './pluginStateRegistry.ts'
-import type { PluginStatePublication, PointerReadInfo } from './pluginStateStore.ts'
+import type { PluginStatePublication, PointerReadInfo, RegionalCacheResult } from './pluginStateStore.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { createLazyPgClient, getDrizzleClient } from './pg.ts'
@@ -306,64 +306,16 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
     }
   }
 
-  if (isPluginStateRegionDoEnabled(c) && options.tags.length > 0) {
-    const cachedPointer = await matchCachedPointer(helper, options.kvKey, options.tags)
-    if (cachedPointer.hit) {
-      const expectedRevision = cachedPointer.pointer?.generation ?? null
-      const regionDoc = await readPluginStateRegionDoc(c, options.appId, options.kvKey, PLUGIN_STATE_REGION_DO_READ_TIMEOUT_MS)
-        .catch(() => null)
-      if (regionDoc) {
-        const remainingTtlSeconds = Math.floor((regionDoc.updatedAt + PLUGIN_STATE_REGION_DO_TTL_MS - Date.now()) / 1000)
-        if (regionDoc.revision !== expectedRevision) {
-          if (!isRevisionAtLeast(regionDoc.revision, expectedRevision))
-            void backgroundTask(c, deletePluginStateRegionDocs(c, options.appId, [options.kvKey]).catch(() => null))
-        }
-        else if (remainingTtlSeconds > 0) {
-          const warmTtlSeconds = Math.min(options.ttlSeconds, remainingTtlSeconds)
-          const warmLocalCache = () => {
-            void backgroundTask(c, (async () => {
-              const docStored = await helper.putSerializedJson(request, regionDoc.body, warmTtlSeconds, {
-                tags: options.tags,
-                headers: regionDoc.revision ? { [REVISION_HEADER]: regionDoc.revision } : undefined,
-              }).catch(() => false)
-              if (!docStored)
-                return
-              const outcome = await reconcileDocument(c, helper, request, options, regionDoc.revision, false, true, true)
-                .catch((): DocumentWrite => 'stale')
-              if (outcome === 'superseded' || outcome === 'stale')
-                await deletePluginStateRegionDocs(c, options.appId, [options.kvKey]).catch(() => null)
-            })())
-          }
-          const remembered = options.reuseParsed ? memory.get(request.url) : undefined
-          if (remembered && regionDoc.revision && remembered.revision === regionDoc.revision) {
-            touchRememberedDoc(request.url, remembered)
-            warmLocalCache()
-            return remembered as CachedDoc<T>
-          }
-          try {
-            const envelope: unknown = JSON.parse(regionDoc.body)
-            if (!envelope || typeof envelope !== 'object' || !('v' in envelope))
-              throw new Error('Invalid regional DO plugin state envelope')
-            const value = envelope.v === null ? null : options.parse(envelope.v)
-            if (options.reuseParsed && regionDoc.revision)
-              rememberDoc(request.url, { revision: regionDoc.revision, value }, Math.max(0, utf8ByteLength(regionDoc.body) - ENVELOPE_OVERHEAD_BYTES))
-            warmLocalCache()
-            return { revision: regionDoc.revision, value }
-          }
-          catch {
-            // Unreadable DO entry: fail open to R2/KV.
-          }
-        }
-      }
-    }
-  }
-
   // A concurrent request is already finishing this document's late read.
   if (refills.has(request.url))
     throw new PluginStateColdMiss('document refill in progress')
+  const regionDoEnabled = isPluginStateRegionDoEnabled(c) && options.tags.length > 0
   // Assigned by the store callbacks; casts keep TypeScript from narrowing them to undefined.
   let late = undefined as { publication: Promise<PluginStatePublication>, sampledSince: number | null } | undefined
   let pointerInfo = undefined as PointerReadInfo | undefined
+  let fromRegionDo = false
+  let regionTtlCapSeconds: number | undefined
+  let regionSerialized: string | undefined
   let value: T | null
   let revision: string | null
   try {
@@ -375,9 +327,50 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
       {
         cacheTags: options.tags,
         onPointer: (info) => { pointerInfo = info },
+        readRegionalCache: regionDoEnabled
+          ? async (pointer): Promise<RegionalCacheResult> => {
+            const regionDoc = await readPluginStateRegionDoc(c, options.appId, options.kvKey, PLUGIN_STATE_REGION_DO_READ_TIMEOUT_MS)
+              .catch(() => null)
+            if (!regionDoc)
+              return { hit: false }
+            if (regionDoc.revision !== pointer.generation) {
+              if (!isRevisionAtLeast(regionDoc.revision, pointer.generation))
+                void backgroundTask(c, deletePluginStateRegionDocs(c, options.appId, [options.kvKey]).catch(() => null))
+              return { hit: false }
+            }
+            const remainingTtlSeconds = Math.floor((regionDoc.updatedAt + PLUGIN_STATE_REGION_DO_TTL_MS - Date.now()) / 1000)
+            if (remainingTtlSeconds <= 0)
+              return { hit: false }
+            const remembered = options.reuseParsed ? memory.get(request.url) : undefined
+            let parsed: T | null
+            if (remembered && regionDoc.revision && remembered.revision === regionDoc.revision) {
+              touchRememberedDoc(request.url, remembered)
+              parsed = remembered.value as T | null
+            }
+            else {
+              try {
+                const envelope: unknown = JSON.parse(regionDoc.body)
+                if (!envelope || typeof envelope !== 'object' || !('v' in envelope))
+                  return { hit: false }
+                parsed = envelope.v === null ? null : options.parse(envelope.v)
+                if (options.reuseParsed && regionDoc.revision)
+                  rememberDoc(request.url, { revision: regionDoc.revision, value: parsed }, Math.max(0, utf8ByteLength(regionDoc.body) - ENVELOPE_OVERHEAD_BYTES))
+              }
+              catch {
+                return { hit: false }
+              }
+            }
+            fromRegionDo = true
+            regionTtlCapSeconds = Math.min(options.ttlSeconds, remainingTtlSeconds)
+            regionSerialized = regionDoc.body
+            return { hit: true, value: parsed, ttlCapSeconds: regionTtlCapSeconds }
+          }
+          : undefined,
       },
     )
-    value = published.value === null ? null : options.parse(published.value)
+    value = fromRegionDo
+      ? published.value as T | null
+      : (published.value === null ? null : options.parse(published.value))
     revision = published.revision
   }
   catch {
@@ -387,8 +380,8 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
     }
     throw new PluginStateMiss('document unavailable or invalid')
   }
-  let serialized: string | undefined
-  if (options.reuseParsed && revision) {
+  let serialized: string | undefined = regionSerialized
+  if (!fromRegionDo && options.reuseParsed && revision) {
     const existing = memory.get(request.url)
     if (existing && existing.revision === revision) {
       touchRememberedDoc(request.url, existing)
@@ -398,7 +391,7 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
       rememberDoc(request.url, { revision, value }, Math.max(0, serialized.length - ENVELOPE_OVERHEAD_BYTES))
     }
   }
-  await schedulePutDocument(c, helper, request, options, value, revision, pointerInfo, serialized)
+  await schedulePutDocument(c, helper, request, options, value, revision, pointerInfo, serialized, regionTtlCapSeconds, fromRegionDo)
   return { revision, value }
 }
 
@@ -424,13 +417,15 @@ function schedulePutDocument<T>(
   revision: string | null,
   pointerInfo: PointerReadInfo | undefined,
   serialized?: string,
+  ttlSecondsOverride?: number,
+  skipRegionDoPut = false,
 ): Promise<void> {
   const active = inflightPuts.get(request.url)
   if (active && isCurrentRevision(revision, active.revision))
     return Promise.resolve()
   const marker = { revision }
   inflightPuts.set(request.url, marker)
-  const write = putDocument(c, helper, request, options, value, revision, pointerInfo, serialized)
+  const write = putDocument(c, helper, request, options, value, revision, pointerInfo, serialized, ttlSecondsOverride, skipRegionDoPut)
     .finally(() => {
       if (inflightPuts.get(request.url) === marker)
         inflightPuts.delete(request.url)
@@ -452,17 +447,20 @@ async function putDocument<T>(
   revision: string | null,
   pointerInfo?: PointerReadInfo,
   serialized?: string,
+  ttlSecondsOverride?: number,
+  skipRegionDoPut = false,
 ): Promise<DocumentWrite> {
   const fromPointerCache = pointerInfo?.source === 'cache'
   const shouldWritePointer = !fromPointerCache && pointerInfo !== undefined && options.tags.length > 0
+  const ttlSeconds = ttlSecondsOverride ?? options.ttlSeconds
   const docPutOptions = {
     tags: options.tags,
     headers: revision ? { [REVISION_HEADER]: revision } : undefined,
   }
   const [docStored, pointerStored] = await Promise.all([
     serialized !== undefined
-      ? helper.putSerializedJson(request, serialized, options.ttlSeconds, docPutOptions)
-      : helper.putJson(request, { v: value }, options.ttlSeconds, docPutOptions),
+      ? helper.putSerializedJson(request, serialized, ttlSeconds, docPutOptions)
+      : helper.putJson(request, { v: value }, ttlSeconds, docPutOptions),
     shouldWritePointer
       ? putCachedPointer(helper, options.kvKey, options.tags, pointerInfo.pointer)
       : Promise.resolve(false),
@@ -474,9 +472,11 @@ async function putDocument<T>(
     .catch((): DocumentWrite => (docStored ? 'stale' : 'not_cached'))
   if (isPluginStateRegionDoEnabled(c)) {
     if (outcome === 'cached') {
-      const body = serialized ?? JSON.stringify({ v: value })
-      await putPluginStateRegionDocs(c, options.appId, [{ appId: options.appId, cacheKey: options.kvKey, revision, body }])
-        .catch(() => null)
+      if (!skipRegionDoPut) {
+        const body = serialized ?? JSON.stringify({ v: value })
+        await putPluginStateRegionDocs(c, options.appId, [{ appId: options.appId, cacheKey: options.kvKey, revision, body }])
+          .catch(() => null)
+      }
     }
     else if (outcome === 'superseded' || outcome === 'stale') {
       await deletePluginStateRegionDocs(c, options.appId, [options.kvKey])
@@ -489,7 +489,8 @@ async function putDocument<T>(
 /**
  * Synchronize this region's DO shard after `/plugin_state/prewarm` succeeds:
  * clears prior rows for `appId` (unless a newer pointer generation already landed)
- * and seeds the fresh app doc when pointer and local cache match `expectedRevision`.
+ * and seeds the fresh app doc from local cache (falling back directly when no
+ * cached pointer exists yet, since `prewarmPluginStateApp` does not write pointers).
  */
 export async function syncPrewarmedAppToRegionDo(
   c: AnyContext,
@@ -510,7 +511,7 @@ export async function syncPrewarmedAppToRegionDo(
     return
 
   const afterPointer = await matchCachedPointer(helper, kvKey, tags)
-  if (!afterPointer.hit || (afterPointer.pointer?.generation ?? null) !== expectedRevision)
+  if (afterPointer.hit && !isRevisionAtLeast(expectedRevision, afterPointer.pointer?.generation ?? null))
     return
   const request = helper.buildRequest(APP_CACHE_PATH, { app_id: appId })
   const cachedDoc = await helper.matchResponse(request, { timeoutMs: CACHE_MATCH_TIMEOUT_MS })

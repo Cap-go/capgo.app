@@ -4,6 +4,13 @@ import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import pluginWorker, { PluginStateRegion } from '../cloudflare_workers/plugin/index.ts'
 import {
+  resetPluginStateMemory,
+  startPluginStateRequest,
+  syncPrewarmedAppToRegionDo,
+} from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { pluginStateAppKey, pluginStateImmutableKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { prewarmPluginStateApp } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
+import {
   deletePluginStateRegionApp,
   deletePluginStateRegionDocs,
   derivePluginStateRegionCode,
@@ -14,6 +21,8 @@ import {
   PLUGIN_STATE_REGION_DO_LRU_MAX_BYTES,
   PLUGIN_STATE_REGION_DO_LRU_MAX_ENTRIES,
   PLUGIN_STATE_REGION_DO_MAX_ENTRY_BYTES,
+  PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS,
+  PLUGIN_STATE_REGION_DO_PRUNE_BATCH,
   PLUGIN_STATE_REGION_DO_TTL_MS,
   PLUGIN_STATE_REGION_SHARDS,
   PLUGIN_STATE_REGION_SYNC_PATH,
@@ -50,6 +59,8 @@ function createFakeSqlStorage(options: { hasAppIdColumn?: boolean } = {}) {
     }
     if (normalized.startsWith('CREATE INDEX IF NOT EXISTS IDX_PLUGIN_STATE_DOCS_APP_ID'))
       return { toArray: () => [] }
+    if (normalized.startsWith('CREATE INDEX IF NOT EXISTS IDX_PLUGIN_STATE_DOCS_UPDATED_AT'))
+      return { toArray: () => [] }
     if (normalized.startsWith('SELECT CACHE_KEY, APP_ID, REVISION, BODY, UPDATED_AT FROM PLUGIN_STATE_DOCS WHERE CACHE_KEY = ?')) {
       const row = rows.get(String(bindings[0]))
       return { toArray: () => row ? [{ ...row }] : [] }
@@ -61,6 +72,26 @@ function createFakeSqlStorage(options: { hasAppIdColumn?: boolean } = {}) {
     if (normalized.startsWith('SELECT REVISION FROM PLUGIN_STATE_DOCS WHERE CACHE_KEY = ?')) {
       const row = rows.get(String(bindings[0]))
       return { toArray: () => row ? [{ revision: row.revision }] : [] }
+    }
+    if (normalized.startsWith('SELECT CACHE_KEY FROM PLUGIN_STATE_DOCS WHERE UPDATED_AT <= ? ORDER BY UPDATED_AT ASC LIMIT ?')) {
+      const cutoff = Number(bindings[0])
+      const limit = Number(bindings[1])
+      const expired = [...rows.values()]
+        .filter(row => row.updated_at <= cutoff)
+        .sort((a, b) => a.updated_at - b.updated_at)
+        .slice(0, limit)
+        .map(row => ({ cache_key: row.cache_key }))
+      return { toArray: () => expired }
+    }
+    if (normalized.startsWith('SELECT COUNT(*) AS COUNT FROM PLUGIN_STATE_DOCS'))
+      return { toArray: () => [{ count: rows.size }] }
+    if (normalized.startsWith('SELECT CACHE_KEY FROM PLUGIN_STATE_DOCS ORDER BY UPDATED_AT ASC LIMIT ?')) {
+      const limit = Number(bindings[0])
+      const oldest = [...rows.values()]
+        .sort((a, b) => a.updated_at - b.updated_at)
+        .slice(0, limit)
+        .map(row => ({ cache_key: row.cache_key }))
+      return { toArray: () => oldest }
     }
     if (normalized.startsWith('INSERT OR REPLACE INTO PLUGIN_STATE_DOCS')) {
       const [cacheKey, appId, revision, body, updatedAt] = bindings as [string, string, string | null, string, number]
@@ -413,8 +444,10 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     expect(region.putDocs([
       { cacheKey: 'ps1:a:com.example.app', appId: 'com.example.app', revision: '50', body: '{"v":50}' },
       { cacheKey: 'ps1:v:com.example.app:1', appId: 'com.example.app', revision: '50', body: '{"ver":1}' },
+    ], t0)).toEqual({ stored: 2, skippedStale: 0, skippedOversize: 0 })
+    expect(region.putDocs([
       { cacheKey: 'ps1:a:com.example.other', appId: 'com.example.other', revision: '9', body: '{"v":9}' },
-    ], t0)).toEqual({ stored: 3, skippedStale: 0, skippedOversize: 0 })
+    ], t0 + 1000)).toEqual({ stored: 1, skippedStale: 0, skippedOversize: 0 })
 
     // ALTER TABLE migration ran once for the missing app_id column.
     expect(store.sql.exec.mock.calls.some(([q]) => String(q).includes('ALTER TABLE plugin_state_docs ADD COLUMN app_id'))).toBe(true)
@@ -437,10 +470,10 @@ describe('PluginStateRegion Durable Object & helpers', () => {
       body: '{"ver":"fresh"}',
     })
 
-    // deleteApp wipes every key belonging to the app while leaving unrelated apps intact.
+    // deleteApp wipes every key belonging to the app while leaving unrelated non-expired apps intact.
     expect(region.deleteApp('com.example.app')).toEqual({ deleted: 1 })
     expect(region.getDoc('ps1:v:com.example.app:1', t0 + PLUGIN_STATE_REGION_DO_TTL_MS + 10)).toBeNull()
-    expect(region.getDoc('ps1:a:com.example.other', t0 + 10)).toMatchObject({ revision: '9', body: '{"v":9}' })
+    expect(region.getDoc('ps1:a:com.example.other', t0 + PLUGIN_STATE_REGION_DO_TTL_MS + 10)).toMatchObject({ revision: '9', body: '{"v":9}' })
 
     // HTTP /delete_app helper and /plugin_state/region_sync invalidate_app work end-to-end.
     const { ns } = createDoNamespace()
@@ -508,6 +541,215 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     }
     finally {
       vi.unstubAllEnvs()
+    }
+  })
+
+  it('prunes expired rows and excess rows in bounded indexed batches on writes', () => {
+    const store = createFakeSqlStorage()
+    const t0 = 1_700_000_000_000
+    const region = new PluginStateRegion({ storage: { sql: store.sql } } as any, {})
+
+    // Seed 100 expired docs across distinct keys at t0.
+    const expiredBatch = Array.from({ length: 100 }, (_, i) => ({
+      cacheKey: `ps1:d:com.example.app:dev-${i}`,
+      appId: 'com.example.app',
+      revision: '1',
+      body: '{"v":null}',
+    }))
+    expect(region.putDocs(expiredBatch, t0)).toEqual({ stored: 100, skippedStale: 0, skippedOversize: 0 })
+    expect(store.rows.size).toBe(100)
+
+    // After 24h TTL, first write prunes up to PLUGIN_STATE_REGION_DO_PRUNE_BATCH (64) expired rows.
+    const t1 = t0 + PLUGIN_STATE_REGION_DO_TTL_MS
+    expect(region.putDocs([
+      { cacheKey: 'ps1:a:com.example.fresh1', appId: 'com.example.fresh1', revision: '2', body: '{"v":2}' },
+    ], t1)).toEqual({ stored: 1, skippedStale: 0, skippedOversize: 0 })
+    expect(store.rows.size).toBe(100 - PLUGIN_STATE_REGION_DO_PRUNE_BATCH + 1)
+
+    // Second write prunes the remaining 36 expired rows cleanly.
+    expect(region.putDocs([
+      { cacheKey: 'ps1:a:com.example.fresh2', appId: 'com.example.fresh2', revision: '2', body: '{"v":2}' },
+    ], t1 + 1)).toEqual({ stored: 1, skippedStale: 0, skippedOversize: 0 })
+    expect(store.rows.size).toBe(2)
+
+    // Seed up to PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS, then overflow by 80:
+    // first overflow write trims 64 oldest rows; next write trims remaining 16 down to the cap.
+    const fillRemaining = Array.from({ length: PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS - 2 }, (_, i) => ({
+      cacheKey: `ps1:v:fill-${i}`,
+      appId: 'com.example.fill',
+      revision: '1',
+      body: '{"v":1}',
+    }))
+    expect(region.putDocs(fillRemaining, t1 + 10)).toMatchObject({ stored: PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS - 2 })
+    expect(store.rows.size).toBe(PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS)
+
+    const overflow = Array.from({ length: 80 }, (_, i) => ({
+      cacheKey: `ps1:v:overflow-${i}`,
+      appId: 'com.example.overflow',
+      revision: '1',
+      body: '{"v":1}',
+    }))
+    expect(region.putDocs(overflow, t1 + 20)).toMatchObject({ stored: 80 })
+    expect(store.rows.size).toBe(PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS + 80 - PLUGIN_STATE_REGION_DO_PRUNE_BATCH)
+
+    expect(region.putDocs([
+      { cacheKey: 'ps1:v:overflow-tail', appId: 'com.example.overflow', revision: '1', body: '{"v":1}' },
+    ], t1 + 30)).toMatchObject({ stored: 1 })
+    expect(store.rows.size).toBe(PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS)
+    expect(store.rows.has('ps1:a:com.example.fresh1')).toBe(false)
+    expect(store.rows.has('ps1:v:overflow-79')).toBe(true)
+    expect(store.rows.has('ps1:v:overflow-tail')).toBe(true)
+  })
+
+  it('seeds DO from real prewarm without a cached pointer and hits DO on cold colo after one R2 pointer read', async () => {
+    resetPluginStateMemory()
+    let entries = new Map<string, Response>()
+    const installCache = () => {
+      const cache = {
+        match: vi.fn(async (request: Request) => entries.get(request.url)?.clone()),
+        put: vi.fn(async (request: Request, response: Response) => { entries.set(request.url, response.clone()) }),
+        delete: vi.fn(async (request: Request) => entries.delete(request.url)),
+      }
+      vi.stubGlobal('caches', { open: async () => cache })
+      return cache
+    }
+    installCache()
+
+    const appId = 'com.example.realprewarm'
+    const appKey = await pluginStateAppKey(appId)
+    const makeDoc = (versionName: string) => ({
+      f: 1,
+      app_id: appId,
+      built_at: Date.now(),
+      exists: true,
+      owner: { owner_org: '00000000-0000-4000-8000-000000000001', block_provider_infra_requests: false },
+      plan: { has_credits: false, customer_id: null, stripe: null },
+      channels: [{
+        channels: {
+          id: 1,
+          name: 'production',
+          app_id: appId,
+          public: true,
+          ios: true,
+          android: true,
+          electron: true,
+          allow_device_self_set: true,
+          allow_emulator: false,
+          allow_device: true,
+          allow_dev: false,
+          allow_prod: true,
+        },
+        version_ref: 11,
+        version: { id: 11, name: versionName, comment: 'notes', link: 'https://example.com' },
+        rolloutVersion: { id: null },
+        owner_org: '00000000-0000-4000-8000-000000000001',
+      }],
+      overrides: {},
+    })
+
+    const pointers = new Map<string, unknown>()
+    const kv = new Map<string, unknown>()
+    const publish = async (generation: string, versionName: string) => {
+      const kvKey = await pluginStateImmutableKey(appKey, generation)
+      pointers.set(appKey, { f: 1, generation, kvKey })
+      kv.set(kvKey, makeDoc(versionName))
+    }
+    await publish('50', '1.0.0')
+
+    const r2Get = vi.fn(async (key: string) => {
+      const pointer = pointers.get(key)
+      return pointer ? { json: async () => pointer } : null
+    })
+    const kvGet = vi.fn(async (key: string) => kv.get(key) ?? null)
+
+    const { ns } = createDoNamespace()
+    const doOperations: string[] = []
+    const instrumentedNs = {
+      idFromName: ns.idFromName,
+      get: (id: unknown, options?: { locationHint?: string }) => {
+        const stub = ns.get(id, options)
+        return {
+          fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+            doOperations.push(new URL(String(input)).pathname)
+            return stub.fetch(input, init)
+          },
+        }
+      },
+    }
+
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
+    vi.stubEnv('ENV_NAME', 'capgo_plugin-na-prod')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    try {
+      const prewarmApp = new Hono()
+      prewarmApp.post('/plugin_state/prewarm', async (c) => {
+        const result = await prewarmPluginStateApp(c, appId)
+        await syncPrewarmedAppToRegionDo(c, appId, result.revision)
+        return c.json(result)
+      })
+      const baseEnv = {
+        ENV_NAME: 'capgo_plugin-na-prod',
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_POINTERS: { get: r2Get },
+        PLUGIN_STATE_REGION_DO: instrumentedNs,
+      }
+      const warmRes = await prewarmApp.request('https://plugin.na.capgo.app/plugin_state/prewarm', { method: 'POST' }, baseEnv)
+      expect(await warmRes.json()).toMatchObject({ app_id: appId, revision: '50' })
+      expect(doOperations).toEqual(['/delete_app', '/put'])
+
+      // Clear Cache API + isolate memory (simulate another cold colo in NA) and make KV throw.
+      entries = new Map()
+      installCache()
+      resetPluginStateMemory()
+      doOperations.length = 0
+      r2Get.mockClear()
+      const throwingKv = vi.fn(() => { throw new Error('KV must not be called on cold-colo DO hit') })
+
+      const reqApp = new Hono()
+      reqApp.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, appId, 'device-1')
+        return c.json({ served: Boolean(session), appId: session?.appId ?? null })
+      })
+      const coldColoRes = await reqApp.request('https://plugin.na.capgo.app/', undefined, {
+        ...baseEnv,
+        PLUGIN_STATE: { get: throwingKv },
+      })
+      expect(await coldColoRes.json()).toEqual({ served: true, appId })
+      expect(throwingKv).not.toHaveBeenCalled()
+      // 1st R2 read resolves the pointer before the DO hit; 2nd is reconcileDocument's verification check.
+      expect(r2Get).toHaveBeenCalledTimes(2)
+      expect(doOperations).toEqual(['/get'])
+      expect([...entries.keys()].some(url => url.includes('/.plugin-state-app-v2'))).toBe(true)
+      expect([...entries.keys()].some(url => url.includes('/.plugin-state-pointer-v1'))).toBe(true)
+
+      // Second request on the now-warm colo hits local Cache API without touching R2, DO, or KV.
+      const warmHitRes = await reqApp.request('https://plugin.na.capgo.app/', undefined, {
+        ...baseEnv,
+        PLUGIN_STATE: { get: throwingKv },
+      })
+      expect(await warmHitRes.json()).toEqual({ served: true, appId })
+      expect(r2Get).toHaveBeenCalledTimes(2)
+      expect(doOperations).toEqual(['/get'])
+      expect(throwingKv).not.toHaveBeenCalled()
+
+      // Publication moves to '51' while another cold colo reads stale '50' from DO:
+      // single R2 pointer '51' rejects DO '50', deletes DO '50', reads KV '51', and seeds DO '51'.
+      await publish('51', '1.1.0')
+      entries = new Map()
+      installCache()
+      resetPluginStateMemory()
+      doOperations.length = 0
+      kvGet.mockClear()
+
+      const updatedRes = await reqApp.request('https://plugin.na.capgo.app/', undefined, baseEnv)
+      expect(await updatedRes.json()).toEqual({ served: true, appId })
+      expect(kvGet).toHaveBeenCalledTimes(1)
+      expect(doOperations).toEqual(['/get', '/delete', '/put'])
+    }
+    finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
     }
   })
 })

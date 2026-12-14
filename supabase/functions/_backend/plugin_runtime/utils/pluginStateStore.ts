@@ -27,6 +27,14 @@ export interface PointerReadInfo {
   pointer: PluginStatePointer | null
 }
 
+export interface RegionalCacheHit {
+  hit: true
+  value: unknown
+  ttlCapSeconds?: number
+}
+
+export type RegionalCacheResult = RegionalCacheHit | { hit: false }
+
 export interface ReadPublishedPluginStateOptions {
   /**
    * Cache-Tag values that invalidate this pointer on publish (e.g.
@@ -36,6 +44,8 @@ export interface ReadPublishedPluginStateOptions {
   cacheTags?: readonly string[]
   /** Receives the resolved pointer and its source (including for late background reads). */
   onPointer?: (info: PointerReadInfo) => void
+  /** Optional regional fallback checked after pointer validation and before reading KV. */
+  readRegionalCache?: (pointer: PluginStatePointer) => Promise<RegionalCacheResult>
 }
 
 export interface PluginStatePublication {
@@ -395,6 +405,11 @@ export async function readPublishedPluginState(
   }
   if (kvKey === null)
     return { value: null, revision: pointer.generation }
+  if (options?.readRegionalCache) {
+    const regional = await options.readRegionalCache(pointer).catch((): RegionalCacheResult => ({ hit: false }))
+    if (regional.hit)
+      return { value: regional.value, revision: pointer.generation }
+  }
   const startedAt = metrics ? performance.now() : 0
   if (metrics)
     metrics.kv_value_reads++

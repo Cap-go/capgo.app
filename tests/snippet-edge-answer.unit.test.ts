@@ -17,6 +17,15 @@ import { pluginStateImmutableKey, type PluginStateAppDoc } from '../supabase/fun
 
 (globalThis as any).EdgeRuntime = undefined
 
+const runtimeKeyOverride = { current: null as string | null }
+vi.mock('hono/adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('hono/adapter')>()
+  return {
+    ...actual,
+    getRuntimeKey: () => runtimeKeyOverride.current ?? actual.getRuntimeKey(),
+  }
+})
+
 const createStatsMau = vi.fn(() => Promise.resolve())
 const createStatsVersion = vi.fn(() => Promise.resolve())
 const sendStatsAndDevice = vi.fn(() => Promise.resolve())
@@ -29,8 +38,8 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', (
   sendStatsAndDevice,
 }))
 
-const getBundleUrlMock = vi.fn(async () => 'https://cdn.example.com/bundles/2.0.0.zip')
-const getManifestUrlMock = vi.fn(() => [
+const getBundleUrlMock = vi.fn(async (..._args: any[]): Promise<string | null> => 'https://cdn.example.com/bundles/2.0.0.zip')
+const getManifestUrlMock = vi.fn((..._args: any[]): Array<{ file_name: string | null, file_hash: string | null, download_url: string | null }> => [
   { file_name: 'index.html', file_hash: 'abc123', download_url: 'https://cdn.example.com/files/index.html' },
 ])
 
@@ -1198,7 +1207,7 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
         ...env,
         PLUGIN_STATE: store,
         ...(pointers ? { PLUGIN_STATE_POINTERS: pointers } : {}),
-      })
+      }, { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as any)
     }
     finally {
       vi.unstubAllEnvs()
@@ -1377,6 +1386,29 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
     expect(gate12.status).toBe(200)
     expect((await gate12.json() as { manifest?: unknown[] }).manifest?.length).toBe(SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES + 1)
     expect(readFill(gate12.headers)).toBeNull()
+
+    // Real workerd URL builders include device_id= on main (before PR #4591 removes it), so hasDeviceDependentOfferUrl keeps v9 off cleanly.
+    const actualDownloadUrl = await vi.importActual<typeof import('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts')>('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts')
+    runtimeKeyOverride.current = 'workerd'
+    try {
+      getBundleUrlMock.mockImplementationOnce(actualDownloadUrl.getBundleUrl)
+      const realZip = await runStateUpdate(baseDoc)
+      expect(realZip.status).toBe(200)
+      const realZipBody = await realZip.json() as { version?: string, url?: string }
+      expect(realZipBody.version).toBe('2.0.0')
+      expect(realZipBody.url).toContain('device_id=')
+      expect(readFill(realZip.headers)).toBeNull()
+
+      getManifestUrlMock.mockImplementationOnce(actualDownloadUrl.getManifestUrl)
+      const realManifest = await runStateUpdate(deltaDoc, {}, {}, { storeOverrides: { 'ps1:m:200': manifestDoc } })
+      expect(realManifest.status).toBe(200)
+      const realManifestBody = await realManifest.json() as { manifest?: Array<{ download_url?: string }> }
+      expect(realManifestBody.manifest?.[0]?.download_url).toContain('device_id=')
+      expect(readFill(realManifest.headers)).toBeNull()
+    }
+    finally {
+      runtimeKeyOverride.current = null
+    }
   })
 
   it('decodes, estimates, refuses coalescing, and replays k=offer stats including stale replay checks', async () => {
