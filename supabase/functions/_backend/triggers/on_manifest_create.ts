@@ -21,7 +21,10 @@ const SIZE_RETRY_ATTEMPTS = 4
 const SIZE_RETRY_DELAY_MS = 500
 const MANIFEST_UPDATE_RETRY_ATTEMPTS = 3
 const MANIFEST_UPDATE_RETRY_DELAY_MS = 300
-const R2_SIZE_LOOKUP_CONCURRENCY = 32
+/** Cloudflare Workers caps simultaneous open connections (including R2 head()) at 6 per request. */
+const R2_SIZE_LOOKUP_CONCURRENCY = 6
+const PG_BIGINT_MIN = -9223372036854775808n
+const PG_BIGINT_MAX = 9223372036854775807n
 
 export interface QueueLogMetadata {
   queueName: string | null
@@ -306,7 +309,10 @@ function normalizeDeltaFileId(rawId: unknown): number | string | null {
     return Number.isSafeInteger(rawId) && rawId !== 0 ? rawId : null
   if (typeof rawId === 'string') {
     const trimmed = rawId.trim()
-    return /^-?\d+$/.test(trimmed) && trimmed !== '0' ? trimmed : null
+    if (!/^-?\d+$/.test(trimmed) || trimmed === '0')
+      return null
+    const parsed = BigInt(trimmed)
+    return parsed >= PG_BIGINT_MIN && parsed <= PG_BIGINT_MAX && parsed !== 0n ? trimmed : null
   }
   return null
 }
@@ -507,10 +513,20 @@ export async function updateDeltaFileSizesBatch(
 
       try {
         await runManifestUpdateWithRetry(c, async () => {
+          // Lock target rows in entry_key order (matching persistDeltaStorageRows)
+          // before updating so concurrent manifest publishes cannot form a 40P01 lock cycle.
           await pg.query(
-            `UPDATE public.delta_files AS df
+            `WITH locked AS MATERIALIZED (
+               SELECT id
+               FROM public.delta_files
+               WHERE id = ANY($1::bigint[]) AND file_size = 0
+               ORDER BY entry_key
+               FOR NO KEY UPDATE
+             )
+             UPDATE public.delta_files AS df
              SET file_size = v.file_size
              FROM unnest($1::bigint[], $2::bigint[]) AS v(id, file_size)
+             INNER JOIN locked ON locked.id = v.id
              WHERE df.id = v.id AND df.file_size = 0`,
             [updateIds, updateSizes],
           )

@@ -78,16 +78,6 @@ function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_pa
 
   const runQuery = async (sql: string, values?: unknown[]) => {
     queries.push({ sql, values })
-    if (sql.includes('FROM public.delta_files')) {
-      if (options.failSelect)
-        throw options.failSelect
-      const ids = (values?.[0] as Array<number | string>) ?? []
-      const rows = ids
-        .map(id => rowsById.get(Number(id)))
-        .filter((row): row is { id: number, file_size: number, s3_path: string | null } => Boolean(row))
-        .map(row => ({ row }))
-      return { rows }
-    }
     if (sql.includes('UPDATE public.delta_files')) {
       if (options.failUpdate)
         throw options.failUpdate
@@ -99,6 +89,16 @@ function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_pa
           existing.file_size = sizes[i]!
       }
       return { rowCount: ids.length, rows: [] }
+    }
+    if (sql.includes('FROM public.delta_files')) {
+      if (options.failSelect)
+        throw options.failSelect
+      const ids = (values?.[0] as Array<number | string>) ?? []
+      const rows = ids
+        .map(id => rowsById.get(Number(id)))
+        .filter((row): row is { id: number, file_size: number, s3_path: string | null } => Boolean(row))
+        .map(row => ({ row }))
+      return { rows }
     }
     if (sql.includes('pgmq.delete')) {
       const msgIds = (values?.[1] as number[]) ?? []
@@ -435,5 +435,33 @@ describe('on_manifest_create size lookup', () => {
     expect(outcomes[0]!.ok).toBe(true) // already sized stays 200
     expect(outcomes[1]!.ok).toBe(false) // pending DB write fails
     expect(outcomes[2]!.ok).toBe(true) // 404 missing stays 200
+  })
+
+  it('rejects out-of-range bigint string ids without failing valid siblings and locks updates in entry_key order', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/${'d'.repeat(64)}_`
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>([
+      [31, { id: 31, file_size: 0, s3_path: `${prefix}valid.js` }],
+    ])
+    const head = vi.fn(async () => ({ size: 512, uploaded: new Date() }))
+    const { db, queries } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, [
+      { queue: makeQueueMeta(1), record: makeDeltaRecord(31) },
+      { queue: makeQueueMeta(2), record: makeDeltaRecord(null, { id: '9223372036854775808' as unknown as number }) },
+      { queue: makeQueueMeta(3), record: makeDeltaRecord(null, { id: '99999999999999999999999999' as unknown as number }) },
+    ], db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes[0]!.ok).toBe(true)
+    expect(outcomes[1]!.ok).toBe(false)
+    expect(outcomes[2]!.ok).toBe(false)
+    expect(rowsById.get(31)?.file_size).toBe(512)
+
+    const selectQuery = queries.find(q => !q.sql.includes('UPDATE public.delta_files') && q.sql.includes('FROM public.delta_files'))
+    expect(selectQuery?.values).toEqual([[31]])
+
+    const updateQuery = queries.find(q => q.sql.includes('UPDATE public.delta_files'))
+    expect(updateQuery?.sql).toContain('ORDER BY entry_key')
+    expect(updateQuery?.sql).toContain('FOR NO KEY UPDATE')
   })
 })
