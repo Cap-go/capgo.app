@@ -134,47 +134,175 @@ img {
   content: none;
 }
 
-/* Place Sonner's close button inside the top-right corner with a generous touch
-   target instead of hanging a 20px badge off the top-left corner (unreachable
-   near the status bar / notch on mobile). Higher specificity than vue-sonner/style.css
+/* Put Sonner's close button in the toast flex row instead of positioning it
+   over the top-right corner, where it covered action buttons and clipped near
+   the status bar / notch on mobile. Higher specificity than vue-sonner/style.css
    so lazy-loading Toast.vue never overrides it. */
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] {
+  --toast-gap: 8px;
+  --toast-close-size: 32px;
+  --toast-icon-space: 0px;
+  --toast-close-space: 0px;
+  display: flex;
+  align-items: center;
+  gap: var(--toast-gap);
+  padding: 12px 16px;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) {
+  --toast-close-space: calc(var(--toast-close-size) + var(--toast-gap));
+  padding-inline-end: 12px;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has([data-icon]) {
+  --toast-icon-space: calc(20px + var(--toast-gap));
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-icon] {
+  order: 0;
+  width: 20px;
+  height: 20px;
+  justify-content: center;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-content] {
+  order: 1;
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-button] {
+  order: 2;
+  flex-shrink: 0;
+  justify-content: center;
+  margin-left: 0;
+  margin-right: 0;
+  min-height: 28px;
+  height: auto;
+  padding: 4px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  max-width: 100%;
+  touch-action: manipulation;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-button][data-action] {
+  order: 3;
+}
+
 [data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-close-button] {
-  left: auto;
-  right: 8px;
-  top: 8px;
+  position: static;
+  inset: auto;
   transform: none;
-  width: 32px;
-  height: 32px;
+  order: 4;
+  flex-shrink: 0;
+  width: var(--toast-close-size);
+  height: var(--toast-close-size);
   border-radius: 9999px;
   opacity: 1;
   touch-action: manipulation;
 }
 
-/* Ensure tapping the × icon hits the <button> target directly so vue-sonner's
-   onPointerDown (which only skips swipe-capture when target.tagName === 'BUTTON')
-   never hijacks a mobile tap as a swipe gesture. */
+/* Ensure tapping the × or action icon hits the <button> target directly so
+   vue-sonner's onPointerDown (which only skips swipe-capture when
+   target.tagName === 'BUTTON') never hijacks a tap as a swipe gesture. */
 [data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-close-button] svg {
   width: 15px;
   height: 15px;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-close-button] *,
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-button] * {
   pointer-events: none;
 }
 
-[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-title],
-[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-content] > :first-child {
-  padding-right: 36px;
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has([data-description]) [data-icon] {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has([data-description]) button[data-close-button] {
+  align-self: flex-start;
+}
+
+/* Dual-button toasts (cancel + action): keep title/description full-width on row 1
+   next to icon + close button, and place cancel + action cleanly on row 2. */
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) {
+  flex-wrap: wrap;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) [data-icon] {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) [data-content] {
+  flex: 1 0 calc(100% - var(--toast-icon-space) - var(--toast-close-space) - 1px);
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) button[data-close-button] {
+  order: 2;
+  align-self: flex-start;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) button[data-button] {
+  white-space: normal;
+  text-align: center;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) button[data-cancel] {
+  order: 3;
+  margin-inline-start: var(--toast-icon-space);
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) button[data-action] {
+  order: 4;
 }
 
 @media (max-width: 767px), (pointer: coarse) {
-  [data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-close-button] {
-    width: 36px;
-    height: 36px;
-    right: 8px;
-    top: 8px;
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true'] {
+    --toast-close-size: 36px;
   }
 
-  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-title],
-  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-close-button]) [data-content] > :first-child {
-    padding-right: 42px;
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true'] button[data-button] {
+    min-height: 36px;
+    padding: 6px 14px;
+    font-size: 13px;
+    white-space: normal;
+    text-align: center;
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) {
+    flex-wrap: wrap;
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) [data-icon] {
+    align-self: flex-start;
+    margin-top: 2px;
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) [data-content] {
+    flex: 1 0 calc(100% - var(--toast-icon-space) - var(--toast-close-space) - 1px);
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) button[data-close-button] {
+    order: 2;
+    align-self: flex-start;
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) button[data-cancel] {
+    order: 3;
+    margin-inline-start: var(--toast-icon-space);
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) button[data-action] {
+    order: 4;
+  }
+
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]):not(:has(button[data-cancel])) button[data-action] {
+    margin-inline-start: var(--toast-icon-space);
   }
 }
 

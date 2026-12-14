@@ -33,6 +33,7 @@ export const STATIC_PLAYWRIGHT_SPECS = new Set([
   'onboarding-setup.spec.ts',
   'sso-login.spec.ts',
   'startup-loader.spec.ts',
+  'toast-layout.spec.ts',
 ])
 
 export function assignSpecsToShards(specs: string[], durations: Record<string, number>, total: number): string[][] {
