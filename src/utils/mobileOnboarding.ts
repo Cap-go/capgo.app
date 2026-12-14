@@ -79,9 +79,10 @@ export function parseGithubRepository(raw: string): ParsedGithubRepository | nul
     return null
 
   const [owner, repo] = parts
-  if (!GITHUB_SEGMENT_RE.test(owner) || !GITHUB_SEGMENT_RE.test(repo))
+  // GitHub owners cannot contain dots; rejecting dotted owners avoids misparsing host/path URLs (e.g. myapp.lovable.app/dashboard).
+  if (owner.includes('.') || !GITHUB_SEGMENT_RE.test(owner) || !GITHUB_SEGMENT_RE.test(repo))
     return null
-  if (owner === '.' || owner === '..' || repo === '.' || repo === '..')
+  if (repo === '.' || repo === '..')
     return null
 
   return { owner, repo, fullName: `${owner}/${repo}` }
@@ -159,18 +160,68 @@ const BARE_WEB_TLDS = new Set([
   'au',
 ])
 
-const REVERSE_DOMAIN_ROOTS = new Set(['com', 'org', 'net', 'io', 'app', 'dev', 'ai', 'co', 'me', 'eu', 'fr', 'de', 'uk', 'ee'])
+const REVERSE_DOMAIN_ROOTS = new Set([
+  'com',
+  'org',
+  'net',
+  'io',
+  'ai',
+  'co',
+  'me',
+  'eu',
+  'fr',
+  'de',
+  'uk',
+  'ee',
+  'ca',
+  'nl',
+  'es',
+  'it',
+  'ch',
+  'jp',
+  'au',
+])
+
+const GENERIC_WEB_SUBDOMAINS = new Set(['www', 'app', 'm', 'web', 'beta', 'staging', 'demo', 'portal', 'dev'])
+const MAX_WEBSITE_PREVIEW_NAME_LENGTH = 60
+
+/** Strips control characters, quotes/backticks, and excess length from untrusted website titles. */
+export function sanitizeWebsitePreviewName(raw: unknown): string {
+  if (typeof raw !== 'string')
+    return ''
+  let cleaned = ''
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i)
+    cleaned += (code < 0x20 || code === 0x7F) ? ' ' : raw[i]
+  }
+  const normalized = cleaned
+    .replace(/["'`\u2018\u2019\u201C\u201D]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return normalized.slice(0, MAX_WEBSITE_PREVIEW_NAME_LENGTH).trim()
+}
 
 function deriveNameFromWebHostname(hostname: string): string {
   const cleanHost = hostname.toLowerCase().replace(/^www\./, '')
+  const matchedSuffix = WEB_HOSTING_SUFFIXES.find(suffix => cleanHost.endsWith(suffix))
+  if (matchedSuffix) {
+    const prefixLabels = cleanHost.slice(0, -matchedSuffix.length).split('.').filter(Boolean)
+    const lead = prefixLabels.length >= 2 && GENERIC_WEB_SUBDOMAINS.has(prefixLabels[0]!)
+      ? prefixLabels[1]!
+      : (prefixLabels[0] ?? cleanHost)
+    return titleCaseRepoName(lead)
+  }
   const labels = cleanHost.split('.').filter(Boolean)
-  const lead = labels[0] ?? cleanHost
+  const lead = labels.length >= 3 && GENERIC_WEB_SUBDOMAINS.has(labels[0]!)
+    ? labels[1]!
+    : (labels[0] ?? cleanHost)
   return titleCaseRepoName(lead)
 }
 
 /**
  * Recognizes a live web app URL (`https://myapp.lovable.app`, `myapp.vercel.app`, `myapp.com`)
  * while excluding GitHub repo URLs and reverse-domain bundle IDs (`com.example.myapp`).
+ * Query strings and fragments are stripped so secret preview tokens are never persisted or shared.
  */
 export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
   const trimmed = raw.trim()
@@ -181,15 +232,18 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
 
   const hasProtocol = /^https?:\/\//i.test(trimmed)
   if (!hasProtocol) {
-    if (trimmed.includes('/') || trimmed.includes('@') || !trimmed.includes('.'))
+    if (trimmed.includes('@'))
       return null
-    const lower = trimmed.toLowerCase()
-    const labels = lower.split('.').filter(Boolean)
+    const hostPart = trimmed.split(/[/?#]/, 1)[0]!.toLowerCase()
+    if (!hostPart || !hostPart.includes('.') || hostPart.startsWith('.') || hostPart.endsWith('.') || hostPart.includes('..'))
+      return null
+    const labels = hostPart.split('.').filter(Boolean)
     if (labels.length < 2)
       return null
-    const isKnownHost = WEB_HOSTING_SUFFIXES.some(suffix => lower.endsWith(suffix))
+    const isKnownHost = WEB_HOSTING_SUFFIXES.some(suffix => hostPart.endsWith(suffix))
     if (!isKnownHost) {
-      if (labels.length >= 3 && REVERSE_DOMAIN_ROOTS.has(labels[0]!))
+      const hasPathOrQuery = /[/?#]/.test(trimmed)
+      if (!hasPathOrQuery && labels.length >= 3 && REVERSE_DOMAIN_ROOTS.has(labels[0]!))
         return null
       const tld = labels[labels.length - 1]!
       if (!BARE_WEB_TLDS.has(tld))
@@ -214,10 +268,10 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
   if (/^\d+(?:\.\d+)+$/.test(host) || host === 'localhost' || host.endsWith('.localhost'))
     return null
 
-  // Normalize trailing root slash for cleaner display/prompts while preserving paths.
-  const normalizedUrl = parsed.pathname === '/' && !parsed.search && !parsed.hash
+  // Strip query parameters and fragments so preview tokens are never stored or forwarded to AI chats.
+  const normalizedUrl = parsed.pathname === '/'
     ? parsed.origin
-    : parsed.toString()
+    : `${parsed.origin}${parsed.pathname}`
 
   return {
     url: normalizedUrl,
@@ -352,6 +406,16 @@ export function shouldShowMobileOnboardingPath(options: {
 export function buildDesktopHandoffUrl(origin: string): string {
   const cleanOrigin = origin.trim().replace(/\/+$/, '') || 'https://console.capgo.app'
   return `${cleanOrigin}/onboarding/app`
+}
+
+/**
+ * Magic links append `#access_token=...&refresh_token=...` to `redirect_to`.
+ * Landing on `/login?to=%2Fonboarding%2Fapp` lets `login.vue` consume the hash tokens
+ * without the auth guard bouncing them into a query string, then redirects to `/onboarding/app`.
+ */
+export function buildDesktopMagicLinkRedirectUrl(origin: string): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '') || 'https://console.capgo.app'
+  return `${cleanOrigin}/login?to=%2Fonboarding%2Fapp`
 }
 
 export function buildAiChatLaunchUrls(prompt: string): { chatgpt: string, claude: string } {

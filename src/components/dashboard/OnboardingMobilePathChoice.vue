@@ -8,6 +8,7 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import CodeSyncSettings from '~/components/dashboard/CodeSyncSettings.vue'
+import McpConnectCard from '~/components/McpConnectCard.vue'
 import Spinner from '~/components/Spinner.vue'
 import IconAppWindow from '~/icons/app-window.svg?component'
 import IconArrowLeft from '~/icons/arrow-left.svg?component'
@@ -23,12 +24,10 @@ import IconMailCheck from '~/icons/mail-check.svg?component'
 import IconSend from '~/icons/send.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
-import { PROD_API_URL, useConsole } from '~/services/console'
-import { CHINA_API_HOST, getConsoleApiHost, isChinaCapgoConsoleHostname } from '~/services/consoleApiHost'
+import { useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { checkPermissions } from '~/services/permissions'
-import { sendEvent } from '~/services/tracking'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
@@ -36,9 +35,11 @@ import { isValidAppId } from '~/utils/appId'
 import {
   buildAiChatLaunchUrls,
   buildDesktopHandoffUrl,
+  buildDesktopMagicLinkRedirectUrl,
   buildMobileVibePrompt,
   deriveAppFromGithubOrName,
   readMobileOnboardingState,
+  sanitizeWebsitePreviewName,
   withMobileOnboardingState,
 } from '~/utils/mobileOnboarding'
 import { createOnboardingAppWithFallbackIds } from '~/utils/onboardingAppCreateHelpers'
@@ -98,7 +99,6 @@ const codeSyncStatus = ref<CodeSyncStatus | null>(null)
 const hasVisitedMcp = ref(false)
 const websitePreview = ref<{ url: string, name: string } | null>(null)
 const isPreviewingWebsite = ref(false)
-const mcpUrlCopied = ref(false)
 const promptCopied = ref(false)
 const mcpConnected = ref(false)
 const firstReleaseDetected = ref(false)
@@ -107,19 +107,28 @@ let orgCheckGeneration = 0
 let codeSyncLoadGeneration = 0
 let websitePreviewGeneration = 0
 let websitePreviewTimer: ReturnType<typeof setTimeout> | undefined
-let activationPollTimer: ReturnType<typeof setInterval> | undefined
+let promptCopiedTimer: ReturnType<typeof setTimeout> | undefined
+let activationPollTimer: ReturnType<typeof setTimeout> | undefined
+let activationPollStartedAt = 0
+let activationPollAttempt = 0
 let isPollingActivation = false
 const pendingAppSnapshot = ref<AppCreateSnapshot | null>(null)
 let unmounted = false
 
-const ACTIVATION_POLL_INTERVAL_MS = 4000
+const MAX_ACTIVATION_POLL_MS = 10 * 60_000
 const WEBSITE_PREVIEW_DEBOUNCE_MS = 450
 
-const mcpApiBase = typeof window !== 'undefined' && isChinaCapgoConsoleHostname(window.location.hostname)
-  ? CHINA_API_HOST
-  : (getConsoleApiHost() !== PROD_API_URL ? getConsoleApiHost() : PROD_API_URL)
-const hostedMcpUrl = `${mcpApiBase.replace(/\/$/, '')}/mcp`
-const desktopHandoffUrl = computed(() => buildDesktopHandoffUrl(typeof window !== 'undefined' ? window.location.origin : 'https://console.capgo.app'))
+function nextActivationPollDelayMs(attempt: number): number {
+  if (attempt < 6)
+    return 4_000
+  if (attempt < 15)
+    return 8_000
+  return 15_000
+}
+
+const currentOrigin = () => (typeof window !== 'undefined' ? window.location.origin : 'https://console.capgo.app')
+const desktopHandoffUrl = computed(() => buildDesktopHandoffUrl(currentOrigin()))
+const desktopMagicLinkRedirectUrl = computed(() => buildDesktopMagicLinkRedirectUrl(currentOrigin()))
 const canNativeShare = computed(() => typeof navigator !== 'undefined' && typeof navigator.share === 'function')
 
 async function findEligibleOrganization(): Promise<string | null> {
@@ -275,9 +284,64 @@ async function refreshOrganizations() {
 
 function stopActivationPolling() {
   if (activationPollTimer) {
-    clearInterval(activationPollTimer)
+    clearTimeout(activationPollTimer)
     activationPollTimer = undefined
   }
+}
+
+function isActivationPollingActive(): boolean {
+  return !unmounted && screen.value === 'vibe_coded' && vibeStep.value === 'mcp' && Boolean(vibeAppId.value)
+}
+
+function scheduleNextActivationPoll() {
+  stopActivationPolling()
+  if (!isActivationPollingActive() || (mcpConnected.value && firstReleaseDetected.value))
+    return
+  if (Date.now() - activationPollStartedAt >= MAX_ACTIVATION_POLL_MS)
+    return
+  const delay = nextActivationPollDelayMs(activationPollAttempt)
+  activationPollTimer = setTimeout(() => {
+    activationPollTimer = undefined
+    void pollMobileActivationStatus()
+  }, delay)
+}
+
+async function checkPublishedBundle(appId: string): Promise<boolean> {
+  const baseQuery = capgo.from('app_versions')
+    .select('id, manifest_count, external_url')
+    .eq('app_id', appId) as any
+  if (typeof baseQuery?.neq !== 'function' || typeof baseQuery?.limit !== 'function')
+    return false
+  const filtered = baseQuery
+    .eq('deleted', false)
+    .neq('storage_provider', 'revert_to_builtin')
+    .neq('name', 'builtin')
+    .neq('name', 'unknown')
+  const ordered = typeof filtered.order === 'function'
+    ? filtered.order('created_at', { ascending: false })
+    : filtered
+  const res = await ordered.limit(20)
+  if (unmounted || res?.error || !Array.isArray(res?.data) || res.data.length === 0)
+    return false
+  const rows = res.data as Array<{ id?: number, manifest_count?: number | null, external_url?: string | null }>
+  if (rows.some(row => Number(row.manifest_count) > 0 || (typeof row.external_url === 'string' && row.external_url.trim().length > 0)))
+    return true
+  const ids = rows.map(row => row.id).filter((id): id is number => typeof id === 'number')
+  if (ids.length === 0)
+    return false
+  const metaQuery = capgo.from('app_versions_meta').select('id') as any
+  if (typeof metaQuery?.in !== 'function')
+    return false
+  const metaRes = await metaQuery.in('id', ids).gt('size', 0).limit(1)
+  return !unmounted && !metaRes?.error && Array.isArray(metaRes?.data) && metaRes.data.length > 0
+}
+
+async function checkSucceededBuild(appId: string): Promise<boolean> {
+  const buildQuery = capgo.from('build_requests').select('id').eq('app_id', appId) as any
+  if (typeof buildQuery?.in !== 'function' || typeof buildQuery?.limit !== 'function')
+    return false
+  const res = await buildQuery.in('status', ['succeeded', 'released']).limit(1)
+  return !unmounted && !res?.error && Array.isArray(res?.data) && res.data.length > 0
 }
 
 async function pollMobileActivationStatus() {
@@ -285,8 +349,10 @@ async function pollMobileActivationStatus() {
   const userId = main.user?.id
   if (unmounted || isPollingActivation || !appId || !userId)
     return
-  if (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    scheduleNextActivationPoll()
     return
+  }
   if (mcpConnected.value && firstReleaseDetected.value) {
     stopActivationPolling()
     return
@@ -306,40 +372,45 @@ async function pollMobileActivationStatus() {
       )
     }
     if (!firstReleaseDetected.value) {
-      const bundleQuery = capgo.from('app_versions').select('id').eq('app_id', appId) as any
-      const buildQuery = capgo.from('build_requests').select('id').eq('app_id', appId) as any
-      if (typeof bundleQuery?.limit === 'function') {
-        queries.push(
-          Promise.resolve(bundleQuery.limit(1)).then((res: any) => {
-            if (!unmounted && !res?.error && Array.isArray(res?.data) && res.data.length > 0)
-              firstReleaseDetected.value = true
-          }),
-        )
-      }
-      if (typeof buildQuery?.limit === 'function') {
-        queries.push(
-          Promise.resolve(buildQuery.limit(1)).then((res: any) => {
-            if (!unmounted && !res?.error && Array.isArray(res?.data) && res.data.length > 0)
-              firstReleaseDetected.value = true
-          }),
-        )
-      }
+      queries.push(
+        checkPublishedBundle(appId).then((published) => {
+          if (!unmounted && vibeAppId.value === appId && published)
+            firstReleaseDetected.value = true
+        }),
+      )
+      queries.push(
+        checkSucceededBuild(appId).then((built) => {
+          if (!unmounted && vibeAppId.value === appId && built)
+            firstReleaseDetected.value = true
+        }),
+      )
     }
     await Promise.allSettled(queries)
+    activationPollAttempt++
     if (mcpConnected.value && firstReleaseDetected.value)
       stopActivationPolling()
+    else
+      scheduleNextActivationPoll()
   }
   catch {
-    // Non-blocking live status refresh.
+    activationPollAttempt++
+    scheduleNextActivationPoll()
   }
   finally {
     isPollingActivation = false
   }
 }
 
+function startActivationPolling() {
+  stopActivationPolling()
+  activationPollStartedAt = Date.now()
+  activationPollAttempt = 0
+  void pollMobileActivationStatus()
+}
+
 function handleVisibilityChange() {
-  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && screen.value === 'vibe_coded' && vibeStep.value === 'mcp' && vibeAppId.value)
-    void pollMobileActivationStatus()
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && isActivationPollingActive())
+    startActivationPolling()
 }
 
 onMounted(() => {
@@ -356,6 +427,10 @@ onBeforeUnmount(() => {
   if (websitePreviewTimer) {
     clearTimeout(websitePreviewTimer)
     websitePreviewTimer = undefined
+  }
+  if (promptCopiedTimer) {
+    clearTimeout(promptCopiedTimer)
+    promptCopiedTimer = undefined
   }
   stopActivationPolling()
   if (typeof document !== 'undefined')
@@ -451,7 +526,7 @@ watch(
         })
         if (unmounted || token !== websitePreviewGeneration || isProvisioning.value || pendingAppSnapshot.value)
           return
-        const detectedName = typeof data?.name === 'string' ? data.name.trim() : ''
+        const detectedName = sanitizeWebsitePreviewName(data?.name)
         if (!error && detectedName)
           websitePreview.value = { url, name: detectedName }
       }
@@ -475,9 +550,7 @@ watch(
       const initialProgress = readAiAgentProgress(main.user?.onboarding)
       if (initialProgress.mcpConnected || initialProgress.agentConnected)
         mcpConnected.value = true
-      void pollMobileActivationStatus()
-      if (!mcpConnected.value || !firstReleaseDetected.value)
-        activationPollTimer = setInterval(() => void pollMobileActivationStatus(), ACTIVATION_POLL_INTERVAL_MS)
+      startActivationPolling()
     }
   },
   { immediate: true },
@@ -555,13 +628,14 @@ async function rememberMobileOnboarding(update: (current: Json) => Json): Promis
   }
 }
 
-// The magic link signs the user in on the computer, landing directly on /onboarding/app.
+// The magic link lands on /login?to=%2Fonboarding%2Fapp so login.vue consumes the hash tokens
+// and redirects straight into /onboarding/app on desktop without leaking tokens into query params.
 async function sendDesktopLink() {
   if (isSending.value || !email.value)
     return
   isSending.value = true
   try {
-    const { error } = await requestConsoleCaptchaFallbackEmail(email.value, 'magic_link', desktopHandoffUrl.value)
+    const { error } = await requestConsoleCaptchaFallbackEmail(email.value, 'magic_link', desktopMagicLinkRedirectUrl.value)
     sendOnboardingEvent('onboarding_desktop_handoff_email_requested', { status: error ? 'failed' : 'sent' })
     if (error) {
       toast.error(t('onboarding-mobile-email-failed'))
@@ -966,23 +1040,6 @@ async function skipGithubForNow() {
   vibeStep.value = 'mcp'
 }
 
-async function copyHostedMcpUrl() {
-  try {
-    await navigator.clipboard.writeText(hostedMcpUrl)
-    mcpUrlCopied.value = true
-    toast.success(t('mcp-connect-url-copied'))
-  }
-  catch {
-    toast.error(t('copy-fail'))
-    return
-  }
-  sendEvent({
-    channel: 'console-mcp',
-    event: 'MCP Connect URL Copied',
-    org_id: vibeOrgId.value ?? organizationStore.currentOrganization?.gid,
-  }).catch(() => {})
-}
-
 function trackAiLaunch(provider: 'chatgpt' | 'claude') {
   sendOnboardingEvent('onboarding_mobile_vibe_ai_launched', {
     provider,
@@ -997,6 +1054,12 @@ async function copyPrompt() {
   try {
     await navigator.clipboard.writeText(vibePrompt.value)
     promptCopied.value = true
+    if (promptCopiedTimer)
+      clearTimeout(promptCopiedTimer)
+    promptCopiedTimer = setTimeout(() => {
+      promptCopied.value = false
+      promptCopiedTimer = undefined
+    }, 2500)
     toast.success(t('onboarding-mobile-vibe-prompt-copied'))
     sendOnboardingEvent('onboarding_mobile_vibe_prompt_copied', {
       org_id: vibeOrgId.value ?? '',
@@ -1158,7 +1221,7 @@ async function openCreatedApp() {
             </label>
 
             <div v-if="derivedApp" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-slate-950/70 dark:text-slate-300">
-              <div v-if="derivedApp.websiteUrl" class="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300" data-test="onboarding-mobile-vibe-website-detected">
+              <div v-if="derivedApp.websiteUrl && (isPreviewingWebsite || websitePreview?.url === derivedApp.websiteUrl)" class="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300" data-test="onboarding-mobile-vibe-website-detected">
                 <Spinner v-if="isPreviewingWebsite" inline class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <IconGlobe v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span class="truncate">
@@ -1355,7 +1418,7 @@ async function openCreatedApp() {
                 {{ t('onboarding-mobile-vibe-github-not-connected') }}
               </button>
             </div>
-            <ul class="space-y-1.5 pt-1 text-slate-700 dark:text-slate-200">
+            <ul class="space-y-1.5 pt-1 text-slate-700 dark:text-slate-200" aria-live="polite">
               <li class="flex items-center gap-2" data-test="onboarding-mobile-vibe-status-mcp">
                 <IconCheckCircle v-if="mcpConnected" class="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 <span v-else class="inline-block h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-primary-500" aria-hidden="true" />
@@ -1391,20 +1454,7 @@ async function openCreatedApp() {
                   {{ t('mcp-connect-setup-guide') }}
                 </a>
               </div>
-              <button
-                type="button"
-                data-test="mcp-connect-copy-url"
-                class="d-btn flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition-colors hover:border-primary-500/40 hover:bg-primary-500/5 dark:border-slate-600 dark:bg-slate-950 dark:hover:border-primary-500/50"
-                :aria-label="t('mcp-connect-copy-url')"
-                @click="copyHostedMcpUrl"
-              >
-                <code class="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">{{ hostedMcpUrl }}</code>
-                <span class="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-primary-500 dark:text-primary-400">
-                  <IconCheck v-if="mcpUrlCopied" class="h-4 w-4" aria-hidden="true" />
-                  <IconClipboard v-else class="h-4 w-4" aria-hidden="true" />
-                  {{ mcpUrlCopied ? t('copied-to-clipboard') : t('copy') }}
-                </span>
-              </button>
+              <McpConnectCard compact :org-id="vibeOrgId ?? undefined" />
               <p class="text-xs leading-5 text-slate-500 dark:text-slate-400">
                 {{ t('onboarding-mobile-vibe-connector-browser-note') }}
               </p>

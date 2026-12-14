@@ -4,11 +4,13 @@ import { createApp, nextTick, reactive } from 'vue'
 import {
   buildAiChatLaunchUrls,
   buildDesktopHandoffUrl,
+  buildDesktopMagicLinkRedirectUrl,
   buildMobileVibePrompt,
   deriveAppFromGithubOrName,
   parseGithubRepository,
   parseWebAppUrl,
   readMobileOnboardingState,
+  sanitizeWebsitePreviewName,
   shouldKeepMobileVibeOnboardingOnAppPage,
   shouldShowMobileOnboardingPath,
   withMobileOnboardingState,
@@ -21,7 +23,10 @@ const mocks = vi.hoisted(() => ({
   appLookup: vi.fn(),
   userOnboardingPoll: vi.fn(),
   bundlePoll: vi.fn(),
+  bundleMetaPoll: vi.fn(),
   buildPoll: vi.fn(),
+  bundleFilters: vi.fn(),
+  buildFilters: vi.fn(),
   appFilter: vi.fn().mockReturnThis(),
   createOnboardingAppWithFallbackIds: vi.fn(),
   requestConsoleCaptchaFallbackEmail: vi.fn(),
@@ -87,15 +92,38 @@ vi.mock('~/services/console', () => ({
         return { select: () => chain }
       }
       if (table === 'app_versions') {
-        const chain = {
-          eq: vi.fn(() => chain),
+        const chain: Record<string, any> = {
+          eq: vi.fn((col: string, val: unknown) => {
+            mocks.bundleFilters('eq', col, val)
+            return chain
+          }),
+          neq: vi.fn((col: string, val: unknown) => {
+            mocks.bundleFilters('neq', col, val)
+            return chain
+          }),
+          order: vi.fn(() => chain),
           limit: mocks.bundlePoll,
         }
         return { select: () => chain }
       }
+      if (table === 'app_versions_meta') {
+        const chain: Record<string, any> = {
+          in: vi.fn(() => chain),
+          gt: vi.fn(() => chain),
+          limit: mocks.bundleMetaPoll,
+        }
+        return { select: () => chain }
+      }
       if (table === 'build_requests') {
-        const chain = {
-          eq: vi.fn(() => chain),
+        const chain: Record<string, any> = {
+          eq: vi.fn((col: string, val: unknown) => {
+            mocks.buildFilters('eq', col, val)
+            return chain
+          }),
+          in: vi.fn((col: string, val: unknown) => {
+            mocks.buildFilters('in', col, val)
+            return chain
+          }),
           limit: mocks.buildPoll,
         }
         return { select: () => chain }
@@ -286,8 +314,14 @@ describe('mobileOnboarding helpers', () => {
   })
 
   it('parses live web app URLs cleanly without misclassifying GitHub repos or bundle IDs', () => {
+    expect(parseGithubRepository('myapp.lovable.app/dashboard')).toBeNull()
     expect(parseWebAppUrl('https://habit-pulse.lovable.app/')).toEqual({
       url: 'https://habit-pulse.lovable.app',
+      hostname: 'habit-pulse.lovable.app',
+      appName: 'Habit Pulse',
+    })
+    expect(parseWebAppUrl('https://habit-pulse.lovable.app/preview?token=secret#frag')).toEqual({
+      url: 'https://habit-pulse.lovable.app/preview',
       hostname: 'habit-pulse.lovable.app',
       appName: 'Habit Pulse',
     })
@@ -296,8 +330,46 @@ describe('mobileOnboarding helpers', () => {
       hostname: 'my-app.vercel.app',
       appName: 'My App',
     })
+    expect(parseWebAppUrl('my-app.lovable.app/')).toEqual({
+      url: 'https://my-app.lovable.app',
+      hostname: 'my-app.lovable.app',
+      appName: 'My App',
+    })
+    expect(parseWebAppUrl('my-app.lovable.app/dashboard')).toEqual({
+      url: 'https://my-app.lovable.app/dashboard',
+      hostname: 'my-app.lovable.app',
+      appName: 'My App',
+    })
+    expect(parseWebAppUrl('app.acme.com')).toEqual({
+      url: 'https://app.acme.com',
+      hostname: 'app.acme.com',
+      appName: 'Acme',
+    })
+    expect(parseWebAppUrl('dev.acme.io')).toEqual({
+      url: 'https://dev.acme.io',
+      hostname: 'dev.acme.io',
+      appName: 'Acme',
+    })
+    expect(parseWebAppUrl('https://app.acme.com')).toEqual({
+      url: 'https://app.acme.com',
+      hostname: 'app.acme.com',
+      appName: 'Acme',
+    })
+    expect(parseWebAppUrl('https://staging.my-shop.vercel.app')).toEqual({
+      url: 'https://staging.my-shop.vercel.app',
+      hostname: 'staging.my-shop.vercel.app',
+      appName: 'My Shop',
+    })
+    expect(parseWebAppUrl('https://app.lovable.app')).toEqual({
+      url: 'https://app.lovable.app',
+      hostname: 'app.lovable.app',
+      appName: 'App',
+    })
     expect(parseWebAppUrl('https://github.com/acme/habit')).toBeNull()
     expect(parseWebAppUrl('com.acme.habit')).toBeNull()
+    expect(parseWebAppUrl('com.acme.app')).toBeNull()
+    expect(parseWebAppUrl('nl.acme.app')).toBeNull()
+    expect(parseWebAppUrl('ch.acme.app')).toBeNull()
     expect(parseWebAppUrl('Habit Tracker')).toBeNull()
 
     expect(deriveAppFromGithubOrName('https://habit-pulse.lovable.app', 'Acme')).toEqual({
@@ -306,17 +378,38 @@ describe('mobileOnboarding helpers', () => {
       repository: null,
       websiteUrl: 'https://habit-pulse.lovable.app',
     })
+    expect(deriveAppFromGithubOrName('my-app.lovable.app/dashboard?token=abc', 'Acme')).toEqual({
+      appName: 'My App',
+      appId: 'com.acme.myapp',
+      repository: null,
+      websiteUrl: 'https://my-app.lovable.app/dashboard',
+    })
+
+    expect(sanitizeWebsitePreviewName('  "Habit\n\tPulse"`  ')).toBe('Habit Pulse')
+    expect(sanitizeWebsitePreviewName('A'.repeat(80))).toHaveLength(60)
+    expect(sanitizeWebsitePreviewName(null)).toBe('')
 
     const launch = buildAiChatLaunchUrls('Hello Capgo')
     expect(launch.chatgpt).toBe('https://chatgpt.com/?q=Hello%20Capgo')
     expect(launch.claude).toBe('https://claude.ai/new?q=Hello%20Capgo')
     expect(buildDesktopHandoffUrl('https://console.capgo.app/')).toBe('https://console.capgo.app/onboarding/app')
+    expect(buildDesktopMagicLinkRedirectUrl('https://console.capgo.app/')).toBe('https://console.capgo.app/login?to=%2Fonboarding%2Fapp')
   })
 })
 
 describe('OnboardingMobilePathChoice component', () => {
   let host: HTMLDivElement | null = null
   let app: ReturnType<typeof createApp> | null = null
+  const originalShareDescriptor = Object.getOwnPropertyDescriptor(navigator, 'share')
+  const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const originalVisibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+
+  function restoreDescriptor(target: object, key: string, descriptor: PropertyDescriptor | undefined) {
+    if (descriptor)
+      Object.defineProperty(target, key, descriptor)
+    else
+      delete (target as Record<string, unknown>)[key]
+  }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -327,6 +420,7 @@ describe('OnboardingMobilePathChoice component', () => {
     mocks.appLookup.mockResolvedValue({ data: { app_id: 'com.acme.notes' }, error: null })
     mocks.userOnboardingPoll.mockResolvedValue({ data: { onboarding: {} }, error: null })
     mocks.bundlePoll.mockResolvedValue({ data: [], error: null })
+    mocks.bundleMetaPoll.mockResolvedValue({ data: [], error: null })
     mocks.buildPoll.mockResolvedValue({ data: [], error: null })
     mocks.checkPermissions.mockResolvedValue(true)
     mocks.replaceUserOnboardingWithRetry.mockImplementation(async (_uid, current, update) => ({
@@ -342,6 +436,9 @@ describe('OnboardingMobilePathChoice component', () => {
     host?.remove()
     app = null
     host = null
+    restoreDescriptor(navigator, 'share', originalShareDescriptor)
+    restoreDescriptor(navigator, 'clipboard', originalClipboardDescriptor)
+    restoreDescriptor(document, 'visibilityState', originalVisibilityDescriptor)
   })
 
   function mountComponent() {
@@ -1391,7 +1488,7 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
-  it('passes /onboarding/app redirectTo on desktop handoff and supports native share and link copy', async () => {
+  it('passes /login?to=%2Fonboarding%2Fapp magic-link redirect and /onboarding/app for native share and link copy', async () => {
     mocks.requestConsoleCaptchaFallbackEmail.mockResolvedValue({ error: null })
     const shareMock = vi.fn(async () => {})
     const writeTextMock = vi.fn(async () => {})
@@ -1405,7 +1502,7 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(mocks.requestConsoleCaptchaFallbackEmail).toHaveBeenCalledWith(
       'dev@example.com',
       'magic_link',
-      expect.stringMatching(/\/onboarding\/app$/),
+      expect.stringMatching(/\/login\?to=%2Fonboarding%2Fapp$/),
     )
 
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-desktop-share"]')?.click()
@@ -1427,12 +1524,12 @@ describe('OnboardingMobilePathChoice component', () => {
     })
   })
 
-  it('detects live web URLs via website_preview, launches pre-filled ChatGPT/Claude links, and polls activation live', async () => {
+  it('detects live web URLs via website_preview, reuses compact McpConnectCard, launches pre-filled ChatGPT/Claude links, and polls published releases live', async () => {
     vi.useFakeTimers()
     orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
     mocks.invokeCapgoApi.mockImplementation(async (path: string) => {
       if (path === 'private/website_preview')
-        return { data: { name: 'Habit Pulse Studio' }, error: null }
+        return { data: { name: '  "Habit Pulse Studio"  ' }, error: null }
       return { data: { configured: false }, error: null }
     })
     mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
@@ -1444,7 +1541,10 @@ describe('OnboardingMobilePathChoice component', () => {
       data: { onboarding: { ai_mcp_connected_at: '2026-12-14T17:00:00.000Z' } },
       error: null,
     })
-    mocks.bundlePoll.mockResolvedValue({ data: [{ id: 1 }], error: null })
+    mocks.bundlePoll.mockResolvedValue({
+      data: [{ id: 1, manifest_count: 12, external_url: null }],
+      error: null,
+    })
 
     const container = mountComponent()
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
@@ -1452,13 +1552,13 @@ describe('OnboardingMobilePathChoice component', () => {
     await vi.advanceTimersByTimeAsync(10)
 
     const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
-    repoInput.value = 'https://habit-pulse.lovable.app'
+    repoInput.value = 'https://habit-pulse.lovable.app/preview?token=secret#hash'
     repoInput.dispatchEvent(new Event('input'))
     await vi.advanceTimersByTimeAsync(500)
     await nextTick()
 
     expect(mocks.invokeCapgoApi).toHaveBeenCalledWith('private/website_preview', {
-      body: { website: 'https://habit-pulse.lovable.app' },
+      body: { website: 'https://habit-pulse.lovable.app/preview' },
     })
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-website-detected"]')?.textContent).toContain('onboarding-mobile-vibe-website-detected')
     expect(container.querySelector('code')?.textContent?.trim()).toBe('com.acme.habitpulsestudio')
@@ -1468,13 +1568,90 @@ describe('OnboardingMobilePathChoice component', () => {
     await vi.advanceTimersByTimeAsync(50)
     await nextTick()
 
+    expect(container.querySelector('[data-test="mcp-connect-card"]')).not.toBeNull()
+    expect(container.querySelector('[data-test="mcp-connect-copy-url"] code')?.textContent).toBe('https://api.capgo.app/mcp')
     const chatgptLink = container.querySelector<HTMLAnchorElement>('[data-test="onboarding-mobile-vibe-open-chatgpt"]')
     const claudeLink = container.querySelector<HTMLAnchorElement>('[data-test="onboarding-mobile-vibe-open-claude"]')
     expect(chatgptLink?.href).toContain('https://chatgpt.com/?q=')
     expect(claudeLink?.href).toContain('https://claude.ai/new?q=')
-    expect(decodeURIComponent(chatgptLink?.href ?? '')).toContain('https://habit-pulse.lovable.app')
+    expect(decodeURIComponent(chatgptLink?.href ?? '')).toContain('https://habit-pulse.lovable.app/preview')
+    expect(decodeURIComponent(chatgptLink?.href ?? '')).not.toContain('token=secret')
+
+    expect(mocks.bundleFilters).toHaveBeenCalledWith('eq', 'deleted', false)
+    expect(mocks.bundleFilters).toHaveBeenCalledWith('neq', 'storage_provider', 'revert_to_builtin')
+    expect(mocks.bundleFilters).toHaveBeenCalledWith('neq', 'name', 'builtin')
+    expect(mocks.bundleFilters).toHaveBeenCalledWith('neq', 'name', 'unknown')
+    expect(mocks.buildFilters).toHaveBeenCalledWith('in', 'status', ['succeeded', 'released'])
+
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-status-mcp"]')?.textContent).toContain('onboarding-mobile-vibe-status-mcp-connected')
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-status-release"]')?.textContent).toContain('onboarding-mobile-vibe-status-release-ready')
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-open-app-detected"]')).not.toBeNull()
+  })
+
+  it('hides the detected-from-URL badge when website_preview fails and ignores incomplete bundles while backing off and stopping on unmount', async () => {
+    vi.useFakeTimers()
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mocks.invokeCapgoApi.mockImplementation(async (path: string) => {
+      if (path === 'private/website_preview')
+        return { data: null, error: new Error('network error') }
+      return { data: { configured: false }, error: null }
+    })
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true,
+      usedAppId: 'com.acme.myshop',
+      app: { app_id: 'com.acme.myshop', name: 'My Shop' },
+    })
+    // Incomplete bundle row (manifest_count=0, no external_url, empty app_versions_meta) should NOT count as released.
+    mocks.bundlePoll.mockResolvedValue({
+      data: [{ id: 7, manifest_count: 0, external_url: null }],
+      error: null,
+    })
+    mocks.bundleMetaPoll.mockResolvedValue({ data: [], error: null })
+    mocks.buildPoll.mockResolvedValue({ data: [], error: null })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(10)
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'my-shop.vercel.app'
+    repoInput.dispatchEvent(new Event('input'))
+    await nextTick()
+    // Loading state shows while debounced preview is pending.
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-website-detected"]')).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(500)
+    await nextTick()
+    // Badge hides cleanly once preview lookup fails.
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-website-detected"]')).toBeNull()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await vi.advanceTimersByTimeAsync(50)
+    await nextTick()
+
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-status-release"]')?.textContent).toContain('onboarding-mobile-vibe-status-release-waiting')
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-open-app-detected"]')).toBeNull()
+    expect(mocks.bundleMetaPoll).toHaveBeenCalledTimes(1)
+
+    // Hidden tab skips DB queries.
+    const pollsBeforeHidden = mocks.bundlePoll.mock.calls.length
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(mocks.bundlePoll.mock.calls.length).toBe(pollsBeforeHidden)
+
+    // Returning to visible triggers an immediate poll and detects a succeeded build.
+    mocks.buildPoll.mockResolvedValueOnce({ data: [{ id: 'build-1' }], error: null })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(10)
+    await nextTick()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-status-release"]')?.textContent).toContain('onboarding-mobile-vibe-status-release-ready')
+
+    // Unmounting clears any scheduled poll timers.
+    const pollsBeforeUnmount = mocks.userOnboardingPoll.mock.calls.length
+    unmountComponent()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.userOnboardingPoll.mock.calls.length).toBe(pollsBeforeUnmount)
   })
 })

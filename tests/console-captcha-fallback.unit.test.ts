@@ -107,11 +107,11 @@ describe('console captcha fallback', () => {
       body: JSON.stringify({
         email: 'user@example.com',
         purpose: 'magic_link',
-        redirect_to: 'https://console.capgo.app/onboarding/app',
+        redirect_to: 'https://console.capgo.app/login?to=%2Fonboarding%2Fapp',
       }),
     })
     expect(allowed.status).toBe(200)
-    expect(String(fetchMock.mock.calls[0][0])).toBe('https://auth.example.co/auth/v1/otp?redirect_to=https%3A%2F%2Fconsole.capgo.app%2Fonboarding%2Fapp')
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://auth.example.co/auth/v1/otp?redirect_to=https%3A%2F%2Fconsole.capgo.app%2Flogin%3Fto%3D%252Fonboarding%252Fapp')
 
     const disallowed = await app.request('http://localhost/', {
       method: 'POST',
