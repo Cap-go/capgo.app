@@ -9,20 +9,44 @@ import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supa
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
-import { buildReplayRequest, chunkSnippetEdgeRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, unpackSnippetEdgeChunk } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetOfferFill, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { DEFAULT_DEVICE_DATA_COLLECTION } from '../supabase/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts'
+import { buildReplayRequest, chunkSnippetEdgeRecords, coalesceSnippetEdgeLogpushRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, estimateSnippetEdgeRecordPoints, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, unpackSnippetEdgeChunk } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { createPluginStateDatabase, PluginStateSession } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { pluginStateImmutableKey, type PluginStateAppDoc } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 
 (globalThis as any).EdgeRuntime = undefined
 
+const runtimeKeyOverride = { current: null as string | null }
+vi.mock('hono/adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('hono/adapter')>()
+  return {
+    ...actual,
+    getRuntimeKey: () => runtimeKeyOverride.current ?? actual.getRuntimeKey(),
+  }
+})
+
 const createStatsMau = vi.fn(() => Promise.resolve())
+const createStatsVersion = vi.fn(() => Promise.resolve())
 const sendStatsAndDevice = vi.fn(() => Promise.resolve())
 
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsBandwidth: vi.fn(() => Promise.resolve()),
   createStatsMau,
-  createStatsVersion: vi.fn(() => Promise.resolve()),
+  createStatsVersion,
   onPremStats: vi.fn(),
   sendStatsAndDevice,
+}))
+
+const getBundleUrlMock = vi.fn(async (..._args: any[]): Promise<string | null> => 'https://cdn.example.com/bundles/2.0.0.zip')
+const getManifestUrlMock = vi.fn((..._args: any[]): Array<{ file_name: string | null, file_hash: string | null, download_url: string | null }> => [
+  { file_name: 'index.html', file_hash: 'abc123', download_url: 'https://cdn.example.com/files/index.html' },
+])
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
+  getBundleUrl: getBundleUrlMock,
+  getManifestUrl: getManifestUrlMock,
+  servingDownloadGrant: vi.fn(async () => null),
 }))
 
 const getAppOwnerWithEdgeCache = vi.fn(async () => ({ value: { owner_org: 'org-1', allow_device_custom_id: false } as any, hit: true }))
@@ -48,7 +72,7 @@ function encodeStat(value: unknown) {
   return Buffer.from(JSON.stringify(value)).toString('base64url')
 }
 
-const ENV_KEYS = ['PLUGIN_STATE_KV', 'PLUGIN_STATE_KV_AUTHORITATIVE', 'SNIPPET_EDGE_ANSWER', 'SNIPPET_EDGE_CHANNEL_SELF', 'SNIPPET_EDGE_ANSWER_TTL_SECONDS', 'CF_CACHE_PURGE_TOKEN', 'CF_ANALYTICS_TOKEN', 'UPDATES_CACHE_LOCAL_PURGE_URL', 'LIMITED_APPS']
+const ENV_KEYS = ['PLUGIN_STATE_KV', 'PLUGIN_STATE_KV_AUTHORITATIVE', 'SNIPPET_EDGE_ANSWER', 'SNIPPET_EDGE_OFFER_ANSWER', 'SNIPPET_EDGE_CHANNEL_SELF', 'SNIPPET_EDGE_ANSWER_TTL_SECONDS', 'CF_CACHE_PURGE_TOKEN', 'CF_ANALYTICS_TOKEN', 'UPDATES_CACHE_LOCAL_PURGE_URL', 'LIMITED_APPS']
 
 // Outside workerd, getEnv reads process.env.
 async function fillFrom(env: Record<string, string>, handler: (c: any) => unknown) {
@@ -972,5 +996,464 @@ describe('snippet invalid version answers', () => {
     finally {
       vi.unstubAllEnvs()
     }
+  })
+})
+
+describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
+  afterEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  it('keeps SNIPPET_EDGE_OFFER_ANSWER off by default and bounds offer share by SNIPPET_EDGE_ANSWER', async () => {
+    const offer = {
+      ver: '2.0.0',
+      pkg: 'zip' as const,
+      key: null,
+      prod: true,
+      dev: false,
+      device: true,
+      emulator: false,
+      chId: 7,
+      chName: 'production',
+    }
+    const write = (c: any, excludedDevices?: string[]) => setSnippetOfferFill(c, 'com.edge.app', { versionName: '2.0.0', keyId: null, planValidUntil: null }, {
+      blockProviderInfraRequests: true,
+      legacyChannelSelfStore: false,
+      excludedDevices,
+      offer,
+    })
+
+    // Default (unset) and explicit off emit nothing.
+    expect(readFill(await fillFrom(ENABLED_ENV, c => write(c)))).toBeNull()
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_OFFER_ANSWER: 'off' }, c => write(c)))).toBeNull()
+
+    // Explicit percentage bounded by SNIPPET_EDGE_ANSWER, preserving v=9 with pa and xd.
+    const fill = readFill(await fillFrom({
+      ...ENABLED_ENV,
+      SNIPPET_EDGE_ANSWER: '25%',
+      SNIPPET_EDGE_OFFER_ANSWER: '80%',
+    }, c => write(c, ['00000000-0000-4000-8000-0000000000AA'])))
+    expect(fill).toMatchObject({
+      v: 9,
+      bps: 2500,
+      ttl: 60,
+      n: '2.0.0',
+      pa: PROVIDER_INFRA_ASNS,
+      xd: [snippetDeviceHash('com.edge.app', '00000000-0000-4000-8000-0000000000AA')],
+      of: { ...offer, bps: 2500 },
+    })
+
+    // Skipped for KV canary cohort; keeps full TTL on shared authoritative KV.
+    const fromKv = async (c: any) => {
+      markPluginStateServed(c)
+      await write(c, ['00000000-0000-4000-8000-0000000000AA'])
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_OFFER_ANSWER: 'on', PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_OFFER_ANSWER: 'on', PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({
+      v: 9,
+      ks: 0,
+      ttl: 3600,
+      of: { ...offer, bps: 10000 },
+    })
+  })
+
+  function buildOfferAppDoc(overrides: {
+    owner?: Record<string, unknown>
+    channel?: Record<string, unknown>
+    version?: Record<string, unknown>
+    rolloutVersion?: Record<string, unknown>
+    overridesMap?: Record<string, number> | null
+    manifestIds?: number[]
+  } = {}): PluginStateAppDoc {
+    return {
+      f: 1,
+      app_id: 'com.edge.app',
+      built_at: Date.now(),
+      exists: true,
+      owner: {
+        owner_org: 'org-1',
+        allow_device_custom_id: true,
+        block_provider_infra_requests: false,
+        expose_metadata: false,
+        channel_device_count: 0,
+        manifest_bundle_count: 0,
+        rollout_channel_count: 0,
+        rollout_paused_version_names: [],
+        device_data_collection: null,
+        ...overrides.owner,
+      },
+      plan: { has_credits: true, customer_id: null, stripe: null },
+      channels: [
+        {
+          channels: {
+            id: 9,
+            name: 'production',
+            app_id: 'com.edge.app',
+            public: true,
+            ios: true,
+            android: true,
+            electron: true,
+            allow_device_self_set: true,
+            allow_emulator: false,
+            allow_device: true,
+            allow_dev: false,
+            allow_prod: true,
+            disable_auto_update: 'none',
+            disable_auto_update_under_native: false,
+            update_package: 'zip',
+            paused_at: null,
+            rollout_enabled: false,
+            rollout_version: null,
+            rollout_id: null,
+            rollout_paused_at: null,
+            rollout_percentage_bps: 0,
+            ...overrides.channel,
+          },
+          version_ref: 200,
+          version: {
+            id: 200,
+            name: '2.0.0',
+            min_update_version: null,
+            session_key: null,
+            storage_provider: 'r2',
+            checksum: 'sum200',
+            r2_path: 'orgs/org-1/apps/com.edge.app/2.0.0.zip',
+            link: 'https://example.com/release',
+            comment: 'notes',
+            deleted: false,
+            deleted_at: null,
+            external_url: null,
+            manifest_count: 0,
+            key_id: null,
+            ...overrides.version,
+          },
+          rolloutVersion: { id: null, ...overrides.rolloutVersion },
+          owner_org: 'org-1',
+        },
+      ],
+      overrides: overrides.overridesMap === undefined ? {} : overrides.overridesMap,
+      manifest_ids: overrides.manifestIds,
+    }
+  }
+
+  async function runStateUpdate(
+    doc: PluginStateAppDoc,
+    bodyOverrides: Record<string, unknown> = {},
+    envOverrides: Record<string, string> = {},
+    opts: { servingRegions?: string[], storeOverrides?: Record<string, unknown> } = {},
+  ) {
+    const { updateWithPG } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const env = {
+      PLUGIN_STATE_KV: 'on',
+      PLUGIN_STATE_KV_AUTHORITATIVE: 'true',
+      SNIPPET_EDGE_ANSWER: 'on',
+      SNIPPET_EDGE_OFFER_ANSWER: 'on',
+      CF_CACHE_PURGE_TOKEN: 'token',
+      ...envOverrides,
+    }
+    for (const key of ENV_KEYS)
+      vi.stubEnv(key, env[key as keyof typeof env] ?? '')
+    const kvEntries = new Map<string, unknown>()
+    const pointerEntries = new Map<string, { f: number, generation: string, kvKey: string }>()
+    if (opts.storeOverrides) {
+      for (const [logicalKey, value] of Object.entries(opts.storeOverrides)) {
+        const kvKey = await pluginStateImmutableKey(logicalKey, '1')
+        kvEntries.set(logicalKey, value)
+        kvEntries.set(kvKey, value)
+        pointerEntries.set(logicalKey, { f: 1, generation: '1', kvKey })
+      }
+    }
+    const store = {
+      get: async (key: string) => (kvEntries.has(key) ? kvEntries.get(key) : null),
+    } as any
+    const pointers = opts.storeOverrides
+      ? {
+          get: async (key: string) => {
+            const pointer = pointerEntries.get(key)
+            return pointer ? { json: async () => pointer } : null
+          },
+        }
+      : undefined
+    try {
+      const app = new Hono()
+      app.post('/', async (c) => {
+        if (opts.servingRegions)
+          c.res.headers.set('X-Serving-Regions', opts.servingRegions.join(','))
+        const session = new PluginStateSession(c, store, 'com.edge.app', doc)
+        markPluginStateServed(c)
+        const { drizzle } = createPluginStateDatabase(c, session)
+        return updateWithPG(c, {
+          app_id: 'com.edge.app',
+          device_id: '00000000-0000-4000-8000-000000000001',
+          platform: 'ios',
+          version_name: '1.0.0',
+          version_build: '1.0.0',
+          version_os: '17.0',
+          plugin_version: '7.40.0',
+          is_emulator: false,
+          is_prod: true,
+          defaultChannel: 'production',
+          ...bodyOverrides,
+        } as any, drizzle, {
+          status: 'cloud',
+          allow_device_custom_id: true,
+          block_provider_infra_requests: Boolean(doc.owner?.block_provider_infra_requests),
+          device_data_collection: DEFAULT_DEVICE_DATA_COLLECTION,
+          cacheHit: true,
+        })
+      })
+      return await app.request('/', { method: 'POST' }, {
+        ...env,
+        PLUGIN_STATE: store,
+        ...(pointers ? { PLUGIN_STATE_POINTERS: pointers } : {}),
+      }, { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as any)
+    }
+    finally {
+      vi.unstubAllEnvs()
+    }
+  }
+
+  it('allows 100% unpaused rollouts to set normal up-to-date fills while blocking paused/partial ones', async () => {
+    const fullDoc = buildOfferAppDoc({
+      owner: { rollout_channel_count: 1, rollout_paused_version_names: [] },
+      channel: { rollout_enabled: true, rollout_version: 201, rollout_id: 'r-full', rollout_paused_at: null, rollout_percentage_bps: 10_000 },
+      rolloutVersion: { id: 201, name: '2.1.0', r2_path: 'orgs/org-1/2.1.0.zip', checksum: 'sum201', deleted: false, external_url: null, manifest_count: 0, key_id: null, session_key: null, min_update_version: null },
+    })
+    const upToDateRes = await runStateUpdate(fullDoc, { version_name: '2.1.0' })
+    expect(await upToDateRes.json()).toMatchObject({ error: 'no_new_version_available' })
+    expect(readFill(upToDateRes.headers)).toMatchObject({ v: 2, e: 'updates', n: '2.1.0' })
+
+    const partialDoc = buildOfferAppDoc({
+      owner: { rollout_channel_count: 1, rollout_paused_version_names: [] },
+      channel: { rollout_enabled: true, rollout_version: 201, rollout_id: 'r-part', rollout_paused_at: null, rollout_percentage_bps: 5000 },
+      rolloutVersion: { id: 201, name: '2.1.0', r2_path: 'orgs/org-1/2.1.0.zip', checksum: 'sum201', deleted: false, external_url: null, manifest_count: 0, key_id: null, session_key: null, min_update_version: null },
+    })
+    const partialUpToDate = await runStateUpdate(partialDoc, { version_name: '2.1.0' })
+    expect(await partialUpToDate.json()).toMatchObject({ error: 'no_new_version_available' })
+    expect(readFill(partialUpToDate.headers)).toBeNull()
+
+    const pausedDoc = buildOfferAppDoc({
+      owner: { rollout_channel_count: 1, rollout_paused_version_names: ['2.1.0'] },
+      channel: { rollout_enabled: true, rollout_version: 201, rollout_id: 'r-paused', rollout_paused_at: null, rollout_percentage_bps: 10_000 },
+      rolloutVersion: { id: 201, name: '2.1.0', r2_path: 'orgs/org-1/2.1.0.zip', checksum: 'sum201', deleted: false, external_url: null, manifest_count: 0, key_id: null, session_key: null, min_update_version: null },
+    })
+    const pausedUpToDate = await runStateUpdate(pausedDoc, { version_name: '2.1.0' })
+    expect(readFill(pausedUpToDate.headers)).toBeNull()
+  })
+
+  it('emits v9 positive offer fills only when every safety gate and URL check passes', async () => {
+    getBundleUrlMock.mockResolvedValue('https://cdn.example.com/bundles/2.0.0.zip')
+    const baseDoc = buildOfferAppDoc()
+    const okRes = await runStateUpdate(baseDoc)
+    expect(await okRes.json()).toMatchObject({ version: '2.0.0', url: 'https://cdn.example.com/bundles/2.0.0.zip' })
+    expect(readFill(okRes.headers)).toMatchObject({
+      v: 9,
+      e: 'updates',
+      n: '2.0.0',
+      of: {
+        ver: '2.0.0',
+        pkg: 'zip',
+        key: null,
+        prod: true,
+        dev: false,
+        device: true,
+        emulator: false,
+        chId: 9,
+        chName: 'production',
+        bps: 10000,
+      },
+    })
+
+    // Partial unpaused rollouts must never emit v9 positive offer fills.
+    const rolloutVersion = { id: 201, name: '2.1.0', r2_path: 'orgs/org-1/2.1.0.zip', checksum: 'sum201', deleted: false, external_url: null, manifest_count: 0, key_id: null, session_key: null, min_update_version: null }
+    const partialDoc = buildOfferAppDoc({
+      owner: { rollout_channel_count: 1, rollout_paused_version_names: [] },
+      channel: { rollout_enabled: true, rollout_version: 201, rollout_id: 'rollout-1', rollout_paused_at: null, rollout_percentage_bps: 5000 },
+      rolloutVersion,
+    })
+    const devId = '00000000-0000-4000-8000-000000000001'
+    const partialOffer = await runStateUpdate(partialDoc, { device_id: devId })
+    expect(partialOffer.status).toBe(200)
+    expect(readFill(partialOffer.headers)).toBeNull()
+
+    // 100% unpaused rollouts remain uniform across devices, so v9 positive offers are emitted.
+    const fullDoc = buildOfferAppDoc({
+      owner: { rollout_channel_count: 1, rollout_paused_version_names: [] },
+      channel: { rollout_enabled: true, rollout_version: 201, rollout_id: 'r-full', rollout_paused_at: null, rollout_percentage_bps: 10_000 },
+      rolloutVersion,
+    })
+    const fullOffer = await runStateUpdate(fullDoc, { device_id: devId })
+    expect(fullOffer.status).toBe(200)
+    expect(readFill(fullOffer.headers)).toMatchObject({ v: 9, of: { ver: '2.1.0' } })
+
+    // Gate 1: SNIPPET_EDGE_OFFER_ANSWER=off
+    const gate1 = await runStateUpdate(baseDoc, {}, { SNIPPET_EDGE_OFFER_ANSWER: 'off' })
+    expect(gate1.status).toBe(200)
+    expect(await gate1.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(gate1.headers)).toBeNull()
+
+    // Gate 2: device_id= in bundle URL
+    getBundleUrlMock.mockResolvedValueOnce('https://cdn.example.com/bundles/2.0.0.zip?device_id=abc')
+    const gate2 = await runStateUpdate(baseDoc)
+    expect(gate2.status).toBe(200)
+    expect(await gate2.json()).toMatchObject({ version: '2.0.0', url: 'https://cdn.example.com/bundles/2.0.0.zip?device_id=abc' })
+    expect(readFill(gate2.headers)).toBeNull()
+
+    // Gate 3: device_id= in manifest download_url
+    getManifestUrlMock.mockReturnValueOnce([
+      { file_name: 'a.js', file_hash: 'h1', download_url: 'https://cdn.example.com/files/a?device_id=abc' },
+    ])
+    const deltaDoc = buildOfferAppDoc({
+      owner: { manifest_bundle_count: 1 },
+      channel: { update_package: 'delta' },
+      version: { manifest_count: 1 },
+      manifestIds: [200],
+    })
+    const manifestDoc = { f: 1, built_at: Date.now(), version_id: 200, app_id: 'com.edge.app', deleted: false, entries: [{ file_name: 'a.js', file_hash: 'h1', s3_path: 'a' }], sizes: [] }
+    const manifestRes = await runStateUpdate(deltaDoc, {}, {}, { storeOverrides: { 'ps1:m:200': manifestDoc } })
+    expect(manifestRes.status).toBe(200)
+    expect(await manifestRes.json()).toMatchObject({ version: '2.0.0', manifest: [{ download_url: 'https://cdn.example.com/files/a?device_id=abc' }] })
+    expect(readFill(manifestRes.headers)).toBeNull()
+
+    // Gate 4: external_url
+    const gate4 = await runStateUpdate(buildOfferAppDoc({ version: { external_url: 'https://ext.example.com/b.zip' } }))
+    expect(gate4.status).toBe(200)
+    expect(await gate4.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(gate4.headers)).toBeNull()
+    // Gate 5: expose_metadata
+    const gate5 = await runStateUpdate(buildOfferAppDoc({ owner: { expose_metadata: true } }))
+    expect(gate5.status).toBe(200)
+    expect(await gate5.json()).toMatchObject({ version: '2.0.0', link: 'https://example.com/release' })
+    expect(readFill(gate5.headers)).toBeNull()
+    // Gate 6: disable_auto_update !== 'none' and disable_auto_update_under_native (both return positive 2.0.0 offer without v9 fill)
+    const autoUpdateDisabledRes = await runStateUpdate(buildOfferAppDoc({ channel: { disable_auto_update: 'major' } }), { version_build: '2.0.0', version_name: '1.9.0' })
+    expect(autoUpdateDisabledRes.status).toBe(200)
+    expect(await autoUpdateDisabledRes.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(autoUpdateDisabledRes.headers)).toBeNull()
+    const underNativeDisabledRes = await runStateUpdate(buildOfferAppDoc({ channel: { disable_auto_update_under_native: true } }))
+    expect(underNativeDisabledRes.status).toBe(200)
+    expect(await underNativeDisabledRes.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(underNativeDisabledRes.headers)).toBeNull()
+    // Gate 7: channelOverride
+    const gate7 = await runStateUpdate(buildOfferAppDoc({ owner: { channel_device_count: 1 }, overridesMap: { [devId]: 9 } }))
+    expect(gate7.status).toBe(200)
+    expect(await gate7.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(gate7.headers)).toBeNull()
+    // Gate 8: paused rollout versions
+    const gate8 = await runStateUpdate(buildOfferAppDoc({ owner: { rollout_paused_version_names: ['2.1.0'] } }))
+    expect(gate8.status).toBe(200)
+    expect(await gate8.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(gate8.headers)).toBeNull()
+    // Gate 9: SERVING_REGIONS_HEADER present
+    const gate9 = await runStateUpdate(baseDoc, {}, {}, { servingRegions: ['EU'] })
+    expect(gate9.status).toBe(200)
+    expect(await gate9.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(gate9.headers)).toBeNull()
+
+    // Gate 10: plugins that do not support manifest / Brotli offers
+    const gate10 = await runStateUpdate(baseDoc, { plugin_version: '6.20.0' })
+    expect(gate10.status).toBe(200)
+    expect(await gate10.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(gate10.headers)).toBeNull()
+
+    // Gate 11: *_from_builtin update_package modes depend on version_build
+    for (const pkg of ['zip_from_builtin', 'delta_from_builtin'] as const) {
+      const fromBuiltinDoc = buildOfferAppDoc({ channel: { update_package: pkg } })
+      const gate11 = await runStateUpdate(fromBuiltinDoc)
+      expect(gate11.status).toBe(200)
+      expect(await gate11.json()).toMatchObject({ version: '2.0.0' })
+      expect(readFill(gate11.headers)).toBeNull()
+    }
+
+    // Gate 12: delta manifests larger than SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES skip v9 offers
+    const bigEntries = Array.from({ length: SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES + 1 }, (_, i) => ({
+      file_name: `f${i}.js`,
+      file_hash: `h${i}`,
+      s3_path: `f${i}`,
+    }))
+    getManifestUrlMock.mockReturnValueOnce(
+      bigEntries.map(e => ({ file_name: e.file_name, file_hash: e.file_hash, download_url: `https://cdn.example.com/files/${e.s3_path}` })),
+    )
+    const bigDeltaDoc = buildOfferAppDoc({
+      owner: { manifest_bundle_count: 1 },
+      channel: { update_package: 'delta' },
+      version: { manifest_count: bigEntries.length },
+      manifestIds: [200],
+    })
+    const bigManifestDoc = { f: 1, built_at: Date.now(), version_id: 200, app_id: 'com.edge.app', deleted: false, entries: bigEntries, sizes: [] }
+    const gate12 = await runStateUpdate(bigDeltaDoc, {}, {}, { storeOverrides: { 'ps1:m:200': bigManifestDoc } })
+    expect(gate12.status).toBe(200)
+    expect((await gate12.json() as { manifest?: unknown[] }).manifest?.length).toBe(SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES + 1)
+    expect(readFill(gate12.headers)).toBeNull()
+
+    // Real workerd URL builders include device_id= on main (before PR #4591 removes it), so hasDeviceDependentOfferUrl keeps v9 off cleanly.
+    const actualDownloadUrl = await vi.importActual<typeof import('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts')>('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts')
+    runtimeKeyOverride.current = 'workerd'
+    try {
+      getBundleUrlMock.mockImplementationOnce(actualDownloadUrl.getBundleUrl)
+      const realZip = await runStateUpdate(baseDoc)
+      expect(realZip.status).toBe(200)
+      const realZipBody = await realZip.json() as { version?: string, url?: string }
+      expect(realZipBody.version).toBe('2.0.0')
+      expect(realZipBody.url).toContain('device_id=')
+      expect(readFill(realZip.headers)).toBeNull()
+
+      getManifestUrlMock.mockImplementationOnce(actualDownloadUrl.getManifestUrl)
+      const realManifest = await runStateUpdate(deltaDoc, {}, {}, { storeOverrides: { 'ps1:m:200': manifestDoc } })
+      expect(realManifest.status).toBe(200)
+      const realManifestBody = await realManifest.json() as { manifest?: Array<{ download_url?: string }> }
+      expect(realManifestBody.manifest?.[0]?.download_url).toContain('device_id=')
+      expect(readFill(realManifest.headers)).toBeNull()
+    }
+    finally {
+      runtimeKeyOverride.current = null
+    }
+  })
+
+  it('decodes, estimates, refuses coalescing, and replays k=offer stats including stale replay checks', async () => {
+    const offerStat = { e: 'updates' as const, b: '{}', n: '2.0.0', k: 'offer' as const, ci: 9, cn: 'production' }
+    expect(decodeSnippetEdgeStat(encodeStat(offerStat))).toEqual(offerStat)
+    expect(decodeSnippetEdgeStat(encodeStat({ ...offerStat, ci: undefined }))).toBeNull()
+    expect(decodeSnippetEdgeStat(encodeStat({ ...offerStat, cn: undefined }))).toBeNull()
+    expect(decodeSnippetEdgeStat(encodeStat({ ...offerStat, a: 'disableAutoUpdateMetadata' }))).toBeNull()
+    expect(decodeSnippetEdgeStat(encodeStat({ ...offerStat, n: 'builtin' }))).toBeNull()
+
+    expect(estimateSnippetEdgeRecordPoints(offerStat)).toBe(4)
+
+    const body = {
+      app_id: 'com.edge.app',
+      device_id: '00000000-0000-4000-8000-00000000000A',
+      platform: 'ios',
+      version_name: '1.0.0',
+      version_build: '1.0.0',
+      plugin_version: '7.40.0',
+      is_emulator: false,
+      is_prod: true,
+    }
+    const offerRecords = [
+      { ...offerStat, b: JSON.stringify(body), t: Date.now() },
+      { ...offerStat, b: JSON.stringify(body), t: Date.now() },
+    ]
+    expect(coalesceSnippetEdgeLogpushRecords(offerRecords)).toHaveLength(2)
+
+    const request = buildReplayRequest(offerRecords[0]!)
+    expect(request.method).toBe('POST')
+
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+
+    createStatsMau.mockClear()
+    createStatsVersion.mockClear()
+    sendStatsAndDevice.mockClear()
+    expect(await replaySnippetEdgeRecords([offerRecords[0]!], req => outer.fetch(req))).toEqual({ replayed: 1, failed: [], rejected: 0 })
+    expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '1.0.0')
+    expect(createStatsVersion).toHaveBeenCalledWith(expect.anything(), '2.0.0', 'com.edge.app', 'get', { id: 9, name: 'production' })
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), app_id: 'com.edge.app' }), [{ action: 'get', versionName: '2.0.0' }], false, expect.anything())
+
+    // Stale replay helper works on offer replay requests too.
+    const staleReq = buildReplayRequest({ ...offerStat, b: JSON.stringify(body), t: Date.now() - 11 * 60_000 })
+    expect(isStaleSnippetEdgeReplay({ req: { raw: staleReq } } as any)).toBe(true)
   })
 })
