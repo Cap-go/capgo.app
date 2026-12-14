@@ -6,11 +6,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { env } from 'node:process'
-import { brotliCompressSync } from 'node:zlib'
+import { brotliCompressSync, constants as zlibConstants } from 'node:zlib'
 import { describe, expect, it } from 'bun:test'
 import { encryptSource } from '../../src/api/crypto'
 import { isManifestUploadAutoEnabled, manifestUploadFileHashFormat, requestManifestUpload, resolveManifestUploadResponse } from '../../src/bundle/manifest-upload'
-import { buildPartialUploadHeaders, fileExistsAtUploadTarget, PartialUploadValidationError, prepareManifestUploadEntries, uploadPartial } from '../../src/bundle/partial'
+import { buildPartialUploadHeaders, DELTA_BROTLI_QUALITY, fileExistsAtUploadTarget, PartialUploadValidationError, prepareManifestUploadEntries, uploadPartial } from '../../src/bundle/partial'
 import { runWithUploadReporter } from '../../src/bundle/reporter'
 
 const request: ManifestUploadRequest = {
@@ -291,7 +291,12 @@ describe('manifest upload request entries', () => {
       const options = {} as OptionsUpload
 
       const entries = await prepareManifestUploadEntries(manifest, directory, undefined, options)
-      const compressed = brotliCompressSync(compressible)
+      const compressed = brotliCompressSync(compressible, {
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: DELTA_BROTLI_QUALITY,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: compressible.byteLength,
+        },
+      })
       expect(entries[0]).toMatchObject({
         id: 0,
         file_name: 'plain.txt',
