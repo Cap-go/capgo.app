@@ -151,19 +151,6 @@ describe('mobile phone auth guard name skip', () => {
     expect(authedDashboardNext).toHaveBeenCalledWith({ path: '/onboarding/app', query: { to: '/dashboard' } })
   })
 
-  it('sends phone signups with an org but missing names to /onboarding/name on desktop', async () => {
-    vi.stubGlobal('window', { location: { search: '' }, matchMedia: () => ({ matches: false }), screen: { width: 1440, height: 900 } })
-    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36' })
-    setupNewSignup()
-    mocks.organizationStore.organizations = [{ gid: 'org-1', name: 'Workspace' }]
-    mocks.organizationStore.hasOrganizations = true
-    const guard = await loadGuard()
-
-    const dashboardNext = vi.fn()
-    await guard({ path: '/dashboard', fullPath: '/dashboard', meta: { middleware: 'auth' }, query: {} }, { path: '/onboarding/app', meta: {}, query: {} }, dashboardNext)
-    expect(dashboardNext).toHaveBeenCalledWith({ path: '/onboarding/name', query: { to: '/dashboard' } })
-  })
-
   it('keeps the /onboarding/name gate on desktop browsers', async () => {
     vi.stubGlobal('window', { location: { search: '' }, matchMedia: () => ({ matches: false }), screen: { width: 1440, height: 900 } })
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36' })

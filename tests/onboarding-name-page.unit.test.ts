@@ -294,7 +294,7 @@ describe('required About you', () => {
     const container = await mount()
     await submit(container)
     expect(mocks.replace).not.toHaveBeenCalled()
-    expect(mocks.capture).toHaveBeenCalledWith('onboarding_profile_save_failed', expect.objectContaining({ step: 'name', onboarding_version: 7 }))
+    expect(mocks.capture).toHaveBeenCalledWith('onboarding_profile_save_failed', expect.objectContaining({ step: 'name', onboarding_version: 6 }))
     expect(mocks.capture.mock.calls.some(call => call[0] === 'onboarding_step_completed' && call[1]?.step === 'name')).toBe(false)
   })
   it('preserves the original destination query/hash and telemetry identity after saving', async () => {
@@ -305,7 +305,7 @@ describe('required About you', () => {
     await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalled())
     expect(main.user.onboarding.profile_completed_at).toEqual(expect.any(String))
     expect(mocks.replace).toHaveBeenCalledWith(expect.objectContaining({ path: '/onboarding/organization', query: { source: 'org-switcher' }, hash: '#details', state: { capgoProfileOnboardingHandoff: expect.objectContaining({ attemptId: expect.any(String), runId: expect.any(String) }) } }))
-    expect(mocks.capture).toHaveBeenCalledWith('onboarding_profile_saved', expect.objectContaining({ step: 'name', onboarding_version: 7 }))
+    expect(mocks.capture).toHaveBeenCalledWith('onboarding_profile_saved', expect.objectContaining({ step: 'name', onboarding_version: 6 }))
     expect(mocks.capture).toHaveBeenCalledWith('onboarding_step_completed', expect.objectContaining({ next_step: 'organization' }))
   })
   it.each(['error', 'throw'])('requires persisted confirmation when its write fails with %s', async (failure) => {
@@ -331,9 +331,9 @@ describe('required About you', () => {
     await vi.advanceTimersByTimeAsync(499)
     expect(mocks.capture.mock.calls.some(call => call[0] === 'onboarding_first_name_entered')).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
-    expect(mocks.capture).toHaveBeenCalledWith('onboarding_first_name_entered', expect.objectContaining({ step: 'name', field_length: 5, onboarding_version: 7 }))
-    expect(mocks.capture).toHaveBeenCalledWith('onboarding_last_name_entered', expect.objectContaining({ step: 'name', field_length: 5, onboarding_version: 7 }))
-    expect(mocks.capture).toHaveBeenCalledWith('onboarding_company_name_entered', expect.objectContaining({ step: 'name', field_length: 15, onboarding_version: 7 }))
+    expect(mocks.capture).toHaveBeenCalledWith('onboarding_first_name_entered', expect.objectContaining({ step: 'name', field_length: 5, onboarding_version: 6 }))
+    expect(mocks.capture).toHaveBeenCalledWith('onboarding_last_name_entered', expect.objectContaining({ step: 'name', field_length: 5, onboarding_version: 6 }))
+    expect(mocks.capture).toHaveBeenCalledWith('onboarding_company_name_entered', expect.objectContaining({ step: 'name', field_length: 15, onboarding_version: 6 }))
     expect(JSON.stringify(mocks.capture.mock.calls)).not.toMatch(/Alice|Smith|Example Company/)
   })
 

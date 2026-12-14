@@ -264,14 +264,8 @@ async function guard(
     // member into initial onboarding; the onboarding wizard re-checks names.
     if (!organizationsLoaded || !needsInitialOnboardingName(main.user, false, { isPhone: isCurrentBrowserPhone() }))
       return null
-    if (to.path === '/onboarding/name')
+    if (to.path === '/onboarding/name' || organizationStore.hasOrganizations)
       return null
-    if (
-      organizationStore.hasOrganizations
-      && !needsInitialOnboardingName(main.user, true, { isPhone: isCurrentBrowserPhone() })
-    ) {
-      return null
-    }
     return { path: '/onboarding/name', query: { to: to.fullPath } }
   }
 

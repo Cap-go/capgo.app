@@ -1,13 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { PROFILE_ONBOARDING_ANALYTICS_VERSION } from '../src/utils/onboardingProgressAnalytics'
-import { allowsBlankOnboardingFirstName, allowsBlankOnboardingLastName, applyProfileSkippedNameGateOnboarding, consumeProfileOnboardingHandoff, filterInitialProfileAnalyticsSteps, filterInitialProfileProgressSteps, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '../src/utils/onboardingProfile'
+import { allowsBlankOnboardingFirstName, allowsBlankOnboardingLastName, applyProfileSkippedNameGateOnboarding, consumeProfileOnboardingHandoff, filterInitialProfileProgressSteps, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '../src/utils/onboardingProfile'
 
 const onboarding = {}
 
 describe('required initial onboarding name', () => {
-  it('bumps profile onboarding analytics when phones drop the name step', () => {
-    expect(PROFILE_ONBOARDING_ANALYTICS_VERSION).toBe(7)
-  })
   it.each([['', ''], ['Alice', ''], ['', 'Smith'], [' ', 'Smith']])('requires both saved names for every new self-signup (%s, %s)', (first_name, last_name) => {
     expect(needsInitialOnboardingName({ first_name, last_name, onboarding })).toBe(true)
   })
@@ -15,7 +11,7 @@ describe('required initial onboarding name', () => {
     expect(needsInitialOnboardingName({ first_name: 'Alice', last_name: 'Smith', onboarding })).toBe(true)
     expect(needsInitialOnboardingName({ first_name: 'Alice', last_name: 'Smith', onboarding: { ...onboarding, profile_completed_at: '2026-10-19T11:00:00Z' } })).toBe(false)
     expect(needsInitialOnboardingName({ created_via_invite: true, onboarding })).toBe(false)
-    expect(needsInitialOnboardingName({ first_name: 'Member', last_name: 'Example', onboarding }, true)).toBe(false)
+    expect(needsInitialOnboardingName({ onboarding }, true)).toBe(false)
     expect(needsInitialOnboardingName(undefined)).toBe(false)
   })
   it('allows confirmed single-word names completed in mobile fast mode across devices', () => {
@@ -56,11 +52,8 @@ describe('required initial onboarding name', () => {
     expect(allowsBlankOnboardingFirstName(skippedUser)).toBe(true)
     expect(allowsBlankOnboardingLastName(skippedUser)).toBe(true)
     expect(allowsBlankOnboardingFirstName({ ...skippedUser, first_name: 'Ada' })).toBe(false)
-  })
-  it('defers missing self-signup names to desktop after an org was created on a phone', () => {
-    const phoneOrgCreator = { first_name: '', last_name: '', onboarding: { profile_skipped_name_gate: true } }
-    expect(needsInitialOnboardingName(phoneOrgCreator, true, { isPhone: true })).toBe(false)
-    expect(needsInitialOnboardingName(phoneOrgCreator, true, { isPhone: false })).toBe(true)
+    expect(hasSkippedInitialOnboardingNameGate({ mobile_path: 'vibe_coded' })).toBe(true)
+    expect(hasSkippedInitialOnboardingNameGate({ mobile_path: 'vibe_coded', profile_completed_at: '2026-12-14T12:00:00Z' })).toBe(false)
   })
   it('omits the About you stepper step on phones until the profile is confirmed', () => {
     expect(showsInitialNameStep({}, { isPhone: true })).toBe(false)
@@ -68,8 +61,6 @@ describe('required initial onboarding name', () => {
     expect(showsInitialNameStep({}, { isPhone: false })).toBe(true)
     expect(filterInitialProfileProgressSteps({}, true).map(step => step.id)).toEqual(['intent', 'details', 'organization', 'setup'])
     expect(filterInitialProfileProgressSteps({}, false).map(step => step.id)).toEqual(['name', 'intent', 'details', 'organization', 'setup'])
-    expect(filterInitialProfileAnalyticsSteps({}, true, false)).toEqual(['intent', 'app_name', 'app_icon', 'organization', 'setup'])
-    expect(filterInitialProfileAnalyticsSteps({}, false, false)).toEqual(['name', 'intent', 'app_name', 'app_icon', 'organization', 'setup'])
   })
   it.each([{}, { version: 4 }, { abtests: { onboarding_v6: { branch: 'B', assigned_at: '2026-10-19' } } }])('requires names regardless of stored version or experiment data: %j', (stored) => {
     expect(needsInitialOnboardingName({ onboarding: stored })).toBe(true)

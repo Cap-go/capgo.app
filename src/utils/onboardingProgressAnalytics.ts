@@ -1,7 +1,7 @@
 import type { OnboardingChannelEvent, OnboardingChannelEventProperties, OnboardingChannelStage } from '~/utils/onboardingChannelAnalytics'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 
-export const PROFILE_ONBOARDING_ANALYTICS_VERSION = 7
+export const PROFILE_ONBOARDING_ANALYTICS_VERSION = 6
 export const ONBOARDING_ANALYTICS_VERSION = 4
 export const WEBNATIVE_PUBLISH_INTENT_ANALYTICS_VERSION = '5.A'
 export const WEBNATIVE_DEVELOPMENT_ENVIRONMENT_ANALYTICS_VERSION = '5.C'

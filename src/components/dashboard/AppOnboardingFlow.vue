@@ -95,11 +95,7 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-<<<<<<< HEAD
-import { applyProfileSkippedNameGateOnboarding, canEditInitialOnboardingName, consumeProfileOnboardingHandoff, filterInitialProfileAnalyticsSteps, filterInitialProfileProgressSteps, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '~/utils/onboardingProfile'
-=======
-import { applyProfileSkippedNameGateOnboarding, canEditInitialOnboardingName, consumeProfileOnboardingHandoff, filterInitialProfileAnalyticsSteps, filterInitialProfileProgressSteps, hasSkippedInitialOnboardingNameGate, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '~/utils/onboardingProfile'
->>>>>>> a4073c6a4 (fix(onboarding): hide About you stepper on phone when name gate skipped)
+import { applyProfileSkippedNameGateOnboarding, canEditInitialOnboardingName, consumeProfileOnboardingHandoff, filterInitialProfileProgressSteps, hasSkippedInitialOnboardingNameGate, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '~/utils/onboardingProfile'
 import {
   captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
@@ -774,7 +770,7 @@ function ensurePublishAppQuestionStepTracked(steps: OnboardingAnalyticsStep[] = 
 
 function computeTrackedAnalyticsSteps(): OnboardingAnalyticsStep[] {
   if (props.preOrg && !props.newOrganization)
-    return filterInitialProfileAnalyticsSteps(onboardingForABTests.value, isCurrentBrowserPhone(), false)
+    return initialProfileOnboardingSteps(onboardingForABTests.value, false)
 
   const steps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
     if (step.id === 'details')
