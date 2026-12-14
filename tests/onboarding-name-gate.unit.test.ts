@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { allowsBlankOnboardingLastName, consumeProfileOnboardingHandoff, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff } from '../src/utils/onboardingProfile'
+import { allowsBlankAccountFirstName, allowsBlankAccountLastName, allowsBlankOnboardingLastName, applyProfileSkippedNameGateOnboarding, consumeProfileOnboardingHandoff, filterInitialProfileProgressSteps, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '../src/utils/onboardingProfile'
 
 const onboarding = {}
 
@@ -29,6 +29,43 @@ describe('required initial onboarding name', () => {
     expect(needsInitialOnboardingName({ ...fastUser, first_name: '' }, false)).toBe(true)
     expect(needsInitialOnboardingName({ ...fastUser, onboarding: { profile_fast_mode: true } }, false)).toBe(true)
     expect(allowsBlankOnboardingLastName({ first_name: 'Alex', last_name: '', onboarding: { profile_completed_at: '2026-12-13T18:00:00Z' } })).toBe(false)
+  })
+  it('skips the standalone initial name gate on phones while keeping it required on desktop', () => {
+    const newSignup = { first_name: '', last_name: '', onboarding }
+    expect(hasCompletedInitialOnboardingProfile(onboarding)).toBe(false)
+    expect(hasCompletedInitialOnboardingProfile({ profile_completed_at: '2026-12-14T12:00:00Z' })).toBe(true)
+    expect(needsInitialOnboardingName(newSignup, false, { isPhone: true })).toBe(false)
+    expect(needsInitialOnboardingName(newSignup, false, { isPhone: false })).toBe(true)
+    expect(needsInitialOnboardingName(newSignup, false)).toBe(true)
+    expect(showsInitialNameStep(onboarding, { isPhone: true })).toBe(false)
+    expect(showsInitialNameStep({ profile_completed_at: '2026-12-14T12:00:00Z' }, { isPhone: true })).toBe(true)
+    expect(showsInitialNameStep(onboarding, { isPhone: false })).toBe(true)
+  })
+  it('records the phone skip and relaxes account name validation until names are set', () => {
+    const phoneSignup = { first_name: '', last_name: '', onboarding: {} }
+    expect(shouldRecordProfileSkippedNameGate(phoneSignup, false, { phoneSkipsNameStep: true })).toBe(true)
+    expect(shouldRecordProfileSkippedNameGate({ ...phoneSignup, onboarding: { profile_completed_at: '2026-12-14T12:00:00Z' } }, false, { phoneSkipsNameStep: true })).toBe(false)
+    expect(shouldRecordProfileSkippedNameGate({ ...phoneSignup, created_via_invite: true }, false, { phoneSkipsNameStep: true })).toBe(false)
+    expect(applyProfileSkippedNameGateOnboarding({ profile_completed_at: '2026-12-14T12:00:00Z' })).toEqual({ profile_completed_at: '2026-12-14T12:00:00Z' })
+    const marked = applyProfileSkippedNameGateOnboarding(phoneSignup.onboarding)
+    expect(hasSkippedInitialOnboardingNameGate(marked)).toBe(true)
+    expect(applyProfileSkippedNameGateOnboarding(marked)).toEqual(marked)
+    const skippedUser = { ...phoneSignup, onboarding: marked }
+    expect(allowsBlankAccountFirstName(skippedUser)).toBe(true)
+    expect(allowsBlankAccountLastName(skippedUser)).toBe(true)
+    expect(allowsBlankAccountFirstName({ ...skippedUser, first_name: 'Ada' })).toBe(false)
+    // Desktop /onboarding/name gate stays unchanged (requires last name) even after a phone desktop_handoff visit.
+    expect(allowsBlankOnboardingLastName({ first_name: 'Ada', last_name: '', onboarding: { mobile_path: 'desktop_handoff' } })).toBe(false)
+    expect(allowsBlankOnboardingLastName(skippedUser)).toBe(false)
+    expect(hasSkippedInitialOnboardingNameGate({ mobile_path: 'vibe_coded' })).toBe(true)
+    expect(hasSkippedInitialOnboardingNameGate({ mobile_path: 'vibe_coded', profile_completed_at: '2026-12-14T12:00:00Z' })).toBe(false)
+  })
+  it('omits the About you stepper step on phones until the profile is confirmed', () => {
+    expect(showsInitialNameStep({}, { isPhone: true })).toBe(false)
+    expect(showsInitialNameStep({ profile_completed_at: '2026-12-14T12:00:00Z' }, { isPhone: true })).toBe(true)
+    expect(showsInitialNameStep({}, { isPhone: false })).toBe(true)
+    expect(filterInitialProfileProgressSteps({}, true).map(step => step.id)).toEqual(['intent', 'details', 'organization', 'setup'])
+    expect(filterInitialProfileProgressSteps({}, false).map(step => step.id)).toEqual(['name', 'intent', 'details', 'organization', 'setup'])
   })
   it.each([{}, { version: 4 }, { abtests: { onboarding_v6: { branch: 'B', assigned_at: '2026-10-19' } } }])('requires names regardless of stored version or experiment data: %j', (stored) => {
     expect(needsInitialOnboardingName({ onboarding: stored })).toBe(true)

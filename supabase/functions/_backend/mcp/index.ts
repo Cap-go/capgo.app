@@ -5,6 +5,7 @@ import type { McpApiRequest, McpApiResponse, McpCaller, McpToolContext } from '.
 import { accepts } from 'hono/accepts'
 import { cors } from 'hono/cors'
 import { Hono } from 'hono/tiny'
+import { markHostedMcpConnected } from '../utils/ai_onboarding_agent.ts'
 import { CLI_CI_HEADER, readCliCiProvider } from '../utils/cicdDetection.ts'
 import { setApiKeyAuthContext } from '../utils/hono_middleware.ts'
 import { markInternalRequestVerified } from '../utils/internal_dispatch_auth.ts'
@@ -265,6 +266,7 @@ async function trackHostedMcpToolCalls(c: Context<MiddlewareKeyVariables>, calle
   await Promise.all([
     ...toolCalls.map(({ legacy }) => trackPosthogEvent(c, { ...legacy, nonPersonTags: { ...legacy.nonPersonTags, client } })),
     trackPosthogEventBatch(c, analytics),
+    markHostedMcpConnected(c, caller.userId, c.get('apikey')?.rbac_id),
   ])
 }
 
