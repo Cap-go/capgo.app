@@ -696,12 +696,12 @@ export async function applyPushedPluginStateApp(
       throw error
     }
 
-    const reconcileLatePointer = (docCurrent: boolean) => {
+    const reconcileLatePointer = (docCurrent: boolean | Promise<boolean>) => {
       const pointerLate = pointerRunning.then(async (pointerLanded) => {
         if (!pointerLanded)
           return
         const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
-        if (!docCurrent) {
+        if (!(await Promise.resolve(docCurrent))) {
           await removeEntry(request, entry.logicalKey, lateEndsAt)
           return
         }
@@ -767,11 +767,23 @@ export async function applyPushedPluginStateApp(
       throw new PluginStateMiss('cache write failed')
     }
 
-    const check = await reconcilePushedEntry(request, entry.logicalKey, entry.revision, budgetEndsAt)
-    if (pointerStored === 'timeout') {
-      reconcileLatePointer(check === 'current')
+    const reconcileAfterDocPut = (async () => {
+      try {
+        const entryCheck = await reconcilePushedEntry(request, entry.logicalKey, entry.revision, budgetEndsAt)
+        return { ok: true as const, check: entryCheck }
+      }
+      catch (error) {
+        return { ok: false as const, error }
+      }
+    })()
+    if (pointerStored === 'timeout')
+      reconcileLatePointer(reconcileAfterDocPut.then(result => result.ok && result.check === 'current'))
+    const reconciled = await reconcileAfterDocPut
+    if (!reconciled.ok)
+      throw reconciled.error
+    const check = reconciled.check
+    if (pointerStored === 'timeout')
       throw new PluginStateMiss('cache write timed out')
-    }
     if (pointerStored === false) {
       const removal = await removeEntry(request, entry.logicalKey, budgetEndsAt)
       throw new PluginStateMiss(`cache pointer write failed${removalSuffix(removal)}`)

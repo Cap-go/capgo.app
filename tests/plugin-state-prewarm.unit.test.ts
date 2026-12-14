@@ -2095,6 +2095,54 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     expect(deleteOrder.indexOf('doc')).toBeGreaterThan(deleteOrder.indexOf('pointer'))
   })
 
+  it('cleans up a late pointer when R2 reconciliation fails after a timed-out pointer put', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { cache, entries } = memoryCache()
+    const pushed = await pushedFixture(APP_ID, '5')
+    const appOnly: PushedPluginStateApp = { ...pushed, entries: [pushed.entries[0]!] }
+    const basePut = cache.put.getMockImplementation()!
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+        await new Promise(resolve => setTimeout(resolve, 2_000))
+      return basePut(request, response)
+    })
+    let r2Reads = 0
+    const env = {
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async () => {
+        r2Reads++
+        if (r2Reads === 1)
+          throw new Error('R2 check unavailable')
+        return { json: async () => pushed.entries[0]!.pointer }
+      }) },
+    }
+    const waitUntilPromises: Promise<unknown>[] = []
+    const app = new Hono()
+    let pushOutcome: unknown
+    app.all('*', async (c) => {
+      pushOutcome = await applyPushedPluginStateApp(c, appOnly, Date.now() + 6000, prewarmOperations())
+      return c.json({ ok: true })
+    })
+    const pending = app.request(
+      'https://plugin.na.capgo.app/updates',
+      { method: 'POST' },
+      env,
+      { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+    )
+    await vi.advanceTimersByTimeAsync(550)
+    await pending
+    const outcome = pushOutcome
+    expect(outcome).toMatchObject({ cached: 0, error: 'plugin state missing: publication check after write unavailable' })
+    await vi.advanceTimersByTimeAsync(2_500)
+    await Promise.all(waitUntilPromises)
+    expect(entries.has(APP_URL)).toBe(false)
+    const pointerUrl = await onRegionalHost(env, async (c) => {
+      const helper = new CacheHelper(c)
+      return buildPointerCacheRequest(helper, pushed.entries[0]!.logicalKey, [pluginStateAppCacheTag(APP_ID)]).url
+    })
+    expect(entries.has(pointerUrl)).toBe(false)
+  })
+
   it('treats a failed pointer cache put as a miss after reconciling the doc', async () => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     const { cache, entries } = memoryCache()
