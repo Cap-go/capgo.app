@@ -1001,24 +1001,51 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     try {
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
       vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      const { env: euEnv, publish } = providers()
       const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const stalledRegion = PLUGIN_REGIONS[0]!.name
+      const runs = [0, 1, 2]
+      for (const run of runs) {
+        for (let i = 0; i < PREWARM_MAX_APPS * 3; i++) {
+          const app_id = `com.example.ov${run}.${i}`
+          await publish(await pluginStateAppKey(app_id), '1', { ...appDoc([], []), app_id })
+        }
+      }
       let stalled = 0
       let maxStalled = 0
-      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-        if (new URL(url).origin === stalledOrigin) {
+      const healthyCalls: unknown[] = []
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (new URL(String(url)).origin === stalledOrigin) {
           maxStalled = Math.max(maxStalled, ++stalled)
-          await new Promise(resolve => setTimeout(resolve, PREWARM_CALL_TIMEOUT_MS))
-          stalled--
-          throw new Error('timeout')
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              stalled--
+              reject(new Error('The operation was aborted due to timeout'))
+            })
+          })
         }
-        return Response.json({ placement: null, results: [] }, { headers: { 'cf-placement': 'remote-CMH' } })
+        await new Promise(resolve => setTimeout(resolve, 300))
+        const decoded = await readPrewarmRequestBody(new Request(String(url), init)) as { push?: Array<{ app_id: string }> }
+        const reqApps = (decoded.push ?? []).map(app => app.app_id)
+        healthyCalls.push(reqApps)
+        return new Response(JSON.stringify({
+          colo: 'CMH',
+          results: reqApps.map(app_id => ({ app_id, revision: '1', cached: 4 })),
+        }), { status: 200, headers: { 'content-type': 'application/json', 'cf-placement': 'remote-CMH' } })
       }))
-      const drain = context()
-      const pending = Promise.all(['a', 'b', 'c'].map(id => prewarmPluginStateRegions(drain, [`com.example.${id}`])))
-      await vi.advanceTimersByTimeAsync(30_000)
-      const healthy = (await pending).flat().filter(result => result.region !== PLUGIN_REGIONS[0]!.name)
+      const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+      const drain = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-overlap', set: () => {}, executionCtx: undefined } as any
+      const appSets = runs.map(run => Array.from({ length: PREWARM_MAX_APPS * 3 }, (_, i) => `com.example.ov${run}.${i}`))
+      const expectedHealthyCalls = (PLUGIN_REGIONS.length - 1) * 3 * runs.length
+      const pending = Promise.all(appSets.map(ids => prewarmPluginStateRegions(drain, ids)))
+      for (let tick = 0; tick < 400 && (healthyCalls.length < expectedHealthyCalls || maxStalled < 1); tick++)
+        await vi.advanceTimersByTimeAsync(100)
+      expect(healthyCalls).toHaveLength(expectedHealthyCalls)
       expect(maxStalled).toBe(1)
-      expect(healthy.every(result => result.status === 200)).toBe(true)
+      await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
+      const flat = (await pending).flat()
+      expect(flat.filter(result => result.region !== stalledRegion && result.status === 200)).toHaveLength(expectedHealthyCalls)
     }
     finally {
       vi.useRealTimers()
@@ -2250,6 +2277,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
         await publish(await pluginStateAppKey(id), '1', { ...appDoc([], []), app_id: id })
 
       const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const expectedHealthyCalls = (PLUGIN_REGIONS.length - 1) * 4
       let stalledInflight = 0
       let maxStalledInflight = 0
       const batchCalls: Array<{ origin: string, appIds: string[] }> = []
@@ -2267,6 +2295,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
         }
         const decoded = await readPrewarmRequestBody(new Request(String(url), init)) as { push?: Array<{ app_id: string }> }
         const reqApps = (decoded.push ?? []).map(app => app.app_id)
+        await new Promise<void>(resolve => { queueMicrotask(() => queueMicrotask(() => resolve())) })
         batchCalls.push({ origin, appIds: reqApps })
         return new Response(JSON.stringify({
           colo: 'CMH',
@@ -2278,19 +2307,19 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-pipe', set: () => {}, executionCtx: undefined } as any
       const runPromise = prewarmPluginStateRegions(apiContext, appIds)
 
-      // Well before the 8 s stalled-region timeout, healthy regions receive all 4 batches while the stalled region holds <= 1 slot.
+      // Well before the 8 s stalled-region timeout, every healthy region finishes all 4 batches (not just the first region).
       await vi.waitFor(() => {
         const healthyCallsBeforeTimeout = batchCalls.filter(call => call.origin !== stalledOrigin)
+        expect(healthyCallsBeforeTimeout).toHaveLength(expectedHealthyCalls)
         const healthyWarmedApps = new Set(healthyCallsBeforeTimeout.flatMap(call => call.appIds))
         expect(healthyWarmedApps.size).toBe(appIds.length)
-        expect(healthyCallsBeforeTimeout).toHaveLength((PLUGIN_REGIONS.length - 1) * 4)
       }, { timeout: 2_000, interval: 10 })
       expect(maxStalledInflight).toBe(1)
 
       await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
       const results = await runPromise
       expect(results.filter(r => r.region === PLUGIN_REGIONS[0]!.name).every(r => r.status === null)).toBe(true)
-      expect(results.filter(r => r.region !== PLUGIN_REGIONS[0]!.name && r.status === 200)).toHaveLength((PLUGIN_REGIONS.length - 1) * 4)
+      expect(results.filter(r => r.region !== PLUGIN_REGIONS[0]!.name && r.status === 200)).toHaveLength(expectedHealthyCalls)
     }
     finally {
       vi.useRealTimers()
