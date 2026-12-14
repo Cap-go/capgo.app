@@ -22,7 +22,7 @@ import {
   verifyNotificationEventProof,
   verifyNotificationIdentityProof,
 } from '../supabase/functions/_backend/utils/nativeNotifications'
-import { NATIVE_NOTIFICATION_SEND_CONCURRENCY, processNativeNotificationQueueBatch, processNativeNotificationQueueMessage } from '../supabase/functions/_backend/utils/nativeNotificationSender'
+import { createConcurrencyLimiter, NATIVE_NOTIFICATION_SEND_CONCURRENCY, processNativeNotificationQueueBatch, processNativeNotificationQueueMessage } from '../supabase/functions/_backend/utils/nativeNotificationSender'
 
 const textEncoder = new TextEncoder()
 
@@ -1156,48 +1156,33 @@ describe('native notification queue sender', () => {
     expect(completedFetches).toBe(completedAtReturn)
   })
 
-  it('strictly enforces the batch concurrency limiter even under microtask-only fetch resolution', async () => {
-    const makeDevices = (prefix: string) => Promise.all(Array.from({ length: 12 }, async (_, index) => ({
-      ...fcmDevice(await encryptToken('secret', `push-token-micro-${prefix}-${index}`)),
-      device_key: `device-micro-${prefix}-${index}`,
-    })))
-    const [d1, d2, d3] = await Promise.all([makeDevices('1'), makeDevices('2'), makeDevices('3')])
-    let inFlight = 0
-    let maxInFlight = 0
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      inFlight += 1
-      maxInFlight = Math.max(maxInFlight, inFlight)
+  it('strictly enforces createConcurrencyLimiter under microtask-only bursts and interleaved arrivals', async () => {
+    const limit = 6
+    const limiter = createConcurrencyLimiter(limit)
+    let active = 0
+    let maxActive = 0
+
+    const runTask = () => limiter.run(async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
       await Promise.resolve()
       await Promise.resolve()
-      inFlight -= 1
-      return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
+      active -= 1
     })
 
-    await processNativeNotificationQueueBatch({
-      messages: [d1, d2, d3].map((devices, idx) => ({
-        body: {
-          kind: 'send',
-          appId: 'com.demo.micro',
-          campaignId: `campaign-micro-${idx}`,
-          payload: { title: 'Micro' },
-          providerConfigs: [{
-            provider: 'fcm',
-            status: 'configured',
-            secretRef: 'FCM_SECRET',
-            config: { projectId: 'demo-project' },
-          }],
-          devices,
-        },
-        ack: vi.fn(),
-        retry: vi.fn(),
-      })),
-    } as any, {
-      API_SECRET: 'secret',
-      FCM_SECRET: JSON.stringify({ access_token: 'token', project_id: 'demo-project' }),
-      NOTIFICATION_SEND_CONCURRENCY: '6',
-      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
-    })
+    const tasks: Array<Promise<void>> = []
+    for (let i = 0; i < 40; i++)
+      tasks.push(runTask())
 
-    expect(maxInFlight).toBeLessThanOrEqual(6)
+    // Interleave fresh run() arrivals on microtasks while slots are being handed off.
+    for (let wave = 0; wave < 5; wave++) {
+      await Promise.resolve()
+      for (let j = 0; j < 12; j++)
+        tasks.push(runTask())
+    }
+
+    await Promise.all(tasks)
+    expect(active).toBe(0)
+    expect(maxActive).toBe(limit)
   })
 })

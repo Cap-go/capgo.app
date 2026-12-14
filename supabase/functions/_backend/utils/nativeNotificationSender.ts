@@ -110,7 +110,7 @@ function resolveSendConcurrency(env: NotificationEnv): number {
   return readEnvInt(env, 'NOTIFICATION_SEND_CONCURRENCY', NATIVE_NOTIFICATION_SEND_CONCURRENCY, MAX_NOTIFICATION_SEND_CONCURRENCY)
 }
 
-function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
+export function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
   const maxConcurrent = Math.max(1, Math.trunc(limit))
   let active = 0
   const waiting: Array<() => void> = []
@@ -178,21 +178,13 @@ function getOrLoadCached<T>(
   cache: Map<string, Promise<T>>,
   key: string,
   loader: () => Promise<T>,
-  evictOnError = false,
 ): Promise<T> {
   const existing = cache.get(key)
   if (existing)
     return existing
   const created = loader()
-  const tracked = evictOnError
-    ? created.catch((error) => {
-      if (cache.get(key) === tracked)
-        cache.delete(key)
-      throw error
-    })
-    : created
-  cache.set(key, tracked)
-  return tracked
+  cache.set(key, created)
+  return created
 }
 
 function toBase64Url(bytes: Uint8Array): string {
