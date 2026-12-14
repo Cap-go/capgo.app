@@ -78,6 +78,9 @@ export interface MonthlyCreateStatsBatchRow {
 // Bundles created and channel publishes per app in [$2, $3).
 export const MONTHLY_REPORT_BATCH_SQL = getMonthlyReportBatchStats.sql
 
+// Bento turns string event details whose key contains "update" into timestamps
+// (the string "184" became 2026-07-03, day 184 of the year). Keep "update" out of
+// every key sent to Bento, and keep the template in sync (template 43123).
 export function buildWeeklyEmailMetadata(
   appId: string,
   stats: WeeklyInstallStatsResult,
@@ -92,8 +95,8 @@ export function buildWeeklyEmailMetadata(
     weekly_install_formatted: stats.successfulInstalls.toLocaleString('en-US'),
     weekly_fail: stats.failedUpdates.toString(),
     weekly_fail_formatted: stats.failedUpdates.toLocaleString('en-US'),
-    weekly_update_checks: stats.updateChecks.toString(),
-    weekly_update_checks_formatted: stats.updateChecks.toLocaleString('en-US'),
+    weekly_check_requests: stats.updateChecks.toString(),
+    weekly_check_requests_formatted: stats.updateChecks.toLocaleString('en-US'),
   }
 }
 

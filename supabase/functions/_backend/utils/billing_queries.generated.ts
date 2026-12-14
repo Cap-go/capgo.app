@@ -4281,6 +4281,134 @@ export declare namespace markCreditsSaveOfferAccepted {
 
 /**
  * ```sql
+ * WITH input AS (
+ *   SELECT
+ *     :userId::uuid AS user_id,
+ *     :keyRbacId::nullable(uuid) AS key_rbac_id
+ * ),
+ * target AS (
+ *   SELECT
+ *     id,
+ *     onboarding ->> 'intent' AS intent,
+ *     (
+ *       onboarding ->> 'setup_mode' = 'ai'
+ *       AND (
+ *         nullif(onboarding ->> 'ai_setup_org_id', '') IS NULL
+ *         OR (
+ *           input.key_rbac_id IS NOT NULL
+ *           AND EXISTS (
+ *             SELECT 1
+ *             FROM public.role_bindings AS bindings
+ *             WHERE bindings.principal_type = public.rbac_principal_apikey()
+ *               AND bindings.principal_id = input.key_rbac_id
+ *               AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'
+ *           )
+ *         )
+ *       )
+ *       AND (
+ *         onboarding -> 'ai_agent_connected_at' IS NULL
+ *         OR onboarding -> 'ai_mcp_connected_at' IS NULL
+ *       )
+ *     ) AS match_ai,
+ *     (
+ *       onboarding ->> 'mobile_path' = 'vibe_coded'
+ *       AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL
+ *       AND (
+ *         nullif(onboarding ->> 'mobile_path_org_id', '') IS NULL
+ *         OR (
+ *           input.key_rbac_id IS NOT NULL
+ *           AND EXISTS (
+ *             SELECT 1
+ *             FROM public.role_bindings AS bindings
+ *             WHERE bindings.principal_type = public.rbac_principal_apikey()
+ *               AND bindings.principal_id = input.key_rbac_id
+ *               AND bindings.org_id::text = onboarding ->> 'mobile_path_org_id'
+ *           )
+ *         )
+ *       )
+ *       AND (
+ *         nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL
+ *         OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')
+ *       )
+ *     ) AS match_mobile,
+ *     nullif(onboarding ->> 'ai_setup_org_id', '') AS ai_org_id,
+ *     nullif(onboarding ->> 'mobile_path_org_id', '') AS mobile_org_id
+ *   FROM public.users
+ *   CROSS JOIN input
+ *   WHERE id = input.user_id
+ *     AND (
+ *       (
+ *         onboarding ->> 'setup_mode' = 'ai'
+ *         AND (
+ *           onboarding -> 'ai_agent_connected_at' IS NULL
+ *           OR onboarding -> 'ai_mcp_connected_at' IS NULL
+ *         )
+ *       )
+ *       OR (
+ *         onboarding ->> 'mobile_path' = 'vibe_coded'
+ *         AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL
+ *         AND (
+ *           nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL
+ *           OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')
+ *         )
+ *       )
+ *     )
+ *   FOR NO KEY UPDATE OF users
+ * )
+ * UPDATE public.users AS u
+ * SET onboarding = u.onboarding
+ *   || CASE WHEN target.match_ai
+ *     THEN jsonb_build_object(
+ *       'ai_agent_connected_at', coalesce(u.onboarding -> 'ai_agent_connected_at', to_jsonb(now())),
+ *       'ai_mcp_connected_at', coalesce(u.onboarding -> 'ai_mcp_connected_at', to_jsonb(now()))
+ *     )
+ *     ELSE '{}'::jsonb
+ *   END
+ *   || CASE WHEN target.match_mobile
+ *     THEN jsonb_build_object(
+ *       'mobile_mcp_connected_at', to_jsonb(now()),
+ *       'mobile_mcp_connected_org_id', to_jsonb(target.mobile_org_id)
+ *     )
+ *     ELSE '{}'::jsonb
+ *   END
+ * FROM target
+ * WHERE u.id = target.id
+ *   AND (target.match_ai OR target.match_mobile)
+ * RETURNING
+ *   (target.match_ai AND coalesce(u.onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false)) AS ai_agent_first,
+ *   (target.match_ai AND coalesce(u.onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false)) AS ai_mcp_first,
+ *   target.match_mobile AS mobile_mcp_first,
+ *   target.intent AS intent,
+ *   target.ai_org_id AS ai_org_id,
+ *   target.mobile_org_id AS mobile_org_id
+ * ```
+ */
+export const markHostedMcpConnected = reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT\n    :userId::uuid AS user_id,\n    :keyRbacId::nullable(uuid) AS key_rbac_id\n),\ntarget AS (\n  SELECT\n    id,\n    onboarding ->> 'intent' AS intent,\n    (\n      onboarding ->> 'setup_mode' = 'ai'\n      AND (\n        nullif(onboarding ->> 'ai_setup_org_id', '') IS NULL\n        OR (\n          input.key_rbac_id IS NOT NULL\n          AND EXISTS (\n            SELECT 1\n            FROM public.role_bindings AS bindings\n            WHERE bindings.principal_type = public.rbac_principal_apikey()\n              AND bindings.principal_id = input.key_rbac_id\n              AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'\n          )\n        )\n      )\n      AND (\n        onboarding -> 'ai_agent_connected_at' IS NULL\n        OR onboarding -> 'ai_mcp_connected_at' IS NULL\n      )\n    ) AS match_ai,\n    (\n      onboarding ->> 'mobile_path' = 'vibe_coded'\n      AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL\n      AND (\n        nullif(onboarding ->> 'mobile_path_org_id', '') IS NULL\n        OR (\n          input.key_rbac_id IS NOT NULL\n          AND EXISTS (\n            SELECT 1\n            FROM public.role_bindings AS bindings\n            WHERE bindings.principal_type = public.rbac_principal_apikey()\n              AND bindings.principal_id = input.key_rbac_id\n              AND bindings.org_id::text = onboarding ->> 'mobile_path_org_id'\n          )\n        )\n      )\n      AND (\n        nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL\n        OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')\n      )\n    ) AS match_mobile,\n    nullif(onboarding ->> 'ai_setup_org_id', '') AS ai_org_id,\n    nullif(onboarding ->> 'mobile_path_org_id', '') AS mobile_org_id\n  FROM public.users\n  CROSS JOIN input\n  WHERE id = input.user_id\n    AND (\n      (\n        onboarding ->> 'setup_mode' = 'ai'\n        AND (\n          onboarding -> 'ai_agent_connected_at' IS NULL\n          OR onboarding -> 'ai_mcp_connected_at' IS NULL\n        )\n      )\n      OR (\n        onboarding ->> 'mobile_path' = 'vibe_coded'\n        AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL\n        AND (\n          nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL\n          OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')\n        )\n      )\n    )\n  FOR NO KEY UPDATE OF users\n)\nUPDATE public.users AS u\nSET onboarding = u.onboarding\n  || CASE WHEN target.match_ai\n    THEN jsonb_build_object(\n      'ai_agent_connected_at', coalesce(u.onboarding -> 'ai_agent_connected_at', to_jsonb(now())),\n      'ai_mcp_connected_at', coalesce(u.onboarding -> 'ai_mcp_connected_at', to_jsonb(now()))\n    )\n    ELSE '{}'::jsonb\n  END\n  || CASE WHEN target.match_mobile\n    THEN jsonb_build_object(\n      'mobile_mcp_connected_at', to_jsonb(now()),\n      'mobile_mcp_connected_org_id', to_jsonb(target.mobile_org_id)\n    )\n    ELSE '{}'::jsonb\n  END\nFROM target\nWHERE u.id = target.id\n  AND (target.match_ai OR target.match_mobile)\nRETURNING\n  (target.match_ai AND coalesce(u.onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false)) AS ai_agent_first,\n  (target.match_ai AND coalesce(u.onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false)) AS ai_mcp_first,\n  target.match_mobile AS mobile_mcp_first,\n  target.intent AS intent,\n  target.ai_org_id AS ai_org_id,\n  target.mobile_org_id AS mobile_org_id\n",
+  params: ["userId","keyRbacId"],
+  cardinality: "maybeOne",
+  text: "WITH input AS (\n  SELECT\n    $1::uuid AS user_id,\n    $2::uuid AS key_rbac_id\n),\ntarget AS (\n  SELECT\n    id,\n    onboarding ->> 'intent' AS intent,\n    (\n      onboarding ->> 'setup_mode' = 'ai'\n      AND (\n        nullif(onboarding ->> 'ai_setup_org_id', '') IS NULL\n        OR (\n          input.key_rbac_id IS NOT NULL\n          AND EXISTS (\n            SELECT 1\n            FROM public.role_bindings AS bindings\n            WHERE bindings.principal_type = public.rbac_principal_apikey()\n              AND bindings.principal_id = input.key_rbac_id\n              AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'\n          )\n        )\n      )\n      AND (\n        onboarding -> 'ai_agent_connected_at' IS NULL\n        OR onboarding -> 'ai_mcp_connected_at' IS NULL\n      )\n    ) AS match_ai,\n    (\n      onboarding ->> 'mobile_path' = 'vibe_coded'\n      AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL\n      AND (\n        nullif(onboarding ->> 'mobile_path_org_id', '') IS NULL\n        OR (\n          input.key_rbac_id IS NOT NULL\n          AND EXISTS (\n            SELECT 1\n            FROM public.role_bindings AS bindings\n            WHERE bindings.principal_type = public.rbac_principal_apikey()\n              AND bindings.principal_id = input.key_rbac_id\n              AND bindings.org_id::text = onboarding ->> 'mobile_path_org_id'\n          )\n        )\n      )\n      AND (\n        nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL\n        OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')\n      )\n    ) AS match_mobile,\n    nullif(onboarding ->> 'ai_setup_org_id', '') AS ai_org_id,\n    nullif(onboarding ->> 'mobile_path_org_id', '') AS mobile_org_id\n  FROM public.users\n  CROSS JOIN input\n  WHERE id = input.user_id\n    AND (\n      (\n        onboarding ->> 'setup_mode' = 'ai'\n        AND (\n          onboarding -> 'ai_agent_connected_at' IS NULL\n          OR onboarding -> 'ai_mcp_connected_at' IS NULL\n        )\n      )\n      OR (\n        onboarding ->> 'mobile_path' = 'vibe_coded'\n        AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL\n        AND (\n          nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL\n          OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')\n        )\n      )\n    )\n  FOR NO KEY UPDATE OF users\n)\nUPDATE public.users AS u\nSET onboarding = u.onboarding\n  || CASE WHEN target.match_ai\n    THEN jsonb_build_object(\n      'ai_agent_connected_at', coalesce(u.onboarding -> 'ai_agent_connected_at', to_jsonb(now())),\n      'ai_mcp_connected_at', coalesce(u.onboarding -> 'ai_mcp_connected_at', to_jsonb(now()))\n    )\n    ELSE '{}'::jsonb\n  END\n  || CASE WHEN target.match_mobile\n    THEN jsonb_build_object(\n      'mobile_mcp_connected_at', to_jsonb(now()),\n      'mobile_mcp_connected_org_id', to_jsonb(target.mobile_org_id)\n    )\n    ELSE '{}'::jsonb\n  END\nFROM target\nWHERE u.id = target.id\n  AND (target.match_ai OR target.match_mobile)\nRETURNING\n  (target.match_ai AND coalesce(u.onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false)) AS ai_agent_first,\n  (target.match_ai AND coalesce(u.onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false)) AS ai_mcp_first,\n  target.match_mobile AS mobile_mcp_first,\n  target.intent AS intent,\n  target.ai_org_id AS ai_org_id,\n  target.mobile_org_id AS mobile_org_id",
+  order: ["userId","keyRbacId"],
+  marks: [[29,31],[54,56]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"keyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
+  columns: [["ai_agent_first","bool"],["ai_mcp_first","bool"],["mobile_mcp_first","bool"],["intent","text"],["ai_org_id","text"],["mobile_org_id","text"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "ai_agent_first": v[0], "ai_mcp_first": v[1], "mobile_mcp_first": v[2], "intent": v[3], "ai_org_id": v[4], "mobile_org_id": v[5] }),
+  source: "supabase/functions/_backend/utils/billing_queries/onboarding/mark_hosted_mcp_connected.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<{ userId: string; keyRbacId?: string | null }, { ai_agent_first: boolean | null; ai_mcp_first: boolean | null; mobile_mcp_first: boolean | null; intent: string | null; ai_org_id: string | null; mobile_org_id: string | null }, "maybeOne", "postgres", import("reylo").QueryError<"postgres">> & {
+  readonly source: string;
+  readonly "~standard": markHostedMcpConnected.StandardQuery;
+};
+export declare namespace markHostedMcpConnected {
+  type Params = { userId: string; keyRbacId?: string | null };
+  type Row = { ai_agent_first: boolean | null; ai_mcp_first: boolean | null; mobile_mcp_first: boolean | null; intent: string | null; ai_org_id: string | null; mobile_org_id: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ai_agent_first"; decode(value: string): boolean }, { readonly name: "ai_mcp_first"; decode(value: string): boolean }, { readonly name: "mobile_mcp_first"; decode(value: string): boolean }, { readonly name: "intent"; decode(value: string): string }, { readonly name: "ai_org_id"; decode(value: string): string }, { readonly name: "mobile_org_id"; decode(value: string): string }] } }
+}
+
+/**
+ * ```sql
  * UPDATE public.cancel_save_offers
  * SET outcome = 'accepted', discount_start = :discountStart::timestamptz, discount_end = :discountEnd::timestamptz
  * WHERE id = :offerId::uuid AND outcome = 'accepting' AND discount_start IS NULL

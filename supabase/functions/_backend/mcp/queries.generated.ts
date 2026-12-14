@@ -79,25 +79,26 @@ export declare namespace clearStaleAgentIdentityIpHashes {
  * WHERE r.code_hash = :codeHash
  *   AND r.status = 'approved'
  *   AND r.code_expires_at > now()
- * RETURNING r.id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,
+ * RETURNING r.id, r.user_id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,
  *   (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,
- *   (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at
+ *   (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at,
+ *   (SELECT a.rbac_id FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_rbac_id
  * ```
  */
 export const consumeMcpOauthAuthorizationCode = reylo.definePostgresQuery({
-  sql: "UPDATE public.mcp_oauth_requests r\nSET status = 'exchanged',\n    exchanged_at = now()\nWHERE r.code_hash = :codeHash\n  AND r.status = 'approved'\n  AND r.code_expires_at > now()\nRETURNING r.id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,\n  (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,\n  (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at\n",
+  sql: "UPDATE public.mcp_oauth_requests r\nSET status = 'exchanged',\n    exchanged_at = now()\nWHERE r.code_hash = :codeHash\n  AND r.status = 'approved'\n  AND r.code_expires_at > now()\nRETURNING r.id, r.user_id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,\n  (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,\n  (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at,\n  (SELECT a.rbac_id FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_rbac_id\n",
   params: ["codeHash"],
   cardinality: "maybeOne",
-  text: "UPDATE public.mcp_oauth_requests r\nSET status = 'exchanged',\n    exchanged_at = now()\nWHERE r.code_hash = $1\n  AND r.status = 'approved'\n  AND r.code_expires_at > now()\nRETURNING r.id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,\n  (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,\n  (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at",
+  text: "UPDATE public.mcp_oauth_requests r\nSET status = 'exchanged',\n    exchanged_at = now()\nWHERE r.code_hash = $1\n  AND r.status = 'approved'\n  AND r.code_expires_at > now()\nRETURNING r.id, r.user_id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,\n  (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,\n  (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at,\n  (SELECT a.rbac_id FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_rbac_id",
   order: ["codeHash"],
   marks: [[106,108]],
   inputs: {"codeHash":{"type":{"kind":"text","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["client_id","text"],["redirect_uri","text"],["code_challenge","text"],["encrypted_token","text"],["scope","text"],["apikey_created_at","timestamptz"],["apikey_expires_at","timestamptz"]],
+  columns: [["id","text"],["user_id","text"],["client_id","text"],["redirect_uri","text"],["code_challenge","text"],["encrypted_token","text"],["scope","text"],["apikey_created_at","timestamptz"],["apikey_expires_at","timestamptz"],["apikey_rbac_id","text"]],
   readers: { timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "client_id": v[1], "redirect_uri": v[2], "code_challenge": v[3], "encrypted_token": v[4], "scope": v[5], "apikey_created_at": v[6], "apikey_expires_at": v[7] }),
+  row: (v) => ({ "id": v[0], "user_id": v[1], "client_id": v[2], "redirect_uri": v[3], "code_challenge": v[4], "encrypted_token": v[5], "scope": v[6], "apikey_created_at": v[7], "apikey_expires_at": v[8], "apikey_rbac_id": v[9] }),
   source: "supabase/functions/_backend/mcp/queries/consume_mcp_oauth_authorization_code.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<{ codeHash: string }, { id: string; client_id: string; redirect_uri: string; code_challenge: string; encrypted_token: string | null; scope: string | null; apikey_created_at: string | null; apikey_expires_at: string | null }, "maybeOne", "postgres", import("reylo").PostgresQueryError<{
+}) as Query<{ codeHash: string }, { id: string; user_id: string | null; client_id: string; redirect_uri: string; code_challenge: string; encrypted_token: string | null; scope: string | null; apikey_created_at: string | null; apikey_expires_at: string | null; apikey_rbac_id: string | null }, "maybeOne", "postgres", import("reylo").PostgresQueryError<{
   "23502": { column: "client_id" | "client_name" | "code_challenge" | "created_at" | "expires_at" | "id" | "issuer" | "redirect_uri" | "status"; table: "mcp_oauth_requests" };
   "23503": { constraint: "mcp_oauth_requests_apikey_id_fkey" | "mcp_oauth_requests_user_id_fkey"; table: "apikeys" | "mcp_oauth_requests" | "users" };
   "23505": { constraint: "mcp_oauth_requests_code_hash_idx" | "mcp_oauth_requests_pkey" | "mcp_oauth_requests_refresh_token_hash_idx"; table: "mcp_oauth_requests" };
@@ -108,14 +109,14 @@ export const consumeMcpOauthAuthorizationCode = reylo.definePostgresQuery({
 };
 export declare namespace consumeMcpOauthAuthorizationCode {
   type Params = { codeHash: string };
-  type Row = { id: string; client_id: string; redirect_uri: string; code_challenge: string; encrypted_token: string | null; scope: string | null; apikey_created_at: string | null; apikey_expires_at: string | null };
+  type Row = { id: string; user_id: string | null; client_id: string; redirect_uri: string; code_challenge: string; encrypted_token: string | null; scope: string | null; apikey_created_at: string | null; apikey_expires_at: string | null; apikey_rbac_id: string | null };
   type QueryError = import("reylo").PostgresQueryError<{
     "23502": { column: "client_id" | "client_name" | "code_challenge" | "created_at" | "expires_at" | "id" | "issuer" | "redirect_uri" | "status"; table: "mcp_oauth_requests" };
     "23503": { constraint: "mcp_oauth_requests_apikey_id_fkey" | "mcp_oauth_requests_user_id_fkey"; table: "apikeys" | "mcp_oauth_requests" | "users" };
     "23505": { constraint: "mcp_oauth_requests_code_hash_idx" | "mcp_oauth_requests_pkey" | "mcp_oauth_requests_refresh_token_hash_idx"; table: "mcp_oauth_requests" };
     "23514": { constraint: "mcp_oauth_requests_status_check"; table: "mcp_oauth_requests" };
   }>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "client_id"; decode(value: string): string }, { readonly name: "redirect_uri"; decode(value: string): string }, { readonly name: "code_challenge"; decode(value: string): string }, { readonly name: "encrypted_token"; decode(value: string): string }, { readonly name: "scope"; decode(value: string): string }, { readonly name: "apikey_created_at"; decode(value: string): string }, { readonly name: "apikey_expires_at"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "client_id"; decode(value: string): string }, { readonly name: "redirect_uri"; decode(value: string): string }, { readonly name: "code_challenge"; decode(value: string): string }, { readonly name: "encrypted_token"; decode(value: string): string }, { readonly name: "scope"; decode(value: string): string }, { readonly name: "apikey_created_at"; decode(value: string): string }, { readonly name: "apikey_expires_at"; decode(value: string): string }, { readonly name: "apikey_rbac_id"; decode(value: string): string }] } }
 }
 
 /**

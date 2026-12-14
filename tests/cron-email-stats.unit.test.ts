@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   buildWeeklyEmailMetadata,
@@ -24,13 +25,31 @@ describe('toStatNumber', () => {
 })
 
 describe('weekly event reports', () => {
+  // Bento rewrites string details under keys containing "update" into timestamps,
+  // e.g. 184 update checks printed 2026-07-03T00:00:00.000+00:00 in the 12 Dec 2026 email.
+  it.concurrent('sends no detail key that Bento would coerce into a date', () => {
+    const stats = computeWeeklyInstallStats({ all_updates: '133', failed_updates: '0', update_checks: '184' })
+    const metadata = buildWeeklyEmailMetadata('com.example.weekly', stats, getWeeklyReportRange(new Date('2026-12-12T14:00:00Z')))
+    expect(Object.keys(metadata).filter(key => /update/i.test(key))).toEqual([])
+    expect(metadata).toMatchObject({ weekly_check_requests: '184', weekly_check_requests_formatted: '184' })
+  })
+
+  it.concurrent('emits every key the weekly_stats template reads', () => {
+    const template = readFileSync(new URL('../supabase/templates/bento/weekly_stats.html', import.meta.url), 'utf8')
+    const used = [...template.matchAll(/event\.details\.(\w+)/g)].map(match => match[1])
+    const metadata = buildWeeklyEmailMetadata('app.id', { successfulInstalls: 1, failedUpdates: 0, updateChecks: 2 }, { start: '2026-12-05', end: '2026-12-12' })
+    expect(used.length).toBeGreaterThan(0)
+    expect(used.filter(key => !(key in metadata))).toEqual([])
+    expect(used.filter(key => /update/i.test(key))).toEqual([])
+  })
+
   it.concurrent('keeps repeated checks separate from installs and failures', () => {
     const stats = computeWeeklyInstallStats({ all_updates: '90', failed_updates: '10', update_checks: '1200000' })
     expect(stats).toEqual({ successfulInstalls: 90, failedUpdates: 10, updateChecks: 1200000 })
     const metadata = buildWeeklyEmailMetadata('com.example.report', stats, getWeeklyReportRange(new Date('2026-01-03T12:30:00Z')))
     expect(metadata).toMatchObject({
       report_schema_version: '2', window_start: '2025-12-27', window_end: '2026-01-03',
-      weekly_install: '90', weekly_fail: '10', weekly_update_checks: '1200000', weekly_update_checks_formatted: '1,200,000',
+      weekly_install: '90', weekly_fail: '10', weekly_check_requests: '1200000', weekly_check_requests_formatted: '1,200,000',
     })
     expect(metadata).not.toHaveProperty('weekly_open')
     expect(metadata).not.toHaveProperty('weekly_install_success')
@@ -240,7 +259,7 @@ describe('weekly stats invariants (seeded random weeks)', () => {
       expect(stats.successfulInstalls).toBe(installs)
       expect(stats.failedUpdates).toBe(fails)
       expect(stats.updateChecks).toBe(gets)
-      for (const field of ['weekly_install', 'weekly_fail', 'weekly_update_checks'] as const)
+      for (const field of ['weekly_install', 'weekly_fail', 'weekly_check_requests'] as const)
         assertCleanNumericString(metadata[field], `week ${i} ${field}`)
     }
   })

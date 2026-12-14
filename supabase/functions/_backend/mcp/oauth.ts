@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { McpContext } from './oauth_shared.ts'
 import { Hono } from 'hono/tiny'
+import { markHostedMcpConnected } from '../utils/ai_onboarding_agent.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { getEnv } from '../utils/utils.ts'
@@ -567,6 +568,7 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
 
   const refreshToken = await issueRefreshToken(c, row.id, accessToken, row.apikey_created_at, row.apikey_expires_at)
   cloudlog({ requestId: c.get('requestId'), message: 'mcp_oauth_token_issued', clientId: row.client_id, refreshToken: refreshToken !== null })
+  await markHostedMcpConnected(c, row.user_id, row.apikey_rbac_id)
   return tokenResponse(c, accessToken, row.scope, row.apikey_expires_at, refreshToken)
 })
 
