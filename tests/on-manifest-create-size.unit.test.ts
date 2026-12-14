@@ -392,7 +392,11 @@ describe('on_manifest_create size lookup', () => {
       { msg_id: 6, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'UPDATE', table: 'apps', record: {} } } },
     ]
 
-    const results = await __queueConsumerTestUtils__.processQueueMessageChunks(c, db, 'on_manifest_create', messages, 100, false)
+    // on_manifest_create runs in-process: the Queue DO dispatcher is never called.
+    const dispatcher = async (): Promise<Response> => {
+      throw new Error('on_manifest_create must not go through the Queue DO dispatcher')
+    }
+    const results = await __queueConsumerTestUtils__.processQueueMessageChunks(c, db, 'on_manifest_create', messages, 100, dispatcher)
 
     expect(getPgClientSpy).not.toHaveBeenCalled()
     expect(results.map(r => [r.msg_id, r.httpResponse.status])).toEqual([
