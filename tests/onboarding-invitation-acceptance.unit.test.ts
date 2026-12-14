@@ -146,7 +146,7 @@ describe('pending organization invitation acceptance', () => {
       removeEventListener: () => {},
       dispatchEvent: () => false,
     }))
-    let resolveAcceptWrite!: (value: { status: 'persisted', onboarding: Json }) => void
+    let resolveAcceptWrite!: () => void
     mocks.replaceUserOnboardingWithRetry
       .mockRejectedValueOnce(new Error('transient mount failure'))
       .mockImplementationOnce((_id: string, current: unknown, build: (c: unknown) => Json) => new Promise((resolve) => {
@@ -163,7 +163,7 @@ describe('pending organization invitation acceptance', () => {
     await vi.waitFor(() => expect(mocks.replaceUserOnboardingWithRetry).toHaveBeenCalledTimes(2))
     expect(mocks.rpc).not.toHaveBeenCalled()
 
-    resolveAcceptWrite({ status: 'persisted', onboarding: { profile_skipped_name_gate: true } })
+    resolveAcceptWrite()
     await vi.waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('accept_invitation_to_org', { org_id: mocks.invitation.gid }))
     expect(allowsBlankAccountFirstName(mocks.mainStore.user)).toBe(true)
     expect(allowsBlankAccountLastName(mocks.mainStore.user)).toBe(true)
