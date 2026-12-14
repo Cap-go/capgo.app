@@ -392,7 +392,7 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
 
   let safeName = trimmed
   const hasScheme = /^https?:\/\//i.test(trimmed)
-  const hasEmbeddedCredentials = !/\s/.test(trimmed) && /^(?:https?:\/\/)?[^\s:@]+:[^\s]*@[^\s@]+$/i.test(trimmed)
+  const hasEmbeddedCredentials = !/\s/.test(trimmed) && /^(?:https?:\/\/)?[^\s:@]+:\S*@[^\s@]+$/i.test(trimmed)
   const looksLikeRejectedUrl = hasScheme
     || hasEmbeddedCredentials
     || /^(?:\[[^\]]+\](?::\d+)?|[a-z0-9-]+:\d+|\d+(?:\.\d+){3}(?::\d+)?)(?:[/?#]|$)/i.test(trimmed)
@@ -401,7 +401,7 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
     // Rejected URL-like input (e.g. localhost, IP/IPv6, single-label host:port, embedded credentials, or partial GitHub URL):
     // never leak query parameters, fragments, or credentials into the app name.
     const withoutCredentials = hasEmbeddedCredentials
-      ? trimmed.replace(/^(?:https?:\/\/)?.*@/i, '')
+      ? trimmed.replace(/^.*@/, '')
       : trimmed
     try {
       const candidateUrl = /^https?:\/\//i.test(withoutCredentials) ? withoutCredentials : `https://${withoutCredentials}`
