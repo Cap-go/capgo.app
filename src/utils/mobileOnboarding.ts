@@ -522,9 +522,15 @@ export function shouldShowMobileOnboardingPath(options: {
   return options.setupScreen === 'choice' && options.isPhone
 }
 
+function resolvePublicConsoleOrigin(origin: string, fallback = 'https://console.capgo.app'): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '')
+  if (!cleanOrigin || !/^https?:\/\//i.test(cleanOrigin))
+    return fallback
+  return cleanOrigin
+}
+
 export function buildDesktopHandoffUrl(origin: string): string {
-  const cleanOrigin = origin.trim().replace(/\/+$/, '') || 'https://console.capgo.app'
-  return `${cleanOrigin}/onboarding/app`
+  return `${resolvePublicConsoleOrigin(origin)}/onboarding/app`
 }
 
 /**
@@ -533,8 +539,7 @@ export function buildDesktopHandoffUrl(origin: string): string {
  * without the auth guard bouncing them into a query string, then redirects to `/onboarding/app`.
  */
 export function buildDesktopMagicLinkRedirectUrl(origin: string): string {
-  const cleanOrigin = origin.trim().replace(/\/+$/, '') || 'https://console.capgo.app'
-  return `${cleanOrigin}/login?to=%2Fonboarding%2Fapp`
+  return `${resolvePublicConsoleOrigin(origin)}/login?to=%2Fonboarding%2Fapp`
 }
 
 export function buildAiChatLaunchUrls(prompt: string): { chatgpt: string, claude: string } {

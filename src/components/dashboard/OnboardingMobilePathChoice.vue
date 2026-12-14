@@ -2,6 +2,7 @@
 import type { CodeSyncStatus } from '~/components/dashboard/CodeSyncSettings.vue'
 import type { OrganizationApp } from '~/stores/organization'
 import type { Json } from '~/types/database.types'
+import { Capacitor } from '@capacitor/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -26,9 +27,11 @@ import IconSend from '~/icons/send.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { getConsoleWebOrigin } from '~/services/consoleApiHost'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { checkPermissions } from '~/services/permissions'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
@@ -131,9 +134,14 @@ function nextActivationPollDelayMs(attempt: number): number {
   return 15_000
 }
 
-const currentOrigin = () => (typeof window !== 'undefined' ? window.location.origin : 'https://console.capgo.app')
-const desktopHandoffUrl = computed(() => buildDesktopHandoffUrl(currentOrigin()))
-const desktopMagicLinkRedirectUrl = computed(() => buildDesktopMagicLinkRedirectUrl(currentOrigin()))
+function desktopHandoffOrigin(): string {
+  if (Capacitor.isNativePlatform())
+    return getRuntimeConfig().appUrl?.trim().replace(/\/+$/, '') || 'https://console.capgo.app'
+  return getConsoleWebOrigin() || 'https://console.capgo.app'
+}
+
+const desktopHandoffUrl = computed(() => buildDesktopHandoffUrl(desktopHandoffOrigin()))
+const desktopMagicLinkRedirectUrl = computed(() => buildDesktopMagicLinkRedirectUrl(desktopHandoffOrigin()))
 const canNativeShare = computed(() => typeof navigator !== 'undefined' && typeof navigator.share === 'function')
 
 async function findEligibleOrganization(): Promise<string | null> {

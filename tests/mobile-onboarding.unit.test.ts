@@ -39,6 +39,9 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  isNativePlatform: vi.fn(() => false),
+  runtimeAppUrl: 'https://console.capgo.app',
+  webOrigin: 'https://console.capgo.app',
 }))
 
 const mainState = reactive({
@@ -146,9 +149,20 @@ vi.mock('~/services/console', () => ({
   }),
 }))
 
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => mocks.isNativePlatform(),
+  },
+}))
+
+vi.mock('~/services/runtimeConfig', () => ({
+  getRuntimeConfig: () => ({ appUrl: mocks.runtimeAppUrl }),
+}))
+
 vi.mock('~/services/consoleApiHost', () => ({
   CHINA_API_HOST: 'https://api.capgo.cn',
   getConsoleApiHost: () => 'https://api.capgo.app',
+  getConsoleWebOrigin: () => mocks.webOrigin,
   isChinaCapgoConsoleHostname: () => false,
 }))
 
@@ -504,7 +518,9 @@ describe('mobileOnboarding helpers', () => {
     expect(launch.chatgpt).toBe('https://chatgpt.com/?q=Hello%20Capgo')
     expect(launch.claude).toBe('https://claude.ai/new?q=Hello%20Capgo')
     expect(buildDesktopHandoffUrl('https://console.capgo.app/')).toBe('https://console.capgo.app/onboarding/app')
+    expect(buildDesktopHandoffUrl('capacitor://localhost')).toBe('https://console.capgo.app/onboarding/app')
     expect(buildDesktopMagicLinkRedirectUrl('https://console.capgo.app/')).toBe('https://console.capgo.app/login?to=%2Fonboarding%2Fapp')
+    expect(buildDesktopMagicLinkRedirectUrl('capacitor://localhost')).toBe('https://console.capgo.app/login?to=%2Fonboarding%2Fapp')
   })
 })
 
@@ -524,6 +540,9 @@ describe('OnboardingMobilePathChoice component', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.isNativePlatform.mockReturnValue(false)
+    mocks.runtimeAppUrl = 'https://console.capgo.app'
+    mocks.webOrigin = 'https://console.capgo.app'
     mocks.getCapgoApiErrorCode.mockReset().mockResolvedValue(null)
     mainState.user.onboarding = {}
     orgState.organizations = []
@@ -1647,6 +1666,37 @@ describe('OnboardingMobilePathChoice component', () => {
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-desktop-resend"]')?.click()
     await flush()
     expect(container.querySelector('[data-test="onboarding-mobile-desktop-email-failed"]')).toBeNull()
+  })
+
+  it('uses the configured public console origin for desktop handoff links inside native Capacitor apps', async () => {
+    mocks.isNativePlatform.mockReturnValue(true)
+    mocks.webOrigin = 'capacitor://localhost'
+    mocks.runtimeAppUrl = 'https://console.capgo.app/'
+    mocks.requestConsoleCaptchaFallbackEmail.mockResolvedValueOnce({ error: null })
+    const shareMock = vi.fn(async () => {})
+    const writeTextMock = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'share', { configurable: true, value: shareMock })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: writeTextMock } })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-desktop"]')?.click()
+    await flush()
+
+    expect(mocks.requestConsoleCaptchaFallbackEmail).toHaveBeenCalledWith(
+      'dev@example.com',
+      'magic_link',
+      'https://console.capgo.app/login?to=%2Fonboarding%2Fapp',
+    )
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-desktop-share"]')?.click()
+    await flush()
+    expect(shareMock).toHaveBeenCalledWith(expect.objectContaining({
+      url: 'https://console.capgo.app/onboarding/app',
+    }))
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-desktop-copy-link"]')?.click()
+    await flush()
+    expect(writeTextMock).toHaveBeenCalledWith('https://console.capgo.app/onboarding/app')
   })
 
   it('detects live web URLs via website_preview (deriving plain IDs), survives reload, reuses compact McpConnectCard, and polls org-scoped MCP + published releases live', async () => {
