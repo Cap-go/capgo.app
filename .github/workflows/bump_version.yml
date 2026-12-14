@@ -123,18 +123,23 @@ jobs:
           }
 
           # A path-filtered PR run proves every suite affected by its diff against base_fingerprint.
-          # That is sufficient for release reuse only when no earlier unreleased source commit sits
+          # That is sufficient for release reuse only when no earlier source-changing commit sits
           # between the last capgo release tag and HEAD and both base and head trees match.
+          # Exclude an intermediate commit only when its release fingerprint equals its parent's
+          # (e.g. version-bump commits), never by subject prefix alone.
           single_unreleased_capgo_commit() {
             [ -n "$CAPGO_BASE" ] || return 1
             local count=0
-            local sha subject
+            local sha sha_fp parent_fp
             while IFS= read -r sha; do
               [ -n "$sha" ] || continue
-              subject="$(git log -1 --format=%s "$sha")"
-              case "$subject" in
-                "chore(release):"*|"chore(auto-sync):"*) continue ;;
-              esac
+              if git rev-parse --verify --quiet "$sha^1" >/dev/null; then
+                sha_fp="$(bun scripts/release-test-fingerprint.ts "$sha")"
+                parent_fp="$(bun scripts/release-test-fingerprint.ts "$sha^1")"
+                if [ "$sha_fp" = "$parent_fp" ]; then
+                  continue
+                fi
+              fi
               count=$((count + 1))
               if [ "$sha" != "$GITHUB_SHA" ] || [ "$count" -gt 1 ]; then
                 return 1
