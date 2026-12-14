@@ -30,7 +30,8 @@ import { useOrganizationStore } from '~/stores/organization'
 import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
 import { clearOnboardingAppDraft, loadOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
 type OnboardingStep = 'details' | 'logo' | 'invite'
@@ -435,6 +436,11 @@ async function createOrganization() {
     const normalizedWebsite = mode.value === 'website'
       ? websitePreview.value?.website
       : undefined
+
+    if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+      toast.error(t('cannot-create-org'))
+      return
+    }
 
     const { data, error } = await invokeCapgoApi('organization', {
       method: 'POST',
