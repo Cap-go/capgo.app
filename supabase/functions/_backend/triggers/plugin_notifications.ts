@@ -5,7 +5,6 @@ import { Hono } from 'hono/tiny'
 import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { isOrgPlanStillValid } from '../utils/notification_plan_check.ts'
 import { sendNotifOrgWithResult } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersOnceWithResult } from '../utils/org_email_notifications.ts'
 import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
@@ -43,9 +42,6 @@ function isValidPluginNotificationItem(item: unknown): item is PluginNotificatio
 }
 
 export type PluginNotificationSettledReason = 'already_claimed' | 'no_recipients' | 'org_not_found' | 'plan_valid'
-
-/** Payment notice that is stale once the org has a valid plan again. */
-const MISSING_PAYMENT_EVENT = 'org:missing_payment'
 type PluginNotificationSendResult
   = | boolean
     | { lastSendAt: string, sent: true }
@@ -71,10 +67,11 @@ function getPluginNotificationItemResult(result: PluginNotificationSendResult): 
 
 async function sendQueuedPluginNotification(c: Context, item: PluginNotificationQueueItem, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<PluginNotificationSendResult> {
   if (item.type === 'org') {
-    // The item may have waited in the queue since before the org paid: drop it instead of sending a stale payment notice.
-    if (item.eventName === MISSING_PAYMENT_EVENT && await isOrgPlanStillValid(c, drizzleClient, item.orgId, item.uniqId))
+    const result = await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
+    // The org paid after the notice was queued: nothing to retry, so drop it from the queue.
+    if (!result.sent && result.skipped === 'plan_valid')
       return { settled: true, reason: 'plan_valid' }
-    return await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
+    return result
   }
 
   const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, drizzleClient, item.audience)

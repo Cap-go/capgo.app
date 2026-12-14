@@ -7,6 +7,7 @@ import { CacheHelper } from './cache.ts'
 import { cloudlog } from './logging.ts'
 import { closeClient, getDrizzleClient as createDrizzleClient, getPgClient, logPgError } from './pg.ts'
 import * as schema from './postgres_schema.ts'
+import { isOrgPlanStillValid, PLAN_RECHECK_EVENTS } from './notification_plan_check.ts'
 import { logSkippedSupabaseWrite, shouldQueuePluginNotifications, shouldSkipSupabaseNotificationWrites } from './supabase_write_guard.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -223,7 +224,7 @@ async function rollbackNotificationClaim(
 
 export type SendNotifOrgResult
   = | { sent: true, lastSendAt: string }
-    | { sent: false, lastSendAt?: string }
+    | { sent: false, lastSendAt?: string, skipped?: 'plan_valid' }
 
 export async function sendNotifOrgWithResult(
   c: Context,
@@ -305,6 +306,13 @@ export async function sendNotifOrgWithResult(
     // Only send if we successfully claimed the notification
     if (shouldSend) {
       cloudlog({ requestId: c.get('requestId'), message: isFirstSend ? 'notif never sent' : 'notif ready to sent', event: eventName, uniqId })
+      // The request that queued this payment notice read a plan that may be stale, and the item can wait in
+      // the queue. Recheck on the primary right before sending so an org that already paid gets no dunning.
+      if (PLAN_RECHECK_EVENTS.has(eventName) && await isOrgPlanStillValid(c, writeClient, orgId, uniqId)) {
+        const rollbackSucceeded = await rollbackNotificationClaim(c, writeClient, eventName, orgId, uniqId, claimRollback!)
+        cloudlog({ requestId: c.get('requestId'), message: 'notif dropped, plan is valid', eventName, orgId, uniqId, rollbackSucceeded })
+        return { sent: false, skipped: 'plan_valid' }
+      }
       const res = await trackBentoEvent(c, managementEmail, eventData, eventName)
       if (!res) {
         const rollbackSucceeded = await rollbackNotificationClaim(c, writeClient, eventName, orgId, uniqId, claimRollback!)

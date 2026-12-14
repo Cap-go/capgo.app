@@ -104,7 +104,7 @@ export async function purgePlanCache(c: Context, appId: string) {
  * the plugin hot path. Replica lag here would skip tags and leave stale 429s.
  * Plugin endpoints must keep using the read replica exclusively.
  */
-async function listOrgAppIds(c: Context, orgId: string): Promise<string[] | null> {
+export async function listOrgAppIds(c: Context, orgId: string): Promise<string[] | null> {
   const pg = await getPgClient(c)
   try {
     const result = await pg.query<{ app_id: string }>(
