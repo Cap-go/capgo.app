@@ -18,7 +18,7 @@ import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { shouldShowMobileOnboardingPath } from '~/utils/mobileOnboarding'
 import { onboardingPrimaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import { createOnboardingDetailsFieldDebouncer, createOnboardingProgressTracker, createOnboardingTelemetryIdentity, PROFILE_ONBOARDING_ANALYTICS_VERSION } from '~/utils/onboardingProgressAnalytics'
 import { openOnboardingResumeDialog } from '~/utils/onboardingResumeDialog'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
@@ -80,8 +80,10 @@ const progressSteps = computed(() => {
     .map(step => ({ id: step.id, label: t(step.labelKey) }))
 })
 const profileHandoff = consumeProfileOnboardingHandoff(window.history)
-// Signup opens straight on About you; only saved names or an edit offer the resume choice.
-let resumed = (isEditingProfile.value || hasSavedDraft) && !profileHandoff
+// Signup opens straight on About you; only saved names or an edit of a completed profile offer the resume choice.
+const skipInitialNameOnMount = !isEditingProfile.value && !needsInitialOnboardingName(main.user, organizationStore.hasOrganizations, { isPhone })
+const hasSavedProfile = hasSavedDraft || hasCompletedInitialOnboardingProfile(main.user?.onboarding)
+let resumed = (hasSavedDraft || (isEditingProfile.value && hasSavedProfile)) && !profileHandoff && !skipInitialNameOnMount
 const resumePending = ref(resumed)
 const identity = createOnboardingTelemetryIdentity({ continueFrom: profileHandoff, flow: 'pre_org', onboardingVersion: () => PROFILE_ONBOARDING_ANALYTICS_VERSION, apiHost: getLocalConfig().apiHost })
 const analyticsSteps = targetPath.value.startsWith('/onboarding/organization') ? ['name', 'organization'] as const : initialProfileOnboardingSteps(main.user?.onboarding, false)
@@ -233,7 +235,7 @@ async function resumeSavedProfile() {
 }
 
 onMounted(async () => {
-  if (!isEditingProfile.value && !needsInitialOnboardingName(main.user, organizationStore.hasOrganizations)) {
+  if (skipInitialNameOnMount || (!isEditingProfile.value && !needsInitialOnboardingName(main.user, organizationStore.hasOrganizations, { isPhone }))) {
     await router.replace(targetPath.value)
     return
   }
@@ -261,7 +263,7 @@ onBeforeUnmount(() => {
 
 <template>
   <AppOnboardingPageFrame :is-logging-out="isLoggingOut" :disabled="isSaving || resumePending" @logout="logout">
-    <section v-if="!resumePending" class="onboarding-flow-shell onboarding-flow-app-creation onboarding-flow-details-name h-full min-h-0 flex-1 overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950">
+    <section v-if="!resumePending && !skipInitialNameOnMount" class="onboarding-flow-shell onboarding-flow-app-creation onboarding-flow-details-name h-full min-h-0 flex-1 overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950">
       <div class="onboarding-flow-content mx-auto w-full max-w-3xl space-y-6">
         <AppOnboardingHeader :title="t('onboarding-welcome-title')" :steps="progressSteps" current-step-id="name" />
         <form class="onboarding-details-card rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95" data-test="onboarding-name-step" @submit.prevent="continueAfterName">

@@ -38,8 +38,8 @@ const isLoggingOut = ref(false)
 const menuWidth = ref('')
 const rawAppVersion = String(import.meta.env.VITE_APP_VERSION ?? '').trim()
 const appVersionLabel = rawAppVersion ? (rawAppVersion.startsWith('v') ? rawAppVersion : `v${rawAppVersion}`) : ''
-const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim())
-const triggerLabel = computed(() => [displayName.value, main.user?.email].filter(Boolean).join(', '))
+const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim() || main.user?.email || '')
+const triggerLabel = computed(() => [...new Set([displayName.value, main.user?.email].filter(Boolean))].join(', '))
 const acronym = computed(() => {
   let res = 'MD'
   if (main.user?.first_name && main.user?.last_name)
@@ -48,6 +48,8 @@ const acronym = computed(() => {
     res = main.user?.first_name[0]
   else if (main.user?.last_name)
     res = main.user?.last_name[0]
+  else if (main.user?.email?.trim())
+    res = main.user.email.trim()[0]
   return res.toUpperCase()
 })
 
@@ -184,7 +186,7 @@ async function logOut() {
         <span class="block font-medium truncate">
           {{ displayName }}
         </span>
-        <span class="block text-sm text-gray-400 truncate">
+        <span v-if="main.user?.email && main.user.email !== displayName" class="block text-sm text-gray-400 truncate">
           {{ main.user?.email }}
         </span>
       </span>

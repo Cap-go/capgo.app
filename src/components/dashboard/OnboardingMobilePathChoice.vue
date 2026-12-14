@@ -50,7 +50,8 @@ import {
 } from '~/utils/mobileOnboarding'
 import { createOnboardingAppWithFallbackIds } from '~/utils/onboardingAppCreateHelpers'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { hasCompletedInitialOnboardingProfile, isCurrentBrowserPhone, readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
 import { defaultAiOrganizationName } from '~/utils/onboardingSetupMode'
 
@@ -517,6 +518,7 @@ const defaultOrgName = computed(() => {
     main.user?.first_name,
     t('ai-onboarding-default-org-name-fallback'),
     first => t('ai-onboarding-default-org-name', { name: first }),
+    main.user?.email ?? main.auth?.email,
   )
 })
 const orgName = computed({
@@ -621,16 +623,19 @@ const canCreateWorkspace = computed(() => {
 })
 
 const steps = computed(() => {
+  const nameStep = hasCompletedInitialOnboardingProfile(main.user?.onboarding)
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []
   if (screen.value === 'vibe_coded') {
     return [
-      { id: 'name', label: t('unified-onboarding-step-about-you') },
+      ...nameStep,
       { id: 'workspace', label: t('onboarding-mobile-vibe-step-tab-app') },
       { id: 'github', label: t('onboarding-mobile-vibe-step-tab-github') },
       { id: 'mcp', label: t('onboarding-mobile-vibe-step-tab-build') },
     ]
   }
   return [
-    { id: 'name', label: t('unified-onboarding-step-about-you') },
+    ...nameStep,
     { id: 'mode', label: t('ai-onboarding-step-mode') },
   ]
 })
@@ -980,6 +985,12 @@ async function setupWorkspaceAndApp() {
       // Snapshot the previewed app ID before org creation so a disambiguated org suffix or retry cannot mutate it.
       if (!pendingAppSnapshot.value && derivedApp.value)
         pendingAppSnapshot.value = { derived: derivedApp.value, baseAppId: effectiveAppId.value }
+      if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+        retryMessage()
+        return
+      }
+      if (unmounted)
+        return
       const ownerOrgId = await ensureOrganizationForMobileVibe()
       if (unmounted || !ownerOrgId)
         return
