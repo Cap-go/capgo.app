@@ -3241,6 +3241,72 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     expect(entries.get(APP_URL)!.headers.get(PLUGIN_STATE_CACHE.revisionHeader)).toBe('5')
   })
 
+  it('treats a failed deferred document lookup as unavailable instead of missing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    runtime.key = 'workerd'
+    try {
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      const { cache, entries } = memoryCache()
+      const pushed5 = await pushedFixture(APP_ID, '5')
+      const pushed6 = await pushedFixture(APP_ID, '6')
+      const appOnly5: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+
+      const baseMatch = cache.match.getMockImplementation()!
+      let appDocLookups = 0
+      cache.match.mockImplementation(async (request: Request) => {
+        if (request.url === APP_URL) {
+          appDocLookups++
+          if (appDocLookups >= 2)
+            throw new Error('cache unavailable')
+        }
+        return baseMatch(request)
+      })
+      const baseDelete = cache.delete.getMockImplementation()!
+      let docDeletes = 0
+      cache.delete.mockImplementation(async (request: Request) => {
+        if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+          await new Promise(resolve => setTimeout(resolve, 1_500))
+        else if (request.url === APP_URL)
+          docDeletes++
+        return baseDelete(request)
+      })
+      const r2Env = {
+        PLUGIN_STATE_POINTERS: { get: vi.fn(async () => ({ json: async () => pushed6.entries[0]!.pointer })) },
+      }
+      const logs: string[] = []
+      vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => logs.push(JSON.stringify(args)))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const waitUntilPromises: Promise<unknown>[] = []
+      const app = new Hono()
+      let outcome: unknown
+      app.all('*', async (c) => {
+        outcome = await applyPushedPluginStateApp(c, appOnly5, Date.now() + 1_000, prewarmOperations())
+        return c.json({ ok: true })
+      })
+      const pending = app.request(
+        'https://plugin.na.capgo.app/updates',
+        { method: 'POST' },
+        r2Env,
+        { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+      )
+      await vi.advanceTimersByTimeAsync(1_100)
+      await pending
+      expect(outcome).toMatchObject({ cached: 0, error: expect.stringContaining('entry removal still pending') })
+      expect(waitUntilPromises.length).toBeGreaterThan(0)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await Promise.all(waitUntilPromises)
+      expect(appDocLookups).toBeGreaterThanOrEqual(2)
+      expect(docDeletes).toBe(0)
+      expect(logs.some(line => line.includes('cleanup capacity unavailable'))).toBe(true)
+      expect(entries.has(APP_URL)).toBe(true)
+    }
+    finally {
+      runtime.key = null
+      vi.useRealTimers()
+    }
+  })
+
   it('holds prewarm connection slots until timed-out assembly reads settle and reserves a send slot', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
@@ -3544,14 +3610,29 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const rawLate = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
       const lateContext = { env: euEnv, req: { url: rawLate.url, raw: rawLate, header: () => undefined }, get: () => 'req-deadwake', set: () => {}, executionCtx: undefined } as any
       const run1 = prewarmPluginStateRegions(lateContext, [capA, capB])
-      await vi.waitFor(() => expect(heldOnce).toBe(true), { timeout: 5_000, interval: 10 })
+      await vi.waitFor(() => {
+        expect(heldOnce).toBe(true)
+        expect(latePushApps.filter(id => id === capB).length).toBeGreaterThanOrEqual(PLUGIN_REGIONS.length - 1)
+        expect(pushInflightBytesForTests(lateContext)).toBeGreaterThan(MAX_PUSH_PREWARM_COMPRESSED_BYTES)
+      }, { timeout: 5_000, interval: 10 })
 
-      // Register the release timer BEFORE starting run2's wait timer at the same +4_000 ms
-      // tick so wake() clears the waiter's timer at Date.now() === assemblyEndsAt.
-      setTimeout(() => releaseFirst(), 4_000)
+      // Wait until capWaiter finishes all 9 assembly reads + gzip and parks in reserveInflightBytes
+      // (wait timer > 1_500 ms and <= 4_000 ms), then advance Date.now() to assemblyEndsAt before waking.
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+      setTimeoutSpy.mockClear()
       const run2 = prewarmPluginStateRegions(lateContext, [capWaiter])
-      await vi.advanceTimersByTimeAsync(4_000)
-      await vi.advanceTimersByTimeAsync(1_500)
+      const tAfterStart = Date.now()
+      await vi.waitFor(() => {
+        const readTimers = setTimeoutSpy.mock.calls.filter(([, ms]) => ms === 1_500).length
+        expect(readTimers).toBeGreaterThanOrEqual(9)
+        const lastReadIdx = setTimeoutSpy.mock.calls.map(([, ms]) => ms).lastIndexOf(1_500)
+        const reserveWait = setTimeoutSpy.mock.calls.slice(lastReadIdx + 1).some(([, ms]) => typeof ms === 'number' && ms > 1_500 && ms <= 4_000)
+        expect(reserveWait).toBe(true)
+      }, { timeout: 5_000, interval: 10 })
+      setTimeoutSpy.mockRestore()
+
+      vi.setSystemTime(tAfterStart + 4_000)
+      releaseFirst()
       const [res1, res2] = await Promise.all([run1, run2])
       expect(res1.every(r => r.status === 200)).toBe(true)
       expect(res2.every(r => r.status === 200)).toBe(true)

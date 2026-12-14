@@ -48,109 +48,11 @@ const removalSuffix = (removal: 'removed' | 'kept' | 'pending') => {
 const MAX_ISOLATE_PUSH_REVISIONS = 512
 const isolatePushRevisionsByCache = new WeakMap<object, Map<string, string>>()
 
-interface ActivePushPut {
-  revision: string | null
-  settled: Promise<boolean>
-}
-
-const activePushPutsByCache = new WeakMap<object, Map<string, Set<ActivePushPut>>>()
-const activePushDeletesByCache = new WeakMap<object, Map<string, Set<Promise<unknown>>>>()
-
 function currentCacheIdentity(): object | null {
   if (typeof caches === 'undefined')
     return null
   const def = (caches as { default?: unknown }).default
   return def && typeof def === 'object' ? def : null
-}
-
-function registerActivePushPut(url: string, revision: string | null, running: Promise<boolean>): () => void {
-  const cacheObj = currentCacheIdentity()
-  if (!cacheObj)
-    return () => undefined
-  let byUrl = activePushPutsByCache.get(cacheObj)
-  if (!byUrl) {
-    byUrl = new Map()
-    activePushPutsByCache.set(cacheObj, byUrl)
-  }
-  let set = byUrl.get(url)
-  if (!set) {
-    set = new Set()
-    byUrl.set(url, set)
-  }
-  const entry: ActivePushPut = { revision, settled: running.catch(() => false) }
-  set.add(entry)
-  return () => {
-    set.delete(entry)
-    if (set.size === 0)
-      byUrl.delete(url)
-  }
-}
-
-async function waitForNewerActivePushPut(
-  url: string,
-  writtenRevision: string | null | undefined,
-  endsAt: number,
-): Promise<'none' | 'newer_landed' | 'pending'> {
-  if (writtenRevision === undefined)
-    return 'none'
-  const cacheObj = currentCacheIdentity()
-  if (!cacheObj)
-    return 'none'
-  const set = activePushPutsByCache.get(cacheObj)?.get(url)
-  if (!set?.size)
-    return 'none'
-  const pending = [...set].filter(item => isStrictlyNewerGeneration(item.revision, writtenRevision))
-  if (!pending.length)
-    return 'none'
-  const remaining = Math.min(PREWARM_CACHE_PUT_TIMEOUT_MS, endsAt - Date.now())
-  if (remaining <= 0)
-    return 'pending'
-  const raced = await raceTimeout(Promise.all(pending.map(item => item.settled)), remaining)
-  if (raced === 'timeout')
-    return 'pending'
-  return raced.some(Boolean) ? 'newer_landed' : 'none'
-}
-
-function registerActivePushDelete(url: string, pending: Promise<unknown>): () => void {
-  const cacheObj = currentCacheIdentity()
-  if (!cacheObj)
-    return () => undefined
-  let byUrl = activePushDeletesByCache.get(cacheObj)
-  if (!byUrl) {
-    byUrl = new Map()
-    activePushDeletesByCache.set(cacheObj, byUrl)
-  }
-  let set = byUrl.get(url)
-  if (!set) {
-    set = new Set()
-    byUrl.set(url, set)
-  }
-  set.add(pending)
-  const cleanup = () => {
-    set.delete(pending)
-    if (set.size === 0)
-      byUrl.delete(url)
-  }
-  void pending.then(cleanup, cleanup)
-  return cleanup
-}
-
-async function awaitActivePushDeletes(url: string, endsAt: number): Promise<void> {
-  const cacheObj = currentCacheIdentity()
-  if (!cacheObj)
-    return
-  while (true) {
-    const set = activePushDeletesByCache.get(cacheObj)?.get(url)
-    if (!set?.size)
-      return
-    const remaining = endsAt - Date.now()
-    if (remaining <= 0)
-      return
-    const current = [...set]
-    const waited = await raceTimeout(Promise.allSettled(current), remaining)
-    if (waited === 'timeout')
-      return
-  }
 }
 
 function getIsolatePushRevision(url: string): string | undefined {
@@ -794,11 +696,6 @@ export async function applyPushedPluginStateApp(
     const checkReplacementDocState = async (checkEndsAt: number): Promise<'newer' | 'missing' | 'stale' | 'unavailable'> => {
       if (writtenRevision === undefined)
         return 'stale'
-      const newerPut = await waitForNewerActivePushPut(request.url, writtenRevision, checkEndsAt)
-      if (newerPut === 'newer_landed')
-        return 'newer'
-      if (newerPut === 'pending')
-        return 'unavailable'
       // Inspect the actual cached document rather than the isolate high-water mark:
       // an older stalled put can land after a newer push and overwrite the cache.
       const lookupPromise = runDocFallbackOp(() => helper.lookupResponse(request))
@@ -812,7 +709,9 @@ export async function applyPushedPluginStateApp(
       }
       if (!looked.ok)
         return 'unavailable'
-      if (!looked.value)
+      if (looked.value === undefined)
+        return 'unavailable'
+      if (looked.value === null)
         return 'missing'
       const docRevision = looked.value.headers.get(PLUGIN_STATE_CACHE.revisionHeader)
       void looked.value.body?.cancel().catch(() => undefined)
@@ -821,31 +720,27 @@ export async function applyPushedPluginStateApp(
 
     const deleteDocFallback = async () => {
       const cleanupEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
-      const scope = (async () => {
-        // Preserve any strictly newer replacement document written while pointer deletion
-        // was pending; if capacity is unavailable, report incomplete cleanup inside budget.
-        const docState = await checkReplacementDocState(cleanupEndsAt)
-        if (docState === 'newer')
-          return false
-        if (docState === 'missing')
-          return true
-        if (docState === 'unavailable') {
-          logLateCleanupIncomplete('cleanup capacity unavailable')
-          return false
-        }
-        const deleted = await runDocFallbackOp(() => helper.delete(request))
-        if (!deleted.ok) {
-          logLateCleanupIncomplete('cleanup capacity unavailable')
-          return false
-        }
-        if (!deleted.value) {
-          logLateCleanupIncomplete('cache delete failed')
-          return false
-        }
+      // Preserve any strictly newer replacement document written while pointer deletion
+      // was pending; if capacity is unavailable, report incomplete cleanup inside budget.
+      const docState = await checkReplacementDocState(cleanupEndsAt)
+      if (docState === 'newer')
+        return false
+      if (docState === 'missing')
         return true
-      })()
-      registerActivePushDelete(request.url, scope)
-      return scope
+      if (docState === 'unavailable') {
+        logLateCleanupIncomplete('cleanup capacity unavailable')
+        return false
+      }
+      const deleted = await runDocFallbackOp(() => helper.delete(request))
+      if (!deleted.ok) {
+        logLateCleanupIncomplete('cleanup capacity unavailable')
+        return false
+      }
+      if (!deleted.value) {
+        logLateCleanupIncomplete('cache delete failed')
+        return false
+      }
+      return true
     }
 
     const pointerStarted = await startOperation(ops, endsAt, () => deleteCachedPointer(helper, logicalKey, tags)).catch(() => null)
@@ -971,54 +866,46 @@ export async function applyPushedPluginStateApp(
       if (pointerState.status === 'unavailable')
         throw new PluginStateMiss('cache pointer lookup unavailable')
       if (pointerState.status === 'present' && isStrictlyNewerGeneration(pointerState.revision, entry.revision)) {
-        // Older cached document paired with a strictly newer cached pointer: recheck under
-        // same-isolate delete coordination so a concurrent newer doc write is preserved,
-        // and only advance the isolate high-water mark once the stale document is gone.
+        // Older cached document paired with a strictly newer cached pointer: recheck right
+        // before deleting so a concurrent newer doc write is preserved, and only advance
+        // the isolate high-water mark once the stale document is gone.
         const supersedingRevision = pointerState.revision!
-        type EqualGenCleanupResult = {
-          observedRevision: string
-          status: 'already_newer' | 'already_missing' | 'removed' | 'kept' | 'pending' | 'unavailable'
+        let observedRevision = supersedingRevision
+        let evictionStatus: 'already_newer' | 'already_missing' | 'removed' | 'kept' | 'pending' | 'unavailable'
+        const latestIso = getIsolatePushRevision(request.url)
+        if (isStrictlyNewerGeneration(latestIso, entry.revision)) {
+          observedRevision = latestIso!
+          evictionStatus = 'already_newer'
         }
-        const cleanupScope = (async (): Promise<EqualGenCleanupResult> => {
-          const latestIso = getIsolatePushRevision(request.url)
-          if (isStrictlyNewerGeneration(latestIso, entry.revision))
-            return { observedRevision: latestIso!, status: 'already_newer' }
-          const newerPut = await waitForNewerActivePushPut(request.url, entry.revision, budgetEndsAt)
-          if (newerPut === 'newer_landed') {
-            const isoAfter = getIsolatePushRevision(request.url)
-            return {
-              observedRevision: isoAfter && isStrictlyNewerGeneration(isoAfter, entry.revision) ? isoAfter : supersedingRevision,
-              status: 'already_newer',
-            }
-          }
-          if (newerPut === 'pending')
-            return { observedRevision: supersedingRevision, status: 'unavailable' }
+        else {
           const recheckStarted = await startOperation(ops, budgetEndsAt, () => helper.lookupResponse(request)).catch(() => null)
           const recheckMs = Math.min(PREWARM_CACHE_LOOKUP_TIMEOUT_MS, budgetEndsAt - Date.now())
           const rechecked = recheckStarted && recheckMs > 0 ? await raceTimeout(recheckStarted.running, recheckMs) : 'timeout'
           if (rechecked === 'timeout') {
             if (recheckStarted)
               void recheckStarted.running.then(response => response?.body?.cancel()).catch(() => undefined)
-            return { observedRevision: supersedingRevision, status: 'unavailable' }
+            evictionStatus = 'unavailable'
           }
-          if (rechecked === undefined)
-            return { observedRevision: supersedingRevision, status: 'unavailable' }
-          if (rechecked === null)
-            return { observedRevision: supersedingRevision, status: 'already_missing' }
-          const recheckRevision = rechecked.headers.get(PLUGIN_STATE_CACHE.revisionHeader)
-          void rechecked.body?.cancel().catch(() => undefined)
-          if (isStrictlyNewerGeneration(recheckRevision, entry.revision)) {
-            recordIsolatePushRevision(request.url, recheckRevision!)
-            return { observedRevision: recheckRevision!, status: 'already_newer' }
+          else if (rechecked === undefined) {
+            evictionStatus = 'unavailable'
           }
-          warmed.delete(request.url)
-          return {
-            observedRevision: supersedingRevision,
-            status: await deleteDocOnly(request, budgetEndsAt, hold),
+          else if (rechecked === null) {
+            evictionStatus = 'already_missing'
           }
-        })()
-        registerActivePushDelete(request.url, cleanupScope)
-        const { observedRevision, status: evictionStatus } = await cleanupScope
+          else {
+            const recheckRevision = rechecked.headers.get(PLUGIN_STATE_CACHE.revisionHeader)
+            void rechecked.body?.cancel().catch(() => undefined)
+            if (isStrictlyNewerGeneration(recheckRevision, entry.revision)) {
+              recordIsolatePushRevision(request.url, recheckRevision!)
+              observedRevision = recheckRevision!
+              evictionStatus = 'already_newer'
+            }
+            else {
+              warmed.delete(request.url)
+              evictionStatus = await deleteDocOnly(request, budgetEndsAt, hold)
+            }
+          }
+        }
         if (entry.kind === 'app') {
           keptAppRevision = observedRevision
           appSuperseded = true
@@ -1082,8 +969,6 @@ export async function applyPushedPluginStateApp(
       return
     }
 
-    await awaitActivePushDeletes(request.url, workEndsAt)
-
     if (workEndsAt - Date.now() <= 0)
       throw new PluginStateMiss('prewarm budget exhausted')
 
@@ -1095,8 +980,6 @@ export async function applyPushedPluginStateApp(
       tags,
       headers: entry.revision ? { [PLUGIN_STATE_CACHE.revisionHeader]: entry.revision } : undefined,
     }))
-    const unregisterActivePut = registerActivePushPut(request.url, entry.revision, docRunning)
-    void docRunning.then(unregisterActivePut, unregisterActivePut)
     hold?.(docRunning)
 
     let pointerRunning: Promise<boolean>
