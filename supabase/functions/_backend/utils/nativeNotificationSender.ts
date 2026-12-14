@@ -786,7 +786,7 @@ function writeNotificationEvent(env: NotificationEnv, input: {
   const binding = env.NOTIFICATION_EVENTS as { writeDataPoint?: (point: { blobs: string[], doubles: number[], indexes: string[] }) => void } | undefined
   if (!binding?.writeDataPoint)
     return
-  writeAnalyticsDataPoint(binding as AnalyticsEngineDatasetLike, {
+  const wrote = writeAnalyticsDataPoint(binding as AnalyticsEngineDatasetLike, {
     blobs: [
       input.event,
       input.campaignId,
@@ -805,6 +805,8 @@ function writeNotificationEvent(env: NotificationEnv, input: {
     ],
     indexes: [getNotificationEventIndex(input.appId, input.campaignId)],
   }, { source: 'NOTIFICATION_EVENTS_sender' })
+  if (!wrote)
+    throw new Error('notification_event_write_failed')
 }
 
 function writeBadgeDesiredState(env: NotificationEnv, message: NativeNotificationQueueMessage, device: NativeNotificationRegistryRow, notificationId: string) {

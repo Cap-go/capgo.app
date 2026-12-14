@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { isAnalyticsEngineIndexValid, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
+import { honoRequestId, isAnalyticsEngineIndexValid, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
@@ -487,7 +487,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
       Math.max(0, Math.trunc(input.badgeRevision ?? 0)),
     ],
     indexes: [identity.index],
-  }, { requestId: c.get('requestId'), source: 'NOTIFICATION_REGISTRY' })
+  }, { requestId: honoRequestId(c), source: 'NOTIFICATION_REGISTRY' })
   if (!wroteRegistry)
     throw simpleError('notification_registry_write_failed', 'Notification registry is unavailable')
 
@@ -529,7 +529,7 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
       0,
     ],
     indexes: [getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))],
-  }, { requestId: c.get('requestId'), source: 'NOTIFICATION_REGISTRY_tombstone' })
+  }, { requestId: honoRequestId(c), source: 'NOTIFICATION_REGISTRY_tombstone' })
 }
 
 export function buildNotificationRegistryLookupQuery(params: {
@@ -795,7 +795,7 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
       Math.max(0, Math.trunc(input.badgeRevision ?? 0)),
     ],
     indexes: [index],
-  }, { requestId: c.get('requestId'), source: 'NOTIFICATION_EVENTS' })
+  }, { requestId: honoRequestId(c), source: 'NOTIFICATION_EVENTS' })
 }
 
 export async function enqueueNativeNotification(c: Context<MiddlewareKeyVariables>, message: NativeNotificationQueueMessage) {

@@ -49,6 +49,13 @@ export function analyticsEngineIndexesValid(indexes: string[]): boolean {
   return indexes.every(isAnalyticsEngineIndexValid)
 }
 
+export function honoRequestId(c: { get?: (key: string) => unknown }): string | undefined {
+  if (typeof c.get !== 'function')
+    return undefined
+  const requestId = c.get('requestId')
+  return typeof requestId === 'string' ? requestId : undefined
+}
+
 /**
  * Write to Analytics Engine without throwing on oversize indexes or runtime errors.
  * Returns false when the write was skipped or failed.
