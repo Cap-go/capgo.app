@@ -179,6 +179,9 @@ jobs:
               - 'eslint.config.js'
               - 'android/**'
               - 'ios/**'
+              - 'scripts/console-*.ts'
+              - 'scripts/utils.mjs'
+              - 'scripts/serving-policy-status-url.ts'
               - 'scripts/playwright-*.ts'
               - 'scripts/serve-backend-playwright.ts'
               - 'scripts/serve-stripe-emulator.ts'
@@ -187,7 +190,7 @@ jobs:
               - 'shared/**'
               - 'supabase/functions/shared/**'
               - 'supabase/functions/_backend/utils/**'
-              - 'supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+              - 'supabase/functions/_backend/plugin_runtime/utils/**'
               - 'cli/src/key/vault-envelope.ts'
             console_api:
               - 'supabase/functions/**'
