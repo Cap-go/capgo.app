@@ -10,13 +10,16 @@
 
 import type { KVNamespace, R2Bucket, R2ObjectBody } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
-import type { PluginStateAppDoc, PluginStatePointer } from './pluginStateFormat.ts'
+import type { PluginStatePointer } from './pluginStateFormat.ts'
+import type { PushedPluginStateApp, PushedPluginStateEntry } from './pluginStatePushPrewarm.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog } from './logging.ts'
 import { PLUGIN_STATE_CACHE } from './pluginState.ts'
 import { isPluginStateGeneration, pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from './pluginStateFormat.ts'
 import { PREWARM_CLEANUP_RESERVE_MS, PREWARM_CONNECTIONS, PREWARM_MANIFEST_CONCURRENCY, PREWARM_MAX_OPERATIONS } from './pluginStatePrewarmLimits.ts'
+import { PREWARM_MAX_BUNDLES, prewarmBundles } from './pluginStatePushPrewarm.ts'
 import { PluginStateMiss } from './pluginStateRegistry.ts'
+import { putCachedPointer } from './pluginStateStore.ts'
 import { parsePluginStateShareBps } from './pluginStateSwitch.ts'
 import { parsePluginStateApp, parsePluginStateManifestStorage, parsePluginStatePointer, parsePluginStateVersion } from './pluginStateValidation.ts'
 import { pluginStateAppCacheTag } from './updatesCacheTag.ts'
@@ -32,8 +35,8 @@ const PREWARM_CACHE_LOOKUP_TIMEOUT_MS = 500
 const PREWARM_CACHE_PUT_TIMEOUT_MS = 500
 /** Budget of the background check that follows a write that finished late. */
 const PREWARM_LATE_WRITE_CHECK_MS = 2000
-/** Bundles warmed per app beside its app document (channel and rollout bundles). */
-export const PREWARM_MAX_BUNDLES = 8
+
+export { PREWARM_MAX_BUNDLES, prewarmBundles }
 
 export interface PluginStatePrewarmResult {
   app_id: string
@@ -319,19 +322,6 @@ export function shouldReplaceCachedGeneration(current: string | null | undefined
   return BigInt(published) > BigInt(current)
 }
 
-/** Bundle id/name pairs served by the app's channels (current and rollout bundles). */
-export function prewarmBundles(doc: PluginStateAppDoc): { id: number, name: string }[] {
-  const bundles = new Map<number, string>()
-  for (const row of doc.channels ?? []) {
-    for (const version of [row.version, row.rolloutVersion]) {
-      const id = Number(version?.id)
-      if (Number.isSafeInteger(id) && id > 0 && typeof version.name === 'string' && version.name !== 'builtin' && !bundles.has(id))
-        bundles.set(id, version.name)
-    }
-  }
-  return [...bundles].slice(0, PREWARM_MAX_BUNDLES).map(([id, name]) => ({ id, name }))
-}
-
 /**
  * Warm one app in this data center: its app document, then the bundle-name
  * and manifest documents of the bundles its channels serve. A cache entry that
@@ -530,6 +520,95 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
   }
   catch (error) {
     return { app_id: appId, revision: null, cached: warmed.size, error: errorMessage(error) }
+  }
+}
+
+/**
+ * Apply an app's pre-assembled EU plugin state directly into this colo's
+ * Cache API (documents and cached pointers), guarding against overwriting an
+ * equal or newer cached revision without reading WEUR R2 or reconciling.
+ */
+export async function applyPushedPluginStateApp(
+  c: Context,
+  pushedApp: PushedPluginStateApp,
+  budgetEndsAt = Date.now() + PREWARM_APP_BUDGET_MS,
+  ops = prewarmOperations(),
+): Promise<PluginStatePrewarmResult> {
+  if (parsePluginStateShareBps(getEnv(c, 'PLUGIN_STATE_KV')) === 0)
+    return { app_id: pushedApp.app_id, revision: null, cached: 0, skipped: 'disabled' }
+
+  const helper = new CacheHelper(c)
+  const tags = [pluginStateAppCacheTag(pushedApp.app_id)]
+  const warmed = new Set<string>()
+  const workEndsAt = budgetEndsAt
+
+  const startAndRacePut = async (operation: () => Promise<boolean>, hold?: (pending: Promise<unknown>) => void): Promise<boolean | 'timeout'> => {
+    const { running } = await startOperation(ops, workEndsAt, operation)
+    hold?.(running)
+    const putMs = Math.min(PREWARM_CACHE_PUT_TIMEOUT_MS, workEndsAt - Date.now())
+    const stored = putMs > 0 ? await raceTimeout(running, putMs) : 'timeout'
+    if (stored === 'timeout')
+      void backgroundTask(c, running.then(() => undefined, () => undefined))
+    return stored
+  }
+
+  const writeEntry = async (entry: PushedPluginStateEntry, hold?: (pending: Promise<unknown>) => void): Promise<void> => {
+    const layout = PLUGIN_STATE_CACHE[entry.kind]
+    const request = helper.buildRequest(layout.path, entry.params)
+    if (workEndsAt - Date.now() <= 0)
+      throw new PluginStateMiss('prewarm budget exhausted')
+
+    // Never overwrite a locally cached entry of equal or newer revision.
+    const { running: lookup } = await startOperation(ops, workEndsAt, () => helper.lookupResponse(request))
+    const lookupMs = Math.min(PREWARM_CACHE_LOOKUP_TIMEOUT_MS, workEndsAt - Date.now())
+    const looked = lookupMs > 0 ? await raceTimeout(lookup, lookupMs) : 'timeout'
+    if (looked === 'timeout')
+      void lookup.then(response => response?.body?.cancel()).catch(() => undefined)
+    const current = looked === 'timeout' ? undefined : looked
+    if (current === undefined)
+      throw new PluginStateMiss('cache lookup unavailable')
+    const currentRevision = current ? current.headers.get(PLUGIN_STATE_CACHE.revisionHeader) : undefined
+    void current?.body?.cancel().catch(() => undefined)
+    if (!shouldReplaceCachedGeneration(currentRevision, entry.revision))
+      return
+
+    if (workEndsAt - Date.now() <= 0)
+      throw new PluginStateMiss('prewarm budget exhausted')
+
+    const [docStored] = await Promise.all([
+      startAndRacePut(() => helper.putJson(request, { v: entry.value }, layout.ttlSeconds, {
+        tags,
+        headers: entry.revision ? { [PLUGIN_STATE_CACHE.revisionHeader]: entry.revision } : undefined,
+      }), hold),
+      startAndRacePut(() => putCachedPointer(helper, entry.logicalKey, tags, entry.pointer)),
+    ])
+    if (docStored === 'timeout')
+      throw new PluginStateMiss('cache write timed out')
+    if (!docStored)
+      throw new PluginStateMiss('cache write failed')
+    warmed.add(request.url)
+  }
+
+  try {
+    const appEntry = pushedApp.entries.find(entry => entry.kind === 'app')
+    const otherEntries = pushedApp.entries.filter(entry => entry !== appEntry)
+    if (appEntry)
+      await writeEntry(appEntry)
+    const results = await Promise.allSettled(otherEntries.map(entry => entry.kind === 'manifest'
+      ? withManifestSlot(ops, workEndsAt, hold => writeEntry(entry, hold))
+      : writeEntry(entry)))
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed)
+      return { app_id: pushedApp.app_id, revision: pushedApp.revision, cached: warmed.size, error: errorMessage(failed.reason) }
+    return {
+      app_id: pushedApp.app_id,
+      revision: pushedApp.revision,
+      cached: warmed.size,
+      skipped: appEntry && appEntry.value === null ? 'unpublished' : undefined,
+    }
+  }
+  catch (error) {
+    return { app_id: pushedApp.app_id, revision: null, cached: warmed.size, error: errorMessage(error) }
   }
 }
 

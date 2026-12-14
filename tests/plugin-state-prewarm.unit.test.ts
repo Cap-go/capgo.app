@@ -4,9 +4,13 @@ import process from 'node:process'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app as prewarmRoute } from '../supabase/functions/_backend/plugin_runtime/private/plugin_state_prewarm.ts'
+import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
 import { resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { executionColo, prewarmBundles, prewarmOperations, prewarmPluginStateApp, prewarmSlotsForTests, shouldReplaceCachedGeneration } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
+import { applyPushedPluginStateApp, executionColo, prewarmBundles, prewarmOperations, prewarmPluginStateApp, prewarmSlotsForTests, shouldReplaceCachedGeneration } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
+import { gzipBytesBounded, MAX_PUSH_PREWARM_BYTES, MAX_PUSH_PREWARM_COMPRESSED_BYTES, parsePushedPluginStatePayload, readPrewarmRequestBody, type PushedPluginStateApp } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePushPrewarm.ts'
+import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
+import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
 import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
@@ -1411,5 +1415,370 @@ describe('plugin state prewarm forwarding (purge drain without regions)', () => 
       expect((await call(null, 'prewarm-secret')).status).toBe(400)
       expect(fetchMock).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('plugin state push prewarm (regional receiver & EU sender)', () => {
+  async function pushedFixture(appId = APP_ID, generation = '5'): Promise<PushedPluginStateApp> {
+    const appKey = await pluginStateAppKey(appId)
+    const ver1Key = await pluginStateVersionKey(appId, '1.0.0')
+    const manKey = pluginStateManifestKey(11)
+    const appKvKey = await pluginStateImmutableKey(appKey, generation)
+    const verKvKey = await pluginStateImmutableKey(ver1Key, generation)
+    const manKvKey = await pluginStateImmutableKey(manKey, generation)
+    return {
+      app_id: appId,
+      revision: generation,
+      entries: [
+        {
+          kind: 'app',
+          params: { app_id: appId },
+          logicalKey: appKey,
+          pointer: { f: 1, generation, kvKey: appKvKey },
+          revision: generation,
+          value: { ...appDoc([channelRow(1, { id: 11, name: '1.0.0' })], [11]), app_id: appId, built_at: Number(generation) },
+        },
+        {
+          kind: 'version',
+          params: { app_id: appId, name: '1.0.0' },
+          logicalKey: ver1Key,
+          pointer: { f: 1, generation, kvKey: verKvKey },
+          revision: generation,
+          value: { id: 11, owner_org: OWNER, deleted: false },
+        },
+        {
+          kind: 'manifest',
+          params: { app_id: appId, version_id: '11' },
+          logicalKey: manKey,
+          pointer: { f: 1, generation, kvKey: manKvKey },
+          revision: generation,
+          value: { f: 1, built_at: Number(generation), version_id: 11, app_id: appId, deleted: false, entries: [], sizes: [] },
+        },
+      ],
+    }
+  }
+
+  async function callPrewarmRoute(
+    body: BodyInit | null,
+    options: { secret?: string, headers?: Record<string, string>, env?: Record<string, unknown> } = {},
+  ) {
+    vi.stubEnv('API_SECRET', 'prewarm-secret')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('fl=1\nh=cloudflare.com\ncolo=CMH\nloc=US\n')))
+    const app = new Hono()
+    app.route('/plugin_state/prewarm', prewarmRoute)
+    return app.request('https://plugin.na.capgo.app/plugin_state/prewarm', {
+      method: 'POST',
+      headers: {
+        ...(options.secret ? { apisecret: options.secret } : {}),
+        ...options.headers,
+      },
+      body,
+    }, options.env ?? {})
+  }
+
+  it('writes pushed docs and pointers into caches.default without reading R2 or KV', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { cache, entries } = memoryCache()
+    const env = {
+      PLUGIN_STATE: { get: vi.fn(() => { throw new Error('regional KV must not be read on push') }) },
+      PLUGIN_STATE_POINTERS: { get: vi.fn(() => { throw new Error('regional R2 must not be read on push') }) },
+    }
+    const pushed = await pushedFixture()
+    const result = await onRegionalHost(env, c => applyPushedPluginStateApp(c, pushed))
+
+    expect(result).toEqual({ app_id: APP_ID, revision: '5', cached: 3, skipped: undefined })
+    // 3 documents + 3 pointers written to caches.default, 0 R2/KV reads.
+    expect(cache.put).toHaveBeenCalledTimes(6)
+    expect(env.PLUGIN_STATE.get).not.toHaveBeenCalled()
+    expect(env.PLUGIN_STATE_POINTERS.get).not.toHaveBeenCalled()
+    for (const entry of entries.values()) {
+      expect(entry.headers.get('Cache-Tag')).toBe(pluginStateAppCacheTag(APP_ID))
+      expect(entry.headers.get('Cache-Control')).toBe('public, s-maxage=86400')
+    }
+
+    // Device requests serve completely from warmed caches (0 R2, 0 KV).
+    const session = await onRegionalHost(env, c => startPluginStateRequest(c, APP_ID, 'device-a'))
+    expect(session?.doc.built_at).toBe(5)
+    expect(await session?.appVersion('1.0.0', false)).toMatchObject({ id: 11 })
+    expect(await session?.manifestEntries(11)).toEqual([])
+
+    // Evicting only doc entries still hits the prewarmed pointer cache with 0 R2 GETs.
+    for (const url of [...entries.keys()]) {
+      if (new URL(url).pathname !== POINTER_CACHE_PATH)
+        entries.delete(url)
+    }
+    resetPluginStateMemory()
+    const kvOnlyEnv = {
+      PLUGIN_STATE: { get: vi.fn(async (key: string) => {
+        if (key === pushed.entries[0].pointer?.kvKey)
+          return pushed.entries[0].value
+        return null
+      }) },
+      PLUGIN_STATE_POINTERS: { get: vi.fn(() => { throw new Error('R2 must not be called when pointer cache is warm') }) },
+    }
+    const pointerHit = await onRegionalHost(kvOnlyEnv, async (c) => {
+      const metrics = startPluginStateReadMetrics(c)
+      const s = await startPluginStateRequest(c, APP_ID, 'device-a')
+      return { builtAt: s?.doc.built_at, metrics }
+    })
+    expect(pointerHit).toMatchObject({
+      builtAt: 5,
+      metrics: { r2_pointer_reads: 0, r2_pointer_cache_hits: 1, kv_value_reads: 1 },
+    })
+  })
+
+  it('enforces the monotonic revision guard before overwriting docs or pointers', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { cache, entries } = memoryCache()
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed6))
+    cache.put.mockClear()
+
+    // Older (5) and equal (6) revisions are skipped without touching doc or pointer entries.
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    const olderResult = await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed5))
+    const equalResult = await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed6))
+    expect(olderResult).toEqual({ app_id: APP_ID, revision: '5', cached: 0, skipped: undefined })
+    expect(equalResult).toEqual({ app_id: APP_ID, revision: '6', cached: 0, skipped: undefined })
+    expect(cache.put).not.toHaveBeenCalled()
+    expect(entries.get(APP_URL)?.headers.get('X-Plugin-State-Revision')).toBe('6')
+
+    // Strictly newer (7) overwrites both docs and pointers.
+    const pushed7 = await pushedFixture(APP_ID, '7')
+    const newerResult = await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed7))
+    expect(newerResult).toEqual({ app_id: APP_ID, revision: '7', cached: 3, skipped: undefined })
+    expect(cache.put).toHaveBeenCalledTimes(6)
+    expect(entries.get(APP_URL)?.headers.get('X-Plugin-State-Revision')).toBe('7')
+    const pointerEntry = await onRegionalHost({}, async (c) => {
+      const helper = new CacheHelper(c)
+      const req = buildPointerCacheRequest(helper, await pluginStateAppKey(APP_ID), [pluginStateAppCacheTag(APP_ID)])
+      return entries.get(req.url)?.body
+    })
+    expect(JSON.parse(pointerEntry!)).toMatchObject({ p: { generation: '7' } })
+  })
+
+  it('handles unpublished pushes and PLUGIN_STATE_KV=off cleanly', async () => {
+    memoryCache()
+    const appKey = await pluginStateAppKey(APP_ID)
+    const unpublished: PushedPluginStateApp = {
+      app_id: APP_ID,
+      revision: null,
+      entries: [{ kind: 'app', params: { app_id: APP_ID }, logicalKey: appKey, pointer: null, revision: null, value: null }],
+    }
+
+    vi.stubEnv('PLUGIN_STATE_KV', 'off')
+    expect(await onRegionalHost({}, c => applyPushedPluginStateApp(c, unpublished))).toEqual({
+      app_id: APP_ID,
+      revision: null,
+      cached: 0,
+      skipped: 'disabled',
+    })
+
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    expect(await onRegionalHost({}, c => applyPushedPluginStateApp(c, unpublished))).toEqual({
+      app_id: APP_ID,
+      revision: null,
+      cached: 1,
+      skipped: 'unpublished',
+    })
+  })
+
+  it('accepts plain JSON and gzipped { push } payloads on POST /plugin_state/prewarm', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { entries } = memoryCache()
+    const pushed = await pushedFixture()
+    const env = {
+      PLUGIN_STATE: { get: vi.fn(() => { throw new Error('KV must not be called') }) },
+      PLUGIN_STATE_POINTERS: { get: vi.fn(() => { throw new Error('R2 must not be called') }) },
+    }
+
+    const plainRes = await callPrewarmRoute(JSON.stringify({ push: [pushed] }), {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json' },
+      env,
+    })
+    expect(plainRes.status).toBe(200)
+    expect(await plainRes.json()).toEqual({
+      status: 'ok',
+      colo: null,
+      ran_in: 'CMH',
+      results: [{ app_id: APP_ID, revision: '5', cached: 3 }],
+    })
+
+    // Upgrade to rev 6 via gzip-compressed { push }.
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const compressed = await gzipBytesBounded(new TextEncoder().encode(JSON.stringify({ push: [pushed6] })))
+    const gzipRes = await callPrewarmRoute(compressed as unknown as BodyInit, {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+      env,
+    })
+    expect(gzipRes.status).toBe(200)
+    expect(await gzipRes.json()).toEqual({
+      status: 'ok',
+      colo: null,
+      ran_in: 'CMH',
+      results: [{ app_id: APP_ID, revision: '6', cached: 3 }],
+    })
+    expect(entries.get(APP_URL)?.headers.get('X-Plugin-State-Revision')).toBe('6')
+  })
+
+  it('validates { push } payloads, encoding, and byte caps strictly', async () => {
+    memoryCache()
+    const valid = await pushedFixture()
+    const mixedRes = await callPrewarmRoute(JSON.stringify({ push: [valid], app_ids: [APP_ID] }), {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json' },
+    })
+    expect(mixedRes.status).toBe(400)
+
+    const badPayloads: unknown[] = [
+      { push: [] },
+      { push: 'not-an-array' },
+      { push: [{ ...valid, app_id: 'not an app' }] },
+      { push: [valid, valid] },
+      { push: [{ ...valid, revision: '0' }] },
+      { push: [{ ...valid, entries: [{ ...valid.entries[0], logicalKey: 'ps1:a:com.example.other' }] }] },
+      { push: [{ ...valid, entries: [{ ...valid.entries[1], params: { app_id: 'com.example.other', name: '1.0.0' } }] }] },
+      { push: [{ ...valid, entries: [{ ...valid.entries[0], pointer: { ...valid.entries[0].pointer!, kvKey: 'ps1:i:wrong' } }] }] },
+      { push: [{ ...valid, entries: [{ ...valid.entries[0], revision: '99' }] }] },
+    ]
+    for (const payload of badPayloads) {
+      const res = await callPrewarmRoute(JSON.stringify(payload), {
+        secret: 'prewarm-secret',
+        headers: { 'content-type': 'application/json' },
+      })
+      expect(res.status).toBe(400)
+      expect(await parsePushedPluginStatePayload((payload as { push?: unknown }).push)).toBeNull()
+    }
+
+    const badEncoding = await callPrewarmRoute(JSON.stringify({ app_ids: [APP_ID] }), {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'deflate' },
+    })
+    expect(badEncoding.status).toBe(400)
+
+    const corruptGzip = await callPrewarmRoute(new Uint8Array([1, 2, 3, 4]) as unknown as BodyInit, {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+    })
+    expect(corruptGzip.status).toBe(400)
+
+    // Decompressed > 12 MiB gzip bomb compressed well under 4 MiB -> 413 payload_too_large.
+    const hugeJson = new TextEncoder().encode(JSON.stringify({ app_ids: [APP_ID], pad: 'a'.repeat(MAX_PUSH_PREWARM_BYTES + 1024) }))
+    const hugeGzipped = await gzipBytesBounded(hugeJson, MAX_PUSH_PREWARM_COMPRESSED_BYTES)
+    expect(hugeGzipped.byteLength).toBeLessThan(MAX_PUSH_PREWARM_COMPRESSED_BYTES)
+    const bombRes = await callPrewarmRoute(hugeGzipped as unknown as BodyInit, {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+    })
+    expect(bombRes.status).toBe(413)
+
+    // Wire > 4 MiB with gzip encoding -> 413 payload_too_large.
+    const wireRes = await callPrewarmRoute(new Uint8Array(MAX_PUSH_PREWARM_COMPRESSED_BYTES + 64) as unknown as BodyInit, {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+    })
+    expect(wireRes.status).toBe(413)
+  })
+
+  it('assembles EU state once, pushes gzipped payload to all regions, and overlaps reads with the purge delay', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('API_SECRET', 'prewarm-secret')
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const { env: euEnv, publish } = providers()
+    await publishApp(publish)
+    memoryCache()
+
+    const regionalEnv = {
+      PLUGIN_STATE: { get: vi.fn(() => { throw new Error('regional KV must not be read') }) },
+      PLUGIN_STATE_POINTERS: { get: vi.fn(() => { throw new Error('regional R2 must not be read') }) },
+    }
+    const regionalFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url) === 'https://cloudflare.com/cdn-cgi/trace')
+        return new Response('fl=1\nh=cloudflare.com\ncolo=CMH\nloc=US\n')
+      const app = new Hono()
+      app.route('/plugin_state/prewarm', prewarmRoute)
+      const response = await app.request(String(url), init, regionalEnv)
+      return new Response(await response.text(), {
+        status: response.status,
+        headers: { 'content-type': 'application/json', 'cf-placement': 'remote-XXX' },
+      })
+    })
+    vi.stubGlobal('fetch', regionalFetch)
+
+    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+    const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-push', set: () => {}, executionCtx: undefined } as any
+
+    schedulePluginStatePrewarm(apiContext, [APP_ID], 1000)
+    // Midway through the 1 s purge delay, EU R2+KV assembly already runs while regional fetches wait.
+    await vi.advanceTimersByTimeAsync(500)
+    expect(euEnv.PLUGIN_STATE_POINTERS.get).toHaveBeenCalledTimes(4)
+    expect(euEnv.PLUGIN_STATE.get).toHaveBeenCalledTimes(4)
+    expect(regionalFetch).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(500)
+    await vi.waitFor(() => {
+      const prewarmCalls = regionalFetch.mock.calls.filter(([url]) => String(url).endsWith('/plugin_state/prewarm'))
+      expect(prewarmCalls).toHaveLength(PLUGIN_REGIONS.length)
+    })
+    // Every regional request used gzipped push and warmed the regional cache with 0 regional R2/KV reads.
+    const prewarmCalls = regionalFetch.mock.calls.filter(([url]) => String(url).endsWith('/plugin_state/prewarm'))
+    for (const [url, init] of prewarmCalls) {
+      const req = new Request(String(url), init)
+      expect(req.headers.get('content-encoding')).toBe('gzip')
+      const decoded = await readPrewarmRequestBody(req) as { push?: unknown }
+      expect(Array.isArray(decoded.push)).toBe(true)
+    }
+    expect(regionalEnv.PLUGIN_STATE.get).not.toHaveBeenCalled()
+    expect(regionalEnv.PLUGIN_STATE_POINTERS.get).not.toHaveBeenCalled()
+  })
+
+  it('falls back per-app to { app_ids } when EU assembly fails and per-region when a region returns 400/413', async () => {
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('API_SECRET', 'prewarm-secret')
+    const { env: euEnv, publish } = providers()
+    await publishApp(publish)
+    // Second app has a pointer whose immutable KV value is not propagated yet -> EU assembly fails for it.
+    const badAppId = 'com.example.fallback'
+    const badKey = await pluginStateAppKey(badAppId)
+    const badKv = await pluginStateImmutableKey(badKey, '3')
+    await publish(badKey, '3', appDoc())
+    const baseKvGet = euEnv.PLUGIN_STATE.get.getMockImplementation()!
+    euEnv.PLUGIN_STATE.get.mockImplementation(async (key: string) => key === badKv ? null : baseKvGet(key))
+
+    const sentPayloads: Array<{ host: string, encoding: string | null, body: Record<string, unknown> }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const req = new Request(url, init)
+      const host = new URL(url).hostname
+      const encoding = req.headers.get('content-encoding')
+      const body = await readPrewarmRequestBody(req) as Record<string, unknown>
+      sentPayloads.push({ host, encoding, body })
+      // Simulate an older worker on plugin.na rejecting push with 400.
+      if (host === 'plugin.na.capgo.app' && body.push !== undefined)
+        return new Response('{}', { status: 400 })
+      const ids = Array.isArray(body.push)
+        ? (body.push as PushedPluginStateApp[]).map(item => item.app_id)
+        : (body.app_ids as string[])
+      return Response.json({ results: ids.map(app_id => ({ app_id, revision: '5', cached: 1 })) }, { headers: { 'cf-placement': 'remote-XXX' } })
+    }))
+
+    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+    const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-fallback', set: () => {}, executionCtx: undefined } as any
+    const results = await prewarmPluginStateRegions(apiContext, [APP_ID, badAppId])
+
+    // Healthy app sent via gzipped push, failed app sent via legacy pull { app_ids }.
+    const euCalls = sentPayloads.filter(entry => entry.host === 'plugin.eu.capgo.app')
+    expect(euCalls).toHaveLength(2)
+    expect(euCalls.some(entry => entry.encoding === 'gzip' && Array.isArray(entry.body.push) && (entry.body.push as PushedPluginStateApp[])[0].app_id === APP_ID)).toBe(true)
+    expect(euCalls.some(entry => entry.encoding === null && Array.isArray(entry.body.app_ids) && entry.body.app_ids[0] === badAppId)).toBe(true)
+
+    // plugin.na returned 400 to push and fell back to pull { app_ids: [APP_ID] }.
+    const naCalls = sentPayloads.filter(entry => entry.host === 'plugin.na.capgo.app')
+    expect(naCalls.some(entry => Array.isArray(entry.body.app_ids) && entry.body.app_ids.includes(APP_ID))).toBe(true)
+    expect(results.every(region => region.status === 200 && region.error === null)).toBe(true)
   })
 })

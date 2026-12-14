@@ -4,10 +4,16 @@
 // cache keys include it, and the snippet sends devices to these hostnames.
 // See plugin_runtime/utils/pluginStatePrewarm.ts.
 
+import type { KVNamespace, R2Bucket, R2ObjectBody } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
+import type { PluginStatePointer } from '../plugin_runtime/utils/pluginStateFormat.ts'
+import type { PushedPluginStateApp, PushedPluginStateEntry, PushedPluginStateKind } from '../plugin_runtime/utils/pluginStatePushPrewarm.ts'
 import type { PluginRegion } from './pluginRegionTargets.ts'
 import { getRuntimeKey } from 'hono/adapter'
-import { PREWARM_CALL_TIMEOUT_MS, PREWARM_MAX_APPS } from '../plugin_runtime/utils/pluginStatePrewarmLimits.ts'
+import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../plugin_runtime/utils/pluginStateFormat.ts'
+import { PREWARM_CALL_TIMEOUT_MS, PREWARM_MANIFEST_CONCURRENCY, PREWARM_MAX_APPS } from '../plugin_runtime/utils/pluginStatePrewarmLimits.ts'
+import { gzipBytesBounded, MAX_PUSH_PREWARM_BYTES, MAX_PUSH_PREWARM_COMPRESSED_BYTES, PayloadTooLargeError, prewarmBundles } from '../plugin_runtime/utils/pluginStatePushPrewarm.ts'
+import { parsePluginStateApp, parsePluginStateManifestStorage, parsePluginStatePointer, parsePluginStateVersion } from '../plugin_runtime/utils/pluginStateValidation.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { getConfiguredPluginRegions, PLUGIN_REGIONS } from './pluginRegionTargets.ts'
 import { backgroundTask, existInEnv, getEnv } from './utils.ts'
@@ -59,6 +65,12 @@ async function withPrewarmConnection<T>(c: Context, run: () => Promise<T>): Prom
 const PREWARM_TOTAL_BUDGET_MS = 20_000
 /** Let the zone purge reach every data center before refilling it. */
 export const PREWARM_AFTER_PURGE_DELAY_MS = 1000
+/** EU push assembly runs in WEUR during the post-purge delay before dispatching regions. */
+const PUSH_ASSEMBLY_BUDGET_MS = 4000
+const PUSH_READ_TIMEOUT_MS = 1500
+const PUSH_ASSEMBLY_CONCURRENCY = 4
+const PUSH_WRAPPER_OVERHEAD_BYTES = 16
+const utf8Encoder = new TextEncoder()
 
 /**
  * True when the placement shows the regional call was moved to the worker's
@@ -114,13 +126,293 @@ export function pluginStatePrewarmTargets(c: Context): PluginRegion[] {
   return getEnv(c, 'ENV_NAME').endsWith('-prod') ? PLUGIN_REGIONS : []
 }
 
-async function prewarmRegion(region: PluginRegion, secret: string, appIds: string[]): Promise<RegionPrewarmResult> {
+interface PreparedPrewarmBatch {
+  isPush: boolean
+  appIds: string[]
+  headers: Record<string, string>
+  body: string | Uint8Array
+}
+
+interface SerializedPushApp {
+  appId: string
+  json: string
+  bytes: number
+}
+
+function discardR2Object(object: R2ObjectBody | null) {
+  void object?.body?.cancel().catch(() => undefined)
+}
+
+async function mapConcurrent<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = Array.from({ length: items.length })
+  let next = 0
+  const worker = (): Promise<void> => {
+    if (next >= items.length)
+      return Promise.resolve()
+    const index = next++
+    return run(items[index]).then((result) => {
+      results[index] = result
+    }).then(worker)
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return results
+}
+
+function createManifestLimiter(limit = PREWARM_MANIFEST_CONCURRENCY) {
+  let open = 0
+  const waiting: (() => void)[] = []
+  return async function withSlot<T>(run: () => Promise<T>): Promise<T> {
+    if (open < limit)
+      open++
+    else
+      await new Promise<void>(resolve => waiting.push(resolve))
+    try {
+      return await run()
+    }
+    finally {
+      const next = waiting.shift()
+      if (next)
+        next()
+      else
+        open--
+    }
+  }
+}
+
+function readWithTimeout<T>(
+  c: Context,
+  read: () => Promise<T>,
+  what: string,
+  budgetEndsAt: number,
+  dispose?: (abandoned: T) => void,
+): Promise<T> {
+  if (budgetEndsAt - Date.now() <= 0)
+    return Promise.reject(new Error('push prewarm assembly budget exhausted'))
+  return withPrewarmConnection(c, () => {
+    const remaining = Math.min(PUSH_READ_TIMEOUT_MS, budgetEndsAt - Date.now())
+    if (remaining <= 0)
+      return Promise.reject(new Error('push prewarm assembly budget exhausted'))
+    const running = Promise.resolve().then(read)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    return Promise.race([
+      running,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          void running.then(value => dispose?.(value), () => undefined)
+          reject(new Error(`${what} timed out`))
+        }, remaining)
+      }),
+    ]).finally(() => clearTimeout(timer))
+  })
+}
+
+async function readPointerObject(c: Context, pointers: R2Bucket, logicalKey: string, budgetEndsAt: number): Promise<PluginStatePointer | null> {
+  const object = await readWithTimeout(c, () => pointers.get(logicalKey), 'publication index', budgetEndsAt, discardR2Object)
+  if (!object)
+    return null
+  try {
+    return parsePluginStatePointer(await readWithTimeout(c, () => object.json<unknown>(), 'publication index body', budgetEndsAt))
+  }
+  catch (error) {
+    discardR2Object(object)
+    throw error
+  }
+}
+
+async function readPushEntry<T>(
+  c: Context,
+  store: KVNamespace,
+  pointers: R2Bucket,
+  spec: { kind: PushedPluginStateKind, params: Record<string, string>, logicalKey: string, parse: (raw: unknown) => T },
+  budgetEndsAt: number,
+): Promise<{ entry: PushedPluginStateEntry, parsed: T | null }> {
+  const pointer = await readPointerObject(c, pointers, spec.logicalKey, budgetEndsAt)
+  if (!pointer) {
+    return {
+      entry: { kind: spec.kind, params: spec.params, logicalKey: spec.logicalKey, pointer: null, revision: null, value: null },
+      parsed: null,
+    }
+  }
+  if (pointer.kvKey === null) {
+    return {
+      entry: { kind: spec.kind, params: spec.params, logicalKey: spec.logicalKey, pointer, revision: pointer.generation, value: null },
+      parsed: null,
+    }
+  }
+  if (pointer.kvKey !== await pluginStateImmutableKey(spec.logicalKey, pointer.generation))
+    throw new Error('publication pointer identity mismatch')
+  const kvKey = pointer.kvKey
+  const raw = await readWithTimeout(c, () => store.get<unknown>(kvKey, { type: 'json', cacheTtl: 30 }), 'published value', budgetEndsAt)
+  if (raw === null)
+    throw new Error('published value not propagated')
+  const parsed = spec.parse(raw)
+  return {
+    entry: { kind: spec.kind, params: spec.params, logicalKey: spec.logicalKey, pointer, revision: pointer.generation, value: parsed },
+    parsed,
+  }
+}
+
+async function assemblePushedApp(
+  c: Context,
+  store: KVNamespace,
+  pointers: R2Bucket,
+  appId: string,
+  budgetEndsAt: number,
+  withManifestSlot: <T>(run: () => Promise<T>) => Promise<T>,
+): Promise<PushedPluginStateApp> {
+  const appLogicalKey = await pluginStateAppKey(appId)
+  const appResult = await readPushEntry(c, store, pointers, {
+    kind: 'app',
+    params: { app_id: appId },
+    logicalKey: appLogicalKey,
+    parse: parsePluginStateApp,
+  }, budgetEndsAt)
+
+  if (appResult.parsed && appResult.parsed.app_id !== appId)
+    throw new Error('app state identity mismatch')
+
+  if (!appResult.parsed || !appResult.parsed.exists) {
+    return {
+      app_id: appId,
+      revision: appResult.entry.revision,
+      entries: [appResult.entry],
+    }
+  }
+
+  const manifestIds = new Set(appResult.parsed.manifest_ids ?? [])
+  const bundles = prewarmBundles(appResult.parsed)
+  const extraEntries = await Promise.all(bundles.flatMap(bundle => [
+    pluginStateVersionKey(appId, bundle.name).then(logicalKey => readPushEntry(c, store, pointers, {
+      kind: 'version',
+      params: { app_id: appId, name: bundle.name },
+      logicalKey,
+      parse: parsePluginStateVersion,
+    }, budgetEndsAt).then(res => res.entry)),
+    ...(manifestIds.has(bundle.id)
+      ? [withManifestSlot(() => readPushEntry(c, store, pointers, {
+          kind: 'manifest',
+          params: { app_id: appId, version_id: String(bundle.id) },
+          logicalKey: pluginStateManifestKey(bundle.id),
+          parse: parsePluginStateManifestStorage,
+        }, budgetEndsAt)).then((res) => {
+          if (res.parsed && (res.parsed.app_id !== appId || String(res.parsed.version_id) !== String(bundle.id)))
+            throw new Error('manifest identity mismatch')
+          return res.entry
+        })]
+      : []),
+  ]))
+
+  return {
+    app_id: appId,
+    revision: appResult.entry.revision,
+    entries: [appResult.entry, ...extraEntries],
+  }
+}
+
+function legacyPullBatch(appIds: string[]): PreparedPrewarmBatch {
+  return {
+    isPush: false,
+    appIds,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ app_ids: appIds }),
+  }
+}
+
+async function preparePrewarmBatches(c: Context, unique: string[]): Promise<PreparedPrewarmBatch[]> {
+  const env = c.env as { PLUGIN_STATE?: KVNamespace, PLUGIN_STATE_POINTERS?: R2Bucket } | undefined
+  const store = env?.PLUGIN_STATE
+  const pointers = env?.PLUGIN_STATE_POINTERS
+  if (!store || !pointers) {
+    const legacy: PreparedPrewarmBatch[] = []
+    for (let i = 0; i < unique.length; i += PREWARM_MAX_APPS)
+      legacy.push(legacyPullBatch(unique.slice(i, i + PREWARM_MAX_APPS)))
+    return legacy
+  }
+
+  const assemblyEndsAt = Date.now() + PUSH_ASSEMBLY_BUDGET_MS
+  const withManifestSlot = createManifestLimiter(PREWARM_MANIFEST_CONCURRENCY)
+  const fallbackAppIds: string[] = []
+  const assembled: PushedPluginStateApp[] = []
+
+  await mapConcurrent(unique, PUSH_ASSEMBLY_CONCURRENCY, async (appId) => {
+    if (Date.now() >= assemblyEndsAt) {
+      fallbackAppIds.push(appId)
+      return
+    }
+    try {
+      assembled.push(await assemblePushedApp(c, store, pointers, appId, assemblyEndsAt, withManifestSlot))
+    }
+    catch {
+      fallbackAppIds.push(appId)
+    }
+  })
+
+  const packable: SerializedPushApp[] = []
+  for (const app of assembled) {
+    const json = JSON.stringify(app)
+    const bytes = utf8Encoder.encode(json).byteLength
+    if (bytes + PUSH_WRAPPER_OVERHEAD_BYTES > MAX_PUSH_PREWARM_BYTES)
+      fallbackAppIds.push(app.app_id)
+    else
+      packable.push({ appId: app.app_id, json, bytes })
+  }
+
+  const pushGroups: SerializedPushApp[][] = []
+  let currentGroup: SerializedPushApp[] = []
+  let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
+  for (const item of packable) {
+    const addedBytes = item.bytes + (currentGroup.length > 0 ? 1 : 0)
+    if (currentGroup.length > 0 && (currentGroup.length >= PREWARM_MAX_APPS || currentBytes + addedBytes > MAX_PUSH_PREWARM_BYTES)) {
+      pushGroups.push(currentGroup)
+      currentGroup = []
+      currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
+    }
+    currentGroup.push(item)
+    currentBytes += item.bytes + (currentGroup.length > 1 ? 1 : 0)
+  }
+  if (currentGroup.length > 0)
+    pushGroups.push(currentGroup)
+
+  const encodePushGroup = async (items: SerializedPushApp[]): Promise<PreparedPrewarmBatch[]> => {
+    const rawJson = `{"push":[${items.map(item => item.json).join(',')}]}`
+    const appIds = items.map(item => item.appId)
+    if (typeof CompressionStream === 'undefined') {
+      return [{ isPush: true, appIds, headers: { 'content-type': 'application/json' }, body: rawJson }]
+    }
+    try {
+      const compressed = await gzipBytesBounded(utf8Encoder.encode(rawJson), MAX_PUSH_PREWARM_COMPRESSED_BYTES)
+      return [{ isPush: true, appIds, headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' }, body: compressed }]
+    }
+    catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        if (items.length > 1) {
+          const mid = Math.floor(items.length / 2)
+          return [...await encodePushGroup(items.slice(0, mid)), ...await encodePushGroup(items.slice(mid))]
+        }
+        fallbackAppIds.push(items[0].appId)
+        return []
+      }
+      return [{ isPush: true, appIds, headers: { 'content-type': 'application/json' }, body: rawJson }]
+    }
+  }
+
+  const batches: PreparedPrewarmBatch[] = []
+  for (const group of pushGroups)
+    batches.push(...await encodePushGroup(group))
+
+  for (let i = 0; i < fallbackAppIds.length; i += PREWARM_MAX_APPS)
+    batches.push(legacyPullBatch(fallbackAppIds.slice(i, i + PREWARM_MAX_APPS)))
+
+  return batches
+}
+
+async function sendPrewarmRequest(region: PluginRegion, secret: string, batch: PreparedPrewarmBatch): Promise<RegionPrewarmResult> {
   const base = { region: region.name, status: null, placement: null, results: [] }
   try {
     const response = await fetch(`${new URL(region.url).origin}/plugin_state/prewarm`, {
       method: 'POST',
-      headers: { 'apisecret': secret, 'content-type': 'application/json' },
-      body: JSON.stringify({ app_ids: appIds }),
+      headers: { apisecret: secret, ...batch.headers },
+      body: batch.body as BodyInit,
       signal: AbortSignal.timeout(PREWARM_CALL_TIMEOUT_MS),
       // Never follow a redirect: it would carry the API secret to another origin.
       redirect: 'manual',
@@ -136,12 +428,19 @@ async function prewarmRegion(region: PluginRegion, secret: string, appIds: strin
     const results = Array.isArray(body.results) ? body.results : []
     // A 2xx answer must account for every requested app: a missing one did not prewarm.
     const answered = new Set(results.map(result => result.app_id))
-    const missing = appIds.filter(appId => !answered.has(appId)).map(app_id => ({ app_id, revision: null, cached: 0, error: 'missing_result' }))
+    const missing = batch.appIds.filter(appId => !answered.has(appId)).map(app_id => ({ app_id, revision: null, cached: 0, error: 'missing_result' }))
     return { ...base, status: response.status, placement, results: [...results, ...missing], error: null }
   }
   catch (error) {
     return { ...base, error: error instanceof Error ? error.message : 'prewarm failed' }
   }
+}
+
+async function prewarmRegion(region: PluginRegion, secret: string, batch: PreparedPrewarmBatch, lastStart: number): Promise<RegionPrewarmResult> {
+  const result = await sendPrewarmRequest(region, secret, batch)
+  if (batch.isPush && (result.status === 400 || result.status === 413) && Date.now() <= lastStart)
+    return sendPrewarmRequest(region, secret, legacyPullBatch(batch.appIds))
+  return result
 }
 
 /** Thrown when regions are configured but the API secret the regional route requires is not. */
@@ -152,12 +451,7 @@ export class PrewarmNotConfigured extends Error {
   }
 }
 
-/**
- * Warm the given apps in every region; returns one entry per batch and region,
- * in that order. Calls run through a pool sized to the connection limit, and a
- * call that could not finish inside the total budget is reported, not sent.
- */
-export async function prewarmPluginStateRegions(c: Context, appIds: string[]): Promise<RegionPrewarmResult[]> {
+async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayMs: number): Promise<RegionPrewarmResult[]> {
   const targets = pluginStatePrewarmTargets(c)
   const unique = [...new Set(appIds)]
   if (!targets.length || !unique.length)
@@ -165,16 +459,27 @@ export async function prewarmPluginStateRegions(c: Context, appIds: string[]): P
   const secret = getEnv(c, 'API_SECRET')
   if (!secret)
     throw new PrewarmNotConfigured()
-  const calls: { region: PluginRegion, batch: string[] }[] = []
-  for (let i = 0; i < unique.length; i += PREWARM_MAX_APPS) {
-    const batch = unique.slice(i, i + PREWARM_MAX_APPS)
+  const delay = delayMs > 0 ? new Promise<void>(resolve => setTimeout(resolve, delayMs)) : Promise.resolve()
+  // Overlap EU R2/KV assembly with the purge propagation delay, then fan out once delayMs elapses.
+  const [batches] = await Promise.all([preparePrewarmBatches(c, unique), delay])
+  const calls: { region: PluginRegion, batch: PreparedPrewarmBatch }[] = []
+  for (const batch of batches) {
     for (const region of targets)
       calls.push({ region, batch })
   }
   const lastStart = Date.now() + PREWARM_TOTAL_BUDGET_MS - PREWARM_CALL_TIMEOUT_MS
   return Promise.all(calls.map(({ region, batch }) => withPrewarmConnection(c, async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
-    ? prewarmRegion(region, secret, batch)
+    ? prewarmRegion(region, secret, batch, lastStart)
     : { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' })))
+}
+
+/**
+ * Warm the given apps in every region; returns one entry per batch and region,
+ * in that order. Calls run through a pool sized to the connection limit, and a
+ * call that could not finish inside the total budget is reported, not sent.
+ */
+export async function prewarmPluginStateRegions(c: Context, appIds: string[]): Promise<RegionPrewarmResult[]> {
+  return runPrewarmPluginStateRegions(c, appIds, 0)
 }
 
 /** `region:error`, plus `:status` when the region answered (401 vs 5xx). */
@@ -243,8 +548,7 @@ export function schedulePluginStatePrewarm(c: Context, appIds: string[], delayMs
       void backgroundTask(c, forwardPluginStatePrewarm(c, url, [...new Set(appIds)]))
     return
   }
-  const run = new Promise(resolve => setTimeout(resolve, delayMs))
-    .then(() => prewarmPluginStateRegions(c, appIds))
+  const run = runPrewarmPluginStateRegions(c, appIds, delayMs)
     .then((regions) => {
       // A region call can succeed while some of its apps failed or ran out of budget.
       const failed = regions.flatMap(region => region.error !== null

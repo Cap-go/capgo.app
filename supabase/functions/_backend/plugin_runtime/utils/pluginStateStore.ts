@@ -5,9 +5,21 @@ import { CacheHelper } from './cache.ts'
 import { pluginStateImmutableKey } from './pluginStateFormat.ts'
 import { PluginStateMiss } from './pluginStateRegistry.ts'
 import { parsePluginStatePointer } from './pluginStateValidation.ts'
-import { backgroundTask } from './utils.ts'
+import { backgroundTask, getEnv } from './utils.ts'
 
 export const R2_POINTER_TIMEOUT_MS = 50
+export const NON_EU_R2_POINTER_TIMEOUT_MS = 300
+const NON_EU_PLUGIN_ENV_RE = /^capgo_plugin-(?:na|sa|oc|as|hk|jp|af|me)-/
+
+/**
+ * EU/API/local/preprod keep the tight 50 ms R2 pointer budget; non-EU regional
+ * plugin workers cross the ocean to WEUR R2 on cache misses, so give them 300 ms.
+ */
+export function r2PointerTimeoutMs(c?: Context): number {
+  const contextEnvName = (c?.env as { ENV_NAME?: unknown } | undefined)?.ENV_NAME
+  const envName = typeof contextEnvName === 'string' ? contextEnvName : (c ? getEnv(c, 'ENV_NAME') : '')
+  return NON_EU_PLUGIN_ENV_RE.test(envName) ? NON_EU_R2_POINTER_TIMEOUT_MS : R2_POINTER_TIMEOUT_MS
+}
 export const KV_VALUE_TIMEOUT_MS = 50
 /** Background budget of each provider read that missed its request deadline. */
 export const LATE_READ_TIMEOUT_MS = 2000
@@ -175,6 +187,7 @@ async function readPointer(
   logicalKey: string,
   metrics: PluginStateReadMetrics | undefined,
   onLate?: (pointer: Promise<PluginStatePointer | null>) => void,
+  timeoutMs = R2_POINTER_TIMEOUT_MS,
 ): Promise<PluginStatePointer | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   let timedOut = false
@@ -233,7 +246,7 @@ async function readPointer(
             discard(current)
           }
           reject(new PluginStateMiss('publication index timed out'))
-        }, R2_POINTER_TIMEOUT_MS)
+        }, timeoutMs)
       }),
     ])
   }
@@ -350,6 +363,7 @@ export async function readPublishedPluginState(
   const sampledSince = metrics ? performance.now() : null
   const cacheTags = options?.cacheTags?.length ? options.cacheTags : undefined
   const helper = cacheTags ? new CacheHelper(c) : null
+  const pointerTimeoutMs = r2PointerTimeoutMs(c)
   let pointer: PluginStatePointer | null
   let fromCache = false
   if (helper && cacheTags) {
@@ -367,6 +381,7 @@ export async function readPublishedPluginState(
         logicalKey,
         metrics,
         onLate && (read => onLate(latePublication(store, logicalKey, read, options?.onPointer), sampledSince)),
+        pointerTimeoutMs,
       )
       options?.onPointer?.({ source: 'r2', pointer })
     }
@@ -377,6 +392,7 @@ export async function readPublishedPluginState(
       logicalKey,
       metrics,
       onLate && (read => onLate(latePublication(store, logicalKey, read, options?.onPointer), sampledSince)),
+      pointerTimeoutMs,
     )
     options?.onPointer?.({ source: 'r2', pointer })
   }
