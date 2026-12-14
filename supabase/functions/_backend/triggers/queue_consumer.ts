@@ -14,7 +14,8 @@ import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.t
 import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
 import { ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../utils/zoneBandwidth.ts'
-import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
+import type { DeltaFileBatchItem, DeltaFileBatchOutcome } from './on_manifest_create.ts'
+import { skipLegacyManifestSize, updateDeltaFileSize, updateDeltaFileSizesBatch } from './on_manifest_create.ts'
 
 // Define constants
 const DEFAULT_BATCH_SIZE = 950 // Default batch size for queue reads limit of CF is 1000 fetches so we take a safe margin
@@ -408,6 +409,7 @@ async function dispatchQueueMessage(
   targetUrl: string,
   waitForCompletion = false,
   dispatcher?: QueueMessageDispatcher,
+  db?: Awaited<ReturnType<typeof getPgClient>>,
 ): Promise<{ response: Response, targetUrl: string }> {
   if (function_name === 'on_manifest_create') {
     const { table, record } = getManifestRecordFromQueueBody(body)
@@ -418,7 +420,7 @@ async function dispatchQueueMessage(
       queueReadCount: String(metadata.readCount),
     }
     const response = table === 'delta_files'
-      ? await updateDeltaFileSize(c, record, queue)
+      ? await updateDeltaFileSize(c, record, queue, db)
       : skipLegacyManifestSize(c, record, queue)
     return { response, targetUrl }
   }
@@ -446,7 +448,133 @@ function getQueueTargetUrl(c: Context, function_name: string, function_type: str
   return resolveFunctionUrl(c, function_name, function_type)
 }
 
-async function processQueueMessage(c: Context, queueName: string, message: Message, waitForCompletion = false, dispatcher?: QueueMessageDispatcher): Promise<ProcessedQueueMessage> {
+interface QueueMessageExecutionContext {
+  message: Message
+  queueName: string
+  function_name: string
+  function_type: string
+  cfId: string
+  payloadSize: number
+  start: number
+  targetUrl: string
+  trace: Record<string, unknown> | null
+}
+
+async function finalizeQueueMessageSuccess(
+  c: Context,
+  ctx: QueueMessageExecutionContext,
+  response: Response,
+  targetUrl = ctx.targetUrl,
+): Promise<ProcessedQueueMessage> {
+  const errorDetails = await extractErrorDetails(response)
+  const durationMs = Date.now() - ctx.start
+
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: `[${ctx.queueName}] Queue message processed.`,
+    body_trace: ctx.trace,
+    cfId: ctx.cfId,
+    durationMs,
+    errorCode: errorDetails.errorCode,
+    errorMessage: errorDetails.errorMessage,
+    function_name: ctx.function_name,
+    function_type: ctx.function_type,
+    msgId: ctx.message.msg_id,
+    payloadSize: ctx.payloadSize,
+    readCount: ctx.message.read_ct,
+    responseOk: response.status >= 200 && response.status < 300,
+    responseStatus: response.status,
+    targetUrl,
+  })
+
+  return {
+    httpResponse: response,
+    errorDetails,
+    cfId: ctx.cfId,
+    payloadSize: ctx.payloadSize,
+    durationMs,
+    targetUrl,
+    ...ctx.message,
+    message: {
+      ...ctx.message.message,
+      function_type: ctx.function_type as Message['message']['function_type'],
+    },
+  }
+}
+
+async function finalizeQueueMessageFailure(
+  c: Context,
+  ctx: QueueMessageExecutionContext,
+  error: unknown,
+): Promise<ProcessedQueueMessage> {
+  const serializedError = serializeError(error)
+  const durationMs = Date.now() - ctx.start
+  const httpResponse = httpExceptionToQueueResponse(error) ?? queueFailureResponse('queue_message_failed', serializedError.message ?? 'Queue message failed before receiving a response', {
+    cfId: ctx.cfId,
+    durationMs,
+    error: serializedError,
+    function_name: ctx.function_name,
+    function_type: ctx.function_type,
+    msgId: ctx.message.msg_id,
+    queueName: ctx.queueName,
+    readCount: ctx.message.read_ct,
+    targetUrl: ctx.targetUrl,
+  })
+  cloudlogErr({
+    requestId: c.get('requestId'),
+    message: `[${ctx.queueName}] Queue message failed during processing.`,
+    cfId: ctx.cfId,
+    durationMs,
+    error: serializedError,
+    responseStatus: httpResponse.status,
+    body_trace: ctx.trace,
+    function_name: ctx.function_name,
+    function_type: ctx.function_type,
+    msgId: ctx.message.msg_id,
+    readCount: ctx.message.read_ct,
+    targetUrl: ctx.targetUrl,
+  })
+  const errorDetails = await extractErrorDetails(httpResponse)
+  cloudlogErr({
+    requestId: c.get('requestId'),
+    message: `[${ctx.queueName}] Queue message processed as failure response.`,
+    body_trace: ctx.trace,
+    cfId: ctx.cfId,
+    durationMs,
+    errorCode: errorDetails.errorCode,
+    errorMessage: errorDetails.errorMessage,
+    function_name: ctx.function_name,
+    function_type: ctx.function_type,
+    msgId: ctx.message.msg_id,
+    payloadSize: ctx.payloadSize,
+    readCount: ctx.message.read_ct,
+    responseStatus: httpResponse.status,
+    targetUrl: ctx.targetUrl,
+  })
+
+  return {
+    httpResponse,
+    errorDetails,
+    cfId: ctx.cfId,
+    payloadSize: ctx.payloadSize,
+    durationMs,
+    targetUrl: ctx.targetUrl,
+    ...ctx.message,
+    message: {
+      ...ctx.message.message,
+      function_type: ctx.function_type as Message['message']['function_type'],
+    },
+  }
+}
+
+async function processQueueMessage(
+  c: Context,
+  queueName: string,
+  message: Message,
+  waitForCompletion = false,
+  dispatcher?: QueueMessageDispatcher,
+  db?: Awaited<ReturnType<typeof getPgClient>>,
+): Promise<ProcessedQueueMessage> {
   const function_name = message.message?.function_name ?? 'unknown'
   const function_type = normalizeQueueFunctionType(message.message?.function_type)
   const body = extractMessageBody(message)
@@ -466,6 +594,17 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   const messageDispatcher = function_type === 'cloudflare_pp' ? undefined : dispatcher
   const targetUrl = getQueueTargetUrl(c, function_name, function_type, messageDispatcher)
   const trace = getQueueMessageTrace(function_name, body)
+  const execCtx: QueueMessageExecutionContext = {
+    message,
+    queueName,
+    function_name,
+    function_type,
+    cfId,
+    payloadSize,
+    start,
+    targetUrl,
+    trace,
+  }
 
   try {
     cloudlog({
@@ -484,101 +623,11 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
       msgId: message.msg_id,
       queueName,
       readCount: message.read_ct,
-    }, targetUrl, waitForCompletion, messageDispatcher)
-    const errorDetails = await extractErrorDetails(result.response)
-    const durationMs = Date.now() - start
-
-    cloudlog({
-      requestId: c.get('requestId'),
-      message: `[${queueName}] Queue message processed.`,
-      body_trace: trace,
-      cfId,
-      durationMs,
-      errorCode: errorDetails.errorCode,
-      errorMessage: errorDetails.errorMessage,
-      function_name,
-      function_type,
-      msgId: message.msg_id,
-      payloadSize,
-      readCount: message.read_ct,
-      responseOk: result.response.status >= 200 && result.response.status < 300,
-      responseStatus: result.response.status,
-      targetUrl: result.targetUrl,
-    })
-
-    return {
-      httpResponse: result.response,
-      errorDetails,
-      cfId,
-      payloadSize,
-      durationMs,
-      targetUrl: result.targetUrl,
-      ...message,
-      message: {
-        ...message.message,
-        function_type: function_type as Message['message']['function_type'],
-      },
-    }
+    }, targetUrl, waitForCompletion, messageDispatcher, db)
+    return await finalizeQueueMessageSuccess(c, execCtx, result.response, result.targetUrl)
   }
   catch (error) {
-    const serializedError = serializeError(error)
-    const durationMs = Date.now() - start
-    const httpResponse = httpExceptionToQueueResponse(error) ?? queueFailureResponse('queue_message_failed', serializedError.message ?? 'Queue message failed before receiving a response', {
-      cfId,
-      durationMs,
-      error: serializedError,
-      function_name,
-      function_type,
-      msgId: message.msg_id,
-      queueName,
-      readCount: message.read_ct,
-      targetUrl,
-    })
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: `[${queueName}] Queue message failed during processing.`,
-      cfId,
-      durationMs,
-      error: serializedError,
-      responseStatus: httpResponse.status,
-      body_trace: trace,
-      function_name,
-      function_type,
-      msgId: message.msg_id,
-      readCount: message.read_ct,
-      targetUrl,
-    })
-    const errorDetails = await extractErrorDetails(httpResponse)
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: `[${queueName}] Queue message processed as failure response.`,
-      body_trace: trace,
-      cfId,
-      durationMs,
-      errorCode: errorDetails.errorCode,
-      errorMessage: errorDetails.errorMessage,
-      function_name,
-      function_type,
-      msgId: message.msg_id,
-      payloadSize,
-      readCount: message.read_ct,
-      responseStatus: httpResponse.status,
-      targetUrl,
-    })
-
-    return {
-      httpResponse,
-      errorDetails,
-      cfId,
-      payloadSize,
-      durationMs,
-      targetUrl,
-      ...message,
-      message: {
-        ...message.message,
-        function_type: function_type as Message['message']['function_type'],
-      },
-    }
+    return await finalizeQueueMessageFailure(c, execCtx, error)
   }
 }
 
@@ -696,6 +745,135 @@ async function deleteSuccessfulChunkMessages(
   }
 }
 
+async function processManifestCreateChunk(
+  c: Context,
+  db: Awaited<ReturnType<typeof getPgClient>>,
+  queueName: string,
+  chunk: Message[],
+  processConcurrency: number,
+  waitForCompletion: boolean,
+  dispatcher?: QueueMessageDispatcher,
+): Promise<ProcessedQueueMessage[]> {
+  const results = Array.from<ProcessedQueueMessage>({ length: chunk.length })
+  const directExecContexts = new Map<number, QueueMessageExecutionContext>()
+  const directOutcomes = new Map<number, DeltaFileBatchOutcome>()
+  const deltaEntries: Array<{ chunkIndex: number, batchItem: DeltaFileBatchItem }> = []
+  const otherEntries: Array<{ chunkIndex: number, message: Message }> = []
+
+  for (let i = 0; i < chunk.length; i++) {
+    const message = chunk[i]!
+    const function_name = message.message?.function_name ?? 'unknown'
+    if (function_name !== 'on_manifest_create') {
+      otherEntries.push({ chunkIndex: i, message })
+      continue
+    }
+
+    const function_type = normalizeQueueFunctionType(message.message?.function_type)
+    const body = extractMessageBody(message)
+    if (message.message?.payload === undefined && Object.keys(body).length > 0) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: `[${queueName}] Using legacy queue message body shape for ${function_name}.`,
+        msgId: message.msg_id,
+      })
+    }
+
+    const cfId = generateUUID()
+    const dispatchBody = prepareQueueHttpBody(function_name, body)
+    const payloadSize = JSON.stringify(dispatchBody).length
+    const start = Date.now()
+    const targetUrl = 'direct:on_manifest_create'
+    const trace = getQueueMessageTrace(function_name, body)
+    const execCtx: QueueMessageExecutionContext = {
+      message,
+      queueName,
+      function_name,
+      function_type,
+      cfId,
+      payloadSize,
+      start,
+      targetUrl,
+      trace,
+    }
+    directExecContexts.set(i, execCtx)
+
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: `[${queueName}] Queue message dispatching.`,
+      body_trace: trace,
+      cfId,
+      function_name,
+      function_type,
+      msgId: message.msg_id,
+      payloadSize,
+      readCount: message.read_ct,
+      targetUrl,
+    })
+
+    const queue = {
+      cfId,
+      queueMsgId: String(message.msg_id),
+      queueName,
+      queueReadCount: String(message.read_ct),
+    }
+
+    try {
+      const parsed = getManifestRecordFromQueueBody(dispatchBody)
+      if (parsed.table === 'delta_files') {
+        deltaEntries.push({
+          chunkIndex: i,
+          batchItem: { record: parsed.record, queue },
+        })
+      }
+      else {
+        directOutcomes.set(i, { ok: true, response: skipLegacyManifestSize(c, parsed.record, queue) })
+      }
+    }
+    catch (error) {
+      directOutcomes.set(i, { ok: false, error })
+    }
+  }
+
+  if (deltaEntries.length > 0) {
+    const batchOutcomes = await updateDeltaFileSizesBatch(
+      c,
+      deltaEntries.map(entry => entry.batchItem),
+      db,
+    )
+    for (let j = 0; j < deltaEntries.length; j++) {
+      directOutcomes.set(deltaEntries[j]!.chunkIndex, batchOutcomes[j]!)
+    }
+  }
+
+  if (otherEntries.length > 0) {
+    const otherResults = await mapWithConcurrency(
+      otherEntries,
+      processConcurrency,
+      async entry => processQueueMessage(c, queueName, entry.message, waitForCompletion, dispatcher, db),
+    )
+    for (let j = 0; j < otherEntries.length; j++) {
+      results[otherEntries[j]!.chunkIndex] = otherResults[j]!
+    }
+  }
+
+  await Promise.all(
+    [...directExecContexts.entries()].map(async ([chunkIndex, execCtx]) => {
+      const outcome = directOutcomes.get(chunkIndex)
+      if (!outcome) {
+        results[chunkIndex] = await finalizeQueueMessageFailure(c, execCtx, new Error('Missing manifest batch outcome'))
+      }
+      else if (outcome.ok) {
+        results[chunkIndex] = await finalizeQueueMessageSuccess(c, execCtx, outcome.response)
+      }
+      else {
+        results[chunkIndex] = await finalizeQueueMessageFailure(c, execCtx, outcome.error)
+      }
+    }),
+  )
+
+  return results
+}
+
 async function processQueueMessageChunks(
   c: Context,
   db: Awaited<ReturnType<typeof getPgClient>>,
@@ -710,7 +888,9 @@ async function processQueueMessageChunks(
   const results: ProcessedQueueMessage[] = []
 
   for (const chunk of processChunks) {
-    const chunkResults = await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, waitForCompletion, dispatcher))
+    const chunkResults = queueName === 'on_manifest_create'
+      ? await processManifestCreateChunk(c, db, queueName, chunk, processConcurrency, waitForCompletion, dispatcher)
+      : await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, waitForCompletion, dispatcher, db))
     results.push(...chunkResults)
 
     if (ackChunkSize) {
@@ -1366,6 +1546,7 @@ export const __queueConsumerTestUtils__ = {
   normalizeQueueFunctionType,
   partitionQueueResultsForAck,
   prepareQueueHttpBody,
+  processQueueMessageChunks,
   shouldRunQueueSyncInBackground,
   queueFailureResponse,
   resolveFunctionUrl,

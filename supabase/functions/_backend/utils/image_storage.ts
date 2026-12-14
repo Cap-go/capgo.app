@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { StorageListEntry } from './bundle_storage.ts'
 import { listStorageObjects, removeStorageObjects, serviceHeaders, storageObjectUrl } from './bundle_storage.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
-import { initS3 } from './s3.ts'
+import { DELETE_OBJECTS_MAX_KEYS, initS3, s3 } from './s3.ts'
 import { getEnv } from './utils.ts'
 
 // Supabase Storage bucket that CLI releases before 8.90.1 still upload icons to.
@@ -14,6 +14,8 @@ const LEGACY_IMAGE_BUCKET = 'images'
 export const IMAGE_KEY_PREFIX = 'images/'
 // Same lifetime the Supabase signed URLs had; also the S3 presign maximum.
 export const IMAGE_SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 7
+// Both R2 bucket.delete(keys) and S3 DeleteObjects accept up to 1,000 keys per call.
+export const IMAGE_DELETE_BATCH_SIZE = DELETE_OBJECTS_MAX_KEYS
 
 const IMAGE_TOKEN_VERSION = 'v1'
 // Long enough to keep image URLs stable across a working session; the console
@@ -32,6 +34,37 @@ export interface ImageFolderEntry {
 // exception and keep the client-facing endpoint.
 function imageClient(c: Context) {
   return initS3(c, { serverSide: true })
+}
+
+function expectedAttachmentBucketName(envName: string): string | null {
+  if (envName.endsWith('-prod'))
+    return 'capgo'
+  if (envName.endsWith('-preprod'))
+    return 'capgo-preprod'
+  if (envName.endsWith('-alpha'))
+    return 'capgo-alpha'
+  if (envName.endsWith('-local'))
+    return 'capgo-local'
+  return null
+}
+
+// On Cloudflare Workers, ATTACHMENT_BUCKET is bound per worker environment
+// (`capgo` / `capgo-preprod` / `capgo-alpha` / `capgo-local` in api/cloudflare.config.ts).
+// Only use direct R2 list/delete when ATTACHMENT_BUCKET is bound and does not disagree
+// with the configured S3_BUCKET used by uploadImage/listImageFolder; otherwise fall back
+// to batched S3 DeleteObjects so non-prod environments with mismatched S3_BUCKET stay safe.
+function imageR2Bucket(c: Context): R2Bucket | undefined {
+  const bucket = (c.env as { ATTACHMENT_BUCKET?: unknown } | undefined)?.ATTACHMENT_BUCKET
+  if (!bucket || typeof bucket !== 'object' || typeof (bucket as R2Bucket).list !== 'function' || typeof (bucket as R2Bucket).delete !== 'function')
+    return undefined
+  const envName = getEnv(c, 'ENV_NAME').trim()
+  const configuredBucket = getEnv(c, 'S3_BUCKET').trim()
+  if (envName && configuredBucket) {
+    const boundBucket = expectedAttachmentBucketName(envName)
+    if (!boundBucket || boundBucket !== configuredBucket)
+      return undefined
+  }
+  return bucket as R2Bucket
 }
 
 function trimSlashes(value: string, { start = true, end = false } = {}) {
@@ -116,11 +149,33 @@ export async function downloadImage(c: Context, path: string): Promise<Response 
 
 /** Delete image objects; a missing object is not an error. */
 export async function removeImages(c: Context, paths: string[]) {
+  if (paths.length === 0)
+    return
+  const keys = paths.map(imageObjectKey)
+  const bucket = imageR2Bucket(c)
+  if (bucket) {
+    for (let i = 0; i < keys.length; i += IMAGE_DELETE_BATCH_SIZE)
+      await bucket.delete(keys.slice(i, i + IMAGE_DELETE_BATCH_SIZE))
+    return
+  }
   const client = imageClient(c)
-  await Promise.all(paths.map(path => client.deleteObject(imageObjectKey(path)).catch((error: unknown) => {
-    if (!isNotFound(error))
-      throw error
-  })))
+  if (keys.length === 1) {
+    try {
+      await client.deleteObject(keys[0])
+    }
+    catch (error) {
+      if (!isNotFound(error))
+        throw error
+    }
+    return
+  }
+  const failed: string[] = []
+  for (let i = 0; i < keys.length; i += IMAGE_DELETE_BATCH_SIZE) {
+    const result = await s3.deleteObjectKeys(c, keys.slice(i, i + IMAGE_DELETE_BATCH_SIZE), { client })
+    failed.push(...result.failed)
+  }
+  if (failed.length > 0)
+    throw new Error(`Failed to delete ${failed.length} image object(s)`)
 }
 
 /** List one folder level, like Supabase Storage `list()`: files and sub-folders. */
@@ -151,21 +206,35 @@ export async function removeImageFolder(c: Context, prefix: string, options: { d
   // An empty or slash-only prefix would target every image object.
   if (!trimSlashes(prefix, { end: true }))
     throw new Error('removeImageFolder requires a non-empty folder')
-  const client = imageClient(c)
-  let deleted = 0
-  for await (const object of client.listObjects({ prefix: folderKey(prefix) })) {
-    if (options.deadline !== undefined && Date.now() >= options.deadline)
-      break
-    try {
-      await client.deleteObject(object.key)
-      deleted++
+  const fullPrefix = folderKey(prefix)
+
+  const bucket = imageR2Bucket(c)
+  if (bucket) {
+    let deleted = 0
+    let cursor: string | undefined
+    while (true) {
+      if (options.deadline !== undefined && Date.now() >= options.deadline)
+        break
+      const listed = await bucket.list({ prefix: fullPrefix, limit: IMAGE_DELETE_BATCH_SIZE, cursor })
+      const keys = listed.objects.map(object => object.key)
+      for (let i = 0; i < keys.length; i += IMAGE_DELETE_BATCH_SIZE) {
+        if (options.deadline !== undefined && Date.now() >= options.deadline)
+          return deleted
+        const batch = keys.slice(i, i + IMAGE_DELETE_BATCH_SIZE)
+        await bucket.delete(batch)
+        deleted += batch.length
+      }
+      if (!listed.truncated || !listed.cursor)
+        break
+      cursor = listed.cursor
     }
-    catch (error) {
-      if (!isNotFound(error))
-        throw error
-    }
+    return deleted
   }
-  return deleted
+
+  const result = await s3.deleteObjectsWithPrefix(c, fullPrefix, { deadline: options.deadline })
+  if (result.failed > 0)
+    throw new Error(`Failed to delete ${result.failed} image object(s) under ${fullPrefix}`)
+  return result.deleted
 }
 
 /** Presigned R2 GET URL for an image object path. Callers must check ownership first. */

@@ -119,9 +119,29 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const response = await serve(env)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('cached zip bytes')
-    expect(fixture.clients.map(client => client.connectionString)).toEqual(['postgres://forbidden-primary'])
+    // Serving uses a standalone cacheable primary SELECT; background restore
+    // confirms deletion state with an uncached primary transaction before put.
+    expect(fixture.clients.map(client => client.connectionString)).toEqual([
+      'postgres://forbidden-primary',
+      'postgres://forbidden-primary',
+    ])
+    expect(fixture.queries[0]?.text).toContain('SELECT deleted, deleted_at')
+    expect(fixture.queries[0]?.text).not.toMatch(/BEGIN|COMMIT/i)
+    expect(fixture.queries[1]?.text).toMatch(/^BEGIN READ ONLY;/)
+    expect(fixture.queries[2]?.text).toContain('SELECT deleted, deleted_at')
+    expect(fixture.queries[3]?.text).toBe('COMMIT')
     expect(put).toHaveBeenCalledOnce()
     expect(put.mock.calls[0]?.[0]).toBe(key)
+  })
+  it('fails open for serving but skips R2 restore when primary deletion lookup errors on disabled builds', async () => {
+    fixture.epoch = null
+    fixture.deleted = false
+    fixture.outage = true
+    const { env, put } = environment()
+    const response = await serve(env)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('cached zip bytes')
+    expect(put).not.toHaveBeenCalled()
   })
   it('does not turn a missing EU replica into a permissive deleted-zip result', async () => {
     const { env, put } = environment()
