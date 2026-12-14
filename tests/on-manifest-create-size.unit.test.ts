@@ -108,12 +108,12 @@ function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_pa
       const rows = ids
         .map(id => rowsById.get(id))
         .filter((row): row is { id: number, file_size: number, s3_path: string | null } => Boolean(row))
-      return encodeMockQueryResult({ rows }, queryOptions)
+      return encodeMockQueryResult({ rows }, queryOptions, sql)
     }
     if (sql.includes('pgmq.delete')) {
       const msgIds = parsePgNumArray(values?.[1])
       deletedMsgIds.push(msgIds)
-      return encodeMockQueryResult({ rows: [{ delete: true }] }, queryOptions)
+      return encodeMockQueryResult({ rows: msgIds.map(id => ({ delete: BigInt(id) })) }, queryOptions)
     }
     return encodeMockQueryResult({ rows: [] }, queryOptions)
   }
