@@ -2,13 +2,26 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PluginNotificationQueueItem } from '../utils/plugin_notification_queue.ts'
 import { Hono } from 'hono/tiny'
+import { mapWithConcurrency } from '../utils/concurrency.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { sendNotifOrgWithResult } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersOnceWithResult } from '../utils/org_email_notifications.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { MAX_PLUGIN_NOTIFICATION_BATCH } from '../utils/plugin_notification_queue.ts'
 
-const MAX_PLUGIN_NOTIFICATION_BATCH = 100
+export { MAX_PLUGIN_NOTIFICATION_BATCH }
+
+/**
+ * Bound in-batch notification delivery concurrency to 4:
+ * `processPluginNotifications` holds 1 read-only Hyperdrive `pg.Client` and
+ * each concurrent item opens at most 1 write `pg.Client` (1 + 4 = 5 sockets),
+ * staying strictly below Cloudflare Workers' 6-connection limit so outbound
+ * Bento HTTP `fetch()` calls can never deadlock waiting for a socket slot.
+ * All queries on the shared `drizzleClient` are standalone auto-commit reads,
+ * which `pg.Client` safely queues in FIFO order.
+ */
+export const PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY = 4
 
 interface PluginNotificationBatchBody {
   items?: PluginNotificationQueueItem[]
@@ -70,39 +83,42 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
 async function processPluginNotifications(c: Context, items: PluginNotificationQueueItem[]) {
   const pgClient = await getPgClient(c, true)
   const pgDb = getPgExecutor(pgClient)
-  const results: PluginNotificationItemResult[] = []
   let processed = 0
   let failed = 0
   let throttled = 0
 
   try {
-    for (const item of items) {
-      try {
-        const result = getPluginNotificationItemResult(await sendQueuedPluginNotification(c, item, pgDb))
-        results.push(result)
-        if (result.status === 'failed') {
-          failed++
-          // Expected outcomes (lost claim race, Bento not configured) land here
-          // too; real causes (Postgres, Bento API) log their own errors.
-          cloudlog({ requestId: c.get('requestId'), message: 'Plugin notification item was not delivered', type: item.type, eventName: item.eventName, orgId: item.orgId })
-          continue
+    const results = await mapWithConcurrency(
+      items,
+      PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY,
+      async (item): Promise<PluginNotificationItemResult> => {
+        try {
+          const result = getPluginNotificationItemResult(await sendQueuedPluginNotification(c, item, pgDb))
+          if (result.status === 'failed') {
+            failed++
+            // Expected outcomes (lost claim race, Bento not configured) land here
+            // too; real causes (Postgres, Bento API) log their own errors.
+            cloudlog({ requestId: c.get('requestId'), message: 'Plugin notification item was not delivered', type: item.type, eventName: item.eventName, orgId: item.orgId })
+            return result
+          }
+          if (result.status === 'throttled')
+            throttled++
+          processed++
+          return result
         }
-        if (result.status === 'throttled')
-          throttled++
-        processed++
-      }
-      catch (error) {
-        failed++
-        results.push({ status: 'failed' })
-        cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification item processing failed', type: item.type, eventName: item.eventName, orgId: item.orgId, error: serializeError(error) })
-      }
-    }
+        catch (error) {
+          failed++
+          cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification item processing failed', type: item.type, eventName: item.eventName, orgId: item.orgId, error: serializeError(error) })
+          return { status: 'failed' }
+        }
+      },
+    )
+
+    return { processed, failed, throttled, results }
   }
   finally {
     await closeClient(c, pgClient)
   }
-
-  return { processed, failed, throttled, results }
 }
 
 export interface PluginNotificationDeliveryResult {

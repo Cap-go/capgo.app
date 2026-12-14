@@ -68,7 +68,7 @@ describe('file_read_cache deleted lookup', () => {
     expect(closeClientMock).toHaveBeenCalledWith(context, client)
   })
 
-  it('runs the primary lookup at most once per request context', async () => {
+  it('runs a single standalone cacheable primary SELECT at most once per request context', async () => {
     const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
     const context = createContext()
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
@@ -80,18 +80,39 @@ describe('file_read_cache deleted lookup', () => {
     ])
 
     expect(getPgClientMock).toHaveBeenCalledTimes(1)
-    expect(queryMock).toHaveBeenCalledTimes(3)
-    // BEGIN and both timeouts go in one round trip, so an abandoned lookup can never leave an unbounded transaction.
-    expect(queryMock.mock.calls[0]?.[0]).toMatch(/^BEGIN READ ONLY; SET LOCAL statement_timeout = '2000ms'; SET LOCAL idle_in_transaction_session_timeout = '2000ms'$/)
-    expect(queryMock.mock.calls[2]?.[0]).toBe('COMMIT')
+    expect(queryMock).toHaveBeenCalledTimes(1)
+    expect(queryMock.mock.calls[0]?.[0]).toContain('SELECT deleted, deleted_at')
+    expect(queryMock.mock.calls[0]?.[0]).not.toMatch(/BEGIN|COMMIT|now\(|transaction_timestamp/i)
+    expect(queryMock.mock.calls[0]?.[1]).toEqual([fileId])
   })
 
-  it('rolls back when the BEGIN batch fails', async () => {
+  it('fails open on query error without issuing transaction statements', async () => {
     const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
-    queryMock.mockRejectedValueOnce(new Error('SET LOCAL failed'))
+    queryMock.mockRejectedValueOnce(new Error('query failed'))
 
     await expect(isAttachmentVersionDeleted(createContext(), 'orgs/test-org/apps/test-app/bundle.zip')).resolves.toBe(false)
 
+    expect(queryMock).toHaveBeenCalledTimes(1)
+    expect(queryMock.mock.calls[0]?.[0]).toContain('SELECT deleted, deleted_at')
+    expect(closeClientMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses an uncached bounded transaction for R2 restore verification and rolls back + fails closed on error', async () => {
+    const { isAttachmentVersionDeletedForRestore } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
+    const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
+
+    await expect(isAttachmentVersionDeletedForRestore(createContext('req-live'), fileId)).resolves.toBe(false)
+    expect(queryMock).toHaveBeenCalledTimes(3)
+    expect(queryMock.mock.calls[0]?.[0]).toMatch(/^BEGIN READ ONLY; SET LOCAL statement_timeout = '2000ms'; SET LOCAL idle_in_transaction_session_timeout = '2000ms'$/)
+    expect(queryMock.mock.calls[1]?.[0]).toContain('SELECT deleted, deleted_at')
+    expect(queryMock.mock.calls[1]?.[1]).toEqual([fileId])
+    expect(queryMock.mock.calls[2]?.[0]).toBe('COMMIT')
+
+    queryMock.mockClear()
+    closeClientMock.mockClear()
+    queryMock.mockRejectedValueOnce(new Error('SET LOCAL failed'))
+
+    await expect(isAttachmentVersionDeletedForRestore(createContext('req-err'), fileId)).resolves.toBe(true)
     expect(queryMock.mock.calls.map(([text]) => text).at(-1)).toBe('ROLLBACK')
     expect(closeClientMock).toHaveBeenCalledTimes(1)
   })

@@ -2332,6 +2332,7 @@ export declare namespace getCycleInfoOrg {
 /**
  * ```sql
  * SELECT
+ *   delta_file.id,
  *   delta_file.file_size,
  *   CASE
  *     WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text
@@ -2339,32 +2340,33 @@ export declare namespace getCycleInfoOrg {
  *   END AS s3_path
  * FROM public.delta_files AS delta_file
  * LEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id
- * WHERE delta_file.id = :id
+ * WHERE delta_file.id = ANY(:ids::bigint[])
  * ```
  */
 export const getDeltaFileSizeAndPath = reylo.definePostgresQuery({
-  sql: "SELECT\n  delta_file.file_size,\n  CASE\n    WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text\n    ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name\n  END AS s3_path\nFROM public.delta_files AS delta_file\nLEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\nWHERE delta_file.id = :id\n",
-  params: ["id"],
-  cardinality: "maybeOne",
+  sql: "SELECT\n  delta_file.id,\n  delta_file.file_size,\n  CASE\n    WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text\n    ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name\n  END AS s3_path\nFROM public.delta_files AS delta_file\nLEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\nWHERE delta_file.id = ANY(:ids::bigint[])\n",
+  params: ["ids"],
+  cardinality: "many",
   readOnly: true,
-  text: "SELECT\n  delta_file.file_size,\n  CASE\n    WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text\n    ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name\n  END AS s3_path\nFROM public.delta_files AS delta_file\nLEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\nWHERE delta_file.id = $1",
-  order: ["id"],
-  marks: [[559,561]],
-  inputs: {"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
-  columns: [["file_size","int8"],["s3_path","text"]],
+  text: "SELECT\n  delta_file.id,\n  delta_file.file_size,\n  CASE\n    WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text\n    ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name\n  END AS s3_path\nFROM public.delta_files AS delta_file\nLEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\nWHERE delta_file.id = ANY($1::bigint[])",
+  order: ["ids"],
+  marks: [[580,582]],
+  inputs: {"ids":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false}},
+  columns: [["id","int8"],["file_size","int8"],["s3_path","text"]],
   readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "file_size": v[0], "s3_path": v[1] }),
+  row: (v) => ({ "id": v[0], "file_size": v[1], "s3_path": v[2] }),
+  key: ["id"],
   source: "supabase/functions/_backend/triggers/queries/on_manifest_create/get_delta_file_size_and_path.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<{ id: number | bigint | string }, { file_size: bigint; s3_path: string | null }, "maybeOne", "postgres", import("reylo").QueryError<"postgres">> & {
+}) as Query<{ ids: (number | bigint | string)[] }, { id: bigint; file_size: bigint; s3_path: string | null }, "many", "postgres", import("reylo").QueryError<"postgres">> & {
   readonly source: string;
   readonly "~standard": getDeltaFileSizeAndPath.StandardQuery;
 };
 export declare namespace getDeltaFileSizeAndPath {
-  type Params = { id: number | bigint | string };
-  type Row = { file_size: bigint; s3_path: string | null };
+  type Params = { ids: (number | bigint | string)[] };
+  type Row = { id: bigint; file_size: bigint; s3_path: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "file_size"; decode(value: string): bigint }, { readonly name: "s3_path"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "file_size"; decode(value: string): bigint }, { readonly name: "s3_path"; decode(value: string): string }] } }
 }
 
 /**
@@ -5350,28 +5352,44 @@ export declare namespace updateBuildRequestIfStatus {
 
 /**
  * ```sql
- * UPDATE public.delta_files
- * SET file_size = :fileSize
- * WHERE id = :id AND file_size = 0
+ * WITH input AS (
+ *   SELECT
+ *     :ids::bigint[] AS ids,
+ *     :sizes::bigint[] AS sizes
+ * ),
+ * locked AS MATERIALIZED (
+ *   SELECT df.id
+ *   FROM public.delta_files AS df
+ *   CROSS JOIN input
+ *   WHERE df.id = ANY(input.ids) AND df.file_size = 0
+ *   ORDER BY df.entry_key
+ *   FOR NO KEY UPDATE
+ * )
+ * UPDATE public.delta_files AS df
+ * SET file_size = v.file_size
+ * FROM input,
+ *   unnest(input.ids, input.sizes) AS v(id, file_size)
+ * INNER JOIN locked ON locked.id = v.id
+ * WHERE df.id = v.id AND df.file_size = 0
  * ```
  */
 export const updateDeltaFileSize = reylo.definePostgresQuery({
-  sql: "UPDATE public.delta_files\nSET file_size = :fileSize\nWHERE id = :id AND file_size = 0\n",
-  params: ["fileSize","id"],
+  sql: "WITH input AS (\n  SELECT\n    :ids::bigint[] AS ids,\n    :sizes::bigint[] AS sizes\n),\nlocked AS MATERIALIZED (\n  SELECT df.id\n  FROM public.delta_files AS df\n  CROSS JOIN input\n  WHERE df.id = ANY(input.ids) AND df.file_size = 0\n  ORDER BY df.entry_key\n  FOR NO KEY UPDATE\n)\nUPDATE public.delta_files AS df\nSET file_size = v.file_size\nFROM input,\n  unnest(input.ids, input.sizes) AS v(id, file_size)\nINNER JOIN locked ON locked.id = v.id\nWHERE df.id = v.id AND df.file_size = 0\n",
+  params: ["ids","sizes"],
   cardinality: "none",
-  text: "UPDATE public.delta_files\nSET file_size = $1\nWHERE id = $2 AND file_size = 0",
-  order: ["fileSize","id"],
-  marks: [[42,44],[56,58]],
-  inputs: {"fileSize":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  text: "WITH input AS (\n  SELECT\n    $1::bigint[] AS ids,\n    $2::bigint[] AS sizes\n),\nlocked AS MATERIALIZED (\n  SELECT df.id\n  FROM public.delta_files AS df\n  CROSS JOIN input\n  WHERE df.id = ANY(input.ids) AND df.file_size = 0\n  ORDER BY df.entry_key\n  FOR NO KEY UPDATE\n)\nUPDATE public.delta_files AS df\nSET file_size = v.file_size\nFROM input,\n  unnest(input.ids, input.sizes) AS v(id, file_size)\nINNER JOIN locked ON locked.id = v.id\nWHERE df.id = v.id AND df.file_size = 0",
+  order: ["ids","sizes"],
+  marks: [[29,31],[54,56]],
+  inputs: {"ids":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"sizes":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false}},
   columns: [],
   source: "supabase/functions/_backend/triggers/queries/on_manifest_create/update_delta_file_size.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<{ fileSize: number | bigint | string; id: number | bigint | string }, never, "none", "postgres", import("reylo").QueryError<"postgres">> & {
+}) as Query<{ ids: (number | bigint | string)[]; sizes: (number | bigint | string)[] }, never, "none", "postgres", import("reylo").QueryError<"postgres">> & {
   readonly source: string;
   readonly "~standard": updateDeltaFileSize.StandardQuery;
 };
 export declare namespace updateDeltaFileSize {
-  type Params = { fileSize: number | bigint | string; id: number | bigint | string };
+  type Params = { ids: (number | bigint | string)[]; sizes: (number | bigint | string)[] };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }

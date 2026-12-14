@@ -1,8 +1,8 @@
+import type { Database } from 'tinbase'
 import type { HttpDispatchRow } from '../supabase/functions/_backend/utils/http_dispatch.ts'
-import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { HTTP_DISPATCH_CLAIM_SQL } from '../supabase/functions/_backend/utils/http_dispatch.ts'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 // public.queue_do_targets is the per-queue switch the QueueDispatcher reads
 // when it claims outbox wakeups (20261202145317_queue_do_targets).
@@ -24,9 +24,7 @@ describe('queue_do_targets switch', () => {
   }
 
   beforeAll(async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    database = await Database.create(await createPgliteEngine())
-    await database.runMigrations(project.migrations)
+    ({ database } = await createMigratedPgliteDatabase())
   }, 300_000)
 
   beforeEach(async () => {

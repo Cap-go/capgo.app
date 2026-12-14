@@ -1,4 +1,5 @@
 SELECT
+  delta_file.id,
   delta_file.file_size,
   CASE
     WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text
@@ -6,4 +7,4 @@ SELECT
   END AS s3_path
 FROM public.delta_files AS delta_file
 LEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id
-WHERE delta_file.id = :id
+WHERE delta_file.id = ANY(:ids::bigint[])

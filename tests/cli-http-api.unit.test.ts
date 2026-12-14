@@ -492,8 +492,9 @@ describe('private/cli data routes', () => {
     expect(text).toContain('av.id = ch.rollout_version) v) AS rollout_version_info')
     expect(text).toContain('WHERE ch.app_id = $3')
     expect(text).toContain('AND (input.name IS NULL OR ch.name = input.name)')
-    expect(text).toContain('ORDER BY ch.name, ch.id\nLIMIT $4::int\nOFFSET $5::int')
-    expect(values).toEqual(['production', null, 'com.example.app', 1000, 0])
+    expect(text).toContain('ORDER BY ch.name, ch.id\nLIMIT $4::int')
+    expect(text).not.toContain('OFFSET')
+    expect(values).toEqual(['production', null, 'com.example.app', 50_001])
     expect(mocks.principals).toEqual([{ kind: 'apikey', apikey: 'test-api-key' }])
   })
 
@@ -502,28 +503,33 @@ describe('private/cli data routes', () => {
     const response = await app.request('http://local/channels?app_id=com.example.app&linked_version_id=7')
     expect(response.status).toBe(200)
     expect(mocks.calls[0].text).toContain('(input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)')
-    expect(mocks.calls[0].values).toEqual([null, 7, 'com.example.app', 1000, 0])
+    expect(mocks.calls[0].values).toEqual([null, 7, 'com.example.app', 50_001])
   })
 
-  it('gET /channels pages past the PostgREST row cap', async () => {
-    const fullPage = Array.from({ length: 1000 }, (_, index) => ({ id: index + 1, name: `c${index}` }))
-    let call = 0
-    mocks.result = { data: null, error: null }
-    const pages = [fullPage, [{ id: 1001, name: 'last' }]]
-    const original = mocks.result
-    Object.defineProperty(mocks, 'result', {
-      configurable: true,
-      get: () => ({ data: pages[Math.min(call++, pages.length - 1)], error: null }),
-      set: () => {},
-    })
-    try {
-      const response = await app.request('http://local/channels?app_id=com.example.app')
-      expect((await response.json() as unknown[]).length).toBe(1001)
-      expect(mocks.calls.map(entry => entry.values.slice(3))).toEqual([[1000, 0], [1000, 1000]])
-    }
-    finally {
-      Object.defineProperty(mocks, 'result', { configurable: true, writable: true, enumerable: true, value: original })
-    }
+  it('gET /channels returns multi-thousand channel lists in a single SQL query without OFFSET', async () => {
+    const channels = Array.from({ length: 5000 }, (_, index) => ({ id: index + 1, name: `c${String(index).padStart(4, '0')}`, version: null, rollout_version: null, auto_pause_confidence: '0.95' }))
+    mocks.result = { data: channels, error: null }
+    const response = await app.request('http://local/channels?app_id=com.example.app')
+    expect(response.status).toBe(200)
+    const body = await response.json() as Array<{ id: number, name: string }>
+    expect(body).toHaveLength(5000)
+    expect(body[0]).toMatchObject({ id: 1, name: 'c0000' })
+    expect(body[4999]).toMatchObject({ id: 5000, name: 'c4999' })
+    expect(mocks.calls).toHaveLength(1)
+    expect(mocks.statements).toHaveLength(1)
+    expect(mocks.calls[0].text).toContain('ORDER BY ch.name, ch.id\nLIMIT $4::int')
+    expect(mocks.calls[0].values).toEqual([null, null, 'com.example.app', 50_001])
+    expect(mocks.calls[0].text).not.toContain('OFFSET')
+  })
+
+  it('gET /channels rejects lists exceeding the 50,000 channel cap in a single SQL query', async () => {
+    const tooMany = Array.from({ length: 50_001 }, (_, index) => ({ id: index + 1, name: `c${index}`, version: null, rollout_version: null, auto_pause_confidence: '0.95' }))
+    mocks.result = { data: tooMany, error: null }
+    const response = await app.request('http://local/channels?app_id=com.example.app')
+    expect(response.status).toBe(400)
+    expect(await response.text()).toContain('Too many channels to list')
+    expect(mocks.calls).toHaveLength(1)
+    expect(mocks.statements).toHaveLength(1)
   })
 
   it('gET /channels rejects a missing app_id', async () => {
@@ -572,28 +578,34 @@ describe('private/cli data routes', () => {
     mocks.result = { data: [{ file_name: 'index.html', file_hash: 'abc' }], error: null }
     const ok = await app.request('http://local/manifest?app_version_id=7')
     expect(await ok.json()).toEqual([{ file_name: 'index.html', file_hash: 'abc' }])
-    expect(mocks.calls.at(-1)?.text).toContain('WHERE app_version_id = $1::int8\nORDER BY id')
-    expect(mocks.calls.at(-1)?.values).toEqual([7, 1000, 0])
+    expect(mocks.calls.at(-1)?.text).toContain('WHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int')
+    expect(mocks.calls.at(-1)?.values).toEqual([7, 10_001])
   })
 
-  it('gET /manifest pages past the PostgREST row cap', async () => {
-    const fullPage = Array.from({ length: 1000 }, (_, index) => ({ file_name: `f${index}`, file_hash: 'h' }))
-    let call = 0
-    const pages = [fullPage, fullPage, [{ file_name: 'last', file_hash: 'h' }]]
-    const original = mocks.result
-    Object.defineProperty(mocks, 'result', {
-      configurable: true,
-      get: () => ({ data: pages[Math.min(call++, pages.length - 1)], error: null }),
-      set: () => {},
-    })
-    try {
-      const response = await app.request('http://local/manifest?app_version_id=7')
-      expect((await response.json() as unknown[]).length).toBe(2001)
-      expect(mocks.calls.map(entry => entry.values.slice(1))).toEqual([[1000, 0], [1000, 1000], [1000, 2000]])
-    }
-    finally {
-      Object.defineProperty(mocks, 'result', { configurable: true, writable: true, enumerable: true, value: original })
-    }
+  it('gET /manifest returns a 10,000-file manifest in order in a single SQL query without OFFSET', async () => {
+    const entries = Array.from({ length: 10_000 }, (_, index) => ({ file_name: `assets/f${index}.js`, file_hash: `h${index}` }))
+    mocks.result = { data: entries, error: null }
+    const response = await app.request('http://local/manifest?app_version_id=7')
+    expect(response.status).toBe(200)
+    const body = await response.json() as Array<{ file_name: string, file_hash: string }>
+    expect(body).toHaveLength(10_000)
+    expect(body[0]).toEqual({ file_name: 'assets/f0.js', file_hash: 'h0' })
+    expect(body[9999]).toEqual({ file_name: 'assets/f9999.js', file_hash: 'h9999' })
+    expect(mocks.calls).toHaveLength(1)
+    expect(mocks.statements).toHaveLength(1)
+    expect(mocks.calls[0].text).toContain('SELECT file_name, file_hash\nFROM public.version_manifest\nWHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int')
+    expect(mocks.calls[0].text).not.toContain('OFFSET')
+    expect(mocks.calls[0].values).toEqual([7, 10_001])
+  })
+
+  it('gET /manifest rejects manifests exceeding MAX_MANIFEST_ENTRIES in a single SQL query', async () => {
+    const tooLarge = Array.from({ length: 10_001 }, (_, index) => ({ file_name: `f${index}`, file_hash: 'h' }))
+    mocks.result = { data: tooLarge, error: null }
+    const response = await app.request('http://local/manifest?app_version_id=7')
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('Manifest exceeds the maximum number of entries')
+    expect(mocks.calls).toHaveLength(1)
+    expect(mocks.statements).toHaveLength(1)
   })
 })
 

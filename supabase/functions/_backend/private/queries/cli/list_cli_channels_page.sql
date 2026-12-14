@@ -14,4 +14,3 @@ WHERE ch.app_id = :appId
   AND (input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)
 ORDER BY ch.name, ch.id
 LIMIT :limit::int
-OFFSET :offset::int

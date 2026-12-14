@@ -537,4 +537,35 @@ describe('sendNotifToOrgMembersOnce', () => {
       )
     })
   })
+
+  it('sends to multiple recipients concurrently with bounded concurrency while preserving order', async () => {
+    const adminUsers = Array.from({ length: 10 }, (_, index) => ({
+      id: `admin-${index}`,
+      email: `admin${index}@example.com`,
+    }))
+    getPgExecutorMock.mockReturnValue(createPgStub({
+      adminUsers,
+      managementEmail: 'billing@example.com',
+      kind: 'write-client',
+    }))
+    claimNotifOrgOnceMock.mockResolvedValue(true)
+
+    let active = 0
+    let maxActive = 0
+    sendNotifOrgOnceMock.mockImplementation(async () => {
+      active++
+      maxActive = Math.max(maxActive, active)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      active--
+      return { sent: true, cleanupFailed: false }
+    })
+
+    const sent = await sendOnboardingOnce(createPgStub())
+
+    expect(sent).toBe(true)
+    expect(sendNotifOrgOnceMock).toHaveBeenCalledTimes(11)
+    expect(maxActive).toBeGreaterThan(1)
+    expect(maxActive).toBeLessThanOrEqual(6)
+    expect(claimNotifOrgOnceMock).toHaveBeenCalledTimes(1)
+  })
 })

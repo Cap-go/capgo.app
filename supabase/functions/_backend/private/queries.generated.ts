@@ -3816,17 +3816,16 @@ export declare namespace listChannelDeployHistory {
  *   AND (input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)
  * ORDER BY ch.name, ch.id
  * LIMIT :limit::int
- * OFFSET :offset::int
  * ```
  */
 export const listCliChannelsPage = reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT\n    :name::nullable(text) AS name,\n    :linkedVersionId::nullable(int8) AS linked_version_id\n)\nSELECT\n  ch.*,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.version) v) AS version_info,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.rollout_version) v) AS rollout_version_info\nFROM public.channels ch\nCROSS JOIN input\nWHERE ch.app_id = :appId\n  AND (input.name IS NULL OR ch.name = input.name)\n  AND (input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)\nORDER BY ch.name, ch.id\nLIMIT :limit::int\nOFFSET :offset::int\n",
-  params: ["name","linkedVersionId","appId","limit","offset"],
+  sql: "WITH input AS (\n  SELECT\n    :name::nullable(text) AS name,\n    :linkedVersionId::nullable(int8) AS linked_version_id\n)\nSELECT\n  ch.*,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.version) v) AS version_info,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.rollout_version) v) AS rollout_version_info\nFROM public.channels ch\nCROSS JOIN input\nWHERE ch.app_id = :appId\n  AND (input.name IS NULL OR ch.name = input.name)\n  AND (input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)\nORDER BY ch.name, ch.id\nLIMIT :limit::int\n",
+  params: ["name","linkedVersionId","appId","limit"],
   cardinality: "many",
-  text: "WITH input AS (\n  SELECT\n    $1::text AS name,\n    $2::int8 AS linked_version_id\n)\nSELECT\n  ch.*,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.version) v) AS version_info,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.rollout_version) v) AS rollout_version_info\nFROM public.channels ch\nCROSS JOIN input\nWHERE ch.app_id = $3\n  AND (input.name IS NULL OR ch.name = input.name)\n  AND (input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)\nORDER BY ch.name, ch.id\nLIMIT $4::int\nOFFSET $5::int",
-  order: ["name","linkedVersionId","appId","limit","offset"],
-  marks: [[29,31],[51,53],[464,466],[676,678],[691,693]],
-  inputs: {"name":{"type":{"kind":"text","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"linkedVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"appId":{"type":{"kind":"text","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"limit":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"offset":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  text: "WITH input AS (\n  SELECT\n    $1::text AS name,\n    $2::int8 AS linked_version_id\n)\nSELECT\n  ch.*,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.version) v) AS version_info,\n  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.rollout_version) v) AS rollout_version_info\nFROM public.channels ch\nCROSS JOIN input\nWHERE ch.app_id = $3\n  AND (input.name IS NULL OR ch.name = input.name)\n  AND (input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)\nORDER BY ch.name, ch.id\nLIMIT $4::int",
+  order: ["name","linkedVersionId","appId","limit"],
+  marks: [[29,31],[51,53],[464,466],[676,678]],
+  inputs: {"name":{"type":{"kind":"text","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"linkedVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"appId":{"type":{"kind":"text","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"limit":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
   columns: [["id","int8"],["created_at","timestamptz"],["name","text"],["app_id","text"],["version","int8"],["updated_at","timestamptz"],["public","bool"],["disable_auto_update_under_native","bool"],["ios","bool"],["android","bool"],["allow_device_self_set","bool"],["allow_emulator","bool"],["allow_dev","bool"],["disable_auto_update","text"],["owner_org","text"],["created_by","text"],["allow_device","bool"],["allow_prod","bool"],["electron","bool"],["rbac_id","text"],["rollout_version","int8"],["rollout_percentage_bps","int"],["rollout_enabled","bool"],["rollout_id","text"],["rollout_paused_at","timestamptz"],["rollout_pause_reason","text"],["rollout_cache_ttl_seconds","int"],["auto_pause_enabled","bool"],["auto_pause_window_minutes","int"],["auto_pause_failure_rate_bps","int"],["auto_pause_confidence","decimal"],["auto_pause_min_attempts","int"],["auto_pause_min_failures","int"],["auto_pause_action","text"],["auto_pause_cooldown_minutes","int"],["auto_pause_last_triggered_at","timestamptz"],["auto_pause_last_checked_at","timestamptz"],["update_package","text"],["paused_at","timestamptz"],["bundle_alert_enabled","bool"],["version_info","json"],["rollout_version_info","json"]],
   readers: { bool: reylo.readBool, int: reylo.readNumber, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "created_at": v[1], "name": v[2], "app_id": v[3], "version": v[4], "updated_at": v[5], "public": v[6], "disable_auto_update_under_native": v[7], "ios": v[8], "android": v[9], "allow_device_self_set": v[10], "allow_emulator": v[11], "allow_dev": v[12], "disable_auto_update": v[13], "owner_org": v[14], "created_by": v[15], "allow_device": v[16], "allow_prod": v[17], "electron": v[18], "rbac_id": v[19], "rollout_version": v[20], "rollout_percentage_bps": v[21], "rollout_enabled": v[22], "rollout_id": v[23], "rollout_paused_at": v[24], "rollout_pause_reason": v[25], "rollout_cache_ttl_seconds": v[26], "auto_pause_enabled": v[27], "auto_pause_window_minutes": v[28], "auto_pause_failure_rate_bps": v[29], "auto_pause_confidence": v[30], "auto_pause_min_attempts": v[31], "auto_pause_min_failures": v[32], "auto_pause_action": v[33], "auto_pause_cooldown_minutes": v[34], "auto_pause_last_triggered_at": v[35], "auto_pause_last_checked_at": v[36], "update_package": v[37], "paused_at": v[38], "bundle_alert_enabled": v[39], "version_info": v[40], "rollout_version_info": v[41] }),
@@ -3836,7 +3835,7 @@ export const listCliChannelsPage = reylo.definePostgresQuery({
   ordered: true,
   source: "supabase/functions/_backend/private/queries/cli/list_cli_channels_page.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<{ name?: string | null; linkedVersionId?: number | bigint | string | null; appId: string; limit: number; offset: number }, {
+}) as Query<{ name?: string | null; linkedVersionId?: number | bigint | string | null; appId: string; limit: number }, {
   id: bigint;
   created_at: string;
   name: string;
@@ -3888,7 +3887,7 @@ export const listCliChannelsPage = reylo.definePostgresQuery({
   readonly "~standard": listCliChannelsPage.StandardQuery;
 };
 export declare namespace listCliChannelsPage {
-  type Params = { name?: string | null; linkedVersionId?: number | bigint | string | null; appId: string; limit: number; offset: number };
+  type Params = { name?: string | null; linkedVersionId?: number | bigint | string | null; appId: string; limit: number };
   type Row = {
     id: bigint;
     created_at: string;
@@ -3948,28 +3947,27 @@ export declare namespace listCliChannelsPage {
  * WHERE app_version_id = :appVersionId::int8
  * ORDER BY id
  * LIMIT :limit::int
- * OFFSET :offset::int
  * ```
  */
 export const listCliManifestPage = reylo.definePostgresQuery({
-  sql: "SELECT file_name, file_hash\nFROM public.version_manifest\nWHERE app_version_id = :appVersionId::int8\nORDER BY id\nLIMIT :limit::int\nOFFSET :offset::int\n",
-  params: ["appVersionId","limit","offset"],
+  sql: "SELECT file_name, file_hash\nFROM public.version_manifest\nWHERE app_version_id = :appVersionId::int8\nORDER BY id\nLIMIT :limit::int\n",
+  params: ["appVersionId","limit"],
   cardinality: "many",
   readOnly: true,
-  text: "SELECT file_name, file_hash\nFROM public.version_manifest\nWHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int\nOFFSET $3::int",
-  order: ["appVersionId","limit","offset"],
-  marks: [[80,82],[107,109],[122,124]],
-  inputs: {"appVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"limit":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"offset":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  text: "SELECT file_name, file_hash\nFROM public.version_manifest\nWHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int",
+  order: ["appVersionId","limit"],
+  marks: [[80,82],[107,109]],
+  inputs: {"appVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"limit":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
   columns: [["file_name","text"],["file_hash","text"]],
   row: (v) => ({ "file_name": v[0], "file_hash": v[1] }),
   source: "supabase/functions/_backend/private/queries/cli/list_cli_manifest_page.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<{ appVersionId: number | bigint | string; limit: number; offset: number }, { file_name: string; file_hash: string | null }, "many", "postgres", import("reylo").QueryError<"postgres">> & {
+}) as Query<{ appVersionId: number | bigint | string; limit: number }, { file_name: string; file_hash: string | null }, "many", "postgres", import("reylo").QueryError<"postgres">> & {
   readonly source: string;
   readonly "~standard": listCliManifestPage.StandardQuery;
 };
 export declare namespace listCliManifestPage {
-  type Params = { appVersionId: number | bigint | string; limit: number; offset: number };
+  type Params = { appVersionId: number | bigint | string; limit: number };
   type Row = { file_name: string; file_hash: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "file_name"; decode(value: string): string }, { readonly name: "file_hash"; decode(value: string): string }] } }
