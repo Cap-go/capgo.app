@@ -19,8 +19,7 @@ interface NotifCachePayload {
 
 function buildOrgMembersNotifCacheRequest(c: Context, orgId: string, eventName: string, uniqId: string) {
   const helper = new CacheHelper(c)
-  if (!helper.available)
-    return null
+  // Do not check helper.available synchronously — CacheHelper resolves async.
   return {
     helper,
     request: helper.buildRequest(NOTIF_ORG_MEMBERS_CACHE_PATH, { org_id: orgId, event: eventName, uniq_id: uniqId }),
@@ -29,8 +28,6 @@ function buildOrgMembersNotifCacheRequest(c: Context, orgId: string, eventName: 
 
 async function getOrgMembersNotifCacheStatus(c: Context, orgId: string, eventName: string, uniqId: string): Promise<boolean | null> {
   const cacheEntry = buildOrgMembersNotifCacheRequest(c, orgId, eventName, uniqId)
-  if (!cacheEntry)
-    return null
   const payload = await cacheEntry.helper.matchJson<NotifCachePayload>(cacheEntry.request)
   if (!payload)
     return null
@@ -38,12 +35,10 @@ async function getOrgMembersNotifCacheStatus(c: Context, orgId: string, eventNam
 }
 
 function setOrgMembersNotifCacheStatus(c: Context, orgId: string, eventName: string, uniqId: string, sendable: boolean, ttlSeconds: number) {
-  return backgroundTask(c, async () => {
+  return backgroundTask(c, (async () => {
     const cacheEntry = buildOrgMembersNotifCacheRequest(c, orgId, eventName, uniqId)
-    if (!cacheEntry)
-      return
     await cacheEntry.helper.putJson(cacheEntry.request, { sendable }, ttlSeconds)
-  })
+  })())
 }
 
 /**
@@ -936,11 +931,12 @@ export async function sendNotifToOrgMembersCached(
   // Cache miss, call the actual function
   const result = await sendNotifToOrgMembers(c, eventName, preferenceKey, eventData, orgId, uniqId, cron, drizzleClient, audience)
 
-  // Handle the "not sendable" case with lastSendAt for proper TTL calculation
+  // Handle the "not sendable" case with lastSendAt for proper TTL calculation.
+  // Cap negative cache TTL at 1 hour so rollback races cannot suppress reminders for a full cron window.
   if (typeof result === 'object' && result.sent === false && result.lastSendAt) {
-    const ttlSeconds = getSecondsUntilNextCronWindow(result.lastSendAt, cron)
+    const ttlSeconds = Math.min(getSecondsUntilNextCronWindow(result.lastSendAt, cron), 3600)
     cloudlog({ requestId: c.get('requestId'), message: 'sendNotifToOrgMembers caching not sendable', event: eventName, orgId, ttlSeconds })
-    setOrgMembersNotifCacheStatus(c, orgId, eventName, uniqId, false, ttlSeconds)
+    await setOrgMembersNotifCacheStatus(c, orgId, eventName, uniqId, false, ttlSeconds)
     return false
   }
 

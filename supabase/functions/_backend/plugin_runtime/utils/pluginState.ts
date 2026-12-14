@@ -80,9 +80,28 @@ const CACHE_MATCH_TIMEOUT_MS = 50
 const CACHE_BODY_TIMEOUT_MS = 50
 const REVISION_HEADER = 'X-Plugin-State-Revision'
 const MEMORY_MAX_ENTRIES = 256
-/** Conservative parsed-object estimate; avoid retaining hundreds of large manifests. */
-const MEMORY_MAX_BYTES = 16 * 1024 * 1024
-const MEMORY_MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
+/**
+ * Parsed V8 heap overhead multiplier over serialized JSON bytes.
+ * Measured on 64-bit pointer-compressed V8: a 5,000-file manifest (~1.5 MiB JSON)
+ * retains ~2.3 MiB heap (~1.56x, up to ~1.75x with very short filenames). Using 2x
+ * stays safely above real V8 heap usage without rejecting normal 5,000-file bundles.
+ */
+export const MEMORY_ESTIMATED_HEAP_MULTIPLIER = 2
+/**
+ * Per-isolate parsed-document LRU budget (24 MiB estimated heap <= ~12 MiB JSON,
+ * ~18-20 MiB actual V8 heap). Bounded to <19% of Cloudflare Workers' 128 MiB isolate
+ * limit so runtime code, small dedup maps, in-flight requests, prewarm manifest slots
+ * (at most 2 concurrent manifests), and V8 GC retain ~100 MiB of headroom.
+ */
+export const MEMORY_MAX_BYTES = 24 * 1024 * 1024
+/**
+ * Single-document cap (8 MiB estimated heap = up to 4 MiB serialized JSON), aligned
+ * with the writer's MANIFEST_MEMORY_LIMIT_BYTES (4 MiB) in triggers/plugin_state_sync.ts
+ * while still rejecting oversized documents above the cap.
+ */
+export const MEMORY_MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
+/** Byte length of the `{"v":` + `}` Cache API envelope wrapper. */
+const ENVELOPE_OVERHEAD_BYTES = 6
 export const PLUGIN_STATE_HEADER = 'X-Plugin-State'
 const FORCE_HEADER = 'x-capgo-plugin-state'
 
@@ -132,7 +151,9 @@ interface CachedDoc<T> {
   value: T | null
 }
 
-const memory = new Map<string, CachedDoc<unknown> & { estimatedBytes: number }>()
+type RememberedDoc<T = unknown> = CachedDoc<T> & { estimatedBytes: number }
+
+const memory = new Map<string, RememberedDoc>()
 let memoryBytes = 0
 /** Background refills by Cache API URL: one provider read per document and isolate. */
 const refills = new Map<string, Promise<void>>()
@@ -143,12 +164,20 @@ const refills = new Map<string, Promise<void>>()
  */
 const inflightPuts = new Map<string, { revision: string | null }>()
 
-function rememberDoc(url: string, entry: CachedDoc<unknown>) {
+function touchRememberedDoc(url: string, entry: RememberedDoc) {
+  memory.delete(url)
+  memory.set(url, entry)
+}
+
+function rememberDoc(url: string, entry: CachedDoc<unknown>, jsonBytes?: number) {
   const previous = memory.get(url)
   if (previous)
     memoryBytes -= previous.estimatedBytes
   memory.delete(url)
-  const estimatedBytes = JSON.stringify(entry.value).length * 4
+  const rawBytes = jsonBytes !== undefined && Number.isFinite(jsonBytes) && jsonBytes >= 0
+    ? jsonBytes
+    : (entry.value === null || entry.value === undefined ? 4 : JSON.stringify(entry.value).length)
+  const estimatedBytes = rawBytes * MEMORY_ESTIMATED_HEAP_MULTIPLIER
   if (estimatedBytes > MEMORY_MAX_DOCUMENT_BYTES)
     return
   memory.set(url, { ...entry, estimatedBytes })
@@ -193,7 +222,7 @@ function loadDocWithRevision<T>(c: AnyContext, store: KVNamespace, options: DocL
   return withPluginStateDocument(c, options.kvKey, () => loadDocument(c, store, options))
 }
 
-async function readCachedEnvelope(response: Response): Promise<unknown> {
+async function readCachedEnvelope(response: Response): Promise<{ envelope: unknown, jsonBytes: number }> {
   const reader = response.body?.getReader()
   if (!reader)
     throw new Error('Cached plugin state has no body')
@@ -201,16 +230,22 @@ async function readCachedEnvelope(response: Response): Promise<unknown> {
   const read = async () => {
     const decoder = new TextDecoder()
     const chunks: string[] = []
+    let byteLength = 0
     try {
       while (true) {
         const { done, value } = await reader.read()
         if (done)
           break
+        byteLength += value.byteLength
         chunks.push(decoder.decode(value, { stream: true }))
       }
       chunks.push(decoder.decode())
-      const envelope: unknown = JSON.parse(chunks.join(''))
-      return envelope
+      const raw = chunks.join('')
+      const envelope: unknown = JSON.parse(raw)
+      return {
+        envelope,
+        jsonBytes: Math.max(0, Math.max(byteLength, raw.length) - ENVELOPE_OVERHEAD_BYTES),
+      }
     }
     finally {
       reader.releaseLock()
@@ -238,18 +273,19 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
   const cached = await helper.matchResponse(request, { timeoutMs: CACHE_MATCH_TIMEOUT_MS })
   if (cached) {
     const revision = cached.headers.get(REVISION_HEADER)
-    const remembered = options.reuseParsed ? memory.get(request.url) as CachedDoc<T> | undefined : undefined
+    const remembered = options.reuseParsed ? memory.get(request.url) : undefined
     if (remembered && revision && remembered.revision === revision) {
+      touchRememberedDoc(request.url, remembered)
       void cached.body?.cancel().catch(() => undefined)
-      return remembered
+      return remembered as CachedDoc<T>
     }
     try {
-      const envelope = await readCachedEnvelope(cached)
+      const { envelope, jsonBytes } = await readCachedEnvelope(cached)
       if (!envelope || typeof envelope !== 'object' || !('v' in envelope))
         throw new Error('Invalid cached plugin state envelope')
       const value = envelope.v === null ? null : options.parse(envelope.v)
       if (options.reuseParsed && revision)
-        rememberDoc(request.url, { revision, value })
+        rememberDoc(request.url, { revision, value }, jsonBytes)
       return { revision, value }
     }
     catch {
@@ -286,9 +322,18 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
     }
     throw new PluginStateMiss('document unavailable or invalid')
   }
-  if (options.reuseParsed && revision)
-    rememberDoc(request.url, { revision, value })
-  await schedulePutDocument(c, helper, request, options, value, revision, pointerInfo)
+  let serialized: string | undefined
+  if (options.reuseParsed && revision) {
+    const existing = memory.get(request.url)
+    if (existing && existing.revision === revision) {
+      touchRememberedDoc(request.url, existing)
+    }
+    else {
+      serialized = JSON.stringify({ v: value })
+      rememberDoc(request.url, { revision, value }, Math.max(0, serialized.length - ENVELOPE_OVERHEAD_BYTES))
+    }
+  }
+  await schedulePutDocument(c, helper, request, options, value, revision, pointerInfo, serialized)
   return { revision, value }
 }
 
@@ -313,13 +358,14 @@ function schedulePutDocument<T>(
   value: T | null,
   revision: string | null,
   pointerInfo: PointerReadInfo | undefined,
+  serialized?: string,
 ): Promise<void> {
   const active = inflightPuts.get(request.url)
   if (active && isCurrentRevision(revision, active.revision))
     return Promise.resolve()
   const marker = { revision }
   inflightPuts.set(request.url, marker)
-  const write = putDocument(c, helper, request, options, value, revision, pointerInfo)
+  const write = putDocument(c, helper, request, options, value, revision, pointerInfo, serialized)
     .finally(() => {
       if (inflightPuts.get(request.url) === marker)
         inflightPuts.delete(request.url)
@@ -340,14 +386,18 @@ async function putDocument<T>(
   value: T | null,
   revision: string | null,
   pointerInfo?: PointerReadInfo,
+  serialized?: string,
 ): Promise<DocumentWrite> {
   const fromPointerCache = pointerInfo?.source === 'cache'
   const shouldWritePointer = !fromPointerCache && pointerInfo !== undefined && options.tags.length > 0
+  const docPutOptions = {
+    tags: options.tags,
+    headers: revision ? { [REVISION_HEADER]: revision } : undefined,
+  }
   const [docStored, pointerStored] = await Promise.all([
-    helper.putJson(request, { v: value }, options.ttlSeconds, {
-      tags: options.tags,
-      headers: revision ? { [REVISION_HEADER]: revision } : undefined,
-    }),
+    serialized !== undefined
+      ? helper.putSerializedJson(request, serialized, options.ttlSeconds, docPutOptions)
+      : helper.putJson(request, { v: value }, options.ttlSeconds, docPutOptions),
     shouldWritePointer
       ? putCachedPointer(helper, options.kvKey, options.tags, pointerInfo.pointer)
       : Promise.resolve(false),
@@ -478,9 +528,12 @@ function refillDocument<T>(
     .then(async (published) => {
       readEndedAt = now()
       const value = published.value === null ? null : options.parse(published.value)
-      if (options.reuseParsed && published.revision)
-        rememberDoc(request.url, { revision: published.revision, value })
-      const write = putDocument(c, helper, request, options, value, published.revision, getPointerInfo())
+      let serialized: string | undefined
+      if (options.reuseParsed && published.revision) {
+        serialized = JSON.stringify({ v: value })
+        rememberDoc(request.url, { revision: published.revision, value }, Math.max(0, serialized.length - ENVELOPE_OVERHEAD_BYTES))
+      }
+      const write = putDocument(c, helper, request, options, value, published.revision, getPointerInfo(), serialized)
       // Keep the write and its publication check alive past this wait: they may finish after it.
       void backgroundTask(c, write)
       let timer: ReturnType<typeof setTimeout> | undefined

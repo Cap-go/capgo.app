@@ -18,6 +18,7 @@ import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '~/composa
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
+import { findBillableFallbackOrg as findBillableFallbackOrgFromCandidates } from '~/services/billableFallbackOrg'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
@@ -813,15 +814,8 @@ async function loadData(initial: boolean) {
 
 // Pick the org with the most apps where the user can view billing.
 // Used as a fallback when the current org's billing is not readable.
-async function findBillableFallbackOrg() {
-  const candidates = [...organizationStore.getAllOrgs()]
-    .map(([_, org]) => org)
-    .sort((a, b) => b.app_count - a.app_count)
-  for (const org of candidates) {
-    if (await checkPermissions('org.read_billing', { orgId: org.gid }))
-      return org
-  }
-  return undefined
+function findBillableFallbackOrg() {
+  return findBillableFallbackOrgFromCandidates(organizationStore.getAllOrgs().values())
 }
 // Rerun on organization switch or billing change, not when the store swaps in a
 // refreshed copy of the same organization (logo load, unrelated settings save).
