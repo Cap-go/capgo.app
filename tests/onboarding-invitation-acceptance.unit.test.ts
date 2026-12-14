@@ -50,16 +50,29 @@ vi.mock('~/services/console', () => ({
 
 let app: ReturnType<typeof createApp> | undefined
 
-async function joinInvitation() {
+async function mountInvitationPage() {
   const container = document.createElement('div')
   app = createApp(InvitationPage)
   app.mount(container)
   await vi.waitFor(() => expect(container.querySelector('[data-test="pending-invite-join"]')).not.toBeNull())
+  for (let i = 0; i < 15; i++) {
+    await Promise.resolve()
+    await nextTick()
+  }
+  return container
+}
+
+async function clickPendingInviteJoin(container: HTMLElement) {
   container.querySelector<HTMLButtonElement>('[data-test="pending-invite-join"]')!.click()
   for (let i = 0; i < 15; i++) {
     await Promise.resolve()
     await nextTick()
   }
+}
+
+async function joinInvitation() {
+  const container = await mountInvitationPage()
+  await clickPendingInviteJoin(container)
   return container
 }
 
@@ -123,7 +136,10 @@ describe('pending organization invitation acceptance', () => {
       dispatchEvent: () => false,
     }))
 
-    await joinInvitation()
+    const container = await mountInvitationPage()
+    mocks.replaceUserOnboardingWithRetry.mockClear()
+    mocks.mainStore.user = { id: mocks.userId, first_name: '', last_name: '', onboarding: {} }
+    await clickPendingInviteJoin(container)
 
     expect(mocks.replaceUserOnboardingWithRetry).toHaveBeenCalledOnce()
     expect(mocks.replaceUserOnboardingWithRetry.mock.invocationCallOrder[0]).toBeLessThan(mocks.rpc.mock.invocationCallOrder[0])
@@ -153,13 +169,10 @@ describe('pending organization invitation acceptance', () => {
         resolveAcceptWrite = () => resolve({ status: 'persisted', onboarding: build(current) })
       }))
 
-    const container = document.createElement('div')
-    app = createApp(InvitationPage)
-    app.mount(container)
-    await vi.waitFor(() => expect(container.querySelector('[data-test="pending-invite-join"]')).not.toBeNull())
+    const container = await mountInvitationPage()
     await vi.waitFor(() => expect(mocks.replaceUserOnboardingWithRetry).toHaveBeenCalledTimes(1))
 
-    container.querySelector<HTMLButtonElement>('[data-test="pending-invite-join"]')!.click()
+    await clickPendingInviteJoin(container)
     await vi.waitFor(() => expect(mocks.replaceUserOnboardingWithRetry).toHaveBeenCalledTimes(2))
     expect(mocks.rpc).not.toHaveBeenCalled()
 
