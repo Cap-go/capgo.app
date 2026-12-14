@@ -65,12 +65,7 @@ const channelsQuerySchema = z.object({
   linked_version_id: z.coerce.number().int().positive().optional(),
 })
 
-const CHANNELS_PAGE_SIZE = 1000
-const CHANNELS_MAX_PAGES = 50
-
-const MANIFEST_PAGE_SIZE = 1000
-// MAX_MANIFEST_ENTRIES (10k) rows plus one page of headroom.
-const MANIFEST_MAX_PAGES = Math.ceil(MAX_MANIFEST_ENTRIES / MANIFEST_PAGE_SIZE) + 1
+const CHANNELS_MAX_ROWS = 50_000
 
 const manifestQuerySchema = z.object({
   app_version_id: z.coerce.number().int().positive(),
@@ -531,28 +526,14 @@ app.get('/channels', middlewareKey(), versionedRoute<CliContext>({
       values.push(linkedVersionId)
       filters.push(`(ch.version = $${values.length} OR ch.rollout_version = $${values.length})`)
     }
-    const rows = await withCaller(c, async (supabase) => {
-      const rows: unknown[] = []
-      // Page like the PostgREST version (1000 rows per response) so callers never see a truncated list.
-      // One probe page past the cap: fail loudly instead of returning a silently truncated list.
-      for (let page = 0; page <= CHANNELS_MAX_PAGES; page++) {
-        const from = page * CHANNELS_PAGE_SIZE
-        const data = unwrap(await settle(queryJson(
-          supabase,
-          `SELECT ${CLI_CHANNEL_SELECT} FROM public.channels ch WHERE ${filters.join(' AND ')} ORDER BY ch.name, ch.id LIMIT ${CHANNELS_PAGE_SIZE} OFFSET ${from}`,
-          values,
-        )), 'cannot_get_channels', 'Cannot get channels') ?? []
-        if (page === CHANNELS_MAX_PAGES) {
-          if (data.length > 0)
-            throw simpleError('too_many_channels', 'Too many channels to list', { app_id: appId, limit: CHANNELS_MAX_PAGES * CHANNELS_PAGE_SIZE })
-          break
-        }
-        rows.push(...data)
-        if (data.length < CHANNELS_PAGE_SIZE)
-          break
-      }
-      return rows
-    })
+    // Fetch one sentinel row past the cap in a single query: fail loudly instead of returning a silently truncated list.
+    const rows = unwrap(await withCaller(c, supabase => settle(queryJson(
+      supabase,
+      `SELECT ${CLI_CHANNEL_SELECT} FROM public.channels ch WHERE ${filters.join(' AND ')} ORDER BY ch.name, ch.id LIMIT ${CHANNELS_MAX_ROWS + 1}`,
+      values,
+    ))), 'cannot_get_channels', 'Cannot get channels') ?? []
+    if (rows.length > CHANNELS_MAX_ROWS)
+      throw simpleError('too_many_channels', 'Too many channels to list', { app_id: appId, limit: CHANNELS_MAX_ROWS })
 
     return c.json(rows)
   },
@@ -590,28 +571,18 @@ app.post('/bundles/deleted', middlewareKey(), versionedRoute<CliContext>({
 app.get('/manifest', middlewareKey(), versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { app_version_id: appVersionId } = parseQuery(c, manifestQuerySchema, ['app_version_id'])
-    const rows = await withCaller(c, async (supabase) => {
-      const rows: { file_name: string | null, file_hash: string | null }[] = []
-      // A bundle can hold up to MAX_MANIFEST_ENTRIES files: page explicitly (1000 rows, as
-      // PostgREST capped responses) so large bundles are never silently truncated.
-      for (let page = 0; page < MANIFEST_MAX_PAGES; page++) {
-        const from = page * MANIFEST_PAGE_SIZE
-        const data = unwrap(await settle(queryJson<{ file_name: string | null, file_hash: string | null }>(
-          supabase,
-          `SELECT file_name, file_hash FROM public.version_manifest WHERE app_version_id = $1 ORDER BY id LIMIT ${MANIFEST_PAGE_SIZE} OFFSET ${from}`,
-          [appVersionId],
-        )), 'cannot_get_manifest', 'Cannot get manifest') ?? []
-        rows.push(...data)
-        if (data.length < MANIFEST_PAGE_SIZE)
-          return rows
-      }
-      return null
-    })
-    if (rows)
-      return c.json(rows)
+    // Fetch one sentinel row past MAX_MANIFEST_ENTRIES in a single query: version_manifest
+    // unnests and joins all files per query, so OFFSET pagination would repeat that work on every page.
+    const rows = unwrap(await withCaller(c, supabase => settle(queryJson<{ file_name: string | null, file_hash: string | null }>(
+      supabase,
+      `SELECT file_name, file_hash FROM public.version_manifest WHERE app_version_id = $1 ORDER BY id LIMIT ${MAX_MANIFEST_ENTRIES + 1}`,
+      [appVersionId],
+    ))), 'cannot_get_manifest', 'Cannot get manifest') ?? []
+    if (rows.length > MAX_MANIFEST_ENTRIES) {
+      // More rows than any valid bundle can hold: fail loudly rather than return a silently truncated manifest.
+      return quickError(500, 'manifest_too_large', 'Manifest exceeds the maximum number of entries', { app_version_id: appVersionId, max: MAX_MANIFEST_ENTRIES })
+    }
 
-    // Every page came back full: more rows than any valid bundle can hold. Fail loudly
-    // rather than return a silently truncated manifest.
-    return quickError(500, 'manifest_too_large', 'Manifest exceeds the maximum number of entries', { app_version_id: appVersionId, max: MAX_MANIFEST_ENTRIES })
+    return c.json(rows)
   },
 }))
