@@ -259,6 +259,9 @@ jobs:
             deno_entrypoints:
               - 'supabase/functions/**'
               - 'scripts/supabase-cloud-functions.ts'
+              - 'scripts/supabase-worktree.ts'
+              - 'scripts/supabase-worktree-config.ts'
+              - 'scripts/quiesce-test-scheduler.ts'
             cli_integration_tests:
               - 'tests/cli*.test.ts'
               - 'tests/cli-sdk-utils.ts'
