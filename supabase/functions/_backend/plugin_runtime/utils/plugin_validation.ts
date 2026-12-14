@@ -9,9 +9,11 @@ import {
 import { isChannelSelfRequestBody } from './plugin_schemas/channel_self_request.is.ts'
 import { isStatsRequestBody } from './plugin_schemas/stats_request.is.ts'
 import { isUpdateRequestBody } from './plugin_schemas/update_request.is.ts'
+import { isAnalyticsEngineIndexValid } from './analyticsEngineWrite.ts'
 import {
   deviceIdRegex,
   INVALID_STRING_APP_ID,
+  INVALID_STRING_APP_ID_TOO_LONG,
   INVALID_STRING_DEVICE_ID,
   INVALID_STRING_PLATFORM,
   INVALID_STRING_PLUGIN_VERSION,
@@ -126,6 +128,10 @@ function validateInstallSourceValue(value: unknown, issues: ValidationIssue[]) {
 function validateRequiredAppId(input: UnknownRecord, issues: ValidationIssue[]): string | undefined {
   const value = validateRequiredString(input, 'app_id', issues, MISSING_STRING_APP_ID, NON_STRING_APP_ID)
   if (value === undefined) {
+    return undefined
+  }
+  if (!isAnalyticsEngineIndexValid(value)) {
+    issues.push(fieldIssue('app_id', INVALID_STRING_APP_ID_TOO_LONG))
     return undefined
   }
   if (!reverseDomainRegex.test(value)) {

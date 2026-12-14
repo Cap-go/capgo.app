@@ -7,6 +7,7 @@ import {
   parse,
 } from '@std/semver'
 import { env, getRuntimeKey } from 'hono/adapter'
+import { isAnalyticsEngineIndexValid, MAX_ANALYTICS_ENGINE_INDEX_BYTES } from './analyticsEngineWrite.ts'
 
 function edgeRuntimeWaitUntil(): ((promise: Promise<unknown>) => void) | undefined {
   const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }).EdgeRuntime
@@ -32,6 +33,7 @@ export const regexSemver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[
 export const MISSING_STRING_APP_ID = 'App ID is required'
 export const NON_STRING_APP_ID = 'App ID must be a string'
 export const INVALID_STRING_APP_ID = 'App ID must be a reverse domain string'
+export const INVALID_STRING_APP_ID_TOO_LONG = `App ID must be at most ${MAX_ANALYTICS_ENGINE_INDEX_BYTES} bytes`
 
 export const MISSING_STRING_DEVICE_ID = 'Device ID is required'
 export const NON_STRING_DEVICE_ID = 'Device ID must be a string'
@@ -156,6 +158,8 @@ export function isValidSemver(version: string) {
 
 export function isValidAppId(appId: string): boolean {
   if (!appId)
+    return false
+  if (!isAnalyticsEngineIndexValid(appId))
     return false
   return reverseDomainRegex.test(appId)
 }

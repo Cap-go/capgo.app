@@ -1272,13 +1272,13 @@
 
     "@reylosql/engine-darwin-x64": ["@reylosql/engine-darwin-x64@0.11.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-Et/mRCjSzD7D6yyAsnXn4duHEQdjnwS6QrkrGbp2Pe3z4RAW+zCIoinpzOrMGaXu9OtrlZjYI9kOf6xciZK4aQ=="],
 
-    "@reylosql/engine-linux-arm64": ["@reylosql/engine-linux-arm64@0.11.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-EfuSQ1w6BVzjrZbUYnZgXo1JjJ0RVyaUYZDUrn1u4zzADTafdiSXqx2ZLTlcjY4TttMA4lqYawNiZehpEfgYsA=="],
+    "@reylosql/engine-linux-arm64": ["@reylosql/engine-linux-arm64@0.11.1", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-EfuSQ1w6BVzjrZbUYnZgXo1JjJ0RVyaUYZDUrn1u4zzADTafdiSXqx2ZLTlcjY4TttMA4lqYawNiZehpEfgYsA=="],
 
-    "@reylosql/engine-linux-arm64-musl": ["@reylosql/engine-linux-arm64-musl@0.11.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-5vJ5xdv9DU1qsdnljkk6emN/722o5TVkVFPamG9/SerT7/kKzmEcgABK3T3gDsM6eCEMXn47BPnHe2wza2W03g=="],
+    "@reylosql/engine-linux-arm64-musl": ["@reylosql/engine-linux-arm64-musl@0.11.1", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-5vJ5xdv9DU1qsdnljkk6emN/722o5TVkVFPamG9/SerT7/kKzmEcgABK3T3gDsM6eCEMXn47BPnHe2wza2W03g=="],
 
-    "@reylosql/engine-linux-x64": ["@reylosql/engine-linux-x64@0.11.1", "", { "os": "linux", "cpu": "x64" }, "sha512-+X8gfozch4uxzVF569NBcJe6F1Xd6xFy+woUfwPNL5EcaT/obdfvzo2nRw6NhwxzYuaNR8pzoHLgTuPAKVm+1Q=="],
+    "@reylosql/engine-linux-x64": ["@reylosql/engine-linux-x64@0.11.1", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-+X8gfozch4uxzVF569NBcJe6F1Xd6xFy+woUfwPNL5EcaT/obdfvzo2nRw6NhwxzYuaNR8pzoHLgTuPAKVm+1Q=="],
 
-    "@reylosql/engine-linux-x64-musl": ["@reylosql/engine-linux-x64-musl@0.11.1", "", { "os": "linux", "cpu": "x64" }, "sha512-SdTUDaLH0yImbIqIWaKt6ngaphE6Y/+JcTYSx32PdyO616p8xc/E+riCn4XvJHN0M/tpNU8LtRiYeKyyAI6xNw=="],
+    "@reylosql/engine-linux-x64-musl": ["@reylosql/engine-linux-x64-musl@0.11.1", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-SdTUDaLH0yImbIqIWaKt6ngaphE6Y/+JcTYSx32PdyO616p8xc/E+riCn4XvJHN0M/tpNU8LtRiYeKyyAI6xNw=="],
 
     "@reylosql/engine-win32-arm64": ["@reylosql/engine-win32-arm64@0.11.1", "", { "os": "win32", "cpu": "arm64" }, "sha512-rt3IE5T5vajDicfG4BK9SLyZCwTuxD8zaeWMfkS5NIRZzm4Zgx/zerZM5YzX30xAGMbT9aRwXhjlQgxYU2ncNQ=="],
 

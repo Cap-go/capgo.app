@@ -24,7 +24,7 @@ import { MAX_PLUGIN_STATE_DOCUMENTS } from '../utils/pluginStateReadBudget.ts'
 import { getOnPremiseRetryAfterSeconds, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetStatsFill } from '../utils/snippetEdgeAnswer.ts'
 import { isUpdatesEdgeCacheEnabled, planValidUntilMs, shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
-import { backgroundTask, INVALID_STRING_APP_ID, isInternalVersionName, isLimited, MISSING_STRING_APP_ID, reverseDomainRegex } from '../utils/utils.ts'
+import { backgroundTask, INVALID_STRING_APP_ID, isInternalVersionName, isLimited, isValidAppId, MISSING_STRING_APP_ID } from '../utils/utils.ts'
 import { isRunningVersionAction } from './stats_actions.ts'
 
 const PLAN_ERROR = 'Cannot send stats, upgrade plan to continue to update'
@@ -427,7 +427,7 @@ app.post('/', async (c) => {
   if (!firstAppId || typeof firstAppId !== 'string') {
     throw simpleError('invalid_app_id', MISSING_STRING_APP_ID)
   }
-  if (!reverseDomainRegex.test(firstAppId)) {
+  if (!isValidAppId(firstAppId)) {
     throw simpleError('invalid_app_id', INVALID_STRING_APP_ID)
   }
 
@@ -440,7 +440,7 @@ app.post('/', async (c) => {
       if (!currentAppId || typeof currentAppId !== 'string') {
         return simpleError200(c, 'invalid_app_id', MISSING_STRING_APP_ID)
       }
-      if (!reverseDomainRegex.test(currentAppId)) {
+      if (!isValidAppId(currentAppId)) {
         return simpleError200(c, 'invalid_app_id', INVALID_STRING_APP_ID)
       }
 

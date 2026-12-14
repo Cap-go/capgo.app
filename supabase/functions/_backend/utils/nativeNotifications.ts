@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
+import { writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
@@ -461,7 +462,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
   const encryptedToken = await encryptNotificationToken(c, input.pushToken)
   const tokenHash = await sha256Hex(input.pushToken)
 
-  c.env.NOTIFICATION_REGISTRY.writeDataPoint({
+  writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       identity.deviceKey,
       identity.recipientKey,
@@ -484,7 +485,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
       Math.max(0, Math.trunc(input.badgeRevision ?? 0)),
     ],
     indexes: [identity.index],
-  })
+  }, { requestId: c.get('requestId'), source: 'NOTIFICATION_REGISTRY' })
 
   return identity
 }
@@ -501,7 +502,7 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
   if (!c.env.NOTIFICATION_REGISTRY)
     return
 
-  c.env.NOTIFICATION_REGISTRY.writeDataPoint({
+  writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       params.deviceKey,
       params.recipientKey,
@@ -524,7 +525,7 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
       0,
     ],
     indexes: [getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))],
-  })
+  }, { requestId: c.get('requestId'), source: 'NOTIFICATION_REGISTRY_tombstone' })
 }
 
 export function buildNotificationRegistryLookupQuery(params: {
@@ -772,7 +773,7 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
     deviceKey = await deriveDeviceKey(c, input.appId, input.nativeInstallId)
 
   const index = getNotificationEventIndex(input.appId, campaignId)
-  c.env.NOTIFICATION_EVENTS.writeDataPoint({
+  writeAnalyticsDataPoint(c.env.NOTIFICATION_EVENTS, {
     blobs: [
       input.event,
       campaignId ?? '',
@@ -790,7 +791,7 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
       Math.max(0, Math.trunc(input.badgeRevision ?? 0)),
     ],
     indexes: [index],
-  })
+  }, { requestId: c.get('requestId'), source: 'NOTIFICATION_EVENTS' })
 }
 
 export async function enqueueNativeNotification(c: Context<MiddlewareKeyVariables>, message: NativeNotificationQueueMessage) {

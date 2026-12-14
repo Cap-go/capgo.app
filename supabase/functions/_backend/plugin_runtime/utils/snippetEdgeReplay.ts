@@ -3,6 +3,7 @@ import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswe
 import { isRunningVersionAction } from '../plugins/stats_actions.ts'
 import { getActiveAppLogDebugDeviceKeys } from './appLogDebugLease.ts'
 import { APP_LOG_DROPPED_ACTIONS } from './appLogSampling.ts'
+import { writeAnalyticsDataPoint } from './analyticsEngineWrite.ts'
 import { cloudlog } from './logging.ts'
 import { channelSelfRequestSchema, updateRequestSchema } from './plugin_validation.ts'
 import { safeParseSchema } from './schema_validation.ts'
@@ -1324,7 +1325,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   if (env.APP_LOG_EXTERNAL && onPremTotals.size > 0) {
     const points = buildOnPremExternalDataPoints(onPremTotals)
     for (const point of points) {
-      env.APP_LOG_EXTERNAL.writeDataPoint(point)
+      writeAnalyticsDataPoint(env.APP_LOG_EXTERNAL, point, { source: 'APP_LOG_EXTERNAL_snippet_replay' })
       onPremPoints += 1
       onPremEvents += point.doubles[1]
     }

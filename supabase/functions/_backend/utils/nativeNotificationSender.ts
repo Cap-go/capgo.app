@@ -16,6 +16,7 @@ import {
   importNotificationAesKey,
   importNotificationHmacKey,
 } from './nativeNotifications.ts'
+import { writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 
 type NotificationEnv = Record<string, unknown>
 const MAX_NOTIFICATION_RETRY_ATTEMPTS = 3
@@ -785,7 +786,7 @@ function writeNotificationEvent(env: NotificationEnv, input: {
   const binding = env.NOTIFICATION_EVENTS as { writeDataPoint?: (point: { blobs: string[], doubles: number[], indexes: string[] }) => void } | undefined
   if (!binding?.writeDataPoint)
     return
-  binding.writeDataPoint({
+  writeAnalyticsDataPoint(binding, {
     blobs: [
       input.event,
       input.campaignId,
@@ -803,7 +804,7 @@ function writeNotificationEvent(env: NotificationEnv, input: {
       Math.max(0, Math.trunc(input.badgeRevision ?? 0)),
     ],
     indexes: [getNotificationEventIndex(input.appId, input.campaignId)],
-  })
+  }, { source: 'NOTIFICATION_EVENTS_sender' })
 }
 
 function writeBadgeDesiredState(env: NotificationEnv, message: NativeNotificationQueueMessage, device: NativeNotificationRegistryRow, notificationId: string) {
@@ -827,7 +828,7 @@ function tombstoneDevice(env: NotificationEnv, appId: string, device: NativeNoti
   if (!binding?.writeDataPoint)
     return
   const bucket = getNotificationBucket(device.recipient_key)
-  binding.writeDataPoint({
+  writeAnalyticsDataPoint(binding, {
     blobs: [
       device.device_key,
       device.recipient_key,
@@ -844,7 +845,7 @@ function tombstoneDevice(env: NotificationEnv, appId: string, device: NativeNoti
     ],
     doubles: [0, Math.max(0, Math.trunc(device.badge ?? 0)), Number(device.permission ?? 0), 0],
     indexes: [getNotificationIndex(appId, bucket)],
-  })
+  }, { source: 'NOTIFICATION_REGISTRY_sender_tombstone' })
 }
 
 async function sendToDevice(env: NotificationEnv, message: NativeNotificationQueueMessage, device: NativeNotificationRegistryRow, notificationId: string, cache: SendCredentialCache): Promise<SendOutcome> {

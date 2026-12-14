@@ -20,7 +20,7 @@ import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPgFreshRetry } from '../utils/rbac.ts'
 import { createStatsBandwidth } from '../utils/stats.ts'
-import { backgroundTask, getEnv } from '../utils/utils.ts'
+import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
 import { usesZoneBandwidth } from '../utils/zoneBandwidth.ts'
 import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted, isAttachmentVersionDeletedForRestore } from './file_read_cache.ts'
 import { enforceFileServingPolicy, withFileServingHeaders } from './file_serving_policy.ts'
@@ -404,7 +404,7 @@ async function saveBandwidthUsage(c: Context, fileSize: number | null | undefine
   const r2Path = c.get('fileId') || getRawAttachmentRouteId(c)
   const app_id = getAppIdFromAttachmentPath(r2Path)
   const device_id = c.req.query('device_id')
-  if (app_id && device_id) {
+  if (app_id && device_id && isValidAppId(app_id)) {
     await createStatsBandwidth(c, device_id, app_id, fileSize)
   }
   else {
