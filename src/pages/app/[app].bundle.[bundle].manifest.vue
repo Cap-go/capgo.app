@@ -1,3 +1,9 @@
+<script lang="ts">
+const MANIFEST_PAGE_SIZE = 1000
+const MANIFEST_TABLE_PAGE_SIZE = 100
+const manifestStringCollator = new Intl.Collator()
+</script>
+
 <script setup lang="ts">
 import type { TableColumn } from '~/components/comp_def'
 import type { BundleSummaryRow } from '~/services/bundleColumns'
@@ -54,7 +60,6 @@ const diffDownloadSizeRequestId = ref(0)
 const pageLoadRequestId = ref(0)
 const search = ref('')
 const currentPage = ref(1)
-const MANIFEST_PAGE_SIZE = 1000
 const compareRequestId = ref(0)
 const compareVersionId = computed(() => selectedCompareVersion.value?.id ?? null)
 const deltaUploadCommand = 'npx @capgo/cli@latest bundle upload --delta'
@@ -117,19 +122,26 @@ const columns = ref<TableColumn[]>([
   },
 ])
 
+const compareEntriesByName = computed(() => {
+  const map = new Map<string, string>()
+  for (const entry of compareManifestEntries.value)
+    map.set(entry.file_name, entry.file_hash)
+  return map
+})
+
 const diffEntries = computed(() => {
   if (!compareVersionId.value)
     return manifestEntries.value
   if (compareLoadError.value)
     return []
-  const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
+  const compareMap = compareEntriesByName.value
   return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) !== entry.file_hash)
 })
 
 const unchangedEntries = computed(() => {
   if (!compareVersionId.value || compareLoadError.value)
     return []
-  const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
+  const compareMap = compareEntriesByName.value
   return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) === entry.file_hash)
 })
 
@@ -142,20 +154,54 @@ const displayEntries = computed(() => {
   return summaryEntries.value.filter(entry => entry.file_name.toLowerCase().includes(searchLower.value) || entry.file_hash.toLowerCase().includes(searchLower.value))
 })
 
-const sortedEntries = computed(() => {
+const activeSort = computed(() => {
   const sortColumn = columns.value.find(col => col.sortable === 'asc' || col.sortable === 'desc')
   if (!sortColumn)
+    return null
+  return {
+    key: sortColumn.key as 'file_name' | 'file_size' | 'file_hash',
+    direction: sortColumn.sortable as 'asc' | 'desc',
+  }
+})
+
+const activeSortKey = computed(() => (activeSort.value ? `${activeSort.value.key}:${activeSort.value.direction}` : ''))
+
+const sortedEntries = computed(() => {
+  const sort = activeSort.value
+  if (!sort)
     return displayEntries.value
-  const direction = sortColumn.sortable === 'asc' ? 1 : -1
-  const key = sortColumn.key as 'file_name' | 'file_size' | 'file_hash'
+  const direction = sort.direction === 'asc' ? 1 : -1
+  const key = sort.key
   return [...displayEntries.value].sort((a, b) => {
     if (key === 'file_size')
       return ((a.file_size ?? 0) - (b.file_size ?? 0)) * direction
-    return a[key].localeCompare(b[key]) * direction
+    return manifestStringCollator.compare(a[key], b[key]) * direction
   })
 })
 
 const total = computed(() => sortedEntries.value.length)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / MANIFEST_TABLE_PAGE_SIZE)))
+
+function clampPage(page: number, maxPage: number): number {
+  const normalized = Number.isFinite(page) ? Math.trunc(page) : 1
+  return Math.min(Math.max(1, normalized), maxPage)
+}
+
+const paginatedEntries = computed(() => {
+  const page = clampPage(currentPage.value, totalPages.value)
+  const start = (page - 1) * MANIFEST_TABLE_PAGE_SIZE
+  return sortedEntries.value.slice(start, start + MANIFEST_TABLE_PAGE_SIZE)
+})
+
+watch([searchLower, activeSortKey], () => {
+  currentPage.value = 1
+})
+
+watch([totalPages, currentPage], ([maxPage, page]) => {
+  const clamped = clampPage(page, maxPage)
+  if (clamped !== page)
+    currentPage.value = clamped
+})
 
 function formatSizeLabel(entries: ManifestEntry[]): string {
   if (entries.length === 0)
@@ -477,6 +523,7 @@ watch(
     manifestEntries.value = []
     manifestLoadError.value = null
     isLoadingManifest.value = false
+    currentPage.value = 1
     compareManifestCache.value = {}
     resetCompareSelection()
     await Promise.all([getVersion(), loadManifest(requestId)])
@@ -654,7 +701,7 @@ watch(
           <div v-if="!compareLoadError" class="relative overflow-hidden bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <DataTable
               v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
-              :total="total" :element-list="sortedEntries"
+              :total="total" :offset="MANIFEST_TABLE_PAGE_SIZE" :element-list="paginatedEntries"
               :is-loading="tableLoading"
               :auto-reload="false"
               :search-placeholder="t('search-by-name')"
