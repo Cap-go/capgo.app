@@ -89,9 +89,11 @@ export default defineConfig({
   ],
   use: {
     headless,
-    // CI only uploads artifacts on failure, so recording passing tests just slows the run.
-    trace: isCi ? 'retain-on-failure' : 'on',
-    video: isCi ? 'retain-on-failure' : 'on',
+    // With retries: 0, 'retain-on-failure' still records full traces and WebM video
+    // for every passing test before deleting them, burning heavy CPU on 4-vCPU CI runners.
+    // Keep screenshots on failure (captured only on error) and opt into CI trace/video via env.
+    trace: isCi ? (env.PLAYWRIGHT_TRACE === 'true' ? 'retain-on-failure' : 'off') : 'on',
+    video: isCi ? (env.PLAYWRIGHT_VIDEO === 'true' ? 'retain-on-failure' : 'off') : 'on',
     screenshot: isCi ? 'only-on-failure' : 'on',
     baseURL: 'http://localhost:5173/',
     viewport: { width: 1280, height: 720 },

@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 import { describe, expect, it } from 'vitest'
 import { planReadReplicaSchemaSync } from '../read_replicate/schema_additive_sync.ts'
 import { readReplicaSchemaCatalog, REPLICA_TABLES } from '../read_replicate/schema_catalog.ts'
 import { readReplicaSubscriberCompatibilityIssues } from '../read_replicate/schema_compatibility.ts'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 const migrationUrl = new URL(
   '../supabase/migrations/20260930105947_stop_manifest_per_version_replication.sql',
@@ -13,11 +13,9 @@ const migrationUrl = new URL(
 
 describe('manifest-per-version replication exclusion', () => {
   it('does not select the primary-only table for subscriber schema reconciliation', async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    const database = await Database.create(await createPgliteEngine())
+    const { database } = await createMigratedPgliteDatabase()
 
     try {
-      await database.runMigrations(project.migrations)
       expect(REPLICA_TABLES).not.toContain('manifest_per_version')
       const catalog = await readReplicaSchemaCatalog(database) as { tables: Array<{ name: string }> }
       expect(catalog.tables.map(table => table.name)).not.toContain('manifest_per_version')

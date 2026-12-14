@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { canDecodeCredentialBase64, decodeCredentialBase64 } from '../src/build/credentials-base64.ts'
@@ -57,21 +57,44 @@ function runCli(args, fixture = {}) {
     }
   }
 
-  const result = spawnSync(process.execPath, [cliEntry, ...(fixture.prefixArgs ?? []), 'build', 'credentials', 'export', ...args], {
-    cwd,
-    encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
-    env: {
-      ...process.env,
-      ...fixture.env,
-      HOME: home,
-      USERPROFILE: home,
-      CI: '1',
-      NO_COLOR: '1',
-      CAPGO_DISABLE_TELEMETRY: '1',
-    },
+  return new Promise((resolveResult) => {
+    execFile(process.execPath, [cliEntry, ...(fixture.prefixArgs ?? []), 'build', 'credentials', 'export', ...args], {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 4 * 1024 * 1024,
+      env: {
+        ...process.env,
+        ...fixture.env,
+        HOME: home,
+        USERPROFILE: home,
+        CI: '1',
+        NO_COLOR: '1',
+        CAPGO_DISABLE_TELEMETRY: '1',
+      },
+    }, (error, stdout, stderr) => {
+      const status = error
+        ? (typeof error.code === 'number' ? error.code : 1)
+        : 0
+      resolveResult({ status, stdout, stderr, error, cwd, home })
+    })
   })
-  return { ...result, cwd, home }
+}
+
+const cliTestQueue = []
+function testCli(name, fn) {
+  cliTestQueue.push({ name, fn })
+}
+
+async function runCliTestQueue() {
+  const concurrency = Math.max(2, Math.min(8, availableParallelism() * 2))
+  let next = 0
+  async function worker() {
+    while (next < cliTestQueue.length) {
+      const item = cliTestQueue[next++]
+      await test(item.name, item.fn)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, cliTestQueue.length) }, worker))
 }
 
 let testsPassed = 0
@@ -521,15 +544,15 @@ await test('staged writer prioritizes terminal-safe temp cleanup errors over des
   assert.deepEqual(calls, [`link`, `unlink:${tempDir}/credential`])
 })
 
-await test('export help requires a positional variable', () => {
-  const result = runCli(['--help'])
+testCli('export help requires a positional variable', async () => {
+  const result = await runCli(['--help'])
   assert.equal(result.status, 0)
   assert.match(result.stdout, /export \[options\] <variable>/)
   assert.doesNotMatch(result.stdout, /export \[options\] \[variable\]/)
 })
 
-await test('raw mode prints the exact saved value, uses --app-id, and ignores the environment', () => {
-  const result = runCli(['BUILD_CERTIFICATE_BASE64', '--app-id', appId, '--raw'], {
+testCli('raw mode prints the exact saved value, uses --app-id, and ignores the environment', async () => {
+  const result = await runCli(['BUILD_CERTIFICATE_BASE64', '--app-id', appId, '--raw'], {
     local: { [appId]: { ios: { BUILD_CERTIFICATE_BASE64: 'exact-value' } } },
     env: { BUILD_CERTIFICATE_BASE64: 'environment-value' },
   })
@@ -538,8 +561,8 @@ await test('raw mode prints the exact saved value, uses --app-id, and ignores th
   assert.equal(result.stderr, '')
 })
 
-await test('raw mode accepts --appId and preserves an empty saved value', () => {
-  const result = runCli(['P12_PASSWORD', '--appId', appId, '--raw'], {
+testCli('raw mode accepts --appId and preserves an empty saved value', async () => {
+  const result = await runCli(['P12_PASSWORD', '--appId', appId, '--raw'], {
     local: { [appId]: { ios: { P12_PASSWORD: '' } } },
   })
   assert.equal(result.status, 0)
@@ -547,46 +570,50 @@ await test('raw mode accepts --appId and preserves an empty saved value', () => 
   assert.equal(result.stderr, '')
 })
 
-await test('public source selection requires a selector for two stores and never falls back explicitly', () => {
+testCli('public source selection requires a selector for two stores and never falls back explicitly', async () => {
   const stores = {
     local: { [appId]: { ios: { LOCAL: 'local-value' } } },
     global: { [appId]: { android: { GLOBAL: 'global-value' } } },
   }
-  const ambiguous = runCli(['LOCAL', '--app-id', appId, '--raw'], stores)
+  const [ambiguous, local, global, noFallback] = await Promise.all([
+    runCli(['LOCAL', '--app-id', appId, '--raw'], stores),
+    runCli(['LOCAL', '--app-id', appId, '--local', '--raw'], stores),
+    runCli(['GLOBAL', '--app-id', appId, '--global', '--raw'], stores),
+    runCli(['GLOBAL', '--app-id', appId, '--local', '--raw'], stores),
+  ])
   assert.equal(ambiguous.status, 1)
   assert.equal(ambiguous.stdout, '')
   assert.match(ambiguous.stderr, /--local.*--global/i)
 
-  const local = runCli(['LOCAL', '--app-id', appId, '--local', '--raw'], stores)
   assert.equal(local.status, 0)
   assert.equal(local.stdout, 'local-value')
 
-  const global = runCli(['GLOBAL', '--app-id', appId, '--global', '--raw'], stores)
   assert.equal(global.status, 0)
   assert.equal(global.stdout, 'global-value')
 
-  const noFallback = runCli(['GLOBAL', '--app-id', appId, '--local', '--raw'], stores)
   assert.equal(noFallback.status, 1)
   assert.equal(noFallback.stdout, '')
   assert.doesNotMatch(noFallback.stderr, /global-value/)
 })
 
-await test('public platform selection succeeds and ambiguity never leaks values', () => {
+testCli('public platform selection succeeds and ambiguity never leaks values', async () => {
   const fixture = { local: { [appId]: { ios: { SHARED: 'ios-secret' }, android: { SHARED: 'android-secret' } } } }
-  const explicit = runCli(['SHARED', '--app-id', appId, '--platform', 'android', '--raw'], fixture)
+  const [explicit, ambiguous] = await Promise.all([
+    runCli(['SHARED', '--app-id', appId, '--platform', 'android', '--raw'], fixture),
+    runCli(['SHARED', '--app-id', appId, '--raw'], fixture),
+  ])
   assert.equal(explicit.status, 0)
   assert.equal(explicit.stdout, 'android-secret')
 
-  const ambiguous = runCli(['SHARED', '--app-id', appId, '--raw'], fixture)
   assert.equal(ambiguous.status, 1)
   assert.equal(ambiguous.stdout, '')
   assert.match(ambiguous.stderr, /--platform/)
   assert.doesNotMatch(ambiguous.stderr, /ios-secret|android-secret/)
 })
 
-await test('invalid export inputs always fail on stderr without stdout', () => {
+testCli('invalid export inputs always fail on stderr without stdout', async () => {
   const fixture = { local: { [appId]: { ios: { P12_PASSWORD: '' } } } }
-  for (const args of [
+  const cases = [
     ['MISSING', '--app-id', appId, '--raw'],
     ['P12_PASSWORD', '--raw'],
     ['--app-id', appId, '--raw'],
@@ -597,20 +624,26 @@ await test('invalid export inputs always fail on stderr without stdout', () => {
     ['P12_PASSWORD', '--app-id', appId, '--raw', '--local', '--global'],
     ['P12_PASSWORD', '--app-id', appId, '--platform', 'web', '--raw'],
     ['P12_PASSWORD', '--app-id', appId, '--raw', '--unknown-option'],
-  ]) {
-    const result = runCli(args, fixture)
+  ]
+  const results = await Promise.all(cases.map(args => runCli(args, fixture)))
+  for (let i = 0; i < cases.length; i++) {
+    const args = cases[i]
+    const result = results[i]
     assert.equal(result.status, 1, args.join(' '))
     assert.equal(result.stdout, '', args.join(' '))
     assert.notEqual(result.stderr, '', args.join(' '))
   }
 })
 
-await test('option validation runs before any credentials file reads', () => {
-  for (const args of [
+testCli('option validation runs before any credentials file reads', async () => {
+  const cases = [
     ['P12_PASSWORD', '--app-id', appId, '--raw', '--local', '--global'],
     ['P12_PASSWORD', '--app-id', appId, '--platform', 'web', '--raw'],
-  ]) {
-    const result = runCli(args, { localDirectory: true })
+  ]
+  const results = await Promise.all(cases.map(args => runCli(args, { localDirectory: true })))
+  for (let i = 0; i < cases.length; i++) {
+    const args = cases[i]
+    const result = results[i]
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, args.includes('--platform') ? /--platform must be ios or android/ : /Cannot use --local and --global together/)
@@ -618,8 +651,8 @@ await test('option validation runs before any credentials file reads', () => {
   }
 })
 
-await test('empty file paths are present but rejected explicitly', () => {
-  const result = runCli(['P12_PASSWORD', '--app-id', appId, '--file', ''], {
+testCli('empty file paths are present but rejected explicitly', async () => {
+  const result = await runCli(['P12_PASSWORD', '--app-id', appId, '--file', ''], {
     local: { [appId]: { ios: { P12_PASSWORD: '' } } },
   })
   assert.equal(result.status, 1)
@@ -627,27 +660,27 @@ await test('empty file paths are present but rejected explicitly', () => {
   assert.match(result.stderr, /--file <PATH> must not be empty/)
 })
 
-await test('large diagnostics flush completely before exit', () => {
+testCli('large diagnostics flush completely before exit', async () => {
   const marker = 'COMPLETE_DIAGNOSTIC_MARKER'
   const largeAppId = `${'x'.repeat(64 * 1024)}${marker}`
-  const result = runCli(['P12_PASSWORD', '--app-id', largeAppId, '--raw'])
+  const result = await runCli(['P12_PASSWORD', '--app-id', largeAppId, '--raw'])
   assert.equal(result.status, 1)
   assert.equal(result.stdout, '')
   assert.ok(result.stderr.endsWith(`${marker}\"\n`))
 })
 
-await test('large export parser diagnostics flush completely before exit', () => {
+testCli('large export parser diagnostics flush completely before exit', async () => {
   const marker = 'COMPLETE_PARSER_DIAGNOSTIC_MARKER'
   const unknownOption = `--${'x'.repeat(64 * 1024)}${marker}`
-  const result = runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], { prefixArgs: [unknownOption] })
+  const result = await runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], { prefixArgs: [unknownOption] })
   assert.equal(result.status, 1)
   assert.equal(result.stdout, '')
   assert.ok(result.stderr.endsWith(`${marker}'\n`))
 })
 
-await test('export parser diagnostics escape terminal controls', () => {
+testCli('export parser diagnostics escape terminal controls', async () => {
   const unsafeOption = '--bad\n\u001b]8;;forged\u0007\u0085\u2028\u2029\u202e\u2066'
-  const result = runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], { prefixArgs: [unsafeOption] })
+  const result = await runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], { prefixArgs: [unsafeOption] })
   assert.equal(result.status, 1)
   assert.equal(result.stdout, '')
   assert.equal(result.stderr.includes(unsafeOption), false)
@@ -655,10 +688,10 @@ await test('export parser diagnostics escape terminal controls', () => {
     assert.match(result.stderr, new RegExp(escaped.replaceAll('\\', '\\\\')))
 })
 
-await test('success logs quote terminal-unsafe user paths and variable names', () => {
+testCli('success logs quote terminal-unsafe user paths and variable names', async () => {
   const unsafe = 'line\n\u001b]8;;forged\u0007\u0085\u2028\u2029\u202e\u2066'
   const destination = `${unsafe}.txt`
-  const result = runCli([unsafe, '--app-id', appId, '--file', destination], {
+  const result = await runCli([unsafe, '--app-id', appId, '--file', destination], {
     local: { [appId]: { ios: { [unsafe]: 'literal-value' } } },
   })
   assert.equal(result.status, 0)
@@ -670,8 +703,8 @@ await test('success logs quote terminal-unsafe user paths and variable names', (
   assert.match(result.stdout, /to ".*line\\n.*\.txt"/)
 })
 
-await test('global parser errors before export tokens still use export stderr-only handling', () => {
-  const result = runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], {
+testCli('global parser errors before export tokens still use export stderr-only handling', async () => {
+  const result = await runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], {
     prefixArgs: ['--bad'],
     local: { [appId]: { ios: { P12_PASSWORD: 'saved-value' } } },
   })
@@ -681,8 +714,8 @@ await test('global parser errors before export tokens still use export stderr-on
   assert.doesNotMatch(result.stderr, /saved-value/)
 })
 
-await test('parser errors for another command preserve normal stdout handling', () => {
-  const result = runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], {
+testCli('parser errors for another command preserve normal stdout handling', async () => {
+  const result = await runCli(['P12_PASSWORD', '--app-id', appId, '--raw'], {
     prefixArgs: ['--bad', 'star-all'],
     local: { [appId]: { ios: { P12_PASSWORD: 'saved-value' } } },
   })
@@ -692,8 +725,8 @@ await test('parser errors for another command preserve normal stdout handling', 
   assert.doesNotMatch(result.stdout, /saved-value/)
 })
 
-await test('malformed local saved JSON fails without falling back or leaking global values', () => {
-  const result = runCli(['ANDROID_KEYSTORE_FILE', '--app-id', appId, '--raw'], {
+testCli('malformed local saved JSON fails without falling back or leaking global values', async () => {
+  const result = await runCli(['ANDROID_KEYSTORE_FILE', '--app-id', appId, '--raw'], {
     localContents: '{invalid-json',
     global: { [appId]: { android: { ANDROID_KEYSTORE_FILE: 'global-secret' } } },
   })
@@ -702,25 +735,27 @@ await test('malformed local saved JSON fails without falling back or leaking glo
   assert.doesNotMatch(result.stderr, /global-secret/)
 })
 
-await test('explicit source ignores malformed or unreadable opposite stores', () => {
-  const local = runCli(['LOCAL', '--app-id', appId, '--local', '--raw'], {
-    local: { [appId]: { ios: { LOCAL: 'local-value' } } },
-    globalContents: '{invalid-json',
-  })
+testCli('explicit source ignores malformed or unreadable opposite stores', async () => {
+  const [local, global] = await Promise.all([
+    runCli(['LOCAL', '--app-id', appId, '--local', '--raw'], {
+      local: { [appId]: { ios: { LOCAL: 'local-value' } } },
+      globalContents: '{invalid-json',
+    }),
+    runCli(['GLOBAL', '--app-id', appId, '--global', '--raw'], {
+      localDirectory: true,
+      global: { [appId]: { android: { GLOBAL: 'global-value' } } },
+    }),
+  ])
   assert.equal(local.status, 0)
   assert.equal(local.stdout, 'local-value')
   assert.equal(local.stderr, '')
 
-  const global = runCli(['GLOBAL', '--app-id', appId, '--global', '--raw'], {
-    localDirectory: true,
-    global: { [appId]: { android: { GLOBAL: 'global-value' } } },
-  })
   assert.equal(global.status, 0)
   assert.equal(global.stdout, 'global-value')
   assert.equal(global.stderr, '')
 })
 
-await test('strict export rejects invalid saved-file structures and never falls back', () => {
+testCli('strict export rejects invalid saved-file structures and never falls back', async () => {
   const invalidContents = [
     '[]',
     '"not-an-object"',
@@ -730,37 +765,41 @@ await test('strict export rejects invalid saved-file structures and never falls 
     JSON.stringify({ [appId]: { ios: [] } }),
     JSON.stringify({ [appId]: { ios: { FUTURE_FIELD: 42 } } }),
   ]
-  for (const localContents of invalidContents) {
-    const result = runCli(['GLOBAL_SECRET', '--app-id', appId, '--raw'], {
+  const [invalidResults, malformed, directory] = await Promise.all([
+    Promise.all(invalidContents.map(localContents => runCli(['GLOBAL_SECRET', '--app-id', appId, '--raw'], {
       localContents,
       global: { [appId]: { android: { GLOBAL_SECRET: 'global-secret' } } },
-    })
+    }))),
+    runCli(['GLOBAL_SECRET', '--app-id', appId, '--raw'], {
+      localContents: '{invalid-json',
+      global: { [appId]: { android: { GLOBAL_SECRET: 'global-secret' } } },
+    }),
+    runCli(['GLOBAL_SECRET', '--app-id', appId, '--raw'], {
+      localDirectory: true,
+      global: { [appId]: { android: { GLOBAL_SECRET: 'global-secret' } } },
+    }),
+  ])
+  for (let i = 0; i < invalidContents.length; i++) {
+    const localContents = invalidContents[i]
+    const result = invalidResults[i]
     assert.equal(result.status, 1, localContents)
     assert.equal(result.stdout, '', localContents)
     assert.match(result.stderr, /Invalid saved credentials structure/, localContents)
     assert.doesNotMatch(result.stderr, /global-secret/, localContents)
   }
 
-  const malformed = runCli(['GLOBAL_SECRET', '--app-id', appId, '--raw'], {
-    localContents: '{invalid-json',
-    global: { [appId]: { android: { GLOBAL_SECRET: 'global-secret' } } },
-  })
   assert.equal(malformed.status, 1)
   assert.match(malformed.stderr, /Cannot parse saved credentials file/)
   assert.doesNotMatch(malformed.stderr, /Invalid saved credentials structure/)
 
-  const directory = runCli(['GLOBAL_SECRET', '--app-id', appId, '--raw'], {
-    localDirectory: true,
-    global: { [appId]: { android: { GLOBAL_SECRET: 'global-secret' } } },
-  })
   assert.equal(directory.status, 1)
   assert.equal(directory.stdout, '')
   assert.match(directory.stderr, /Cannot read saved credentials file/)
   assert.doesNotMatch(directory.stderr, /global-secret/)
 })
 
-await test('file mode preserves Base64 literally with safe permissions and a CI warning', () => {
-  const result = runCli(['ANDROID_KEYSTORE_FILE', '--app-id', appId, '--file', 'keystore.txt'], {
+testCli('file mode preserves Base64 literally with safe permissions and a CI warning', async () => {
+  const result = await runCli(['ANDROID_KEYSTORE_FILE', '--app-id', appId, '--file', 'keystore.txt'], {
     local: { [appId]: { android: { ANDROID_KEYSTORE_FILE: 'c2VjcmV0' } } },
   })
   const destination = join(result.cwd, 'keystore.txt')
@@ -772,29 +811,34 @@ await test('file mode preserves Base64 literally with safe permissions and a CI 
   assert.match(result.stdout, /stored text/i)
 })
 
-await test('decode-base64 writes decoded bytes and rejects invalid input before creation', () => {
-  const decoded = runCli(['ANDROID_KEYSTORE_FILE', '--app-id', appId, '--file', 'keystore.bin', '--decode-base64'], {
-    local: { [appId]: { android: { ANDROID_KEYSTORE_FILE: 'c2VjcmV0' } } },
-  })
+testCli('decode-base64 writes decoded bytes and rejects invalid input before creation', async () => {
+  const [decoded, invalid] = await Promise.all([
+    runCli(['ANDROID_KEYSTORE_FILE', '--app-id', appId, '--file', 'keystore.bin', '--decode-base64'], {
+      local: { [appId]: { android: { ANDROID_KEYSTORE_FILE: 'c2VjcmV0' } } },
+    }),
+    runCli(['FUTURE_VALUE', '--app-id', appId, '--file', 'bad.bin', '--decode-base64'], {
+      local: { [appId]: { ios: { FUTURE_VALUE: 'not base64!' } } },
+    }),
+  ])
   assert.equal(decoded.status, 0)
   assert.equal(readFileSync(join(decoded.cwd, 'keystore.bin'), 'utf8'), 'secret')
   assert.match(decoded.stdout, /decoded bytes/i)
 
-  const invalid = runCli(['FUTURE_VALUE', '--app-id', appId, '--file', 'bad.bin', '--decode-base64'], {
-    local: { [appId]: { ios: { FUTURE_VALUE: 'not base64!' } } },
-  })
   assert.equal(invalid.status, 1)
   assert.equal(invalid.stdout, '')
   assert.notEqual(invalid.stderr, '')
   assert.equal(existsSync(join(invalid.cwd, 'bad.bin')), false)
 })
 
-await test('file mode refuses existing regular files and symlinks without changing them', () => {
-  for (const destination of ['existing.txt', 'link.txt']) {
-    const result = runCli(['P12_PASSWORD', '--app-id', appId, '--file', destination], {
-      local: { [appId]: { ios: { P12_PASSWORD: '' } } },
-      existingDestination: destination,
-    })
+testCli('file mode refuses existing regular files and symlinks without changing them', async () => {
+  const destinations = ['existing.txt', 'link.txt']
+  const results = await Promise.all(destinations.map(destination => runCli(['P12_PASSWORD', '--app-id', appId, '--file', destination], {
+    local: { [appId]: { ios: { P12_PASSWORD: '' } } },
+    existingDestination: destination,
+  })))
+  for (let i = 0; i < destinations.length; i++) {
+    const destination = destinations[i]
+    const result = results[i]
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /already exists/i)
@@ -805,8 +849,8 @@ await test('file mode refuses existing regular files and symlinks without changi
   }
 })
 
-await test('export help documents the raw stdout and failure contract', () => {
-  const result = runCli(['--help'])
+testCli('export help documents the raw stdout and failure contract', async () => {
+  const result = await runCli(['--help'])
   assert.equal(result.status, 0)
   assert.match(result.stdout, /--app-id/)
   assert.match(result.stdout, /exact stored value/i)
@@ -814,6 +858,8 @@ await test('export help documents the raw stdout and failure contract', () => {
   assert.match(result.stdout, /stderr/i)
   assert.match(result.stdout, /status 1/i)
 })
+
+await runCliTestQueue()
 
 for (const root of tempRoots)
   rmSync(root, { recursive: true, force: true })

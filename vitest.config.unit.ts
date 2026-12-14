@@ -48,11 +48,13 @@ const vueDomPlugins = [
 
 // Classify tests/*.unit.test.ts once at config load (~15ms) so new unit tests
 // automatically land in the fastest safe execution tier with zero manual lists:
-// - dom: tests using happy-dom, .vue SFCs, or frontend Vue/Pinia/Router modules
-// - node-isolated: pure Node tests using module mocks, global/env stubs, or Worker entrypoints
-// - node-fast: stateless pure Node tests safe to share worker module graphs (isolate: false)
+// - dom-isolated: Vue/DOM tests with module mocks or global/env mutations
+// - dom-fast: Vue/DOM tests without module mocks (isolate: false)
+// - node-isolated: pure Node tests using module mocks, chdir, or global/env mutations
+// - node-fast: pure Node tests safe to share worker module graphs (isolate: false)
 function classifyUnitTests() {
-  const dom: string[] = []
+  const domFast: string[] = []
+  const domIsolated: string[] = []
   const nodeIsolated: string[] = []
   const nodeFast: string[] = []
 
@@ -63,18 +65,22 @@ function classifyUnitTests() {
   for (const name of files) {
     const content = readFileSync(path.join(testsDir, name), 'utf8')
     const rel = `tests/${name}`
+    const needsModuleIsolation = (
+      /\b(?:vi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv)|process\.chdir|globalThis\.)/.test(content)
+      || /\bprocess\.env\.[A-Z0-9_]+\s*=|\bdelete\s+process\.env\./.test(content)
+      || content.includes('vite.config')
+    )
     if (
       content.includes('@vitest-environment')
       || content.includes('.vue')
       || /(?:from\s+|import\s*\(\s*)['"](?:~\/|\.\.\/src\/|vue|pinia|vue-router|vue-i18n|@vue)/.test(content)
     ) {
-      dom.push(rel)
+      if (needsModuleIsolation)
+        domIsolated.push(rel)
+      else
+        domFast.push(rel)
     }
-    else if (
-      /\b(?:vi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv|spyOn)|process\.chdir|globalThis\.|process\.env\.)/.test(content)
-      || content.includes('cloudflare_workers/')
-      || content.includes('vite.config')
-    ) {
+    else if (needsModuleIsolation) {
       nodeIsolated.push(rel)
     }
     else {
@@ -82,12 +88,12 @@ function classifyUnitTests() {
     }
   }
 
-  return { dom, nodeIsolated, nodeFast }
+  return { domFast, domIsolated, nodeIsolated, nodeFast }
 }
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, repoRoot, '')
-  const { dom, nodeIsolated, nodeFast } = classifyUnitTests()
+  const { domFast, domIsolated, nodeIsolated, nodeFast } = classifyUnitTests()
 
   return {
     test: {
@@ -139,8 +145,26 @@ export default defineConfig(({ mode }) => {
           plugins: vueDomPlugins,
           resolve: sharedResolve,
           test: {
-            name: 'unit-dom',
-            include: dom,
+            name: 'unit-dom-fast',
+            include: domFast,
+            environment: 'node',
+            setupFiles: ['./tests/happy-dom-storage.setup.ts'],
+            isolate: false,
+            testTimeout: 30_000,
+            hookTimeout: 30_000,
+            server: {
+              deps: {
+                inline: ['pinia', 'vue-i18n', 'vue-router', 'vue-sonner', '@vueuse/core', '@vueuse/shared', '@vue/devtools-api', 'agents', '@cloudflare/sandbox'],
+              },
+            },
+          },
+        },
+        {
+          plugins: vueDomPlugins,
+          resolve: sharedResolve,
+          test: {
+            name: 'unit-dom-isolated',
+            include: domIsolated,
             environment: 'node',
             setupFiles: ['./tests/happy-dom-storage.setup.ts'],
             isolate: true,
