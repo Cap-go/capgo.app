@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-14T15:20:02.238Z",
-  "gitHead": "9b2cb7b936610bd8e68ce3bd520dae491c1403e9",
+  "generatedAt": "2026-12-14T15:45:14.062Z",
+  "gitHead": "2824632a9ad5db4e6617dc836df6f1251efe80af",
   "note": "Committed CF plugin worker size budget (minified build, mode alpha). Update with: bun run check:plugin-worker-size -- --update-baseline",
-  "uploadBytes": 647413,
-  "gzipBytes": 207383
+  "uploadBytes": 650031,
+  "gzipBytes": 208170
 }
