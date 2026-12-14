@@ -1165,4 +1165,146 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
+
+  it('aborts organization provisioning if unmounted during initial refresh or permission lookup', async () => {
+    let resolveInitialRefresh!: () => void
+    mocks.fetchOrganizations.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolveInitialRefresh = resolve
+    }))
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+
+    app?.unmount()
+    app = null
+    resolveInitialRefresh()
+    await flush()
+    await flush()
+
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalledWith('organization', expect.anything())
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+
+    // Also verify unmount while checking permissions on an existing organization before org/app creation.
+    orgState.organizations = [{ gid: 'org-1', name: 'Acme' }]
+    let resolvePermCheck!: (allowed: boolean) => void
+    mocks.checkPermissions.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      resolvePermCheck = resolve
+    }))
+
+    const secondContainer = mountComponent()
+    secondContainer.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const secondRepoInput = secondContainer.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    secondRepoInput.value = 'Notes'
+    secondRepoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    secondContainer.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+
+    app?.unmount()
+    app = null
+    resolvePermCheck(false)
+    await flush()
+    await flush()
+
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalledWith('organization', expect.anything())
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+  })
+
+  it('aborts after unmount during recovery permission check and created-organization refresh', async () => {
+    // 1. Unmount while recovery findEligibleOrganization() is awaiting permissions.
+    mocks.getCapgoApiErrorCode.mockResolvedValueOnce('23505')
+    let orgPostCount = 0
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'organization' && opts?.method === 'POST') {
+        orgPostCount += 1
+        return { data: null, error: new Error('duplicate') }
+      }
+      return { data: { configured: false }, error: null }
+    })
+    let resolveRecoveryPerm!: (allowed: boolean) => void
+    mocks.fetchOrganizations
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        orgState.organizations = [{ gid: 'org-existing', name: 'Existing' }]
+      })
+    mocks.checkPermissions.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      resolveRecoveryPerm = resolve
+    }))
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+
+    expect(orgPostCount).toBe(1)
+    app?.unmount()
+    app = null
+    resolveRecoveryPerm(false)
+    await flush()
+    await flush()
+
+    expect(orgPostCount).toBe(1)
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+
+    // 2. Unmount while loadCreatedOrganization() is awaiting fetchOrganizations().
+    orgState.organizations = []
+    let resolveCreatedRefresh!: () => void
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'organization' && opts?.method === 'POST')
+        return { data: { id: 'org-created' }, error: null }
+      return { data: { configured: false }, error: null }
+    })
+    mocks.fetchOrganizations
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => new Promise<void>((resolve) => {
+        resolveCreatedRefresh = () => {
+          orgState.organizations = [{ gid: 'org-created', name: 'Created' }]
+          resolve()
+        }
+      }))
+
+    const secondContainer = mountComponent()
+    secondContainer.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const secondRepoInput = secondContainer.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    secondRepoInput.value = 'Notes'
+    secondRepoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    secondContainer.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+
+    app?.unmount()
+    app = null
+    resolveCreatedRefresh()
+    await flush()
+    await flush()
+
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
 })

@@ -495,6 +495,8 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
     return loadCreatedOrganization(pendingOrgId.value)
 
   const existingOrgId = await findEligibleOrganization()
+  if (unmounted)
+    return null
   if (!existingOrgId && vibeOrgId.value) {
     vibeOrgId.value = null
     retryMessage()
@@ -516,16 +518,18 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
     return null
   }
   let { data, error } = await requestCreateOrganization(name)
+  if (unmounted)
+    return null
   if ((error || !data?.id) && !hasEditedOrgName.value && await getCapgoApiErrorCode(error) === '23505') {
     // A conflict on the untouched default name can mean this user already created it
     // (for example after a lost POST response or in another tab). Reuse it before creating another;
     // if refresh or permission lookup fails, let the error surface so we never create a duplicate.
     await organizationStore.fetchOrganizations({ loadImages: false })
     if (unmounted)
-      throw new Error('Organization recovery cancelled')
+      return null
     const recoveredOrgId = await findEligibleOrganization()
     if (unmounted)
-      throw new Error('Organization recovery cancelled')
+      return null
     if (recoveredOrgId) {
       vibeOrgId.value = recoveredOrgId
       organizationStore.setCurrentOrganization(recoveredOrgId)
@@ -533,6 +537,8 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
     }
     const disambiguated = `${name.slice(0, 75).trim()} ${randomOrgSuffix()}`
     const retry = await requestCreateOrganization(disambiguated)
+    if (unmounted)
+      return null
     if (!retry.error && retry.data?.id) {
       hasEditedOrgName.value = true
       orgNameInput.value = disambiguated
@@ -626,14 +632,14 @@ async function setupWorkspaceAndApp() {
     if (!vibeAppId.value) {
       if (!pendingOrgId.value && !organizationStore.organizations.length) {
         await refreshOrganizations()
-        if (lookupFailed.value || vibeAppId.value)
+        if (unmounted || lookupFailed.value || vibeAppId.value)
           return
       }
       // Snapshot the previewed app ID before org creation so a disambiguated org suffix or retry cannot mutate it.
       if (!pendingAppSnapshot.value && derivedApp.value)
         pendingAppSnapshot.value = { derived: derivedApp.value, baseAppId: effectiveAppId.value }
       const ownerOrgId = await ensureOrganizationForMobileVibe()
-      if (!ownerOrgId)
+      if (unmounted || !ownerOrgId)
         return
       const created = await createAppForMobileVibe(ownerOrgId, pendingAppSnapshot.value ?? undefined)
       if (!created)
