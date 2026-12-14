@@ -89,6 +89,8 @@ const codeSyncStatus = ref<CodeSyncStatus | null>(null)
 const hasVisitedMcp = ref(false)
 let refreshingOrganizations = false
 let orgCheckGeneration = 0
+let codeSyncLoadGeneration = 0
+let pendingAppSnapshot: AppCreateSnapshot | null = null
 let unmounted = false
 
 async function findEligibleOrganization(): Promise<string | null> {
@@ -138,9 +140,10 @@ async function resolveReusableOrganization() {
 }
 
 async function loadCodeSyncStatus(appId: string) {
+  const gen = ++codeSyncLoadGeneration
   try {
     const { data, error } = await invokeCapgoApi<CodeSyncStatus>(`build/code-sync?app_id=${encodeURIComponent(appId)}`, { method: 'GET' })
-    if (unmounted || error || !data || vibeAppId.value !== appId)
+    if (unmounted || gen !== codeSyncLoadGeneration || error || !data || vibeAppId.value !== appId)
       return
     codeSyncStatus.value = data
     if (data.configured && data.repository) {
@@ -257,6 +260,10 @@ watch(
       void resolveReusableOrganization()
   },
 )
+
+watch([repoOrAppInput, customAppIdInput, editingAppId], () => {
+  pendingAppSnapshot = null
+})
 
 watch([screen, vibeStep], async () => {
   await nextTick()
@@ -504,18 +511,14 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
   let { data, error } = await requestCreateOrganization(name)
   if ((error || !data?.id) && !hasEditedOrgName.value && await getCapgoApiErrorCode(error) === '23505') {
     // A conflict on the untouched default name can mean this user already created it
-    // (for example after a lost POST response or in another tab). Reuse it before creating another.
-    try {
-      await organizationStore.fetchOrganizations({ loadImages: false })
-      const recoveredOrgId = await findEligibleOrganization()
-      if (recoveredOrgId) {
-        vibeOrgId.value = recoveredOrgId
-        organizationStore.setCurrentOrganization(recoveredOrgId)
-        return recoveredOrgId
-      }
-    }
-    catch {
-      // Fall through to disambiguated create if refresh fails.
+    // (for example after a lost POST response or in another tab). Reuse it before creating another;
+    // if refresh or permission lookup fails, let the error surface so we never create a duplicate.
+    await organizationStore.fetchOrganizations({ loadImages: false })
+    const recoveredOrgId = await findEligibleOrganization()
+    if (recoveredOrgId) {
+      vibeOrgId.value = recoveredOrgId
+      organizationStore.setCurrentOrganization(recoveredOrgId)
+      return recoveredOrgId
     }
     const disambiguated = `${name.slice(0, 75).trim()} ${randomOrgSuffix()}`
     const retry = await requestCreateOrganization(disambiguated)
@@ -615,16 +618,16 @@ async function setupWorkspaceAndApp() {
         if (lookupFailed.value || vibeAppId.value)
           return
       }
-      // Snapshot the previewed app ID before org creation so a disambiguated org suffix cannot mutate it.
-      const appSnapshot = derivedApp.value
-        ? { derived: derivedApp.value, baseAppId: effectiveAppId.value }
-        : undefined
+      // Snapshot the previewed app ID before org creation so a disambiguated org suffix or retry cannot mutate it.
+      if (!pendingAppSnapshot && derivedApp.value)
+        pendingAppSnapshot = { derived: derivedApp.value, baseAppId: effectiveAppId.value }
       const ownerOrgId = await ensureOrganizationForMobileVibe()
       if (!ownerOrgId)
         return
-      const created = await createAppForMobileVibe(ownerOrgId, appSnapshot)
+      const created = await createAppForMobileVibe(ownerOrgId, pendingAppSnapshot ?? undefined)
       if (!created)
         return
+      pendingAppSnapshot = null
 
       vibeOrgId.value = ownerOrgId
       vibeAppId.value = created.appId
@@ -671,6 +674,7 @@ async function setupWorkspaceAndApp() {
 }
 
 function onCodeSyncLoaded(loaded: CodeSyncStatus | null) {
+  codeSyncLoadGeneration++
   codeSyncStatus.value = loaded
   if (loaded?.configured && loaded.repository)
     vibeRepository.value = loaded.repository
@@ -681,6 +685,7 @@ function onCodeSyncLoaded(loaded: CodeSyncStatus | null) {
 }
 
 function onCodeSyncSaved(saved: CodeSyncStatus) {
+  codeSyncLoadGeneration++
   codeSyncStatus.value = saved
   if (saved.repository) {
     vibeRepository.value = saved.repository
@@ -698,6 +703,7 @@ function onCodeSyncSaved(saved: CodeSyncStatus) {
 }
 
 function onCodeSyncRemoved() {
+  codeSyncLoadGeneration++
   codeSyncStatus.value = null
 }
 
@@ -912,8 +918,8 @@ async function openCreatedApp() {
               </div>
             </div>
 
-            <div v-else-if="showOrgNameInput" class="grid gap-1.5">
-              <label for="onboarding-mobile-vibe-org-input" class="text-sm font-medium text-slate-900 dark:text-slate-100">
+            <div v-else-if="showOrgNameInput" class="grid gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+              <label for="onboarding-mobile-vibe-org-input">
                 {{ t('onboarding-mobile-vibe-org-label') }}
               </label>
               <input

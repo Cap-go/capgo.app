@@ -967,6 +967,32 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
   })
 
+  it('does not create a suffixed duplicate org when refresh fails after a 23505 conflict', async () => {
+    mocks.getCapgoApiErrorCode.mockResolvedValueOnce('23505')
+    mocks.invokeCapgoApi.mockResolvedValue({ data: null, error: new Error('duplicate') })
+    mocks.fetchOrganizations
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('offline'))
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    const orgPosts = mocks.invokeCapgoApi.mock.calls.filter(([path, opts]) => path === 'organization' && opts?.method === 'POST')
+    expect(orgPosts).toHaveLength(1)
+    expect(mocks.toastError).toHaveBeenCalledWith('something-went-wrong-try-again-later')
+  })
+
   it('keeps the workspace input mounted while typing past 3 characters from a short saved org_name', async () => {
     mainState.user.onboarding = { org_name: 'Ab' }
     const container = mountComponent()
