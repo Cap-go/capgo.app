@@ -24,20 +24,21 @@ function regionStateDoBinding(worker: string) {
 }
 
 /** One production Worker per region, placed next to that region's users and database replica. */
-function prodRegion(region: string, placement: string) {
+function prodRegion(region: string, placement: string, options?: { withRegionStateDo?: boolean }) {
   const name = `capgo_plugin-${region}-prod`
+  const withRegionStateDo = options?.withRegionStateDo ?? true
   return {
     ...base,
     name,
     observability: { enabled: true, headSamplingRate: 0.001, issues: { enabled: true } },
     placement: { region: placement },
     domains: [`plugin.${region}.capgo.app`],
-    exports: regionStateDoExports,
+    ...(withRegionStateDo ? { exports: regionStateDoExports } : {}),
     env: {
       ...datasets(PLUGIN_DATASETS),
       ...pluginStores('prod'),
       ...storeAppsDatabase,
-      ...regionStateDoBinding(name),
+      ...(withRegionStateDo ? regionStateDoBinding(name) : {}),
       ENV_NAME: bindings.text(name),
       FILES_BANDWIDTH_ZONE_TAGS: bindings.text(FILES_BANDWIDTH_ZONE_TAGS),
       PLUGIN_FILE_DOWNLOAD_BASE_URL: bindings.text('https://plugin.eu.capgo.app/files/read/attachments/'),
@@ -46,7 +47,10 @@ function prodRegion(region: string, placement: string) {
   } satisfies WorkerConfig
 }
 
-const prodEu = prodRegion('eu', EU_PLACEMENT.region)
+// prod_eu deploys via Workers Versions (scripts/deploy-plugin-eu.ts, which does not support
+// Durable Object class migrations) and already runs co-located in gcp:europe-west8 next to
+// WEUR R2/KV, so PluginStateRegion is bound only on the 8 non-EU prod workers deployed via `cf deploy`.
+const prodEu = prodRegion('eu', EU_PLACEMENT.region, { withRegionStateDo: false })
 
 export const modes = {
   // UPDATES_EDGE_CACHE (edge cache of /updates, /stats and /channel_self:

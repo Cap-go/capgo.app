@@ -1,8 +1,11 @@
+import { resolveAndParseConfig } from '@cloudflare/config'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import pluginWorkerConfig from '../cloudflare_workers/plugin/cloudflare.config.ts'
 import pluginWorker, { PluginStateRegion } from '../cloudflare_workers/plugin/index.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 import {
   resetPluginStateMemory,
   startPluginStateRequest,
@@ -890,6 +893,40 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     finally {
       vi.unstubAllEnvs()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('binds PluginStateRegion on non-EU prod regions, preprod, alpha, and local while omitting prod_eu and selfhost', async () => {
+    const doEnabledModes = ['prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'alpha', 'local'] as const
+    const doOmittedModes = ['prod_eu', 'selfhost'] as const
+
+    for (const mode of doEnabledModes) {
+      const cfg = await readWorkerConfig('plugin', mode)
+      const bindings = cfg.durable_objects?.bindings ?? []
+      expect(bindings, `${mode} should bind PLUGIN_STATE_REGION_DO`).toContainEqual(
+        expect.objectContaining({ name: 'PLUGIN_STATE_REGION_DO', class_name: 'PluginStateRegion' }),
+      )
+      const parsed = await resolveAndParseConfig(pluginWorkerConfig, { mode, isPreview: false })
+      expect(parsed.success, `${mode} should resolve cleanly`).toBe(true)
+      if (!parsed.success)
+        throw parsed.error
+      const workerExports = (parsed.data as { worker: { exports?: Record<string, unknown> } }).worker.exports
+      expect(workerExports?.PluginStateRegion, `${mode} should export PluginStateRegion`).toEqual({
+        type: 'durable-object',
+        storage: 'sqlite',
+      })
+    }
+
+    for (const mode of doOmittedModes) {
+      const cfg = await readWorkerConfig('plugin', mode)
+      const bindings = cfg.durable_objects?.bindings ?? []
+      expect(bindings.some(b => b.name === 'PLUGIN_STATE_REGION_DO'), `${mode} must not bind PLUGIN_STATE_REGION_DO`).toBe(false)
+      const parsed = await resolveAndParseConfig(pluginWorkerConfig, { mode, isPreview: false })
+      expect(parsed.success, `${mode} should resolve cleanly`).toBe(true)
+      if (!parsed.success)
+        throw parsed.error
+      const workerExports = (parsed.data as { worker: { exports?: Record<string, unknown> } }).worker.exports
+      expect(workerExports?.PluginStateRegion, `${mode} must not export PluginStateRegion`).toBeUndefined()
     }
   })
 })
