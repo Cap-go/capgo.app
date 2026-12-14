@@ -2408,6 +2408,16 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     }
   })
 
+  function makeIncompressiblePayload(length: number, seedStart: number) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    let seed = seedStart >>> 0
+    const chars = Array.from({ length }, () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return alphabet[seed >>> 26]!
+    })
+    return chars.join('')
+  }
+
   it('falls back oversized pending push groups to app_ids when inflight room does not open before assembly deadline', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
@@ -2416,16 +2426,6 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       vi.stubEnv('PLUGIN_STATE_KV', 'on')
       vi.spyOn(console, 'log').mockImplementation(() => undefined)
       const { env: euEnv, publish } = providers()
-
-      const makeIncompressible = (length: number, seedStart: number) => {
-        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-        let seed = seedStart >>> 0
-        const chars = Array.from({ length }, () => {
-          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-          return alphabet[seed >>> 26]!
-        })
-        return chars.join('')
-      }
 
       const appIds = ['com.example.cap1', 'com.example.cap2', 'com.example.cap3']
       for (const [idx, appId] of appIds.entries()) {
@@ -2441,7 +2441,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
           version_id: versionId,
           app_id: appId,
           deleted: false,
-          entries: [{ file_name: 'bundle.js', file_hash: makeIncompressible(5_000_000, (idx + 1) * 97_531), s3_path: 'bundle.js' }],
+          entries: [{ file_name: 'bundle.js', file_hash: makeIncompressiblePayload(5_000_000, (idx + 1) * 97_531), s3_path: 'bundle.js' }],
           sizes: [],
         })
       }
@@ -2510,6 +2510,123 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       expect(pushAppsSeen).not.toContain('com.example.cap3')
       expect(pullAppsSeen).toContain('com.example.cap3')
       expect(results.every(r => r.status === 200)).toBe(true)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reserves shared push byte capacity atomically across overlapping runs waiting on the same release', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      const { env: euEnv, publish } = providers()
+
+      const appIds = ['com.example.atomic1', 'com.example.atomic2', 'com.example.atomic3', 'com.example.atomic4']
+      for (const [idx, appId] of appIds.entries()) {
+        const versionId = 950 + idx
+        await publish(await pluginStateAppKey(appId), '1', {
+          ...appDoc([channelRow(1, { id: versionId, name: '1.0.0' })], [versionId]),
+          app_id: appId,
+        })
+        await publish(await pluginStateVersionKey(appId, '1.0.0'), '1', { id: versionId, owner_org: OWNER, deleted: false })
+        await publish(pluginStateManifestKey(versionId), '1', {
+          f: 1,
+          built_at: 1,
+          version_id: versionId,
+          app_id: appId,
+          deleted: false,
+          entries: [{ file_name: 'bundle.js', file_hash: makeIncompressiblePayload(5_000_000, (idx + 1) * 51_423), s3_path: 'bundle.js' }],
+          sizes: [],
+        })
+      }
+
+      const inflightCapBytes = MAX_PUSH_PREWARM_COMPRESSED_BYTES * 2
+      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+      const heldByApp = new Map<string, () => void>()
+      let releaseAll = false
+      const pushAppsSeen: string[] = []
+      const pullAppsSeen: string[] = []
+      const activePushBytesByApp = new Map<string, number>()
+      let currentPushInflight = 0
+      let maxPushInflight = 0
+
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        const origin = new URL(String(url)).origin
+        const req = new Request(String(url), init)
+        const decoded = await readPrewarmRequestBody(req) as { push?: PushedPluginStateApp[], app_ids?: string[] }
+        if (Array.isArray(decoded.push)) {
+          const apps = decoded.push.map(app => app.app_id)
+          pushAppsSeen.push(...apps)
+          const compressedBytes = (init?.body as Uint8Array | undefined)?.byteLength ?? 0
+          const key = apps.length === 1 ? apps[0]! : ''
+          if (key && !activePushBytesByApp.has(key)) {
+            activePushBytesByApp.set(key, compressedBytes)
+            currentPushInflight += compressedBytes
+            maxPushInflight = Math.max(maxPushInflight, currentPushInflight)
+          }
+          if (origin === stalledOrigin) {
+            if (!releaseAll)
+              await new Promise<void>(resolve => heldByApp.set(key, resolve))
+            if (key && activePushBytesByApp.has(key)) {
+              currentPushInflight -= activePushBytesByApp.get(key)!
+              activePushBytesByApp.delete(key)
+            }
+          }
+          return Response.json({ results: apps.map(app_id => ({ app_id, revision: '1', cached: 3 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
+        }
+        const ids = decoded.app_ids ?? []
+        pullAppsSeen.push(...ids)
+        return Response.json({ results: ids.map(app_id => ({ app_id, revision: '1', cached: 3 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
+      }))
+
+      const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+      const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-atomic', set: () => {}, executionCtx: undefined } as any
+
+      // Run 1 occupies ~7.5 MiB with atomic1 + atomic2 (both blocked at stalledOrigin).
+      const run1 = prewarmPluginStateRegions(apiContext, ['com.example.atomic1', 'com.example.atomic2'])
+      await vi.waitFor(() => {
+        expect(heldByApp.has('com.example.atomic1')).toBe(true)
+        expect(pushAppsSeen).toContain('com.example.atomic2')
+      }, { timeout: 5_000, interval: 10 })
+
+      // Overlapping Runs 2 and 3 both wait for shared byte capacity on the same request.
+      const run2 = prewarmPluginStateRegions(apiContext, ['com.example.atomic3'])
+      const run3 = prewarmPluginStateRegions(apiContext, ['com.example.atomic4'])
+      await vi.waitFor(() => {
+        const roomWaits = setTimeoutSpy.mock.calls.filter(([, ms]) => typeof ms === 'number' && ms > 0 && ms <= 4_000)
+        expect(roomWaits.length).toBeGreaterThanOrEqual(2)
+      }, { timeout: 5_000, interval: 10 })
+
+      // Releasing only atomic1 frees ~3.75 MiB and wakes both waiters: only one may reserve push room.
+      heldByApp.get('com.example.atomic1')!()
+      heldByApp.delete('com.example.atomic1')
+      await vi.waitFor(() => {
+        const admittedLater = ['com.example.atomic3', 'com.example.atomic4'].filter(id => pushAppsSeen.includes(id))
+        expect(admittedLater).toHaveLength(1)
+      }, { timeout: 5_000, interval: 10 })
+
+      // The remaining waiter stays queued until its assembly deadline and falls back to { app_ids }.
+      await vi.advanceTimersByTimeAsync(4_100)
+      await vi.waitFor(() => {
+        const fallenBack = ['com.example.atomic3', 'com.example.atomic4'].filter(id => pullAppsSeen.includes(id))
+        expect(fallenBack).toHaveLength(1)
+      }, { timeout: 2_000, interval: 10 })
+
+      releaseAll = true
+      for (const release of heldByApp.values())
+        release()
+      heldByApp.clear()
+
+      const allResults = (await Promise.all([run1, run2, run3])).flat()
+      expect(maxPushInflight).toBeLessThanOrEqual(inflightCapBytes)
+      expect(['com.example.atomic3', 'com.example.atomic4'].filter(id => pushAppsSeen.includes(id))).toHaveLength(1)
+      expect(['com.example.atomic3', 'com.example.atomic4'].filter(id => pullAppsSeen.includes(id))).toHaveLength(1)
+      expect(allResults.every(r => r.status === 200)).toBe(true)
     }
     finally {
       vi.useRealTimers()

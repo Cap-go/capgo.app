@@ -548,7 +548,7 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   let currentGroup: SerializedPushApp[] = []
   let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
 
-  const waitForInflightRoom = async (batchBytes: number, deadlineMs: number): Promise<boolean> => {
+  const reserveInflightBytes = async (batchBytes: number, deadlineMs: number): Promise<boolean> => {
     while (inflight.bytes > 0 && inflight.bytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
       const remaining = deadlineMs - Date.now()
       if (remaining <= 0)
@@ -567,6 +567,9 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
         inflight.releaseWaiters.push(wake)
       })
     }
+    // Check and reserve synchronously with no intervening await so waking multiple
+    // waiters on the same release cannot over-admit past PUSH_MAX_INFLIGHT_BYTES.
+    inflight.bytes += batchBytes
     return true
   }
 
@@ -575,23 +578,32 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
       ? utf8Encoder.encode(batch.body).byteLength
       : batch.body.byteLength
     const waitDeadline = Math.min(assemblyEndsAt, lastStart)
-    const hasRoom = await waitForInflightRoom(batchBytes, waitDeadline)
-    if (!hasRoom && inflight.bytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
+    if (!await reserveInflightBytes(batchBytes, waitDeadline)) {
       fallbackAppIds.push(...batch.appIds)
       return
     }
-    inflight.bytes += batchBytes
-    const sendPromise = delayPending
-      ? (async () => {
-          await awaitDelayOnce()
-          return sendToTargets(batch)
-        })()
-      : sendToTargets(batch)
-    pendingSends.push(sendPromise.finally(() => {
+    let released = false
+    const release = () => {
+      if (released)
+        return
+      released = true
       inflight.bytes = Math.max(0, inflight.bytes - batchBytes)
       for (const wake of inflight.releaseWaiters.splice(0))
         wake()
-    }))
+    }
+    try {
+      const sendPromise = delayPending
+        ? (async () => {
+            await awaitDelayOnce()
+            return sendToTargets(batch)
+          })()
+        : sendToTargets(batch)
+      pendingSends.push(sendPromise.finally(release))
+    }
+    catch (error) {
+      release()
+      throw error
+    }
   }
 
   const flushPushGroup = async () => {
