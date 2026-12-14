@@ -130,7 +130,24 @@ export async function markHostedMcpConnected(
           nullif(onboarding ->> 'mobile_path_org_id', '') AS mobile_org_id
         FROM public.users
         WHERE id = $1::uuid
-        FOR UPDATE
+          AND (
+            (
+              onboarding ->> 'setup_mode' = 'ai'
+              AND (
+                onboarding -> 'ai_agent_connected_at' IS NULL
+                OR onboarding -> 'ai_mcp_connected_at' IS NULL
+              )
+            )
+            OR (
+              onboarding ->> 'mobile_path' = 'vibe_coded'
+              AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL
+              AND (
+                nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL
+                OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')
+              )
+            )
+          )
+        FOR NO KEY UPDATE
       )
       UPDATE public.users AS u
       SET onboarding = u.onboarding
