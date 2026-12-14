@@ -11,7 +11,7 @@ import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { shouldShowMobileOnboardingPath } from '~/utils/mobileOnboarding'
 import { clearOnboardingAppDraft } from '~/utils/onboardingAppDraft'
-import { isPhoneOnboarding } from '~/utils/onboardingProfile'
+import { isCurrentBrowserPhone } from '~/utils/onboardingProfile'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
 
 const router = useRouter()
@@ -35,17 +35,12 @@ const setupScreen = ref(initialOnboardingSetupScreen({
 // First-time users on a phone pick between finishing on a computer and the phone-only path.
 // Users who already started the phone AI-builder path resume it across tab reloads, while
 // users who opted to continue with the standard flow on their phone stay out of the chooser.
-const minScreenSide = Math.min(window.screen?.width ?? 0, window.screen?.height ?? 0)
 const showMobilePath = ref(shouldShowMobileOnboardingPath({
   onboarding: main.user?.onboarding,
   explicitResume,
   isNewOrganization,
   setupScreen: setupScreen.value,
-  isPhone: isPhoneOnboarding(
-    navigator.userAgent,
-    window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches,
-    minScreenSide > 0 ? { minScreenSide } : undefined,
-  ),
+  isPhone: isCurrentBrowserPhone(),
 }))
 
 async function logoutFromOnboarding() {
