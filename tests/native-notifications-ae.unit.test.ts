@@ -281,7 +281,7 @@ describe('native notification AE registry', () => {
     })).rejects.toThrow('Notification registry is not configured')
   })
 
-  it.concurrent('returns 503 when registry write fails for valid registration input', async () => {
+  it('returns 503 when registry write fails for valid registration input', async () => {
     const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
     const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
     process.env.NOTIFICATIONS_HMAC_SECRET = 'registry-hmac-secret'
@@ -319,7 +319,7 @@ describe('native notification AE registry', () => {
     }
   })
 
-  it.concurrent('keeps 400 for oversize app id on registration', async () => {
+  it('keeps 400 for oversize app id on registration', async () => {
     const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
     const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
     process.env.NOTIFICATIONS_HMAC_SECRET = 'oversize-hmac-secret'
@@ -355,7 +355,7 @@ describe('native notification AE registry', () => {
     }
   })
 
-  it.concurrent('returns 503 when identity-switch tombstone write fails', () => {
+  it('returns 503 when identity-switch tombstone write fails', () => {
     const registryWrites: string[] = []
     const context = {
       env: {
@@ -386,7 +386,7 @@ describe('native notification AE registry', () => {
     expect(registryWrites).toEqual(['tombstone'])
   })
 
-  it.concurrent('returns 503 when notification event write fails', async () => {
+  it('returns 503 when notification event write fails', async () => {
     const context = {
       env: {
         NOTIFICATION_EVENTS: {
