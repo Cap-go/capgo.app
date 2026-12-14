@@ -68,6 +68,19 @@ function readSuiteTasks(): { setup: PoolTask[], pool: PoolTask[] } {
   const setup: PoolTask[] = []
   const rawPool: PoolTask[] = []
 
+  const parseDirectCommand = (scriptBody: string): { command: string, args: string[] } | null => {
+    // Skip shell syntax (env vars, redirects, quotes, subshells, pipes, chains) and delegate to `bun run`.
+    if (/[|&;<>()$`"'\\=]/.test(scriptBody))
+      return null
+    const tokens = scriptBody.trim().split(/\s+/).filter(Boolean)
+    if (tokens.length < 2)
+      return null
+    const [cmd, ...args] = tokens
+    if (cmd !== 'bun' && cmd !== 'node' && cmd !== 'bash')
+      return null
+    return { command: cmd, args }
+  }
+
   const pushTask = (name: string) => {
     if (SETUP_STEPS.has(name)) {
       setup.push({ name, command: 'bun', args: ['run', name] })
@@ -76,15 +89,21 @@ function readSuiteTasks(): { setup: PoolTask[], pool: PoolTask[] } {
     const scriptBody = pkg.scripts?.[name] ?? ''
     if (EXPANDABLE_CHAIN_STEPS.has(name) && scriptBody.includes('&&')) {
       const parts = scriptBody.split('&&').map(part => part.trim()).filter(Boolean)
-      for (let i = 0; i < parts.length; i++) {
-        const tokens = parts[i].split(/\s+/)
-        const [cmd, ...args] = tokens
-        const label = args[args.length - 1]?.split('/').pop()?.replace(/\.(?:m?js|ts)$/, '') || `${i + 1}`
-        rawPool.push({ name: `${name}[${label}]`, command: cmd, args })
+      const parsedParts = parts.map(part => parseDirectCommand(part))
+      if (parsedParts.every((part): part is { command: string, args: string[] } => part !== null)) {
+        for (let i = 0; i < parsedParts.length; i++) {
+          const direct = parsedParts[i]
+          const label = direct.args[direct.args.length - 1]?.split('/').pop()?.replace(/\.(?:m?js|ts)$/, '') || `${i + 1}`
+          rawPool.push({ name: `${name}[${label}]`, command: direct.command, args: direct.args })
+        }
+        return
       }
-      return
     }
-    rawPool.push({ name, command: 'bun', args: ['run', name] })
+    const direct = parseDirectCommand(scriptBody)
+    if (direct)
+      rawPool.push({ name, command: direct.command, args: direct.args })
+    else
+      rawPool.push({ name, command: 'bun', args: ['run', name] })
   }
 
   for (const part of suite.split('&&')) {

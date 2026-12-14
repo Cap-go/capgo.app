@@ -447,12 +447,8 @@ jobs:
           - name: Install dependencies
             run: bun install
       - parallel:
-          - name: Lint frontend (oxlint)
-            run: bun run lint:ox
-          - name: Lint frontend (eslint)
-            run: bunx eslint "src/**/*.vue"
-          - name: Lint frontend (stylelint)
-            run: bun run lint:css
+          - name: Lint frontend
+            run: bun lint
           - name: Lint backend
             run: bun lint:backend
           - name: Typecheck CLI

@@ -190,7 +190,7 @@ jobs:
           load: true
           tags: capgo-proxy:test
           cache-from: type=gha,scope=selfhost-capgo-proxy-amd64
-          cache-to: type=gha,mode=max,scope=selfhost-capgo-proxy-amd64
+          cache-to: type=gha,mode=min,scope=selfhost-capgo-proxy-amd64
       - name: Start the stub Workers and the proxy
         run: |
           docker network create proxy-test
@@ -248,4 +248,4 @@ jobs:
           file: selfhost/${{ matrix.image }}/Dockerfile
           platforms: linux/${{ matrix.arch }}
           cache-from: type=gha,scope=selfhost-${{ matrix.image }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=selfhost-${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=${{ matrix.image == 'capgo-proxy' && 'min' || 'max' }},scope=selfhost-${{ matrix.image }}-${{ matrix.arch }}
