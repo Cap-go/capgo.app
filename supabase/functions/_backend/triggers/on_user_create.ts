@@ -6,7 +6,7 @@ import { Hono } from 'hono/tiny'
 import { syncNewUserABTests } from '../utils/ab_tests.ts'
 import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../utils/bento.ts'
 import { normalizeBentoEmail, prepareNewUserProvisioning, syncBentoFirstOrgOnUserCreate } from '../utils/bento_first_org.ts'
-import { directOfferTrialTagsToRemove } from '../utils/billing_bento_tags.ts'
+import { directOfferTrialTagsToRemove, hasProvisionedCardTrial } from '../utils/billing_bento_tags.ts'
 import { DIRECT_OFFER_BENTO_TAG, isDirectOfferMetadata } from '../utils/direct_offer.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { BRES, middlewareAPISecret, quickError, triggerValidator } from '../utils/hono.ts'
@@ -28,11 +28,11 @@ async function getAuthUser(c: Context, userId: string) {
   return data.user
 }
 
-async function getTrialPlanNames(c: Context) {
+async function staleTrialTags(c: Context, userId: string) {
   const pg = await getPgClient(c)
   try {
     const { rows } = await pg.query<ReyloRows['getTrialPlanNames']>('SELECT name FROM public.plans')
-    return rows.map(plan => plan.name)
+    return await hasProvisionedCardTrial(pg, userId) ? [] : directOfferTrialTagsToRemove(rows.map(plan => plan.name))
   }
   finally {
     closeClient(c, pg)
@@ -65,7 +65,7 @@ app.post('/', middlewareAPISecret, triggerValidator('users', 'INSERT'), async (c
     const tagged = await syncBentoSubscriberTags(c, {
       email: normalizeBentoEmail(record.email),
       segments: [DIRECT_OFFER_BENTO_TAG],
-      deleteSegments: directOfferTrialTagsToRemove(await getTrialPlanNames(c)),
+      deleteSegments: await staleTrialTags(c, record.id),
     })
     if (tagged === false)
       quickError(500, 'bento_direct_offer_tag_failed', 'Bento direct offer tag delivery failed')

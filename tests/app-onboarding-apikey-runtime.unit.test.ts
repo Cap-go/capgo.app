@@ -29,6 +29,8 @@ const runtimeMocks = vi.hoisted(() => {
 
   return {
     app,
+    permission: vi.fn(async (_permission: string, _scope: unknown): Promise<string> => 'allowed'),
+    conflictLookup: vi.fn(),
     checkAgentKeyAvailability: vi.fn(async (): Promise<'available' | 'denied' | 'error'> => 'available'),
     createApp: vi.fn(async () => ({
       ok: true as const,
@@ -142,6 +144,9 @@ function chinaConsoleWebHost() {
   return typeof window !== 'undefined' && window.location.hostname.endsWith('.capgo.com.cn')
 }
 
+vi.mock('~/services/permissions', () => ({
+  checkPermissionsWithStatus: runtimeMocks.permission,
+}))
 vi.mock('~/services/console', () => ({
   getLocalConfig: () => ({
     apiHost: chinaConsoleWebHost() ? 'https://api.capgo.com.cn' : 'https://api.capgo.app',
@@ -171,7 +176,7 @@ vi.mock('~/services/console', () => ({
           return runtimeMocks.appsQuery(state)
         return Promise.resolve({ data: [], error: null })
       },
-      maybeSingle: async () => ({ data: runtimeMocks.app, error: null }),
+      maybeSingle: async () => runtimeMocks.conflictLookup() ?? { data: runtimeMocks.app, error: null },
       order: (_col: string, opts?: { ascending?: boolean }) => {
         state.ascending = opts?.ascending ?? true
         return query
@@ -200,7 +205,7 @@ vi.mock('~/stores/main', () => ({ useMainStore: () => runtimeMocks.main }))
 vi.mock('~/stores/organization', () => {
   const store = reactive(runtimeMocks.organizationStore)
   runtimeMocks.organizationStore = store
-  return { useOrganizationStore: () => store }
+  return { useOrganizationStore: () => store, isPendingOrganizationInvite: () => false }
 })
 vi.mock('~/utils/onboardingAppCreateHelpers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/utils/onboardingAppCreateHelpers')>()
@@ -302,6 +307,9 @@ async function reachIconStep(container: Element) {
 }
 
 beforeEach(() => {
+  runtimeMocks.conflictLookup.mockReset()
+  runtimeMocks.permission.mockReset()
+  runtimeMocks.organizationStore.organizations = []
   runtimeMocks.toast.error.mockClear()
   runtimeMocks.toast.info.mockClear()
   runtimeMocks.toast.success.mockClear()
@@ -551,10 +559,163 @@ describe('app onboarding API key runtime loading', () => {
       expect(element<HTMLInputElement>(container, '#app-onboarding-app-id').value).toBe('com.acme.taken')
       expect(container.querySelector('output[for="app-onboarding-app-id"]')?.textContent).toContain('app-onboarding-appid-taken-pick-another')
       expect(container.textContent).toContain('com.acme.taken.app')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-access'))
+      expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
     }
     finally {
       clearOnboardingAppDraft(runtimeMocks.main.auth.id)
     }
+  })
+
+  async function submitTakenId() {
+    runtimeMocks.createApp.mockResolvedValueOnce({
+      ok: false,
+      reason: 'conflict',
+      originalAppId: runtimeMocks.app.app_id,
+      suggestions: ['com.example.alternate'],
+    } as any)
+    const { container } = await mountFlow()
+    await vi.waitFor(() => expect(container.querySelector('#app-onboarding-app-id')).not.toBeNull())
+    const input = element<HTMLInputElement>(container, '#app-onboarding-app-id')
+    input.value = runtimeMocks.app.app_id
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await reachIconStep(container)
+    await click(container, '[data-test="app-onboarding-continue"]')
+    await vi.waitFor(() => expect(container.textContent).toContain('com.example.alternate'))
+    return container
+  }
+
+  it('opens an accessible app in the same organization without suggesting a transfer', async () => {
+    runtimeMocks.organizationStore.organizations = [runtimeMocks.organizationStore.currentOrganization]
+    const container = await submitTakenId()
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-owner'))
+    expect(runtimeMocks.permission).toHaveBeenCalledTimes(1)
+    expect(runtimeMocks.permission).toHaveBeenCalledWith('app.read', { appId: runtimeMocks.app.app_id })
+    expect(container.textContent).not.toContain('app-id-conflict-transfer')
+    await click(container, '[data-test="open-existing-app"]')
+    expect(runtimeMocks.router.push).toHaveBeenCalledWith(`/app/${runtimeMocks.app.app_id}`)
+    expect(runtimeMocks.createApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows both transfer blockers for a readable app and clears them on edit', async () => {
+    runtimeMocks.organizationStore.organizations = [{ gid: 'source', name: 'Source team' }]
+    runtimeMocks.conflictLookup.mockResolvedValue({
+      data: { ...runtimeMocks.app, owner_org: 'source', transfer_history: [{ transferred_at: new Date().toISOString() }] },
+      error: null,
+    })
+    runtimeMocks.permission.mockResolvedValueOnce('allowed').mockResolvedValueOnce('allowed').mockResolvedValueOnce('denied')
+    const container = await submitTakenId()
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-permission'))
+    expect(runtimeMocks.permission).toHaveBeenCalledWith('app.transfer', { orgId: runtimeMocks.organizationStore.currentOrganization.gid })
+    expect(runtimeMocks.permission).toHaveBeenCalledWith('app.transfer', { appId: runtimeMocks.app.app_id })
+    expect(container.textContent).toContain('app-id-conflict-cooldown')
+    const input = element<HTMLInputElement>(container, '#app-onboarding-app-id')
+    input.value = 'com.example.changed'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(container.textContent).not.toContain('app-id-conflict-owner')
+    expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
+  })
+
+  it.each(['denied', 'error'])('keeps ownership private if app.read is %s', async (result) => {
+    runtimeMocks.organizationStore.organizations = [runtimeMocks.organizationStore.currentOrganization]
+    runtimeMocks.permission.mockResolvedValueOnce(result)
+    const container = await submitTakenId()
+    await vi.waitFor(() => expect(runtimeMocks.permission).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(container.textContent).toContain(result === 'denied' ? 'app-id-conflict-access' : 'app-id-conflict-lookup-error'))
+    expect(container.textContent).not.toContain('app-id-conflict-owner')
+    expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
+  })
+
+  it('waits for the lookup and retries a failure without resubmitting the app', async () => {
+    runtimeMocks.organizationStore.organizations = [runtimeMocks.organizationStore.currentOrganization]
+    let finish!: () => void
+    runtimeMocks.conflictLookup.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ data: null, error: new Error('Temporary error') })
+    }))
+    const container = await submitTakenId()
+    expect(container.textContent).not.toContain('app-id-conflict-access')
+    expect(container.textContent).not.toContain('app-id-conflict-lookup-error')
+    finish()
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-lookup-error'))
+    expect(container.textContent).not.toContain('app-id-conflict-access')
+    let succeed!: () => void
+    runtimeMocks.conflictLookup.mockReturnValueOnce(new Promise((resolve) => {
+      succeed = () => resolve({ data: runtimeMocks.app, error: null })
+    }))
+    const retry = element<HTMLButtonElement>(container, '[data-test="retry-app-access"]')
+    retry.focus()
+    const guidance = retry.closest('fieldset[aria-labelledby="app-onboarding-app-id-feedback"]')
+    expect(guidance).not.toBeNull()
+    await click(container, '[data-test="retry-app-access"]')
+    expect(document.activeElement).toBe(guidance)
+    expect(container.textContent).toContain('app-id-conflict-checking')
+    expect(container.textContent).not.toContain('app-id-conflict-access')
+    succeed()
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-owner'))
+    expect(document.activeElement).toBe(guidance)
+    expect(container.textContent).not.toContain('app-id-conflict-checking')
+    expect(runtimeMocks.createApp).toHaveBeenCalledTimes(1)
+    expect(container.textContent).not.toContain('app-id-conflict-lookup-error')
+  })
+
+  it('keeps ownership private when the app query returns no visible row', async () => {
+    runtimeMocks.organizationStore.organizations = [runtimeMocks.organizationStore.currentOrganization]
+    runtimeMocks.conflictLookup.mockResolvedValue({ data: null, error: null })
+    const container = await submitTakenId()
+    expect(runtimeMocks.permission).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(container.textContent).toContain('app-id-conflict-access'))
+    expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
+  })
+
+  it.each(['allowed', 'error'])('handles a cross-organization transfer check returning %s', async (result) => {
+    runtimeMocks.organizationStore.organizations = [{ gid: 'source', name: 'Source team' }]
+    runtimeMocks.conflictLookup.mockResolvedValue({
+      data: { ...runtimeMocks.app, owner_org: 'source', transfer_history: [{ transferred_at: '2020-01-01T00:00:00Z' }] },
+      error: null,
+    })
+    runtimeMocks.permission.mockResolvedValueOnce('allowed').mockResolvedValueOnce(result)
+    const container = await submitTakenId()
+    await vi.waitFor(() => expect(container.textContent).toContain(result === 'allowed' ? 'app-id-conflict-transfer' : 'app-id-conflict-check-transfer'))
+    expect(container.textContent).not.toContain('app-id-conflict-cooldown')
+    expect(container.textContent).not.toContain('app-id-conflict-permission')
+  })
+
+  it('counts a late creation conflict without showing it in a different organization', async () => {
+    runtimeMocks.createApp.mockImplementationOnce(async () => {
+      runtimeMocks.organizationStore.currentOrganization = { gid: 'another', name: 'Another' }
+      return {
+        ok: false,
+        reason: 'conflict',
+        originalAppId: runtimeMocks.app.app_id,
+        suggestions: ['com.example.alternate'],
+      } as any
+    })
+    const { container } = await mountFlow()
+    await reachIconStep(container)
+    await click(container, '[data-test="app-onboarding-continue"]')
+    await vi.waitFor(() => expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
+      'onboarding_app_creation_failed',
+      expect.objectContaining({ failure_reason: 'conflict' }),
+    ))
+    await nextTick()
+    expect(runtimeMocks.conflictLookup).not.toHaveBeenCalled()
+    expect(runtimeMocks.toast.error).not.toHaveBeenCalled()
+    expect(container.textContent).not.toContain('com.example.alternate')
+  })
+
+  it('ignores a late permission result after switching organizations', async () => {
+    runtimeMocks.organizationStore.organizations = [runtimeMocks.organizationStore.currentOrganization]
+    let resolve!: (result: string) => void
+    runtimeMocks.permission.mockReturnValueOnce(new Promise<string>((done) => { resolve = done }))
+    const container = await submitTakenId()
+    await vi.waitFor(() => expect(runtimeMocks.permission).toHaveBeenCalledTimes(1))
+    runtimeMocks.organizationStore.currentOrganization = { gid: 'another', name: 'Another' }
+    resolve('allowed')
+    await nextTick()
+    await nextTick()
+    expect(container.textContent).not.toContain('app-id-conflict-owner')
+    expect(container.querySelector('[data-test="open-existing-app"]')).toBeNull()
   })
 
   it('keeps the confirmed generated App ID in preOrg onboarding even when the organization name changes afterward', async () => {

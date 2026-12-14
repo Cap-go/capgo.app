@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import Spinner from '../src/components/Spinner.vue'
 
 const mocks = vi.hoisted(() => ({
   checkPermissions: vi.fn(),
@@ -127,6 +128,7 @@ async function mountBilling() {
   document.body.innerHTML = '<div id="app"></div>'
   app = createApp(BillingPage)
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+  app.component('Spinner', Spinner)
   app.component('RouterLink', defineComponent({
     props: ['to'],
     template: '<a><slot /></a>',
@@ -252,14 +254,14 @@ describe('billing page race guards and error recovery', () => {
   it('clears isLoading when no organization is selected and handles awaitInitialLoad rejection', async () => {
     currentOrganization.value = null
     await mountBilling()
-    expect(document.querySelector('.d-loading-spinner')).toBeNull()
+    expect(document.querySelector('output.inline-flex')).toBeNull()
 
     app?.unmount()
     app = undefined
     mocks.awaitInitialLoad.mockRejectedValueOnce(new Error('org load failed'))
     await mountBilling()
     expect(document.querySelector('[data-test="billing-load-error"]')).not.toBeNull()
-    expect(document.querySelector('.d-loading-spinner')).toBeNull()
+    expect(document.querySelector('output.inline-flex')).toBeNull()
   })
 
   it('locks startTrialPlan and stopTrialPlan before permission check and pins target org', async () => {

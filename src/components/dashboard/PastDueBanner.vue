@@ -189,7 +189,7 @@ async function onCardSaved() {
         data-test="past-due-pay-now"
         @click="payNow"
       >
-        <span v-if="isPaying" class="d-loading d-loading-spinner d-loading-xs" />
+        <Spinner v-if="isPaying" inline class="size-4" />
         {{ t('past-due-banner-pay-now') }}
       </button>
     </div>

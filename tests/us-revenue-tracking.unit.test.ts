@@ -176,12 +176,13 @@ describe('us revenue tracking', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('reports each succeeded refund to Affonso and DataFast', async () => {
+  it('reports succeeded refunds to Affonso and DataFast except for unattributed orphan reversals', async () => {
     mockStripe({
       refunds: {
         list: vi.fn().mockResolvedValue({
           data: [
             { id: 're_1', amount: 1000, currency: 'usd', created: 1760000100, status: 'succeeded', reason: 'requested_by_customer' },
+            { id: 're_orphan', amount: 1200, currency: 'usd', created: 1760000150, status: 'succeeded', metadata: { orphan_trial_invoice: 'in_failed' } },
             { id: 're_2', amount: 500, currency: 'usd', created: 1760000200, status: 'pending', reason: null },
           ],
         }),

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, nextTick, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import Spinner from '../src/components/Spinner.vue'
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
@@ -233,6 +234,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.body.innerHTML = '<div id="app"></div>'
     app = createApp(GroupDetailPage)
     app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
     app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
     app.mount('#app')
     await nextTick()
@@ -347,6 +349,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.body.innerHTML = '<div id="app"></div>'
     app = createApp(GroupDetailPage)
     app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
     app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
     app.mount('#app')
     await settle()
@@ -354,7 +357,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(mocks.dedupFetchOrganizations).toHaveBeenCalledTimes(1)
     expect(mocks.awaitInitialLoad).not.toHaveBeenCalled()
     expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-group-data'])
-    expect(document.querySelector('.d-loading-spinner')).toBeNull()
+    expect(document.querySelector('output.inline-flex')).toBeNull()
 
     // Now test double submit guard on createGroup.
     let resolveInsert!: (value: { data: unknown, error: unknown }) => void

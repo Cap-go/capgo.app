@@ -816,7 +816,7 @@ watchEffect(async () => {
               v-else-if="compatibilityView === 'plugins' && !app && isLoading"
               class="flex items-center justify-center gap-2 py-16 text-sm text-slate-500 border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400"
             >
-              <span class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
+              <Spinner inline class="size-5" aria-hidden="true" />
               <span>{{ t('loading') }}</span>
             </output>
 

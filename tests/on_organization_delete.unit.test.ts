@@ -52,15 +52,14 @@ describe('on_organization_delete', () => {
     expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [`pending_${orgId}`])
   })
 
-  it('still deletes stripe_info when Stripe cancellation fails', async () => {
+  it('preserves billing routing and retries when Stripe cancellation fails', async () => {
     cancelSubscription.mockRejectedValueOnce(new Error('stripe unavailable'))
     const orgId = 'org-delete-stripe-info-failure'
     const customerId = 'cus_delete_stripe_info_failure'
     const response = await deleteOrg(orgId, customerId)
 
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ status: 'ok' })
-    expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [customerId])
+    expect(response.status).toBeGreaterThanOrEqual(500)
+    expect(pgQuery).not.toHaveBeenCalledWith(STRIPE_INFO_DELETE, [customerId])
     expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [`pending_${orgId}`])
   })
 
@@ -71,7 +70,7 @@ describe('on_organization_delete', () => {
     const customerId = 'cus_delete_stripe_info_unreachable'
     const response = await deleteOrg(orgId, customerId)
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBeGreaterThanOrEqual(500)
     // The row records which Stripe account still bills this customer: never drop it.
     expect(pgQuery).not.toHaveBeenCalledWith(STRIPE_INFO_DELETE, [customerId])
     expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [`pending_${orgId}`])

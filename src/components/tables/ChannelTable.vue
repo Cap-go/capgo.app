@@ -12,6 +12,7 @@ import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import ChannelIntroduction from '~/components/dashboard/ChannelIntroduction.vue'
 import FormField from '~/components/forms/FormField.vue'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
 import IconSettings from '~/icons/settings.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import { useConsole } from '~/services/console'
@@ -395,7 +396,7 @@ columns.value = [
       ? h('span', {
           class: 'inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300',
           title: t('channel-status-misconfigured-hint'),
-        }, `⚠ ${t('misconfigured')}`)
+        }, [h(IconAlertTriangle, { class: 'size-4' }), t('misconfigured')])
       : h('span', { class: 'text-slate-500 dark:text-slate-400' }, t('ok')),
   },
   {

@@ -371,7 +371,7 @@ onBeforeUnmount(() => {
       </header>
 
       <div v-if="state === 'preparing'" role="status" class="flex items-center gap-3 text-slate-600 dark:text-slate-300">
-        <span class="d-loading d-loading-spinner d-loading-md text-primary" aria-hidden="true" />
+        <Spinner inline class="size-6 text-primary" aria-hidden="true" />
         <span>{{ t('cli-login-preparing') }}</span>
       </div>
 
@@ -465,7 +465,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <span>{{ t('cli-login-waiting') }}</span>
-            <span class="d-loading d-loading-dots d-loading-xs ml-1" aria-hidden="true" />
+            <Spinner inline class="size-4 ml-1" aria-hidden="true" />
           </template>
         </output>
         <p v-if="reused" class="flex items-start gap-1.5 pt-1 text-xs text-slate-400 dark:text-slate-500">

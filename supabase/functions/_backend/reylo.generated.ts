@@ -843,6 +843,7 @@ export interface ReyloRows {
   }
   'json.listPlans': {
     "stripe_id": string
+    "stripe_id_us": string | null
     "price_m_id": string
     "price_y_id": string
     "price_m_id_us": string | null

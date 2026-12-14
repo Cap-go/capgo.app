@@ -30,6 +30,9 @@ import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { getAppDeletionTrackingProperties, isAppDeletionConfirmationValid } from '~/utils/appDeletionFeedback'
+import { appTransferAvailableAt } from '~/utils/appTransfer'
+import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
+import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 
 const props = defineProps<{ appId: string }>()
 const DOWNLOAD_PLATFORMS = ['ios', 'android', 'electron'] as const
@@ -565,11 +568,30 @@ async function uploadIconFromSource(iconSourceUrl: string) {
   if (!appRef.value)
     throw new Error('App not loaded')
 
-  const response = await fetch(iconSourceUrl)
-  if (!response.ok)
-    throw new Error('Unable to download the store icon')
+  let blob: Blob
+  if (iconSourceUrl.startsWith('data:')) {
+    const decoded = decodeImageDataUrlToBlob(iconSourceUrl)
+    if (!decoded)
+      throw new Error('Unable to download the store icon')
+    blob = decoded
+  }
+  else {
+    if (!isSafeImageFetchUrl(iconSourceUrl))
+      throw new Error('Unable to download the store icon')
 
-  const blob = await response.blob()
+    const response = await fetch(iconSourceUrl)
+    if (!response.ok)
+      throw new Error('Unable to download the store icon')
+
+    const headerType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+    const fetchedBlob = await response.blob()
+    const resolvedType = (headerType || fetchedBlob.type).toLowerCase()
+    if (!resolvedType.startsWith('image/'))
+      throw new Error('Unable to download the store icon')
+
+    blob = fetchedBlob.type ? fetchedBlob : new Blob([fetchedBlob], { type: resolvedType })
+  }
+
   const contentType = blob.type || 'image/png'
   const iconPath = `org/${appRef.value.owner_org.id}/${props.appId}/icon`
 
@@ -1350,6 +1372,7 @@ async function editPhoto() {
             .from('images')
             .upload(iconPath, blob, {
               contentType: mimeType,
+              upsert: true,
             })
 
           if (error) {
@@ -1369,7 +1392,16 @@ async function editPhoto() {
           }
 
           if (appRef.value) {
-            appRef.value.icon_url = await createSignedImageUrl(iconPath)
+            const refreshIcon = () => createSignedImageUrl(iconPath, { forceRefresh: true }).catch(() => '')
+            let signedIconUrl = await refreshIcon()
+            if (!signedIconUrl)
+              signedIconUrl = await refreshIcon()
+            if (signedIconUrl) {
+              // Tokens issued in the same second can produce identical image URLs.
+              const preview = new URL(signedIconUrl)
+              preview.searchParams.set('v', String(Date.now()))
+              appRef.value.icon_url = preview.href
+            }
             isAppIconLoading.value = false
           }
 
@@ -1459,13 +1491,8 @@ function confirmTransferAppOwnership(org: Organization) {
 }
 
 async function transferAppOwnership() {
-  const transferHistory: { transferred_at: string }[] = ((appRef.value as any)?.transfer_history as any) ?? []
-  const lastTransfer = transferHistory.length > 0
-    ? transferHistory.sort((a, b) =>
-      new Date(b.transferred_at).getTime() - new Date(a.transferred_at).getTime(),
-    )[0]
-    : null
-  if (lastTransfer && new Date(lastTransfer.transferred_at).getTime() + 32 * 24 * 60 * 60 * 1000 > Date.now()) {
+  const availableAt = appTransferAvailableAt((appRef.value as unknown as { transfer_history: unknown } | null)?.transfer_history)
+  if (availableAt && availableAt.getTime() > Date.now()) {
     toast.error(t('transfer-app-ownership-too-soon'))
     return
   }
@@ -1554,9 +1581,8 @@ async function transferAppOwnership() {
               <div
                 v-else-if="isAppIconLoading"
                 class="flex items-center justify-center w-20 h-20 bg-gray-700 d-mask d-mask-squircle"
-                :aria-label="t('loading')"
               >
-                <span class="w-8 h-8 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                <Spinner inline class="w-8 h-8 text-blue-400" aria-hidden="true" />
                 <span class="sr-only">{{ t('loading') }}</span>
               </div>
               <div v-else class="p-6 text-xl bg-gray-700 d-mask d-mask-squircle">

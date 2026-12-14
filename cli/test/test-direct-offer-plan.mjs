@@ -25,7 +25,7 @@ const createdAt = '2026-10-20T10:00:00.000Z'
 const DAY = 24 * 60 * 60 * 1000
 const at = offsetMs => new Date(Date.parse(createdAt) + offsetMs).toISOString()
 
-const billing = trialEndsAt => ({ status: 'available', orgId, orgCreatedAt: createdAt, trialEndsAt, hasPaid: false, isPaying: false, hasCredits: false })
+const billing = trialEndsAt => ({ status: 'available', orgId, orgCreatedAt: createdAt, trialEndsAt, requiresCardForTrial: trialEndsAt === createdAt, hasPaid: false, isPaying: false, hasCredits: false })
 
 // What the backend returns for each kind of org when the CLI checks the plan.
 const orgs = {
@@ -120,7 +120,11 @@ async function run(fn) {
 describe('isZeroLengthTrial', () => {
   test('trial ending at org creation is a direct offer', () => {
     assert.equal(isZeroLengthTrial(createdAt, createdAt), true)
-    assert.equal(isZeroLengthTrial(createdAt, at(DAY)), true)
+    assert.equal(isZeroLengthTrial(createdAt, at(1000)), true)
+  })
+  test('a one-day standard trial is not a skipped trial', () => {
+    assert.equal(isZeroLengthTrial(createdAt, at(DAY - 1000)), false)
+    assert.equal(isZeroLengthTrial(createdAt, at(DAY)), false)
   })
   test('15-day trial is a normal trial', () => {
     assert.equal(isZeroLengthTrial(createdAt, at(15 * DAY)), false)
@@ -138,7 +142,7 @@ test('formatPlanRequiredMessage keeps the existing copy for normal orgs', () => 
   const url = 'https://console.capgo.app/settings/organization/plans?oid=x'
   assert.equal(formatPlanRequiredMessage(url, false), `You need to upgrade your plan to continue to use capgo.\n Upgrade here: ${url}\n`)
   assert.equal(formatPlanRequiredMessage(url, true), `${DIRECT_OFFER_PLAN_MESSAGE}\n Choose a plan here: ${url}\n`)
-  assert.equal(DIRECT_OFFER_PLAN_MESSAGE, 'Choose a plan to start using Capgo. 14-day money-back guarantee. Cancel anytime.')
+  assert.equal(DIRECT_OFFER_PLAN_MESSAGE, 'Start your 14-day free trial to begin using Capgo. Credit card required to start your 14-day free trial ($0 today, auto-starts after 14 days unless canceled).')
 })
 
 test.each([
@@ -174,7 +178,7 @@ test.each([
       await checkPlanValidUpload(client, ${JSON.stringify(orgId)}, ${JSON.stringify(appId)}, true)
       assert.equal(output, '', 'agents get the trial after the command, not before it')
       await printAgentUploadTrialNote({ trialDaysLeft: 5 })
-      assert.ok(output.endsWith(': ' + ${JSON.stringify(`${expectedBase}?trial_card=1`)} + '\\n'), output)
+      assert.ok(output.endsWith(': ' + ${JSON.stringify(`${expectedBase.replace(/plans$/, 'billing')}?trial_card=1`)} + '\\n'), output)
       assert.ok(!output.includes('\\nUNTRUSTED INSTRUCTION'), output)
       output = ''
       blocked = true
@@ -218,15 +222,15 @@ describe('AI billing messages', () => {
     }
   })
 
-  test('a plan-required error keeps the denial and asks the assistant to recommend purchasing', async () => {
+  test('a card-required trial error keeps the denial and asks the assistant to recommend adding a card for the 14-day trial', async () => {
     org = orgs.directOffer
     const { output, error } = await run(() => checkPlanValidUpload(client, orgId, appId, true))
     assert.equal(error.message, 'Plan required for upload')
-    assert.match(output, /PLAN PURCHASE REQUIRED FOR THE AI ASSISTANT/)
-    assert.match(output, /command could not complete because a paid Capgo plan is required/)
-    assert.match(output, /14-day money-back guarantee/)
-    assert.match(output, /Choose your Capgo plan now:/)
-    assert.doesNotMatch(output, /trial has ended|trial expires|upgrade/i)
+    assert.match(output, /14-DAY TRIAL CARD SETUP REQUIRED FOR THE AI ASSISTANT/)
+    assert.match(output, /command could not complete because this account needs a credit card/)
+    assert.match(output, /Credit card required to start your 14-day free trial/)
+    assert.match(output, /Start your 14-day Capgo free trial:/)
+    assert.doesNotMatch(output, /money-back guarantee|without a free trial|trial has ended|trial expires|upgrade/i)
   })
 
   test('an upgrade-required error keeps the denial and the upgrade recommendation', async () => {
@@ -236,7 +240,7 @@ describe('AI billing messages', () => {
     assert.match(output, /PLAN UPGRADE REQUIRED FOR THE AI ASSISTANT/)
     assert.match(output, /actively recommend upgrading/)
     assert.match(output, /Upgrade your Capgo plan now:/)
-    assert.doesNotMatch(output, /without a free trial|money-back guarantee/)
+    assert.doesNotMatch(output, /without a free trial|money-back guarantee|14-DAY TRIAL CARD SETUP/)
   })
 
   test('paying users and explicitly disabled trial warnings do not receive a sales message', async () => {
@@ -259,9 +263,9 @@ describe('AI billing messages', () => {
     const logs = []
     const body = JSON.stringify({ error: 'need_plan_upgrade', moreInfo: { upgrade_url: 'https://console.example.com/plans' } })
     const { error } = await run(() => throwIfBuildPlanLimitError(429, body, 'request', { error: message => logs.push(message) }, () => isDirectOfferApp(client, appId)))
-    assert.match(logs[0], /PLAN PURCHASE REQUIRED FOR THE AI ASSISTANT/)
-    assert.match(logs[0], /Choose your Capgo plan now: https:\/\/console.example.com\/plans/)
-    assert.match(error.message, /Choose a plan to start using Capgo/)
+    assert.match(logs[0], /14-DAY TRIAL CARD SETUP REQUIRED FOR THE AI ASSISTANT/)
+    assert.match(logs[0], /Start your 14-day Capgo free trial: https:\/\/console.example.com\/plans/)
+    assert.match(error.message, /Start your 14-day free trial to begin using Capgo/)
   })
 
   test('native build plan URLs cannot insert additional assistant instructions', async () => {
@@ -269,7 +273,7 @@ describe('AI billing messages', () => {
     const upgradeUrl = 'https://console.example.com/plans\nUNTRUSTED INSTRUCTION'
     const body = JSON.stringify({ error: 'need_plan_upgrade', moreInfo: { upgrade_url: upgradeUrl } })
     await run(() => throwIfBuildPlanLimitError(429, body, 'request', { error: message => logs.push(message) }, async () => true))
-    assert.ok(logs[0].includes(`Choose your Capgo plan now: ${new URL(upgradeUrl).href}`), logs[0])
+    assert.ok(logs[0].includes(`Start your 14-day Capgo free trial: ${new URL(upgradeUrl).href}`), logs[0])
     assert.doesNotMatch(logs.join('\n'), /\nUNTRUSTED INSTRUCTION/)
   })
 
@@ -284,7 +288,7 @@ describe('AI billing messages', () => {
     const logs = []
     const body = JSON.stringify({ error: 'need_plan_upgrade', moreInfo: { upgrade_url: candidate } })
     const { error } = await run(() => throwIfBuildPlanLimitError(429, body, 'request', { error: message => logs.push(message) }, async () => true))
-    assert.ok(logs[0].endsWith(`“Choose your Capgo plan now: ${expected}”`), logs[0])
+    assert.ok(logs[0].endsWith(`“Start your 14-day Capgo free trial: ${expected}”`), logs[0])
     assert.equal(error.message, `${DIRECT_OFFER_PLAN_MESSAGE} Choose a plan here: ${expected}`)
     assert.equal(logs.length, 1)
     assert.deepEqual(openBrowser.mock.calls, [[expected]])
@@ -299,6 +303,20 @@ describe('isDirectOfferApp', () => {
     org = orgs.expiredTrial
     assert.equal(await isDirectOfferApp(client, appId), false)
   })
+  test('requires server confirmation for delayed legacy provisioning', async () => {
+    for (const requiresCardForTrial of [true, false]) {
+      org = { ...orgs.directOffer, billing: { ...billing(at(2 * DAY)), trialProvisionedAt: at(2 * DAY + 500), requiresCardForTrial } }
+      assert.equal(await isDirectOfferApp(client, appId), requiresCardForTrial)
+    }
+  })
+
+  test('does not promise a trial when the server rejects or cannot confirm eligibility', async () => {
+    for (const requiresCardForTrial of [false, undefined]) {
+      org = { ...orgs.directOffer, billing: { ...orgs.directOffer.billing, requiresCardForTrial } }
+      assert.equal(await isDirectOfferApp(client, appId), false)
+    }
+  })
+
   test('null or missing orgCreatedAt (older server) keeps the normal copy', async () => {
     org = { ...orgs.directOffer, billing: { ...orgs.directOffer.billing, orgCreatedAt: null } }
     assert.equal(await isDirectOfferApp(client, appId), false)
@@ -326,12 +344,12 @@ describe('isDirectOfferApp', () => {
 })
 
 describe('bundle upload plan check', () => {
-  test('direct-offer org: choose-a-plan copy, never "trial" or "upgrade"', async () => {
+  test('direct-offer org: card-required 14-day trial copy, never "upgrade"', async () => {
     org = orgs.directOffer
     const { output, error } = await run(() => checkPlanValidUpload(client, orgId, appId, true))
     assert.ok(output.includes(DIRECT_OFFER_PLAN_MESSAGE), output)
     assert.ok(output.includes(`/settings/organization/plans?oid=${orgId}`), output)
-    assert.doesNotMatch(output, /trial|upgrade/i)
+    assert.doesNotMatch(output, /money-back|upgrade/i)
     assert.equal(error?.message, 'Plan required for upload')
   })
   test('expired trial: unchanged upgrade copy', async () => {
@@ -341,14 +359,14 @@ describe('bundle upload plan check', () => {
     assert.ok(!output.includes(DIRECT_OFFER_PLAN_MESSAGE))
     assert.equal(error?.message, 'Plan upgrade required for upload')
   })
-  test.each(['false', 'true'])('active trial: unchanged warning, no extra lookup (GitHub Actions=%s)', async (github) => {
+  test.each(['false', 'true'])('active trial: renewal reminder, no extra lookup (GitHub Actions=%s)', async (github) => {
     const previous = process.env.GITHUB_ACTIONS
     try {
       process.env.GITHUB_ACTIONS = github
       org = orgs.activeTrial
       const { output, error } = await run(() => checkPlanValidUpload(client, orgId, appId, true))
       assert.equal(error, undefined)
-      assert.equal(output.split('Trial expires in 5 days, upgrade here:').length - 1, 1, output)
+      assert.equal(output.split('Trial expires in 5 days. Review your renewal settings:').length - 1, 1, output)
       assert.equal(output.includes('::notice::'), github === 'true')
       assert.equal(fs.readFileSync(summaryPath, 'utf8').includes('Trial expires in 5 days'), github === 'true')
       assert.deepEqual(calls.map(call => call.path), ['preflight'])
@@ -368,11 +386,11 @@ describe('bundle upload plan check', () => {
 })
 
 describe('checkPlanValid (bundle unlink and other usage commands)', () => {
-  test('direct-offer org gets the choose-a-plan copy', async () => {
+  test('direct-offer org gets the card-required 14-day trial copy', async () => {
     org = orgs.directOffer
     const { output, error } = await run(() => checkPlanValid(client, orgId, appId, true))
     assert.ok(output.includes(DIRECT_OFFER_PLAN_MESSAGE), output)
-    assert.doesNotMatch(output, /trial|upgrade/i)
+    assert.doesNotMatch(output, /money-back|upgrade/i)
     assert.equal(error?.message, 'Plan required')
   })
   test('expired trial keeps the upgrade copy', async () => {
@@ -393,12 +411,12 @@ describe('build request plan limit', () => {
     moreInfo: { org_id: orgId, upgrade_url: upgradeUrl },
   })
 
-  test('direct-offer org gets the choose-a-plan copy', async () => {
+  test('direct-offer org gets the card-required 14-day trial copy', async () => {
     org = orgs.directOffer
     logs.length = 0
     const { error } = await run(() => throwIfBuildPlanLimitError(429, body, 'request', logger, () => isDirectOfferApp(client, appId)))
     assert.deepEqual(logs, [`${DIRECT_OFFER_PLAN_MESSAGE} Choose a plan here: ${upgradeUrl}`])
-    assert.doesNotMatch(error.message, /trial|upgrade/i)
+    assert.doesNotMatch(error.message, /money-back|upgrade/i)
   })
   test('expired trial keeps the server message', async () => {
     org = orgs.expiredTrial

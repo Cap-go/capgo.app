@@ -17,10 +17,19 @@ import PageHeader from '~/components/PageHeader.vue'
 import { confirmChannelChange } from '~/composables/useChannelChangeConfirm'
 import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import IconArchiveBoxArrowDown from '~/icons/archive-download.svg?component'
+import IconBolt from '~/icons/bolt.svg?component'
+import IconAndroid from '~/icons/brands/android.svg?component'
+import IconApple from '~/icons/brands/apple.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCircle from '~/icons/circle.svg?component'
 import IconDocumentDuplicate from '~/icons/copy.svg?component'
+import IconLinkSlash from '~/icons/link-slash.svg?component'
+import IconLink from '~/icons/link.svg?component'
+import IconPackage from '~/icons/package.svg?component'
 import IconPencil from '~/icons/pencil.svg?component'
 import IconSearch from '~/icons/search.svg?component'
 import Settings from '~/icons/settings.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { fetchLinkedChannelsForVersion, formatLinkedChannel, unlinkLinkedChannels } from '~/services/bundleLinkedChannels'
@@ -1312,7 +1321,7 @@ async function deleteBundle() {
                 </div>
               </div>
               <div class="text-xl text-blue-600 dark:text-blue-400">
-                📦
+                <IconPackage class="size-5" />
               </div>
             </div>
           </div>
@@ -1325,15 +1334,23 @@ async function deleteBundle() {
             <div
               v-for="chan in selectableChannels"
               :key="chan.id"
-              class="p-3 transition-colors border rounded-lg cursor-pointer"
+              class="relative p-3 transition-colors border rounded-lg cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blue-500"
               :class="{
                 'border-blue-500 bg-blue-50 dark:bg-blue-900/20': selectedChannelForLink?.id === chan.id,
                 'border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700': selectedChannelForLink?.id !== chan.id,
                 'border-green-500 bg-green-50 dark:bg-green-900/20': version && chan.version === version.id,
               }"
-              @click="selectedChannelForLink = chan"
             >
-              <div class="flex items-center justify-between">
+              <input
+                :checked="selectedChannelForLink?.id === chan.id"
+                type="radio"
+                name="bundle-channel"
+                :value="chan.id"
+                :aria-labelledby="`bundle-channel-${chan.id}`"
+                class="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                @change="selectedChannelForLink = chan"
+              >
+              <div :id="`bundle-channel-${chan.id}`" class="flex items-center justify-between">
                 <div>
                   <div class="flex items-center gap-2 font-medium">
                     {{ chan.name }}
@@ -1347,17 +1364,17 @@ async function deleteBundle() {
                     <span v-else class="ml-2 text-gray-500 dark:text-gray-400">• {{ t('private') }}</span>
                   </div>
                   <div v-if="chan.ios || chan.android" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    <span v-if="chan.ios" class="mr-2">📱 iOS</span>
-                    <span v-if="chan.android">🤖 Android</span>
+                    <span v-if="chan.ios" class="mr-2"><IconApple class="inline size-3.5" /> iOS</span>
+                    <span v-if="chan.android"><IconAndroid class="inline size-3.5" /> Android</span>
                   </div>
                   <div v-if="chan.created_at" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                     {{ t('created') }}: {{ formatLocalDate(chan.created_at) }}
                   </div>
                 </div>
                 <div class="text-2xl">
-                  <span v-if="selectedChannelForLink?.id === chan.id" class="text-blue-600 dark:text-blue-400">✓</span>
-                  <span v-else-if="version && chan.version === version.id" class="text-green-600 dark:text-green-400">🔗</span>
-                  <span v-else class="text-gray-300 dark:text-gray-600">○</span>
+                  <span v-if="selectedChannelForLink?.id === chan.id" class="text-blue-600 dark:text-blue-400"><IconCheckCircle class="size-5" /></span>
+                  <span v-else-if="version && chan.version === version.id" class="text-green-600 dark:text-green-400"><IconLink class="size-5" /></span>
+                  <span v-else class="text-gray-300 dark:text-gray-600"><IconCircle class="size-5" /></span>
                 </div>
               </div>
             </div>
@@ -1366,7 +1383,7 @@ async function deleteBundle() {
           <!-- Empty states -->
           <div v-if="channels.length === 0" class="py-8 text-center text-gray-500 dark:text-gray-400">
             <div class="mb-2 text-4xl">
-              📱
+              <IconSmartphone class="mx-auto size-9" />
             </div>
             <div class="font-medium">
               {{ t('no-channels-available') }}
@@ -1378,7 +1395,7 @@ async function deleteBundle() {
 
           <div v-else-if="filteredChannels.length === 0 && channelSearchVal.trim()" class="py-8 text-center text-gray-500 dark:text-gray-400">
             <div class="mb-2 text-4xl">
-              🔍
+              <IconSearch class="mx-auto size-9" />
             </div>
             <div class="font-medium">
               {{ t('no-channels-found') }}
@@ -1417,7 +1434,7 @@ async function deleteBundle() {
                 </div>
               </div>
               <div class="text-green-600 dark:text-green-400">
-                ⚡
+                <IconBolt class="size-5" />
               </div>
             </div>
           </div>
@@ -1438,7 +1455,7 @@ async function deleteBundle() {
                 </div>
               </div>
               <div class="text-red-600 dark:text-red-400">
-                🔗⚡
+                <IconLinkSlash class="size-5" />
               </div>
             </div>
           </div>

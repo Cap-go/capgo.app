@@ -105,6 +105,8 @@ interface BuildLogger {
 
 - Example: `npx @capgo/cli@latest build needed com.example.app --channel production --verbose`
 - Prints `yes` or `no` and exits with code `1` only when local native dependency metadata requires a new native build.
+- Each bundle records a fingerprint of the native files of each plugin. A new plugin version with the same fingerprint as the channel's current bundle prints `no`.
+- Versions and checksums are compared instead when either side has no fingerprint: bundles uploaded by an older CLI, Cordova plugins, and plugins with a `capacitor:*` hook or native code mixed with web code. The first check after a CLI upgrade can therefore still print `yes`.
 - If `--channel` is omitted, it uses `plugins.CapacitorUpdater.defaultChannel` from local config, then the public default channel in Capgo Cloud.
 - Key options:
   - `-c, --channel <channel>`

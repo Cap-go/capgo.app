@@ -178,7 +178,7 @@ async function accept() {
         {{ t('trial-plan-offer-decline') }}
       </button>
       <button type="button" class="d-btn d-btn-primary" :disabled="isScheduling" data-test="trial-plan-offer-accept" @click="accept">
-        <span v-if="isScheduling" class="d-loading d-loading-spinner d-loading-sm" />
+        <Spinner v-if="isScheduling" inline class="size-5" />
         {{ t('trial-plan-start', { plan: selectedPlanName }) }}
       </button>
     </div>

@@ -825,7 +825,7 @@ onMounted(async () => {
           :aria-busy="isPreparingDelete ? 'true' : 'false'"
           @click="deleteAccount()"
         >
-          <span v-if="isPreparingDelete" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+          <Spinner v-if="isPreparingDelete" inline class="size-4" aria-hidden="true" />
           {{ t('delete-account') }}
         </button>
       </div>
