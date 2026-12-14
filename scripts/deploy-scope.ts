@@ -47,6 +47,7 @@ const apiPluginRuntimeFiles = [
   'queries.generated.ts',
   'utils/alert_webhook.ts',
   'utils/analyticsEngineSqlString.ts',
+  'utils/analyticsEngineWrite.ts',
   'utils/analyticsWriteDedup.ts',
   'utils/appLogDebugLease.ts',
   'utils/appLogSampling.ts',
