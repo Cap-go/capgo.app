@@ -16,7 +16,6 @@ import { ALERT_UPLOAD_SIZE_BYTES, MAX_UPLOAD_LENGTH_BYTES } from '../../files/ut
 import { runCliPreflight } from '../../private/cli/index.ts'
 import { deleteFailedVersionRow } from '../../private/delete_failed_version.ts'
 import { acceptTrackEvent } from '../../private/events.ts'
-import { manifestUploadPublicUrl } from '../../private/request_manifest_upload.ts'
 import { compareNativePackages, summarizeBundleCompatibility } from '../../utils/bundle_compatibility.ts'
 import { BundleUploadTokenError, getBundleUploadSessionSecret, signBundleUploadToken, verifyBundleUploadToken } from '../../utils/bundle_upload_token.ts'
 import { BundleZipError, checksumAlgorithmForUpdater, isCordovaUpdaterPackage, isExactUpdaterVersion, compressDeltaFile, containsAscii, Crc32, extractDeltaPack, findCentralDirectory, hasRootIndexHtml, inflateEntry, isJsEntry, parseCentralDirectory, selectDeltaEntries, sha256Hex, updaterSupportsDelta, walkZipStream, ZIP_TAIL_READ_SIZE } from '../../utils/bundle_zip.ts'
@@ -25,14 +24,14 @@ import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { MAX_MANIFEST_ENTRIES } from '../../utils/manifest_limits.ts'
 import { persistVersionManifestEntries } from '../../utils/manifest_persist.ts'
-import { createManifestUploadResponse, ManifestUploadRequestError, resolveManifestUploadPublicBaseUrl, validateManifestUploadRequest } from '../../utils/manifest_upload.ts'
+import { ManifestUploadRequestError, resolveManifestUploadPaths, validateManifestUploadRequest } from '../../utils/manifest_upload.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import type { StoredObjectInfo } from '../../utils/s3.ts'
 import { s3, StorageObjectChangedError } from '../../utils/s3.ts'
-import { bundleStorage } from '../../utils/bundle_storage.ts'
+import { bundleStorage, getDirectR2Bucket } from '../../utils/bundle_storage.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, queryJson, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { backgroundTask, getEnv, isValidAppId, isValidSemver } from '../../utils/utils.ts'
+import { backgroundTask, isValidAppId, isValidSemver } from '../../utils/utils.ts'
 import { post as postChannel } from '../channel/post.ts'
 import { getCurrentBundle } from '../channel/current_bundle.ts'
 import { deleteBundle } from './delete.ts'
@@ -70,6 +69,15 @@ export const MAX_SERVER_DELTA_BYTES = 48 * 1024 * 1024
 export const MAX_DELTA_PACK_BYTES = 64 * 1024 * 1024
 const MAX_NOTIFY_SCAN_FILE_BYTES = 32 * 1024 * 1024
 const STORAGE_CONCURRENCY = 6
+/** Cloudflare Workers caps simultaneous open connections (including R2 bindings) at 6 per request. */
+export const R2_DELTA_STORAGE_CONCURRENCY = 6
+/** Match manifest_upload_reuse.ts: use direct R2 head() for small uploads instead of scanning a large app prefix. */
+export const R2_DELTA_LIST_MIN_FILES = 256
+const R2_DELTA_LIST_PAGE_LIMIT = 1_000
+export const R2_DELTA_LIST_MAX_PAGES = 50
+const R2_DELTA_LIST_TIMEOUT_MS = 15_000
+const R2_DELTA_HEAD_TIMEOUT_MS = 15_000
+const R2_DELTA_PUT_TIMEOUT_MS = 60_000
 const CLI_HINT = 'Use `npx @capgo/cli@latest bundle upload` for this bundle instead.'
 
 const nativePackageSchema = z.object({
@@ -78,6 +86,7 @@ const nativePackageSchema = z.object({
   requested_version: z.string().max(256).optional(),
   ios_checksum: z.string().max(256).optional(),
   android_checksum: z.string().max(256).optional(),
+  native_fingerprint: z.string().max(256).optional(),
 })
 
 const prepareSchema = z.object({
@@ -1054,23 +1063,90 @@ async function readDeltaPack(c: UploadContext, claims: UploadSessionClaims, sess
   }
 }
 
+interface DeltaPrefixListing {
+  existingSizes: Map<string, number>
+  complete: boolean
+}
+
+async function withR2Timeout<T>(operation: () => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (timeoutMs <= 0)
+    return operation()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
+      }),
+    ])
+  }
+  finally {
+    if (timer !== undefined)
+      clearTimeout(timer)
+  }
+}
+
+async function listExistingDeltaObjects(
+  c: UploadContext,
+  r2Bucket: R2Bucket,
+  prefix: string,
+  wantedPaths: ReadonlySet<string>,
+  maxPages: number,
+  listTimeoutMs: number,
+): Promise<DeltaPrefixListing> {
+  const existingSizes = new Map<string, number>()
+  if (wantedPaths.size === 0)
+    return { existingSizes, complete: true }
+
+  let cursor: string | undefined
+  let pages = 0
+  try {
+    while (pages < maxPages && existingSizes.size < wantedPaths.size) {
+      const listed = await withR2Timeout(
+        () => r2Bucket.list({ prefix, limit: R2_DELTA_LIST_PAGE_LIMIT, cursor }),
+        listTimeoutMs,
+        'R2 delta list',
+      )
+      pages++
+      for (const object of listed.objects) {
+        if (wantedPaths.has(object.key))
+          existingSizes.set(object.key, object.size)
+      }
+      if (!listed.truncated)
+        return { existingSizes, complete: true }
+      if (!listed.cursor)
+        return { existingSizes, complete: false }
+      cursor = listed.cursor
+    }
+  }
+  catch (error) {
+    cloudlog({ requestId: c.get('requestId'), message: 'bundle upload delta R2 list failed, falling back to head', prefix, pages, error })
+    return { existingSizes, complete: false }
+  }
+
+  return { existingSizes, complete: existingSizes.size === wantedPaths.size }
+}
+
 /** Reserve manifest paths, write blobs (skipping existing objects) and persist manifest rows like set_manifest. */
-async function writeDeltaManifest(
+export async function writeDeltaManifest(
   c: UploadContext,
   claims: UploadSessionClaims,
   sessionKey: string | null,
   files: DeltaFile[],
   format: ManifestUploadRequest['file_hash_format'],
   encryptionEnabled: boolean,
+  options?: {
+    maxListPages?: number
+    listMinFiles?: number
+    listTimeoutMs?: number
+    headTimeoutMs?: number
+    putTimeoutMs?: number
+  },
 ) {
-  let request: ManifestUploadRequest
-  const capabilitySecret = getEnv(c, 'MANIFEST_UPLOAD_CAPABILITY_SECRET')
-  if (capabilitySecret && capabilitySecret === getEnv(c, 'MANIFEST_SIZE_RECEIPT_SECRET'))
-    throw quickError(503, 'upload_authorization_unavailable', 'Upload authorization is unavailable')
   let prefix: string
-  let suffixes: string[]
+  let paths: string[]
   try {
-    request = validateManifestUploadRequest({
+    const request = validateManifestUploadRequest({
       protocol_version: 1,
       version_id: claims.version_id,
       delta_encryption: { enabled: encryptionEnabled },
@@ -1085,17 +1161,13 @@ async function writeDeltaManifest(
         uploaded_bytes_size: file.payload.byteLength,
       })),
     })
-    const response = await createManifestUploadResponse(request, {
+    const resolved = await resolveManifestUploadPaths(request, {
       ownerOrg: claims.owner_org,
       appId: claims.app_id,
       sessionKey,
-      secret: capabilitySecret,
-      keyId: getEnv(c, 'MANIFEST_UPLOAD_CAPABILITY_KEY_ID'),
-      publicBaseUrl: resolveManifestUploadPublicBaseUrl(c.req.url, manifestUploadPublicUrl(c)),
     })
-    prefix = response.default_s3_path_prefix
-    const byId = new Map(response.entries.map(entry => [entry.id, entry.s3_path_suffix]))
-    suffixes = files.map((_, index) => byId.get(index)!)
+    prefix = resolved.defaultS3PathPrefix
+    paths = resolved.paths
   }
   catch (error) {
     if (error instanceof ManifestUploadRequestError)
@@ -1104,17 +1176,56 @@ async function writeDeltaManifest(
   }
 
   let uploaded = 0
-  const results = await mapWithConcurrency(files, STORAGE_CONCURRENCY, async (file, index) => {
-    const path = `${prefix}${suffixes[index]}`
-    let info = await bundleStorage.statObject(c, path)
-    if (!info) {
-      await bundleStorage.putObject(c, path, file.payload)
-      uploaded++
-      info = { size: file.payload.byteLength, etag: null, lastModified: null }
-    }
-    const entry: ManifestPersistEntry = { file_name: file.file_name, file_hash: file.file_hash, s3_path: path, file_size: info.size }
-    return entry
-  })
+  let results: ManifestPersistEntry[]
+  const r2Bucket = getDirectR2Bucket(c)
+  if (r2Bucket) {
+    const wantedPaths = new Set(paths)
+    const listMinFiles = options?.listMinFiles ?? R2_DELTA_LIST_MIN_FILES
+    const listTimeoutMs = options?.listTimeoutMs ?? R2_DELTA_LIST_TIMEOUT_MS
+    const headTimeoutMs = options?.headTimeoutMs ?? R2_DELTA_HEAD_TIMEOUT_MS
+    const putTimeoutMs = options?.putTimeoutMs ?? R2_DELTA_PUT_TIMEOUT_MS
+    const maxListPages = Math.max(1, options?.maxListPages ?? R2_DELTA_LIST_MAX_PAGES)
+    // Skip prefix listing on small uploads (<= R2_DELTA_LIST_MIN_FILES) so apps with
+    // tens of thousands of stored delta objects do not paginate 50 list pages for a few files.
+    const { existingSizes, complete } = wantedPaths.size > listMinFiles
+      ? await listExistingDeltaObjects(c, r2Bucket, prefix, wantedPaths, maxListPages, listTimeoutMs)
+      : { existingSizes: new Map<string, number>(), complete: false }
+    results = await mapWithConcurrency(files, R2_DELTA_STORAGE_CONCURRENCY, async (file, index) => {
+      const path = paths[index]!
+      let fileSize = existingSizes.get(path)
+      if (fileSize === undefined && !complete) {
+        const existing = await withR2Timeout(() => r2Bucket.head(path), headTimeoutMs, 'R2 delta head')
+        if (existing)
+          fileSize = existing.size
+      }
+      if (fileSize === undefined) {
+        await withR2Timeout(
+          () => r2Bucket.put(path, file.payload, {
+            httpMetadata: { contentType: 'application/octet-stream' },
+          }),
+          putTimeoutMs,
+          'R2 delta put',
+        )
+        uploaded++
+        fileSize = file.payload.byteLength
+      }
+      const entry: ManifestPersistEntry = { file_name: file.file_name, file_hash: file.file_hash, s3_path: path, file_size: fileSize }
+      return entry
+    })
+  }
+  else {
+    results = await mapWithConcurrency(files, STORAGE_CONCURRENCY, async (file, index) => {
+      const path = paths[index]!
+      let info = await bundleStorage.statObject(c, path)
+      if (!info) {
+        await bundleStorage.putObject(c, path, file.payload)
+        uploaded++
+        info = { size: file.payload.byteLength, etag: null, lastModified: null }
+      }
+      const entry: ManifestPersistEntry = { file_name: file.file_name, file_hash: file.file_hash, s3_path: path, file_size: info.size }
+      return entry
+    })
+  }
 
   await persistVersionManifestEntries(
     c,

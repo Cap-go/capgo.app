@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, syncBentoSubscriberTags, trackBentoEvent, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../supabase/functions/_backend/utils/bento.ts'
+import { getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../supabase/functions/_backend/utils/bento.ts'
 
 const { cloudlogErrMock, getEnvMock } = vi.hoisted(() => ({
   cloudlogErrMock: vi.fn(),
@@ -123,6 +123,28 @@ describe('bento response acceptance and configuration', () => {
       expect(JSON.stringify(cloudlogErrMock.mock.calls)).not.toContain('private-observation-token')
       expect(JSON.stringify(cloudlogErrMock.mock.calls)).not.toContain('private-provider-token')
     })
+  })
+
+  it.each([401, 403])('allows retry after an explicit HTTP %i rejection', async (status) => {
+    const send = () => sendClaimedBentoEvent(createContext(), 'event@example.com', {}, 'org:trial_card_added')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status }))
+    await expect(send()).resolves.toBe('rejected')
+    queueAcknowledgement({ failed: 0, results: 1 })
+    await expect(send()).resolves.toBe('accepted')
+  })
+
+  it('distinguishes rejected events from ambiguous delivery for durable claims', async () => {
+    const send = () => sendClaimedBentoEvent(createContext(), 'event@example.com', {}, 'org:trial_card_added')
+    queueAcknowledgement({ failed: 0, results: 1 })
+    await expect(send()).resolves.toBe('accepted')
+    queueAcknowledgement({ failed: 1, results: 0 })
+    await expect(send()).resolves.toBe('rejected')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 429 }))
+    await expect(send()).resolves.toBe('rejected')
+    fetchMock.mockRejectedValueOnce(new Error('connection lost'))
+    await expect(send()).resolves.toBe('unknown')
+    queueAcknowledgement({})
+    await expect(send()).resolves.toBe('unknown')
   })
 
   describe('trackBentoEvent', () => {

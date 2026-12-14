@@ -16,11 +16,14 @@ import { confirmChannelChange } from '~/composables/useChannelChangeConfirm'
 import { useChannelRecord } from '~/composables/useChannelRecord'
 import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import IconWarning from '~/icons/alert-triangle.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconDown from '~/icons/chevron-down.svg?component'
 import IconCopy from '~/icons/clipboard-check.svg?component'
 import IconCode from '~/icons/code.svg?component'
 import IconExternalLink from '~/icons/external-link.svg?component'
 import IconInformation from '~/icons/info.svg?component'
+import IconLinkSlash from '~/icons/link-slash.svg?component'
+import IconPackage from '~/icons/package.svg?component'
 import IconSearch from '~/icons/search.svg?component'
 import { BUNDLE_PICKER_COLUMNS } from '~/services/bundleColumns'
 import { invalidateChannelImpact, warmChannelImpactCache } from '~/services/channelImpact'
@@ -2419,7 +2422,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-blue-600 dark:text-blue-400">
-                  →
+                  <IconArrowRight class="size-5" />
                 </span>
               </span>
             </button>
@@ -2443,7 +2446,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-blue-600 dark:text-blue-400">
-                  📦
+                  <IconPackage class="size-5" />
                 </span>
               </span>
             </button>
@@ -2464,7 +2467,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-orange-600 dark:text-orange-400">
-                  🔓
+                  <IconLinkSlash class="size-5" />
                 </span>
               </span>
             </button>
@@ -2485,7 +2488,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-red-600 dark:text-red-400">
-                  ⚠️
+                  <IconWarning class="size-5" />
                 </span>
               </span>
             </button>
@@ -2494,7 +2497,7 @@ async function copyCurlCommand() {
           <!-- Empty state for search -->
           <div v-if="bundleLinkSearchMode && bundleLinkVersions.length === 0" class="py-8 text-center text-gray-500 dark:text-gray-400">
             <div class="mb-2 text-4xl">
-              🔍
+              <IconSearch class="mx-auto size-9" />
             </div>
             <div class="font-medium">
               {{ t('no-versions-found') }}

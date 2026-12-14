@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { consumeProfileOnboardingHandoff, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff } from '../src/utils/onboardingProfile'
+import { allowsBlankOnboardingLastName, consumeProfileOnboardingHandoff, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff } from '../src/utils/onboardingProfile'
 
 const onboarding = {}
 
@@ -13,6 +13,22 @@ describe('required initial onboarding name', () => {
     expect(needsInitialOnboardingName({ created_via_invite: true, onboarding })).toBe(false)
     expect(needsInitialOnboardingName({ onboarding }, true)).toBe(false)
     expect(needsInitialOnboardingName(undefined)).toBe(false)
+  })
+  it('allows confirmed single-word names completed in mobile fast mode across devices', () => {
+    const fastUser = {
+      first_name: 'Alex',
+      last_name: '',
+      created_via_invite: false,
+      onboarding: {
+        profile_completed_at: '2026-12-13T18:00:00Z',
+        profile_fast_mode: true,
+      },
+    }
+    expect(allowsBlankOnboardingLastName(fastUser)).toBe(true)
+    expect(needsInitialOnboardingName(fastUser, false)).toBe(false)
+    expect(needsInitialOnboardingName({ ...fastUser, first_name: '' }, false)).toBe(true)
+    expect(needsInitialOnboardingName({ ...fastUser, onboarding: { profile_fast_mode: true } }, false)).toBe(true)
+    expect(allowsBlankOnboardingLastName({ first_name: 'Alex', last_name: '', onboarding: { profile_completed_at: '2026-12-13T18:00:00Z' } })).toBe(false)
   })
   it.each([{}, { version: 4 }, { abtests: { onboarding_v6: { branch: 'B', assigned_at: '2026-10-19' } } }])('requires names regardless of stored version or experiment data: %j', (stored) => {
     expect(needsInitialOnboardingName({ onboarding: stored })).toBe(true)

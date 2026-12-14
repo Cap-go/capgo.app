@@ -66,6 +66,11 @@ export class CacheHelper {
     return this.cache
   }
 
+  /**
+   * True only after `ensureCache()` has resolved (for example after an awaited
+   * `matchJson`/`putJson`/`delete`). Do not check this synchronously right
+   * after `new CacheHelper(c)` — it is always `false` before `ensureCache()`.
+   */
   get available() {
     return this.cache !== null
   }

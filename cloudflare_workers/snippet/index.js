@@ -1114,9 +1114,13 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
   const matchedExisting = fill.v === 7 ? ctx.blocked?.existingFill : ctx.existingFill
   if (isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint))
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
-  const text = await response.text()
-  await storeEdgeFill(budget, fillKey, ctx.appId, ctx.endpoint, fill, text)
-  return new Response(text, { status: response.status, statusText: response.statusText, headers })
+  if (ctx.endpoint === 'updates') {
+    const text = await response.text()
+    await storeEdgeFill(budget, fillKey, ctx.appId, ctx.endpoint, fill, text)
+    return new Response(text, { status: response.status, statusText: response.statusText, headers })
+  }
+  await storeEdgeFill(budget, fillKey, ctx.appId, ctx.endpoint, fill)
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
 /**
@@ -1352,39 +1356,45 @@ export default {
         // A restricted answer never seeds an app-wide edge answer.
         const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER) && !kvCanary
 
-        // Check if this is an on-prem response that should be cached
+        // Check if this is an on-prem or plan-upgrade response that should be cached.
+        // Only 429 responses and HTTP 200 /stats responses (legacy { isOnprem: true } or
+        // batch on_premise_app) can trigger rate-limit caching. Skipping clone().json()
+        // on HTTP 200 /updates and /channel_self avoids buffering and parsing multi-MB
+        // manifest responses inside the 5 ms CPU / 2 MB RAM Snippet limit.
         if (appId && endpoint) {
-          try {
-            const responseBody = await response.clone().json()
+          if (response.status === 429 || (endpoint === 'stats' && response.status === 200)) {
+            try {
+              const responseBody = await response.clone().json()
 
-            // Return on the first on-prem answer. Confirming with another worker costs
-            // extra subrequests and blows the Enterprise snippet limit (5), which turns
-            // every on-prem request into a 1101. Stale on-prem entries from replica lag
-            // are purged by tag on app/version create. During a partial outage the answer is
-            // served but not cached.
-            if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
-              console.log(`On-prem detected by ${workerUrl} for ${appId}${fallbackFailure ? ' (after fallback failure, not caching)' : ''}`)
-              if (!fallbackFailure && edgeKey && canCacheWorkerAnswer)
-                await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-              return buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers)
-            }
+              // Return on the first on-prem answer. Confirming with another worker costs
+              // extra subrequests and blows the Enterprise snippet limit (5), which turns
+              // every on-prem request into a 1101. Stale on-prem entries from replica lag
+              // are purged by tag on app/version create. During a partial outage the answer is
+              // served but not cached.
+              if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
+                console.log(`On-prem detected by ${workerUrl} for ${appId}${fallbackFailure ? ' (after fallback failure, not caching)' : ''}`)
+                if (!fallbackFailure && edgeKey && canCacheWorkerAnswer)
+                  await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
+                return buildRateLimitResponse('X-Onprem', appId, responseBody, response.status, response.headers)
+              }
 
-            // Batch /stats of an on-prem app: stored as the single event 429.
-            if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && !fallbackFailure && edgeKey && canCacheWorkerAnswer) {
-              const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
-              const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
-              await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
-              return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
-            }
+              // Batch /stats of an on-prem app: stored as the single event 429.
+              if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && !fallbackFailure && edgeKey && canCacheWorkerAnswer) {
+                const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
+                const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
+                await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
+                return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
+              }
 
-            if (isPlanUpgradeResponse(response.status, responseBody)) {
-              if (edgeKey && canCacheWorkerAnswer)
-                await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
-              return buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers)
+              if (isPlanUpgradeResponse(response.status, responseBody)) {
+                if (edgeKey && canCacheWorkerAnswer)
+                  await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
+                return buildRateLimitResponse('X-Plan-Upgrade', appId, responseBody, response.status, response.headers)
+              }
             }
-          }
-          catch {
-            // Response is not JSON or parsing failed - skip on-prem cache check and return original response
+            catch {
+              // Response is not JSON or parsing failed - skip on-prem cache check and return original response
+            }
           }
           return await handleEdgeHints(budget, response, request, {
             hostname,

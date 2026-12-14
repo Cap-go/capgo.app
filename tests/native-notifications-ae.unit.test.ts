@@ -22,7 +22,7 @@ import {
   verifyNotificationEventProof,
   verifyNotificationIdentityProof,
 } from '../supabase/functions/_backend/utils/nativeNotifications'
-import { processNativeNotificationQueueBatch, processNativeNotificationQueueMessage } from '../supabase/functions/_backend/utils/nativeNotificationSender'
+import { createConcurrencyLimiter, NATIVE_NOTIFICATION_SEND_CONCURRENCY, processNativeNotificationQueueBatch, processNativeNotificationQueueMessage } from '../supabase/functions/_backend/utils/nativeNotificationSender'
 
 const textEncoder = new TextEncoder()
 
@@ -748,5 +748,441 @@ describe('native notification queue sender', () => {
     expect(requestsFor(secondToken)).toHaveLength(0)
     expect(ack).not.toHaveBeenCalled()
     expect(retry).toHaveBeenCalledWith({ delaySeconds: 30 })
+  })
+
+  it('sends devices concurrently up to the configured concurrency cap instead of sequentially', async () => {
+    const devices = await Promise.all(Array.from({ length: 18 }, async (_, index) => ({
+      ...fcmDevice(await encryptToken('secret', `push-token-concurrent-${index}`)),
+      device_key: `device-concurrent-${index}`,
+    })))
+
+    let inFlight = 0
+    let maxInFlight = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      inFlight -= 1
+      return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
+    })
+
+    const result = await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.concurrent',
+      campaignId: 'campaign-concurrent',
+      payload: { title: 'Concurrent' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretRef: 'FCM_SECRET',
+        config: { projectId: 'demo-project' },
+      }],
+      devices,
+    }, {
+      API_SECRET: 'secret',
+      FCM_SECRET: JSON.stringify({ access_token: 'token', project_id: 'demo-project' }),
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+    })
+
+    expect(result.retryDevices).toHaveLength(0)
+    expect(maxInFlight).toBe(NATIVE_NOTIFICATION_SEND_CONCURRENCY)
+
+    // Verify NOTIFICATION_SEND_CONCURRENCY env override is respected.
+    maxInFlight = 0
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.concurrent',
+      campaignId: 'campaign-concurrent-override',
+      payload: { title: 'Concurrent Override' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretRef: 'FCM_SECRET',
+        config: { projectId: 'demo-project' },
+      }],
+      devices: devices.slice(0, 9),
+    }, {
+      API_SECRET: 'secret',
+      NOTIFICATION_SEND_CONCURRENCY: '3',
+      FCM_SECRET: JSON.stringify({ access_token: 'token', project_id: 'demo-project' }),
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+    })
+
+    expect(maxInFlight).toBe(3)
+  })
+
+  it('caches decrypted provider secrets and AES/HMAC CryptoKeys once per batch', async () => {
+    const secret = 'batch-cache-secret'
+    const encryptedProviderSecret = await encryptToken(
+      secret,
+      JSON.stringify({ access_token: 'cached-fcm-token', project_id: 'demo-project' }),
+    )
+    const devices = await Promise.all(Array.from({ length: 20 }, async (_, index) => ({
+      ...fcmDevice(await encryptToken(secret, `push-token-cache-${index}`)),
+      device_key: `device-cache-${index}`,
+    })))
+
+    const importKeySpy = vi.spyOn(crypto.subtle, 'importKey')
+    const decryptSpy = vi.spyOn(crypto.subtle, 'decrypt')
+
+    const result = await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.cache',
+      campaignId: 'campaign-cache',
+      payload: { title: 'Cached Crypto' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretCiphertext: encryptedProviderSecret,
+        config: { projectId: 'demo-project' },
+      }],
+      devices,
+    }, {
+      API_SECRET: secret,
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+    })
+
+    expect(result.retryDevices).toHaveLength(0)
+    const importedAlgorithms = importKeySpy.mock.calls.map(call =>
+      typeof call[2] === 'string' ? call[2] : (call[2] as { name?: string })?.name,
+    )
+    expect(importedAlgorithms.filter(name => name === 'AES-GCM')).toHaveLength(1)
+    expect(importedAlgorithms.filter(name => name === 'HMAC')).toHaveLength(1)
+    // 20 device tokens + 1 provider secret decryption (cached across all 20 sends).
+    expect(decryptSpy).toHaveBeenCalledTimes(21)
+
+    // Verify cached HMAC key produces valid proofs matching verifyNotificationDeliveryEventProof.
+    const sampleRequest = requestsFor('push-token-cache-0')[0]
+    expect(sampleRequest).toBeDefined()
+    const previousSecret = process.env.NOTIFICATIONS_HMAC_SECRET
+    process.env.NOTIFICATIONS_HMAC_SECRET = secret
+    try {
+      expect(await verifyNotificationDeliveryEventProof({} as any, {
+        appId: 'com.demo.cache',
+        recipientKey: 'aa-recipient',
+        deviceKey: 'device-cache-0',
+        campaignId: 'campaign-cache',
+        notificationId: sampleRequest.message.data.capgoNotificationId,
+        event: 'received',
+        proof: sampleRequest.message.data.capgoReceivedEventProof,
+      })).toBe(true)
+    }
+    finally {
+      if (previousSecret === undefined)
+        delete process.env.NOTIFICATIONS_HMAC_SECRET
+      else
+        process.env.NOTIFICATIONS_HMAC_SECRET = previousSecret
+    }
+  })
+
+  it('shares credential cache and caps total concurrency across queue batch messages', async () => {
+    const secret = 'batch-shared-secret'
+    const encryptedProviderSecret = await encryptToken(
+      secret,
+      JSON.stringify({ access_token: 'shared-batch-token', project_id: 'demo-project' }),
+    )
+    const makeDevices = (prefix: string) => Promise.all(Array.from({ length: 6 }, async (_, index) => ({
+      ...fcmDevice(await encryptToken(secret, `push-token-${prefix}-${index}`)),
+      device_key: `device-${prefix}-${index}`,
+    })))
+    const [batchDevicesA, batchDevicesB] = await Promise.all([makeDevices('a'), makeDevices('b')])
+
+    let inFlight = 0
+    let maxInFlight = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      inFlight -= 1
+      return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
+    })
+
+    const importKeySpy = vi.spyOn(crypto.subtle, 'importKey')
+    const decryptSpy = vi.spyOn(crypto.subtle, 'decrypt')
+    const ackA = vi.fn()
+    const ackB = vi.fn()
+
+    await processNativeNotificationQueueBatch({
+      messages: [
+        {
+          body: {
+            kind: 'send',
+            appId: 'com.demo.shared',
+            campaignId: 'campaign-shared',
+            payload: { title: 'Batch A' },
+            providerConfigs: [{
+              provider: 'fcm',
+              status: 'configured',
+              secretCiphertext: encryptedProviderSecret,
+              config: { projectId: 'demo-project' },
+            }],
+            devices: batchDevicesA,
+          },
+          ack: ackA,
+          retry: vi.fn(),
+        },
+        {
+          body: {
+            kind: 'send',
+            appId: 'com.demo.shared',
+            campaignId: 'campaign-shared',
+            payload: { title: 'Batch B' },
+            providerConfigs: [{
+              provider: 'fcm',
+              status: 'configured',
+              secretCiphertext: encryptedProviderSecret,
+              config: { projectId: 'demo-project' },
+            }],
+            devices: batchDevicesB,
+          },
+          ack: ackB,
+          retry: vi.fn(),
+        },
+      ],
+    } as any, {
+      API_SECRET: secret,
+      NOTIFICATION_SEND_CONCURRENCY: '4',
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+    })
+
+    expect(ackA).toHaveBeenCalledOnce()
+    expect(ackB).toHaveBeenCalledOnce()
+    expect(maxInFlight).toBe(4)
+    expect(importKeySpy).toHaveBeenCalledTimes(2) // 1 AES-GCM + 1 HMAC across both messages
+    expect(decryptSpy).toHaveBeenCalledTimes(13) // 12 device tokens + 1 shared provider secret
+  })
+
+  it('preserves exact mixed success, retry, tombstone, and error outcomes under concurrency', async () => {
+    const events: any[] = []
+    const registry: any[] = []
+    const devices = [
+      { ...fcmDevice(await encryptToken('secret', 'push-token-transient-slow')), device_key: 'device-retry-1' },
+      { ...fcmDevice(await encryptToken('secret', 'push-token-ok-1')), device_key: 'device-ok-1' },
+      { ...fcmDevice(await encryptToken('secret', 'push-token-invalid')), device_key: 'device-invalid' },
+      { ...fcmDevice(await encryptToken('secret', 'push-token-transient-fast')), device_key: 'device-retry-2' },
+      { ...fcmDevice(await encryptToken('wrong-secret', 'push-token-bad-cipher')), device_key: 'device-bad-cipher' },
+      { ...fcmDevice(await encryptToken('secret', 'push-token-invalid-payload')), device_key: 'device-bad-payload' },
+      { ...fcmDevice(await encryptToken('secret', 'push-token-ok-2')), device_key: 'device-ok-2' },
+    ]
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const requestBody = JSON.parse(String(init?.body || '{}')) as { message?: { token?: string } }
+      const token = requestBody.message?.token ?? ''
+      if (token === 'push-token-transient-slow') {
+        await new Promise(resolve => setTimeout(resolve, 25))
+        return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503 })
+      }
+      if (token === 'push-token-transient-fast') {
+        await new Promise(resolve => setTimeout(resolve, 5))
+        return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503 })
+      }
+      if (token === 'push-token-invalid')
+        return new Response(JSON.stringify({ error: { status: 'UNREGISTERED' } }), { status: 404 })
+      if (token === 'push-token-invalid-payload') {
+        return new Response(JSON.stringify({
+          error: {
+            status: 'INVALID_ARGUMENT',
+            details: [{ fieldViolations: [{ field: 'message.notification.title' }] }],
+          },
+        }), { status: 400 })
+      }
+      return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
+    })
+
+    const result = await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.mixed',
+      campaignId: 'campaign-mixed',
+      payload: { title: 'Mixed Outcomes' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretRef: 'FCM_SECRET',
+        config: { projectId: 'demo-project' },
+      }],
+      devices,
+    }, {
+      API_SECRET: 'secret',
+      FCM_SECRET: JSON.stringify({ access_token: 'token', project_id: 'demo-project' }),
+      NOTIFICATION_EVENTS: { writeDataPoint: (point: any) => events.push(point) },
+      NOTIFICATION_REGISTRY: { writeDataPoint: (point: any) => registry.push(point) },
+    })
+
+    // Deterministic input ordering preserved even though device-retry-2 finished before device-retry-1.
+    expect(result.retryDevices.map(device => device.device_key)).toEqual(['device-retry-1', 'device-retry-2'])
+    expect(result.remainingDevices).toHaveLength(0)
+
+    const countEvents = (name: string) => events.filter(point => point.blobs[0] === name).length
+    expect(countEvents('queued')).toBe(7)
+    expect(countEvents('sent')).toBe(2)
+    expect(countEvents('provider_accepted')).toBe(2)
+    expect(countEvents('failed')).toBe(5)
+
+    // Only the UNREGISTERED device is tombstoned.
+    expect(registry).toHaveLength(1)
+    expect(registry[0].blobs[0]).toBe('device-invalid')
+    expect(registry[0].doubles[0]).toBe(0)
+  })
+
+  it('caches permanent FCM OAuth 400 failures and caps transient 503 token re-exchanges', async () => {
+    const keyPair = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify'],
+    )
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey))
+    let binary = ''
+    for (const byte of pkcs8)
+      binary += String.fromCodePoint(byte)
+    const privateKeyPem = `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`
+    const serviceAccountSecret = JSON.stringify({
+      client_email: 'fcm@demo.iam.gserviceaccount.com',
+      private_key: privateKeyPem,
+      project_id: 'demo-project',
+    })
+    const devices = await Promise.all(Array.from({ length: 18 }, async (_, index) => ({
+      ...fcmDevice(await encryptToken('secret', `push-token-oauth-${index}`)),
+      device_key: `device-oauth-${index}`,
+    })))
+
+    // Permanent 400 invalid_grant must NOT be evicted — only 1 OAuth exchange across all 18 devices.
+    let permanentCalls = 0
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('oauth2.googleapis.com/token')) {
+        permanentCalls += 1
+        return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 })
+      }
+      return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
+    })
+
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.oauth',
+      campaignId: 'campaign-oauth-perm',
+      payload: { title: 'OAuth Perm' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretRef: 'FCM_SA_SECRET',
+        config: { projectId: 'demo-project', serviceAccountEmail: 'fcm@demo.iam.gserviceaccount.com' },
+      }],
+      devices,
+    }, {
+      API_SECRET: 'secret',
+      FCM_SA_SECRET: serviceAccountSecret,
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+    })
+    expect(permanentCalls).toBe(1)
+
+    // Transient 503 failures may retry, but capped at 1 initial + 2 retries = 3 exchanges total.
+    let transientCalls = 0
+    fetchSpy.mockImplementation(async (input) => {
+      if (String(input).includes('oauth2.googleapis.com/token')) {
+        transientCalls += 1
+        return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 })
+      }
+      return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
+    })
+
+    await processNativeNotificationQueueMessage({
+      kind: 'send',
+      appId: 'com.demo.oauth',
+      campaignId: 'campaign-oauth-transient',
+      payload: { title: 'OAuth Transient' },
+      providerConfigs: [{
+        provider: 'fcm',
+        status: 'configured',
+        secretRef: 'FCM_SA_SECRET',
+        config: { projectId: 'demo-project', serviceAccountEmail: 'fcm@demo.iam.gserviceaccount.com' },
+      }],
+      devices,
+    }, {
+      API_SECRET: 'secret',
+      FCM_SA_SECRET: serviceAccountSecret,
+      NOTIFICATION_EVENTS: { writeDataPoint: () => undefined },
+    })
+    expect(transientCalls).toBe(3)
+  })
+
+  it('stops pulling new devices and settles in-flight sends when a worker throws unexpectedly', async () => {
+    const devices = await Promise.all(Array.from({ length: 24 }, async (_, index) => ({
+      ...fcmDevice(await encryptToken('secret', `push-token-abort-${index}`)),
+      device_key: `device-abort-${index}`,
+    })))
+    let completedFetches = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      completedFetches += 1
+      return new Response(JSON.stringify({ name: 'projects/demo/messages/ok' }), { status: 200 })
+    })
+    let eventCalls = 0
+    const retry = vi.fn()
+    await processNativeNotificationQueueBatch({
+      messages: [{
+        body: {
+          kind: 'send',
+          appId: 'com.demo.abort',
+          campaignId: 'campaign-abort',
+          payload: { title: 'Abort' },
+          providerConfigs: [{
+            provider: 'fcm',
+            status: 'configured',
+            secretRef: 'FCM_SECRET',
+            config: { projectId: 'demo-project' },
+          }],
+          devices,
+        },
+        ack: vi.fn(),
+        retry,
+      }],
+    } as any, {
+      API_SECRET: 'secret',
+      FCM_SECRET: JSON.stringify({ access_token: 'token', project_id: 'demo-project' }),
+      NOTIFICATION_SEND_CONCURRENCY: '4',
+      NOTIFICATION_EVENTS: {
+        writeDataPoint: () => {
+          eventCalls += 1
+          if (eventCalls === 2)
+            throw new Error('analytics binding down')
+        },
+      },
+    })
+
+    expect(retry).toHaveBeenCalledOnce()
+    const completedAtReturn = completedFetches
+    expect(completedAtReturn).toBeLessThanOrEqual(4)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    // No floating sends continue after the batch handler returned.
+    expect(completedFetches).toBe(completedAtReturn)
+  })
+
+  it('strictly enforces createConcurrencyLimiter under microtask-only bursts and interleaved arrivals', async () => {
+    const limit = 6
+    const limiter = createConcurrencyLimiter(limit)
+    let active = 0
+    let maxActive = 0
+
+    const runTask = () => limiter.run(async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await Promise.resolve()
+      await Promise.resolve()
+      active -= 1
+    })
+
+    const tasks: Array<Promise<void>> = []
+    for (let i = 0; i < 40; i++)
+      tasks.push(runTask())
+
+    // Interleave fresh run() arrivals on microtasks while slots are being handed off.
+    for (let wave = 0; wave < 5; wave++) {
+      await Promise.resolve()
+      for (let j = 0; j < 12; j++)
+        tasks.push(runTask())
+    }
+
+    await Promise.all(tasks)
+    expect(active).toBe(0)
+    expect(maxActive).toBe(limit)
   })
 })

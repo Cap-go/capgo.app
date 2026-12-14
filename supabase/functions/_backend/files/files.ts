@@ -22,7 +22,7 @@ import { checkPermissionPgFreshRetry } from '../utils/rbac.ts'
 import { createStatsBandwidth } from '../utils/stats.ts'
 import { backgroundTask, getEnv } from '../utils/utils.ts'
 import { usesZoneBandwidth } from '../utils/zoneBandwidth.ts'
-import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted } from './file_read_cache.ts'
+import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted, isAttachmentVersionDeletedForRestore } from './file_read_cache.ts'
 import { enforceFileServingPolicy, withFileServingHeaders } from './file_serving_policy.ts'
 import { FILES_SNIPPET_HEADER } from './files_edge_fill.ts'
 import { app as files_config } from './files_config.ts'
@@ -308,6 +308,36 @@ function notFoundAttachmentResponse(c: Context, isHead: boolean): Response {
   return c.json({ error: 'not_found', message: 'Not found' }, 404)
 }
 
+type SettledResult<T> = { ok: true, value: T } | { ok: false, error: unknown }
+
+async function settlePromise<T>(operation: () => Promise<T>): Promise<SettledResult<T>> {
+  try {
+    return { ok: true, value: await operation() }
+  }
+  catch (error) {
+    return { ok: false, error }
+  }
+}
+
+async function resolveDeletedCheck(
+  deletedCheckPromise: Promise<SettledResult<boolean>> | null,
+): Promise<boolean> {
+  if (!deletedCheckPromise)
+    return false
+  const result = await deletedCheckPromise
+  if (!result.ok)
+    throw result.error
+  return result.value
+}
+
+function cancelR2Body(body: ReadableStream | null | undefined): void {
+  if (!body)
+    return
+  // Do not await: on a tee()'d stream (e.g. Response.clone() in Cache API mocks),
+  // awaiting cancel() blocks until the other branch is also cancelled.
+  void body.cancel().catch(() => {})
+}
+
 function ensureNoTransformResponse(response: Response): Response {
   const cacheControl = withFileReadCacheControl(response.headers.get('cache-control'))
   if (cacheControl === response.headers.get('cache-control')) {
@@ -422,6 +452,7 @@ async function getHandler(c: Context): Promise<Response> {
   let response = cache && useInnerFileReadCache ? await cache.match(cacheKey) : null
   if (response != null) {
     if (await isAttachmentVersionDeleted(c, fileId)) {
+      cancelR2Body(response.body)
       cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache hit for deleted version', fileId })
       return notFoundAttachmentResponse(c, isHead)
     }
@@ -446,7 +477,7 @@ async function getHandler(c: Context): Promise<Response> {
             return
 
           const data = await cached.arrayBuffer()
-          if (await isAttachmentVersionDeleted(c, fileId))
+          if (await isAttachmentVersionDeletedForRestore(c, fileId))
             return
 
           const contentType = cached.headers.get('content-type') || undefined
@@ -502,14 +533,18 @@ async function getHandler(c: Context): Promise<Response> {
     return isHead ? toHeadersOnlyResponse(responseWithRequestHeaders) : responseWithRequestHeaders
   }
 
-  if (await isAttachmentVersionDeleted(c, fileId)) {
-    cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache miss for deleted version', fileId })
-    return notFoundAttachmentResponse(c, isHead)
-  }
+  // Overlap the .zip deletion check with the R2 lookup on misses so a
+  // Hyperdrive round-trip does not sit strictly ahead of R2. No bytes or
+  // metadata are returned until the deletion check settles, and any R2 body
+  // opened for a deleted or unverified version is cancelled before returning.
+  const deletedCheckPromise = fileId.endsWith('.zip')
+    ? settlePromise(() => isAttachmentVersionDeleted(c, fileId))
+    : null
 
   const rangeHeaderFromRequest = c.req.header('range')
   if (rangeHeaderFromRequest && !isHead) {
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files range request', range: rangeHeaderFromRequest })
+    let outOfRangeFileSize: number | null = null
     try {
       const retryBucket = new RetryBucket(bucket, DEFAULT_RETRY_PARAMS)
       const objectInfo = await headFirstExistingAttachmentCandidate(retryBucket, candidateKeys)
@@ -518,32 +553,44 @@ async function getHandler(c: Context): Promise<Response> {
         const rangeMatch = rangeHeaderFromRequest.match(/bytes=(\d+)-(\d*)/)
         if (rangeMatch) {
           const rangeStart = Number.parseInt(rangeMatch[1])
-          if (rangeStart >= fileSize) {
-            const emptyHeaders = new Headers()
-            emptyHeaders.set('Content-Range', `bytes */${fileSize}`)
-            return new Response(isHead ? null : new Uint8Array(0), { status: 206, headers: emptyHeaders })
-          }
+          if (rangeStart >= fileSize)
+            outOfRangeFileSize = fileSize
         }
       }
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'getHandler files head failed', fileId, error })
     }
+    if (outOfRangeFileSize != null) {
+      if (await resolveDeletedCheck(deletedCheckPromise)) {
+        cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache miss for deleted version', fileId })
+        return notFoundAttachmentResponse(c, isHead)
+      }
+      const emptyHeaders = new Headers()
+      emptyHeaders.set('Content-Range', `bytes */${outOfRangeFileSize}`)
+      return new Response(new Uint8Array(0), { status: 206, headers: emptyHeaders })
+    }
   }
 
   if (isHead) {
     // HEAD must use R2 metadata only (head()), never bucket.get() — streaming a
     // multi-MB body and stripping it breaks HTTP/2 Content-Length on Workers.
-    let objectInfo: R2Object | null = null
     const readStartedAt = Date.now()
-    try {
-      objectInfo = await headFirstExistingAttachmentCandidate(new RetryBucket(bucket, DEFAULT_RETRY_PARAMS), candidateKeys)
-    }
-    catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'getHandler files head failed', fileId, error })
-      throw quickError(503, 'upstream_unavailable', 'File storage temporarily unavailable', { fileId }, error, { alert: false })
+    const headResult = await settlePromise(() =>
+      headFirstExistingAttachmentCandidate(new RetryBucket(bucket, DEFAULT_RETRY_PARAMS), candidateKeys),
+    )
+
+    if (await resolveDeletedCheck(deletedCheckPromise)) {
+      cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache miss for deleted version', fileId })
+      return notFoundAttachmentResponse(c, isHead)
     }
 
+    if (!headResult.ok) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'getHandler files head failed', fileId, error: headResult.error })
+      throw quickError(503, 'upstream_unavailable', 'File storage temporarily unavailable', { fileId }, headResult.error, { alert: false })
+    }
+
+    const objectInfo = headResult.value
     if (objectInfo == null) {
       cloudlog({ requestId: c.get('requestId'), message: 'getHandler files object is null' })
       return notFoundAttachmentResponse(c, isHead)
@@ -568,21 +615,41 @@ async function getHandler(c: Context): Promise<Response> {
     return new Response(null, { status: 200, headers })
   }
 
-  let object: R2ObjectBody | null = null
   const readStartedAt = Date.now()
-  try {
+  const getResult = await settlePromise(async () => {
     for (const candidateKey of candidateKeys) {
-      object = await new RetryBucket(bucket, DEFAULT_RETRY_PARAMS).get(candidateKey, {
+      const candidateObject = await new RetryBucket(bucket, DEFAULT_RETRY_PARAMS).get(candidateKey, {
         range: c.req.raw.headers,
       })
-      if (object != null)
-        break
+      if (candidateObject != null)
+        return candidateObject
     }
+    return null
+  })
+
+  let isDeleted = false
+  try {
+    isDeleted = await resolveDeletedCheck(deletedCheckPromise)
   }
   catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'getHandler files get failed', fileId, error })
-    throw quickError(503, 'upstream_unavailable', 'File storage temporarily unavailable', { fileId }, error, { alert: false })
+    if (getResult.ok)
+      cancelR2Body(getResult.value?.body)
+    throw error
   }
+
+  if (isDeleted) {
+    if (getResult.ok)
+      cancelR2Body(getResult.value?.body)
+    cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache miss for deleted version', fileId })
+    return notFoundAttachmentResponse(c, isHead)
+  }
+
+  if (!getResult.ok) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'getHandler files get failed', fileId, error: getResult.error })
+    throw quickError(503, 'upstream_unavailable', 'File storage temporarily unavailable', { fileId }, getResult.error, { alert: false })
+  }
+
+  const object = getResult.value
   if (object == null) {
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files object is null' })
     return notFoundAttachmentResponse(c, isHead)

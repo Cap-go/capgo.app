@@ -234,15 +234,48 @@ describe('onboarding progress endpoint', () => {
     ['canceled', false, false, true],
     [null, false, false, false],
   ])('returns CLI billing fields for status %s (credits=%s, paying=%s, paid=%s)', async (status, hasCredits, isPaying, hasPaid) => {
-    mocks.billing = { created_at: '2026-10-01T09:00:00Z', has_usage_credits: hasCredits, stripe_info: { status, trial_at: '2026-11-01T12:34:56Z', paid_at: hasPaid ? '2026-10-02T00:00:00Z' : null } }
+    mocks.billing = { created_at: '2026-10-01T09:00:00Z', has_usage_credits: hasCredits, stripe_info: { status, provisioned_at: '2026-10-01T09:00:01Z', trial_at: '2026-11-01T12:34:56Z', paid_at: hasPaid ? '2026-10-02T00:00:00Z' : null } }
     const response = await request(4, false, undefined, true)
     expect(response.headers.get('Cache-Control')).toBe('no-store')
-    expect((await response.json() as any).billing).toEqual({ status: 'available', orgId: mocks.row.owner_org, orgCreatedAt: '2026-10-01T09:00:00Z', trialEndsAt: '2026-11-01T12:34:56Z', hasPaid, isPaying, hasCredits })
+    expect((await response.json() as any).billing).toEqual({ status: 'available', requiresCardForTrial: false, orgId: mocks.row.owner_org, orgCreatedAt: '2026-10-01T09:00:00Z', trialEndsAt: '2026-11-01T12:34:56Z', hasPaid, isPaying, hasCredits })
     expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), 'org.read_billing', { orgId: mocks.row.owner_org })
     expect(mocks.queries.at(-1)).toMatchObject({ table: 'orgs', values: [mocks.row.owner_org], principal: { kind: 'jwt', userId: mocks.auth.userId } })
-    expect(mocks.queries.at(-1).sql).toMatch(/SELECT o\.created_at, o\.has_usage_credits,[\s\S]*si\.status, si\.trial_at, si\.paid_at FROM public\.stripe_info si WHERE si\.customer_id = o\.customer_id[\s\S]*WHERE o\.id = \$1/)
+    expect(mocks.queries.at(-1).sql).toMatch(/SELECT o\.created_at, o\.has_usage_credits,[\s\S]*si\.status, si\.trial_at, si\.paid_at, si\.canceled_at, si\.subscription_id FROM public\.stripe_info si WHERE si\.customer_id = o\.customer_id[\s\S]*WHERE o\.id = \$1/)
     expect(mocks.transaction).not.toHaveBeenCalled()
   })
+  it.each([
+    [null, '2026-10-01T09:00:00Z', true],
+    [null, '2026-10-03T09:00:00Z', false],
+    ['sub_example', null, false],
+  ])('reports card trial eligibility without exposing billing identifiers (%s, %s)', async (subscriptionId, canceledAt, eligible) => {
+    const created = '2026-10-01T09:00:00Z'
+    mocks.billing = { created_at: created, has_usage_credits: false, stripe_info: { status: 'canceled', provisioned_at: created, trial_at: created, paid_at: null, canceled_at: canceledAt, subscription_id: subscriptionId } }
+    const response = await request(4, false, undefined, true)
+    const { billing } = await response.json() as any
+    expect(billing.requiresCardForTrial).toBe(eligible)
+    expect(billing).not.toHaveProperty('subscription_id')
+    expect(billing).not.toHaveProperty('trialProvisionedAt')
+  })
+
+  it.each([true, false])('only sends the delayed timestamp for a confirmed ad offer (confirmed=%s)', async (confirmed) => {
+    const trial = '2026-10-03T09:00:00Z'
+    const provisioned = '2026-10-03T09:00:01Z'
+    mocks.billing = { created_by: 'creator', created_at: '2026-10-01T09:00:00Z', has_usage_credits: false, stripe_info: { status: 'canceled', provisioned_at: provisioned, trial_at: trial, paid_at: null, canceled_at: trial, subscription_id: null } }
+    const getUserById = vi.fn().mockResolvedValue({ data: { user: { app_metadata: confirmed ? { offer: 'direct' } : {} } } })
+    const admin = vi.spyOn(await import('../supabase/functions/_backend/utils/gotrue_admin.ts'), 'gotrueAdmin').mockReturnValue({ getUserById } as any)
+    try {
+      const { billing } = await (await request(4, false, undefined, true)).json() as any
+      expect(billing.requiresCardForTrial).toBe(confirmed)
+      if (confirmed)
+        expect(billing.trialProvisionedAt).toBe(provisioned)
+      else
+        expect(billing).not.toHaveProperty('trialProvisionedAt')
+    }
+    finally {
+      admin.mockRestore()
+    }
+  })
+
   it('returns no trial explicitly instead of inventing an expiry', async () => {
     mocks.billing.stripe_info.trial_at = null
     expect((await (await request(4, false, undefined, true)).json() as any).billing.trialEndsAt).toBeNull()

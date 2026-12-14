@@ -32,12 +32,19 @@ export function canEditInitialOnboardingName(user: OnboardingProfileUser | null 
   return Boolean(user && !hasOrganizations && !user.created_via_invite)
 }
 
+export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null | undefined): boolean {
+  if (hasFastFirstAppOnboardingTreatment(user))
+    return true
+  const onboarding = user?.onboarding
+  return Boolean(onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) && onboarding.profile_fast_mode === true)
+}
+
 export function needsInitialOnboardingName(user: OnboardingProfileUser | null | undefined, hasOrganizations = false): boolean {
   if (!user || !canEditInitialOnboardingName(user, hasOrganizations))
     return false
   const onboarding = user.onboarding && typeof user.onboarding === 'object' && !Array.isArray(user.onboarding) ? user.onboarding : {}
   const confirmedAt = onboarding.profile_completed_at
-  const requiresLastName = !hasFastFirstAppOnboardingTreatment(user)
+  const requiresLastName = !allowsBlankOnboardingLastName(user)
   return !user.first_name?.trim() || (requiresLastName && !user.last_name?.trim())
     || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))
 }
@@ -87,4 +94,38 @@ export function initialProfileOnboardingProgressSteps(onboarding: unknown): Arra
     ...(hasNewChannelTreatment(onboarding) ? [{ id: 'channel' as const, labelKey: 'unified-onboarding-step-channel' }] : []),
     { id: 'setup', labelKey: 'unified-onboarding-step-setup' },
   ]
+}
+
+// Phones get their own onboarding path: the CLI setup needs a computer. Tablets (including
+// split-screen iPads in desktop-site mode) keep the normal flow. A narrow touch screen also
+// counts for phone browsers that mask their device string unless the device is an iPad.
+export function isPhoneOnboarding(
+  userAgent: string,
+  narrowTouchScreen: boolean,
+  options?: { minScreenSide?: number },
+): boolean {
+  if (/iPad|Tablet|PlayBook|Silk/i.test(userAgent))
+    return false
+  if (/Android/i.test(userAgent) && !/Mobile/i.test(userAgent))
+    return false
+  if (/iPhone|iPod|Android.+Mobile|Windows Phone/i.test(userAgent))
+    return true
+  if (/Macintosh/i.test(userAgent)) {
+    const minScreenSide = options?.minScreenSide
+    return narrowTouchScreen && typeof minScreenSide === 'number' && minScreenSide > 0 && minScreenSide < 640
+  }
+  return narrowTouchScreen
+}
+
+export function isCurrentBrowserPhone(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined')
+    return false
+  const narrowTouchScreen = typeof window.matchMedia === 'function'
+    && window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches
+  const minScreenSide = Math.min(window.screen?.width ?? 0, window.screen?.height ?? 0)
+  return isPhoneOnboarding(
+    navigator.userAgent,
+    narrowTouchScreen,
+    minScreenSide > 0 ? { minScreenSide } : undefined,
+  )
 }

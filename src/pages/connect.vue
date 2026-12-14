@@ -406,7 +406,7 @@ function back(): void {
                     class="flex h-8 w-8 shrink-0 items-center justify-center bg-gray-700 d-mask d-mask-squircle"
                     :aria-label="t('loading')"
                   >
-                    <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-blue-400 border-t-transparent" />
+                    <Spinner inline class="h-3.5 w-3.5 text-blue-400" />
                   </div>
                   <div
                     v-else
@@ -437,7 +437,7 @@ function back(): void {
             <select
               id="connect-role-select"
               v-model="role"
-              class="w-full appearance-none rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none focus:border-azure-500 focus:ring-2 focus:ring-azure-500/25 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+              class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none focus:border-azure-500 focus:ring-2 focus:ring-azure-500/25 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
             >
               <option value="member">
                 {{ t('connect-role-member') }}

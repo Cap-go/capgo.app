@@ -311,7 +311,7 @@ onMounted(async () => {
 
               <div class="mt-8">
                 <div v-if="isLoading" class="flex min-h-48 items-center justify-center">
-                  <Spinner inline class="h-6 w-6 text-slate-300" />
+                  <Spinner inline class="h-6 w-6 text-slate-300" aria-hidden="true" />
                   <span class="sr-only">{{ t('loading') }}</span>
                 </div>
 

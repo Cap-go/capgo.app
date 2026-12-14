@@ -285,7 +285,7 @@ function onCardSaved() {
         {{ t('trial-card-prompt-later') }}
       </button>
       <button type="button" class="d-btn d-btn-primary" :disabled="isScheduling" data-test="trial-card-prompt-add" @click="accept">
-        <span v-if="isScheduling" class="d-loading d-loading-spinner d-loading-sm" />
+        <Spinner v-if="isScheduling" inline class="size-5" />
         {{ prompt?.hasCard ? t('trial-plan-start', { plan: selectedPlanName }) : t('trial-card-prompt-add') }}
       </button>
     </div>

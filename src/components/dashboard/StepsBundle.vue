@@ -9,6 +9,7 @@ import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference
 import arrowBack from '~/icons/arrow-left.svg?component'
 import IconCheck from '~/icons/check.svg?component'
 import IconCopy from '~/icons/copy.svg?component'
+import IconRocket from '~/icons/rocket.svg?component'
 import { useConsole } from '~/services/console'
 import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
@@ -300,7 +301,7 @@ onUnmounted(() => {
                   </div>
                 </template>
                 <template v-else>
-                  🚀
+                  <IconRocket class="size-6" />
                 </template>
               </div>
               <div class="flex-1 min-w-0">

@@ -12,6 +12,8 @@ import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
+import { datePickerIcons } from '~/constants/datePickerIcons'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCalendar from '~/icons/calendar.svg?component'
 import IconChevronDown from '~/icons/chevron-down.svg?component'
 import IconClipboard from '~/icons/clipboard.svg?component'
@@ -1795,7 +1797,7 @@ getKeys()
                     {{ t(cliLoginGuidanceDescriptionKey) }}
                   </p>
                   <RouterLink to="/mcp" data-test="cli-login-guidance-mcp-link" class="mt-2 inline-block text-sm font-medium text-primary-500 hover:underline dark:text-primary-400">
-                    {{ t('cli-login-guidance-mcp-link') }}
+                    {{ t('cli-login-guidance-mcp-link') }} <IconArrowRight class="inline size-4" />
                   </RouterLink>
                 </div>
               </div>
@@ -2249,6 +2251,9 @@ getKeys()
                     {{ expirationDate ? formatLocalDate(expirationDate) : t('select-expiration-date') }}
                   </span>
                 </button>
+              </template>
+              <template v-for="(icon, slot) in datePickerIcons" #[slot] :key="slot">
+                <component :is="icon" class="size-4" />
               </template>
             </VueDatePicker>
           </div>

@@ -10,14 +10,13 @@ import type { Compatibility, CompatibilityDetails, IncompatibilityReason, Native
 import type { Organization } from './types/api'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir, platform as osPlatform } from 'node:os'
 import path, { dirname, join, relative, resolve, sep } from 'node:path'
 import { cwd, env, stdin, stdout } from 'node:process'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { log as clackLog, confirm as confirmC, isCancel, select, spinner as spinnerC } from '@clack/prompts'
 import { canParse, format, lessThan, parse, parseRange, rangeIntersects } from '@std/semver'
-import AdmZip from 'adm-zip'
 import { isCI } from 'ci-info'
 // Native fetch is available in Node.js >= 18
 import prettyjson from 'prettyjson'
@@ -28,6 +27,7 @@ import { createTimedFetch, isApiInstrumentationEnabled } from './analytics/api-p
 import { readCapgoCliApiErrorPayload } from './api/capgo-http-error-payload'
 import { CapgoApiHttpError } from './api/http-error'
 import { invokeCapgoCliApiResultWithRetry } from './shared/retryable-capgo-api-error'
+import { zipFolderParallel } from './shared/parallel-zip'
 import { assertMinCliVersion } from './api/min-cli-version'
 import { sendCliEvent } from './app/debug'
 import { getActiveUploadReporter } from './bundle/reporter'
@@ -35,6 +35,7 @@ import { findMonorepoRoot, findNXMonorepoRoot, isMonorepo, isNXMonorepo } from '
 import { getChecksum } from './checksum'
 import { loadConfig, loadConfigForWrite, writeConfig } from './config'
 import { setupDebug, setupError } from './onboarding/setup-diagnostics'
+import { calculateNativeFingerprint, hasSameNativeCode } from './native-fingerprint'
 import { IOS_SYNC_VALIDATION_FAILED_MESSAGE, isTruthyEnvValue } from './posthog'
 import { getCliLoginCommand } from './runner-command'
 import { nativePackageSchema } from './schemas/common'
@@ -1864,36 +1865,13 @@ export async function zipFile(filePath: string): Promise<Buffer> {
   }
 }
 
-export function zipFileUnix(filePath: string) {
-  const zip = new AdmZip()
-  zip.addLocalFolder(filePath)
-  return zip.toBuffer()
+export async function zipFileUnix(filePath: string): Promise<Buffer> {
+  return zipFolderParallel(filePath)
 }
 
 export async function zipFileWindows(filePath: string): Promise<Buffer> {
   log.info('Zipping file windows mode')
-  const zip = new AdmZip()
-
-  const addToZip = (folderPath: string, zipPath: string) => {
-    const items = readdirSync(folderPath)
-
-    for (const item of items) {
-      const itemPath = join(folderPath, item)
-      const stats = statSync(itemPath)
-
-      if (stats.isFile()) {
-        const fileContent = readFileSync(itemPath)
-        zip.addFile(join(zipPath, item).split(sep).join('/'), fileContent)
-      }
-      else if (stats.isDirectory()) {
-        addToZip(itemPath, join(zipPath, item))
-      }
-    }
-  }
-
-  addToZip(filePath, '')
-
-  return zip.toBuffer()
+  return zipFolderParallel(filePath)
 }
 
 export function appAddHintMessage(appId: string): string {
@@ -2752,10 +2730,12 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
       // Calculate platform checksums for native packages
       let ios_checksum: string | undefined
       let android_checksum: string | undefined
+      let native_fingerprint: string | undefined
       if (hasNativeFiles && foundDependencyPath) {
         const checksums = await calculatePlatformChecksums(foundDependencyPath)
         ios_checksum = checksums.ios_checksum
         android_checksum = checksums.android_checksum
+        native_fingerprint = calculateNativeFingerprint(foundDependencyPath)
       }
 
       return {
@@ -2765,6 +2745,7 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
         native: hasNativeFiles,
         ios_checksum,
         android_checksum,
+        native_fingerprint,
       }
     }))
 
@@ -2774,7 +2755,7 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
     throw new Error('Missing dependencies or invalid dependencies')
   }
 
-  return dependenciesObject as { name: string, version: string, requested_version?: string, native: boolean, ios_checksum?: string, android_checksum?: string }[]
+  return dependenciesObject as { name: string, version: string, requested_version?: string, native: boolean, ios_checksum?: string, android_checksum?: string, native_fingerprint?: string }[]
 }
 
 export async function getRemoteDependencies(
@@ -2882,6 +2863,18 @@ export function getCompatibilityDetails(pkg: Compatibility): CompatibilityDetail
       compatible: false,
       reasons,
       message: `New native plugin added (requires app store update)`,
+    }
+  }
+
+  // Same native code under another version (docs or web code release): the installed
+  // binary already has everything this package needs.
+  if (hasSameNativeCode(pkg.localNativeFingerprint, pkg.remoteNativeFingerprint)) {
+    return {
+      compatible: true,
+      reasons: [],
+      message: pkg.localVersion === pkg.remoteVersion
+        ? 'Compatible'
+        : `version changed: ${pkg.remoteVersion} → ${pkg.localVersion}, same native code`,
     }
   }
 
@@ -3010,6 +3003,8 @@ export async function checkCompatibilityCloud(
           remoteIosChecksum: remotePackage.ios_checksum,
           localAndroidChecksum: local.android_checksum,
           remoteAndroidChecksum: remotePackage.android_checksum,
+          localNativeFingerprint: local.native_fingerprint,
+          remoteNativeFingerprint: remotePackage.native_fingerprint,
         }
       }
 
@@ -3020,6 +3015,7 @@ export async function checkCompatibilityCloud(
         remoteVersion: undefined,
         localIosChecksum: local.ios_checksum,
         localAndroidChecksum: local.android_checksum,
+        localNativeFingerprint: local.native_fingerprint,
       }
     })
 
@@ -3034,6 +3030,7 @@ export async function checkCompatibilityCloud(
       remoteRequestedVersion: pkg.requested_version,
       remoteIosChecksum: pkg.ios_checksum,
       remoteAndroidChecksum: pkg.android_checksum,
+      remoteNativeFingerprint: pkg.native_fingerprint,
     }))
 
   finalDependencies.push(...removeNotInLocal)
@@ -3067,6 +3064,8 @@ export async function checkCompatibilityNativePackages(
           remoteIosChecksum: remotePackage.ios_checksum,
           localAndroidChecksum: local.android_checksum,
           remoteAndroidChecksum: remotePackage.android_checksum,
+          localNativeFingerprint: local.native_fingerprint,
+          remoteNativeFingerprint: remotePackage.native_fingerprint,
         }
       }
 
@@ -3077,6 +3076,7 @@ export async function checkCompatibilityNativePackages(
         remoteVersion: undefined,
         localIosChecksum: local.ios_checksum,
         localAndroidChecksum: local.android_checksum,
+        localNativeFingerprint: local.native_fingerprint,
       }
     })
 
@@ -3091,6 +3091,7 @@ export async function checkCompatibilityNativePackages(
       remoteRequestedVersion: pkg.requested_version,
       remoteIosChecksum: pkg.ios_checksum,
       remoteAndroidChecksum: pkg.android_checksum,
+      remoteNativeFingerprint: pkg.native_fingerprint,
     }))
 
   finalDependencies.push(...removeNotInLocal)

@@ -1,13 +1,17 @@
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
+import type { PgQueryClient } from './pg.ts'
 import type { BillingAccount } from './stripe_billing.ts'
 import { simpleError } from './hono.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 
 // Bound contention and keep the transaction alive during Stripe requests. Check the
 // connection again before each mutation; never continue after losing serialization.
-export async function withBillingProfileLock<T>(c: Context, account: BillingAccount, customerId: string, run: (assertHeld: () => Promise<void>) => Promise<T>) {
+export async function withBillingProfileLock<T>(c: Context, account: BillingAccount, customerId: string, run: (assertHeld: () => Promise<void>, client: PgQueryClient) => Promise<T>, options?: { lockTrialPlan: boolean }) {
   return withRlsContext(c, servicePrincipal, async (client) => {
+    // Keep trial -> billing order, matching schedule changes and Start Now.
+    if (options?.lockTrialPlan)
+      await client.query('SELECT pg_catalog.pg_advisory_xact_lock(hashtextextended($1, 0))', [`trial_plan:${customerId}`])
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`billing-profile:${account}:${customerId}`])
     const deadline = Date.now() + 120_000
     let lost = false
@@ -20,7 +24,7 @@ export async function withBillingProfileLock<T>(c: Context, account: BillingAcco
       await client.query('SELECT 1')
     }
     try {
-      return await run(assertHeld)
+      return await run(assertHeld, client)
     }
     finally {
       clearInterval(heartbeat)

@@ -193,9 +193,9 @@ export async function createStripeCustomer(c: Context, org: Pick<OrgRow, 'id'>) 
     throw new Error('no default plan')
   }
 
-  // Direct-offer (paid ads) creators get no trial; everyone else gets the standard trial.
+  // Paid-ad signups keep their zero-length trial until card activation.
   // Resolve before creating the Stripe customer so a failed lookup retries cleanly.
-  const trial_at = await resolveNewOrgTrialEnd(c, gotrueAdmin(c), current.created_by)
+  const trial_at = await resolveNewOrgTrialEnd(c, gotrueAdmin(c), current.created_by, current.created_at)
   // This runs in a queue: its request location belongs to the worker, not the user.
   const customer = await createCustomer(c, current.management_email, current.created_by, current.id, current.name, billingAccount, current.creator_country ?? null)
   cloudlog({ requestId: c.get('requestId'), message: 'createInfo', plan: selectedPlan, customer, billingAccount })

@@ -10,6 +10,7 @@ import { toast } from 'vue-sonner'
 import CreditsCta from '~/components/CreditsCta.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import PageLoader from '~/components/PageLoader.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import { calculateCreditCost, getCreditPricingSteps, getCurrentPlanNameOrg, getOrgStorageUsage, getOrgTerminalTimeUnit, getPlans, getPlanUsagePercent, getUsageCreditDeductions } from '~/services/console'
 import { bytesToGb } from '~/services/conversion'
 import { formatLocalDate, formatLocalDateTime, formatUtcDateTimeAsLocal } from '~/services/date'
@@ -106,8 +107,16 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   })
   const basePlan = plans.value.find((p: Plan) => p.name === planCurrent)
   // Enterprise extra MAU is part of the plan quota and billed with the plan.
-  const extraMau = basePlan?.name === 'Enterprise' ? await getOrgExtraMau(orgId).catch(() => 0) : 0
-  const currentPlan = basePlan && extraMau > 0 ? { ...basePlan, mau: basePlan.mau + extraMau } : basePlan
+  // null = the extra MAU read failed: shown as unknown, never as 0, and no estimate is built on it.
+  const extraMau: number | null = basePlan?.name === 'Enterprise'
+    ? await getOrgExtraMau(orgId).catch((error) => {
+        console.error('Error loading Enterprise extra MAU:', error)
+        return null
+      })
+    : 0
+  const currentPlan = basePlan && extraMau !== null && extraMau > 0
+    ? { ...basePlan, mau: basePlan.mau + extraMau }
+    : basePlan
 
   // Get usage percentages
   let detailPlanUsage: PlanUsageDetailed = {
@@ -184,14 +193,20 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   // part of a boundary day. An empty cycle uses no storage.
   const cycleStart = org?.subscription_start ?? dayjs().subtract(30, 'day').toISOString()
   const cycleEnd = org?.subscription_end ?? dayjs(cycleStart).add(1, 'month').toISOString()
+  // null = the cycle storage read failed or returned no row: shown as unknown, never as 0,
+  // and no estimate is built on it. No fallback to the chart series: its boundary day also
+  // holds the previous cycle's hours.
   const storageUsage = await getOrgStorageUsage(orgId).catch((error) => {
     console.error('Error loading cycle storage usage:', error)
     return null
   })
-  // No fallback to the chart series: its boundary day also holds the previous cycle's hours.
-  const totalStorageByteHours = storageUsage?.storage_byte_hours ?? 0
-  const totalStorageBytes = billableStorageBytes(totalStorageByteHours, cycleStart, cycleEnd)
-  const totalStorage = bytesToGb(totalStorageByteHours, 2)
+  const totalStorageByteHours: number | null = storageUsage ? storageUsage.storage_byte_hours : null
+  const totalStorageBytes: number | null = totalStorageByteHours === null
+    ? null
+    : billableStorageBytes(totalStorageByteHours, cycleStart, cycleEnd)
+  const totalStorage: number | null = totalStorageByteHours === null
+    ? null
+    : bytesToGb(totalStorageByteHours, 2)
   const includedStorage = currentPlan ? includedStorageGbHours(currentPlan.storage, cycleStart, cycleEnd) : 0
   const totalBuildTime = relevantUsage.reduce((acc, entry) => acc + (entry.build_time_seconds ?? 0), 0)
   // null = the usage read failed: shown as unknown, never as 0m, and no estimate is built on it.
@@ -204,6 +219,7 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   detailPlanUsage = maybeDeriveMissingUsagePercents({
     detailPlanUsage,
     currentPlan,
+    extraMau,
     totalBuildTime,
     totalMau,
     totalStorage,
@@ -211,15 +227,18 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   })
 
   // Extra MAU is priced on the global MAU tiers, like the Stripe item. null = price unavailable.
-  let basePrice: number | null = currentPlan?.price_m ?? 0
-  if (basePlan && extraMau > 0) {
+  let basePrice: number | null = extraMau === null ? null : (currentPlan?.price_m ?? 0)
+  if (basePlan && extraMau !== null && extraMau > 0) {
     const mauSteps = (await getCreditPricingSteps()).filter(step => step.type === 'mau')
     basePrice = mauSteps.length
       ? quoteEnterpriseScale(mauSteps, basePlan.mau, basePlan.price_m, basePlan.mau + extraMau).totalMonthly
       : null
   }
 
-  const estimatedUsagePrice = currentPlan && totalTerminalTime !== null
+  const estimatedUsagePrice = currentPlan
+    && totalStorageBytes !== null
+    && totalTerminalTime !== null
+    && extraMau !== null
     ? await estimateOverageCost(orgId, org, currentPlan, {
         mau: totalMau,
         bandwidth: totalBandwidthBytes,
@@ -243,8 +262,10 @@ async function getUsage(orgId: string, org: UsageOrganization) {
     totalPrice,
     totalUsagePrice,
     totalMau,
+    mauPercent: extraMau === null ? null : detailPlanUsage.mau_percent,
     totalBandwidth,
     totalStorage,
+    storagePercent: totalStorage === null ? null : detailPlanUsage.storage_percent,
     includedStorage,
     totalBuildTime,
     totalTerminalTime,
@@ -285,6 +306,8 @@ const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization.value)
 const currentPlanLabel = computed(() => {
   if (isCreditsOnly.value)
     return t('credits')
+  if (planUsage.value?.extraMau === null)
+    return t('unknown')
   if (currentPlan.value && planUsage.value?.extraMau)
     return t('enterprise-scale-plan-name', { mau: formatMau(currentPlan.value.mau + planUsage.value.extraMau) })
   return currentPlan.value?.name || t('loading')
@@ -351,9 +374,10 @@ function roundUsagePercents(usage: PlanUsageDetailed) {
 function maybeDeriveMissingUsagePercents(params: {
   detailPlanUsage: PlanUsageDetailed
   currentPlan: Plan | undefined
+  extraMau: number | null
   totalMau: number
   /** GB-hours used in the cycle. */
-  totalStorage: number
+  totalStorage: number | null
   /** GB-hours the plan includes for the cycle. */
   includedStorage: number
   totalBuildTime: number
@@ -361,24 +385,28 @@ function maybeDeriveMissingUsagePercents(params: {
   const {
     detailPlanUsage,
     currentPlan,
+    extraMau,
     totalBuildTime,
     totalMau,
     totalStorage,
     includedStorage,
   } = params
 
+  const hasKnownMau = extraMau !== null && totalMau > 0
+  const hasKnownStorage = totalStorage !== null && totalStorage > 0
+
   if (!currentPlan || (
     detailPlanUsage.mau_percent !== 0
     || detailPlanUsage.storage_percent !== 0
     || detailPlanUsage.build_time_percent !== 0
-    || (totalMau <= 0 && totalStorage <= 0 && totalBuildTime <= 0)
+    || (!hasKnownMau && !hasKnownStorage && totalBuildTime <= 0)
   )) {
     return detailPlanUsage
   }
 
   const fallback = {
-    mau_percent: percent(totalMau, currentPlan.mau),
-    storage_percent: percent(totalStorage, includedStorage),
+    mau_percent: extraMau === null ? 0 : percent(totalMau, currentPlan.mau),
+    storage_percent: totalStorage === null ? 0 : percent(totalStorage, includedStorage),
     build_time_percent: percent(totalBuildTime, currentPlan.build_time_unit),
   }
 
@@ -502,7 +530,7 @@ function nextRunDate() {
           <div class="flex gap-2 items-center py-2 px-3 text-xs bg-white rounded-lg border border-slate-200 shadow-xs dark:bg-slate-800/60 dark:border-white/10">
             <span class="text-slate-500 dark:text-slate-400">{{ t('billing-cycle') }}:</span>
             <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_start }}</span>
-            <span class="text-slate-400" aria-hidden="true">→</span>
+            <IconArrowRight class="size-4 text-slate-400" />
             <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_end }}</span>
           </div>
         </template>
@@ -597,12 +625,17 @@ function nextRunDate() {
               <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
                 {{ t('monthly-active-users') }}
               </div>
-              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.detailPlanUsage?.mau_percent)">
-                {{ formatPercentValue(planUsage?.detailPlanUsage?.mau_percent) }}%
+              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.mauPercent)">
+                <template v-if="planUsage?.extraMau === null">
+                  {{ t('unknown') }}
+                </template>
+                <template v-else>
+                  {{ formatPercentValue(planUsage?.mauPercent) }}%
+                </template>
               </div>
             </div>
             <div class="w-full h-1.5 mt-3 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
-              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.mau_percent, 'bg-azure-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.mau_percent || 0, 100)}%` }" />
+              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.mauPercent, 'bg-azure-500')" :style="{ width: `${Math.min(planUsage?.mauPercent || 0, 100)}%` }" />
             </div>
           </div>
           <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
@@ -612,7 +645,7 @@ function nextRunDate() {
             </div>
             <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('included-in-plan') }}</span>
-              <span class="tabular-nums">{{ formatNumberValue(planUsage?.currentPlan?.mau) }}</span>
+              <span class="tabular-nums">{{ planUsage?.extraMau === null ? t('unknown') : formatNumberValue(planUsage?.currentPlan?.mau) }}</span>
             </div>
           </div>
         </div>
@@ -624,18 +657,23 @@ function nextRunDate() {
               <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
                 {{ t('Storage') }}
               </div>
-              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.detailPlanUsage?.storage_percent)">
-                {{ formatPercentValue(planUsage?.detailPlanUsage?.storage_percent) }}%
+              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.storagePercent)">
+                <template v-if="planUsage?.totalStorage === null">
+                  {{ t('unknown') }}
+                </template>
+                <template v-else>
+                  {{ formatPercentValue(planUsage?.storagePercent) }}%
+                </template>
               </div>
             </div>
             <div class="w-full h-1.5 mt-3 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
-              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.storage_percent, 'bg-purple-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.storage_percent || 0, 100)}%` }" />
+              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.storagePercent, 'bg-purple-500')" :style="{ width: `${Math.min(planUsage?.storagePercent || 0, 100)}%` }" />
             </div>
           </div>
           <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
             <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('used-in-period') }}</span>
-              <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ formatNumberValue(planUsage?.totalStorage) }} {{ t('units-gb-hours') }}</span>
+              <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.totalStorage === null ? t('unknown') : `${formatNumberValue(planUsage?.totalStorage)} ${t('units-gb-hours')}` }}</span>
             </div>
             <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('included-in-plan') }}</span>
@@ -772,7 +810,7 @@ function nextRunDate() {
           <div class="space-y-2 text-gray-600 dark:text-gray-400">
             <div class="flex justify-between">
               <span>{{ t('mau-usage') }}</span>
-              <span class="font-medium">{{ formatPercentValue(planUsage?.detailPlanUsage?.mau_percent) }}%</span>
+              <span class="font-medium">{{ planUsage?.extraMau === null ? t('unknown') : `${formatPercentValue(planUsage?.mauPercent)}%` }}</span>
             </div>
             <div class="flex justify-between">
               <span>{{ t('bandwidth-usage') }}</span>
@@ -780,7 +818,7 @@ function nextRunDate() {
             </div>
             <div class="flex justify-between">
               <span>{{ t('storage-usage') }}</span>
-              <span class="font-medium">{{ formatPercentValue(planUsage?.detailPlanUsage?.storage_percent) }}%</span>
+              <span class="font-medium">{{ planUsage?.totalStorage === null ? t('unknown') : `${formatPercentValue(planUsage?.storagePercent)}%` }}</span>
             </div>
             <div class="flex justify-between">
               <span>{{ t('build-time-usage') }}</span>

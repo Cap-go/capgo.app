@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { Toaster } from 'vue-sonner'
 import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconX from '~/icons/x.svg?component'
 import 'vue-sonner/style.css'
 
 // Start toasts below the 56px top Navbar on both mobile web and Capacitor native.
@@ -20,5 +25,24 @@ const desktopOffset = isNativeChromeEnabled
     theme="light"
     :offset="desktopOffset"
     :mobile-offset="mobileOffset"
-  />
+  >
+    <template #success-icon>
+      <IconCheckCircle class="size-5" />
+    </template>
+    <template #error-icon>
+      <IconAlertCircle class="size-5" />
+    </template>
+    <template #warning-icon>
+      <IconAlertTriangle class="size-5" />
+    </template>
+    <template #info-icon>
+      <IconInfo class="size-5" />
+    </template>
+    <template #close-icon>
+      <IconX class="size-4" />
+    </template>
+    <template #loading-icon>
+      <Spinner inline class="size-5" />
+    </template>
+  </Toaster>
 </template>

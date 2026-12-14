@@ -3,6 +3,7 @@ import { parseCronExpression } from 'cron-schedule'
 import { and, eq, inArray } from 'drizzle-orm'
 import { isBentoConfigured, trackBentoEvent } from './bento.ts'
 import { CacheHelper } from './cache.ts'
+import { mapWithConcurrency } from './concurrency.ts'
 import { cloudlog } from './logging.ts'
 import { buildNotifDeliveryUniqId, claimNotifOrgOnceWithResult, hasNotifOrgClaim, sendNotifOrg, sendNotifOrgOnce } from './notifications.ts'
 import { closeClient, getDrizzleClient, getPgClient, logPgError } from './pg.ts'
@@ -12,6 +13,9 @@ import { backgroundTask } from './utils.ts'
 
 // Cache path for org member notifications (separate from single-email notifications)
 const NOTIF_ORG_MEMBERS_CACHE_PATH = '/.notif-org-members-sendable'
+// All recipients share one writeClient (standalone auto-commit queries queued safely by pg.Client);
+// bounding to 6 keeps concurrent Bento HTTP sends aligned with Cloudflare Workers' 6-connection limit.
+const ORG_EMAIL_RECIPIENT_CONCURRENCY = 6
 
 interface NotifCachePayload {
   sendable: boolean
@@ -19,8 +23,7 @@ interface NotifCachePayload {
 
 function buildOrgMembersNotifCacheRequest(c: Context, orgId: string, eventName: string, uniqId: string) {
   const helper = new CacheHelper(c)
-  if (!helper.available)
-    return null
+  // Do not check helper.available synchronously — CacheHelper resolves async.
   return {
     helper,
     request: helper.buildRequest(NOTIF_ORG_MEMBERS_CACHE_PATH, { org_id: orgId, event: eventName, uniq_id: uniqId }),
@@ -29,8 +32,6 @@ function buildOrgMembersNotifCacheRequest(c: Context, orgId: string, eventName: 
 
 async function getOrgMembersNotifCacheStatus(c: Context, orgId: string, eventName: string, uniqId: string): Promise<boolean | null> {
   const cacheEntry = buildOrgMembersNotifCacheRequest(c, orgId, eventName, uniqId)
-  if (!cacheEntry)
-    return null
   const payload = await cacheEntry.helper.matchJson<NotifCachePayload>(cacheEntry.request)
   if (!payload)
     return null
@@ -38,12 +39,10 @@ async function getOrgMembersNotifCacheStatus(c: Context, orgId: string, eventNam
 }
 
 function setOrgMembersNotifCacheStatus(c: Context, orgId: string, eventName: string, uniqId: string, sendable: boolean, ttlSeconds: number) {
-  return backgroundTask(c, async () => {
+  return backgroundTask(c, (async () => {
     const cacheEntry = buildOrgMembersNotifCacheRequest(c, orgId, eventName, uniqId)
-    if (!cacheEntry)
-      return
     await cacheEntry.helper.putJson(cacheEntry.request, { sendable }, ttlSeconds)
-  })
+  })())
 }
 
 /**
@@ -784,34 +783,42 @@ export async function sendNotifToOrgMembersOnceWithResult(
     }
 
     const recipientEmails = [primaryEmail, ...additionalEmails]
-    const recipientEntries: { email: string, recipientUniqId: string, wasAlreadyClaimedBeforeRun: boolean }[] = []
-    for (const email of recipientEmails) {
-      const recipientUniqId = await buildOneTimeRecipientNotifUniqId(uniqId, email)
-      const wasAlreadyClaimedBeforeRun = await hasNotifOrgClaim(c, writeClient, eventName, orgId, recipientUniqId)
-      if (wasAlreadyClaimedBeforeRun === null) {
-        cloudlog({
-          requestId: c.get('requestId'),
-          message: 'sendNotifToOrgMembersOnce: recipient claim lookup failed',
-          eventName,
-          preferenceKey,
-          orgId,
-          recipientUniqId,
-        })
-        return 'failed'
-      }
-      recipientEntries.push({ email, recipientUniqId, wasAlreadyClaimedBeforeRun })
-    }
+    const recipientLookups = await mapWithConcurrency(
+      recipientEmails,
+      ORG_EMAIL_RECIPIENT_CONCURRENCY,
+      async (email) => {
+        const recipientUniqId = await buildOneTimeRecipientNotifUniqId(uniqId, email)
+        const wasAlreadyClaimedBeforeRun = await hasNotifOrgClaim(c, writeClient, eventName, orgId, recipientUniqId)
+        if (wasAlreadyClaimedBeforeRun === null) {
+          cloudlog({
+            requestId: c.get('requestId'),
+            message: 'sendNotifToOrgMembersOnce: recipient claim lookup failed',
+            eventName,
+            preferenceKey,
+            orgId,
+            recipientUniqId,
+          })
+        }
+        return { email, recipientUniqId, wasAlreadyClaimedBeforeRun }
+      },
+    )
 
-    const sendResults: { cleanupFailed: boolean, email: string, recipientUniqId: string, sent: boolean, wasAlreadyClaimedBeforeRun: boolean }[] = []
-    for (const recipient of recipientEntries) {
-      if (recipient.wasAlreadyClaimedBeforeRun) {
-        sendResults.push({ ...recipient, sent: false, cleanupFailed: false })
-        continue
-      }
+    if (recipientLookups.some(entry => entry.wasAlreadyClaimedBeforeRun === null))
+      return 'failed'
 
-      const sendResult = await sendNotifOrgOnce(c, eventName, eventData, orgId, recipient.recipientUniqId, recipient.email, drizzleClient, writeClient, { recordDelivery })
-      sendResults.push({ ...recipient, ...sendResult })
-    }
+    const recipientEntries = recipientLookups as { email: string, recipientUniqId: string, wasAlreadyClaimedBeforeRun: boolean }[]
+
+    const sendResults = await mapWithConcurrency(
+      recipientEntries,
+      ORG_EMAIL_RECIPIENT_CONCURRENCY,
+      async (recipient) => {
+        if (recipient.wasAlreadyClaimedBeforeRun)
+          return { ...recipient, sent: false, cleanupFailed: false }
+
+        const sendResult = await sendNotifOrgOnce(c, eventName, eventData, orgId, recipient.recipientUniqId, recipient.email, drizzleClient, writeClient, { recordDelivery })
+        return { ...recipient, ...sendResult }
+      },
+    )
 
     const sentEmails = sendResults
       .filter(result => result.sent)
@@ -936,11 +943,12 @@ export async function sendNotifToOrgMembersCached(
   // Cache miss, call the actual function
   const result = await sendNotifToOrgMembers(c, eventName, preferenceKey, eventData, orgId, uniqId, cron, drizzleClient, audience)
 
-  // Handle the "not sendable" case with lastSendAt for proper TTL calculation
+  // Handle the "not sendable" case with lastSendAt for proper TTL calculation.
+  // Cap negative cache TTL at 1 hour so rollback races cannot suppress reminders for a full cron window.
   if (typeof result === 'object' && result.sent === false && result.lastSendAt) {
-    const ttlSeconds = getSecondsUntilNextCronWindow(result.lastSendAt, cron)
+    const ttlSeconds = Math.min(getSecondsUntilNextCronWindow(result.lastSendAt, cron), 3600)
     cloudlog({ requestId: c.get('requestId'), message: 'sendNotifToOrgMembers caching not sendable', event: eventName, orgId, ttlSeconds })
-    setOrgMembersNotifCacheStatus(c, orgId, eventName, uniqId, false, ttlSeconds)
+    await setOrgMembersNotifCacheStatus(c, orgId, eventName, uniqId, false, ttlSeconds)
     return false
   }
 

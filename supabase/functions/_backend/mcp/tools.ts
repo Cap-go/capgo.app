@@ -319,6 +319,7 @@ const nativePackage = z.object({
   requested_version: z.string().optional().describe('Dependency version specification requested by the project, as reported by the CLI.'),
   ios_checksum: z.string().optional().describe('iOS native source checksum reported by the CLI for compatibility checks.'),
   android_checksum: z.string().optional().describe('Android native source checksum reported by the CLI for compatibility checks.'),
+  native_fingerprint: z.string().optional().describe('Fingerprint of all the native code of the package reported by the CLI. Two versions with the same fingerprint are compatible.'),
 })
 
 const bundleUploadTools: McpTool[] = [

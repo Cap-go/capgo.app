@@ -7,10 +7,12 @@ import { toast } from 'vue-sonner'
 import IconAlert from '~/icons/alert-circle.svg?component'
 import IconArrowLeft from '~/icons/arrow-left.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
 import IconCircle from '~/icons/circle.svg?component'
 import IconDownload from '~/icons/download.svg?component'
 import IconRotate from '~/icons/rotate-ccw.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { applyBuildStreamMessage, buildTimeline, createBuildLiveState, resolveBuildOutcome, stepCopy } from '~/services/buildLiveStream'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
@@ -527,10 +529,15 @@ onUnmounted(stop)
             <span class="text-emerald-400">$</span> {{ terminalCommand }}
           </p>
           <p v-if="jobShort">
-            <span class="text-emerald-400">✔</span> {{ t('build-live-terminal-requested', { job: jobShort }) }}
+            <IconCheck class="inline size-3.5 text-emerald-400" /> {{ t('build-live-terminal-requested', { job: jobShort }) }}
           </p>
           <p :class="outcome === 'failure' ? 'text-red-400' : 'text-azure-400'">
-            {{ outcome === 'failure' ? `✖ ${t('build-live-failed-at', { step: currentLabel })}` : `⠋ ${currentLabel}…` }}
+            <template v-if="outcome === 'failure'">
+              <IconX class="inline size-3.5" /> {{ t('build-live-failed-at', { step: currentLabel }) }}
+            </template>
+            <template v-else>
+              <Spinner inline class="size-3.5 align-middle" aria-hidden="true" /> {{ currentLabel }}…
+            </template>
           </p>
         </div>
       </aside>

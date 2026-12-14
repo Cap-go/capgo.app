@@ -1,3 +1,4 @@
+import { isCurrentCard } from '../utils/card_expiry.ts'
 import { scheduleAffonsoSignup } from '../utils/affonso.ts'
 import { getInvoiceEmailPreferences, updateInvoiceEmailPreferences } from '../utils/invoice_email.ts'
 import { changeBillingCurrency, getBillingCurrencyState, getCurrencyTransitionPreview } from '../utils/stripe_billing_currency.ts'
@@ -37,7 +38,8 @@ import {
 import { addBillingTaxId, getBillingProfile, removeBillingTaxId, updateBillingDetails } from '../utils/stripe_billing_profile.ts'
 import { getBillingDiscounts } from '../utils/stripe_billing_discounts.ts'
 import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
-import { cancelTrialPlan, getTrialPlanSummary, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow } from '../utils/stripe_trial_plan.ts'
+import { TRIAL_CARD_DAYS } from '../utils/direct_offer.ts'
+import { cancelTrialPlan, getTrialPlanSummary, hasActiveCardTrial, isOrgRequiringCardForTrial, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow, startTrialWithCard } from '../utils/stripe_trial_plan.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
 // In-app billing: replaces the Stripe billing portal and hosted invoice page.
@@ -56,6 +58,9 @@ interface RemovePaymentMethodBody extends OrgBody {
 }
 
 interface TrialPlanBody extends OrgBody {
+  currency?: unknown
+  amount?: unknown
+  standardPrice?: unknown
   affonsoReferral?: unknown
   datafastVisitorId?: unknown
   datafastSessionId?: unknown
@@ -92,8 +97,8 @@ interface CancelOfferBody extends OrgBody {
 
 type AppContext = Context<MiddlewareKeyVariables>
 
-async function resolveBillingContext(c: AppContext, orgId: string | undefined, permission: Permission) {
-  if (!orgId)
+async function authorizedCustomerId(c: AppContext, orgId: string | undefined, permission: Permission) {
+  if (typeof orgId !== 'string' || !orgId.trim())
     throw simpleError('invalid_body', 'Missing orgId')
   const authorization = c.get('authorization')
   if (!authorization || !c.get('auth')?.userId)
@@ -116,7 +121,16 @@ async function resolveBillingContext(c: AppContext, orgId: string | undefined, p
   if (!org.customer_id)
     throw simpleError('no_customer', 'No customer')
 
-  const customerId = await ensureOrgStripeCustomerId(c, orgId, org.customer_id)
+  return org.customer_id
+}
+
+async function resolveBillingContext(c: AppContext, orgId: string | undefined, permission: Permission) {
+  const existing = await authorizedCustomerId(c, orgId, permission)
+  return provisionBillingContext(c, orgId!, existing)
+}
+
+async function provisionBillingContext(c: AppContext, orgId: string, existing: string) {
+  const customerId = await ensureOrgStripeCustomerId(c, orgId, existing)
   if (!customerId)
     throw quickError(503, 'customer_provisioning', 'Billing account setup is still in progress. Please try again in a moment.', { retryAfterSeconds: 5 })
 
@@ -178,15 +192,35 @@ app.post('/discounts', middlewareAuth, async (c) => {
 })
 
 // Trial card prompt: card on file and the onboarding plan that starts when the trial ends.
+function trialCurrency(value: unknown) {
+  if (typeof value === 'string' && /^[a-z]{3}$/.test(value))
+    return value
+  throw simpleError('invalid_currency', 'Choose a billing currency')
+}
+
+app.post('/trial-eligibility', middlewareAuth, async (c) => {
+  const body = await parseBody<TrialPlanBody>(c)
+  await authorizedCustomerId(c, body?.orgId, 'org.read_billing')
+  return c.json({ requiresCardForTrial: await isOrgRequiringCardForTrial(c, null, body.orgId!) })
+})
+
 app.post('/trial-plan', middlewareAuth, async (c) => {
-  const body = await parseBody<OrgBody>(c)
-  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const body = await parseBody<TrialPlanBody>(c)
+  const currency = body?.currency === undefined ? undefined : trialCurrency(body.currency)
+  const ctx = await resolveBillingContext(c, body?.orgId, 'org.update_billing')
   const [cards, plan, plans] = await Promise.all([
     getSavedCards(c, ctx),
     getTrialPlanSummary(c, ctx),
-    listSchedulableTrialPlans(c, ctx),
+    listSchedulableTrialPlans(c, ctx, currency, body.standardPrice === true),
   ])
-  return c.json({ card: cards.card, plan, plans })
+  return c.json({
+    card: cards.card && isCurrentCard(cards.card.expMonth, cards.card.expYear) ? cards.card : null,
+    plan,
+    plans,
+    requiresCardForTrial: await isOrgRequiringCardForTrial(c, ctx, body.orgId!, plan),
+    cardTrialActive: hasActiveCardTrial(plan),
+    trialDays: TRIAL_CARD_DAYS,
+  })
 })
 
 function optionalString(value: unknown) {
@@ -195,8 +229,9 @@ function optionalString(value: unknown) {
 
 app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
-  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const existing = await authorizedCustomerId(c, body?.orgId, 'org.update_billing')
   const interval = parseTrialPlanInterval(body.interval)
+  const ctx = await provisionBillingContext(c, body.orgId!, existing)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   const plan = await scheduleTrialPlan(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
@@ -206,17 +241,41 @@ app.post('/trial-plan/schedule', middlewareAuth, async (c) => {
   return c.json({ plan })
 })
 
+app.post('/trial-plan/start-with-card', middlewareAuth, async (c) => {
+  const body = await parseBody<TrialPlanBody>(c)
+  const existing = await authorizedCustomerId(c, body?.orgId, 'org.update_billing')
+  const interval = parseTrialPlanInterval(body.interval) ?? 'month'
+  if (typeof body.amount !== 'number' || !Number.isSafeInteger(body.amount) || body.amount <= 0)
+    throw simpleError('invalid_trial_price', 'Confirm the trial plan price')
+  const currency = trialCurrency(body.currency)
+  const productId = optionalString(body.productId)?.trim()
+  if (!productId)
+    throw simpleError('invalid_trial_plan', 'Choose a plan before starting your trial')
+  const ctx = await provisionBillingContext(c, body.orgId!, existing)
+  scheduleAffonsoSignup(c, body.affonsoReferral)
+  return c.json(await startTrialWithCard(c, ctx, body.orgId!, {
+    affonsoReferral: optionalString(body.affonsoReferral),
+    datafastVisitorId: optionalString(body.datafastVisitorId),
+    datafastSessionId: optionalString(body.datafastSessionId),
+  }, productId, interval, { currency, amount: body.amount, standardPrice: body.standardPrice === true }))
+})
+
 // Start the trial plan today and charge the saved card instead of waiting for the trial end.
 app.post('/trial-plan/start-now', middlewareAuth, async (c) => {
   const body = await parseBody<TrialPlanBody>(c)
-  const ctx = await resolveBillingContext(c, body.orgId, 'org.update_billing')
+  const existing = await authorizedCustomerId(c, body?.orgId, 'org.update_billing')
   const interval = parseTrialPlanInterval(body.interval)
+  const hasQuote = body.amount !== undefined || body.currency !== undefined
+  if (hasQuote && (typeof body.amount !== 'number' || !Number.isSafeInteger(body.amount) || body.amount <= 0))
+    throw simpleError('invalid_trial_price', 'Confirm the plan price')
+  const quote = typeof body.amount === 'number' ? { currency: trialCurrency(body.currency), amount: body.amount } : undefined
+  const ctx = await provisionBillingContext(c, body.orgId!, existing)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   return c.json(await startTrialPlanNow(c, ctx, body.orgId!, {
     affonsoReferral: optionalString(body.affonsoReferral),
     datafastVisitorId: optionalString(body.datafastVisitorId),
     datafastSessionId: optionalString(body.datafastSessionId),
-  }, optionalString(body.productId), interval))
+  }, optionalString(body.productId), interval, quote))
 })
 
 app.post('/trial-plan/cancel', middlewareAuth, async (c) => {

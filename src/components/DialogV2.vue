@@ -296,7 +296,7 @@ onUnmounted(() => {
                   :aria-busy="isButtonPending(button) || undefined"
                   @click="handleButtonClick(button, $event)"
                 >
-                  <span v-if="isButtonPending(button)" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+                  <Spinner v-if="isButtonPending(button)" inline class="size-4" aria-hidden="true" />
                   {{ button.text }}
                 </button>
 
