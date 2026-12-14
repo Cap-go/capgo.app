@@ -336,144 +336,160 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
 
   describe('utils/notifications.ts', () => {
     it('caches not-sendable notifications and skips DB queries on warm sendNotifOrgCached calls', async () => {
-      const recentDate = new Date()
-      const selectMock = vi.fn(() => ({
-        from: () => ({
-          where: () => ({
-            limit: () => Promise.resolve([{
-              last_send_at: recentDate,
-              last_send_at_exact: recentDate.toISOString(),
-              total_send: 1,
-            }]),
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-10-07T12:00:00.000Z'))
+      try {
+        const recentDate = new Date()
+        const selectMock = vi.fn(() => ({
+          from: () => ({
+            where: () => ({
+              limit: () => Promise.resolve([{
+                last_send_at: recentDate,
+                last_send_at_exact: recentDate.toISOString(),
+                total_send: 1,
+              }]),
+            }),
           }),
-        }),
-      }))
-      const drizzleClient = { select: selectMock } as any
-      pgMocks.getPgClient.mockResolvedValue({ query: vi.fn() })
-      pgMocks.getDrizzleClient.mockReturnValue({})
+        }))
+        const drizzleClient = { select: selectMock } as any
+        pgMocks.getPgClient.mockResolvedValue({ query: vi.fn() })
+        pgMocks.getDrizzleClient.mockReturnValue({})
 
-      const c = makeUtilContext('https://api.capgo.app/stats')
+        const c = makeUtilContext('https://api.capgo.app/stats')
 
-      // Cold call: misses cache, queries DB, sees notification already sent this week, writes cache.
-      const coldResult = await sendNotifOrgCached(
-        c,
-        'org:usage_limit',
-        { app_id: 'com.example.app' },
-        'org-1',
-        'uniq-1',
-        '0 0 * * 1',
-        'owner@example.com',
-        drizzleClient,
-      )
-      await flushBackgroundTasks()
+        // Cold call: misses cache, queries DB, sees notification already sent this week, writes cache.
+        const coldResult = await sendNotifOrgCached(
+          c,
+          'org:usage_limit',
+          { app_id: 'com.example.app' },
+          'org-1',
+          'uniq-1',
+          '0 0 * * 1',
+          'owner@example.com',
+          drizzleClient,
+        )
+        await flushBackgroundTasks()
 
-      expect(coldResult).toBe(false)
-      expect(selectMock).toHaveBeenCalledTimes(1)
-      expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
-      expect(mem.stats.puts).toBe(1)
-      const cachedNotifRes = [...mem.store.values()][0]
-      expect(cachedNotifRes?.headers.get('cache-control')).toContain('s-maxage=3600')
+        expect(coldResult).toBe(false)
+        expect(selectMock).toHaveBeenCalledTimes(1)
+        expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
+        expect(mem.stats.puts).toBe(1)
+        const cachedNotifRes = [...mem.store.values()][0]
+        expect(cachedNotifRes?.headers.get('cache-control')).toContain('s-maxage=3600')
 
-      // Warm call: hits Cache API and skips both drizzleClient and getPgClient.
-      selectMock.mockClear()
-      pgMocks.getPgClient.mockClear()
+        // Warm call: hits Cache API and skips both drizzleClient and getPgClient.
+        selectMock.mockClear()
+        pgMocks.getPgClient.mockClear()
 
-      const warmResult = await sendNotifOrgCached(
-        c,
-        'org:usage_limit',
-        { app_id: 'com.example.app' },
-        'org-1',
-        'uniq-1',
-        '0 0 * * 1',
-        'owner@example.com',
-        drizzleClient,
-      )
+        const warmResult = await sendNotifOrgCached(
+          c,
+          'org:usage_limit',
+          { app_id: 'com.example.app' },
+          'org-1',
+          'uniq-1',
+          '0 0 * * 1',
+          'owner@example.com',
+          drizzleClient,
+        )
 
-      expect(warmResult).toBe(false)
-      expect(selectMock).not.toHaveBeenCalled()
-      expect(pgMocks.getPgClient).not.toHaveBeenCalled()
-      expect(mem.stats.matches).toBe(2)
+        expect(warmResult).toBe(false)
+        expect(selectMock).not.toHaveBeenCalled()
+        expect(pgMocks.getPgClient).not.toHaveBeenCalled()
+        expect(mem.stats.matches).toBe(2)
+      }
+      finally {
+        vi.useRealTimers()
+      }
     })
   })
 
   describe('utils/org_email_notifications.ts', () => {
     it('caches not-sendable org member notifications and skips DB queries on warm sendNotifToOrgMembersCached calls', async () => {
-      const recentDate = new Date()
-      let selectCallCount = 0
-      const selectMock = vi.fn(() => {
-        selectCallCount++
-        const callIndex = selectCallCount
-        return {
-          from: () => ({
-            innerJoin: () => ({
-              where: () => Promise.resolve([]),
-            }),
-            where: () => ({
-              limit: () => {
-                // 1st query: orgs table (management_email + email_preferences)
-                if (callIndex === 1) {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-10-07T12:00:00.000Z'))
+      try {
+        const recentDate = new Date()
+        let selectCallCount = 0
+        const selectMock = vi.fn(() => {
+          selectCallCount++
+          const callIndex = selectCallCount
+          return {
+            from: () => ({
+              innerJoin: () => ({
+                where: () => Promise.resolve([]),
+              }),
+              where: () => ({
+                limit: () => {
+                  // 1st query: orgs table (management_email + email_preferences)
+                  if (callIndex === 1) {
+                    return Promise.resolve([{
+                      management_email: 'owner@example.com',
+                      email_preferences: {},
+                    }])
+                  }
+                  // 4th query: notifications table (recent send => throttled)
                   return Promise.resolve([{
-                    management_email: 'owner@example.com',
-                    email_preferences: {},
+                    last_send_at: recentDate,
+                    last_send_at_exact: recentDate.toISOString(),
+                    total_send: 1,
                   }])
-                }
-                // 4th query: notifications table (recent send => throttled)
-                return Promise.resolve([{
-                  last_send_at: recentDate,
-                  last_send_at_exact: recentDate.toISOString(),
-                  total_send: 1,
-                }])
-              },
+                },
+              }),
             }),
-          }),
-        }
-      })
-      const drizzleClient = { select: selectMock } as any
-      pgMocks.getPgClient.mockResolvedValue({ query: vi.fn() })
-      pgMocks.getDrizzleClient.mockReturnValue({})
+          }
+        })
+        const drizzleClient = { select: selectMock } as any
+        pgMocks.getPgClient.mockResolvedValue({ query: vi.fn() })
+        pgMocks.getDrizzleClient.mockReturnValue({})
 
-      vi.stubEnv('BENTO_PUBLISHABLE_KEY', 'pub-test')
-      vi.stubEnv('BENTO_SECRET_KEY', 'sec-test')
-      vi.stubEnv('BENTO_SITE_UUID', 'site-test')
-      const c = makeUtilContext('https://api.capgo.app/stats')
+        vi.stubEnv('BENTO_PUBLISHABLE_KEY', 'pub-test')
+        vi.stubEnv('BENTO_SECRET_KEY', 'sec-test')
+        vi.stubEnv('BENTO_SITE_UUID', 'site-test')
+        const c = makeUtilContext('https://api.capgo.app/stats')
 
-      // Cold call: resolves org + audience + notification state, writes cache.
-      const coldResult = await sendNotifToOrgMembersCached(
-        c,
-        'org:usage_limit',
-        'usage_limit',
-        { app_id: 'com.example.app' },
-        'org-2',
-        'uniq-2',
-        '0 0 * * 1',
-        drizzleClient,
-      )
-      await flushBackgroundTasks()
+        // Cold call: resolves org + audience + notification state, writes cache.
+        const coldResult = await sendNotifToOrgMembersCached(
+          c,
+          'org:usage_limit',
+          'usage_limit',
+          { app_id: 'com.example.app' },
+          'org-2',
+          'uniq-2',
+          '0 0 * * 1',
+          drizzleClient,
+        )
+        await flushBackgroundTasks()
 
-      expect(coldResult).toBe(false)
-      expect(selectMock).toHaveBeenCalledTimes(4)
-      expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
-      expect(mem.stats.puts).toBe(1)
+        expect(coldResult).toBe(false)
+        expect(selectMock).toHaveBeenCalledTimes(4)
+        expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
+        expect(mem.stats.puts).toBe(1)
+        const cachedOrgNotifRes = [...mem.store.values()][0]
+        expect(cachedOrgNotifRes?.headers.get('cache-control')).toContain('s-maxage=3600')
 
-      // Warm call: hits Cache API and skips all 4 DB queries + getPgClient.
-      selectMock.mockClear()
-      pgMocks.getPgClient.mockClear()
+        // Warm call: hits Cache API and skips all 4 DB queries + getPgClient.
+        selectMock.mockClear()
+        pgMocks.getPgClient.mockClear()
 
-      const warmResult = await sendNotifToOrgMembersCached(
-        c,
-        'org:usage_limit',
-        'usage_limit',
-        { app_id: 'com.example.app' },
-        'org-2',
-        'uniq-2',
-        '0 0 * * 1',
-        drizzleClient,
-      )
+        const warmResult = await sendNotifToOrgMembersCached(
+          c,
+          'org:usage_limit',
+          'usage_limit',
+          { app_id: 'com.example.app' },
+          'org-2',
+          'uniq-2',
+          '0 0 * * 1',
+          drizzleClient,
+        )
 
-      expect(warmResult).toBe(false)
-      expect(selectMock).not.toHaveBeenCalled()
-      expect(pgMocks.getPgClient).not.toHaveBeenCalled()
-      expect(mem.stats.matches).toBe(2)
+        expect(warmResult).toBe(false)
+        expect(selectMock).not.toHaveBeenCalled()
+        expect(pgMocks.getPgClient).not.toHaveBeenCalled()
+        expect(mem.stats.matches).toBe(2)
+      }
+      finally {
+        vi.useRealTimers()
+      }
     })
   })
 })

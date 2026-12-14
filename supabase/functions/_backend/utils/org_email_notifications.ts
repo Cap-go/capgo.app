@@ -931,9 +931,10 @@ export async function sendNotifToOrgMembersCached(
   // Cache miss, call the actual function
   const result = await sendNotifToOrgMembers(c, eventName, preferenceKey, eventData, orgId, uniqId, cron, drizzleClient, audience)
 
-  // Handle the "not sendable" case with lastSendAt for proper TTL calculation
+  // Handle the "not sendable" case with lastSendAt for proper TTL calculation.
+  // Cap negative cache TTL at 1 hour so rollback races cannot suppress reminders for a full cron window.
   if (typeof result === 'object' && result.sent === false && result.lastSendAt) {
-    const ttlSeconds = getSecondsUntilNextCronWindow(result.lastSendAt, cron)
+    const ttlSeconds = Math.min(getSecondsUntilNextCronWindow(result.lastSendAt, cron), 3600)
     cloudlog({ requestId: c.get('requestId'), message: 'sendNotifToOrgMembers caching not sendable', event: eventName, orgId, ttlSeconds })
     await setOrgMembersNotifCacheStatus(c, orgId, eventName, uniqId, false, ttlSeconds)
     return false
