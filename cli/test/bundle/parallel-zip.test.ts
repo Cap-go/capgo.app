@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'bun:test'
+import { Buffer } from 'node:buffer'
+import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import AdmZip from 'adm-zip'
+import { buildZipBufferParallel, computeCrc32, zipFolderParallel } from '../../src/shared/parallel-zip'
+import { zipFile } from '../../src/utils'
+
+describe('async parallel zip compression', () => {
+  it('computes standard IEEE 802.3 CRC32 values', () => {
+    expect(computeCrc32(Buffer.alloc(0))).toBe(0x00000000)
+    expect(computeCrc32(Buffer.from('123456789', 'ascii'))).toBe(0xCBF43926)
+    expect(computeCrc32(Buffer.from('hello', 'ascii'))).toBe(0x3610A686)
+  })
+
+  it('produces AdmZip- and unzip-compatible archives with nested dirs, empty files, UTF-8 names, and binary payloads', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'capgo-parallel-zip-'))
+    try {
+      const srcDir = join(root, 'web')
+      await mkdir(join(srcDir, 'assets', 'nested', 'empty-dir'), { recursive: true })
+      await mkdir(join(srcDir, 'i18n', 'café'), { recursive: true })
+
+      const files = new Map<string, Buffer>([
+        ['index.html', Buffer.from('<!doctype html><html><body>Capgo</body></html>', 'utf-8')],
+        ['empty.txt', Buffer.alloc(0)],
+        ['assets/app.js', Buffer.from('console.log("capgo-parallel-zip");\n'.repeat(500), 'utf-8')],
+        ['assets/nested/random.bin', randomBytes(24 * 1024)],
+        ['i18n/café/résumé.json', Buffer.from('{"ok":true,"label":"héllo"}\n', 'utf-8')],
+      ])
+
+      for (const [relPath, content] of files) {
+        await writeFile(join(srcDir, relPath), content)
+      }
+
+      const zipBuf = await zipFile(srcDir)
+      const parsed = new AdmZip(zipBuf)
+      const entries = parsed.getEntries()
+
+      // Every entry path must be POSIX compliant (no backslashes).
+      for (const entry of entries) {
+        expect(entry.entryName).not.toContain('\\')
+      }
+
+      // Empty directory is preserved.
+      const emptyDirEntry = parsed.getEntry('assets/nested/empty-dir/')
+      expect(emptyDirEntry).not.toBeNull()
+      expect(emptyDirEntry!.isDirectory).toBe(true)
+      expect(emptyDirEntry!.header.method).toBe(0)
+
+      // Every file unpacks bit-identically with valid CRC32 and expected method.
+      for (const [relPath, expectedBytes] of files) {
+        const entry = parsed.getEntry(relPath)
+        expect(entry).not.toBeNull()
+        expect(entry!.isDirectory).toBe(false)
+        expect(entry!.getData()).toEqual(expectedBytes)
+        expect(entry!.header.method).toBe(expectedBytes.length === 0 ? 0 : 8)
+      }
+
+      // Verify with system `unzip -t` when available.
+      const unzipCheck = spawnSync('unzip', ['-v'], { encoding: 'utf-8' })
+      if (unzipCheck.status === 0) {
+        const zipPath = join(root, 'out.zip')
+        await writeFile(zipPath, zipBuf)
+        const testRes = spawnSync('unzip', ['-t', zipPath], { encoding: 'utf-8' })
+        expect(testRes.status).toBe(0)
+      }
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('normalizes Windows separators and supports STORE mode and custom POSIX attributes', async () => {
+    const payload = Buffer.from('pre-compressed-or-encrypted-bytes')
+    const zipBuf = await buildZipBufferParallel([
+      { name: 'dir\\sub\\file.txt', data: Buffer.from('hello windows path', 'utf-8') },
+      { name: 'files/0', data: payload, store: true },
+      {
+        name: 'Frameworks/Foo.framework/Current',
+        data: Buffer.from('A', 'utf-8'),
+        madeBy: (3 << 8) | 20,
+        externalAttr: ((0o120755 & 0xFFFF) << 16) >>> 0,
+      },
+    ])
+
+    const parsed = new AdmZip(zipBuf)
+    expect(parsed.getEntry('dir/sub/file.txt')?.getData().toString('utf-8')).toBe('hello windows path')
+    const stored = parsed.getEntry('files/0')
+    expect(stored?.header.method).toBe(0)
+    expect(stored?.getData()).toEqual(payload)
+    const link = parsed.getEntry('Frameworks/Foo.framework/Current')
+    expect(link?.header.made >>> 8).toBe(3)
+    expect((link?.header.attr >>> 16) & 0o170000).toBe(0o120000)
+    expect(link?.getData().toString('utf-8')).toBe('A')
+  })
+
+  it('does not recurse infinitely on directory symlink cycles', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'capgo-zip-cycle-'))
+    try {
+      await mkdir(join(root, 'sub'), { recursive: true })
+      await writeFile(join(root, 'sub', 'a.txt'), 'ok')
+      await symlink(root, join(root, 'sub', 'loop'))
+
+      const zipBuf = await zipFolderParallel(root)
+      const parsed = new AdmZip(zipBuf)
+      expect(parsed.getEntry('sub/a.txt')?.getData().toString('utf-8')).toBe('ok')
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})

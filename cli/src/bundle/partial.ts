@@ -12,7 +12,8 @@ import { parse } from '@std/semver'
 import * as micromatch from 'micromatch'
 import * as tus from 'tus-js-client'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
-import { encryptChecksum, encryptChecksumV3, encryptChecksumV4, encryptSource } from '../api/crypto'
+import { encryptSource } from '../api/crypto'
+import { createRsaV4Signer, signChecksumsBatch } from '../api/rsa-pool'
 import { CliUserError } from '../shared/cli-user-error'
 import { isTransientNetworkError } from '../shared/network-error'
 import { defaultCpuConcurrency, runWorkerPool } from '../shared/worker-pool'
@@ -242,11 +243,14 @@ export async function generateDeltaManifest(
   const manifest = await generateManifest(path)
 
   if (encryptionMethod === 'v2' && signatureFormat !== 'v4') {
-    for (const file of manifest) {
+    const signedHashes = await signChecksumsBatch(
+      signatureFormat === 'v3' ? 'v3' : 'v2',
+      manifest.map(file => file.hash),
+      finalKeyData,
+    )
+    for (let i = 0; i < manifest.length; i++) {
       // Use V3 for new plugin versions, V2 for old versions
-      file.hash = signatureFormat === 'v3'
-        ? encryptChecksumV3(file.hash, finalKeyData)
-        : encryptChecksum(file.hash, finalKeyData)
+      manifest[i]!.hash = signedHashes[i]!
     }
   }
 
@@ -364,36 +368,45 @@ export async function prepareManifestUploadEntries(
     return emitChain
   }
 
-  return runWorkerPool(manifest.length, defaultCpuConcurrency(), async (id) => {
-    const file = manifest[id]!
-    const payload = await preparePartialPayload(file, path, encryptionOptions, options)
-    if (encryptionOptions?.checksumV4PrivateKey) {
-      const plainHash = v4PlainHashes.get(file) ?? file.hash
-      v4PlainHashes.set(file, plainHash)
-      file.hash = encryptChecksumV4(plainHash, payload.uploadedBytesSha256, encryptionOptions.checksumV4PrivateKey)
-    }
-    const entry: ManifestUploadRequestEntry = {
-      id,
-      file_name: payload.fileName,
-      compression: payload.compression,
-      file_hash: file.hash,
-      uploaded_bytes_sha256: payload.uploadedBytesSha256,
-      uploaded_bytes_size: payload.uploadedBytesSize,
-    }
-    if (payloadCache) {
-      await payloadCache.set(id, {
-        fileName: payload.fileName,
+  const v4Signer = encryptionOptions?.checksumV4PrivateKey
+    ? createRsaV4Signer(encryptionOptions.checksumV4PrivateKey, manifest.length)
+    : undefined
+
+  try {
+    return await runWorkerPool(manifest.length, defaultCpuConcurrency(), async (id) => {
+      const file = manifest[id]!
+      const payload = await preparePartialPayload(file, path, encryptionOptions, options)
+      if (v4Signer) {
+        const plainHash = v4PlainHashes.get(file) ?? file.hash
+        v4PlainHashes.set(file, plainHash)
+        file.hash = await v4Signer.sign(plainHash, payload.uploadedBytesSha256)
+      }
+      const entry: ManifestUploadRequestEntry = {
+        id,
+        file_name: payload.fileName,
         compression: payload.compression,
-        uploadedBytesSha256: payload.uploadedBytesSha256,
-        uploadedBytesSize: payload.uploadedBytesSize,
-      }, payload.buffer)
-    }
-    if (onPayload) {
-      ready.set(id, { entry, buffer: payload.buffer })
-      await emitReady()
-    }
-    return entry
-  })
+        file_hash: file.hash,
+        uploaded_bytes_sha256: payload.uploadedBytesSha256,
+        uploaded_bytes_size: payload.uploadedBytesSize,
+      }
+      if (payloadCache) {
+        await payloadCache.set(id, {
+          fileName: payload.fileName,
+          compression: payload.compression,
+          uploadedBytesSha256: payload.uploadedBytesSha256,
+          uploadedBytesSize: payload.uploadedBytesSize,
+        }, payload.buffer)
+      }
+      if (onPayload) {
+        ready.set(id, { entry, buffer: payload.buffer })
+        await emitReady()
+      }
+      return entry
+    })
+  }
+  finally {
+    await v4Signer?.close()
+  }
 }
 
 function assertPreparedPayloadMatches(entry: ResolvedManifestUploadEntry, payload: Omit<PreparedPartialPayload, 'buffer'>) {
