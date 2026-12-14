@@ -382,6 +382,7 @@ describe('mobileOnboarding helpers', () => {
     expect(parseWebAppUrl('ch.acme.app')).toBeNull()
     expect(parseWebAppUrl('dev.acme.app')).toBeNull()
     expect(parseWebAppUrl('app.acme.app')).toBeNull()
+    expect(parseWebAppUrl('dev.acme.build')).toBeNull()
     expect(parseWebAppUrl('Habit Tracker')).toBeNull()
 
     expect(deriveAppFromGithubOrName('https://habit-pulse.lovable.app', 'Acme')).toEqual({
@@ -408,7 +409,19 @@ describe('mobileOnboarding helpers', () => {
       repository: null,
       websiteUrl: null,
     })
+    expect(deriveAppFromGithubOrName('myhost:3000/?token=abc', 'Acme')).toEqual({
+      appName: 'My App',
+      appId: 'com.acme.myapp',
+      repository: null,
+      websiteUrl: null,
+    })
     expect(deriveAppFromGithubOrName('user:hunter2@myapp.com', 'Acme')).toEqual({
+      appName: 'Myapp',
+      appId: 'com.acme.myapp',
+      repository: null,
+      websiteUrl: null,
+    })
+    expect(deriveAppFromGithubOrName('user:pa/ss@myapp.com', 'Acme')).toEqual({
       appName: 'Myapp',
       appId: 'com.acme.myapp',
       repository: null,

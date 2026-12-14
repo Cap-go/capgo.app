@@ -75,13 +75,13 @@ export async function markHostedMcpConnected(
         || jsonb_build_object('ai_mcp_connected_at', coalesce(onboarding -> 'ai_mcp_connected_at', to_jsonb(now())))
       WHERE id = ${userId}::uuid
         AND (
-          onboarding ->> 'mobile_path' = 'vibe_coded'
-          OR onboarding ->> 'setup_mode' = 'ai'
+          onboarding ->> 'setup_mode' = 'ai'
+          OR (onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL)
         )
         AND (
           coalesce(
-            CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' THEN onboarding ->> 'mobile_path_org_id' END,
-            CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END
+            CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END,
+            CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL THEN onboarding ->> 'mobile_path_org_id' END
           ) IS NULL
           OR (
             ${keyRbacId}::uuid IS NOT NULL
@@ -91,8 +91,8 @@ export async function markHostedMcpConnected(
               WHERE bindings.principal_type = public.rbac_principal_apikey()
                 AND bindings.principal_id = ${keyRbacId}::uuid
                 AND bindings.org_id::text = coalesce(
-                  CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' THEN onboarding ->> 'mobile_path_org_id' END,
-                  CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END
+                  CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END,
+                  CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL THEN onboarding ->> 'mobile_path_org_id' END
                 )
             )
           )
@@ -106,8 +106,8 @@ export async function markHostedMcpConnected(
         coalesce(onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false) AS mcp_first,
         onboarding ->> 'intent' AS intent,
         coalesce(
-          CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' THEN onboarding ->> 'mobile_path_org_id' END,
-          CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END
+          CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END,
+          CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL THEN onboarding ->> 'mobile_path_org_id' END
         ) AS org_id
     `)
     row = result.rows[0]

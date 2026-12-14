@@ -138,9 +138,12 @@ describe('markHostedMcpConnected', () => {
     const query = JSON.stringify(execute.mock.calls[0]![0])
     expect(query).toContain('mobile_path')
     expect(query).toContain('vibe_coded')
+    expect(query).toContain('mobile_path_completed_at')
     expect(query).toContain('mobile_path_org_id')
     expect(query).toContain('role_bindings')
     expect(query).toContain('00000000-0000-4000-8000-0000000000bb')
+    // Desktop AI setup org takes priority over an older mobile onboarding org when both exist.
+    expect(query.indexOf('ai_setup_org_id')).toBeLessThan(query.indexOf('mobile_path_org_id'))
     expect(closeClient).toHaveBeenCalledTimes(1)
     expect(trackPosthogEvent.mock.calls.map(([, payload]) => payload.event)).toEqual([
       'onboarding_ai_agent_connected',
