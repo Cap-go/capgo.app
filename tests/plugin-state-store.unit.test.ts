@@ -7,7 +7,7 @@ import { CacheHelper, canonicalCacheHostname } from '../supabase/functions/_back
 import { MEMORY_ESTIMATED_HEAP_MULTIPLIER, MEMORY_MAX_BYTES, MEMORY_MAX_DOCUMENT_BYTES, PLUGIN_STATE_CACHE, resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { PluginStateMiss } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
-import { buildPointerCacheRequest, LATE_READ_TIMEOUT_MS, POINTER_CACHE_PATH, R2_POINTER_TIMEOUT_MS, readPublishedPluginState, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
+import { buildPointerCacheRequest, LATE_READ_TIMEOUT_MS, NON_EU_R2_POINTER_TIMEOUT_MS, POINTER_CACHE_PATH, R2_POINTER_TIMEOUT_MS, r2PointerTimeoutMs, readPublishedPluginState, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 
 const KEY = 'ps1:a:com.example.publication'
@@ -1604,5 +1604,69 @@ describe('isolate memory cache sizing and serialization', () => {
     // 302 was evicted under MEMORY_MAX_BYTES, so reading it again re-reads its Cache API body.
     expect(await (await app.request('https://plugin.eu.capgo.app/302', undefined, bindings)).text()).toBe('302')
     expect(store.bodyReads.get(urls.get(302)!)).toBe(2)
+  })
+})
+
+describe('region-aware R2 pointer timeout', () => {
+  it('uses 50 ms in EU/API/local/preprod and 300 ms in non-EU regional plugin workers', () => {
+    expect(R2_POINTER_TIMEOUT_MS).toBe(50)
+    expect(NON_EU_R2_POINTER_TIMEOUT_MS).toBe(300)
+    expect(r2PointerTimeoutMs()).toBe(50)
+
+    const envCtx = (envName?: string) => ({ env: envName === undefined ? {} : { ENV_NAME: envName } }) as any
+    for (const envName of [undefined, '', 'capgo_plugin-eu-prod', 'capgo_api-prod', 'capgo_plugin-local', 'capgo_plugin-preprod'])
+      expect(r2PointerTimeoutMs(envCtx(envName))).toBe(50)
+
+    for (const envName of [
+      'capgo_plugin-na-prod',
+      'capgo_plugin-sa-prod',
+      'capgo_plugin-oc-prod',
+      'capgo_plugin-as-prod',
+      'capgo_plugin-hk-prod',
+      'capgo_plugin-jp-prod',
+      'capgo_plugin-af-prod',
+      'capgo_plugin-me-prod',
+    ])
+      expect(r2PointerTimeoutMs(envCtx(envName))).toBe(300)
+  })
+
+  it('gives non-EU workers 300 ms for cross-ocean R2 pointer reads while keeping 50 ms in EU', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const key = await pluginStateImmutableKey(KEY, '2')
+    const delayedPointer = (delayMs: number) => ({
+      json: async () => ({ f: 1, generation: '2', kvKey: key }),
+      delayMs,
+    })
+
+    const runWithDelay = async (envName: string, delayMs: number) => {
+      const app = new Hono<{ Bindings: { PLUGIN_STATE: KVNamespace, ENV_NAME: string } }>()
+      app.get('/', async (c) => {
+        const metrics = startPluginStateReadMetrics(c)
+        try {
+          const pub = await readPublishedPluginState(c, c.env.PLUGIN_STATE, KEY)
+          return c.json({ ok: true, pub, timeouts: metrics.r2_pointer_timeouts })
+        }
+        catch {
+          return c.json({ ok: false, timeouts: metrics.r2_pointer_timeouts })
+        }
+      })
+      const pending = app.request('/', undefined, {
+        ENV_NAME: envName,
+        PLUGIN_STATE: { get: async () => ({ value: 'ok' }) },
+        PLUGIN_STATE_POINTERS: {
+          get: async () => {
+            const p = delayedPointer(delayMs)
+            await new Promise(resolve => setTimeout(resolve, p.delayMs))
+            return { json: p.json, body: { cancel: vi.fn(async () => undefined) } }
+          },
+        },
+      })
+      await vi.advanceTimersByTimeAsync(Math.max(delayMs, NON_EU_R2_POINTER_TIMEOUT_MS) + 10)
+      return await (await pending).json() as { ok: boolean, timeouts: number, pub?: { revision: string } }
+    }
+
+    expect(await runWithDelay('capgo_plugin-eu-prod', 150)).toEqual({ ok: false, timeouts: 1 })
+    expect(await runWithDelay('capgo_plugin-na-prod', 150)).toMatchObject({ ok: true, timeouts: 0, pub: { revision: '2' } })
+    expect(await runWithDelay('capgo_plugin-na-prod', 350)).toEqual({ ok: false, timeouts: 1 })
   })
 })
