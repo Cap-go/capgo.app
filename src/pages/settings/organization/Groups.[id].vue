@@ -12,6 +12,7 @@ import DataTable from '~/components/DataTable.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
 import IconLock from '~/icons/lock.svg?component'
 import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
@@ -795,7 +796,7 @@ async function removeMemberFromGroup(userId: string) {
 <template>
   <div>
     <div v-if="isPermissionLoading" class="flex items-center justify-center py-12">
-      <span class="d-loading d-loading-spinner d-loading-lg" />
+      <Spinner inline class="size-8" />
     </div>
 
     <div
@@ -816,13 +817,13 @@ async function removeMemberFromGroup(userId: string) {
             to="/settings/organization/groups"
             class="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
           >
-            <span>←</span>
+            <IconArrowLeft class="size-4" />
             <span>{{ t('groups') }}</span>
           </RouterLink>
         </div>
 
         <div v-if="isLoading" class="flex items-center justify-center py-12">
-          <span class="d-loading d-loading-spinner d-loading-lg" />
+          <Spinner inline class="size-8" />
         </div>
 
         <!-- Create / Edit mode -->
@@ -1059,7 +1060,7 @@ async function removeMemberFromGroup(userId: string) {
               :disabled="isSubmitting || !editName.trim()"
               @click="isCreateMode ? createGroup() : saveGroup()"
             >
-              <span v-if="isSubmitting" class="d-loading d-loading-spinner d-loading-xs" />
+              <Spinner v-if="isSubmitting" inline class="size-4" />
               {{ isCreateMode ? t('create') : t('save') }}
             </button>
           </div>

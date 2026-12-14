@@ -10,6 +10,7 @@ import { toast } from 'vue-sonner'
 import CreditsCta from '~/components/CreditsCta.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import PageLoader from '~/components/PageLoader.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import { calculateCreditCost, getCreditPricingSteps, getCurrentPlanNameOrg, getOrgStorageUsage, getOrgTerminalTimeUnit, getPlans, getPlanUsagePercent, getUsageCreditDeductions } from '~/services/console'
 import { bytesToGb } from '~/services/conversion'
 import { formatLocalDate, formatLocalDateTime, formatUtcDateTimeAsLocal } from '~/services/date'
@@ -502,7 +503,7 @@ function nextRunDate() {
           <div class="flex gap-2 items-center py-2 px-3 text-xs bg-white rounded-lg border border-slate-200 shadow-xs dark:bg-slate-800/60 dark:border-white/10">
             <span class="text-slate-500 dark:text-slate-400">{{ t('billing-cycle') }}:</span>
             <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_start }}</span>
-            <span class="text-slate-400" aria-hidden="true">→</span>
+            <IconArrowRight class="size-4 text-slate-400" />
             <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_end }}</span>
           </div>
         </template>

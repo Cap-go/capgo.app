@@ -246,7 +246,7 @@ watch(() => props.appId, (nextAppId, prevAppId) => {
         </label>
         <div class="flex flex-wrap gap-2">
           <button type="submit" class="d-btn d-btn-primary" :class="{ 'w-full min-h-12': props.embedded }" :aria-busy="busy ? 'true' : 'false'" data-test="code-sync-submit">
-            <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+            <Spinner v-if="busy" inline class="size-4" aria-hidden="true" />
             {{ props.submitLabel || t('save') }}
           </button>
           <button v-if="status?.configured" type="button" class="d-btn d-btn-outline" @click="remove">

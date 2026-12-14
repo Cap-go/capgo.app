@@ -130,7 +130,7 @@ async function startNow() {
         {{ t('trial-plan-start-now-keep-trial') }}
       </button>
       <button type="button" class="d-btn d-btn-primary" :disabled="isStarting" data-test="trial-plan-start-now-confirm" @click="startNow">
-        <span v-if="isStarting" class="d-loading d-loading-spinner d-loading-sm" />
+        <Spinner v-if="isStarting" inline class="size-5" />
         {{ t('trial-plan-start-now-confirm') }}
       </button>
     </div>

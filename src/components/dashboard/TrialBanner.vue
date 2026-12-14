@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ComponentPublicInstance } from 'vue'
 /**
  * TrialBanner Component
  *
@@ -12,9 +13,9 @@
  * - Organization has at least 1 app
  */
 
-import type { ComponentPublicInstance } from 'vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconSparkles from '~/icons/sparkles.svg?component'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { pushEvent } from '~/services/posthog'
@@ -233,7 +234,7 @@ onUnmounted(() => {
 
     <!-- CTA button with sparkle particles -->
     <div class="cta-wrapper sparkles-active">
-      <span v-for="i in 6" :key="i" class="sparkle" :class="`sparkle-${i}`" aria-hidden="true">✦</span>
+      <span v-for="i in 6" :key="i" class="sparkle" :class="`sparkle-${i}`" aria-hidden="true"><IconSparkles class="size-[1em]" /></span>
       <router-link
         ref="ctaRef"
         to="/settings/organization/plans"

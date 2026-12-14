@@ -485,7 +485,7 @@ watch(open, (value) => {
           >
           <div class="flex gap-2">
             <button type="submit" class="d-btn d-btn-primary flex-1" :disabled="connecting || !pasteValue.trim()">
-              <span v-if="connecting" class="d-loading d-loading-spinner d-loading-sm" />
+              <Spinner v-if="connecting" inline class="size-5" />
               {{ t('assistant-chatgpt-paste-submit') }}
             </button>
             <button type="button" class="d-btn d-btn-ghost" @click="cancelPaste">
@@ -501,7 +501,7 @@ watch(open, (value) => {
           data-test="assistant-chatgpt-button"
           @click="requestConnect"
         >
-          <span v-if="connecting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="connecting" inline class="size-5" />
           <img v-else :src="chatGptLogoWhite" alt="" class="h-5 w-5">
           {{ t('assistant-chatgpt-continue') }}
         </button>
@@ -659,7 +659,7 @@ watch(open, (value) => {
           </div>
 
           <div v-if="loading" class="flex items-center gap-2 text-xs text-slate-500" data-test="assistant-loading">
-            <span class="d-loading d-loading-dots d-loading-sm" />
+            <Spinner inline class="size-5" />
             {{ t('assistant-thinking') }}
           </div>
         </div>

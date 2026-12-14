@@ -707,3 +707,33 @@ html {
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
   }
 }
+
+/* Keep the OS picker and keyboard handling. Segmented controls already
+   position their own chevron, and list boxes have no disclosure arrow. */
+@media (forced-colors: none) {
+  select:not([multiple], [size]:not([size="1"]), .appearance-none) {
+    appearance: none;
+    padding-inline-end: 2rem;
+    background-image: var(--select-chevron);
+    background-repeat: no-repeat;
+    background-position: right 0.625rem center;
+    background-size: 1rem;
+
+    &:dir(rtl) {
+      background-position: left 0.625rem center;
+    }
+  }
+}
+
+@media screen and (forced-colors: none) {
+  .d-checkbox::before {
+    clip-path: none;
+    rotate: none;
+    translate: none;
+    mask: url('../icons/check.svg') center / contain no-repeat;
+  }
+
+  .d-checkbox:indeterminate::before {
+    mask-image: url('../icons/minus.svg');
+  }
+}

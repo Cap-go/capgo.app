@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref } from 'vue'
+import { createApp, h, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import CardFormModal from '../src/components/billing/CardFormModal.vue'
+import Spinner from '../src/components/Spinner.vue'
 
 const stripe = vi.hoisted(() => ({
   confirmSetup: vi.fn(),
@@ -16,7 +17,13 @@ vi.mock('~/services/stripe', () => ({
   getStripeJs: async () => ({
     confirmSetup: stripe.confirmSetup,
     elements: () => ({
-      create: () => ({ on: vi.fn(), mount: vi.fn() }),
+      create: () => ({
+        on(event: string, handler: (state: { complete: boolean }) => void) {
+          if (event === 'change')
+            handler({ complete: true })
+        },
+        mount: vi.fn(),
+      }),
       getElement: () => null,
     }),
   }),
@@ -32,14 +39,16 @@ it.each([true, false])('saves the default card only while its organization stays
   const app = createApp({
     render: () => active.value === 'org-a' ? h(CardFormModal, { orgId: active.value, mode: 'setup', onSaved: saved }) : null,
   })
+  app.component('Spinner', Spinner)
   app.use(createI18n({ legacy: false, locale: 'en', missingWarn: false }))
   const node = document.createElement('div')
   app.mount(node)
   try {
-    await vi.waitFor(() => expect(node.querySelector('.d-loading')).toBeNull())
+    const submit = node.querySelector<HTMLButtonElement>('[data-test="billing-card-submit"]')!
+    expect(submit.disabled).toBe(true)
+    await vi.waitFor(() => expect(submit.disabled).toBe(false))
     node.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
-    await nextTick()
-    expect(stripe.confirmSetup).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(stripe.confirmSetup).toHaveBeenCalledOnce())
     confirmation.resolve({ setupIntent: { id: 'seti_test', status: 'succeeded' } })
     if (switchOrg)
       active.value = 'org-b'

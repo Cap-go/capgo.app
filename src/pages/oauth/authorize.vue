@@ -163,7 +163,7 @@ onMounted(load)
       </header>
 
       <div v-if="state === 'loading'" role="status" class="flex items-center gap-3 text-slate-600 dark:text-slate-300">
-        <span class="d-loading d-loading-spinner d-loading-md text-primary" aria-hidden="true" />
+        <Spinner inline class="size-6 text-primary" aria-hidden="true" />
         <span>{{ t('mcp-oauth-loading') }}</span>
       </div>
 
@@ -190,7 +190,7 @@ onMounted(load)
         </p>
         <CliLoginSkippedOrganizations v-if="skipped.length" :organizations="skipped" />
         <button class="d-btn" type="button" :disabled="isDenying" @click="deny">
-          <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
+          <Spinner v-if="isDenying" inline class="size-5" aria-hidden="true" />
           {{ t('mcp-oauth-deny') }}
         </button>
       </div>
@@ -230,11 +230,11 @@ onMounted(load)
 
         <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           <button class="d-btn" type="button" :disabled="state === 'submitting' || isDenying" @click="deny">
-            <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
+            <Spinner v-if="isDenying" inline class="size-5" aria-hidden="true" />
             {{ t('mcp-oauth-deny') }}
           </button>
           <button class="d-btn d-btn-primary" type="submit" :disabled="state === 'submitting' || isDenying">
-            <span v-if="state === 'submitting'" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
+            <Spinner v-if="state === 'submitting'" inline class="size-5" aria-hidden="true" />
             {{ t('mcp-oauth-allow') }}
           </button>
         </div>
