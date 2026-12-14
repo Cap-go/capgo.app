@@ -15,7 +15,7 @@ describe('required initial onboarding name', () => {
     expect(needsInitialOnboardingName({ first_name: 'Alice', last_name: 'Smith', onboarding })).toBe(true)
     expect(needsInitialOnboardingName({ first_name: 'Alice', last_name: 'Smith', onboarding: { ...onboarding, profile_completed_at: '2026-10-19T11:00:00Z' } })).toBe(false)
     expect(needsInitialOnboardingName({ created_via_invite: true, onboarding })).toBe(false)
-    expect(needsInitialOnboardingName({ onboarding }, true)).toBe(false)
+    expect(needsInitialOnboardingName({ first_name: 'Member', last_name: 'Example', onboarding }, true)).toBe(false)
     expect(needsInitialOnboardingName(undefined)).toBe(false)
   })
   it('allows confirmed single-word names completed in mobile fast mode across devices', () => {
@@ -56,6 +56,11 @@ describe('required initial onboarding name', () => {
     expect(allowsBlankOnboardingFirstName(skippedUser)).toBe(true)
     expect(allowsBlankOnboardingLastName(skippedUser)).toBe(true)
     expect(allowsBlankOnboardingFirstName({ ...skippedUser, first_name: 'Ada' })).toBe(false)
+  })
+  it('defers missing self-signup names to desktop after an org was created on a phone', () => {
+    const phoneOrgCreator = { first_name: '', last_name: '', onboarding: { profile_skipped_name_gate: true } }
+    expect(needsInitialOnboardingName(phoneOrgCreator, true, { isPhone: true })).toBe(false)
+    expect(needsInitialOnboardingName(phoneOrgCreator, true, { isPhone: false })).toBe(true)
   })
   it.each([{}, { version: 4 }, { abtests: { onboarding_v6: { branch: 'B', assigned_at: '2026-10-19' } } }])('requires names regardless of stored version or experiment data: %j', (stored) => {
     expect(needsInitialOnboardingName({ onboarding: stored })).toBe(true)

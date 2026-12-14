@@ -86,15 +86,19 @@ export function needsInitialOnboardingName(
   hasOrganizations = false,
   options?: { isPhone?: boolean },
 ): boolean {
-  if (!user || !canEditInitialOnboardingName(user, hasOrganizations))
+  if (!user || user.created_via_invite)
     return false
   // Phones land directly on /onboarding/app (mobile path chooser) instead of a
   // blocking pre-onboarding name screen; desktop and tablet keep the name step.
   if (options?.isPhone)
     return false
   const requiresLastName = !allowsBlankOnboardingLastName(user)
-  return !user.first_name?.trim() || (requiresLastName && !user.last_name?.trim())
-    || !hasCompletedInitialOnboardingProfile(user.onboarding)
+  const missingNames = !user.first_name?.trim() || (requiresLastName && !user.last_name?.trim())
+  if (missingNames)
+    return true
+  if (!canEditInitialOnboardingName(user, hasOrganizations))
+    return false
+  return !hasCompletedInitialOnboardingProfile(user.onboarding)
 }
 
 export function readProfileOnboardingHandoff(state: unknown): { attemptId: string, runId: string } | null {
