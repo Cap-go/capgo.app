@@ -1,16 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const runtimeKey = vi.hoisted(() => ({ value: 'node' as string }))
+
+vi.mock('hono/adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('hono/adapter')>()
+  return {
+    ...actual,
+    env: (c: any, runtime?: Parameters<typeof actual.env>[1]) => (runtimeKey.value === 'workerd' ? c?.env ?? {} : actual.env(c, runtime)),
+    getRuntimeKey: () => runtimeKey.value,
+  }
+})
+
 import {
   allowAppLogDownloadStart,
   allowAppLogGet,
   resetAnalyticsWriteDedupForTests,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts'
 import {
+  APP_LOG_DEBUG_CACHE_URL,
   APP_LOG_DEBUG_FETCH_CLAIM_MS,
   APP_LOG_DEBUG_LEASE_TTL_MS,
   APP_LOG_DEBUG_POLL_INTERVAL_MS,
   APP_LOG_DEBUG_REFRESH_INTERVAL_MS,
   APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS,
   APP_LOG_DEBUG_STORAGE_KEY,
+  APP_LOG_DEBUG_STORE_TIMEOUT_MS,
   appLogDebugDeviceKey,
   getActiveAppLogDebugDeviceKeys,
   isAppLogDebugDevice,
@@ -30,12 +44,17 @@ import {
   writeVersionUsageDataPoint,
 } from '../supabase/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
 import { trackLogsCF as trackPluginLogsCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
-import { createStatsLogs as createPluginStatsLogs, isDroppedStatsLogAction } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts'
+import {
+  createStatsLogs as createPluginStatsLogs,
+  isDroppedStatsLogAction,
+  sendStatsAndDevice as sendPluginStatsAndDevice,
+} from '../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts'
 import {
   coalesceSnippetEdgeLogpushRecords,
   estimateSnippetEdgeRecordPoints,
 } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { trackLogsCF as trackApiLogsCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { createStatsLogs as createApiStatsLogs } from '../supabase/functions/_backend/utils/plugin_stats.ts'
 import { readStats } from '../supabase/functions/_backend/utils/stats.ts'
 
 function createLogContext(writeDataPoint: ReturnType<typeof vi.fn>, extraEnv: Record<string, unknown> = {}) {
@@ -101,9 +120,11 @@ function findDroppedProgressAttempt(appId: string, deviceId: string, version: st
 
 describe('wave 5 app_log cost optimizations', () => {
   afterEach(() => {
+    runtimeKey.value = 'node'
     resetAnalyticsWriteDedupForTests()
     resetAppLogDebugLeaseForTests()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -220,9 +241,11 @@ describe('wave 5 app_log cost optimizations', () => {
 
 describe('single-device 5-minute sliding unsampled debug lease', () => {
   afterEach(() => {
+    runtimeKey.value = 'node'
     resetAnalyticsWriteDedupForTests()
     resetAppLogDebugLeaseForTests()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -571,5 +594,247 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
 
     resolveStalledWriteRead(null)
     await writeAPromise
+  })
+
+  it('runs createStatsLogs and sendStatsAndDevice in backgroundTask under workerd without blocking on stalled R2 reads', async () => {
+    runtimeKey.value = 'workerd'
+    const appId = 'com.example.app'
+    const debugDevice = findDeviceOutsideCohort(APP_LOG_VOLUME_SAMPLE_RATE)
+    const droppedAttempt = findDroppedProgressAttempt(appId, debugDevice, '1.0.0')
+    const leasePayload = JSON.stringify({
+      v: 1,
+      leases: { [appLogDebugDeviceKey(appId, debugDevice)!]: Date.now() + APP_LOG_DEBUG_LEASE_TTL_MS },
+    })
+
+    const createR2Object = () => ({
+      etag: 'etag-lease',
+      text: async () => leasePayload,
+      json: async () => JSON.parse(leasePayload),
+    })
+
+    // 1) createStatsLogs (plugin_runtime) schedules via waitUntil and returns before stalled R2 resolves.
+    let resolveGet1!: (value: unknown) => void
+    const stalledBucket1 = {
+      get: vi.fn(() => new Promise(resolve => { resolveGet1 = resolve })),
+      put: vi.fn(),
+    }
+    const waitUntilPromises1: Promise<unknown>[] = []
+    const writeDataPoint1 = vi.fn()
+    const ctx1 = {
+      ...createLogContext(writeDataPoint1, { PLUGIN_STATE_POINTERS: stalledBucket1 }),
+      executionCtx: { waitUntil: vi.fn((promise: Promise<unknown>) => waitUntilPromises1.push(promise)) },
+    } as any
+
+    await createPluginStatsLogs(ctx1, appId, debugDevice, 'download_50', '1.0.0', { attempt_id: droppedAttempt })
+    expect(ctx1.executionCtx.waitUntil).toHaveBeenCalledTimes(1)
+    expect(stalledBucket1.get).toHaveBeenCalledTimes(1)
+    expect(writeDataPoint1).not.toHaveBeenCalled()
+
+    resolveGet1(createR2Object())
+    await Promise.all(waitUntilPromises1)
+    expect(writeDataPoint1).toHaveBeenCalledTimes(1)
+    expect(writeDataPoint1.mock.calls[0]?.[0]?.blobs[1]).toBe('download_50')
+    expect(writeDataPoint1.mock.calls[0]?.[0]?.doubles).toBeUndefined()
+
+    // 2) sendStatsAndDevice (plugin_runtime) also resolves immediately without awaiting R2.
+    resetAppLogDebugLeaseForTests()
+    let resolveGet2!: (value: unknown) => void
+    const stalledBucket2 = {
+      get: vi.fn(() => new Promise(resolve => { resolveGet2 = resolve })),
+      put: vi.fn(),
+    }
+    const waitUntilPromises2: Promise<unknown>[] = []
+    const writeDataPoint2 = vi.fn()
+    const ctx2 = {
+      ...createLogContext(writeDataPoint2, { PLUGIN_STATE_POINTERS: stalledBucket2 }),
+      executionCtx: { waitUntil: vi.fn((promise: Promise<unknown>) => waitUntilPromises2.push(promise)) },
+    } as any
+
+    await sendPluginStatsAndDevice(
+      ctx2,
+      {
+        app_id: appId,
+        device_id: debugDevice,
+        version_name: '1.0.0',
+        version_build: '1',
+        os_version: '18.0',
+        platform: 'ios',
+        plugin_version: '8.0.0',
+        custom_id: '',
+        is_prod: true,
+        is_emulator: false,
+        default_channel: null,
+        updated_at: new Date().toISOString(),
+      } as any,
+      [{ action: 'noNew' }],
+      true,
+    )
+    expect(ctx2.executionCtx.waitUntil).toHaveBeenCalledTimes(1)
+    expect(writeDataPoint2).not.toHaveBeenCalled()
+
+    resolveGet2(createR2Object())
+    await Promise.all(waitUntilPromises2)
+    expect(writeDataPoint2).toHaveBeenCalledTimes(1)
+    expect(writeDataPoint2.mock.calls[0]?.[0]?.blobs[1]).toBe('noNew')
+
+    // 3) backend utils/plugin_stats createStatsLogs follows the same backgroundTask behavior.
+    resetAppLogDebugLeaseForTests()
+    let resolveGet3!: (value: unknown) => void
+    const stalledBucket3 = {
+      get: vi.fn(() => new Promise(resolve => { resolveGet3 = resolve })),
+      put: vi.fn(),
+    }
+    const waitUntilPromises3: Promise<unknown>[] = []
+    const writeDataPoint3 = vi.fn()
+    const ctx3 = {
+      ...createLogContext(writeDataPoint3, { PLUGIN_STATE_POINTERS: stalledBucket3 }),
+      executionCtx: { waitUntil: vi.fn((promise: Promise<unknown>) => waitUntilPromises3.push(promise)) },
+    } as any
+
+    await createApiStatsLogs(ctx3, appId, debugDevice, 'noNew', '1.0.0')
+    expect(ctx3.executionCtx.waitUntil).toHaveBeenCalledTimes(1)
+    expect(writeDataPoint3).not.toHaveBeenCalled()
+
+    resolveGet3(createR2Object())
+    await Promise.all(waitUntilPromises3)
+    expect(writeDataPoint3).toHaveBeenCalledTimes(1)
+
+    // 4) Missing executionCtx under workerd (e.g. Durable Object router or mock context) safely falls back inline.
+    resetAppLogDebugLeaseForTests()
+    const writeDataPoint4 = vi.fn()
+    const ctxNoExec = {
+      ...createLogContext(writeDataPoint4, {
+        PLUGIN_STATE_POINTERS: { get: vi.fn(async () => createR2Object()), put: vi.fn() },
+      }),
+      get executionCtx() {
+        throw new Error('This context has no ExecutionContext')
+      },
+    } as any
+
+    await createPluginStatsLogs(ctxNoExec, appId, debugDevice, 'noNew', '1.0.0')
+    expect(writeDataPoint4).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads debug leases from caches.default across isolate resets with zero extra R2 GETs and never caches R2 errors', async () => {
+    const cacheStore = new Map<string, Response>()
+    const cacheKeyUrl = (request: RequestInfo | URL) => (typeof request === 'string' ? request : request instanceof URL ? request.toString() : request.url)
+    const cacheMatch = vi.fn(async (request: RequestInfo | URL) => cacheStore.get(cacheKeyUrl(request))?.clone())
+    const cachePut = vi.fn(async (request: RequestInfo | URL, response: Response) => {
+      cacheStore.set(cacheKeyUrl(request), response.clone())
+    })
+    vi.stubGlobal('caches', { default: { match: cacheMatch, put: cachePut } })
+
+    const r2 = createMemoryR2Bucket()
+    const appId = 'com.example.app'
+    const debugDevice = '550e8400-e29b-41d4-a716-446655440030'
+    const t0 = 1_700_000_000_000
+    r2.store.set(APP_LOG_DEBUG_STORAGE_KEY, {
+      value: JSON.stringify({
+        v: 1,
+        leases: { [appLogDebugDeviceKey(appId, debugDevice)!]: t0 + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS },
+      }),
+      etag: 'etag-cache-seed',
+    })
+
+    const ctx = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+    expect(await isAppLogDebugDevice(ctx, appId, debugDevice, t0 + 1_000)).toBe(true)
+    expect(r2.get).toHaveBeenCalledTimes(1)
+    expect(cacheMatch).toHaveBeenCalledTimes(1)
+    expect(cachePut).toHaveBeenCalledTimes(1)
+    const [putRequest, putResponse] = cachePut.mock.calls[0]!
+    expect(cacheKeyUrl(putRequest)).toBe(APP_LOG_DEBUG_CACHE_URL)
+    expect(putResponse.headers.get('cache-control')).toBe(`public, max-age=${Math.floor(APP_LOG_DEBUG_POLL_INTERVAL_MS / 1000)}`)
+
+    // Cold isolate reset in the same colo reads from caches.default without hitting R2.
+    resetAppLogDebugLeaseForTests()
+    expect(await isAppLogDebugDevice(ctx, appId, debugDevice, t0 + 2_000)).toBe(true)
+    expect(r2.get).toHaveBeenCalledTimes(1)
+    expect(cacheMatch).toHaveBeenCalledTimes(2)
+
+    // Transient R2 errors must not populate caches.default.
+    cacheStore.clear()
+    cachePut.mockClear()
+    resetAppLogDebugLeaseForTests()
+    const failingBucket = {
+      get: vi.fn(async () => {
+        throw new Error('transient R2 failure')
+      }),
+      put: vi.fn(),
+    } as any
+    expect(await isAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: failingBucket }), appId, debugDevice, t0 + 3_000)).toBe(false)
+    expect(cachePut).not.toHaveBeenCalled()
+  })
+
+  it('cancels timed-out R2ObjectBody streams when R2 get or body text settles late', async () => {
+    vi.useFakeTimers()
+    const appId = 'com.example.app'
+    const debugDevice = '550e8400-e29b-41d4-a716-446655440040'
+    const t0 = 1_700_000_000_000
+
+    // 1) bucket.get resolves after timeout -> returned R2ObjectBody stream is cancelled.
+    let resolveLateGet!: (value: unknown) => void
+    const lateCancel = vi.fn(async () => undefined)
+    const lateBucket = {
+      get: vi.fn(() => new Promise(resolve => { resolveLateGet = resolve })),
+      put: vi.fn(),
+    } as any
+    const p1 = isAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: lateBucket }), appId, debugDevice, t0)
+    await vi.advanceTimersByTimeAsync(APP_LOG_DEBUG_STORE_TIMEOUT_MS + 1)
+    expect(await p1).toBe(false)
+
+    resolveLateGet({
+      etag: 'etag-late',
+      body: { cancel: lateCancel },
+      text: async () => '{}',
+    })
+    await Promise.resolve()
+    expect(lateCancel).toHaveBeenCalledTimes(1)
+
+    // 2) bucket.get succeeds, then object.text() stalls past timeout -> current R2ObjectBody stream is cancelled.
+    resetAppLogDebugLeaseForTests()
+    const bodyCancel = vi.fn(async () => undefined)
+    const slowBodyBucket = {
+      get: vi.fn(async () => ({
+        etag: 'etag-slow-body',
+        body: { cancel: bodyCancel },
+        text: () => new Promise<string>(() => {}),
+      })),
+      put: vi.fn(),
+    } as any
+    const p2 = isAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: slowBodyBucket }), appId, debugDevice, t0 + 1)
+    await vi.advanceTimersByTimeAsync(APP_LOG_DEBUG_STORE_TIMEOUT_MS + 1)
+    expect(await p2).toBe(false)
+    expect(bodyCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows >100 ms cross-region R2 reads to succeed instead of timing out at 100 ms', async () => {
+    vi.useFakeTimers()
+    expect(APP_LOG_DEBUG_STORE_TIMEOUT_MS).toBeGreaterThanOrEqual(1000)
+
+    const appId = 'com.example.app'
+    const debugDevice = '550e8400-e29b-41d4-a716-446655440050'
+    const t0 = 1_700_000_000_000
+    const leasePayload = JSON.stringify({
+      v: 1,
+      leases: { [appLogDebugDeviceKey(appId, debugDevice)!]: t0 + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS },
+    })
+
+    const slowGet = vi.fn(() => new Promise(resolve => {
+      setTimeout(() => {
+        resolve({
+          etag: 'etag-150ms',
+          text: async () => leasePayload,
+        })
+      }, 150)
+    }))
+
+    const promise = isAppLogDebugDevice(
+      createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: { get: slowGet, put: vi.fn() } }),
+      appId,
+      debugDevice,
+      t0 + 1_000,
+    )
+    await vi.advanceTimersByTimeAsync(150)
+    expect(await promise).toBe(true)
   })
 })

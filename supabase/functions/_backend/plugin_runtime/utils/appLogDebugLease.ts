@@ -1,4 +1,4 @@
-import type { R2Bucket, R2Conditional } from '@cloudflare/workers-types'
+import type { R2Bucket, R2Conditional, R2ObjectBody } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { cloudlogErr, serializeError } from './logging.ts'
 
@@ -19,8 +19,9 @@ import { cloudlogErr, serializeError } from './logging.ts'
  * scaling, so fleet-wide Insights/Observe totals are never inflated).
  *
  * All leases live in a single compact JSON object polled at most once per
- * `APP_LOG_DEBUG_POLL_INTERVAL_MS` per warm plugin isolate, keeping R2 Class B
- * read volume O(isolates) independent of request, app, or device count.
+ * `APP_LOG_DEBUG_POLL_INTERVAL_MS` per warm plugin isolate (with a short-TTL
+ * Cloudflare Cache API layer in front of R2 across isolates in the same colo),
+ * keeping R2 Class B read volume bounded independent of request, app, or device count.
  */
 export const APP_LOG_DEBUG_LEASE_TTL_MS = 5 * 60 * 1000
 export const APP_LOG_DEBUG_REFRESH_INTERVAL_MS = 30 * 1000
@@ -33,9 +34,12 @@ export const APP_LOG_DEBUG_REFRESH_INTERVAL_MS = 30 * 1000
 export const APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS = APP_LOG_DEBUG_LEASE_TTL_MS + APP_LOG_DEBUG_REFRESH_INTERVAL_MS
 export const APP_LOG_DEBUG_POLL_INTERVAL_MS = 10 * 1000
 export const APP_LOG_DEBUG_STORAGE_KEY = 'app-log-debug/v1/active.json'
+export const APP_LOG_DEBUG_CACHE_URL = 'https://plugin.capgo.app/__internal__/app-log-debug-v1/active.json'
 
-const APP_LOG_DEBUG_STORE_TIMEOUT_MS = 100
+export const APP_LOG_DEBUG_STORE_TIMEOUT_MS = 1000
 export const APP_LOG_DEBUG_FETCH_CLAIM_MS = APP_LOG_DEBUG_STORE_TIMEOUT_MS * 2 + 50
+const APP_LOG_DEBUG_CACHE_TIMEOUT_MS = 50
+const APP_LOG_DEBUG_CACHE_TTL_SECONDS = Math.max(1, Math.floor(APP_LOG_DEBUG_POLL_INTERVAL_MS / 1000))
 const APP_LOG_DEBUG_MAX_ENTRIES = 500
 const APP_LOG_DEBUG_CAS_MAX_ATTEMPTS = 4
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -105,16 +109,37 @@ export function resolveSingleDebugDeviceId(params: { deviceIds?: string[], searc
   return null
 }
 
-function withStoreTimeout<T>(operation: () => Promise<T>, label: string): Promise<T> {
+function withTimeout<T>(
+  operation: () => Promise<T>,
+  timeoutMs: number,
+  label: string,
+  onTimeout?: () => void,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
     operation(),
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out`)), APP_LOG_DEBUG_STORE_TIMEOUT_MS)
+      timer = setTimeout(() => {
+        onTimeout?.()
+        reject(new Error(`${label} timed out`))
+      }, timeoutMs)
     }),
   ]).finally(() => {
     clearTimeout(timer)
   })
+}
+
+function cancelBodyStream(stream: { cancel?: () => unknown } | null | undefined) {
+  try {
+    void Promise.resolve(stream?.cancel?.()).catch(() => undefined)
+  }
+  catch {
+    // Ignore cancel errors on already-locked or mocked streams.
+  }
+}
+
+function serializeStoredLeases(leases: Map<string, number>): string {
+  return JSON.stringify({ v: 1, leases: Object.fromEntries(leases) } satisfies StoredAppLogDebugLeases)
 }
 
 function parseStoredLeases(raw: unknown, nowMs: number): Map<string, number> {
@@ -167,19 +192,45 @@ interface RemoteLeasesRead {
 }
 
 async function readRemoteLeasesWithEtag(bucket: R2Bucket, nowMs: number): Promise<RemoteLeasesRead> {
-  const object = await withStoreTimeout(() => bucket.get(APP_LOG_DEBUG_STORAGE_KEY), 'app_log_debug R2 get')
-  if (!object)
-    return { etag: null, leases: new Map() }
-  const etag = typeof object.etag === 'string' && object.etag ? object.etag : null
-  const text = await withStoreTimeout(() => object.text(), 'app_log_debug R2 text')
-  if (!text)
-    return { etag, leases: new Map() }
-  try {
-    return { etag, leases: parseStoredLeases(JSON.parse(text), nowMs) }
+  let abandoned = false
+  let current: R2ObjectBody | null = null
+  const discard = (object: R2ObjectBody | null) => {
+    cancelBodyStream(object?.body)
   }
-  catch {
-    return { etag, leases: new Map() }
+  const read = async (): Promise<RemoteLeasesRead> => {
+    const object = await bucket.get(APP_LOG_DEBUG_STORAGE_KEY)
+    if (abandoned) {
+      discard(object)
+      return { etag: null, leases: new Map() }
+    }
+    if (!object)
+      return { etag: null, leases: new Map() }
+    current = object
+    const etag = typeof object.etag === 'string' && object.etag ? object.etag : null
+    let text: string
+    try {
+      text = await object.text()
+    }
+    catch (error) {
+      if (abandoned)
+        return { etag, leases: new Map() }
+      throw error
+    }
+    if (abandoned || !text)
+      return { etag, leases: new Map() }
+    try {
+      return { etag, leases: parseStoredLeases(JSON.parse(text), nowMs) }
+    }
+    catch {
+      return { etag, leases: new Map() }
+    }
   }
+
+  return withTimeout(read, APP_LOG_DEBUG_STORE_TIMEOUT_MS, 'app_log_debug R2 read', () => {
+    abandoned = true
+    // The cast keeps TypeScript from narrowing the callback-assigned object to null.
+    discard(current as R2ObjectBody | null)
+  })
 }
 
 async function writeRemoteLeasesConditional(
@@ -187,15 +238,100 @@ async function writeRemoteLeasesConditional(
   leases: Map<string, number>,
   previousEtag: string | null,
 ): Promise<boolean> {
-  const payload = JSON.stringify({ v: 1, leases: Object.fromEntries(leases) } satisfies StoredAppLogDebugLeases)
+  const payload = serializeStoredLeases(leases)
   const onlyIf: R2Conditional = previousEtag !== null
     ? { etagMatches: previousEtag }
     : { etagDoesNotMatch: '*' }
-  const written = await withStoreTimeout(
+  const written = await withTimeout(
     () => bucket.put(APP_LOG_DEBUG_STORAGE_KEY, payload, { onlyIf, httpMetadata: { contentType: 'application/json' } }),
+    APP_LOG_DEBUG_STORE_TIMEOUT_MS,
     'app_log_debug R2 put',
   )
   return written !== null
+}
+
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === 'undefined')
+    return null
+  const candidate = (caches as unknown as { default?: Cache }).default
+  if (!candidate || typeof candidate.match !== 'function' || typeof candidate.put !== 'function')
+    return null
+  return candidate
+}
+
+function buildDebugLeaseCacheRequest(): Request {
+  return new Request(APP_LOG_DEBUG_CACHE_URL, { method: 'GET' })
+}
+
+function buildDebugLeaseCacheResponse(leases: Map<string, number>): Response {
+  return new Response(serializeStoredLeases(leases), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': `public, max-age=${APP_LOG_DEBUG_CACHE_TTL_SECONDS}`,
+    },
+  })
+}
+
+async function readCachedRemoteLeases(nowMs: number): Promise<Map<string, number> | null> {
+  const cache = getDefaultEdgeCache()
+  if (!cache)
+    return null
+  let abandoned = false
+  let current: Response | null = null
+  const read = async (): Promise<Map<string, number> | null> => {
+    const cached = await cache.match(buildDebugLeaseCacheRequest())
+    if (abandoned) {
+      cancelBodyStream(cached?.body)
+      return null
+    }
+    if (!cached)
+      return null
+    current = cached
+    let text: string
+    try {
+      text = await cached.text()
+    }
+    catch (error) {
+      if (abandoned)
+        return null
+      throw error
+    }
+    if (abandoned || !text)
+      return null
+    const parsed: unknown = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      return null
+    const rawLeases = (parsed as Partial<StoredAppLogDebugLeases>).leases
+    if (!rawLeases || typeof rawLeases !== 'object' || Array.isArray(rawLeases))
+      return null
+    return parseStoredLeases(parsed, nowMs)
+  }
+  try {
+    return await withTimeout(read, APP_LOG_DEBUG_CACHE_TIMEOUT_MS, 'app_log_debug cache match', () => {
+      abandoned = true
+      cancelBodyStream((current as Response | null)?.body)
+    })
+  }
+  catch {
+    return null
+  }
+}
+
+async function writeCachedRemoteLeases(leases: Map<string, number>): Promise<void> {
+  const cache = getDefaultEdgeCache()
+  if (!cache)
+    return
+  try {
+    await withTimeout(
+      () => cache.put(buildDebugLeaseCacheRequest(), buildDebugLeaseCacheResponse(leases)),
+      APP_LOG_DEBUG_CACHE_TIMEOUT_MS,
+      'app_log_debug cache put',
+    )
+  }
+  catch {
+    // Best-effort edge cache write; never fail a read/write on Cache API errors or timeouts.
+  }
 }
 
 async function commitRemoteLeaseUpdate(
@@ -214,6 +350,7 @@ async function commitRemoteLeaseUpdate(
     const merged = pruneAndCapLeases(existing, nowMs)
     if (await writeRemoteLeasesConditional(bucket, merged, etag)) {
       remoteSnapshot = { fetchedAtMs: nowMs, leases: merged }
+      await writeCachedRemoteLeases(merged)
       return true
     }
   }
@@ -230,9 +367,12 @@ function isRemoteFetchClaimActive(nowMs: number): boolean {
     && nowMs - activeRemoteFetchClaim.startedAtMs < APP_LOG_DEBUG_FETCH_CLAIM_MS
 }
 
-function updateRemoteSnapshot(claimId: number, nowMs: number, leases: Map<string, number>) {
-  if (!remoteSnapshot || activeRemoteFetchClaim?.id === claimId || nowMs >= remoteSnapshot.fetchedAtMs)
+function updateRemoteSnapshot(claimId: number, nowMs: number, leases: Map<string, number>): boolean {
+  if (!remoteSnapshot || activeRemoteFetchClaim?.id === claimId || nowMs >= remoteSnapshot.fetchedAtMs) {
     remoteSnapshot = { fetchedAtMs: nowMs, leases }
+    return true
+  }
+  return false
 }
 
 async function fetchRemoteLeasesSnapshot(
@@ -240,14 +380,21 @@ async function fetchRemoteLeasesSnapshot(
   claimId: number,
   nowMs: number,
 ): Promise<Map<string, number>> {
+  const cached = await readCachedRemoteLeases(nowMs)
+  if (cached !== null) {
+    updateRemoteSnapshot(claimId, nowMs, cached)
+    return cached
+  }
   try {
     const { leases: fetched } = await readRemoteLeasesWithEtag(bucket, nowMs)
-    updateRemoteSnapshot(claimId, nowMs, fetched)
+    if (updateRemoteSnapshot(claimId, nowMs, fetched))
+      await writeCachedRemoteLeases(fetched)
     return fetched
   }
   catch {
     // Preserve any previously loaded non-expired leases during transient R2
     // errors, and still advance fetchedAtMs so errors never trigger hot-path read storms.
+    // Never write error fallbacks into caches.default.
     const preserved = remoteSnapshot ? pruneAndCapLeases(remoteSnapshot.leases, nowMs) : new Map<string, number>()
     updateRemoteSnapshot(claimId, nowMs, preserved)
     return preserved
