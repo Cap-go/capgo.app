@@ -18,6 +18,30 @@ import process from 'node:process'
 // Steps that prepare shared state for later steps. They must finish before the pool starts.
 const SETUP_STEPS = new Set(['test:helper-dce', 'test:version-detection:setup'])
 
+// Multi-command wrapper script whose `&&`-chained parts are independent test files.
+// Expanding the longest chain prevents a ~50s serial tail when scheduled late in the pool.
+const EXPANDABLE_CHAIN_STEPS = new Set([
+  'test:app-todo',
+])
+
+// Heavy subprocess-spawning tests. Spread them apart in the queue instead of running
+// all of them at index 0..3 simultaneously (which starved 5s timeouts on 4-vCPU CI runners).
+const HEAVY_STEPS = new Set([
+  'test:credentials-export',
+  'test:notify-app-ready-background',
+  'test:mcp-migrate-appflow:run',
+  'test:migrate-appflow:run',
+  'test:builder-login-gate',
+  'test:bundle-validation',
+  'test:functional',
+])
+
+interface PoolTask {
+  name: string
+  command: string
+  args: string[]
+}
+
 interface StepResult {
   name: string
   code: number
@@ -25,27 +49,86 @@ interface StepResult {
   output: string
 }
 
-function readSuiteSteps(): string[] {
-  const pkg = JSON.parse(readFileSync(join(import.meta.dir, '..', 'package.json'), 'utf8'))
+function readSuiteTasks(): { setup: PoolTask[], pool: PoolTask[] } {
+  const pkg = JSON.parse(readFileSync(join(import.meta.dir, '..', 'package.json'), 'utf8')) as { scripts?: Record<string, string> }
   const suite: string | undefined = pkg.scripts?.['test:suite']
   if (!suite)
     throw new Error('Missing `test:suite` script in cli/package.json')
 
-  return suite.split('&&').map((part) => {
+  const setup: PoolTask[] = []
+  const rawPool: PoolTask[] = []
+
+  const parseDirectCommand = (scriptBody: string): { command: string, args: string[] } | null => {
+    // Skip shell syntax (env vars, redirects, quotes, subshells, pipes, chains) and delegate to `bun run`.
+    if (/[|&;<>()$`"'\\=]/.test(scriptBody))
+      return null
+    const tokens = scriptBody.trim().split(/\s+/).filter(Boolean)
+    if (tokens.length < 2)
+      return null
+    const [cmd, ...args] = tokens
+    if (cmd !== 'bun' && cmd !== 'node' && cmd !== 'bash')
+      return null
+    return { command: cmd, args }
+  }
+
+  const pushTask = (name: string) => {
+    if (SETUP_STEPS.has(name)) {
+      setup.push({ name, command: 'bun', args: ['run', name] })
+      return
+    }
+    const scriptBody = pkg.scripts?.[name] ?? ''
+    if (EXPANDABLE_CHAIN_STEPS.has(name) && scriptBody.includes('&&')) {
+      const parts = scriptBody.split('&&').map(part => part.trim()).filter(Boolean)
+      const parsedParts = parts.map(part => parseDirectCommand(part))
+      if (parsedParts.every((part): part is { command: string, args: string[] } => part !== null)) {
+        for (let i = 0; i < parsedParts.length; i++) {
+          const direct = parsedParts[i]
+          const label = direct.args[direct.args.length - 1]?.split('/').pop()?.replace(/\.(?:m?js|ts)$/, '') || `${i + 1}`
+          rawPool.push({ name: `${name}[${label}]`, command: direct.command, args: direct.args })
+        }
+        return
+      }
+    }
+    const direct = parseDirectCommand(scriptBody)
+    if (direct)
+      rawPool.push({ name, command: direct.command, args: direct.args })
+    else
+      rawPool.push({ name, command: 'bun', args: ['run', name] })
+  }
+
+  for (const part of suite.split('&&')) {
     const match = part.trim().match(/^bun run (\S+)$/)
     if (!match)
       throw new Error(`Unsupported step in test:suite: "${part.trim()}" (expected "bun run <script>")`)
-    if (!pkg.scripts[match[1]])
+    if (!pkg.scripts?.[match[1]])
       throw new Error(`test:suite references missing script "${match[1]}"`)
-    return match[1]
-  })
+    pushTask(match[1])
+  }
+
+  // Interleave heavy tests with fast tests so at most one heavy subprocess test starts
+  // early while fast tasks keep the other cores busy without saturating CPU.
+  const heavy = rawPool.filter(task => HEAVY_STEPS.has(task.name))
+  const light = rawPool.filter(task => !HEAVY_STEPS.has(task.name))
+  const pool: PoolTask[] = []
+  const stride = Math.max(4, Math.floor(light.length / Math.max(1, heavy.length + 1)))
+  let lightIdx = 0
+  for (const heavyTask of heavy) {
+    pool.push(heavyTask)
+    for (let i = 0; i < stride && lightIdx < light.length; i++)
+      pool.push(light[lightIdx++])
+  }
+  while (lightIdx < light.length)
+    pool.push(light[lightIdx++])
+
+  return { setup, pool }
 }
 
-function runStep(name: string): Promise<StepResult> {
+function runTask(task: PoolTask): Promise<StepResult> {
   const startedAt = Date.now()
   return new Promise((resolve) => {
-    const child = spawn('bun', ['run', name], {
+    const child = spawn(task.command, task.args, {
       cwd: join(import.meta.dir, '..'),
+      env: { ...process.env, CAPGO_TEST_SUITE_RUNNER: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const chunks: Buffer[] = []
@@ -56,11 +139,11 @@ function runStep(name: string): Promise<StepResult> {
       if (settled)
         return
       settled = true
-      resolve({ name, code, durationMs: Date.now() - startedAt, output: Buffer.concat(chunks).toString('utf8') })
+      resolve({ name: task.name, code, durationMs: Date.now() - startedAt, output: Buffer.concat(chunks).toString('utf8') })
     }
     // A spawn failure (e.g. bun missing from PATH) must fail this step, not crash the suite.
     child.on('error', (error) => {
-      chunks.push(Buffer.from(`Failed to start "bun run ${name}": ${error.message}\n`))
+      chunks.push(Buffer.from(`Failed to start "${task.command} ${task.args.join(' ')}": ${error.message}\n`))
       finish(1)
     })
     child.on('close', (code, signal) => finish(code ?? (signal ? 1 : 0)))
@@ -93,18 +176,16 @@ async function main() {
   }
   const concurrency = serial ? 1 : (requested ? parsed : availableParallelism())
 
-  const steps = readSuiteSteps()
-  const setup = steps.filter(step => SETUP_STEPS.has(step))
-  const pool = steps.filter(step => !SETUP_STEPS.has(step))
+  const { setup, pool } = readSuiteTasks()
   const startedAt = Date.now()
   const results: StepResult[] = []
 
   for (const step of setup) {
-    const result = await runStep(step)
+    const result = await runTask(step)
     report(result)
     results.push(result)
     if (result.code !== 0) {
-      console.error(`Setup step ${step} failed; aborting.`)
+      console.error(`Setup step ${step.name} failed; aborting.`)
       process.exit(1)
     }
   }
@@ -113,8 +194,8 @@ async function main() {
   let next = 0
   async function worker() {
     while (next < pool.length) {
-      const step = pool[next++]
-      const result = await runStep(step)
+      const task = pool[next++]
+      const result = await runTask(task)
       report(result)
       results.push(result)
     }
