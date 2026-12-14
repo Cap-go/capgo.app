@@ -1,24 +1,29 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
+import type { PgClient } from '../utils/pg.ts'
 import type { RetryableResult } from '../utils/retry.ts'
+import type { StorageSizeDiagnostics } from '../utils/s3.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, quickError, simpleError, triggerValidator } from '../utils/hono.ts'
-import { cloudlog, cloudlogErr } from '../utils/logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
+import { getManifestStorageCandidateKeys } from '../utils/manifest_encoding.ts'
+import * as manifestSizeBudget from '../utils/manifest_size_lookup_budget.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
-import { queryJsonOne } from '../utils/pg_rls.ts'
+import { queryJson } from '../utils/pg_rls.ts'
 import { isRetryablePostgrestResult, retryWithBackoff } from '../utils/retry.ts'
-import * as manifestSizeBudget from '../utils/manifest_size_lookup_budget.ts'
 import { isManifestStorageObjectDefinitelyMissing, s3 } from '../utils/s3.ts'
+import { getEnv } from '../utils/utils.ts'
 import { deltaFileS3PathSql, deltaSessionJoinSql } from '../utils/version_manifest_sql.ts'
 
 const SIZE_RETRY_ATTEMPTS = 4
 const SIZE_RETRY_DELAY_MS = 500
 const MANIFEST_UPDATE_RETRY_ATTEMPTS = 3
 const MANIFEST_UPDATE_RETRY_DELAY_MS = 300
+const R2_SIZE_LOOKUP_CONCURRENCY = 32
 
-interface QueueLogMetadata {
+export interface QueueLogMetadata {
   queueName: string | null
   queueMsgId: string | null
   queueReadCount: string | null
@@ -33,17 +38,136 @@ function getQueueLogMetadata(c: Context): QueueLogMetadata {
     cfId: c.req.header('x-capgo-cf-id') ?? null,
   }
 }
+
 export interface ManifestSizeLookupRetryResult {
   attempts: number
-  diagnostics?: Awaited<ReturnType<typeof s3.getSizeDiagnostics>>
+  diagnostics?: StorageSizeDiagnostics
   lastError?: unknown
   spentSubrequests: number
+}
+
+type R2HeadBucket = Pick<R2Bucket, 'head'>
+
+function getAttachmentBucket(c: Context): R2HeadBucket | null {
+  const bucket = (c.env as { ATTACHMENT_BUCKET?: unknown } | undefined)?.ATTACHMENT_BUCKET
+  if (bucket && typeof (bucket as { head?: unknown }).head === 'function')
+    return bucket as R2HeadBucket
+  return null
+}
+
+function serializeR2BindingError(error: unknown) {
+  const serialized = serializeError(error)
+  const status = error && typeof error === 'object'
+    ? ((error as { status?: unknown, statusCode?: unknown, code?: unknown }).status
+      ?? (error as { statusCode?: unknown }).statusCode
+      ?? (error as { code?: unknown }).code)
+    : undefined
+
+  return {
+    ...serialized,
+    status,
+  }
+}
+
+async function getR2BucketSizeDiagnostics(
+  c: Context,
+  bucket: R2HeadBucket,
+  fileId: string,
+): Promise<StorageSizeDiagnostics> {
+  const candidateKeys = getManifestStorageCandidateKeys(fileId)
+  const bucketName = getEnv(c, 'S3_BUCKET') || 'ATTACHMENT_BUCKET'
+  const diagnostics: StorageSizeDiagnostics = {
+    bucket: bucketName,
+    candidateKeys,
+    candidates: [],
+    endpoint: 'r2://ATTACHMENT_BUCKET',
+    fileId,
+    selectedCandidateKey: null,
+    size: 0,
+  }
+
+  for (const candidateKey of candidateKeys) {
+    try {
+      const object = await bucket.head(candidateKey)
+      if (!object) {
+        diagnostics.candidates.push({
+          fileId: candidateKey,
+          finalSize: 0,
+          head: {
+            error: {
+              cause: undefined,
+              message: 'R2 object not found',
+              name: 'NotFound',
+              stack: undefined,
+              status: 404,
+            },
+            size: 0,
+            success: false,
+          },
+          usedFallback: false,
+        })
+        continue
+      }
+
+      const size = Number.isFinite(object.size) && object.size > 0 ? object.size : 0
+      const lastModified = object.uploaded instanceof Date && Number.isFinite(object.uploaded.getTime())
+        ? object.uploaded.toISOString()
+        : undefined
+      diagnostics.candidates.push({
+        fileId: candidateKey,
+        finalSize: size,
+        head: { lastModified, rawSize: object.size, size, success: true },
+        usedFallback: false,
+      })
+
+      if (size > 0) {
+        diagnostics.selectedCandidateKey = candidateKey
+        diagnostics.size = size
+        diagnostics.lastModified = lastModified ?? null
+        if (candidateKey !== fileId) {
+          cloudlog({
+            requestId: c.get('requestId'),
+            message: 'getSize recovered from manifest storage candidate',
+            fileId,
+            candidateKey,
+            candidateKeys,
+            size,
+            source: 'r2_binding',
+          })
+        }
+        return diagnostics
+      }
+    }
+    catch (error) {
+      const storageError = serializeR2BindingError(error)
+      diagnostics.candidates.push({
+        fileId: candidateKey,
+        finalSize: 0,
+        head: { error: storageError, size: 0, success: false },
+        usedFallback: false,
+      })
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'getSize r2 binding head failed',
+        fileId: candidateKey,
+        error: storageError,
+        bucket: bucketName,
+      })
+    }
+  }
+
+  cloudlogErr({
+    requestId: c.get('requestId'),
+    message: 'getSize exhausted storage candidates',
+    ...diagnostics,
+  })
+  return diagnostics
 }
 
 export async function runManifestSizeLookupWithBudget(
   c: Context,
   candidateCount: number,
-  lookupSize: (ctx: Context) => Promise<Awaited<ReturnType<typeof s3.getSizeDiagnostics>>>,
+  lookupSize: (ctx: Context) => Promise<StorageSizeDiagnostics>,
   retryDelayMs = SIZE_RETRY_DELAY_MS,
 ): Promise<ManifestSizeLookupRetryResult> {
   const perMessageBudget = c.get('manifestSizeLookupSubrequestBudgetPerMessage') as number | undefined
@@ -82,10 +206,13 @@ async function getManifestSizeWithRetry(
   retryDelayMs = SIZE_RETRY_DELAY_MS,
 ): Promise<ManifestSizeLookupRetryResult> {
   const candidateCount = manifestSizeBudget.manifestStorageCandidateCount(s3Path)
+  const attachmentBucket = getAttachmentBucket(c)
   return runManifestSizeLookupWithBudget(
     c,
     candidateCount,
-    lookupCtx => s3.getSizeDiagnostics(lookupCtx, s3Path),
+    attachmentBucket
+      ? lookupCtx => getR2BucketSizeDiagnostics(lookupCtx, attachmentBucket, s3Path)
+      : lookupCtx => s3.getSizeDiagnostics(lookupCtx, s3Path),
     retryDelayMs,
   )
 }
@@ -145,67 +272,291 @@ function isDeltaFileRecord(record: object): record is DeltaFileRecord {
   return 'entry_key' in record || 'path_key' in record
 }
 
-// One R2 lookup per unique unsized delta file; versions share the row.
-export async function updateDeltaFileSize(c: Context, record: DeltaFileRecord, queue = getQueueLogMetadata(c)) {
-  if (!record.id)
-    throw simpleError('no_s3_path', 'No s3 path', { record })
+export interface DeltaFileBatchItem {
+  record: DeltaFileRecord
+  queue: QueueLogMetadata
+}
 
-  const pg = await getPgClient(c)
+export type DeltaFileBatchOutcome
+  = | { ok: true, response: Response }
+    | { ok: false, error: unknown }
+
+export interface UpdateDeltaFileSizesBatchOptions {
+  sizeLookupConcurrency?: number
+  sizeRetryDelayMs?: number
+}
+
+interface SelectedDeltaFileRow {
+  id: number | string
+  file_size: number | string
+  s3_path: string | null
+}
+
+function captureError(fn: () => never): unknown {
   try {
-    let current: { file_size: number, s3_path: string } | null
+    fn()
+  }
+  catch (error) {
+    return error
+  }
+}
+
+function normalizeDeltaFileId(rawId: unknown): number | string | null {
+  if (typeof rawId === 'number')
+    return Number.isSafeInteger(rawId) && rawId !== 0 ? rawId : null
+  if (typeof rawId === 'string') {
+    const trimmed = rawId.trim()
+    return /^-?\d+$/.test(trimmed) && trimmed !== '0' ? trimmed : null
+  }
+  return null
+}
+
+async function mapBounded<T, R>(
+  items: T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = Array.from<R>({ length: items.length })
+  let cursor = 0
+
+  async function worker() {
+    while (cursor < items.length) {
+      const index = cursor++
+      results[index] = await mapper(items[index]!, index)
+    }
+  }
+
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  return results
+}
+
+/**
+ * Batch-updates unsized `delta_files` rows on one DB connection:
+ * 1 batched `SELECT ... WHERE id = ANY($1::bigint[])`, bounded concurrent R2
+ * `ATTACHMENT_BUCKET.head()` (or S3 fallback) lookups, and 1 batched
+ * `UPDATE ... FROM unnest(...)`. Preserves per-item ack/retry/error semantics.
+ */
+export async function updateDeltaFileSizesBatch(
+  c: Context,
+  items: DeltaFileBatchItem[],
+  db?: PgClient,
+  options: UpdateDeltaFileSizesBatchOptions = {},
+): Promise<DeltaFileBatchOutcome[]> {
+  if (items.length === 0)
+    return []
+
+  const outcomes: Array<DeltaFileBatchOutcome | undefined> = Array.from({ length: items.length })
+  const validItems: Array<{ index: number, id: number | string, idKey: string, item: DeltaFileBatchItem }> = []
+  const uniqueIdsByKey = new Map<string, number | string>()
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    const rawId = item.record?.id
+    if (!rawId) {
+      outcomes[i] = {
+        ok: false,
+        error: captureError(() => simpleError('no_s3_path', 'No s3 path', { record: item.record })),
+      }
+      continue
+    }
+    const normalizedId = normalizeDeltaFileId(rawId)
+    if (normalizedId === null) {
+      outcomes[i] = {
+        ok: false,
+        error: captureError(() => simpleError('delta_file_read_failed', 'Failed to read delta file', { id: rawId })),
+      }
+      continue
+    }
+    const idKey = String(normalizedId)
+    uniqueIdsByKey.set(idKey, normalizedId)
+    validItems.push({ index: i, id: normalizedId, idKey, item })
+  }
+
+  if (validItems.length === 0)
+    return outcomes as DeltaFileBatchOutcome[]
+
+  const ownsPg = !db
+  const pg = db ?? await getPgClient(c)
+  try {
+    let rowsById: Map<string, SelectedDeltaFileRow>
     try {
-      current = await queryJsonOne<{ file_size: number, s3_path: string }>(
+      const selectedRows = await queryJson<SelectedDeltaFileRow>(
         pg,
-        `SELECT delta_file.file_size, ${deltaFileS3PathSql('delta_file', 'delta_session')} AS s3_path
+        `SELECT delta_file.id, delta_file.file_size, ${deltaFileS3PathSql('delta_file', 'delta_session')} AS s3_path
          FROM public.delta_files AS delta_file
          ${deltaSessionJoinSql('delta_file', 'delta_session')}
-         WHERE delta_file.id = $1`,
-        [record.id],
+         WHERE delta_file.id = ANY($1::bigint[])`,
+        [[...uniqueIdsByKey.values()]],
       )
+      rowsById = new Map(selectedRows.map(row => [String(row.id), row]))
     }
     catch (currentError) {
-      throw simpleError('delta_file_read_failed', 'Failed to read delta file', { id: record.id }, currentError)
-    }
-    if (!current || current.file_size > 0) {
-      cloudlog({ requestId: c.get('requestId'), message: 'delta file gone or already sized', id: record.id, queue })
-      return c.json(BRES)
+      for (const entry of validItems) {
+        outcomes[entry.index] = {
+          ok: false,
+          error: captureError(() => simpleError('delta_file_read_failed', 'Failed to read delta file', { id: entry.item.record.id }, currentError)),
+        }
+      }
+      return outcomes as DeltaFileBatchOutcome[]
     }
 
-    // The queued record may predate the row's compaction: read the path from the row.
-    const s3Path = current.s3_path
-    if (!s3Path)
-      throw simpleError('no_s3_path', 'No s3 path', { record })
+    const pendingLookups: Array<{ index: number, id: number | string, idKey: string, s3Path: string, item: DeltaFileBatchItem }> = []
+    const uniqueS3Paths: string[] = []
+    const seenS3Paths = new Set<string>()
 
-    const { diagnostics, lastError, attempts } = await getManifestSizeWithRetry(c, s3Path)
-    const size = diagnostics?.size ?? 0
-    if (size <= 0) {
-      if (diagnostics && isManifestStorageObjectDefinitelyMissing(diagnostics)) {
+    for (const entry of validItems) {
+      const current = rowsById.get(entry.idKey)
+      if (!current || Number(current.file_size) > 0) {
+        cloudlog({ requestId: c.get('requestId'), message: 'delta file gone or already sized', id: entry.item.record.id, queue: entry.item.queue })
+        outcomes[entry.index] = { ok: true, response: c.json(BRES) }
+        continue
+      }
+
+      // The queued record may predate the row's compaction: read the path from the row.
+      const s3Path = current.s3_path
+      if (!s3Path) {
+        outcomes[entry.index] = {
+          ok: false,
+          error: captureError(() => simpleError('no_s3_path', 'No s3 path', { record: entry.item.record })),
+        }
+        continue
+      }
+
+      pendingLookups.push({ ...entry, s3Path })
+      if (!seenS3Paths.has(s3Path)) {
+        seenS3Paths.add(s3Path)
+        uniqueS3Paths.push(s3Path)
+      }
+    }
+
+    if (pendingLookups.length === 0)
+      return outcomes as DeltaFileBatchOutcome[]
+
+    const lookupConcurrency = options.sizeLookupConcurrency ?? R2_SIZE_LOOKUP_CONCURRENCY
+    const retryDelayMs = options.sizeRetryDelayMs ?? SIZE_RETRY_DELAY_MS
+    const lookupResults = await mapBounded(
+      uniqueS3Paths,
+      lookupConcurrency,
+      s3Path => getManifestSizeWithRetry(c, s3Path, retryDelayMs),
+    )
+    const lookupByPath = new Map<string, ManifestSizeLookupRetryResult>(
+      uniqueS3Paths.map((s3Path, idx) => [s3Path, lookupResults[idx]!]),
+    )
+
+    const pendingDbUpdates: Array<{ index: number, id: number | string, idKey: string, s3Path: string, size: number, attempts: number, item: DeltaFileBatchItem }> = []
+    const uniqueUpdatesById = new Map<string, { id: number | string, size: number }>()
+
+    for (const entry of pendingLookups) {
+      const { diagnostics, lastError, attempts } = lookupByPath.get(entry.s3Path)!
+      const rawSize = diagnostics?.size ?? 0
+      const size = Number.isSafeInteger(rawSize) && rawSize > 0 ? rawSize : 0
+
+      if (size <= 0) {
+        if (diagnostics && isManifestStorageObjectDefinitelyMissing(diagnostics)) {
+          cloudlogErr({
+            requestId: c.get('requestId'),
+            message: 'delta file storage object missing, acking queue without file_size',
+            id: entry.item.record.id,
+            s3_path: entry.s3Path,
+            attempts,
+            queue: entry.item.queue,
+            storageDiagnostics: diagnostics,
+          })
+          outcomes[entry.index] = { ok: true, response: c.json(BRES) }
+          continue
+        }
         cloudlogErr({
           requestId: c.get('requestId'),
-          message: 'delta file storage object missing, acking queue without file_size',
-          id: record.id,
-          s3_path: s3Path,
+          message: 'delta file getSize returned 0 after retries',
+          id: entry.item.record.id,
+          s3_path: entry.s3Path,
           attempts,
-          queue,
+          queue: entry.item.queue,
+          error: lastError,
           storageDiagnostics: diagnostics,
         })
-        return c.json(BRES)
+        // Non-2xx keeps only this message under the queue retry budget.
+        outcomes[entry.index] = {
+          ok: false,
+          error: captureError(() => quickError(
+            503,
+            'manifest_size_not_found',
+            'Manifest file size metadata was not found',
+            { attempts, id: entry.item.record.id, queue: entry.item.queue, s3_path: entry.s3Path, storageDiagnostics: diagnostics },
+            lastError,
+            { alert: false },
+          )),
+        }
+        continue
       }
-      cloudlogErr({ requestId: c.get('requestId'), message: 'delta file getSize returned 0 after retries', id: record.id, s3_path: s3Path, attempts, queue, error: lastError, storageDiagnostics: diagnostics })
-      // Non-2xx keeps only this message under the queue retry budget.
-      throw quickError(503, 'manifest_size_not_found', 'Manifest file size metadata was not found', { attempts, id: record.id, queue, s3_path: s3Path, storageDiagnostics: diagnostics }, lastError, { alert: false })
+
+      pendingDbUpdates.push({ ...entry, size, attempts })
+      if (!uniqueUpdatesById.has(entry.idKey))
+        uniqueUpdatesById.set(entry.idKey, { id: entry.id, size })
     }
 
-    await runManifestUpdateWithRetry(c, async () => {
-      await pg.query('UPDATE public.delta_files SET file_size = $1 WHERE id = $2 AND file_size = 0', [size, record.id])
-      return { error: null }
-    })
-    cloudlog({ requestId: c.get('requestId'), message: 'delta file file_size updated', id: record.id, s3_path: s3Path, size, attempts, queue })
-    return c.json(BRES)
+    if (pendingDbUpdates.length > 0) {
+      const sortedUpdates = [...uniqueUpdatesById.values()].sort((a, b) => {
+        const aId = BigInt(a.id)
+        const bId = BigInt(b.id)
+        return aId < bId ? -1 : aId > bId ? 1 : 0
+      })
+      const updateIds = sortedUpdates.map(u => u.id)
+      const updateSizes = sortedUpdates.map(u => u.size)
+
+      try {
+        await runManifestUpdateWithRetry(c, async () => {
+          await pg.query(
+            `UPDATE public.delta_files AS df
+             SET file_size = v.file_size
+             FROM unnest($1::bigint[], $2::bigint[]) AS v(id, file_size)
+             WHERE df.id = v.id AND df.file_size = 0`,
+            [updateIds, updateSizes],
+          )
+          return { error: null }
+        })
+        for (const entry of pendingDbUpdates) {
+          cloudlog({
+            requestId: c.get('requestId'),
+            message: 'delta file file_size updated',
+            id: entry.item.record.id,
+            s3_path: entry.s3Path,
+            size: entry.size,
+            attempts: entry.attempts,
+            queue: entry.item.queue,
+          })
+          outcomes[entry.index] = { ok: true, response: c.json(BRES) }
+        }
+      }
+      catch (updateError) {
+        for (const entry of pendingDbUpdates) {
+          outcomes[entry.index] = { ok: false, error: updateError }
+        }
+      }
+    }
+
+    return outcomes as DeltaFileBatchOutcome[]
   }
   finally {
-    closeClient(c, pg)
+    if (ownsPg)
+      closeClient(c, pg)
   }
+}
+
+// One R2 lookup per unique unsized delta file; versions share the row.
+export async function updateDeltaFileSize(
+  c: Context,
+  record: DeltaFileRecord,
+  queue = getQueueLogMetadata(c),
+  db?: PgClient,
+) {
+  const [outcome] = await updateDeltaFileSizesBatch(c, [{ record, queue }], db)
+  if (!outcome)
+    throw new Error('updateDeltaFileSizesBatch returned no outcome')
+  if (!outcome.ok)
+    throw outcome.error
+  return outcome.response
 }
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -221,7 +572,10 @@ app.post('/', middlewareAPISecret, triggerValidator(['manifest', 'delta_files'],
 
 export const onManifestCreateTestUtils = {
   getManifestSizeWithRetry,
+  getR2BucketSizeDiagnostics,
   isRetryablePostgrestResult,
+  r2SizeLookupConcurrency: R2_SIZE_LOOKUP_CONCURRENCY,
   runManifestUpdateWithRetry,
   sizeRetryAttempts: SIZE_RETRY_ATTEMPTS,
+  updateDeltaFileSizesBatch,
 }
