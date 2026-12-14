@@ -154,6 +154,9 @@ jobs:
               - 'tests/sql-data-client.ts'
               - 'tests/local-stack-http.ts'
               - 'tests/sql-rest-request.ts'
+              - 'internal/**'
+              - 'jean.json'
+              - 'scriptable/**'
             cli:
               - 'cli/**'
             notifications:
@@ -166,7 +169,7 @@ jobs:
               - 'playwright/**'
               - 'playwright.config.ts'
               - 'messages/**'
-              - 'project.inlang'
+              - 'project.inlang/**'
               - 'assets/**'
               - 'icons/**'
               - 'configs.json'
@@ -194,6 +197,8 @@ jobs:
               - 'supabase/seed.sql'
               - 'supabase/config.toml'
               - 'supabase/local-db.compose.yml'
+              - 'supabase/schemas/**'
+              - 'supabase/templates/**'
               - 'supabase/tests/**'
               - 'sql/**'
               - 'read_replicate/**'
@@ -218,7 +223,7 @@ jobs:
               - 'tests/channel-rate-limit.test.ts'
               - 'tests/plugin-kv-state*'
             backend:
-              - 'supabase/functions/_backend/**'
+              - 'supabase/functions/**'
               - 'cloudflare_workers/**'
               - 'aliproxy/**'
               - 'shared/**'
@@ -233,11 +238,7 @@ jobs:
               - '!tests/*.unit.test.ts'
               - '!tests/cli*.test.ts'
             deno_entrypoints:
-              - 'supabase/functions/*/index.ts'
-              - 'supabase/functions/deno.json'
-              - 'supabase/functions/deno.lock'
-              - 'supabase/functions/shared/**'
-              - 'supabase/functions/_backend/**'
+              - 'supabase/functions/**'
               - 'scripts/supabase-cloud-functions.ts'
             cli_integration_tests:
               - 'tests/cli*.test.ts'
@@ -602,8 +603,6 @@ jobs:
             uses: actions/setup-node@v6 # v6
             with:
               node-version: 24.x
-          - name: Setup bun
-            run: bash scripts/setup-bun.sh
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
       - parallel:
@@ -613,8 +612,11 @@ jobs:
               supabase services --workdir . -o json \
                 | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
                 | xargs -P 5 -n 1 docker pull -q
-          - name: Install dependencies
-            run: bun install
+          - name: Setup bun and install dependencies
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
       - name: Link Supabase templates
         run: ln -sfn supabase/templates templates
       - name: Stop this job's Supabase stack
@@ -839,8 +841,6 @@ jobs:
             uses: actions/setup-node@v6
             with:
               node-version: 24.x
-          - name: Setup bun
-            run: bash scripts/setup-bun.sh
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
       - parallel:
@@ -850,8 +850,11 @@ jobs:
               supabase services --workdir . -o json \
                 | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
                 | xargs -P 6 -n 1 docker pull -q
-          - name: Install dependencies
-            run: bun install
+          - name: Setup bun and install dependencies
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
       - name: Link Supabase templates
         run: ln -sfn supabase/templates templates
       - name: Stop this job's Supabase stack
@@ -1012,8 +1015,6 @@ jobs:
             uses: supabase/setup-cli@v2 # v2.0.0
             with:
               version: 2.109.1
-          - name: Setup bun
-            run: bash scripts/setup-bun.sh
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
       - parallel:
@@ -1023,8 +1024,11 @@ jobs:
               supabase services --workdir . -o json \
                 | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
                 | xargs -P 4 -n 1 docker pull -q
-          - name: Install dependencies
-            run: bun install
+          - name: Setup bun and install dependencies
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
       - id: playwright_version
         name: Resolve Playwright version
         run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
@@ -1365,8 +1369,6 @@ jobs:
             uses: supabase/setup-cli@v2 # v2.0.0
             with:
               version: 2.109.1
-          - name: Setup bun
-            run: bash scripts/setup-bun.sh
           - name: Fetch published CLI tags
             run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
       - name: Use Docker Hub for Supabase images
@@ -1378,8 +1380,10 @@ jobs:
               supabase services --workdir . -o json \
                 | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
                 | xargs -P 5 -n 1 docker pull -q
-          - name: Install dependencies and build CLI
+          - name: Setup bun, install dependencies, and build CLI
             run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
               bun install
               bun run cli:build
       - name: Link Supabase templates
