@@ -45,6 +45,7 @@ interface PrewarmSlots {
  * invocation waits for. A call's timeout only starts once it holds a slot.
  */
 const prewarmSlots = new WeakMap<object, PrewarmSlots>()
+const regionSendChainsByRequest = new WeakMap<object, Map<string, Promise<unknown>>>()
 
 function releasePrewarmSlot(slots: PrewarmSlots) {
   for (let next = slots.waiting.shift(); next; next = slots.waiting.shift()) {
@@ -484,9 +485,11 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
     }
   }
 
-  const regionSendChains = targets.length > 1
-    ? new Map(targets.map(region => [region.name, Promise.resolve() as Promise<unknown>]))
-    : null
+  let regionSendChains = targets.length > 1 ? regionSendChainsByRequest.get(c.req.raw) : null
+  if (targets.length > 1 && !regionSendChains) {
+    regionSendChains = new Map(targets.map(region => [region.name, Promise.resolve() as Promise<unknown>]))
+    regionSendChainsByRequest.set(c.req.raw, regionSendChains)
+  }
   const sendToTargets = (batch: PreparedPrewarmBatch): Promise<RegionPrewarmResult[]> =>
     Promise.all(targets.map((region) => {
       const dispatch = () => withPrewarmConnection(

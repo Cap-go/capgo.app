@@ -2205,6 +2205,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
         const healthyCallsBeforeTimeout = batchCalls.filter(call => call.origin !== stalledOrigin)
         const healthyWarmedApps = new Set(healthyCallsBeforeTimeout.flatMap(call => call.appIds))
         expect(healthyWarmedApps.size).toBe(appIds.length)
+        expect(healthyCallsBeforeTimeout).toHaveLength((PLUGIN_REGIONS.length - 1) * 4)
       }, { timeout: 2_000, interval: 10 })
       expect(maxStalledInflight).toBe(1)
 
