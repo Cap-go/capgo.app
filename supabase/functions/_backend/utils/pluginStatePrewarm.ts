@@ -71,7 +71,7 @@ function releasePrewarmSlot(slots: PrewarmSlots) {
   slots.open--
 }
 
-async function withPrewarmConnection<T>(c: Context, run: () => Promise<T>, deadlineMs?: number): Promise<T> {
+async function acquirePrewarmSlot(c: Context, deadlineMs?: number): Promise<() => void> {
   const key = c.req.raw
   let slots = prewarmSlots.get(key)
   if (!slots) {
@@ -111,12 +111,23 @@ async function withPrewarmConnection<T>(c: Context, run: () => Promise<T>, deadl
     if (!admitted)
       throw new PrewarmSlotTimeoutError()
   }
+  let released = false
+  return () => {
+    if (released)
+      return
+    released = true
+    // Hand the slot straight to the next waiting call still within its deadline, or free it.
+    releasePrewarmSlot(slots!)
+  }
+}
+
+async function withPrewarmConnection<T>(c: Context, run: () => Promise<T>, deadlineMs?: number): Promise<T> {
+  const release = await acquirePrewarmSlot(c, deadlineMs)
   try {
     return await run()
   }
   finally {
-    // Hand the slot straight to the next waiting call still within its deadline, or free it.
-    releasePrewarmSlot(slots)
+    release()
   }
 }
 /** Stay inside the 30 s waitUntil window that runs the background prewarm. */
@@ -221,7 +232,7 @@ function createManifestLimiter(limit = 1) {
   }
 }
 
-function readWithTimeout<T>(
+async function readWithTimeout<T>(
   c: Context,
   read: () => Promise<T>,
   what: string,
@@ -229,23 +240,41 @@ function readWithTimeout<T>(
   dispose?: (abandoned: T) => void,
 ): Promise<T> {
   if (budgetEndsAt - Date.now() <= 0)
-    return Promise.reject(new Error('push prewarm assembly budget exhausted'))
-  return withPrewarmConnection(c, () => {
-    const remaining = Math.min(PUSH_READ_TIMEOUT_MS, budgetEndsAt - Date.now())
-    if (remaining <= 0)
-      return Promise.reject(new Error('push prewarm assembly budget exhausted'))
-    const running = Promise.resolve().then(read)
-    let timer: ReturnType<typeof setTimeout> | undefined
-    return Promise.race([
-      running,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          void running.then(value => dispose?.(value), () => undefined)
-          reject(new Error(`${what} timed out`))
-        }, remaining)
-      }),
-    ]).finally(() => clearTimeout(timer))
-  }, budgetEndsAt)
+    throw new Error('push prewarm assembly budget exhausted')
+  const release = await acquirePrewarmSlot(c, budgetEndsAt)
+  const remaining = Math.min(PUSH_READ_TIMEOUT_MS, budgetEndsAt - Date.now())
+  if (remaining <= 0) {
+    release()
+    throw new Error('push prewarm assembly budget exhausted')
+  }
+  let timedOut = false
+  const running = Promise.resolve().then(read)
+  // Keep the slot occupied until the underlying R2/KV read actually settles so timed-out
+  // reads cannot let new callers exceed PREWARM_CONNECTIONS in flight.
+  void running.then(
+    (value) => {
+      try {
+        if (timedOut)
+          dispose?.(value)
+      }
+      finally {
+        release()
+      }
+    },
+    () => {
+      release()
+    },
+  )
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    running,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        reject(new Error(`${what} timed out`))
+      }, remaining)
+    }),
+  ]).finally(() => clearTimeout(timer))
 }
 
 async function readPointerObject(c: Context, pointers: R2Bucket, logicalKey: string, budgetEndsAt: number): Promise<PluginStatePointer | null> {

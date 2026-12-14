@@ -246,19 +246,27 @@ After a purge of a `plugin_state` batch, or on receiving a forwarded batch,
 the API worker (placed in EU / WEUR) overlaps EU R2+KV assembly with the
 one-second purge propagation delay before dispatching regional prewarm requests.
 When `PLUGIN_STATE` and `PLUGIN_STATE_POINTERS` are available, the API worker
-assembles and serializes each app incrementally under a strict aggregate memory
-budget (serializing each entry immediately, loading manifests sequentially one
-at a time, and flushing/dispatching push batches once a group reaches 10 apps
-or `MAX_PUSH_PREWARM_BYTES` = 12 MiB before continuing, so large purge batches
-cannot exceed isolate memory). Compressed push bodies in flight share one
-`PUSH_MAX_INFLIGHT_BYTES` (8 MiB) budget per purge invocation; additional
-assembled groups fall back to `{ app_ids }` when that budget is full. Each batch is gzip-compressed (4 MiB wire cap,
-splitting or falling back per app on overflow) and posted to
+assembles and serializes each app incrementally (serializing each entry as it
+loads, reading manifests sequentially one at a time, and flushing/dispatching a
+push group once it reaches 10 apps or `MAX_PUSH_PREWARM_BYTES` = 12 MiB of
+serialized JSON before assembling the next app). Encoded push request bodies in
+flight share one `PUSH_MAX_INFLIGHT_BYTES` (8 MiB) reservation counter per
+purge invocation: batches larger than 8 MiB fall back immediately to
+`{ app_ids }`, and additional assembled groups wait for room until the
+assembly deadline (`assemblyEndsAt` / `lastStart`) before falling back to
+`{ app_ids }` if the budget stays full. Neither limit accounts for all live
+assembly and compression buffers, and overlapping prewarm runs in one
+invocation can each hold an in-progress group prior to reservation. Each batch
+is gzip-compressed (4 MiB wire cap, splitting or falling back per app on
+overflow) and posted to
 `https://plugin.<region>.capgo.app/plugin_state/prewarm` with `{ push }`, the
 API secret, and `redirect: 'manual'`. Apps that fail assembly, exceed push size
-limits, or overrun the assembly budget—and any region that rejects `{ push }`
-with HTTP `400` or `413`—fall back to the legacy `{ app_ids }` pull payload
-(10 apps per call).
+limits, or overrun the assembly budget fall back to the legacy `{ app_ids }`
+pull payload (10 apps per call); when a region rejects `{ push }` with HTTP
+`400` or `413`, the sender retries that batch with `{ app_ids }` (10 apps per
+call) only if another call can still start within the run budget (`lastStart`),
+and otherwise reports the HTTP error even if the initial push started before
+`lastStart`.
 Workers allow six open connections per invocation, and the drain also holds
 its database socket and sends Cloudflare purge calls, so prewarm calls take at
 most three slots per invocation. Waiting for a slot during either assembly or

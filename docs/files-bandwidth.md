@@ -59,9 +59,10 @@ For each (owner_org, app_id) pair, one aliased sub-query per zone over
   `orgs/<owner_org>/apps/<app_id>/`, with `_`, `%` and `\` escaped so the app ID
   matches exactly (the `_like` filter honours `\_`);
 - not a `.preprod.` or `.dev.` host of either zone;
-- path and method only: hosted bundle and manifest URLs omit `device_id` when
-  zone analytics back bandwidth (`usesZoneBandwidth`), so the query does not
-  filter on `device_id`.
+- path and method only: hosted plugin update bundle and manifest URLs omit
+  `device_id` when zone analytics back bandwidth (`usesZoneBandwidth`)—console
+  download links may still include it—so the query does not filter on
+  `device_id`.
 
 The bytes of an app and day are the sum over zones and owner orgs of
 `edgeResponseBytes - 1,500 x requests`, never below zero, written to
