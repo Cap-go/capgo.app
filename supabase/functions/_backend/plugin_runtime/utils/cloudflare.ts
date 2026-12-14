@@ -18,7 +18,7 @@ import {
   needsAnalyticsEngineSearchPostFilter,
   normalizeAnalyticsEngineCursorTime,
 } from './analyticsEngineSqlString.ts'
-import { honoRequestId, writeAnalyticsDataPoint } from './analyticsEngineWrite.ts'
+import { writeAnalyticsDataPoint } from './analyticsEngineWrite.ts'
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import {
@@ -174,7 +174,7 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
         blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
         doubles: [platformValue],
         indexes: [app_id],
-      }, { requestId: honoRequestId(c), source: 'DEVICE_USAGE' })
+      }, { requestId: c.get?.('requestId'), source: 'DEVICE_USAGE' })
       if (!wroteUsage)
         return
 
@@ -191,7 +191,7 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
       blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
       doubles: [platformValue],
       indexes: [app_id],
-    }, { requestId: honoRequestId(c), source: 'DEVICE_USAGE_fallback' })
+    }, { requestId: c.get?.('requestId'), source: 'DEVICE_USAGE_fallback' })
   }
 }
 
@@ -203,7 +203,7 @@ export function trackBandwidthUsageCF(c: Context, device_id: string, app_id: str
     blobs: [device_id],
     doubles: [file_size],
     indexes: [app_id],
-  }, { requestId: honoRequestId(c), source: 'BANDWIDTH_USAGE' })
+  }, { requestId: c.get?.('requestId'), source: 'BANDWIDTH_USAGE' })
 
   return Promise.resolve()
 }
@@ -350,7 +350,7 @@ export async function trackLogsCF(
     blobs: [device_id, action, version_name, serializeStatsMetadata(metadata), ...appLogDimensionBlobs(dimensions)],
     ...(doubles ? { doubles } : {}),
     indexes: [app_id],
-  }, { requestId: honoRequestId(c), source: 'APP_LOG' })
+  }, { requestId: c.get?.('requestId'), source: 'APP_LOG' })
 }
 
 // app_log_external feeds the global on-prem /updates ('get') and /stats ('stats')
@@ -370,7 +370,7 @@ export function trackLogsCFExternal(c: Context, app_id: string, device_id: strin
     blobs: [device_id, action, version_name, serializeStatsMetadata(metadata), ...appLogDimensionBlobs(dimensions)],
     doubles: [durationMs ?? 0, APP_LOG_EXTERNAL_SAMPLE_RATE],
     indexes: [app_id],
-  }, { requestId: honoRequestId(c), source: 'APP_LOG_EXTERNAL' })
+  }, { requestId: c.get?.('requestId'), source: 'APP_LOG_EXTERNAL' })
 
   return Promise.resolve()
 }
@@ -448,7 +448,7 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
           comparableDevice.is_emulator == null ? -1 : comparableDevice.is_emulator ? 1 : 0,
         ],
         indexes: [device.app_id],
-      }, { requestId: honoRequestId(c), source: 'DEVICE_INFO' })
+      }, { requestId: c.get?.('requestId'), source: 'DEVICE_INFO' })
       if (!wroteDevice)
         return 'error'
 
