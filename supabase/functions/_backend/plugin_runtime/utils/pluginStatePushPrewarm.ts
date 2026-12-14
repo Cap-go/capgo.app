@@ -163,6 +163,18 @@ export async function readPrewarmRequestBody(
   return JSON.parse(utf8Decoder.decode(jsonBytes)) as unknown
 }
 
+function isUriEncodable(value: string): boolean {
+  try {
+    encodeURIComponent(value)
+    return true
+  }
+  catch (error) {
+    if (error instanceof URIError)
+      return false
+    throw error
+  }
+}
+
 async function parsePushedEntry(
   entry: unknown,
   appId: string,
@@ -193,13 +205,9 @@ async function parsePushedEntry(
     const name = entry.params.name
     if (entry.params.app_id !== appId || typeof name !== 'string' || name.length === 0 || name.length > 256)
       return null
-    let expectedVersionKey: string
-    try {
-      expectedVersionKey = await pluginStateVersionKey(appId, name)
-    }
-    catch {
+    if (!isUriEncodable(name))
       return null
-    }
+    const expectedVersionKey = await pluginStateVersionKey(appId, name)
     if (logicalKey !== expectedVersionKey)
       return null
     params = { app_id: appId, name }

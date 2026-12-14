@@ -1823,6 +1823,24 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     expect(wireRes.status).toBe(413)
   })
 
+  it('returns invalid_push_payload for unpaired-surrogate version names and accepts valid Unicode names', async () => {
+    memoryCache()
+    const valid = await pushedFixture()
+    const loneSurrogate = '\uD800'
+    const badPush = [{
+      ...valid,
+      entries: [{ ...valid.entries[1]!, params: { app_id: APP_ID, name: loneSurrogate } }],
+    }]
+    expect(await parsePushedPluginStatePayload(badPush)).toBeNull()
+    const badRes = await callPrewarmRoute(JSON.stringify({ push: badPush }), {
+      secret: 'prewarm-secret',
+      headers: { 'content-type': 'application/json' },
+    })
+    expect(badRes.status).toBe(400)
+
+    await expect(pluginStateVersionKey(APP_ID, '2.0-β')).resolves.toEqual(expect.stringContaining(`${APP_ID}`))
+  })
+
   it('assembles EU state once, pushes gzipped payload to all regions, and overlaps reads with the purge delay', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
