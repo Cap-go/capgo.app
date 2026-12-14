@@ -79,6 +79,7 @@ const editingAppId = ref(false)
 const editingOrgName = ref(false)
 const hasEditedOrgName = ref(false)
 const orgNameInput = ref('')
+const orgNameInputEl = ref<HTMLInputElement | null>(null)
 const orgNameError = ref<string | null>(null)
 const vibeOrgId = ref<string | null>(hasSavedOrganization ? savedState.orgId : null)
 const vibeAppId = ref<string | null>(null)
@@ -136,6 +137,30 @@ async function resolveReusableOrganization() {
   }
 }
 
+async function loadCodeSyncStatus(appId: string) {
+  try {
+    const { data, error } = await invokeCapgoApi<CodeSyncStatus>(`build/code-sync?app_id=${encodeURIComponent(appId)}`, { method: 'GET' })
+    if (unmounted || error || !data || vibeAppId.value !== appId)
+      return
+    codeSyncStatus.value = data
+    if (data.configured && data.repository) {
+      vibeRepository.value = data.repository
+      if (savedState.githubSkipped) {
+        void rememberMobileOnboarding(current => withMobileOnboardingState(current, {
+          repository: data.repository,
+          githubSkipped: false,
+        })).then((persisted) => {
+          if (persisted)
+            savedState = readMobileOnboardingState(main.user?.onboarding)
+        })
+      }
+    }
+  }
+  catch {
+    // Non-blocking background refresh when restoring directly to Step 3.
+  }
+}
+
 async function restoreSavedApp(token: number) {
   const { appId, orgId } = savedState
   if (!appId || !orgId || !selectableOrganizations.value.some(org => org.gid === orgId))
@@ -160,6 +185,7 @@ async function restoreSavedApp(token: number) {
   if (savedState.githubSkipped) {
     hasVisitedMcp.value = true
     vibeStep.value = 'mcp'
+    void loadCodeSyncStatus(appId)
   }
   else {
     vibeStep.value = 'github'
@@ -251,6 +277,7 @@ const defaultOrgName = computed(() => {
 const orgName = computed({
   get: () => hasEditedOrgName.value ? orgNameInput.value : defaultOrgName.value,
   set: (value: string) => {
+    editingOrgName.value = true
     hasEditedOrgName.value = true
     orgNameInput.value = value
     orgNameError.value = null
@@ -377,7 +404,15 @@ async function choose(path: 'desktop_handoff' | 'vibe_coded' | 'this_phone') {
     screen.value = 'desktop_handoff'
     return
   }
-  vibeStep.value = vibeAppId.value ? (savedState.githubSkipped ? 'mcp' : 'github') : 'workspace'
+  if (vibeAppId.value && savedState.githubSkipped) {
+    hasVisitedMcp.value = true
+    vibeStep.value = 'mcp'
+    if (!codeSyncStatus.value)
+      void loadCodeSyncStatus(vibeAppId.value)
+  }
+  else {
+    vibeStep.value = vibeAppId.value ? 'github' : 'workspace'
+  }
   screen.value = 'vibe_coded'
 }
 
@@ -393,6 +428,12 @@ function toggleCustomAppId() {
   if (!editingAppId.value)
     customAppIdInput.value = derivedApp.value?.appId ?? ''
   editingAppId.value = !editingAppId.value
+}
+
+async function openOrgNameEditor() {
+  editingOrgName.value = true
+  await nextTick()
+  orgNameInputEl.value?.focus()
 }
 
 function randomOrgSuffix(): string {
@@ -462,6 +503,20 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
   }
   let { data, error } = await requestCreateOrganization(name)
   if ((error || !data?.id) && !hasEditedOrgName.value && await getCapgoApiErrorCode(error) === '23505') {
+    // A conflict on the untouched default name can mean this user already created it
+    // (for example after a lost POST response or in another tab). Reuse it before creating another.
+    try {
+      await organizationStore.fetchOrganizations({ loadImages: false })
+      const recoveredOrgId = await findEligibleOrganization()
+      if (recoveredOrgId) {
+        vibeOrgId.value = recoveredOrgId
+        organizationStore.setCurrentOrganization(recoveredOrgId)
+        return recoveredOrgId
+      }
+    }
+    catch {
+      // Fall through to disambiguated create if refresh fails.
+    }
     const disambiguated = `${name.slice(0, 75).trim()} ${randomOrgSuffix()}`
     const retry = await requestCreateOrganization(disambiguated)
     if (!retry.error && retry.data?.id) {
@@ -487,12 +542,17 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
   return loadCreatedOrganization(data.id)
 }
 
-async function createAppForMobileVibe(ownerOrgId: string) {
-  const derived = derivedApp.value
+interface AppCreateSnapshot {
+  derived: NonNullable<typeof derivedApp.value>
+  baseAppId: string
+}
+
+async function createAppForMobileVibe(ownerOrgId: string, snapshot?: AppCreateSnapshot) {
+  const derived = snapshot?.derived ?? derivedApp.value
   if (!derived)
     return null
 
-  const baseAppId = effectiveAppId.value
+  const baseAppId = snapshot?.baseAppId ?? effectiveAppId.value
   const createInput = {
     ownerOrgId,
     baseAppId,
@@ -555,10 +615,14 @@ async function setupWorkspaceAndApp() {
         if (lookupFailed.value || vibeAppId.value)
           return
       }
+      // Snapshot the previewed app ID before org creation so a disambiguated org suffix cannot mutate it.
+      const appSnapshot = derivedApp.value
+        ? { derived: derivedApp.value, baseAppId: effectiveAppId.value }
+        : undefined
       const ownerOrgId = await ensureOrganizationForMobileVibe()
       if (!ownerOrgId)
         return
-      const created = await createAppForMobileVibe(ownerOrgId)
+      const created = await createAppForMobileVibe(ownerOrgId, appSnapshot)
       if (!created)
         return
 
@@ -598,7 +662,8 @@ async function setupWorkspaceAndApp() {
     }
   }
   catch {
-    retryMessage()
+    if (!unmounted)
+      retryMessage()
   }
   finally {
     isProvisioning.value = false
@@ -801,6 +866,7 @@ async function openCreatedApp() {
                 <button
                   type="button"
                   class="shrink-0 font-medium text-primary-500 hover:underline dark:text-primary-400"
+                  :aria-label="editingAppId ? t('onboarding-mobile-vibe-use-default-appid') : `${t('edit')} ${t('onboarding-mobile-vibe-derived-appid').replace(/:$/, '')}`"
                   data-test="onboarding-mobile-vibe-edit-appid"
                   @click="toggleCustomAppId"
                 >
@@ -837,17 +903,22 @@ async function openCreatedApp() {
                 <button
                   type="button"
                   class="shrink-0 font-medium text-primary-500 hover:underline dark:text-primary-400"
+                  :aria-label="`${t('edit')} ${t('onboarding-mobile-vibe-org-label')}`"
                   data-test="onboarding-mobile-vibe-edit-org"
-                  @click="editingOrgName = true"
+                  @click="openOrgNameEditor"
                 >
                   {{ t('edit') }}
                 </button>
               </div>
             </div>
 
-            <label v-else-if="showOrgNameInput" class="grid gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
-              <span>{{ t('onboarding-mobile-vibe-org-label') }}</span>
+            <div v-else-if="showOrgNameInput" class="grid gap-1.5">
+              <label for="onboarding-mobile-vibe-org-input" class="text-sm font-medium text-slate-900 dark:text-slate-100">
+                {{ t('onboarding-mobile-vibe-org-label') }}
+              </label>
               <input
+                id="onboarding-mobile-vibe-org-input"
+                ref="orgNameInputEl"
                 v-model="orgName"
                 type="text"
                 required
@@ -860,10 +931,10 @@ async function openCreatedApp() {
               <p v-if="visibleOrgNameError" id="onboarding-mobile-vibe-org-error" class="text-xs font-normal text-rose-600 dark:text-rose-400" data-test="onboarding-mobile-vibe-org-error">
                 {{ visibleOrgNameError }}
               </p>
-              <span v-else class="text-xs font-normal text-slate-500 dark:text-slate-400">
+              <p v-else class="text-xs font-normal text-slate-500 dark:text-slate-400">
                 {{ t('onboarding-mobile-vibe-org-hint') }}
-              </span>
-            </label>
+              </p>
+            </div>
           </div>
 
           <div class="onboarding-details-actions flex flex-col gap-3 border-t border-slate-200 pt-4 max-sm:bg-white dark:border-white/15 max-sm:dark:bg-slate-900">

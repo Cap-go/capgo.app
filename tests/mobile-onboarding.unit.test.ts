@@ -870,7 +870,7 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-workspace"]')).not.toBeNull()
   })
 
-  it('auto-disambiguates a 23505 conflict on the untouched default workspace name', async () => {
+  it('auto-disambiguates a 23505 conflict on the untouched default workspace name without mutating the previewed app ID', async () => {
     mocks.getCapgoApiErrorCode.mockResolvedValueOnce('23505')
     let orgPostCount = 0
     mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string, body?: { name?: string } }) => {
@@ -882,9 +882,61 @@ describe('OnboardingMobilePathChoice component', () => {
       }
       return { data: { configured: false }, error: null }
     })
-    mocks.fetchOrganizations.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
-      orgState.organizations = [{ gid: 'org-disambiguated', name: 'Unique Workspace' }]
+    mocks.fetchOrganizations
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        orgState.organizations = [{ gid: 'org-disambiguated', name: 'Unique Workspace' }]
+      })
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true,
+      usedAppId: 'com.aionboardingdefaultorgname.notes',
+      app: { app_id: 'com.aionboardingdefaultorgname.notes', name: 'Notes' },
     })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    const previewedAppId = container.querySelector('code')?.textContent?.trim()
+    expect(previewedAppId).toBeTruthy()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    const orgPosts = mocks.invokeCapgoApi.mock.calls.filter(([path, opts]) => path === 'organization' && opts?.method === 'POST')
+    expect(orgPosts).toHaveLength(2)
+    expect(orgPosts[1]?.[1]?.body?.name).toMatch(/^.+ [0-9a-f]{4}$/)
+    expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ownerOrgId: 'org-disambiguated',
+        baseAppId: previewedAppId,
+      }),
+      expect.anything(),
+    )
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
+  })
+
+  it('reuses an existing eligible organization revealed by refresh on 23505 instead of creating a duplicate', async () => {
+    mocks.getCapgoApiErrorCode.mockResolvedValueOnce('23505')
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'organization' && opts?.method === 'POST')
+        return { data: null, error: new Error('duplicate') }
+      return { data: { configured: false }, error: null }
+    })
+    mocks.fetchOrganizations
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        orgState.organizations = [{ gid: 'org-recovered', name: 'Existing Default' }]
+      })
     mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
       ok: true,
       usedAppId: 'com.acme.notes',
@@ -906,9 +958,67 @@ describe('OnboardingMobilePathChoice component', () => {
     await flush()
 
     const orgPosts = mocks.invokeCapgoApi.mock.calls.filter(([path, opts]) => path === 'organization' && opts?.method === 'POST')
-    expect(orgPosts).toHaveLength(2)
-    expect(orgPosts[1]?.[1]?.body?.name).toMatch(/^.+ [0-9a-f]{4}$/)
+    expect(orgPosts).toHaveLength(1)
+    expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ ownerOrgId: 'org-recovered' }),
+      expect.anything(),
+    )
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
+  })
+
+  it('keeps the workspace input mounted while typing past 3 characters from a short saved org_name', async () => {
+    mainState.user.onboarding = { org_name: 'Ab' }
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const orgInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-org-input"]')!
+    expect(orgInput).not.toBeNull()
+    orgInput.value = 'Abc'
+    orgInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-input"]')).not.toBeNull()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-summary"]')).toBeNull()
+  })
+
+  it('loads code-sync status when restoring directly onto Step 3 after skipping GitHub', async () => {
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mainState.user.onboarding = withMobileOnboardingState({}, {
+      path: 'vibe_coded',
+      orgId: 'org-123',
+      appId: 'com.acme.notes',
+      appName: 'Notes',
+      repository: null,
+      githubSkipped: true,
+      completedAt: null,
+    }) as Record<string, unknown>
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'build/code-sync?app_id=com.acme.notes' && opts?.method === 'GET') {
+        return {
+          data: {
+            configured: true,
+            repository: 'acme/connected-app',
+            repository_url: 'https://github.com/acme/connected-app',
+            branch: 'release',
+            account_login: 'acme',
+          },
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    })
+
+    const container = mountComponent()
+    await flush()
+    await flush()
+
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-connect-github-pill"]')).toBeNull()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-ready-summary"]')?.textContent).toContain('acme/connected-app')
+    const prompt = container.querySelector('[data-test="onboarding-mobile-vibe-prompt-text"]')?.textContent ?? ''
+    expect(prompt).toContain('acme/connected-app (branch release)')
   })
 
   it('shows inline workspace validation errors for short names and custom 23505 conflicts', async () => {
