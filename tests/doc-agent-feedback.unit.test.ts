@@ -198,6 +198,21 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText("password: 'demo''secret tail")).toBe('password: [redacted]')
   })
 
+  it.concurrent.each([
+    ['multi-word value', 'password: demo secret phrase\nname: keep-me', 'password: [redacted]\nname: keep-me'],
+    ['nested key with a comment', 'db:\n  api_key: demo secret phrase # rotate\n  name: keep-me', 'db:\n  api_key: [redacted] # rotate\n  name: keep-me'],
+    ['continuation lines', 'token: demo secret\n  phrase tail\nname: keep-me', 'token: [redacted]\nname: keep-me'],
+    ['sequence item', '- password: demo secret phrase\n- name: keep-me', '- password: [redacted]\n- name: keep-me'],
+    ['value on the next line', 'password:\n  demo secret phrase\nname: keep-me', 'password: [redacted]\nname: keep-me'],
+  ])('redacts the whole unquoted YAML plain scalar for %s', (_label, raw, expected) => {
+    expect(scrubDocFeedbackText(raw)).toBe(expected)
+  })
+
+  it.concurrent('keeps text after an inline unquoted secret outside a YAML block mapping', () => {
+    expect(scrubDocFeedbackText('I set password: demo and it failed')).toBe('I set password: [redacted] and it failed')
+    expect(scrubDocFeedbackText('PASSWORD=demo next')).toBe('PASSWORD: [redacted] next')
+  })
+
   it.concurrent('keeps text after a closed PEM block and leaves public certificates alone', () => {
     expect(scrubDocFeedbackText('-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY----- after')).toBe('[redacted-private-key] after')
     const cert = '-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----'
@@ -241,6 +256,10 @@ describe('doc agent feedback helpers', () => {
     expect(normalizeDocFeedbackPage('/docs')).toEqual({ pagePath: '/docs', pageUrl: 'https://capgo.app/docs' })
     expect(() => normalizeDocFeedbackPage('/docs-other')).toThrow('invalid_doc_page_path')
     expect(() => normalizeDocFeedbackPage('https://example.com/docs/x')).toThrow('invalid_doc_page_host')
+    // URL schemes are case-insensitive.
+    expect(normalizeDocFeedbackPage('HTTPS://capgo.app/docs/cli')).toEqual({ pagePath: '/docs/cli', pageUrl: 'https://capgo.app/docs/cli' })
+    expect(normalizeDocFeedbackPage('Http://www.capgo.app/docs/cli')).toEqual({ pagePath: '/docs/cli', pageUrl: 'https://capgo.app/docs/cli' })
+    expect(() => normalizeDocFeedbackPage('HTTPS://example.com/docs/x')).toThrow('invalid_doc_page_host')
     expect(() => normalizeDocFeedbackPage('/pricing')).toThrow('invalid_doc_page_path')
   })
 

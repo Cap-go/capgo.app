@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(14);
+SELECT plan(13);
 
 SELECT has_table(
     'public', 'agent_doc_feedback', 'agent_doc_feedback table exists'
@@ -34,9 +34,16 @@ SELECT ok(
     'anon and authenticated have no table privileges'
 );
 
+-- has_table_privilege with a list is true when any one privilege is held, so check each.
 SELECT ok(
     pg_catalog.has_table_privilege(
-        'service_role', 'public.agent_doc_feedback', 'SELECT,INSERT,UPDATE'
+        'service_role', 'public.agent_doc_feedback', 'SELECT'
+    )
+    AND pg_catalog.has_table_privilege(
+        'service_role', 'public.agent_doc_feedback', 'INSERT'
+    )
+    AND pg_catalog.has_table_privilege(
+        'service_role', 'public.agent_doc_feedback', 'UPDATE'
     ),
     'service_role can read and write agent_doc_feedback'
 );
@@ -119,36 +126,8 @@ SELECT ok(
     'anon and authenticated have no quota table privileges'
 );
 
-INSERT INTO public.agent_doc_feedback_quota (
-    identity_key, window_started_at, request_count
-)
-VALUES ('ip:pgtap', now() - interval '2 hours', 30);
-
-INSERT INTO public.agent_doc_feedback_quota AS q (
-    identity_key, window_started_at, request_count
-)
-VALUES ('ip:pgtap', now(), 1)
-ON CONFLICT (identity_key) DO UPDATE SET
-    window_started_at = CASE
-        WHEN q.window_started_at <= now() - make_interval(secs => 3600)
-            THEN now()
-        ELSE q.window_started_at
-    END,
-    request_count = CASE
-        WHEN q.window_started_at <= now() - make_interval(secs => 3600)
-            THEN 1
-        ELSE q.request_count + 1
-    END;
-
-SELECT is(
-    (
-        SELECT request_count
-        FROM public.agent_doc_feedback_quota
-        WHERE identity_key = 'ip:pgtap'
-    ),
-    1,
-    'an expired quota window restarts at 1'
-);
+-- The quota reset is tested against the worker's own upsert statement in
+-- tests/doc-agent-feedback-quota.unit.test.ts.
 
 SELECT * FROM finish();
 

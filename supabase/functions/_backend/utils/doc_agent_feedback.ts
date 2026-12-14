@@ -52,6 +52,10 @@ const BLOCK_SCALAR_HEADER = /[|>](?:[+-]?\d?|\d[+-])[ \t]*(?:#[^\r\n]*)?(?=\r?\n
 // Docs heading slugs are lowercase words joined by hyphens.
 const SAFE_PAGE_ANCHOR = /^#[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SECRET_SHAPED_URL_PART = /[0-9a-f]{8}-[0-9a-f]{4}|[a-z0-9]{24,}/i
+// URL schemes are case-insensitive (RFC 3986), so HTTPS://capgo.app/docs is absolute too.
+const ABSOLUTE_HTTP_URL = /^https?:\/\//i
+// A YAML block mapping key: only indentation or sequence dashes before it on its line.
+const YAML_KEY_LINE_PREFIX = /^[ \t]*(?:-[ \t]+)*$/
 const VERSION_PATTERN = /^[\w.+-]{1,64}$/
 // PostgreSQL text and jsonb cannot store U+0000, so it is an input error rather than a 500.
 const hasNoNul = (value: string) => !value.includes(String.fromCharCode(0))
@@ -243,6 +247,34 @@ function skipYamlNodeProperties(text: string, start: number): number {
   return index
 }
 
+/** True when the assignment at `headIndex` is a `key: value` line of a YAML block mapping. */
+function isYamlBlockMappingKey(text: string, headIndex: number, head: string): boolean {
+  if (!head.trimEnd().endsWith(':'))
+    return false
+  const lineStart = text.lastIndexOf('\n', headIndex - 1) + 1
+  if (!YAML_KEY_LINE_PREFIX.test(text.slice(lineStart, headIndex)))
+    return false
+  // `password:` with its value on the next line: only a deeper indented line belongs to it.
+  const valueStart = headIndex + head.length
+  return !head.includes('\n') || lineIndent(text, valueStart) > lineIndent(text, headIndex)
+}
+
+/**
+ * End index (exclusive) of a YAML plain scalar starting at `valueStart`: the rest of its line, cut
+ * before a ` #` comment, plus every following line indented deeper than the key (YAML folds
+ * those into the same value). A sibling key at the same indent ends it. Linear in the text.
+ */
+function findYamlPlainScalarEnd(text: string, valueStart: number, keyIndent: number): number {
+  let lineEnd = text.indexOf('\n', valueStart)
+  if (lineEnd === -1)
+    lineEnd = text.length
+  const line = text.slice(valueStart, lineEnd)
+  const comment = line.search(/[ \t]#/)
+  const firstLineEnd = valueStart + (comment === -1 ? line.trimEnd().length : line.slice(0, comment).trimEnd().length)
+  const continuationEnd = findBlockScalarEnd(text, lineEnd, keyIndent)
+  return continuationEnd > lineEnd ? continuationEnd : firstLineEnd
+}
+
 function redactSecretAssignments(text: string): string {
   let output = ''
   let copiedUntil = 0
@@ -288,6 +320,11 @@ function redactSecretAssignments(text: string): string {
         }
         else {
           valueEnd = valueStart + value[0].length
+          // A YAML block mapping value is the whole plain scalar, not its first word: the rest of
+          // the line (up to a comment) and any continuation lines indented deeper than the key.
+          // Inline assignments in prose or env files keep ending at the first space.
+          if (isYamlBlockMappingKey(text, head.index, whole))
+            valueEnd = findYamlPlainScalarEnd(text, valueStart, lineIndent(text, head.index))
         }
       }
     }
@@ -330,7 +367,7 @@ function isSecretShapedPathSegment(segment: string): boolean {
 
 export function normalizeDocFeedbackPage(page: string): { pagePath: string, pageUrl: string } {
   const trimmed = page.trim()
-  const isAbsolute = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+  const isAbsolute = ABSOLUTE_HTTP_URL.test(trimmed)
   const relativePath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
   let parsed: URL
   try {
@@ -430,6 +467,17 @@ export async function isDocFeedbackRateLimited(c: Context, identity: DocFeedback
 }
 
 /**
+ * Counts one submission for identity $1 in a fixed window of $2 seconds and returns the new count.
+ * Exported so tests run this exact statement against Postgres.
+ */
+export const DOC_FEEDBACK_QUOTA_UPSERT_SQL = `INSERT INTO "public"."agent_doc_feedback_quota" AS q ("identity_key", "window_started_at", "request_count")
+     VALUES ($1, now(), 1)
+     ON CONFLICT ("identity_key") DO UPDATE SET
+       "window_started_at" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN now() ELSE q."window_started_at" END,
+       "request_count" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN 1 ELSE q."request_count" + 1 END
+     RETURNING "request_count"`
+
+/**
  * Authoritative fixed-window quota in Postgres, counting every admitted submission
  * (deduplicated ones included). The upsert takes a row lock per identity, so concurrent
  * requests cannot share the last slot, and a cache outage cannot admit extra requests.
@@ -440,12 +488,7 @@ async function consumeDocFeedbackQuota(tx: PgQueryClient, identity: DocFeedbackS
   const limit = identity.apikeyId !== null ? API_KEY_RATE_LIMIT : IP_RATE_LIMIT
   const identityKey = identity.apikeyId !== null ? `apikey:${identity.apikeyId}` : `ip:${ipHash ?? UNKNOWN_IP_BUCKET}`
   const quota = await tx.query<{ request_count: number | string }>(
-    `INSERT INTO "public"."agent_doc_feedback_quota" AS q ("identity_key", "window_started_at", "request_count")
-     VALUES ($1, now(), 1)
-     ON CONFLICT ("identity_key") DO UPDATE SET
-       "window_started_at" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN now() ELSE q."window_started_at" END,
-       "request_count" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN 1 ELSE q."request_count" + 1 END
-     RETURNING "request_count"`,
+    DOC_FEEDBACK_QUOTA_UPSERT_SQL,
     [identityKey, limit.ttlSeconds],
   )
   if (Number(quota.rows[0]?.request_count ?? 0) > limit.max)
