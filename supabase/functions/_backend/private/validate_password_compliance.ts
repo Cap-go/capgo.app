@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import type { PostgresClient } from 'reylo'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { RlsPrincipal } from '../utils/pg_rls.ts'
 import { Hono } from 'hono/tiny'
@@ -27,10 +28,6 @@ interface ValidatePasswordCompliance {
   password: string
   org_id: string
   captcha_token?: string
-}
-
-interface QueryClient {
-  query: <R extends Record<string, unknown> = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<{ rows: R[] }>
 }
 
 interface OrgReadAccessResult {
@@ -110,7 +107,7 @@ const bodySchema = z.object({
  * `client` must already run as that user (see withRlsTransaction).
  */
 export async function checkOrgReadAccess(
-  client: QueryClient,
+  client: PostgresClient,
   orgId: string,
   requestId: string,
 ): Promise<OrgReadAccessResult> {

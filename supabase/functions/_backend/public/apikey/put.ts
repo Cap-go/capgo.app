@@ -128,7 +128,7 @@ async function replaceApiKeyBindings(
         const updated = await updateOwnedApikeyFields.run(tx, {
           name: updateData.name ?? null,
           updateExpiresAt: updateData.expires_at !== undefined,
-          expiresAt: updateData.expires_at ?? null,
+          expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
           apikeyId: apikey.id,
           userId: auth.userId,
         })
@@ -243,7 +243,7 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
         const updated = await updateOwnedApikeyFields.run(tx, {
           name: updateData.name ?? null,
           updateExpiresAt: updateData.expires_at !== undefined,
-          expiresAt: updateData.expires_at ?? null,
+          expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
           apikeyId: apikey.id,
           userId: auth.userId,
         })
@@ -388,8 +388,9 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     updateData.name = trimmedName
   }
   // Handle expires_at: null means remove expiration, undefined means don't update.
+  // Normalize non-null dates to ISO-8601 UTC for Reylo's strict timestamptz parameter check.
   if (expires_at !== undefined) {
-    updateData.expires_at = expires_at
+    updateData.expires_at = expires_at === null ? null : new Date(expires_at).toISOString()
   }
 
   const hasUpdates = Object.keys(updateData).length > 0

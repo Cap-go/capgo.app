@@ -558,12 +558,12 @@ jobs:
         run: bun run db:provision
       - name: Provision again (must be a no-op)
         run: bun run db:provision
+      - name: Check raw PostgreSQL queries with Reylo
+        run: bun run db:check-queries
       - name: Run pgTAP tests (supabase/tests)
         run: bun run db:test
       - name: Lint SQL (plpgsql_check)
         run: bun run db:lint
-      - name: Check raw PostgreSQL queries with Reylo
-        run: bun run db:check-queries
       - name: Check read-replica schema snapshot
         # Reuse the already-pulled supabase/postgres:17.6.1.143 image for exact PG 17
         # psql/pg_dump/pg_restore binaries instead of apt-get installing postgresql-client-17.

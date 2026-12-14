@@ -4,6 +4,7 @@ import { createClient } from './sql-data-client'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { checkOrgReadAccess } from '../supabase/functions/_backend/private/validate_password_compliance.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import { BASE_URL, executeSQL, getSupabaseClient, headers, TEST_EMAIL, USER_EMAIL, USER_ID, USER_ID_2, USER_PASSWORD, USER_PASSWORD_HASH } from './test-utils.ts'
 
 const ORG_ID = randomUUID()
@@ -436,11 +437,9 @@ describe('[POST] /private/validate_password_compliance', () => {
 
 describe('checkOrgReadAccess', () => {
   it('returns error when membership RPC fails', async () => {
-    const result = await checkOrgReadAccess({
-      query: async () => {
-        throw new Error('boom')
-      },
-    }, ORG_ID, 'req-test')
+    const result = await checkOrgReadAccess(mockPgClient(async () => {
+      throw new Error('boom')
+    }) as unknown as Parameters<typeof checkOrgReadAccess>[0], ORG_ID, 'req-test')
 
     expect(result.allowed).toBe(false)
     expect(result.error).toBe('boom')

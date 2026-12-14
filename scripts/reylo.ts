@@ -303,11 +303,21 @@ export function checkSqlModuleCoverage(sqlFiles: readonly string[], modules: rea
   }
 }
 
+export function stripReyloExplainNotes(text: string): string {
+  // Reylo embeds advisory `EXPLAIN` sequential-scan notes in JSDoc comments.
+  // On empty/seeded databases, Postgres planner tie-breakers and background
+  // autovacuum ANALYZE can vary which scan note appears without changing any
+  // generated SQL, parameters, row types, or error types.
+  return text.replace(/(?:\n \*)*\n \* Postgres reads every row of [^\n]*/g, '')
+}
+
 export function checkGeneratedModule(path: string, committed: string, generated: string) {
-  if (committed === generated)
+  const normalizedCommitted = stripReyloExplainNotes(committed)
+  const normalizedGenerated = stripReyloExplainNotes(generated)
+  if (normalizedCommitted === normalizedGenerated)
     return
-  const before = committed.split('\n')
-  const after = generated.split('\n')
+  const before = normalizedCommitted.split('\n')
+  const after = normalizedGenerated.split('\n')
   let index = 0
   while (before[index] === after[index])
     index++
@@ -404,10 +414,32 @@ function runReyloGenerate(dir: string, out: string, database: string) {
     throw new Error(`reylo generate typescript ${dir} failed:\n${result.stderr || result.stdout}`)
 }
 
+async function assertCleanReyloDatabase(database: string) {
+  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+  const client = new Client({ connectionString: database })
+  await client.connect()
+  try {
+    const result = await client.query<{ nspname: string }>(
+      `SELECT nspname FROM pg_namespace WHERE nspname = 'test_overrides'`,
+    )
+    if (result.rows.length > 0) {
+      throw new Error(
+        'Local Postgres has the pgTAP `test_overrides` schema installed (from `bun run db:test`), '
+        + 'which shadows pg_catalog.now() and changes Reylo query analysis. '
+        + 'Run against a clean provisioned DB (`bun run db:down && bun run db:up && bun run db:provision`).',
+      )
+    }
+  }
+  finally {
+    await client.end()
+  }
+}
+
 async function main() {
   const writeMode = process.argv.includes('--write')
   const lintMode = process.argv.includes('--lint')
   const database = localDbUrl(getLocalDbConfig())
+  await assertCleanReyloDatabase(database)
 
   const trackedSqlFiles = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions/_backend', 'cloudflare_workers'], { encoding: 'utf8' })
     .split('\0').filter(file =>

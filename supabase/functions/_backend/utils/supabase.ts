@@ -1266,6 +1266,7 @@ export async function getStripeCustomer(c: Context, customerId: string): Promise
     return null
   return {
     ...row,
+    plan_usage: row.plan_usage === null ? null : Number(row.plan_usage),
     extra_mau: Number(row.extra_mau),
   } as unknown as Database['public']['Tables']['stripe_info']['Row']
 }

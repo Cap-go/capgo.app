@@ -42,7 +42,7 @@ async function createApiKeyRecord(
     isHashed: params.isHashed,
     plainKey,
     name: params.name,
-    expiresAt: params.expiresAt ?? null,
+    expiresAt: params.expiresAt ? new Date(params.expiresAt).toISOString() : null,
   })
 
   if (!inserted) {
@@ -173,8 +173,10 @@ app.post('/', middlewareAuth(), async (c) => {
     throw simpleError('bindings_required', 'API key bindings are required')
   }
 
-  // Validate expiration date format (throws if invalid)
+  // Validate expiration date format (throws if invalid) and normalize to ISO-8601 UTC
+  // so Reylo's strict timestamptz parameter check accepts date-only inputs like "2030-01-01".
   validateExpirationDate(expiresAt)
+  const normalizedExpiresAt = expiresAt ? new Date(expiresAt).toISOString() : null
 
   const resolvedBindings = bindings
   const globalPermissions = parseApiKeyGlobalPermissions(body.global_permissions, c.get('requestId')) ?? []
@@ -198,12 +200,12 @@ app.post('/', middlewareAuth(), async (c) => {
       const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
       await assertCanManageApiKeyBindingsPg(c, txPgSession, auth.userId, apikeyString, resolvedBindings)
       await assertApiKeyManagerCanAssignBindings(c, auth, resolvedBindings, txPgSession)
-      await assertExpirationMatchesOrgPoliciesPg(tx, allOrgIds, expiresAt)
+      await assertExpirationMatchesOrgPoliciesPg(tx, allOrgIds, normalizedExpiresAt)
 
       apikeyData = await createApiKeyRecord(tx, {
         userId: auth.userId,
         name,
-        expiresAt,
+        expiresAt: normalizedExpiresAt,
         isHashed,
       })
 

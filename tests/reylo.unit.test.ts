@@ -20,6 +20,37 @@ describe('Reylo query verification', () => {
     expect(() => checkGeneratedModule('queries.generated.ts', moduleText, moduleText.trimEnd())).toThrow('<end of file>')
   })
 
+  it('ignores volatile Postgres EXPLAIN JSDoc notes when checking generated modules', () => {
+    const withNoteA = [
+      '/**',
+      ' * ```sql',
+      ' * SELECT id FROM public.apps',
+      ' * ```',
+      ' *',
+      ' * Postgres reads every row of apikey_global_permissions: no index serves its join.',
+      ' */',
+      'export const findApp = reylo.definePostgresQuery({})',
+      '',
+    ].join('\n')
+    const withNoteB = withNoteA.replace(
+      'apikey_global_permissions: no index serves its join.',
+      'role_bindings: no index serves its filter.',
+    )
+    const withoutNotes = [
+      '/**',
+      ' * ```sql',
+      ' * SELECT id FROM public.apps',
+      ' * ```',
+      ' */',
+      'export const findApp = reylo.definePostgresQuery({})',
+      '',
+    ].join('\n')
+    expect(() => checkGeneratedModule('queries.generated.ts', withNoteA, withNoteB)).not.toThrow()
+    expect(() => checkGeneratedModule('queries.generated.ts', withNoteA, withoutNotes)).not.toThrow()
+    expect(() => checkGeneratedModule('queries.generated.ts', withNoteA, withNoteB.replace('findApp', 'otherApp')))
+      .toThrow(/queries\.generated\.ts:.*out of date/)
+  })
+
   it('refuses mutation of SQL fragments through local aliases', () => {
     for (const mutation of ['col.append', 'alias.append', 'alias["append"]']) {
       const source = 'const col = sql`id`; const alias = col; ' + mutation + '(sql`, name`); db.execute(sql`SELECT ${col} FROM apps`)'
