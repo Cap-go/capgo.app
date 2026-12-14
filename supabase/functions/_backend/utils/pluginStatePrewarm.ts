@@ -484,18 +484,24 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
     }
   }
 
+  const regionSendChains = new Map(targets.map(region => [region.name, Promise.resolve() as Promise<unknown>]))
   const sendToTargets = (batch: PreparedPrewarmBatch): Promise<RegionPrewarmResult[]> =>
-    Promise.all(targets.map(region => withPrewarmConnection(
-      c,
-      async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
-        ? prewarmRegion(region, secret, batch, lastStart)
-        : { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' },
-      lastStart,
-    ).catch((error) => {
-      if (error instanceof PrewarmSlotTimeoutError)
-        return { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' }
-      throw error
-    })))
+    Promise.all(targets.map((region) => {
+      const afterPrevious = regionSendChains.get(region.name) ?? Promise.resolve()
+      const send = afterPrevious.catch(() => undefined).then(() => withPrewarmConnection(
+        c,
+        async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
+          ? prewarmRegion(region, secret, batch, lastStart)
+          : { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' },
+        lastStart,
+      ).catch((error) => {
+        if (error instanceof PrewarmSlotTimeoutError)
+          return { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' }
+        throw error
+      }))
+      regionSendChains.set(region.name, send.then(() => undefined, () => undefined))
+      return send
+    }))
 
   const env = c.env as { PLUGIN_STATE?: KVNamespace, PLUGIN_STATE_POINTERS?: R2Bucket } | undefined
   const store = env?.PLUGIN_STATE
@@ -519,11 +525,11 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   let currentGroup: SerializedPushApp[] = []
   let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
 
-  const waitForInflightRoom = async (batchBytes: number, deadlineMs: number): Promise<void> => {
+  const waitForInflightRoom = async (batchBytes: number, deadlineMs: number): Promise<boolean> => {
     while (inflightBytes > 0 && inflightBytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
       const remaining = deadlineMs - Date.now()
       if (remaining <= 0)
-        return
+        return false
       await new Promise<void>((resolve) => {
         const wake = () => {
           clearTimeout(timer)
@@ -538,13 +544,19 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
         releaseWaiters.push(wake)
       })
     }
+    return true
   }
 
   const enqueuePushBatch = async (batch: PreparedPrewarmBatch): Promise<void> => {
     const batchBytes = typeof batch.body === 'string'
       ? utf8Encoder.encode(batch.body).byteLength
       : batch.body.byteLength
-    await waitForInflightRoom(batchBytes, Math.min(assemblyEndsAt, lastStart))
+    const waitDeadline = Math.min(assemblyEndsAt, lastStart)
+    const hasRoom = await waitForInflightRoom(batchBytes, waitDeadline)
+    if (!hasRoom && inflightBytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
+      fallbackAppIds.push(...batch.appIds)
+      return
+    }
     inflightBytes += batchBytes
     const sendPromise = delayPending
       ? (async () => {

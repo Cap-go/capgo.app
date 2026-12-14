@@ -633,7 +633,9 @@ export async function applyPushedPluginStateApp(
       ? await raceTimeout(docStarted.running, endsAt - Date.now())
       : false
     if (docRes === 'timeout') {
-      void docStarted?.running.catch(() => undefined)
+      const docLate = docStarted!.running.catch(() => false)
+      hold?.(docLate)
+      void backgroundTask(c, docLate)
       return 'pending'
     }
     return docRes ? 'removed' : 'kept'
@@ -844,7 +846,7 @@ export async function applyPushedPluginStateApp(
       : writeEntry(entry)))
     const failed = results.find(result => result.status === 'rejected')
     if (failed)
-      return { app_id: pushedApp.app_id, revision: pushedApp.revision, cached: warmed.size, error: errorMessage(failed.reason) }
+      return { app_id: pushedApp.app_id, revision: keptAppRevision, cached: warmed.size, error: errorMessage(failed.reason) }
     return {
       app_id: pushedApp.app_id,
       revision: keptAppRevision,
