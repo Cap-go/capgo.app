@@ -293,6 +293,16 @@ export function checkConsoleRpcs(names: Iterable<string>, functions: readonly { 
     throw new Error('Missing console RPCs in the migrated catalog: ' + missing.join(', '))
 }
 
+export function isNonPostgresSqlModule(file: string): boolean {
+  // These modules use Analytics Engine, D1, or Durable Object SQLite, not PostgreSQL.
+  return (
+    file.startsWith('cloudflare_workers/translation/')
+    || file === 'cloudflare_workers/plugin/plugin_state_region_do.ts'
+    || file.endsWith('/utils/cloudflare.ts')
+    || file.endsWith('/utils/nativeNotifications.ts')
+  )
+}
+
 export function checkSqlModuleCoverage(sqlFiles: readonly string[], modules: readonly QueryModule[] = QUERY_MODULES) {
   const uncovered = sqlFiles.filter(file => !modules.some(module => file.startsWith(module.dir + '/')))
   if (uncovered.length) {
@@ -496,8 +506,7 @@ async function main() {
   const templates: DynamicTemplate[] = []
   const unexpectedInline: string[] = []
   for (const file of files) {
-    // These modules use Analytics Engine, D1 or SQLite, not PostgreSQL.
-    if (file.startsWith('cloudflare_workers/translation/') || file.endsWith('/utils/cloudflare.ts') || file.endsWith('/utils/nativeNotifications.ts'))
+    if (isNonPostgresSqlModule(file))
       continue
     const before = templates.length
     const extracted = extractQueries(file, readFileSync(file, 'utf8'), templates)

@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, QUERY_MODULES, uniqueSlots } from '../scripts/reylo.ts'
+import { checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo query verification', () => {
+  it('excludes non-Postgres D1, Analytics Engine, and Durable Object SQLite modules', () => {
+    expect(isNonPostgresSqlModule('cloudflare_workers/plugin/plugin_state_region_do.ts')).toBe(true)
+    expect(isNonPostgresSqlModule('cloudflare_workers/translation/index.ts')).toBe(true)
+    expect(isNonPostgresSqlModule('supabase/functions/_backend/utils/cloudflare.ts')).toBe(true)
+    expect(isNonPostgresSqlModule('supabase/functions/_backend/utils/nativeNotifications.ts')).toBe(true)
+    expect(isNonPostgresSqlModule('cloudflare_workers/plugin/index.ts')).toBe(false)
+    expect(isNonPostgresSqlModule('supabase/functions/_backend/plugin_runtime/utils/pg.ts')).toBe(false)
+  })
+
   it('verifies every .sql file belongs to a registered native Reylo module', () => {
     expect(() => checkSqlModuleCoverage([
       'supabase/functions/_backend/files/queries/find_ready_bundle_by_path.sql',
