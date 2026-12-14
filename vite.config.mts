@@ -334,6 +334,7 @@ export default defineConfig({
             path.resolve(__dirname, 'index.html'),
             path.resolve(__dirname, 'playwright/fixtures/onboarding-setup.html'),
             path.resolve(__dirname, 'playwright/fixtures/email-verification.html'),
+            path.resolve(__dirname, 'playwright/fixtures/toast-layout.html'),
           ]
         : undefined,
     },
