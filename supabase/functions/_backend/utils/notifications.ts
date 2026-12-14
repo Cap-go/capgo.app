@@ -498,9 +498,11 @@ export async function sendNotifOrgCached(
   // Cache miss, call the actual function
   const result = await sendNotifOrg(c, eventName, eventData, orgId, uniqId, cron, managementEmail, drizzleClient)
 
-  // Handle the "not sendable" case with lastSendAt for proper TTL calculation
+  // Handle the "not sendable" case with lastSendAt for proper TTL calculation.
+  // Cap at 1 hour so a concurrent claim rolled back on send failure cannot be
+  // suppressed for an entire week while still absorbing repeated DB lookups.
   if (typeof result === 'object' && result.sent === false && result.lastSendAt) {
-    const ttlSeconds = getSecondsUntilNextCronWindow(result.lastSendAt, cron)
+    const ttlSeconds = Math.min(getSecondsUntilNextCronWindow(result.lastSendAt, cron), 3600)
     cloudlog({ requestId: c.get('requestId'), message: 'notif caching not sendable', event: eventName, orgId, ttlSeconds })
     await setNotifCacheStatus(c, orgId, eventName, uniqId, false, ttlSeconds)
     return false

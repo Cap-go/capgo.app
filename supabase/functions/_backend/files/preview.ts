@@ -20,6 +20,7 @@ export { PREVIEW_X_ROBOTS_TAG } from './preview-host-headers.ts'
 // Cache settings
 const PREVIEW_AUTH_CACHE_PATH = '/.preview-auth'
 const PREVIEW_AUTH_CACHE_TTL_SECONDS = 60
+const PREVIEW_AUTH_DENIED_CACHE_TTL_SECONDS = 5
 const PREVIEW_PAYLOAD_FILE_PATH = '.capgo/preview.json'
 
 interface PreviewAuthCache {
@@ -72,33 +73,34 @@ async function getPreviewAuth(c: Context, appId: string): Promise<PreviewAuthCac
 }
 
 function setPreviewAuth(c: Context, appId: string, data: PreviewAuthCache) {
+  const ttlSeconds = data.allowPreview ? PREVIEW_AUTH_CACHE_TTL_SECONDS : PREVIEW_AUTH_DENIED_CACHE_TTL_SECONDS
   return backgroundTask(c, (async () => {
     const cacheEntry = buildPreviewAuthRequest(c, appId)
-    await cacheEntry.helper.putJson(cacheEntry.request, data, PREVIEW_AUTH_CACHE_TTL_SECONDS)
+    await cacheEntry.helper.putJson(cacheEntry.request, data, ttlSeconds)
   })())
 }
 
 // Cache helpers for bundle info
 const BUNDLE_INFO_CACHE_PATH = '/.preview-bundle'
 
-function buildBundleInfoRequest(c: Context, versionId: number) {
+function buildBundleInfoRequest(c: Context, appId: string, versionId: number) {
   const helper = new CacheHelper(c)
   // Do not check helper.available synchronously — CacheHelper resolves the
   // Cache API asynchronously. matchJson/putJson await ensureCache().
   return {
     helper,
-    request: helper.buildRequest(BUNDLE_INFO_CACHE_PATH, { version_id: String(versionId) }),
+    request: helper.buildRequest(BUNDLE_INFO_CACHE_PATH, { app_id: appId, version_id: String(versionId) }),
   }
 }
 
-async function getBundleInfo(c: Context, versionId: number): Promise<BundleInfoCache | null> {
-  const cacheEntry = buildBundleInfoRequest(c, versionId)
+async function getBundleInfo(c: Context, appId: string, versionId: number): Promise<BundleInfoCache | null> {
+  const cacheEntry = buildBundleInfoRequest(c, appId, versionId)
   return cacheEntry.helper.matchJson<BundleInfoCache>(cacheEntry.request)
 }
 
-function setBundleInfo(c: Context, versionId: number, data: BundleInfoCache) {
+function setBundleInfo(c: Context, appId: string, versionId: number, data: BundleInfoCache) {
   return backgroundTask(c, (async () => {
-    const cacheEntry = buildBundleInfoRequest(c, versionId)
+    const cacheEntry = buildBundleInfoRequest(c, appId, versionId)
     await cacheEntry.helper.putJson(cacheEntry.request, data, PREVIEW_AUTH_CACHE_TTL_SECONDS)
   })())
 }
@@ -393,7 +395,7 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
     const isPayloadRequest = filePath === PREVIEW_PAYLOAD_FILE_PATH
 
     // Check cache for bundle info
-    let bundleInfo = await getBundleInfo(c, previewVersionId)
+    let bundleInfo = await getBundleInfo(c, actualAppId, previewVersionId)
     let payloadBundle: PreviewDownloadBundle | null = null
 
     if (isPayloadRequest || !bundleInfo) {
@@ -417,8 +419,11 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
         isEncrypted: !!bundle.session_key,
       }
 
-      // Cache the bundle info
-      await setBundleInfo(c, previewVersionId, bundleInfo)
+      // Avoid caching transient missing-manifest states (manifest rows can land
+      // shortly after the version row is created); encrypted rejections and
+      // ready manifests are immutable.
+      if (bundleInfo.hasManifest || bundleInfo.isEncrypted)
+        await setBundleInfo(c, actualAppId, previewVersionId, bundleInfo)
     }
 
     // Capgo Preview cannot decrypt customer-encrypted bundles: the decryption

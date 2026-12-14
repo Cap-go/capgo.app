@@ -168,8 +168,11 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
       expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
       expect(pgMocks.closeClient).toHaveBeenCalledTimes(1)
       expect(queries).toHaveLength(3)
-      // Both preview auth and bundle info were written to Cache API via backgroundTask.
+      // Both preview auth and bundle info (scoped by app_id + version_id) were written.
       expect(mem.stats.puts).toBe(2)
+      const bundleCacheKey = [...mem.store.keys()].find(url => url.includes('/.preview-bundle'))
+      expect(bundleCacheKey).toContain('app_id=com.example.app')
+      expect(bundleCacheKey).toContain('version_id=42')
 
       // Warm request: preview auth + bundle info come from Cache API (only version_manifest hits DB).
       queries.length = 0
@@ -192,7 +195,28 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
       expect(mem.stats.puts).toBe(2)
     })
 
-    it('makes zero DB queries and opens zero PG clients on warm cached auth/bundle rejections', async () => {
+    async function expectCachedRejection(
+      hostname: string,
+      fakePg: { query: ReturnType<typeof vi.fn> },
+      expectedMessage: string,
+    ) {
+      pgMocks.getPgClient.mockResolvedValue(fakePg)
+      await expect(handlePreviewRequest(makePreviewContext({ hostname }))).rejects.toMatchObject({ message: expectedMessage })
+      await flushBackgroundTasks()
+      expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
+      expect(pgMocks.closeClient).toHaveBeenCalledTimes(1)
+
+      pgMocks.getPgClient.mockClear()
+      pgMocks.closeClient.mockClear()
+      fakePg.query.mockClear()
+
+      await expect(handlePreviewRequest(makePreviewContext({ hostname }))).rejects.toMatchObject({ message: expectedMessage })
+      expect(pgMocks.getPgClient).not.toHaveBeenCalled()
+      expect(pgMocks.closeClient).not.toHaveBeenCalled()
+      expect(fakePg.query).not.toHaveBeenCalled()
+    }
+
+    it('caches disabled preview auth with a short 5s TTL and skips Postgres on warm hits', async () => {
       const fakePg = {
         query: vi.fn(async (sqlText: string) => {
           if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
@@ -200,35 +224,14 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
           return { rows: [] }
         }),
       }
-      pgMocks.getPgClient.mockResolvedValue(fakePg)
-
       const lockedHost = new URL(generatePreviewUrl('com.example.locked', 99)!).hostname
-
-      // Cold request populates preview auth cache with allowPreview=false.
-      await expect(handlePreviewRequest(makePreviewContext({
-        hostname: lockedHost,
-      }))).rejects.toMatchObject({ message: 'Preview is disabled for this app' })
-      await flushBackgroundTasks()
-
-      expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
-      expect(pgMocks.closeClient).toHaveBeenCalledTimes(1)
-
-      // Warm request hits cached auth and rejects without touching Postgres at all.
-      pgMocks.getPgClient.mockClear()
-      pgMocks.closeClient.mockClear()
-      fakePg.query.mockClear()
-
-      await expect(handlePreviewRequest(makePreviewContext({
-        hostname: lockedHost,
-      }))).rejects.toMatchObject({ message: 'Preview is disabled for this app' })
-
-      expect(pgMocks.getPgClient).not.toHaveBeenCalled()
-      expect(pgMocks.closeClient).not.toHaveBeenCalled()
-      expect(fakePg.query).not.toHaveBeenCalled()
+      await expectCachedRejection(lockedHost, fakePg, 'Preview is disabled for this app')
+      const authEntry = [...mem.store.entries()].find(([url]) => url.includes('/.preview-auth'))?.[1]
+      expect(authEntry?.headers.get('cache-control')).toContain('s-maxage=5')
     })
 
-    it('makes zero DB queries and opens zero PG clients on warm cached encrypted bundle rejection and closes PG client on cold errors', async () => {
-      const fakePg = {
+    it('caches encrypted bundle rejections and does not cache transient missing-manifest states', async () => {
+      const encPg = {
         query: vi.fn(async (sqlText: string) => {
           if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
             return { rows: [{ row: { app_id: 'com.example.enc', allow_preview: true } }] }
@@ -237,30 +240,29 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
           return { rows: [] }
         }),
       }
-      pgMocks.getPgClient.mockResolvedValue(fakePg)
       const encHost = new URL(generatePreviewUrl('com.example.enc', 88)!).hostname
+      await expectCachedRejection(
+        encHost,
+        encPg,
+        'Encrypted bundles cannot be previewed. Upload an unencrypted bundle to use Capgo preview.',
+      )
 
-      // Cold request populates auth + bundleInfo cache, rejects encrypted bundle, and closes PG client once.
-      await expect(handlePreviewRequest(makePreviewContext({
-        hostname: encHost,
-      }))).rejects.toMatchObject({ message: 'Encrypted bundles cannot be previewed. Upload an unencrypted bundle to use Capgo preview.' })
+      const pendingPg = {
+        query: vi.fn(async (sqlText: string) => {
+          if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
+            return { rows: [{ row: { app_id: 'com.example.pending', allow_preview: true } }] }
+          if (sqlText.includes('FROM public.app_versions'))
+            return { rows: [{ row: { id: 91, session_key: null, manifest_count: 0 } }] }
+          return { rows: [] }
+        }),
+      }
+      pgMocks.getPgClient.mockResolvedValue(pendingPg)
+      const pendingHost = new URL(generatePreviewUrl('com.example.pending', 91)!).hostname
+      await expect(handlePreviewRequest(makePreviewContext({ hostname: pendingHost }))).rejects.toMatchObject({
+        message: 'Bundle has no manifest and cannot be previewed',
+      })
       await flushBackgroundTasks()
-
-      expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
-      expect(pgMocks.closeClient).toHaveBeenCalledTimes(1)
-
-      // Warm request hits both preview auth and bundle info caches -> zero DB queries / PG clients.
-      pgMocks.getPgClient.mockClear()
-      pgMocks.closeClient.mockClear()
-      fakePg.query.mockClear()
-
-      await expect(handlePreviewRequest(makePreviewContext({
-        hostname: encHost,
-      }))).rejects.toMatchObject({ message: 'Encrypted bundles cannot be previewed. Upload an unencrypted bundle to use Capgo preview.' })
-
-      expect(pgMocks.getPgClient).not.toHaveBeenCalled()
-      expect(pgMocks.closeClient).not.toHaveBeenCalled()
-      expect(fakePg.query).not.toHaveBeenCalled()
+      expect([...mem.store.keys()].some(url => url.includes('version_id=91'))).toBe(false)
     })
 
     it('reuses a single PG client across 5 sequential queries on cold channel preview with case-insensitive app fallback', async () => {
@@ -369,6 +371,8 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
       expect(selectMock).toHaveBeenCalledTimes(1)
       expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
       expect(mem.stats.puts).toBe(1)
+      const cachedNotifRes = [...mem.store.values()][0]
+      expect(cachedNotifRes?.headers.get('cache-control')).toContain('s-maxage=3600')
 
       // Warm call: hits Cache API and skips both drizzleClient and getPgClient.
       selectMock.mockClear()
