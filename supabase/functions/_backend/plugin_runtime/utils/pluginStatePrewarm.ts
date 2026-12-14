@@ -671,7 +671,33 @@ export async function applyPushedPluginStateApp(
       headers: entry.revision ? { [PLUGIN_STATE_CACHE.revisionHeader]: entry.revision } : undefined,
     }))
     hold?.(docRunning)
-    const { running: pointerRunning } = await startOperation(ops, workEndsAt, () => putCachedPointer(helper, entry.logicalKey, tags, entry.pointer))
+
+    const logLateReconcileError = (error: unknown) => {
+      cloudlog({ requestId: c.get('requestId'), message: 'plugin state push prewarm late write not reconciled', app_id: pushedApp.app_id, document: layout.path, error: errorMessage(error) })
+    }
+    const reconcileDocWhenLanded = (endsAt: number) => docRunning.then(async (docLanded) => {
+      if (!docLanded)
+        return
+      await reconcilePushedEntry(request, entry.logicalKey, entry.revision, endsAt)
+    }).catch(logLateReconcileError)
+
+    let pointerRunning: Promise<boolean>
+    const cleanupOrphanPointer = (endsAt: number) => Promise.allSettled([docRunning, pointerRunning]).then(async ([docOutcome, pointerOutcome]) => {
+      const docLanded = docOutcome.status === 'fulfilled' && docOutcome.value === true
+      const pointerLanded = pointerOutcome.status === 'fulfilled' && pointerOutcome.value === true
+      if (!docLanded && pointerLanded)
+        await removeEntry(request, entry.logicalKey, endsAt)
+    }).catch(logLateReconcileError)
+    try {
+      ({ running: pointerRunning } = await startOperation(ops, workEndsAt, () => putCachedPointer(helper, entry.logicalKey, tags, entry.pointer)))
+    }
+    catch (error) {
+      const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
+      const late = reconcileDocWhenLanded(lateEndsAt)
+      hold?.(late)
+      void backgroundTask(c, late)
+      throw error
+    }
 
     const putMs = Math.min(PREWARM_CACHE_PUT_TIMEOUT_MS, workEndsAt - Date.now())
     const [docStored, pointerStored] = await Promise.all([
@@ -679,19 +705,28 @@ export async function applyPushedPluginStateApp(
       putMs > 0 ? raceTimeout(pointerRunning, putMs) : Promise.resolve<'timeout'>('timeout'),
     ])
     if (docStored === 'timeout' || pointerStored === 'timeout') {
-      const late = Promise.allSettled([docRunning, pointerRunning]).then(async ([docOutcome, pointerOutcome]) => {
-        const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
-        const docLanded = docOutcome.status === 'fulfilled' && docOutcome.value === true
-        const pointerLanded = pointerOutcome.status === 'fulfilled' && pointerOutcome.value === true
+      const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
+      const late = (async () => {
+        let docLanded = false
+        try {
+          docLanded = await docRunning
+        }
+        catch {
+          docLanded = false
+        }
         if (!docLanded) {
-          if (pointerLanded)
-            await removeEntry(request, entry.logicalKey, lateEndsAt)
+          await cleanupOrphanPointer(lateEndsAt)
           return
         }
+        const waitForOverlapMs = Math.max(0, Math.min(PREWARM_LATE_WRITE_CHECK_MS, lateEndsAt - Date.now()))
+        if (waitForOverlapMs > 0) {
+          await Promise.race([
+            pointerRunning.then(() => undefined, () => undefined),
+            new Promise<void>(resolve => setTimeout(resolve, waitForOverlapMs)),
+          ])
+        }
         await reconcilePushedEntry(request, entry.logicalKey, entry.revision, lateEndsAt)
-      }).catch((error: unknown) => {
-        cloudlog({ requestId: c.get('requestId'), message: 'plugin state push prewarm late write not reconciled', app_id: pushedApp.app_id, document: layout.path, error: errorMessage(error) })
-      })
+      })().catch(logLateReconcileError)
       hold?.(late)
       void backgroundTask(c, late)
       throw new PluginStateMiss('cache write timed out')

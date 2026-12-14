@@ -28,7 +28,7 @@ export const PREWARM_CONNECTIONS = 3
 
 interface PrewarmSlots {
   open: number
-  waiting: (() => void)[]
+  waiting: (() => boolean)[]
 }
 
 /**
@@ -38,37 +38,73 @@ interface PrewarmSlots {
  */
 const prewarmSlots = new WeakMap<object, PrewarmSlots>()
 
-async function withPrewarmConnection<T>(c: Context, run: () => Promise<T>): Promise<T> {
+function releasePrewarmSlot(slots: PrewarmSlots) {
+  for (let next = slots.waiting.shift(); next; next = slots.waiting.shift()) {
+    if (next())
+      return
+  }
+  slots.open--
+}
+
+/** Take a prewarm slot before `endsAt`, or reject when the assembly budget expires. */
+async function acquirePrewarmSlot(c: Context, endsAt: number): Promise<boolean> {
   const key = c.req.raw
   let slots = prewarmSlots.get(key)
   if (!slots) {
     slots = { open: 0, waiting: [] }
     prewarmSlots.set(key, slots)
   }
-  if (slots.open < PREWARM_CONNECTIONS)
+  const wait = endsAt - Date.now()
+  if (wait <= 0)
+    return false
+  if (slots.open < PREWARM_CONNECTIONS) {
     slots.open++
-  else
-    await new Promise<void>(resolve => slots.waiting.push(resolve))
+    return true
+  }
+  return new Promise((resolve) => {
+    const admit = () => {
+      clearTimeout(timer)
+      const admitted = Date.now() < endsAt
+      resolve(admitted)
+      return admitted
+    }
+    const timer = setTimeout(() => {
+      const index = slots!.waiting.indexOf(admit)
+      if (index >= 0)
+        slots!.waiting.splice(index, 1)
+      resolve(false)
+    }, wait)
+    slots!.waiting.push(admit)
+  })
+}
+
+async function withPrewarmConnectionUntil<T>(c: Context, endsAt: number, run: () => Promise<T>): Promise<T> {
+  const key = c.req.raw
+  let slots = prewarmSlots.get(key)
+  if (!slots) {
+    slots = { open: 0, waiting: [] }
+    prewarmSlots.set(key, slots)
+  }
+  if (!await acquirePrewarmSlot(c, endsAt))
+    throw new Error('push prewarm assembly budget exhausted')
   try {
     return await run()
   }
   finally {
-    // Hand the slot straight to the next waiting call, or free it.
-    const next = slots.waiting.shift()
-    if (next)
-      next()
-    else
-      slots.open--
+    releasePrewarmSlot(slots)
   }
 }
+
 /** Stay inside the 30 s waitUntil window that runs the background prewarm. */
-const PREWARM_TOTAL_BUDGET_MS = 20_000
+export const PREWARM_TOTAL_BUDGET_MS = 20_000
 /** Let the zone purge reach every data center before refilling it. */
 export const PREWARM_AFTER_PURGE_DELAY_MS = 1000
 /** EU push assembly runs in WEUR during the post-purge delay before dispatching regions. */
-const PUSH_ASSEMBLY_BUDGET_MS = 4000
+export const PUSH_ASSEMBLY_BUDGET_MS = 4000
 const PUSH_READ_TIMEOUT_MS = 1500
 const PUSH_ASSEMBLY_CONCURRENCY = 4
+/** Cap serialized push JSON retained before grouping; parsed in-flight apps are bounded by concurrency. */
+export const PUSH_ASSEMBLY_MAX_RETAINED_JSON_BYTES = 24 * 1024 * 1024
 const PUSH_WRAPPER_OVERHEAD_BYTES = 16
 const utf8Encoder = new TextEncoder()
 
@@ -188,7 +224,7 @@ function readWithTimeout<T>(
 ): Promise<T> {
   if (budgetEndsAt - Date.now() <= 0)
     return Promise.reject(new Error('push prewarm assembly budget exhausted'))
-  return withPrewarmConnection(c, () => {
+  return withPrewarmConnectionUntil(c, budgetEndsAt, () => {
     const remaining = Math.min(PUSH_READ_TIMEOUT_MS, budgetEndsAt - Date.now())
     if (remaining <= 0)
       return Promise.reject(new Error('push prewarm assembly budget exhausted'))
@@ -318,7 +354,12 @@ function legacyPullBatch(appIds: string[]): PreparedPrewarmBatch {
   }
 }
 
-async function preparePrewarmBatches(c: Context, unique: string[]): Promise<PreparedPrewarmBatch[]> {
+async function preparePrewarmBatches(
+  c: Context,
+  unique: string[],
+  assemblyEndsAt: number,
+  maxRetainedJsonBytes = PUSH_ASSEMBLY_MAX_RETAINED_JSON_BYTES,
+): Promise<PreparedPrewarmBatch[]> {
   const env = c.env as { PLUGIN_STATE?: KVNamespace, PLUGIN_STATE_POINTERS?: R2Bucket } | undefined
   const store = env?.PLUGIN_STATE
   const pointers = env?.PLUGIN_STATE_POINTERS
@@ -329,10 +370,26 @@ async function preparePrewarmBatches(c: Context, unique: string[]): Promise<Prep
     return legacy
   }
 
-  const assemblyEndsAt = Date.now() + PUSH_ASSEMBLY_BUDGET_MS
   const withManifestSlot = createManifestLimiter(PREWARM_MANIFEST_CONCURRENCY)
   const fallbackAppIds: string[] = []
-  const assembled: PushedPluginStateApp[] = []
+  const packable: SerializedPushApp[] = []
+  let retainedJsonBytes = 0
+  const packMutex = { locked: false, queue: [] as (() => void)[] }
+
+  const withPackLock = async <T>(run: () => T | Promise<T>): Promise<T> => {
+    while (packMutex.locked)
+      await new Promise<void>(resolve => packMutex.queue.push(resolve))
+    packMutex.locked = true
+    try {
+      return await run()
+    }
+    finally {
+      packMutex.locked = false
+      const next = packMutex.queue.shift()
+      if (next)
+        next()
+    }
+  }
 
   await mapConcurrent(unique, PUSH_ASSEMBLY_CONCURRENCY, async (appId) => {
     if (Date.now() >= assemblyEndsAt) {
@@ -340,22 +397,24 @@ async function preparePrewarmBatches(c: Context, unique: string[]): Promise<Prep
       return
     }
     try {
-      assembled.push(await assemblePushedApp(c, store, pointers, appId, assemblyEndsAt, withManifestSlot))
+      const app = await assemblePushedApp(c, store, pointers, appId, assemblyEndsAt, withManifestSlot)
+      const json = JSON.stringify(app)
+      const bytes = utf8Encoder.encode(json).byteLength
+      await withPackLock(() => {
+        if (bytes + PUSH_WRAPPER_OVERHEAD_BYTES > MAX_PUSH_PREWARM_BYTES)
+          fallbackAppIds.push(app.app_id)
+        else if (retainedJsonBytes + bytes > maxRetainedJsonBytes)
+          fallbackAppIds.push(app.app_id)
+        else {
+          packable.push({ appId: app.app_id, json, bytes })
+          retainedJsonBytes += bytes
+        }
+      })
     }
     catch {
       fallbackAppIds.push(appId)
     }
   })
-
-  const packable: SerializedPushApp[] = []
-  for (const app of assembled) {
-    const json = JSON.stringify(app)
-    const bytes = utf8Encoder.encode(json).byteLength
-    if (bytes + PUSH_WRAPPER_OVERHEAD_BYTES > MAX_PUSH_PREWARM_BYTES)
-      fallbackAppIds.push(app.app_id)
-    else
-      packable.push({ appId: app.app_id, json, bytes })
-  }
 
   const pushGroups: SerializedPushApp[][] = []
   let currentGroup: SerializedPushApp[] = []
@@ -404,6 +463,16 @@ async function preparePrewarmBatches(c: Context, unique: string[]): Promise<Prep
     batches.push(legacyPullBatch(fallbackAppIds.slice(i, i + PREWARM_MAX_APPS)))
 
   return batches
+}
+
+/** Test hook for EU push assembly batching. */
+export async function preparePrewarmBatchesForTests(
+  c: Context,
+  unique: string[],
+  assemblyEndsAt: number,
+  maxRetainedJsonBytes?: number,
+) {
+  return preparePrewarmBatches(c, unique, assemblyEndsAt, maxRetainedJsonBytes)
 }
 
 async function sendPrewarmRequest(region: PluginRegion, secret: string, batch: PreparedPrewarmBatch): Promise<RegionPrewarmResult> {
@@ -459,18 +528,31 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   const secret = getEnv(c, 'API_SECRET')
   if (!secret)
     throw new PrewarmNotConfigured()
+  const runStartedAt = Date.now()
+  const dispatchAfter = runStartedAt + delayMs
+  const assemblyEndsAt = runStartedAt + PUSH_ASSEMBLY_BUDGET_MS
+  const lastStart = dispatchAfter + PREWARM_TOTAL_BUDGET_MS - PREWARM_CALL_TIMEOUT_MS
   const delay = delayMs > 0 ? new Promise<void>(resolve => setTimeout(resolve, delayMs)) : Promise.resolve()
   // Overlap EU R2/KV assembly with the purge propagation delay, then fan out once delayMs elapses.
-  const [batches] = await Promise.all([preparePrewarmBatches(c, unique), delay])
+  const [batches] = await Promise.all([preparePrewarmBatches(c, unique, assemblyEndsAt), delay])
   const calls: { region: PluginRegion, batch: PreparedPrewarmBatch }[] = []
   for (const batch of batches) {
     for (const region of targets)
       calls.push({ region, batch })
   }
-  const lastStart = Date.now() + PREWARM_TOTAL_BUDGET_MS - PREWARM_CALL_TIMEOUT_MS
-  return Promise.all(calls.map(({ region, batch }) => withPrewarmConnection(c, async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
+  const budgetExhausted = (region: PluginRegion): RegionPrewarmResult => ({
+    region: region.name,
+    status: null,
+    placement: null,
+    results: [],
+    error: 'budget_exhausted',
+  })
+  return Promise.all(calls.map(({ region, batch }) => withPrewarmConnectionUntil(c, lastStart, async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
     ? prewarmRegion(region, secret, batch, lastStart)
-    : { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' })))
+    : budgetExhausted(region))
+    .catch((error: unknown) => error instanceof Error && error.message === 'push prewarm assembly budget exhausted'
+      ? budgetExhausted(region)
+      : Promise.reject(error))))
 }
 
 /**

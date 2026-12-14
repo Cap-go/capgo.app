@@ -13,7 +13,7 @@ import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetri
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
+import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, preparePrewarmBatchesForTests, PrewarmNotConfigured, prewarmPluginStateRegions, PUSH_ASSEMBLY_BUDGET_MS, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
 
 // Node by default; a test sets 'workerd' to run as a Cloudflare worker.
 const runtime = vi.hoisted(() => ({ key: null as string | null }))
@@ -1938,5 +1938,92 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     // Also verify R2 failure inside late reconciliation logs cleanly and deletes entries.
     cache.put.mockImplementation(basePut)
     log.mockClear()
+  })
+
+  it('falls back apps to pull when retained serialized push JSON exceeds the assembly cap', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { env, publish } = providers()
+    await publishApp(publish)
+    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+    const apiContext = { env, req: { url: raw.url, raw, header: () => undefined }, get: () => 'retain-cap', set: () => {}, executionCtx: undefined } as any
+    const assemblyEndsAt = Date.now() + PUSH_ASSEMBLY_BUDGET_MS
+    const pushed = await preparePrewarmBatchesForTests(apiContext, [APP_ID], assemblyEndsAt, 1_000_000)
+    const pulled = await preparePrewarmBatchesForTests(apiContext, [APP_ID], assemblyEndsAt, 64)
+    expect(pushed.some(batch => batch.isPush && batch.appIds.includes(APP_ID))).toBe(true)
+    expect(pulled.some(batch => !batch.isPush && batch.appIds.includes(APP_ID))).toBe(true)
+  })
+
+  it('reconciles a landed document when the pointer put cannot start', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { entries } = memoryCache()
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const appOnly: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+    const pointersByKey = new Map([[pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer]])
+    const env = {
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async (key: string) => pointersByKey.has(key) ? { json: async () => pointersByKey.get(key) } : null) },
+    }
+
+    const result = await onRegionalHost(env, c => applyPushedPluginStateApp(c, appOnly, Date.now() + 6000, prewarmOperations(2)))
+    expect(result).toMatchObject({ cached: 0, error: expect.stringContaining('prewarm operation budget exhausted') })
+    await vi.waitFor(() => expect(entries.has(APP_URL)).toBe(false))
+  })
+
+  it('does not start regional prewarm fetches until after the purge delay', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('API_SECRET', 'prewarm-secret')
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const { env, publish } = providers()
+    await publishApp(publish)
+    const startedAt: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (String(url).endsWith('/plugin_state/prewarm'))
+        startedAt.push(Date.now())
+      return Response.json({ results: [{ app_id: APP_ID, revision: '5', cached: 1 }] }, { headers: { 'cf-placement': 'remote-XXX' } })
+    }))
+    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+    const runStartedAt = Date.now()
+    const apiContext = { env, req: { url: raw.url, raw, header: () => undefined }, get: () => 'budget-delay', set: () => {}, executionCtx: undefined } as any
+    schedulePluginStatePrewarm(apiContext, [APP_ID], 1000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(startedAt).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(() => expect(startedAt.length).toBe(PLUGIN_REGIONS.length))
+    expect(startedAt.every(ts => ts >= runStartedAt + 1000)).toBe(true)
+  })
+
+  it('abandons EU assembly reads when a connection slot is not free before the assembly deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { env, publish } = providers()
+    const apps = [APP_ID, 'com.example.second']
+    for (const appId of apps) {
+      const key = await pluginStateAppKey(appId)
+      await publish(key, '5', { ...appDoc(), app_id: appId })
+    }
+    let blockers = 3
+    const releases: (() => void)[] = []
+    const basePointerGet = env.PLUGIN_STATE_POINTERS.get.getMockImplementation()!
+    env.PLUGIN_STATE_POINTERS.get.mockImplementation((key: string) => {
+      if (blockers > 0) {
+        blockers--
+        return new Promise((resolve) => {
+          releases.push(() => resolve(basePointerGet(key)))
+        })
+      }
+      return basePointerGet(key)
+    })
+    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+    const apiContext = { env, req: { url: raw.url, raw, header: () => undefined }, get: () => 'assembly-slot', set: () => {}, executionCtx: undefined } as any
+    const assemblyEndsAt = Date.now() + PUSH_ASSEMBLY_BUDGET_MS
+    const batchesPromise = preparePrewarmBatchesForTests(apiContext, apps, assemblyEndsAt)
+    await vi.advanceTimersByTimeAsync(PUSH_ASSEMBLY_BUDGET_MS + 1)
+    for (const release of releases)
+      release()
+    const batches = await batchesPromise
+    expect(batches.some(batch => !batch.isPush && batch.appIds.length > 0)).toBe(true)
   })
 })
