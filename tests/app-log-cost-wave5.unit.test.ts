@@ -17,6 +17,7 @@ import {
   resetAnalyticsWriteDedupForTests,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts'
 import {
+  APP_LOG_DEBUG_CACHE_TTL_SECONDS,
   APP_LOG_DEBUG_CACHE_URL,
   APP_LOG_DEBUG_FETCH_CLAIM_MS,
   APP_LOG_DEBUG_LEASE_TTL_MS,
@@ -25,11 +26,13 @@ import {
   APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS,
   APP_LOG_DEBUG_STORAGE_KEY,
   APP_LOG_DEBUG_STORE_TIMEOUT_MS,
+  appLogDebugCacheUrl,
   appLogDebugDeviceKey,
   getActiveAppLogDebugDeviceKeys,
   isAppLogDebugDevice,
   markAppLogDebugDevice,
   resetAppLogDebugLeaseForTests,
+  resolveAppLogDebugCacheEnv,
   resolveSingleDebugDeviceId,
 } from '../supabase/functions/_backend/plugin_runtime/utils/appLogDebugLease.ts'
 import {
@@ -743,7 +746,8 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(cachePut).toHaveBeenCalledTimes(1)
     const [putRequest, putResponse] = cachePut.mock.calls[0]!
     expect(cacheKeyUrl(putRequest)).toBe(APP_LOG_DEBUG_CACHE_URL)
-    expect(putResponse.headers.get('cache-control')).toBe(`public, max-age=${Math.floor(APP_LOG_DEBUG_POLL_INTERVAL_MS / 1000)}`)
+    expect(putResponse.headers.get('cache-control')).toBe(`public, max-age=${APP_LOG_DEBUG_CACHE_TTL_SECONDS}`)
+    expect(APP_LOG_DEBUG_CACHE_TTL_SECONDS).toBe(5)
 
     // Cold isolate reset in the same colo reads from caches.default without hitting R2.
     resetAppLogDebugLeaseForTests()
@@ -765,13 +769,66 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(cachePut).not.toHaveBeenCalled()
   })
 
-  it('cancels timed-out R2ObjectBody streams when R2 get or body text settles late', async () => {
+  it('isolates prod, preprod, and alpha debug lease cache keys while sharing keys across API and plugin workers of one environment', async () => {
+    expect(resolveAppLogDebugCacheEnv(undefined)).toBe('default')
+    expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_api-prod' })).toBe('prod')
+    expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_plugin-eu-prod' })).toBe('prod')
+    expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_api-preprod' })).toBe('preprod')
+    expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_plugin-eu-preprod' })).toBe('preprod')
+    expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_plugin-alpha' })).toBe('alpha')
+    expect(appLogDebugCacheUrl({ ENV_NAME: 'capgo_api-prod' })).toBe(appLogDebugCacheUrl({ ENV_NAME: 'capgo_plugin-eu-prod' }))
+    expect(appLogDebugCacheUrl({ ENV_NAME: 'capgo_plugin-eu-prod' })).not.toBe(appLogDebugCacheUrl({ ENV_NAME: 'capgo_plugin-eu-preprod' }))
+
+    const cacheStore = new Map<string, Response>()
+    const cacheKeyUrl = (request: RequestInfo | URL) => (typeof request === 'string' ? request : request instanceof URL ? request.toString() : request.url)
+    vi.stubGlobal('caches', {
+      default: {
+        match: vi.fn(async (request: RequestInfo | URL) => cacheStore.get(cacheKeyUrl(request))?.clone()),
+        put: vi.fn(async (request: RequestInfo | URL, response: Response) => {
+          cacheStore.set(cacheKeyUrl(request), response.clone())
+        }),
+      },
+    })
+
+    const prodR2 = createMemoryR2Bucket()
+    const preprodR2 = createMemoryR2Bucket()
+    const appId = 'com.example.app'
+    const prodDevice = '550e8400-e29b-41d4-a716-446655440031'
+    const preprodDevice = '550e8400-e29b-41d4-a716-446655440032'
+    const t0 = 1_700_000_000_000
+
+    prodR2.store.set(APP_LOG_DEBUG_STORAGE_KEY, {
+      value: JSON.stringify({ v: 1, leases: { [appLogDebugDeviceKey(appId, prodDevice)!]: t0 + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS } }),
+      etag: 'etag-prod',
+    })
+    preprodR2.store.set(APP_LOG_DEBUG_STORAGE_KEY, {
+      value: JSON.stringify({ v: 1, leases: { [appLogDebugDeviceKey(appId, preprodDevice)!]: t0 + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS } }),
+      etag: 'etag-preprod',
+    })
+
+    const prodPluginCtx = createLogContext(vi.fn(), { ENV_NAME: 'capgo_plugin-eu-prod', PLUGIN_STATE_POINTERS: prodR2.bucket })
+    const preprodPluginCtx = createLogContext(vi.fn(), { ENV_NAME: 'capgo_plugin-eu-preprod', PLUGIN_STATE_POINTERS: preprodR2.bucket })
+
+    // Warm prod into the shared colo Cache API, then verify preprod does not see prod's lease.
+    expect(await isAppLogDebugDevice(prodPluginCtx, appId, prodDevice, t0 + 1_000)).toBe(true)
+    resetAppLogDebugLeaseForTests()
+    expect(await isAppLogDebugDevice(preprodPluginCtx, appId, prodDevice, t0 + 2_000)).toBe(false)
+    resetAppLogDebugLeaseForTests()
+    expect(await isAppLogDebugDevice(preprodPluginCtx, appId, preprodDevice, t0 + 2_500)).toBe(true)
+
+    // Preprod warming must not overwrite or hide prod's active lease on subsequent isolate resets.
+    resetAppLogDebugLeaseForTests()
+    expect(await isAppLogDebugDevice(prodPluginCtx, appId, prodDevice, t0 + 3_000)).toBe(true)
+    expect(await isAppLogDebugDevice(prodPluginCtx, appId, preprodDevice, t0 + 3_000)).toBe(false)
+  })
+
+  it('cancels timed-out R2ObjectBody and Cache API ReadableStreams via reader.cancel()', async () => {
     vi.useFakeTimers()
     const appId = 'com.example.app'
     const debugDevice = '550e8400-e29b-41d4-a716-446655440040'
     const t0 = 1_700_000_000_000
 
-    // 1) bucket.get resolves after timeout -> returned R2ObjectBody stream is cancelled.
+    // 1) bucket.get resolves after timeout -> returned R2ObjectBody stream is cancelled before reading.
     let resolveLateGet!: (value: unknown) => void
     const lateCancel = vi.fn(async () => undefined)
     const lateBucket = {
@@ -790,21 +847,55 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     await Promise.resolve()
     expect(lateCancel).toHaveBeenCalledTimes(1)
 
-    // 2) bucket.get succeeds, then object.text() stalls past timeout -> current R2ObjectBody stream is cancelled.
+    // 2) bucket.get returns a real ReadableStream that stalls while locked to getReader() -> reader.cancel() aborts it cleanly.
     resetAppLogDebugLeaseForTests()
-    const bodyCancel = vi.fn(async () => undefined)
+    let r2StreamCancelled = false
+    const slowR2Stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"v":1'))
+      },
+      cancel() {
+        r2StreamCancelled = true
+      },
+    })
     const slowBodyBucket = {
       get: vi.fn(async () => ({
-        etag: 'etag-slow-body',
-        body: { cancel: bodyCancel },
-        text: () => new Promise<string>(() => {}),
+        etag: 'etag-slow-stream',
+        body: slowR2Stream,
+        text: () => Promise.reject(new Error('should read via getReader() instead of text()')),
       })),
       put: vi.fn(),
     } as any
     const p2 = isAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: slowBodyBucket }), appId, debugDevice, t0 + 1)
+    await Promise.resolve()
     await vi.advanceTimersByTimeAsync(APP_LOG_DEBUG_STORE_TIMEOUT_MS + 1)
     expect(await p2).toBe(false)
-    expect(bodyCancel).toHaveBeenCalledTimes(1)
+    expect(r2StreamCancelled).toBe(true)
+
+    // 3) Cache API response ReadableStream that stalls while reading also cancels cleanly via reader.cancel().
+    resetAppLogDebugLeaseForTests()
+    let cacheStreamCancelled = false
+    const slowCacheStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"v":1'))
+      },
+      cancel() {
+        cacheStreamCancelled = true
+      },
+    })
+    vi.stubGlobal('caches', {
+      default: {
+        match: vi.fn(async () => new Response(slowCacheStream, { status: 200 })),
+        put: vi.fn(async () => undefined),
+      },
+    })
+    const r2Fallback = createMemoryR2Bucket()
+    const p3 = isAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2Fallback.bucket }), appId, debugDevice, t0 + 2)
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(await p3).toBe(false)
+    expect(cacheStreamCancelled).toBe(true)
+    expect(r2Fallback.get).toHaveBeenCalledTimes(1)
   })
 
   it('allows >100 ms cross-region R2 reads to succeed instead of timing out at 100 ms', async () => {

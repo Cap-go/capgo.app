@@ -34,19 +34,46 @@ export const APP_LOG_DEBUG_REFRESH_INTERVAL_MS = 30 * 1000
 export const APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS = APP_LOG_DEBUG_LEASE_TTL_MS + APP_LOG_DEBUG_REFRESH_INTERVAL_MS
 export const APP_LOG_DEBUG_POLL_INTERVAL_MS = 10 * 1000
 export const APP_LOG_DEBUG_STORAGE_KEY = 'app-log-debug/v1/active.json'
-export const APP_LOG_DEBUG_CACHE_URL = 'https://plugin.capgo.app/__internal__/app-log-debug-v1/active.json'
+const APP_LOG_DEBUG_CACHE_BASE_URL = 'https://plugin.capgo.app/__internal__/app-log-debug-v1'
 
 export const APP_LOG_DEBUG_STORE_TIMEOUT_MS = 1000
 export const APP_LOG_DEBUG_FETCH_CLAIM_MS = APP_LOG_DEBUG_STORE_TIMEOUT_MS * 2 + 50
 const APP_LOG_DEBUG_CACHE_TIMEOUT_MS = 50
-const APP_LOG_DEBUG_CACHE_TTL_SECONDS = Math.max(1, Math.floor(APP_LOG_DEBUG_POLL_INTERVAL_MS / 1000))
+export const APP_LOG_DEBUG_CACHE_TTL_SECONDS = 5
 const APP_LOG_DEBUG_MAX_ENTRIES = 500
 const APP_LOG_DEBUG_CAS_MAX_ATTEMPTS = 4
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface AppLogDebugLeaseEnv {
   PLUGIN_STATE_POINTERS?: R2Bucket
+  ENV_NAME?: string
 }
+
+/**
+ * Normalize `ENV_NAME` across Workers (`capgo_api-prod` and `capgo_plugin-eu-prod`
+ * both resolve to `prod`) so prod, preprod, and alpha never share `caches.default`
+ * debug lease entries while the API and plugin Workers of one environment share it.
+ */
+export function resolveAppLogDebugCacheEnv(env?: Pick<AppLogDebugLeaseEnv, 'ENV_NAME'>): string {
+  const raw = env?.ENV_NAME?.trim().toLowerCase()
+  if (!raw)
+    return 'default'
+  if (raw === 'prod' || raw.endsWith('-prod'))
+    return 'prod'
+  if (raw === 'preprod' || raw.endsWith('-preprod'))
+    return 'preprod'
+  if (raw === 'alpha' || raw.endsWith('-alpha'))
+    return 'alpha'
+  if (raw === 'local' || raw.endsWith('-local'))
+    return 'local'
+  return encodeURIComponent(raw)
+}
+
+export function appLogDebugCacheUrl(env?: Pick<AppLogDebugLeaseEnv, 'ENV_NAME'>): string {
+  return `${APP_LOG_DEBUG_CACHE_BASE_URL}/${resolveAppLogDebugCacheEnv(env)}/active.json`
+}
+
+export const APP_LOG_DEBUG_CACHE_URL = appLogDebugCacheUrl()
 
 interface StoredAppLogDebugLeases {
   v: 1
@@ -138,6 +165,49 @@ function cancelBodyStream(stream: { cancel?: () => unknown } | null | undefined)
   }
 }
 
+async function readStreamTextWithCancel(
+  stream: ReadableStream<Uint8Array>,
+  registerCancel: (cancel: () => void) => void,
+): Promise<string> {
+  const reader = stream.getReader()
+  // Cancel via reader.cancel() because getReader() locks the stream and
+  // stream.cancel() rejects with TypeError on a locked ReadableStream.
+  registerCancel(() => {
+    void reader.cancel().catch(() => undefined)
+  })
+  const decoder = new TextDecoder()
+  const chunks: string[] = []
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done)
+        break
+      if (value)
+        chunks.push(decoder.decode(value, { stream: true }))
+    }
+    chunks.push(decoder.decode())
+    return chunks.join('')
+  }
+  finally {
+    try {
+      reader.releaseLock()
+    }
+    catch {
+      // Ignore release errors when the stream already errored or closed.
+    }
+  }
+}
+
+async function readBodyText(
+  source: { body?: unknown, text: () => Promise<string> },
+  registerCancel: (cancel: () => void) => void,
+): Promise<string> {
+  const stream = source.body as ReadableStream<Uint8Array> | null | undefined
+  if (stream && typeof stream.getReader === 'function')
+    return readStreamTextWithCancel(stream, registerCancel)
+  return source.text()
+}
+
 function serializeStoredLeases(leases: Map<string, number>): string {
   return JSON.stringify({ v: 1, leases: Object.fromEntries(leases) } satisfies StoredAppLogDebugLeases)
 }
@@ -194,6 +264,7 @@ interface RemoteLeasesRead {
 async function readRemoteLeasesWithEtag(bucket: R2Bucket, nowMs: number): Promise<RemoteLeasesRead> {
   let abandoned = false
   let current: R2ObjectBody | null = null
+  let cancelActiveRead: (() => void) | null = null
   const discard = (object: R2ObjectBody | null) => {
     cancelBodyStream(object?.body)
   }
@@ -209,7 +280,9 @@ async function readRemoteLeasesWithEtag(bucket: R2Bucket, nowMs: number): Promis
     const etag = typeof object.etag === 'string' && object.etag ? object.etag : null
     let text: string
     try {
-      text = await object.text()
+      text = await readBodyText(object, (cancel) => {
+        cancelActiveRead = cancel
+      })
     }
     catch (error) {
       if (abandoned)
@@ -228,6 +301,10 @@ async function readRemoteLeasesWithEtag(bucket: R2Bucket, nowMs: number): Promis
 
   return withTimeout(read, APP_LOG_DEBUG_STORE_TIMEOUT_MS, 'app_log_debug R2 read', () => {
     abandoned = true
+    if (cancelActiveRead) {
+      cancelActiveRead()
+      return
+    }
     // The cast keeps TypeScript from narrowing the callback-assigned object to null.
     discard(current as R2ObjectBody | null)
   })
@@ -259,8 +336,8 @@ function getDefaultEdgeCache(): Cache | null {
   return candidate
 }
 
-function buildDebugLeaseCacheRequest(): Request {
-  return new Request(APP_LOG_DEBUG_CACHE_URL, { method: 'GET' })
+function buildDebugLeaseCacheRequest(env?: Pick<AppLogDebugLeaseEnv, 'ENV_NAME'>): Request {
+  return new Request(appLogDebugCacheUrl(env), { method: 'GET' })
 }
 
 function buildDebugLeaseCacheResponse(leases: Map<string, number>): Response {
@@ -273,14 +350,18 @@ function buildDebugLeaseCacheResponse(leases: Map<string, number>): Response {
   })
 }
 
-async function readCachedRemoteLeases(nowMs: number): Promise<Map<string, number> | null> {
+async function readCachedRemoteLeases(
+  env: Pick<AppLogDebugLeaseEnv, 'ENV_NAME'> | undefined,
+  nowMs: number,
+): Promise<Map<string, number> | null> {
   const cache = getDefaultEdgeCache()
   if (!cache)
     return null
   let abandoned = false
   let current: Response | null = null
+  let cancelActiveRead: (() => void) | null = null
   const read = async (): Promise<Map<string, number> | null> => {
-    const cached = await cache.match(buildDebugLeaseCacheRequest())
+    const cached = await cache.match(buildDebugLeaseCacheRequest(env))
     if (abandoned) {
       cancelBodyStream(cached?.body)
       return null
@@ -290,7 +371,9 @@ async function readCachedRemoteLeases(nowMs: number): Promise<Map<string, number
     current = cached
     let text: string
     try {
-      text = await cached.text()
+      text = await readBodyText(cached, (cancel) => {
+        cancelActiveRead = cancel
+      })
     }
     catch (error) {
       if (abandoned)
@@ -310,6 +393,10 @@ async function readCachedRemoteLeases(nowMs: number): Promise<Map<string, number
   try {
     return await withTimeout(read, APP_LOG_DEBUG_CACHE_TIMEOUT_MS, 'app_log_debug cache match', () => {
       abandoned = true
+      if (cancelActiveRead) {
+        cancelActiveRead()
+        return
+      }
       cancelBodyStream((current as Response | null)?.body)
     })
   }
@@ -318,13 +405,16 @@ async function readCachedRemoteLeases(nowMs: number): Promise<Map<string, number
   }
 }
 
-async function writeCachedRemoteLeases(leases: Map<string, number>): Promise<void> {
+async function writeCachedRemoteLeases(
+  env: Pick<AppLogDebugLeaseEnv, 'ENV_NAME'> | undefined,
+  leases: Map<string, number>,
+): Promise<void> {
   const cache = getDefaultEdgeCache()
   if (!cache)
     return
   try {
     await withTimeout(
-      () => cache.put(buildDebugLeaseCacheRequest(), buildDebugLeaseCacheResponse(leases)),
+      () => cache.put(buildDebugLeaseCacheRequest(env), buildDebugLeaseCacheResponse(leases)),
       APP_LOG_DEBUG_CACHE_TIMEOUT_MS,
       'app_log_debug cache put',
     )
@@ -335,6 +425,7 @@ async function writeCachedRemoteLeases(leases: Map<string, number>): Promise<voi
 }
 
 async function commitRemoteLeaseUpdate(
+  env: AppLogDebugLeaseEnv | undefined,
   bucket: R2Bucket,
   key: string,
   nextExpiry: number,
@@ -350,7 +441,7 @@ async function commitRemoteLeaseUpdate(
     const merged = pruneAndCapLeases(existing, nowMs)
     if (await writeRemoteLeasesConditional(bucket, merged, etag)) {
       remoteSnapshot = { fetchedAtMs: nowMs, leases: merged }
-      await writeCachedRemoteLeases(merged)
+      await writeCachedRemoteLeases(env, merged)
       return true
     }
   }
@@ -376,11 +467,12 @@ function updateRemoteSnapshot(claimId: number, nowMs: number, leases: Map<string
 }
 
 async function fetchRemoteLeasesSnapshot(
+  env: AppLogDebugLeaseEnv | undefined,
   bucket: R2Bucket,
   claimId: number,
   nowMs: number,
 ): Promise<Map<string, number>> {
-  const cached = await readCachedRemoteLeases(nowMs)
+  const cached = await readCachedRemoteLeases(env, nowMs)
   if (cached !== null) {
     updateRemoteSnapshot(claimId, nowMs, cached)
     return cached
@@ -388,7 +480,7 @@ async function fetchRemoteLeasesSnapshot(
   try {
     const { leases: fetched } = await readRemoteLeasesWithEtag(bucket, nowMs)
     if (updateRemoteSnapshot(claimId, nowMs, fetched))
-      await writeCachedRemoteLeases(fetched)
+      await writeCachedRemoteLeases(env, fetched)
     return fetched
   }
   catch {
@@ -426,7 +518,7 @@ async function loadRemoteLeasesCached(
   const claimId = ++remoteFetchClaimSeq
   activeRemoteFetchClaim = { id: claimId, startedAtMs: nowMs }
 
-  const fetchPromise = fetchRemoteLeasesSnapshot(bucket, claimId, nowMs).finally(() => {
+  const fetchPromise = fetchRemoteLeasesSnapshot(env, bucket, claimId, nowMs).finally(() => {
     if (activeRemoteFetchClaim?.id === claimId)
       activeRemoteFetchClaim = null
     if (requestKey && remoteFetchInFlightByRequest.get(requestKey) === fetchPromise)
@@ -453,7 +545,8 @@ export async function markAppLogDebugDevice(
   if (!key)
     return
 
-  const bucket = (c.env as AppLogDebugLeaseEnv | undefined)?.PLUGIN_STATE_POINTERS
+  const env = c.env as AppLogDebugLeaseEnv | undefined
+  const bucket = env?.PLUGIN_STATE_POINTERS
   pruneLocalState(nowMs)
   const expiresAtMs = nowMs + (bucket ? APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS : APP_LOG_DEBUG_LEASE_TTL_MS)
   const nextExpiry = Math.max(localDebugDevices.get(key) ?? 0, expiresAtMs)
@@ -473,7 +566,7 @@ export async function markAppLogDebugDevice(
   // Execute R2 CAS directly inside this request's I/O context rather than
   // chaining onto an isolate-global Promise from an earlier request.
   try {
-    const committed = await commitRemoteLeaseUpdate(bucket, key, nextExpiry, nowMs)
+    const committed = await commitRemoteLeaseUpdate(env, bucket, key, nextExpiry, nowMs)
     if (!committed && lastRemoteRefreshAt.get(key) === nowMs)
       lastRemoteRefreshAt.delete(key)
   }
@@ -486,7 +579,10 @@ export async function markAppLogDebugDevice(
 
 /**
  * Returns true if `(appId, deviceId)` currently has an active 5-minute unsampled
- * debug lease (checked locally first, then against the 10s-cached R2 snapshot).
+ * debug lease (checked locally first, then against the isolate snapshot refreshed
+ * every 10s via a 5s colo-shared Cache API layer in front of R2; new remote leases
+ * become visible within ~15s, and cold-isolate refreshes hold their stale-while-
+ * revalidate claim for up to ~1s while R2 completes).
  */
 export async function isAppLogDebugDevice(
   c: Context,
