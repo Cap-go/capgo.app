@@ -278,6 +278,13 @@ describe('OnboardingMobilePathChoice component', () => {
     return host
   }
 
+  function unmountComponent() {
+    app?.unmount()
+    host?.remove()
+    app = null
+    host = null
+  }
+
   async function flush() {
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -1155,8 +1162,7 @@ describe('OnboardingMobilePathChoice component', () => {
     await flush()
 
     expect(orgPostCount).toBe(1)
-    app?.unmount()
-    app = null
+    unmountComponent()
     resolveRecoveryFetch()
     await flush()
     await flush()
@@ -1185,8 +1191,7 @@ describe('OnboardingMobilePathChoice component', () => {
       .dispatchEvent(new Event('submit', { cancelable: true }))
     await flush()
 
-    app?.unmount()
-    app = null
+    unmountComponent()
     resolveInitialRefresh()
     await flush()
     await flush()
@@ -1217,8 +1222,7 @@ describe('OnboardingMobilePathChoice component', () => {
     await flush()
 
     expect(resolvePermCheck).toBeTypeOf('function')
-    app?.unmount()
-    app = null
+    unmountComponent()
     resolvePermCheck!(true)
     await flush()
     await flush()
@@ -1263,8 +1267,7 @@ describe('OnboardingMobilePathChoice component', () => {
     await flush()
 
     expect(orgPostCount).toBe(1)
-    app?.unmount()
-    app = null
+    unmountComponent()
     resolveRecoveryPerm(false)
     await flush()
     await flush()
@@ -1304,8 +1307,7 @@ describe('OnboardingMobilePathChoice component', () => {
     await flush()
 
     expect(resolveCreatedRefresh).toBeTypeOf('function')
-    app?.unmount()
-    app = null
+    unmountComponent()
     resolveCreatedRefresh!()
     await flush()
     await flush()
