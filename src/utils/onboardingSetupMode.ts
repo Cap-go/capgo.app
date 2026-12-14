@@ -87,6 +87,7 @@ const PRIVATE_RELAY_EMAIL_DOMAINS = new Set([
   'addy.io',
   'passmail.net',
   'passinbox.com',
+  'aleeas.com',
 ])
 
 const FREE_EMAIL_DOMAINS = new Set([
@@ -131,8 +132,10 @@ const FREE_EMAIL_DOMAINS = new Set([
   'laposte.net',
   'sfr.fr',
   'comcast.net',
+  'cox.net',
   'verizon.net',
   'att.net',
+  't-online.de',
   'btinternet.com',
   'sky.com',
   'libero.it',
@@ -249,9 +252,14 @@ function organizationNameFromWorkEmailDomain(domain: string): string {
   const labels = domain.split('.').filter(Boolean)
   if (labels.length < 2)
     return ''
-  // Skip leading generic host labels (e.g. mail.acme.com -> acme) when a parent domain label remains.
+  // Skip leading generic host labels (e.g. mail.acme.com -> acme, mail.acme.co.uk -> acme)
+  // while accounting for two-part ccTLD suffixes (e.g. app.com.au -> app, not com).
+  const hasTwoPartSuffix = labels.length >= 3
+    && SECOND_LEVEL_CCTLD_LABELS.has(labels[labels.length - 2])
+    && labels[labels.length - 1].length === 2
+  const suffixLength = hasTwoPartSuffix ? 2 : 1
   let labelIndex = 0
-  while (labelIndex < labels.length - 2 && GENERIC_EMAIL_SUBDOMAINS.has(labels[labelIndex]))
+  while (labelIndex < labels.length - suffixLength - 1 && GENERIC_EMAIL_SUBDOMAINS.has(labels[labelIndex]))
     labelIndex++
   const rawStem = labels[labelIndex] ?? ''
   if (FREE_EMAIL_PROVIDER_STEMS.has(rawStem))
