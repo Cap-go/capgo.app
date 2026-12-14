@@ -23,7 +23,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal 
   cloudlogErr: vi.fn(),
 }))
 
-const { AI_ONBOARDING_API_KEY_NAME, markAiOnboardingAgentConnected } = await import('../supabase/functions/_backend/utils/ai_onboarding_agent.ts')
+const { AI_ONBOARDING_API_KEY_NAME, markAiOnboardingAgentConnected, markHostedMcpConnected } = await import('../supabase/functions/_backend/utils/ai_onboarding_agent.ts')
 const { cloudlogErr } = await import('../supabase/functions/_backend/utils/logging.ts')
 
 function context(auth: Record<string, unknown> | undefined) {
@@ -121,5 +121,43 @@ describe('markAiOnboardingAgentConnected', () => {
     getPgClient.mockRejectedValueOnce(new Error('connection refused'))
     const auth = { authType: 'apikey', userId: 'u', apikey: { name: AI_ONBOARDING_API_KEY_NAME } }
     await expect(markAiOnboardingAgentConnected(context(auth), 'user-login', 'User CLI login')).resolves.toBeUndefined()
+  })
+})
+
+describe('markHostedMcpConnected', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getPgClient.mockResolvedValue({})
+    execute.mockResolvedValue({ rows: [] })
+    trackPosthogEvent.mockResolvedValue(true)
+  })
+
+  it('marks hosted MCP connected for mobile vibe_coded and AI setup users and tracks once', async () => {
+    execute.mockResolvedValueOnce({ rows: [{ agent_first: true, mcp_first: true, intent: null, org_id: 'org-mobile-1' }] })
+    await markHostedMcpConnected(context(undefined), '00000000-0000-4000-8000-000000000002')
+    const query = JSON.stringify(execute.mock.calls[0]![0])
+    expect(query).toContain('mobile_path')
+    expect(query).toContain('vibe_coded')
+    expect(query).toContain('mobile_path_org_id')
+    expect(closeClient).toHaveBeenCalledTimes(1)
+    expect(trackPosthogEvent.mock.calls.map(([, payload]) => payload.event)).toEqual([
+      'onboarding_ai_agent_connected',
+      'onboarding_ai_mcp_connected',
+    ])
+    expect(trackPosthogEvent.mock.calls[1]![1]).toMatchObject({
+      channel: 'onboarding',
+      user_id: '00000000-0000-4000-8000-000000000002',
+      groups: { organization: 'org-mobile-1' },
+      nonPersonTags: { source: 'hosted_mcp', org_id: 'org-mobile-1' },
+    })
+  })
+
+  it('skips querying when userId is missing and stays best effort on DB errors', async () => {
+    await markHostedMcpConnected(context(undefined), null)
+    expect(getPgClient).not.toHaveBeenCalled()
+
+    getPgClient.mockRejectedValueOnce(new Error('db down'))
+    await expect(markHostedMcpConnected(context(undefined), '00000000-0000-4000-8000-000000000002')).resolves.toBeUndefined()
+    expect(cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'hosted mcp onboarding marker failed' }))
   })
 })

@@ -18,6 +18,86 @@ import { backgroundTask } from './utils.ts'
 /** Name of the API key the console creates for the AI onboarding prompt. */
 export const AI_ONBOARDING_API_KEY_NAME = 'ai-onboarding'
 
+interface OnboardingConnectionRow {
+  agent_first: boolean
+  mcp_first: boolean
+  intent: string | null
+  org_id: string | null
+}
+
+async function emitOnboardingConnectionEvents(
+  c: Context<MiddlewareKeyVariables>,
+  userId: string,
+  source: string,
+  row: OnboardingConnectionRow | undefined,
+): Promise<void> {
+  // Sent after the client is released, so a slow PostHog never holds a database connection.
+  // The console page only sees these markers while it is open, so the funnel events are
+  // sent from here, once, when the marker is first written.
+  const events = row
+    ? [row.agent_first && 'onboarding_ai_agent_connected', row.mcp_first && 'onboarding_ai_mcp_connected'].filter(name => typeof name === 'string')
+    : []
+  if (!row || !events.length)
+    return
+  const { intent, org_id: orgId } = row
+  await backgroundTask(c, Promise.all(events.map(name => trackPosthogEvent(c, {
+    channel: 'onboarding',
+    event: name,
+    user_id: userId,
+    groups: orgId ? { organization: orgId } : undefined,
+    timeoutMs: 3000,
+    nonPersonTags: { source, ...(intent ? { intent } : {}), ...(orgId ? { org_id: orgId } : {}) },
+  }))).catch((error) => {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'ai onboarding agent tracking failed', error: serializeError(error) })
+  }))
+}
+
+/**
+ * Records hosted MCP connector activity (OAuth token exchange or first tool call) so both
+ * desktop AI setup and mobile onboarding can show live MCP connection status.
+ */
+export async function markHostedMcpConnected(
+  c: Context<MiddlewareKeyVariables>,
+  userId: string | null | undefined,
+): Promise<void> {
+  if (!userId)
+    return
+  let pool: Awaited<ReturnType<typeof getPgClient>> | undefined
+  let row: OnboardingConnectionRow | undefined
+  try {
+    pool = await getPgClient(c)
+    const result = await getDrizzleClient(pool, { logger: false }).execute<OnboardingConnectionRow>(sql`
+      UPDATE public.users
+      SET onboarding = onboarding
+        || jsonb_build_object('ai_agent_connected_at', coalesce(onboarding -> 'ai_agent_connected_at', to_jsonb(now())))
+        || jsonb_build_object('ai_mcp_connected_at', coalesce(onboarding -> 'ai_mcp_connected_at', to_jsonb(now())))
+      WHERE id = ${userId}::uuid
+        AND (
+          onboarding ->> 'mobile_path' = 'vibe_coded'
+          OR onboarding ->> 'setup_mode' = 'ai'
+        )
+        AND (
+          onboarding -> 'ai_agent_connected_at' IS NULL
+          OR onboarding -> 'ai_mcp_connected_at' IS NULL
+        )
+      RETURNING
+        coalesce(onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false) AS agent_first,
+        coalesce(onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false) AS mcp_first,
+        onboarding ->> 'intent' AS intent,
+        coalesce(onboarding ->> 'mobile_path_org_id', onboarding ->> 'ai_setup_org_id') AS org_id
+    `)
+    row = result.rows[0]
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'hosted mcp onboarding marker failed', error: serializeError(error) })
+  }
+  finally {
+    if (pool)
+      await closeClient(c, pool)
+  }
+  await emitOnboardingConnectionEvents(c, userId, 'hosted_mcp', row)
+}
+
 export async function markAiOnboardingAgentConnected(
   c: Context<MiddlewareKeyVariables>,
   channel: string,
@@ -37,7 +117,7 @@ export async function markAiOnboardingAgentConnected(
   const rbacId = apikey.rbac_id ?? null
 
   let pool: Awaited<ReturnType<typeof getPgClient>> | undefined
-  let row: { agent_first: boolean, mcp_first: boolean, intent: string | null, org_id: string | null } | undefined
+  let row: OnboardingConnectionRow | undefined
   try {
     pool = await getPgClient(c)
     // First contact sets ai_agent_connected_at; the first MCP tool call also sets
@@ -46,7 +126,7 @@ export async function markAiOnboardingAgentConnected(
     // setups started before that field existed keep accepting any prompt key.
     // A marker equal to this transaction's now() was written by this UPDATE, so RETURNING
     // tells which markers are new without a second query.
-    const result = await getDrizzleClient(pool, { logger: false }).execute<NonNullable<typeof row>>(sql`
+    const result = await getDrizzleClient(pool, { logger: false }).execute<OnboardingConnectionRow>(sql`
       UPDATE public.users
       SET onboarding = onboarding
         || jsonb_build_object('ai_agent_connected_at', coalesce(onboarding -> 'ai_agent_connected_at', to_jsonb(now())))
@@ -86,23 +166,5 @@ export async function markAiOnboardingAgentConnected(
     if (pool)
       await closeClient(c, pool)
   }
-  // Sent after the client is released, so a slow PostHog never holds a database connection.
-  // The console page only sees these markers while it is open, so the funnel events are
-  // sent from here, once, when the marker is first written.
-  const events = row
-    ? [row.agent_first && 'onboarding_ai_agent_connected', row.mcp_first && 'onboarding_ai_mcp_connected'].filter(name => typeof name === 'string')
-    : []
-  if (!row || !events.length)
-    return
-  const { intent, org_id: orgId } = row
-  await backgroundTask(c, Promise.all(events.map(name => trackPosthogEvent(c, {
-    channel: 'onboarding',
-    event: name,
-    user_id: auth.userId,
-    groups: orgId ? { organization: orgId } : undefined,
-    timeoutMs: 3000,
-    nonPersonTags: { source, ...(intent ? { intent } : {}), ...(orgId ? { org_id: orgId } : {}) },
-  }))).catch((error) => {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'ai onboarding agent tracking failed', error: serializeError(error) })
-  }))
+  await emitOnboardingConnectionEvents(c, auth.userId, source, row)
 }

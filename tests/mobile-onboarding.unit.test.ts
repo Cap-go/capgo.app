@@ -370,6 +370,8 @@ describe('mobileOnboarding helpers', () => {
     expect(parseWebAppUrl('com.acme.app')).toBeNull()
     expect(parseWebAppUrl('nl.acme.app')).toBeNull()
     expect(parseWebAppUrl('ch.acme.app')).toBeNull()
+    expect(parseWebAppUrl('dev.acme.app')).toBeNull()
+    expect(parseWebAppUrl('app.acme.app')).toBeNull()
     expect(parseWebAppUrl('Habit Tracker')).toBeNull()
 
     expect(deriveAppFromGithubOrName('https://habit-pulse.lovable.app', 'Acme')).toEqual({
@@ -384,9 +386,29 @@ describe('mobileOnboarding helpers', () => {
       repository: null,
       websiteUrl: 'https://my-app.lovable.app/dashboard',
     })
+    expect(deriveAppFromGithubOrName('http://localhost:3000/demo?token=secret#frag', 'Acme')).toEqual({
+      appName: 'Demo',
+      appId: 'com.acme.demo',
+      repository: null,
+      websiteUrl: null,
+    })
+    expect(deriveAppFromGithubOrName('https://user:pass@127.0.0.1/?secret=1', 'Acme')).toEqual({
+      appName: 'My App',
+      appId: 'com.acme.myapp',
+      repository: null,
+      websiteUrl: null,
+    })
 
     expect(sanitizeWebsitePreviewName('  "Habit\n\tPulse"`  ')).toBe('Habit Pulse')
+    expect(sanitizeWebsitePreviewName('L\'Oréal Studio')).toBe('L\'Oréal Studio')
     expect(sanitizeWebsitePreviewName('A'.repeat(80))).toHaveLength(60)
+    // Must not split surrogate pairs (emojis) at the 60 code-point boundary.
+    const emojiTitle = `${'A'.repeat(59)}🚀✨`
+    const sanitizedEmoji = sanitizeWebsitePreviewName(emojiTitle)
+    expect(Array.from(sanitizedEmoji)).toHaveLength(60)
+    expect(sanitizedEmoji.endsWith('🚀')).toBe(true)
+    expect(() => buildAiChatLaunchUrls(sanitizedEmoji)).not.toThrow()
+    expect(() => buildAiChatLaunchUrls('hello \uD83D world')).not.toThrow()
     expect(sanitizeWebsitePreviewName(null)).toBe('')
 
     const launch = buildAiChatLaunchUrls('Hello Capgo')

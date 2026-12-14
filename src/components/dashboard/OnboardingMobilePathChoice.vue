@@ -295,7 +295,7 @@ function isActivationPollingActive(): boolean {
 
 function scheduleNextActivationPoll() {
   stopActivationPolling()
-  if (!isActivationPollingActive() || (mcpConnected.value && firstReleaseDetected.value))
+  if (!isActivationPollingActive() || firstReleaseDetected.value)
     return
   if (Date.now() - activationPollStartedAt >= MAX_ACTIVATION_POLL_MS)
     return
@@ -353,7 +353,7 @@ async function pollMobileActivationStatus() {
     scheduleNextActivationPoll()
     return
   }
-  if (mcpConnected.value && firstReleaseDetected.value) {
+  if (firstReleaseDetected.value) {
     stopActivationPolling()
     return
   }
@@ -387,7 +387,7 @@ async function pollMobileActivationStatus() {
     }
     await Promise.allSettled(queries)
     activationPollAttempt++
-    if (mcpConnected.value && firstReleaseDetected.value)
+    if (firstReleaseDetected.value)
       stopActivationPolling()
     else
       scheduleNextActivationPoll()

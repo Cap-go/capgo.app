@@ -185,7 +185,7 @@ const REVERSE_DOMAIN_ROOTS = new Set([
 const GENERIC_WEB_SUBDOMAINS = new Set(['www', 'app', 'm', 'web', 'beta', 'staging', 'demo', 'portal', 'dev'])
 const MAX_WEBSITE_PREVIEW_NAME_LENGTH = 60
 
-/** Strips control characters, quotes/backticks, and excess length from untrusted website titles. */
+/** Strips control characters, double quotes/backticks, and excess code points from untrusted website titles. */
 export function sanitizeWebsitePreviewName(raw: unknown): string {
   if (typeof raw !== 'string')
     return ''
@@ -195,10 +195,37 @@ export function sanitizeWebsitePreviewName(raw: unknown): string {
     cleaned += (code < 0x20 || code === 0x7F) ? ' ' : raw[i]
   }
   const normalized = cleaned
-    .replace(/["'`\u2018\u2019\u201C\u201D]/g, '')
+    .replace(/["`\u201C\u201D]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-  return normalized.slice(0, MAX_WEBSITE_PREVIEW_NAME_LENGTH).trim()
+  // Slice by Unicode code points so multi-code-unit characters (such as emojis) are never split into lone surrogates.
+  return Array.from(normalized).slice(0, MAX_WEBSITE_PREVIEW_NAME_LENGTH).join('').trim()
+}
+
+function toWellFormedString(value: string): string {
+  if (typeof (value as { toWellFormed?: () => string }).toWellFormed === 'function')
+    return (value as { toWellFormed: () => string }).toWellFormed()
+  let result = ''
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        result += value[i] + value[i + 1]
+        i++
+      }
+      else {
+        result += '\uFFFD'
+      }
+    }
+    else if (code >= 0xDC00 && code <= 0xDFFF) {
+      result += '\uFFFD'
+    }
+    else {
+      result += value[i]
+    }
+  }
+  return result
 }
 
 function deriveNameFromWebHostname(hostname: string): string {
@@ -243,9 +270,10 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
     const isKnownHost = WEB_HOSTING_SUFFIXES.some(suffix => hostPart.endsWith(suffix))
     if (!isKnownHost) {
       const hasPathOrQuery = /[/?#]/.test(trimmed)
-      if (!hasPathOrQuery && labels.length >= 3 && REVERSE_DOMAIN_ROOTS.has(labels[0]!))
-        return null
       const tld = labels[labels.length - 1]!
+      const isAppStyleReverseDomain = (labels[0] === 'app' || labels[0] === 'dev') && tld === 'app'
+      if (!hasPathOrQuery && labels.length >= 3 && (REVERSE_DOMAIN_ROOTS.has(labels[0]!) || isAppStyleReverseDomain))
+        return null
       if (!BARE_WEB_TLDS.has(tld))
         return null
     }
@@ -315,11 +343,29 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
     }
   }
 
+  let safeName = trimmed
+  if (/^https?:\/\//i.test(trimmed)) {
+    // Rejected URL (e.g. localhost, IP, credentials, or single-segment GitHub URL):
+    // never leak query parameters, fragments, or embedded credentials into the app name.
+    try {
+      const rejectedUrl = new URL(trimmed)
+      const pathPart = rejectedUrl.pathname.split('/').filter(Boolean).pop()
+      const host = rejectedUrl.hostname.toLowerCase()
+      const isIpOrLocal = host === 'localhost' || host.endsWith('.localhost') || /^\d+(?:\.\d+)+$/.test(host)
+      safeName = pathPart
+        ? titleCaseRepoName(pathPart)
+        : (isIpOrLocal ? 'My App' : deriveNameFromWebHostname(host))
+    }
+    catch {
+      safeName = trimmed.split(/[?#]/, 1)[0]!.replace(/^https?:\/\/[^@/]*@/i, '') || 'My App'
+    }
+  }
+
   const orgSeg = toAppIdSegment(orgFallback, 'capgo')
-  const appSeg = toAppIdSegment(trimmed, 'app')
+  const appSeg = toAppIdSegment(safeName, 'app')
   const candidate = `com.${orgSeg}.${appSeg}`
   return {
-    appName: trimmed,
+    appName: safeName,
     appId: isValidAppId(candidate) ? candidate : 'com.capgo.app',
     repository: null,
     websiteUrl: null,
@@ -419,7 +465,7 @@ export function buildDesktopMagicLinkRedirectUrl(origin: string): string {
 }
 
 export function buildAiChatLaunchUrls(prompt: string): { chatgpt: string, claude: string } {
-  const encoded = encodeURIComponent(prompt)
+  const encoded = encodeURIComponent(toWellFormedString(prompt))
   return {
     chatgpt: `https://chatgpt.com/?q=${encoded}`,
     claude: `https://claude.ai/new?q=${encoded}`,
