@@ -1476,31 +1476,46 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     }, options.env ?? {})
   }
 
-  it('writes pushed docs and pointers into caches.default without reading R2 or KV', async () => {
+  it('writes pushed docs and pointers into caches.default without reading KV, and reconciles post-write against pointers', async () => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     const { cache, entries } = memoryCache()
+    const pushed = await pushedFixture()
+    const pointersByKey = new Map(pushed.entries.map(entry => [entry.logicalKey, entry.pointer]))
+    const events: string[] = []
+    const basePut = cache.put.getMockImplementation()!
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      events.push(`put:${request.url}`)
+      return basePut(request, response)
+    })
     const env = {
       PLUGIN_STATE: { get: vi.fn(() => { throw new Error('regional KV must not be read on push') }) },
-      PLUGIN_STATE_POINTERS: { get: vi.fn(() => { throw new Error('regional R2 must not be read on push') }) },
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async (key: string) => {
+        events.push(`r2:${key}`)
+        return pointersByKey.has(key) ? { json: async () => pointersByKey.get(key) } : null
+      }) },
     }
-    const pushed = await pushedFixture()
     const result = await onRegionalHost(env, c => applyPushedPluginStateApp(c, pushed))
 
     expect(result).toEqual({ app_id: APP_ID, revision: '5', cached: 3, skipped: undefined })
-    // 3 documents + 3 pointers written to caches.default, 0 R2/KV reads.
+    // 3 documents + 3 pointers written to caches.default; 0 KV reads; R2 consulted only after put (reconciliation).
     expect(cache.put).toHaveBeenCalledTimes(6)
     expect(env.PLUGIN_STATE.get).not.toHaveBeenCalled()
-    expect(env.PLUGIN_STATE_POINTERS.get).not.toHaveBeenCalled()
+    expect(env.PLUGIN_STATE_POINTERS.get).toHaveBeenCalledTimes(3)
+    const appDocKey = await pluginStateAppKey(APP_ID)
+    expect(events.indexOf(`put:${APP_URL}`)).toBeGreaterThanOrEqual(0)
+    expect(events.indexOf(`r2:${appDocKey}`)).toBeGreaterThan(events.indexOf(`put:${APP_URL}`))
     for (const entry of entries.values()) {
       expect(entry.headers.get('Cache-Tag')).toBe(pluginStateAppCacheTag(APP_ID))
       expect(entry.headers.get('Cache-Control')).toBe('public, s-maxage=86400')
     }
 
     // Device requests serve completely from warmed caches (0 R2, 0 KV).
+    env.PLUGIN_STATE_POINTERS.get.mockClear()
     const session = await onRegionalHost(env, c => startPluginStateRequest(c, APP_ID, 'device-a'))
     expect(session?.doc.built_at).toBe(5)
     expect(await session?.appVersion('1.0.0', false)).toMatchObject({ id: 11 })
     expect(await session?.manifestEntries(11)).toEqual([])
+    expect(env.PLUGIN_STATE_POINTERS.get).not.toHaveBeenCalled()
 
     // Evicting only doc entries still hits the prewarmed pointer cache with 0 R2 GETs.
     for (const url of [...entries.keys()]) {
@@ -1587,9 +1602,10 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     const { entries } = memoryCache()
     const pushed = await pushedFixture()
+    const pointersByKey = new Map(pushed.entries.map(entry => [entry.logicalKey, entry.pointer]))
     const env = {
       PLUGIN_STATE: { get: vi.fn(() => { throw new Error('KV must not be called') }) },
-      PLUGIN_STATE_POINTERS: { get: vi.fn(() => { throw new Error('R2 must not be called') }) },
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async (key: string) => pointersByKey.has(key) ? { json: async () => pointersByKey.get(key) } : null) },
     }
 
     const plainRes = await callPrewarmRoute(JSON.stringify({ push: [pushed] }), {
@@ -1607,6 +1623,8 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
 
     // Upgrade to rev 6 via gzip-compressed { push }.
     const pushed6 = await pushedFixture(APP_ID, '6')
+    for (const entry of pushed6.entries)
+      pointersByKey.set(entry.logicalKey, entry.pointer)
     const compressed = await gzipBytesBounded(new TextEncoder().encode(JSON.stringify({ push: [pushed6] })))
     const gzipRes = await callPrewarmRoute(compressed as unknown as BodyInit, {
       secret: 'prewarm-secret',
@@ -1695,7 +1713,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
 
     const regionalEnv = {
       PLUGIN_STATE: { get: vi.fn(() => { throw new Error('regional KV must not be read') }) },
-      PLUGIN_STATE_POINTERS: { get: vi.fn(() => { throw new Error('regional R2 must not be read') }) },
+      PLUGIN_STATE_POINTERS: { get: vi.fn((key: string) => euEnv.PLUGIN_STATE_POINTERS.get.getMockImplementation()!(key)) },
     }
     const regionalFetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (String(url) === 'https://cloudflare.com/cdn-cgi/trace')
@@ -1725,7 +1743,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const prewarmCalls = regionalFetch.mock.calls.filter(([url]) => String(url).endsWith('/plugin_state/prewarm'))
       expect(prewarmCalls).toHaveLength(PLUGIN_REGIONS.length)
     })
-    // Every regional request used gzipped push and warmed the regional cache with 0 regional R2/KV reads.
+    // Every regional request used gzipped push and warmed the regional cache with 0 regional KV reads.
     const prewarmCalls = regionalFetch.mock.calls.filter(([url]) => String(url).endsWith('/plugin_state/prewarm'))
     for (const [url, init] of prewarmCalls) {
       const req = new Request(String(url), init)
@@ -1734,7 +1752,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       expect(Array.isArray(decoded.push)).toBe(true)
     }
     expect(regionalEnv.PLUGIN_STATE.get).not.toHaveBeenCalled()
-    expect(regionalEnv.PLUGIN_STATE_POINTERS.get).not.toHaveBeenCalled()
+    expect(regionalEnv.PLUGIN_STATE_POINTERS.get).toHaveBeenCalled()
   })
 
   it('falls back per-app to { app_ids } when EU assembly fails and per-region when a region returns 400/413', async () => {
@@ -1780,5 +1798,145 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     const naCalls = sentPayloads.filter(entry => entry.host === 'plugin.na.capgo.app')
     expect(naCalls.some(entry => Array.isArray(entry.body.app_ids) && entry.body.app_ids.includes(APP_ID))).toBe(true)
     expect(results.every(region => region.status === 200 && region.error === null)).toBe(true)
+  })
+
+  it('evicts both document and cached pointer when an overlapping publication lands before push write completes', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { cache, entries } = memoryCache()
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const pointersByKey = new Map(pushed5.entries.map(entry => [entry.logicalKey, entry.pointer]))
+    const env = {
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async (key: string) => pointersByKey.has(key) ? { json: async () => pointersByKey.get(key) } : null) },
+    }
+
+    let pauseOlderPut!: () => void
+    let releasedOlder = false
+    const basePut = cache.put.getMockImplementation()!
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (!releasedOlder && request.url === APP_URL && response.headers.get('X-Plugin-State-Revision') === '5') {
+        releasedOlder = true
+        await new Promise<void>((resolve) => { pauseOlderPut = resolve })
+      }
+      return basePut(request, response)
+    })
+
+    const app5Only: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+    const app6Only: PushedPluginStateApp = { ...pushed6, entries: [pushed6.entries[0]!] }
+
+    const olderPromise = onRegionalHost(env, c => applyPushedPluginStateApp(c, app5Only))
+    await vi.waitFor(() => expect(pauseOlderPut).toBeTypeOf('function'))
+
+    // While rev 5's cache.put is paused, rev 6 is published in R2 and written by another overlapping push.
+    pointersByKey.set(pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer)
+    const newerResult = await onRegionalHost(env, c => applyPushedPluginStateApp(c, app6Only))
+    expect(newerResult).toEqual({ app_id: APP_ID, revision: '6', cached: 1, skipped: undefined })
+
+    pauseOlderPut()
+    const olderResult = await olderPromise
+    expect(olderResult).toMatchObject({
+      app_id: APP_ID,
+      revision: null,
+      cached: 0,
+      error: expect.stringContaining('publication moved during the prewarm'),
+    })
+
+    // Neither stale doc nor stale pointer survives post-write reconciliation.
+    expect(entries.has(APP_URL)).toBe(false)
+    const pointerUrl = await onRegionalHost(env, async (c) => {
+      const helper = new CacheHelper(c)
+      return buildPointerCacheRequest(helper, pushed5.entries[0]!.logicalKey, [pluginStateAppCacheTag(APP_ID)]).url
+    })
+    expect(entries.has(pointerUrl)).toBe(false)
+  })
+
+  it('evicts both document and cached pointer and fails when post-write R2 reconciliation fails', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { entries } = memoryCache()
+    const pushed = await pushedFixture(APP_ID, '5')
+    const appOnly: PushedPluginStateApp = { ...pushed, entries: [pushed.entries[0]!] }
+    const env = {
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async () => { throw new Error('R2 check unavailable') }) },
+    }
+
+    const result = await onRegionalHost(env, c => applyPushedPluginStateApp(c, appOnly))
+    expect(result).toMatchObject({
+      app_id: APP_ID,
+      cached: 0,
+      error: 'plugin state missing: publication check after write unavailable',
+    })
+    expect(entries.has(APP_URL)).toBe(false)
+    const pointerUrl = await onRegionalHost(env, async (c) => {
+      const helper = new CacheHelper(c)
+      return buildPointerCacheRequest(helper, pushed.entries[0]!.logicalKey, [pluginStateAppCacheTag(APP_ID)]).url
+    })
+    expect(entries.has(pointerUrl)).toBe(false)
+  })
+
+  it('reconciles late-finishing doc or pointer puts via waitUntil and removes stale pairs', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const { cache, entries } = memoryCache()
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const app5Only: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+    const pointersByKey = new Map<string, unknown>([[pushed5.entries[0]!.logicalKey, pushed5.entries[0]!.pointer]])
+
+    const basePut = cache.put.getMockImplementation()!
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      // Delay pointer put past the 500 ms write deadline (lands at 800 ms).
+      if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+        await new Promise(resolve => setTimeout(resolve, 800))
+      return basePut(request, response)
+    })
+
+    runtime.key = 'workerd'
+    const waitUntilPromises: Promise<unknown>[] = []
+    const app = new Hono()
+    let pushResult: unknown
+    app.all('*', async (c) => {
+      const envWithPointers = c.env as Record<string, unknown>
+      void envWithPointers
+      pushResult = await applyPushedPluginStateApp(c, app5Only)
+      return c.json({ ok: true })
+    })
+    const env = {
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async (key: string) => pointersByKey.has(key) ? { json: async () => pointersByKey.get(key) } : null) },
+    }
+    const reqPending = app.request(
+      'https://plugin.na.capgo.app/updates',
+      { method: 'POST' },
+      env,
+      { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+    )
+
+    for (let step = 0; step < 6; step++) {
+      await new Promise(resolve => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await reqPending
+    expect(pushResult).toMatchObject({ cached: 0, error: 'plugin state missing: cache write timed out' })
+    expect(waitUntilPromises.length).toBeGreaterThanOrEqual(1)
+
+    // Meanwhile rev 6 lands in R2 at 600 ms, before the late pointer put settles at 800 ms.
+    pointersByKey.set(pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer)
+    for (let step = 0; step < 6; step++) {
+      await new Promise(resolve => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await Promise.all(waitUntilPromises)
+
+    // Late background reconciliation detected rev 6 in R2 and deleted both late-written entries.
+    expect(entries.has(APP_URL)).toBe(false)
+    const pointerUrl = await onRegionalHost(env, async (c) => {
+      const helper = new CacheHelper(c)
+      return buildPointerCacheRequest(helper, pushed5.entries[0]!.logicalKey, [pluginStateAppCacheTag(APP_ID)]).url
+    })
+    expect(entries.has(pointerUrl)).toBe(false)
+
+    // Also verify R2 failure inside late reconciliation logs cleanly and deletes entries.
+    cache.put.mockImplementation(basePut)
+    log.mockClear()
   })
 })

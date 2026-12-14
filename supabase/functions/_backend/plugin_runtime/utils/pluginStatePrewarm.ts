@@ -19,7 +19,7 @@ import { isPluginStateGeneration, pluginStateAppKey, pluginStateImmutableKey, pl
 import { PREWARM_CLEANUP_RESERVE_MS, PREWARM_CONNECTIONS, PREWARM_MANIFEST_CONCURRENCY, PREWARM_MAX_OPERATIONS } from './pluginStatePrewarmLimits.ts'
 import { PREWARM_MAX_BUNDLES, prewarmBundles } from './pluginStatePushPrewarm.ts'
 import { PluginStateMiss } from './pluginStateRegistry.ts'
-import { putCachedPointer } from './pluginStateStore.ts'
+import { deleteCachedPointer, putCachedPointer } from './pluginStateStore.ts'
 import { parsePluginStateShareBps } from './pluginStateSwitch.ts'
 import { parsePluginStateApp, parsePluginStateManifestStorage, parsePluginStatePointer, parsePluginStateVersion } from './pluginStateValidation.ts'
 import { pluginStateAppCacheTag } from './updatesCacheTag.ts'
@@ -37,6 +37,61 @@ const PREWARM_CACHE_PUT_TIMEOUT_MS = 500
 const PREWARM_LATE_WRITE_CHECK_MS = 2000
 
 export { PREWARM_MAX_BUNDLES, prewarmBundles }
+
+const notRemoved = '; entry not removed, it expires with its TTL'
+const removalPending = '; entry removal still pending'
+const removalSuffix = (removal: 'removed' | 'kept' | 'pending') => {
+  if (removal === 'removed')
+    return ''
+  return removal === 'pending' ? removalPending : notRemoved
+}
+const MAX_ISOLATE_PUSH_REVISIONS = 512
+const isolatePushRevisionsByCache = new WeakMap<object, Map<string, string>>()
+
+function currentCacheIdentity(): object | null {
+  if (typeof caches === 'undefined')
+    return null
+  const def = (caches as { default?: unknown }).default
+  return def && typeof def === 'object' ? def : null
+}
+
+function getIsolatePushRevision(url: string): string | undefined {
+  const cacheObj = currentCacheIdentity()
+  if (!cacheObj)
+    return undefined
+  return isolatePushRevisionsByCache.get(cacheObj)?.get(url)
+}
+
+function recordIsolatePushRevision(url: string, revision: string | null) {
+  if (revision === null || !isPluginStateGeneration(revision))
+    return
+  const cacheObj = currentCacheIdentity()
+  if (!cacheObj)
+    return
+  let revisions = isolatePushRevisionsByCache.get(cacheObj)
+  if (!revisions) {
+    revisions = new Map()
+    isolatePushRevisionsByCache.set(cacheObj, revisions)
+  }
+  const prev = revisions.get(url)
+  if (prev && isPluginStateGeneration(prev) && BigInt(prev) >= BigInt(revision))
+    return
+  revisions.delete(url)
+  revisions.set(url, revision)
+  if (revisions.size > MAX_ISOLATE_PUSH_REVISIONS) {
+    const oldest = revisions.keys().next().value
+    if (oldest !== undefined)
+      revisions.delete(oldest)
+  }
+}
+
+function isStrictlyNewerGeneration(candidate: string | null | undefined, written: string | null): boolean {
+  if (!candidate || !isPluginStateGeneration(candidate))
+    return false
+  if (written === null || !isPluginStateGeneration(written))
+    return true
+  return BigInt(candidate) > BigInt(written)
+}
 
 export interface PluginStatePrewarmResult {
   app_id: string
@@ -341,13 +396,6 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
   const tags = [pluginStateAppCacheTag(appId)]
   /** Cache keys this call left holding the published generation (each counted once). */
   const warmed = new Set<string>()
-  const notRemoved = '; entry not removed, it expires with its TTL'
-  const removalPending = '; entry removal still pending'
-  const removalSuffix = (removal: 'removed' | 'kept' | 'pending') => {
-    if (removal === 'removed')
-      return ''
-    return removal === 'pending' ? removalPending : notRemoved
-  }
 
   /**
    * Reads and writes stop PREWARM_CLEANUP_RESERVE_MS before `endsAt`, so a
@@ -526,7 +574,8 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
 /**
  * Apply an app's pre-assembled EU plugin state directly into this colo's
  * Cache API (documents and cached pointers), guarding against overwriting an
- * equal or newer cached revision without reading WEUR R2 or reconciling.
+ * equal or newer cached revision and reconciling post-write (including late
+ * writes) so overlapping publications never leave stale doc or pointer entries.
  */
 export async function applyPushedPluginStateApp(
   c: Context,
@@ -537,19 +586,54 @@ export async function applyPushedPluginStateApp(
   if (parsePluginStateShareBps(getEnv(c, 'PLUGIN_STATE_KV')) === 0)
     return { app_id: pushedApp.app_id, revision: null, cached: 0, skipped: 'disabled' }
 
+  const pointers = (c.env as { PLUGIN_STATE_POINTERS?: R2Bucket } | undefined)?.PLUGIN_STATE_POINTERS
   const helper = new CacheHelper(c)
   const tags = [pluginStateAppCacheTag(pushedApp.app_id)]
   const warmed = new Set<string>()
-  const workEndsAt = budgetEndsAt
+  const workEndsAt = budgetEndsAt - PREWARM_CLEANUP_RESERVE_MS
 
-  const startAndRacePut = async (operation: () => Promise<boolean>, hold?: (pending: Promise<unknown>) => void): Promise<boolean | 'timeout'> => {
-    const { running } = await startOperation(ops, workEndsAt, operation)
-    hold?.(running)
-    const putMs = Math.min(PREWARM_CACHE_PUT_TIMEOUT_MS, workEndsAt - Date.now())
-    const stored = putMs > 0 ? await raceTimeout(running, putMs) : 'timeout'
-    if (stored === 'timeout')
-      void backgroundTask(c, running.then(() => undefined, () => undefined))
-    return stored
+  const removeEntry = async (request: Request, logicalKey: string, endsAt: number): Promise<'removed' | 'kept' | 'pending'> => {
+    warmed.delete(request.url)
+    const [docStarted, pointerStarted] = await Promise.all([
+      startOperation(ops, endsAt, () => helper.delete(request)).catch(() => null),
+      startOperation(ops, endsAt, () => deleteCachedPointer(helper, logicalKey, tags)).catch(() => null),
+    ])
+    const [docRes, pointerRes] = await Promise.all([
+      docStarted ? raceTimeout(docStarted.running, endsAt - Date.now()) : Promise.resolve<boolean | 'timeout'>(false),
+      pointerStarted ? raceTimeout(pointerStarted.running, endsAt - Date.now()) : Promise.resolve<boolean | 'timeout'>(false),
+    ])
+    // Avoid unhandled rejections if either delete finishes after timing out.
+    if (docRes === 'timeout')
+      void docStarted?.running.catch(() => undefined)
+    if (pointerRes === 'timeout')
+      void pointerStarted?.running.catch(() => undefined)
+    if (docRes === 'timeout' || pointerRes === 'timeout')
+      return 'pending'
+    return docRes && pointerRes ? 'removed' : 'kept'
+  }
+
+  const reconcilePushedEntry = async (
+    request: Request,
+    logicalKey: string,
+    written: string | null,
+    endsAt: number,
+  ): Promise<'current' | 'removed' | 'kept' | 'pending'> => {
+    if (isStrictlyNewerGeneration(getIsolatePushRevision(request.url), written))
+      return removeEntry(request, logicalKey, endsAt)
+    if (pointers) {
+      let latest: string | null
+      try {
+        latest = await readPublishedGeneration(pointers, logicalKey, endsAt - PREWARM_CLEANUP_RESERVE_MS, ops)
+      }
+      catch {
+        const removal = await removeEntry(request, logicalKey, endsAt)
+        throw new PluginStateMiss(`publication check after write unavailable${removalSuffix(removal)}`)
+      }
+      if (isStrictlyNewerGeneration(latest, written))
+        return removeEntry(request, logicalKey, endsAt)
+    }
+    recordIsolatePushRevision(request.url, written)
+    return 'current'
   }
 
   const writeEntry = async (entry: PushedPluginStateEntry, hold?: (pending: Promise<unknown>) => void): Promise<void> => {
@@ -558,7 +642,10 @@ export async function applyPushedPluginStateApp(
     if (workEndsAt - Date.now() <= 0)
       throw new PluginStateMiss('prewarm budget exhausted')
 
-    // Never overwrite a locally cached entry of equal or newer revision.
+    // Never overwrite a newer revision already recorded in this isolate or Cache API.
+    if (isStrictlyNewerGeneration(getIsolatePushRevision(request.url), entry.revision))
+      return
+
     const { running: lookup } = await startOperation(ops, workEndsAt, () => helper.lookupResponse(request))
     const lookupMs = Math.min(PREWARM_CACHE_LOOKUP_TIMEOUT_MS, workEndsAt - Date.now())
     const looked = lookupMs > 0 ? await raceTimeout(lookup, lookupMs) : 'timeout'
@@ -569,23 +656,55 @@ export async function applyPushedPluginStateApp(
       throw new PluginStateMiss('cache lookup unavailable')
     const currentRevision = current ? current.headers.get(PLUGIN_STATE_CACHE.revisionHeader) : undefined
     void current?.body?.cancel().catch(() => undefined)
-    if (!shouldReplaceCachedGeneration(currentRevision, entry.revision))
+    if (!shouldReplaceCachedGeneration(currentRevision, entry.revision)) {
+      recordIsolatePushRevision(request.url, currentRevision ?? entry.revision)
+      return
+    }
+    if (isStrictlyNewerGeneration(getIsolatePushRevision(request.url), entry.revision))
       return
 
     if (workEndsAt - Date.now() <= 0)
       throw new PluginStateMiss('prewarm budget exhausted')
 
-    const [docStored] = await Promise.all([
-      startAndRacePut(() => helper.putJson(request, { v: entry.value }, layout.ttlSeconds, {
-        tags,
-        headers: entry.revision ? { [PLUGIN_STATE_CACHE.revisionHeader]: entry.revision } : undefined,
-      }), hold),
-      startAndRacePut(() => putCachedPointer(helper, entry.logicalKey, tags, entry.pointer)),
+    const { running: docRunning } = await startOperation(ops, workEndsAt, () => helper.putJson(request, { v: entry.value }, layout.ttlSeconds, {
+      tags,
+      headers: entry.revision ? { [PLUGIN_STATE_CACHE.revisionHeader]: entry.revision } : undefined,
+    }))
+    hold?.(docRunning)
+    const { running: pointerRunning } = await startOperation(ops, workEndsAt, () => putCachedPointer(helper, entry.logicalKey, tags, entry.pointer))
+
+    const putMs = Math.min(PREWARM_CACHE_PUT_TIMEOUT_MS, workEndsAt - Date.now())
+    const [docStored, pointerStored] = await Promise.all([
+      putMs > 0 ? raceTimeout(docRunning, putMs) : Promise.resolve<'timeout'>('timeout'),
+      putMs > 0 ? raceTimeout(pointerRunning, putMs) : Promise.resolve<'timeout'>('timeout'),
     ])
-    if (docStored === 'timeout')
+    if (docStored === 'timeout' || pointerStored === 'timeout') {
+      const late = Promise.allSettled([docRunning, pointerRunning]).then(async ([docOutcome, pointerOutcome]) => {
+        const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
+        const docLanded = docOutcome.status === 'fulfilled' && docOutcome.value === true
+        const pointerLanded = pointerOutcome.status === 'fulfilled' && pointerOutcome.value === true
+        if (!docLanded) {
+          if (pointerLanded)
+            await removeEntry(request, entry.logicalKey, lateEndsAt)
+          return
+        }
+        await reconcilePushedEntry(request, entry.logicalKey, entry.revision, lateEndsAt)
+      }).catch((error: unknown) => {
+        cloudlog({ requestId: c.get('requestId'), message: 'plugin state push prewarm late write not reconciled', app_id: pushedApp.app_id, document: layout.path, error: errorMessage(error) })
+      })
+      hold?.(late)
+      void backgroundTask(c, late)
       throw new PluginStateMiss('cache write timed out')
-    if (!docStored)
+    }
+    if (!docStored) {
+      if (pointerStored)
+        await removeEntry(request, entry.logicalKey, budgetEndsAt)
       throw new PluginStateMiss('cache write failed')
+    }
+
+    const check = await reconcilePushedEntry(request, entry.logicalKey, entry.revision, budgetEndsAt)
+    if (check !== 'current')
+      throw new PluginStateMiss(`publication moved during the prewarm${removalSuffix(check)}`)
     warmed.add(request.url)
   }
 
