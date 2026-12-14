@@ -194,6 +194,50 @@ const paginatedEntries = computed(() => {
   return sortedEntries.value.slice(start, start + MANIFEST_TABLE_PAGE_SIZE)
 })
 
+const isTableVisible = computed(() =>
+  !loading.value
+  && Boolean(version.value)
+  && !manifestLoadError.value
+  && manifestEntries.value.length > 0
+  && !compareLoadError.value,
+)
+let tableMountToken = 0
+let pendingComparePageReset = false
+
+watch(isTableVisible, (visible) => {
+  if (!visible) {
+    tableMountToken += 1
+    isTableHydrating = true
+  }
+}, { flush: 'sync' })
+
+watch(isTableVisible, async (visible) => {
+  if (!visible)
+    return
+  const mountToken = ++tableMountToken
+  // Let DataTable mount and hydrate search/sort/page from URL params before enabling
+  // interactive page-reset watchers so bookmarked ?page=N&sort_* / ?search= URLs survive.
+  await nextTick()
+  await nextTick()
+  if (mountToken === tableMountToken && isTableVisible.value)
+    isTableHydrating = false
+}, { flush: 'post' })
+
+watch(
+  [isTableVisible, tableLoading, compareLoadError],
+  async ([visible, isLoading, hasCompareError]) => {
+    if (!visible || isLoading || hasCompareError || !pendingComparePageReset)
+      return
+    const mountToken = tableMountToken
+    await nextTick()
+    if (mountToken !== tableMountToken || !isTableVisible.value || tableLoading.value || compareLoadError.value)
+      return
+    currentPage.value = 1
+    pendingComparePageReset = false
+  },
+  { flush: 'post' },
+)
+
 watch([searchLower, activeSortKey], () => {
   if (isTableHydrating)
     return
@@ -423,6 +467,7 @@ async function loadCompareManifest(versionId: number, options: { bypassCache?: b
       return
     compareManifestEntries.value = []
     compareLoadError.value = t('error-loading-data')
+    pendingComparePageReset = true
   }
   finally {
     if (requestId === compareRequestId.value)
@@ -470,6 +515,8 @@ function resetCompareSelection() {
 
 watch(compareVersionId, async (value) => {
   currentPage.value = 1
+  if (!loading.value && !isTableVisible.value)
+    pendingComparePageReset = true
   if (!value) {
     compareRequestId.value += 1
     compareLoadError.value = null
@@ -528,6 +575,7 @@ watch(
     manifestLoadError.value = null
     isLoadingManifest.value = false
     currentPage.value = 1
+    pendingComparePageReset = false
     compareManifestCache.value = {}
     resetCompareSelection()
     await Promise.all([getVersion(), loadManifest(requestId)])
@@ -536,12 +584,6 @@ watch(
     loading.value = false
     // getVersion already sets NavTitle from the summary row (or 'bundle' on miss).
     displayStore.defaultBack = `/app/${packageId.value}/bundles`
-    // Let DataTable mount and hydrate search/sort/page from URL params before enabling
-    // interactive page-reset watchers so bookmarked ?page=N&sort_* / ?search= URLs survive.
-    await nextTick()
-    await nextTick()
-    if (requestId === pageLoadRequestId.value)
-      isTableHydrating = false
   },
   { immediate: true },
 )

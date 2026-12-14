@@ -386,4 +386,89 @@ describe('bundle manifest viewer client-side pagination', () => {
     await settle()
     expect(getCurrentPageNumber()).toBe(1)
   })
+
+  it('preserves bookmarked page and sort when retrying after an initial manifest load error', async () => {
+    window.history.replaceState({}, '', '/app/com.example.app/bundle/10/manifest?page=3&sort_file_name=desc')
+    const manifest350 = makeManifest(350, 10)
+    let manifest10Calls = 0
+
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
+      if (table === 'app_versions')
+        return { data: { id: 10, name: '2.4.0', app_id: 'com.example.app' }, error: null }
+      if (table === 'version_manifest' && filters.app_version_id === 10) {
+        manifest10Calls += 1
+        if (manifest10Calls === 1)
+          return { data: null, error: new Error('initial manifest load failed') }
+        const [from, to] = range ?? [0, manifest350.length - 1]
+        return { data: manifest350.slice(from, to + 1), error: null }
+      }
+      return { data: [], error: null }
+    }))
+
+    mountManifestPage()
+    await settle()
+
+    expect(document.querySelector('[data-test="manifest-load-error"]')).not.toBeNull()
+
+    document.querySelector<HTMLButtonElement>('[data-test="manifest-load-retry"]')!.click()
+    await settle()
+
+    expect(document.querySelector('[data-test="manifest-load-error"]')).toBeNull()
+    expect(getCurrentPageNumber()).toBe(3)
+    const page3Rows = getRowFileNames()
+    expect(page3Rows).toHaveLength(100)
+    expect(page3Rows[0]).toBe('assets/file-0150.js')
+    expect(page3Rows[99]).toBe('assets/file-0051.js')
+
+    // Subsequent interactive sort click still resets to page 1.
+    document.querySelector<HTMLElement>('#custom_table thead th')!.click()
+    await settle()
+    expect(getCurrentPageNumber()).toBe(1)
+  })
+
+  it('resets to page 1 when retrying after a failed compare load from a bookmarked page', async () => {
+    window.history.replaceState({}, '', '/app/com.example.app/bundle/10/manifest?page=3')
+    const manifest350 = makeManifest(350, 10)
+    const manifest20 = makeManifest(350, 20, { changedEvery: 2 })
+    let manifest20Calls = 0
+
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
+      if (table === 'app_versions')
+        return { data: { id: 10, name: '2.4.0', app_id: 'com.example.app' }, error: null }
+      if (table === 'version_manifest' && filters.app_version_id === 10) {
+        const [from, to] = range ?? [0, manifest350.length - 1]
+        return { data: manifest350.slice(from, to + 1), error: null }
+      }
+      if (table === 'version_manifest' && filters.app_version_id === 20) {
+        manifest20Calls += 1
+        if (manifest20Calls <= 2)
+          return { data: null, error: new Error('compare query failed') }
+        const [from, to] = range ?? [0, manifest20.length - 1]
+        return { data: manifest20.slice(from, to + 1), error: null }
+      }
+      return { data: [], error: null }
+    }))
+
+    mountManifestPage()
+    await settle()
+    expect(getCurrentPageNumber()).toBe(3)
+
+    // First compare attempt fails -> shows compare error and unmounts DataTable.
+    document.querySelector<HTMLButtonElement>('[data-test="pick-compare-20"]')!.click()
+    await settle()
+    expect(document.querySelector('[data-test="manifest-compare-error"]')).not.toBeNull()
+
+    // First retry also fails -> compare error remains visible.
+    document.querySelector<HTMLButtonElement>('[data-test="manifest-compare-retry"]')!.click()
+    await settle()
+    expect(document.querySelector('[data-test="manifest-compare-error"]')).not.toBeNull()
+
+    // Second retry succeeds -> opens diff on page 1 instead of stale ?page=3 from the URL.
+    document.querySelector<HTMLButtonElement>('[data-test="manifest-compare-retry"]')!.click()
+    await settle()
+    expect(document.querySelector('[data-test="manifest-compare-error"]')).toBeNull()
+    expect(getCurrentPageNumber()).toBe(1)
+    expect(getRowFileNames()).toHaveLength(100)
+    expect(getRowFileNames()[0]).toBe('assets/file-0002.js')
+  })
 })
