@@ -162,6 +162,10 @@ const BARE_WEB_TLDS = new Set([
   'studio',
   'tech',
   'pro',
+  'live',
+  'page',
+  'run',
+  'build',
 ])
 
 const CLASSIC_WEB_TLDS = new Set([
@@ -171,6 +175,8 @@ const CLASSIC_WEB_TLDS = new Set([
   'net',
   'org',
   'ai',
+  'dev',
+  'so',
   'eu',
   'fr',
   'de',
@@ -378,23 +384,23 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
 
   let safeName = trimmed
   const hasScheme = /^https?:\/\//i.test(trimmed)
-  const hasEmbeddedCredentials = !/\s/.test(trimmed) && /^(?:https?:\/\/)?[^@]+:[^@]*@[^\s@]+$/i.test(trimmed)
+  const hasEmbeddedCredentials = !/\s/.test(trimmed) && /^(?:https?:\/\/)?[^\s:@]+:[^\s]*@[^\s@]+$/i.test(trimmed)
   const looksLikeRejectedUrl = hasScheme
     || hasEmbeddedCredentials
-    || /^(?:[a-z0-9-]+:\d+|\d+(?:\.\d+){3}(?::\d+)?)(?:[/?#]|$)/i.test(trimmed)
+    || /^(?:\[[^\]]+\](?::\d+)?|[a-z0-9-]+:\d+|\d+(?:\.\d+){3}(?::\d+)?)(?:[/?#]|$)/i.test(trimmed)
     || (!/\s/.test(trimmed) && /^[^\s/?#]+\.[a-z0-9-]{2,}(?::\d+)?[/?#]/i.test(trimmed))
   if (looksLikeRejectedUrl) {
-    // Rejected URL-like input (e.g. localhost, IP, single-label host:port, embedded credentials, or partial GitHub URL):
+    // Rejected URL-like input (e.g. localhost, IP/IPv6, single-label host:port, embedded credentials, or partial GitHub URL):
     // never leak query parameters, fragments, or credentials into the app name.
     const withoutCredentials = hasEmbeddedCredentials
-      ? trimmed.replace(/^(?:https?:\/\/)?[^@]*@/i, '')
+      ? trimmed.replace(/^(?:https?:\/\/)?.*@/i, '')
       : trimmed
     try {
       const candidateUrl = /^https?:\/\//i.test(withoutCredentials) ? withoutCredentials : `https://${withoutCredentials}`
       const rejectedUrl = new URL(candidateUrl)
       const pathPart = rejectedUrl.pathname.split('/').filter(Boolean).pop()
       const host = rejectedUrl.hostname.toLowerCase()
-      const isIpOrLocal = !host.includes('.') || host === 'localhost' || host.endsWith('.localhost') || /^\d+(?:\.\d+)+$/.test(host)
+      const isIpOrLocal = !host.includes('.') || host.startsWith('[') || host === 'localhost' || host.endsWith('.localhost') || /^\d+(?:\.\d+)+$/.test(host)
       safeName = pathPart
         ? titleCaseRepoName(pathPart)
         : (isIpOrLocal ? 'My App' : deriveNameFromWebHostname(host))

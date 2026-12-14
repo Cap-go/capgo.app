@@ -360,6 +360,21 @@ describe('mobileOnboarding helpers', () => {
       hostname: 'dev.acme.io',
       appName: 'Acme',
     })
+    expect(parseWebAppUrl('app.myapp.dev')).toEqual({
+      url: 'https://app.myapp.dev',
+      hostname: 'app.myapp.dev',
+      appName: 'Myapp',
+    })
+    expect(parseWebAppUrl('myapp.run')).toEqual({
+      url: 'https://myapp.run',
+      hostname: 'myapp.run',
+      appName: 'Myapp',
+    })
+    expect(parseWebAppUrl('myapp.build')).toEqual({
+      url: 'https://myapp.build',
+      hostname: 'myapp.build',
+      appName: 'Myapp',
+    })
     expect(parseWebAppUrl('https://app.acme.com')).toEqual({
       url: 'https://app.acme.com',
       hostname: 'app.acme.com',
@@ -415,6 +430,12 @@ describe('mobileOnboarding helpers', () => {
       repository: null,
       websiteUrl: null,
     })
+    expect(deriveAppFromGithubOrName('[::1]:3000/?token=abc', 'Acme')).toEqual({
+      appName: 'My App',
+      appId: 'com.acme.myapp',
+      repository: null,
+      websiteUrl: null,
+    })
     expect(deriveAppFromGithubOrName('user:hunter2@myapp.com', 'Acme')).toEqual({
       appName: 'Myapp',
       appId: 'com.acme.myapp',
@@ -422,6 +443,12 @@ describe('mobileOnboarding helpers', () => {
       websiteUrl: null,
     })
     expect(deriveAppFromGithubOrName('user:pa/ss@myapp.com', 'Acme')).toEqual({
+      appName: 'Myapp',
+      appId: 'com.acme.myapp',
+      repository: null,
+      websiteUrl: null,
+    })
+    expect(deriveAppFromGithubOrName('user:p@ss@myapp.com', 'Acme')).toEqual({
       appName: 'Myapp',
       appId: 'com.acme.myapp',
       repository: null,

@@ -75,25 +75,37 @@ export async function markHostedMcpConnected(
         || jsonb_build_object('ai_mcp_connected_at', coalesce(onboarding -> 'ai_mcp_connected_at', to_jsonb(now())))
       WHERE id = ${userId}::uuid
         AND (
-          onboarding ->> 'setup_mode' = 'ai'
-          OR (onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL)
-        )
-        AND (
-          coalesce(
-            CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END,
-            CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL THEN onboarding ->> 'mobile_path_org_id' END
-          ) IS NULL
-          OR (
-            ${keyRbacId}::uuid IS NOT NULL
-            AND EXISTS (
-              SELECT 1
-              FROM public.role_bindings AS bindings
-              WHERE bindings.principal_type = public.rbac_principal_apikey()
-                AND bindings.principal_id = ${keyRbacId}::uuid
-                AND bindings.org_id::text = coalesce(
-                  CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END,
-                  CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL THEN onboarding ->> 'mobile_path_org_id' END
+          (
+            onboarding ->> 'mobile_path' = 'vibe_coded'
+            AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL
+            AND (
+              nullif(onboarding ->> 'mobile_path_org_id', '') IS NULL
+              OR (
+                ${keyRbacId}::uuid IS NOT NULL
+                AND EXISTS (
+                  SELECT 1
+                  FROM public.role_bindings AS bindings
+                  WHERE bindings.principal_type = public.rbac_principal_apikey()
+                    AND bindings.principal_id = ${keyRbacId}::uuid
+                    AND bindings.org_id::text = onboarding ->> 'mobile_path_org_id'
                 )
+              )
+            )
+          )
+          OR (
+            onboarding ->> 'setup_mode' = 'ai'
+            AND (
+              nullif(onboarding ->> 'ai_setup_org_id', '') IS NULL
+              OR (
+                ${keyRbacId}::uuid IS NOT NULL
+                AND EXISTS (
+                  SELECT 1
+                  FROM public.role_bindings AS bindings
+                  WHERE bindings.principal_type = public.rbac_principal_apikey()
+                    AND bindings.principal_id = ${keyRbacId}::uuid
+                    AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'
+                )
+              )
             )
           )
         )
@@ -105,10 +117,32 @@ export async function markHostedMcpConnected(
         coalesce(onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false) AS agent_first,
         coalesce(onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false) AS mcp_first,
         onboarding ->> 'intent' AS intent,
-        coalesce(
-          CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END,
-          CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' AND onboarding -> 'mobile_path_completed_at' IS NULL THEN onboarding ->> 'mobile_path_org_id' END
-        ) AS org_id
+        CASE
+          WHEN onboarding ->> 'setup_mode' = 'ai'
+            AND nullif(onboarding ->> 'ai_setup_org_id', '') IS NOT NULL
+            AND ${keyRbacId}::uuid IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM public.role_bindings AS bindings
+              WHERE bindings.principal_type = public.rbac_principal_apikey()
+                AND bindings.principal_id = ${keyRbacId}::uuid
+                AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'
+            )
+            THEN onboarding ->> 'ai_setup_org_id'
+          WHEN onboarding ->> 'mobile_path' = 'vibe_coded'
+            AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL
+            AND nullif(onboarding ->> 'mobile_path_org_id', '') IS NOT NULL
+            AND ${keyRbacId}::uuid IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM public.role_bindings AS bindings
+              WHERE bindings.principal_type = public.rbac_principal_apikey()
+                AND bindings.principal_id = ${keyRbacId}::uuid
+                AND bindings.org_id::text = onboarding ->> 'mobile_path_org_id'
+            )
+            THEN onboarding ->> 'mobile_path_org_id'
+          ELSE NULL
+        END AS org_id
     `)
     row = result.rows[0]
   }
