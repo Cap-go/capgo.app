@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import { isAnalyticsEngineIndexValid, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
-import { simpleError } from './hono.ts'
+import { quickError, simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { getEnv, INVALID_STRING_APP_ID_TOO_LONG } from './utils.ts'
 
@@ -489,7 +489,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
     indexes: [identity.index],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY' })
   if (!wroteRegistry)
-    throw simpleError('notification_registry_write_failed', 'Notification registry is unavailable')
+    throw quickError(503, 'notification_registry_write_failed', 'Notification registry is unavailable')
 
   return identity
 }
@@ -531,7 +531,7 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
     indexes: [getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY_tombstone' })
   if (!wrote)
-    throw simpleError('notification_registry_tombstone_failed', 'Notification registry tombstone failed')
+    throw quickError(503, 'notification_registry_tombstone_failed', 'Notification registry tombstone failed')
 }
 
 export function buildNotificationRegistryLookupQuery(params: {
@@ -799,7 +799,7 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
     indexes: [index],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_EVENTS' })
   if (!wrote)
-    throw simpleError('notification_event_write_failed', 'Notification event write failed')
+    throw quickError(503, 'notification_event_write_failed', 'Notification event write failed')
 }
 
 export async function enqueueNativeNotification(c: Context<MiddlewareKeyVariables>, message: NativeNotificationQueueMessage) {

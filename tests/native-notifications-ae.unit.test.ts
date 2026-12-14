@@ -1,3 +1,4 @@
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import {
@@ -16,6 +17,7 @@ import {
   normalizeNotificationTag,
   NOTIFICATION_STATS_EVENT_DEDUP_EXPR,
   shouldTrackNotificationPermissionChanged,
+  tombstoneNotificationRegistrationCF,
   trackNotificationEventCF,
   trackNotificationRegistrationCF,
   verifyNotificationDeliveryEventProof,
@@ -277,6 +279,132 @@ describe('native notification AE registry', () => {
       provider: 'fcm',
       platform: 'android',
     })).rejects.toThrow('Notification registry is not configured')
+  })
+
+  it.concurrent('returns 503 when registry write fails for valid registration input', async () => {
+    const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
+    const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
+    process.env.NOTIFICATIONS_HMAC_SECRET = 'registry-hmac-secret'
+    process.env.NOTIFICATIONS_TOKEN_SECRET = 'registry-write-secret-32-chars!!'
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: {
+          writeDataPoint: () => {
+            throw new Error('analytics engine unavailable')
+          },
+        },
+      },
+      get: () => 'test-request',
+    } as any
+
+    try {
+      await expect(trackNotificationRegistrationCF(context, {
+        appId: 'com.demo.app',
+        externalId: 'user-1',
+        nativeInstallId: 'install-1',
+        pushToken: 'push-token',
+        provider: 'fcm',
+        platform: 'android',
+      })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
+    }
+    finally {
+      if (previousHmacSecret === undefined)
+        delete process.env.NOTIFICATIONS_HMAC_SECRET
+      else
+        process.env.NOTIFICATIONS_HMAC_SECRET = previousHmacSecret
+      if (previousTokenSecret === undefined)
+        delete process.env.NOTIFICATIONS_TOKEN_SECRET
+      else
+        process.env.NOTIFICATIONS_TOKEN_SECRET = previousTokenSecret
+    }
+  })
+
+  it.concurrent('keeps 400 for oversize app id on registration', async () => {
+    const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
+    const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
+    process.env.NOTIFICATIONS_HMAC_SECRET = 'oversize-hmac-secret'
+    process.env.NOTIFICATIONS_TOKEN_SECRET = 'oversize-app-id-secret-32chars!'
+    const appId = `com.${'a'.repeat(90)}.app`
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: { writeDataPoint: vi.fn() },
+      },
+      get: () => 'test-request',
+    } as any
+
+    try {
+      await expect(trackNotificationRegistrationCF(context, {
+        appId,
+        externalId: 'user-1',
+        nativeInstallId: 'install-1',
+        pushToken: 'push-token',
+        provider: 'fcm',
+        platform: 'android',
+      })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 400)
+      expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).not.toHaveBeenCalled()
+    }
+    finally {
+      if (previousHmacSecret === undefined)
+        delete process.env.NOTIFICATIONS_HMAC_SECRET
+      else
+        process.env.NOTIFICATIONS_HMAC_SECRET = previousHmacSecret
+      if (previousTokenSecret === undefined)
+        delete process.env.NOTIFICATIONS_TOKEN_SECRET
+      else
+        process.env.NOTIFICATIONS_TOKEN_SECRET = previousTokenSecret
+    }
+  })
+
+  it.concurrent('returns 503 when identity-switch tombstone write fails', () => {
+    const registryWrites: string[] = []
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: {
+          writeDataPoint: (row: { blobs: string[] }) => {
+            registryWrites.push(row.blobs[2] === '' ? 'tombstone' : 'register')
+            throw new Error('analytics engine unavailable')
+          },
+        },
+      },
+      get: () => 'test-request',
+    } as any
+
+    let thrown: unknown
+    try {
+      tombstoneNotificationRegistrationCF(context, {
+        appId: 'com.demo.app',
+        recipientKey: 'old-recipient',
+        deviceKey: 'old-device',
+        provider: 'fcm',
+        platform: 'android',
+      })
+    }
+    catch (error) {
+      thrown = error
+    }
+    expect(thrown).toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
+    expect(registryWrites).toEqual(['tombstone'])
+  })
+
+  it.concurrent('returns 503 when notification event write fails', async () => {
+    const context = {
+      env: {
+        NOTIFICATION_EVENTS: {
+          writeDataPoint: () => {
+            throw new Error('analytics engine unavailable')
+          },
+        },
+      },
+      get: () => 'test-request',
+    } as any
+
+    await expect(trackNotificationEventCF(context, {
+      appId: 'com.demo.app',
+      event: 'permission_changed',
+      recipientKey: 'recipient-key',
+      deviceKey: 'device-key',
+      platform: 'android',
+    })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
   })
 
   it.concurrent('normalizes notification event indexes consistently for long IDs', () => {
