@@ -558,6 +558,15 @@ jobs:
         run: bun run db:provision
       - name: Provision again (must be a no-op)
         run: bun run db:provision
+      - name: Cache Reylo query analyses
+        # Reylo reuses an entry only when the statement, engine and live schema fingerprint all
+        # match, so a restored older cache re-analyzes changed queries and cannot hide drift.
+        uses: actions/cache@v5
+        with:
+          path: reylo/.cache
+          key: reylo-v1-${{ runner.os }}-${{ hashFiles('supabase/migrations/**', '.reylo.yaml', 'bun.lock') }}-${{ hashFiles('package.json', 'supabase/functions/**/*.sql', 'cloudflare_workers/**/*.sql') }}
+          restore-keys: |
+            reylo-v1-${{ runner.os }}-${{ hashFiles('supabase/migrations/**', '.reylo.yaml', 'bun.lock') }}-
       - name: Check raw PostgreSQL queries with Reylo
         run: bun run db:check-queries
       - name: Run pgTAP tests (supabase/tests)

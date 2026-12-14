@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, uniqueSlots } from '../scripts/reylo.ts'
+import { describe, expect, it, vi } from 'vitest'
+import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo query verification', () => {
   it('bundles reylo/module for Supabase Edge Functions without npm:reylo native engine binaries', () => {
@@ -34,6 +34,42 @@ describe('Reylo query verification', () => {
     expect(() => checkSqlModuleCoverage([
       'supabase/functions/_backend/orphan/unregistered.sql',
     ], QUERY_MODULES)).toThrow('supabase/functions/_backend/orphan/unregistered.sql')
+  })
+
+  it('runs query modules concurrently up to the limit and keeps results in module order', async () => {
+    const total = QUERY_MODULES.length
+    const running: Array<() => void> = []
+    const run = runQueryModules(
+      module => new Promise<string>(resolve => running.push(() => resolve(module.dir))),
+      QUERY_MODULES,
+      4,
+    )
+    for (let finished = 0; finished < total; finished++) {
+      await vi.waitFor(() => expect(running).toHaveLength(Math.min(4, total - finished)))
+      // Finish the newest first, so completion order differs from module order.
+      running.pop()!()
+    }
+    await expect(run).resolves.toEqual(QUERY_MODULES.map(module => module.dir))
+  })
+
+  it('runs every query module and reports all failures in module order', async () => {
+    const modules = QUERY_MODULES.slice(0, 5)
+    const ran: string[] = []
+    const failing = (...dirs: string[]) => runQueryModules(async (module) => {
+      ran.push(module.dir)
+      // Let later modules fail first.
+      await new Promise(resolve => setTimeout(resolve, module === modules[0] ? 5 : 0))
+      if (dirs.includes(module.dir))
+        throw new Error(module.out + ' is out of date')
+    }, modules, 2)
+
+    await expect(failing(modules[1].dir)).rejects.toThrow(modules[1].out + ' is out of date')
+    expect(ran).toEqual(modules.map(module => module.dir))
+    await expect(failing(modules[3].dir, modules[0].dir)).rejects.toThrow([
+      '2 Reylo query modules failed:',
+      modules[0].out + ' is out of date',
+      modules[3].out + ' is out of date',
+    ].join('\n\n'))
   })
 
   it('shows the first changed line when a generated module drifts', () => {

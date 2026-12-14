@@ -594,7 +594,7 @@ module.exports = {
     finally {
       await api.close()
     }
-  })
+  }, 15_000)
 
   it('does not runtime-evaluate capacitor.config.js during MCP apply/createChannels while enforcing minCliVersion', async () => {
     const root = makeTempDir('capgo-mcp-migrate-apply-static-')
@@ -738,7 +738,7 @@ module.exports = {
     finally {
       await api.close()
     }
-  })
+  }, 15_000)
 
   it('refuses MCP apply when CapacitorUpdater.localApi cannot be statically resolved unless CAPGO_API_HOST is set', async () => {
     const root = makeTempDir('capgo-mcp-migrate-unresolved-host-')

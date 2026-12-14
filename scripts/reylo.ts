@@ -3,10 +3,11 @@ import type { DynamicTemplate } from './reylo-coverage'
 import { analyticsStatements, builderStatements, coverageCases, coverTemplates } from './reylo-coverage'
 import type { Node } from 'typescript'
 import { buildSync } from 'esbuild'
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { mapWithConcurrency } from '../supabase/functions/_backend/utils/concurrency.ts'
 import { channelSql, defaultFilter, ownerSql, platformFilter } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts'
 import { compileSql, sql as pgSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import ts from 'typescript'
@@ -413,15 +414,54 @@ function pluginQueries(): Query[] {
   return statements.map((statement, index) => ({ location: 'pluginStateSelects:' + index, sql: compileSql(statement).sql }))
 }
 
-function runReyloGenerate(dir: string, out: string, database: string) {
-  const result = spawnSync('./node_modules/.bin/reylo', ['generate', 'typescript', dir, '--out', out], {
-    env: { ...process.env, DATABASE_URL: database },
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
+// Each Reylo process has its own Postgres connection and writes `reylo/.cache` entries
+// atomically (unique temp file + rename), so separate processes can share the cache.
+// In-process `generate()` calls would share one Session and its single connection instead.
+const REYLO_CONCURRENCY = 4
+
+/**
+ * Run `task` for every module, at most `concurrency` at a time. Results keep module order, and
+ * every module runs even if another fails, so one run reports all failures in a stable order.
+ */
+export async function runQueryModules<T>(
+  task: (module: QueryModule) => Promise<T>,
+  modules: readonly QueryModule[] = QUERY_MODULES,
+  concurrency = REYLO_CONCURRENCY,
+): Promise<T[]> {
+  const settled = await mapWithConcurrency(modules, concurrency, async (module) => {
+    const [outcome] = await Promise.allSettled([task(module)])
+    return outcome
   })
-  if (result.error)
-    throw result.error
-  if (result.status !== 0)
+  const errors = settled.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason] : [])
+  if (errors.length === 1)
+    throw errors[0]
+  if (errors.length) {
+    const messages = errors.map(error => error instanceof Error ? error.message : String(error))
+    throw new AggregateError(errors, `${errors.length} Reylo query modules failed:\n\n${messages.join('\n\n')}`)
+  }
+  return settled.flatMap(outcome => outcome.status === 'fulfilled' ? [outcome.value] : [])
+}
+
+function runReylo(args: string[], database: string) {
+  return new Promise<{ ok: boolean, stdout: string, stderr: string }>((resolve, reject) => {
+    execFile('./node_modules/.bin/reylo', args, {
+      env: { ...process.env, DATABASE_URL: database },
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      // A numeric code is Reylo's own exit status. Anything else (missing binary, signal,
+      // output over maxBuffer) means Reylo did not finish.
+      if (error && typeof error.code !== 'number')
+        reject(error)
+      else
+        resolve({ ok: !error, stdout, stderr })
+    })
+  })
+}
+
+async function runReyloGenerate(dir: string, out: string, database: string) {
+  const result = await runReylo(['generate', 'typescript', dir, '--out', out], database)
+  if (!result.ok)
     throw new Error(`reylo generate typescript ${dir} failed:\n${result.stderr || result.stdout}`)
 }
 
@@ -485,51 +525,38 @@ async function main() {
   // 1. Native Reylo codegen / drift check for every `.sql` query module.
   // Place each check output next to its target file so Reylo's header relative path
   // and `.reylo.yaml` / `package.json` driver resolution match `--write` byte-for-byte.
-  const tempFiles: string[] = []
-  try {
-    for (const module of QUERY_MODULES) {
-      if (writeMode) {
-        runReyloGenerate(module.dir, module.out, database)
-      }
-      else {
-        const expectedOut = join(dirname(module.out), `.reylo-check.${process.pid}.${basename(module.out)}`)
-        tempFiles.push(expectedOut)
-        runReyloGenerate(module.dir, expectedOut, database)
-        if (!existsSync(module.out))
-          throw new Error(`Missing generated Reylo module ${module.out}. Run bun run db:generate-queries.`)
-        checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), readFileSync(expectedOut, 'utf8'))
-        rmSync(expectedOut, { force: true })
-      }
+  await runQueryModules(async (module) => {
+    if (writeMode)
+      return runReyloGenerate(module.dir, module.out, database)
+    const expectedOut = join(dirname(module.out), `.reylo-check.${process.pid}.${basename(module.out)}`)
+    try {
+      await runReyloGenerate(module.dir, expectedOut, database)
+      if (!existsSync(module.out))
+        throw new Error(`Missing generated Reylo module ${module.out}. Run bun run db:generate-queries.`)
+      checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), readFileSync(expectedOut, 'utf8'))
     }
-    if (writeMode) {
-      writeFileSync(REYLO_DENO_RUNTIME_OUT, buildReyloDenoRuntime())
+    finally {
+      rmSync(expectedOut, { force: true })
     }
-    else {
-      if (!existsSync(REYLO_DENO_RUNTIME_OUT))
-        throw new Error(`Missing generated Reylo Deno runtime ${REYLO_DENO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
-      const expectedRuntime = buildReyloDenoRuntime()
-      const committedRuntime = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
-      if (committedRuntime !== expectedRuntime)
-        throw new Error(`${REYLO_DENO_RUNTIME_OUT} is out of date with reylo/module. Run bun run db:generate-queries and commit the result.`)
-    }
-    if (lintMode) {
-      for (const module of QUERY_MODULES) {
-        const res = spawnSync('./node_modules/.bin/reylo', ['lint', module.dir], {
-          env: { ...process.env, DATABASE_URL: database },
-          encoding: 'utf8',
-          maxBuffer: 64 * 1024 * 1024,
-        })
-        console.log(`=== reylo lint ${module.dir} ===`)
-        if (res.stdout)
-          process.stdout.write(res.stdout)
-        if (res.stderr)
-          process.stderr.write(res.stderr)
-      }
-    }
+  })
+  if (writeMode) {
+    writeFileSync(REYLO_DENO_RUNTIME_OUT, buildReyloDenoRuntime())
   }
-  finally {
-    for (const file of tempFiles)
-      rmSync(file, { force: true })
+  else {
+    if (!existsSync(REYLO_DENO_RUNTIME_OUT))
+      throw new Error(`Missing generated Reylo Deno runtime ${REYLO_DENO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
+    const expectedRuntime = buildReyloDenoRuntime()
+    const committedRuntime = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
+    if (committedRuntime !== expectedRuntime)
+      throw new Error(`${REYLO_DENO_RUNTIME_OUT} is out of date with reylo/module. Run bun run db:generate-queries and commit the result.`)
+  }
+  if (lintMode) {
+    const reports = await runQueryModules(async module => ({ module, ...await runReylo(['lint', module.dir], database) }))
+    for (const { module, stdout, stderr } of reports) {
+      console.log(`=== reylo lint ${module.dir} ===`)
+      process.stdout.write(stdout)
+      process.stderr.write(stderr)
+    }
   }
 
   // 2. Ensure no untracked inline static PostgreSQL queries creep back in, and validate dynamic builders.
@@ -590,29 +617,32 @@ async function main() {
 
   const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-dyn-'))
   try {
-    queries.forEach(({ sql }, index) => writeFileSync(join(dir, index + '.sql'), sql))
-    const result = spawnSync('./node_modules/.bin/reylo', ['analyze', dir], {
-      env: { ...process.env, DATABASE_URL: database },
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    })
-    if (result.error)
-      throw result.error
-    if (!result.stdout.trim())
-      throw new Error(result.stderr || 'Reylo produced no descriptors for dynamic queries')
+    // Reylo does not cache these, so split them between processes, round-robin to even out the work.
+    const shards = Array.from({ length: REYLO_CONCURRENCY }, (_, shard) => join(dir, 'shard-' + shard))
+    for (const shard of shards)
+      mkdirSync(shard)
+    queries.forEach(({ sql }, index) => writeFileSync(join(shards[index % shards.length], index + '.sql'), sql))
+    const results = await Promise.all(shards.map(shard => runReylo(['analyze', shard], database)))
+    const stderr = results.map(result => result.stderr).filter(Boolean).join('\n')
+    const descriptors = results
+      .flatMap(result => result.stdout.trim().split('\n').filter(Boolean))
+      .map((line) => {
+        const descriptor = JSON.parse(line)
+        return { index: Number(basename(descriptor.file, '.sql')), diagnostics: descriptor.diagnostics ?? [] }
+      })
+      .sort((a, b) => a.index - b.index)
+    if (!descriptors.length)
+      throw new Error(stderr || 'Reylo produced no descriptors for dynamic queries')
     const seen = new Set<number>()
-    for (const line of result.stdout.trim().split('\n').filter(Boolean)) {
-      const descriptor = JSON.parse(line)
-      const index = Number(basename(descriptor.file, '.sql'))
-      const { location } = queries[index]
+    for (const { index, diagnostics } of descriptors) {
       seen.add(index)
-      for (const diagnostic of descriptor.diagnostics ?? []) {
+      for (const diagnostic of diagnostics) {
         if (diagnostic.severity !== 'warning')
-          console.error(location, diagnostic.message)
+          console.error(queries[index].location, diagnostic.message)
       }
     }
-    if (result.status !== 0 || seen.size !== queries.length)
-      throw new Error(result.stderr || 'Incomplete Reylo analysis of dynamic queries')
+    if (results.some(result => !result.ok) || seen.size !== queries.length)
+      throw new Error(stderr || 'Incomplete Reylo analysis of dynamic queries')
     if (process.argv.includes('--verbose'))
       console.log('Dynamic SQL templates:', coverage.report.join('\n'))
     console.log(
