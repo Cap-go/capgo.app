@@ -44,7 +44,19 @@ interface SendCredentialCache {
   hmacSignKeys: Map<string, Promise<CryptoKey>>
   providerSecrets: Map<string, Promise<unknown>>
   fcmAccessTokens: Map<string, Promise<string>>
+  fcmTokenRetries: Map<string, number>
   apnsJwtTokens: Map<string, Promise<string>>
+}
+
+const MAX_FCM_TOKEN_TRANSIENT_RETRIES = 2
+
+class FcmTokenExchangeError extends Error {
+  readonly transient: boolean
+  constructor(message: string, transient: boolean) {
+    super(message)
+    this.name = 'FcmTokenExchangeError'
+    this.transient = transient
+  }
 }
 
 interface ConcurrencyLimiter {
@@ -110,15 +122,18 @@ function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
           waiting.push(resolve)
         })
       }
-      active += 1
+      else {
+        active += 1
+      }
       try {
         return await task()
       }
       finally {
-        active -= 1
         const next = waiting.shift()
         if (next)
           next()
+        else
+          active -= 1
       }
     },
   }
@@ -133,15 +148,30 @@ async function runWithConcurrency<T>(
     return
   const workerCount = Math.min(Math.max(1, Math.trunc(concurrency)), items.length)
   let nextIndex = 0
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
+  let aborted = false
+  let firstError: unknown
+  let hasError = false
+  await Promise.allSettled(Array.from({ length: workerCount }, async () => {
+    while (!aborted) {
       const currentIndex = nextIndex
       if (currentIndex >= items.length)
         return
       nextIndex += 1
-      await worker(items[currentIndex]!, currentIndex)
+      try {
+        await worker(items[currentIndex]!, currentIndex)
+      }
+      catch (error) {
+        if (!hasError) {
+          hasError = true
+          firstError = error
+        }
+        aborted = true
+        return
+      }
     }
   }))
+  if (hasError)
+    throw firstError
 }
 
 function getOrLoadCached<T>(
@@ -284,6 +314,7 @@ function createSendCredentialCache(): SendCredentialCache {
     hmacSignKeys: new Map(),
     providerSecrets: new Map(),
     fcmAccessTokens: new Map(),
+    fcmTokenRetries: new Map(),
     apnsJwtTokens: new Map(),
   }
 }
@@ -514,20 +545,41 @@ async function loadFcmAccessToken(env: NotificationEnv, providerConfig: NativeNo
   const form = new URLSearchParams()
   form.set('grant_type', 'urn:ietf:params:oauth:grant-type:jwt-bearer')
   form.set('assertion', assertion)
-  const response = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form.toString(),
-  })
-  const json = await response.json() as { access_token?: string, error?: string }
-  if (!response.ok || !json.access_token)
-    throw new Error('Unable to get Android push access token')
+  let response: Response
+  try {
+    response = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    })
+  }
+  catch {
+    throw new FcmTokenExchangeError('Unable to get Android push access token', true)
+  }
+  const json = await response.json().catch(() => ({})) as { access_token?: string, error?: string }
+  if (!response.ok || !json.access_token) {
+    const transient = response.status === 408 || response.status === 429 || response.status >= 500
+    throw new FcmTokenExchangeError('Unable to get Android push access token', transient)
+  }
   return json.access_token
 }
 
 async function getFcmAccessToken(env: NotificationEnv, providerConfig: NativeNotificationProviderConfig, cache: SendCredentialCache): Promise<string> {
   const cacheKey = `fcm:${providerCredentialCacheKey(providerConfig)}:${getString(providerConfig.config.serviceAccountEmail)}`
-  return getOrLoadCached(cache.fcmAccessTokens, cacheKey, () => loadFcmAccessToken(env, providerConfig, cache), true)
+  const existing = cache.fcmAccessTokens.get(cacheKey)
+  if (existing)
+    return existing
+  const tracked = loadFcmAccessToken(env, providerConfig, cache).catch((error) => {
+    const isTransient = error instanceof FcmTokenExchangeError && error.transient
+    const retries = cache.fcmTokenRetries.get(cacheKey) ?? 0
+    if (isTransient && retries < MAX_FCM_TOKEN_TRANSIENT_RETRIES && cache.fcmAccessTokens.get(cacheKey) === tracked) {
+      cache.fcmTokenRetries.set(cacheKey, retries + 1)
+      cache.fcmAccessTokens.delete(cacheKey)
+    }
+    throw error
+  })
+  cache.fcmAccessTokens.set(cacheKey, tracked)
+  return tracked
 }
 
 function buildFcmBody(token: string, message: NativeNotificationQueueMessage) {
