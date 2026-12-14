@@ -90,7 +90,7 @@ const hasVisitedMcp = ref(false)
 let refreshingOrganizations = false
 let orgCheckGeneration = 0
 let codeSyncLoadGeneration = 0
-let pendingAppSnapshot: AppCreateSnapshot | null = null
+const pendingAppSnapshot = ref<AppCreateSnapshot | null>(null)
 let unmounted = false
 
 async function findEligibleOrganization(): Promise<string | null> {
@@ -262,7 +262,7 @@ watch(
 )
 
 watch([repoOrAppInput, customAppIdInput, editingAppId], () => {
-  pendingAppSnapshot = null
+  pendingAppSnapshot.value = null
 })
 
 watch([screen, vibeStep], async () => {
@@ -288,6 +288,7 @@ const orgName = computed({
     hasEditedOrgName.value = true
     orgNameInput.value = value
     orgNameError.value = null
+    pendingAppSnapshot.value = null
   },
 })
 const orgNameTooShort = computed(() => !vibeOrgId.value && orgName.value.trim().length > 0 && orgName.value.trim().length < 3)
@@ -299,7 +300,11 @@ const currentOrgName = computed(() => {
 })
 
 const derivedApp = computed(() => deriveAppFromGithubOrName(repoOrAppInput.value, currentOrgName.value || 'capgo'))
-const effectiveAppId = computed(() => (editingAppId.value ? customAppIdInput.value.trim() : derivedApp.value?.appId ?? ''))
+const effectiveAppId = computed(() => {
+  if (editingAppId.value)
+    return customAppIdInput.value.trim()
+  return pendingAppSnapshot.value?.baseAppId ?? derivedApp.value?.appId ?? ''
+})
 const isEffectiveAppIdValid = computed(() => isValidAppId(effectiveAppId.value))
 const canCreateWorkspace = computed(() => {
   if (isProvisioning.value || isCheckingOrgs.value)
@@ -619,15 +624,15 @@ async function setupWorkspaceAndApp() {
           return
       }
       // Snapshot the previewed app ID before org creation so a disambiguated org suffix or retry cannot mutate it.
-      if (!pendingAppSnapshot && derivedApp.value)
-        pendingAppSnapshot = { derived: derivedApp.value, baseAppId: effectiveAppId.value }
+      if (!pendingAppSnapshot.value && derivedApp.value)
+        pendingAppSnapshot.value = { derived: derivedApp.value, baseAppId: effectiveAppId.value }
       const ownerOrgId = await ensureOrganizationForMobileVibe()
       if (!ownerOrgId)
         return
-      const created = await createAppForMobileVibe(ownerOrgId, pendingAppSnapshot ?? undefined)
+      const created = await createAppForMobileVibe(ownerOrgId, pendingAppSnapshot.value ?? undefined)
       if (!created)
         return
-      pendingAppSnapshot = null
+      pendingAppSnapshot.value = null
 
       vibeOrgId.value = ownerOrgId
       vibeAppId.value = created.appId

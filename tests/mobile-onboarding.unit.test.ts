@@ -1078,11 +1078,36 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-error"]')?.textContent).toContain('org-with-this-name-exists')
     expect(mocks.toastError).toHaveBeenCalledWith('org-with-this-name-exists')
 
-    // Editing the workspace name clears the conflict error immediately.
+    // Editing the workspace name clears the conflict error immediately and updates the created app ID on retry.
+    mocks.getCapgoApiErrorCode.mockResolvedValue(null)
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'organization' && opts?.method === 'POST')
+        return { data: { id: 'org-fresh' }, error: null }
+      return { data: { configured: false }, error: null }
+    })
+    mocks.fetchOrganizations.mockImplementation(async () => {
+      orgState.organizations = [{ gid: 'org-fresh', name: 'Fresh Workspace' }]
+    })
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true,
+      usedAppId: 'com.freshworkspace.myapp',
+      app: { app_id: 'com.freshworkspace.myapp', name: 'My App' },
+    })
     orgInput.value = 'Fresh Workspace'
     orgInput.dispatchEvent(new Event('input'))
     await flush()
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-error"]')).toBeNull()
+    expect(container.querySelector('code')?.textContent?.trim()).toBe('com.freshworkspace.myapp')
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+    expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ baseAppId: 'com.freshworkspace.myapp' }),
+      expect.anything(),
+    )
   })
 
   it('lets a user switch directly from desktop handoff confirmation to the phone AI setup', async () => {
