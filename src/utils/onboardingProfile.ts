@@ -32,6 +32,33 @@ export function canEditInitialOnboardingName(user: OnboardingProfileUser | null 
   return Boolean(user && !hasOrganizations && !user.created_via_invite)
 }
 
+export function hasSkippedInitialOnboardingNameGate(onboarding: Json | undefined): boolean {
+  if (!onboarding || typeof onboarding !== 'object' || Array.isArray(onboarding) || hasCompletedInitialOnboardingProfile(onboarding))
+    return false
+  return onboarding.profile_skipped_name_gate === true || typeof onboarding.mobile_path === 'string'
+}
+
+export function shouldRecordProfileSkippedNameGate(
+  user: OnboardingProfileUser | null | undefined,
+  hasOrganizations: boolean,
+  options: { phoneSkipsNameStep: boolean },
+): boolean {
+  return Boolean(
+    user
+    && options.phoneSkipsNameStep
+    && canEditInitialOnboardingName(user, hasOrganizations)
+    && !hasCompletedInitialOnboardingProfile(user.onboarding)
+    && !hasSkippedInitialOnboardingNameGate(user.onboarding),
+  )
+}
+
+export function applyProfileSkippedNameGateOnboarding(onboarding: Json | undefined): Json {
+  const base = onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) ? { ...onboarding } : {}
+  return hasCompletedInitialOnboardingProfile(base) || hasSkippedInitialOnboardingNameGate(base)
+    ? base
+    : { ...base, profile_skipped_name_gate: true }
+}
+
 export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null | undefined): boolean {
   if (hasFastFirstAppOnboardingTreatment(user))
     return true
@@ -39,14 +66,47 @@ export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null
   return Boolean(onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) && onboarding.profile_fast_mode === true)
 }
 
-export function needsInitialOnboardingName(user: OnboardingProfileUser | null | undefined, hasOrganizations = false): boolean {
+export function allowsBlankAccountFirstName(user: OnboardingProfileUser | null | undefined): boolean {
+  return hasSkippedInitialOnboardingNameGate(user?.onboarding) && !user?.first_name?.trim()
+}
+
+export function allowsBlankAccountLastName(user: OnboardingProfileUser | null | undefined): boolean {
+  return (allowsBlankOnboardingLastName(user) || hasSkippedInitialOnboardingNameGate(user?.onboarding)) && !user?.last_name?.trim()
+}
+
+export function hasCompletedInitialOnboardingProfile(onboarding: Json | undefined): boolean {
+  if (!onboarding || typeof onboarding !== 'object' || Array.isArray(onboarding))
+    return false
+  const confirmedAt = onboarding.profile_completed_at
+  return typeof confirmedAt === 'string' && Number.isFinite(Date.parse(confirmedAt))
+}
+
+export function showsInitialNameStep(
+  onboarding: Json | undefined,
+  options?: { isPhone?: boolean },
+): boolean {
+  return !options?.isPhone || hasCompletedInitialOnboardingProfile(onboarding)
+}
+
+export function filterInitialProfileProgressSteps(onboarding: unknown, isPhone: boolean) {
+  const includeName = showsInitialNameStep(onboarding as Json | undefined, { isPhone })
+  return initialProfileOnboardingProgressSteps(onboarding).filter(step => includeName || step.id !== 'name')
+}
+
+export function needsInitialOnboardingName(
+  user: OnboardingProfileUser | null | undefined,
+  hasOrganizations = false,
+  options?: { isPhone?: boolean },
+): boolean {
   if (!user || !canEditInitialOnboardingName(user, hasOrganizations))
     return false
-  const onboarding = user.onboarding && typeof user.onboarding === 'object' && !Array.isArray(user.onboarding) ? user.onboarding : {}
-  const confirmedAt = onboarding.profile_completed_at
+  // Phones land directly on /onboarding/app (mobile path chooser) instead of a
+  // blocking pre-onboarding name screen; desktop and tablet keep the name step.
+  if (options?.isPhone)
+    return false
   const requiresLastName = !allowsBlankOnboardingLastName(user)
   return !user.first_name?.trim() || (requiresLastName && !user.last_name?.trim())
-    || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))
+    || !hasCompletedInitialOnboardingProfile(user.onboarding)
 }
 
 export function readProfileOnboardingHandoff(state: unknown): { attemptId: string, runId: string } | null {

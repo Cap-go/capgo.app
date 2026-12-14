@@ -1618,6 +1618,74 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
+  it('omits the About you step from the header stepper when phones skip /onboarding/name', async () => {
+    mainState.user = {
+      ...mainState.user,
+      onboarding: {},
+    }
+    const container = mountComponent()
+    await flush()
+
+    // Single-step choice screen hides the redundant progress nav.
+    expect(container.querySelector('nav[aria-label="app-onboarding-progress-label"]')).toBeNull()
+
+    // Vibe-coded flow starts at Step 1 (App) with 3 steps instead of a completed About you step.
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+    const vibeSteps = container.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')
+    expect(vibeSteps).toHaveLength(3)
+    expect(vibeSteps[0].textContent).toContain('onboarding-mobile-vibe-step-tab-app')
+    unmountComponent()
+
+    // Users who already completed About you still see the About you step.
+    mainState.user = {
+      ...mainState.user,
+      onboarding: { profile_completed_at: '2026-12-14T12:00:00Z' },
+    }
+    const completedContainer = mountComponent()
+    await flush()
+    const completedSteps = completedContainer.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')
+    expect(completedSteps).toHaveLength(2)
+    expect(completedSteps[0].textContent).toContain('unified-onboarding-step-about-you')
+  })
+
+  it('persists profile_skipped_name_gate before creating an org in vibe_coded flow and blocks org creation on marker write failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    mainState.user = {
+      ...mainState.user,
+      first_name: '',
+      onboarding: {},
+    }
+    mocks.replaceUserOnboardingWithRetry.mockResolvedValueOnce({ status: 'error' })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalledWith('organization', expect.anything())
+    expect(mocks.toastError).toHaveBeenCalled()
+  })
+
   it('passes /login?to=%2Fonboarding%2Fapp magic-link redirect and keeps native share and link copy available even if email fails', async () => {
     mocks.requestConsoleCaptchaFallbackEmail.mockResolvedValueOnce({ error: new Error('rate_limited') })
     const shareMock = vi.fn(async () => {})

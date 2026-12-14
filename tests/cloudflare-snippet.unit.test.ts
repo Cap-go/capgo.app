@@ -1801,3 +1801,227 @@ describe('cloudflare snippet response body buffering', () => {
     expect(batchOnPremFetch).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('cloudflare snippet v9 positive-update offer & rollout caching', () => {
+  let cache: Cache
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function offerFill(overrides: Record<string, unknown> = {}, ofOverrides: Record<string, unknown> = {}) {
+    return fillHeader({
+      v: 9,
+      e: 'updates',
+      n: '2.0.0',
+      k: null,
+      cs: true,
+      ...overrides,
+      of: {
+        ver: '2.0.0',
+        pkg: 'zip',
+        key: null,
+        prod: true,
+        dev: false,
+        device: true,
+        emulator: false,
+        chId: 9,
+        chName: 'production',
+        bps: 10000,
+        ...ofOverrides,
+      },
+    })
+  }
+
+  function offerWorker(bodyPayload: Record<string, unknown> = { version: '2.0.0', url: 'https://cdn.example.com/2.0.0.zip', session_key: '', checksum: 'sum200' }, fill = offerFill(), headers: Record<string, string> = {}) {
+    return vi.fn(async () => new Response(JSON.stringify(bodyPayload), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Capgo-Edge-Fill': fill,
+        ...headers,
+      },
+    }))
+  }
+
+  it('streams and caches v9 positive offer without calling json/text on upstream body, and serves both up-to-date and offer from one edgeKey', async () => {
+    const upstreamPayload = {
+      version: '2.0.0',
+      url: 'https://cdn.example.com/2.0.0.zip',
+      session_key: '',
+      checksum: 'sum200',
+      manifest: [{ file_name: 'index.html', file_hash: 'h1', download_url: 'https://cdn.example.com/files/h1' }],
+    }
+    const upstreamResponse = new Response(JSON.stringify(upstreamPayload), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Encoding': 'identity',
+        'X-Capgo-Edge-Fill': offerFill(),
+      },
+    })
+    const jsonSpy = vi.spyOn(upstreamResponse, 'json')
+    const textSpy = vi.spyOn(upstreamResponse, 'text')
+    const fetchMock = vi.fn(async () => upstreamResponse)
+    installFetch(fetchMock)
+
+    const outdatedReq = updatesBody({ version_name: '1.0.0', is_prod: true, is_emulator: false })
+    const first = await snippet.fetch(buildRequest('/updates', outdatedReq))
+    expect(first.status).toBe(200)
+    expect(first.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+    expect(jsonSpy).not.toHaveBeenCalled()
+    expect(textSpy).not.toHaveBeenCalled()
+    expect(await first.json()).toEqual(upstreamPayload)
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
+
+    // Cache hit serves streamed offer body with offer stat header and without synthetic Content-Encoding.
+    cache.match.mockClear()
+    cache.put.mockClear()
+    const offerHit = await snippet.fetch(buildRequest('/updates', { ...outdatedReq, device_id: OTHER_DEVICE_ID }))
+    expect(offerHit.status).toBe(200)
+    expect(offerHit.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(offerHit.headers.get('Content-Type')).toBe('application/json; charset=utf-8')
+    expect(offerHit.headers.get('Content-Encoding')).toBeNull()
+    expect(await offerHit.json()).toEqual(upstreamPayload)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
+    const offerStat = decodeSnippetEdgeStat(offerHit.headers.get('X-Capgo-Edge-Stat')!)
+    expect(offerStat).toMatchObject({ e: 'updates', n: '2.0.0', k: 'offer', ci: 9, cn: 'production' })
+
+    // Same v9 edgeKey also answers up-to-date requests directly with no_new_version_available.
+    const upToDateHit = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: '2.0.0' })))
+    expect(upToDateHit.status).toBe(200)
+    expect(upToDateHit.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(await upToDateHit.json()).toEqual(NO_NEW_BODY)
+    expect(decodeSnippetEdgeStat(upToDateHit.headers.get('X-Capgo-Edge-Stat')!)).toMatchObject({ e: 'updates', n: '2.0.0' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Self-heals in 1 put if the offer body cache entry was evicted while edgeKey remained warm.
+    const offerCacheKey = [...cache.store.keys()].find(k => k.includes('/__internal__/edge-v4-offer/'))!
+    expect(offerCacheKey).toBeTruthy()
+    cache.store.delete(offerCacheKey)
+
+    const healedUpstream = offerWorker(upstreamPayload)
+    installFetch(healedUpstream)
+    cache.put.mockClear()
+    const afterEvict = await snippet.fetch(buildRequest('/updates', { ...outdatedReq, device_id: OTHER_DEVICE_ID }))
+    expect(afterEvict.status).toBe(200)
+    expect(healedUpstream).toHaveBeenCalledTimes(1)
+    expect(cache.put).toHaveBeenCalledTimes(1)
+    expect(cache.store.has(offerCacheKey)).toBe(true)
+
+    const reHit = await snippet.fetch(buildRequest('/updates', { ...outdatedReq, device_id: OTHER_DEVICE_ID }))
+    expect(reHit.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(healedUpstream).toHaveBeenCalledTimes(1)
+  })
+
+  it('enforces prod/dev, device/emulator, key_id, xd, provider ASN, builtin match, offer bps, and IP-limit gates on v9 offers', async () => {
+    const fetchMock = offerWorker(undefined, offerFill(
+      { v: 9, pa: [...PROVIDER_INFRA_ASNS], k: 'k1', xd: [snippetDeviceHash(APP_ID, '00000000-0000-4000-8000-0000000000AB')] },
+      { key: 'k1', prod: true, dev: false, device: true, emulator: false },
+    ))
+    installFetch(fetchMock)
+
+    // Teach v9 fill from a matching prod physical device.
+    const matching = updatesBody({ version_name: '1.0.0', version_build: '1.0.0', is_prod: true, is_emulator: false, key_id: 'k1' })
+    await snippet.fetch(buildRequest('/updates', matching))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Another matching device hits edge cache.
+    const hit = await snippet.fetch(buildRequest('/updates', { ...matching, device_id: OTHER_DEVICE_ID }))
+    expect(hit.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // All mismatched gates fall through to the worker instead of getting the cached offer:
+    const cases: Array<[string, Record<string, unknown>, { asn?: number, ip?: string }?]> = [
+      ['dev build when dev=false', { ...matching, device_id: OTHER_DEVICE_ID, is_prod: false }],
+      ['emulator when emulator=false', { ...matching, device_id: OTHER_DEVICE_ID, is_emulator: true }],
+      ['key_id mismatch', { ...matching, device_id: OTHER_DEVICE_ID, key_id: 'other-key' }],
+      ['excluded override device', { ...matching, device_id: '00000000-0000-4000-8000-0000000000AB' }],
+      ['builtin matching of.ver', { ...matching, device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0.0' }],
+      ['builtin matching of.ver after fixSemver', { ...matching, device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0' }],
+      ['provider infrastructure ASN', { ...matching, device_id: OTHER_DEVICE_ID }, { asn: 15169 }],
+    ]
+    let expectedCalls = 1
+    for (const [label, payload, reqOpts] of cases) {
+      const res = await snippet.fetch(buildRequest('/updates', payload, {}, reqOpts))
+      expectedCalls++
+      expect(res.headers.get('X-Capgo-Edge'), label).toBeNull()
+      expect(fetchMock, label).toHaveBeenCalledTimes(expectedCalls)
+    }
+
+    // IP limit keeps edge offer away from limited IP.
+    await cache.put(`https://plugin.capgo.app/__internal__/edge-ip-limit-v1/${encodeURIComponent('203.0.113.7')}`, new Response('1', { headers: { 'Cache-Control': 'public, max-age=60' } }))
+    const limited = await snippet.fetch(buildRequest('/updates', { ...matching, device_id: OTHER_DEVICE_ID }))
+    expect(limited.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(expectedCalls + 1)
+
+    // Offer canary share (of.bps) gates offer answers independently of up-to-date bps.
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+    const pickByOfferBucket = (inside: boolean) => {
+      for (let i = 1; ; i++) {
+        const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+        if ((updatesEdgeCacheBucket(APP_ID, id) < 2500) === inside)
+          return id
+      }
+    }
+    const inOffer = pickByOfferBucket(true)
+    const outOffer = pickByOfferBucket(false)
+    const bpsWorker = offerWorker(undefined, offerFill({ bps: 10000 }, { bps: 2500 }))
+    installFetch(bpsWorker)
+    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: inOffer, version_name: '1.0.0' })))
+    expect((await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: inOffer, version_name: '1.0.0' })))).headers.get('X-Capgo-Edge')).toBe('answer')
+    expect((await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: outOffer, version_name: '1.0.0' })))).headers.get('X-Capgo-Edge')).toBeNull()
+    // outOffer still gets up-to-date edge answer because fill.bps is 10000!
+    expect((await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: outOffer, version_name: '2.0.0' })))).headers.get('X-Capgo-Edge')).toBe('answer')
+  })
+
+  it('rejects legacy of.ro/of.ob fills and serves builtin devices only when version_build differs from of.ver', async () => {
+    // 1. Legacy v9 fills carrying of.ro or of.ob must be rejected by parseEdgeFill/isOfferRule.
+    for (const badOf of [
+      { ro: { rid: 'rollout-1', rvid: 201, rver: '2.1.0', pct: 5000, sel: false } },
+      { ob: true },
+    ]) {
+      cache = buildCache()
+      vi.stubGlobal('caches', { default: cache })
+      const legacyWorker = offerWorker(
+        { version: '2.0.0', url: 'https://cdn.example.com/2.0.0.zip', session_key: '', checksum: 'sum200' },
+        offerFill({}, badOf),
+      )
+      installFetch(legacyWorker)
+      await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '1.0.0', version_build: '1.0.0' })))
+      const second = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: '1.0.0', version_build: '1.0.0' })))
+      expect(second.headers.get('X-Capgo-Edge')).toBeNull()
+      expect(legacyWorker).toHaveBeenCalledTimes(2)
+    }
+
+    // 2. Builtin device behind of.ver hits cached v9 offer; matching of.ver falls through to worker.
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+    const uniformWorker = offerWorker()
+    installFetch(uniformWorker)
+    await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '1.0.0', version_build: '1.0.0' })))
+    expect(uniformWorker).toHaveBeenCalledTimes(1)
+
+    const builtinBehind = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '1.0.0' })))
+    expect(builtinBehind.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(await builtinBehind.json()).toMatchObject({ version: '2.0.0' })
+    expect(uniformWorker).toHaveBeenCalledTimes(1)
+
+    const builtinSame = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0.0' })))
+    expect(builtinSame.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(uniformWorker).toHaveBeenCalledTimes(2)
+
+    const builtinFixSemverSame = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0' })))
+    expect(builtinFixSemverSame.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(uniformWorker).toHaveBeenCalledTimes(3)
+  })
+})

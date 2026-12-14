@@ -90,10 +90,16 @@ export interface SnippetEdgeStatRecord {
   e: 'updates' | 'stats' | 'channel_self'
   /** Raw request body. */
   b: string
-  /** /updates answer: the bundle the snippet said is current. */
+  /** /updates answer: the bundle the snippet said is current (or offered when `k === 'offer'`). */
   n?: string
   /** /updates v7 answer: the auto-update strategy block's stats action (else up to date). */
   a?: SnippetBlockedAction
+  /** /updates v9 answer: 'offer' when the snippet served a positive bundle offer. */
+  k?: 'offer'
+  /** /updates v9 offer answer: channel id that served the offer. */
+  ci?: number
+  /** /updates v9 offer answer: channel name that served the offer. */
+  cn?: string
   ip?: string
   colo?: string
   country?: string
@@ -110,7 +116,7 @@ function base64UrlDecode(value: string) {
   return new TextDecoder().decode(bytes)
 }
 
-/** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n?, a? }), written by the snippet. */
+/** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n?, a?, k?, ci?, cn? }), written by the snippet. */
 export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | null {
   try {
     const parsed = JSON.parse(base64UrlDecode(value)) as Partial<SnippetEdgeStatRecord>
@@ -120,11 +126,21 @@ export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | nu
       return null
     if (parsed.a !== undefined && (parsed.e !== 'updates' || !isSnippetBlockedAction(parsed.a)))
       return null
+    if (parsed.k !== undefined && (parsed.k !== 'offer' || parsed.e !== 'updates' || parsed.a !== undefined || parsed.n === 'builtin'))
+      return null
+    const hasCi = parsed.ci !== undefined
+    const hasCn = parsed.cn !== undefined
+    if (hasCi !== hasCn)
+      return null
+    if (hasCi && (parsed.k !== 'offer' || typeof parsed.ci !== 'number' || !Number.isSafeInteger(parsed.ci) || parsed.ci <= 0 || typeof parsed.cn !== 'string' || !parsed.cn || parsed.cn.length > 128))
+      return null
     return {
       e: parsed.e,
       b: parsed.b,
       ...(parsed.e === 'updates' ? { n: parsed.n } : {}),
       ...(parsed.a !== undefined ? { a: parsed.a } : {}),
+      ...(parsed.k === 'offer' ? { k: 'offer' as const } : {}),
+      ...(hasCi ? { ci: parsed.ci, cn: parsed.cn } : {}),
     }
   }
   catch {
@@ -531,6 +547,8 @@ export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord, i
   if (record.e === 'updates') {
     if (record.n === 'builtin')
       return 1 // already_on_builtin writes DEVICE_USAGE only
+    if (record.k === 'offer')
+      return 4 // offer: DEVICE_USAGE + VERSION_USAGE + APP_LOG + DEVICE_INFO
     if (record.a)
       return 3 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO
     return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 3 : 2
@@ -580,7 +598,7 @@ function recordDeviceIdentity(body: Record<string, unknown>): { deviceKey: strin
 function isCoalescableRecord(record: SnippetEdgeStatRecord): boolean {
   if (record.e === 'channel_self')
     return true
-  return record.e === 'updates' && !record.a
+  return record.e === 'updates' && !record.a && record.k !== 'offer'
 }
 
 function isValidCoalescableBody(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
@@ -988,7 +1006,15 @@ export function buildReplayRequest(record: SnippetEdgeStatRecord) {
   if ((request as { cf?: unknown }).cf === undefined)
     Object.defineProperty(request, 'cf', { value: cf, configurable: true })
   const replay: SnippetEdgeReplay = record.e === 'updates'
-    ? { endpoint: 'updates', updates: { versionName: record.n!, ...(isSnippetBlockedAction(record.a) ? { action: record.a } : {}) }, eventTime: record.t }
+    ? {
+        endpoint: 'updates',
+        updates: {
+          versionName: record.n!,
+          ...(isSnippetBlockedAction(record.a) ? { action: record.a } : {}),
+          ...(record.k === 'offer' ? { kind: 'offer' as const, ...(record.ci !== undefined && record.cn ? { channelId: record.ci, channelName: record.cn } : {}) } : {}),
+        },
+        eventTime: record.t,
+      }
     : { endpoint: record.e, eventTime: record.t }
   markSnippetEdgeReplay(request, replay)
   return request
