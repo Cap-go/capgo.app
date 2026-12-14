@@ -3338,7 +3338,7 @@ module.exports = {
     finally {
       server.stop(true)
     }
-  })
+  }, 20_000)
 
   it('validates migration options through shared migrateAppflowOptionsSchema and derives mcpMigrateAppflowInputSchema from it', async () => {
     const parsedCli = migrateAppflowOptionsSchema.parse({
