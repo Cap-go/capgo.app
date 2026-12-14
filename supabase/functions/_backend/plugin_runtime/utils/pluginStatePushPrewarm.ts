@@ -163,7 +163,9 @@ export async function readPrewarmRequestBody(
   return JSON.parse(utf8Decoder.decode(jsonBytes)) as unknown
 }
 
-function isUriEncodable(value: string): boolean {
+export const PUSH_PREWARM_MAX_VERSION_NAME_LENGTH = 256
+
+export function isUriEncodable(value: string): boolean {
   try {
     encodeURIComponent(value)
     return true
@@ -203,7 +205,7 @@ async function parsePushedEntry(
     if (paramKeys.length !== 2 || !Object.hasOwn(entry.params, 'app_id') || !Object.hasOwn(entry.params, 'name'))
       return null
     const name = entry.params.name
-    if (entry.params.app_id !== appId || typeof name !== 'string' || name.length === 0 || name.length > 256)
+    if (entry.params.app_id !== appId || typeof name !== 'string' || name.length === 0 || name.length > PUSH_PREWARM_MAX_VERSION_NAME_LENGTH)
       return null
     if (!isUriEncodable(name))
       return null

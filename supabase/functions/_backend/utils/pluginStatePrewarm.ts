@@ -12,7 +12,7 @@ import type { PluginRegion } from './pluginRegionTargets.ts'
 import { getRuntimeKey } from 'hono/adapter'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../plugin_runtime/utils/pluginStateFormat.ts'
 import { PREWARM_CALL_TIMEOUT_MS, PREWARM_MAX_APPS } from '../plugin_runtime/utils/pluginStatePrewarmLimits.ts'
-import { gzipBytesBounded, MAX_PUSH_PREWARM_BYTES, MAX_PUSH_PREWARM_COMPRESSED_BYTES, PayloadTooLargeError, prewarmBundles } from '../plugin_runtime/utils/pluginStatePushPrewarm.ts'
+import { gzipBytesBounded, isUriEncodable, MAX_PUSH_PREWARM_BYTES, MAX_PUSH_PREWARM_COMPRESSED_BYTES, PayloadTooLargeError, prewarmBundles, PUSH_PREWARM_MAX_VERSION_NAME_LENGTH } from '../plugin_runtime/utils/pluginStatePushPrewarm.ts'
 import { parsePluginStateApp, parsePluginStateManifestStorage, parsePluginStatePointer, parsePluginStateVersion } from '../plugin_runtime/utils/pluginStateValidation.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { getConfiguredPluginRegions, PLUGIN_REGIONS } from './pluginRegionTargets.ts'
@@ -410,6 +410,11 @@ async function assemblePushedAppSerialized(
     }
   }
 
+  for (const bundle of appHeader.bundles) {
+    if (bundle.name.length === 0 || bundle.name.length > PUSH_PREWARM_MAX_VERSION_NAME_LENGTH || !isUriEncodable(bundle.name))
+      throw new Error('push prewarm version name unsupported')
+  }
+
   const entryJsons: string[] = [appHeader.appEntryJson]
   const versionJsons = await Promise.all(appHeader.bundles.map(bundle =>
     pluginStateVersionKey(appId, bundle.name).then(logicalKey => readPushEntry(c, store, pointers, {
@@ -607,10 +612,12 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
 
   const reserveInflightBytes = async (batchBytes: number, deadlineMs: number): Promise<boolean> => {
+    let waited = false
     while (inflight.bytes > 0 && inflight.bytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
       const remaining = deadlineMs - Date.now()
       if (remaining <= 0)
         return false
+      waited = true
       await new Promise<void>((resolve) => {
         const wake = () => {
           clearTimeout(timer)
@@ -625,6 +632,8 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
         inflight.releaseWaiters.push(wake)
       })
     }
+    if (waited && Date.now() >= deadlineMs)
+      return false
     // Check and reserve synchronously with no intervening await so waking multiple
     // waiters on the same release cannot over-admit past PUSH_MAX_INFLIGHT_BYTES.
     inflight.bytes += batchBytes
