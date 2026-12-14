@@ -1,7 +1,130 @@
-import { describe, expect, it } from 'vitest'
-import { onManifestCreateTestUtils } from '../supabase/functions/_backend/triggers/on_manifest_create.ts'
+import type { Context } from 'hono'
+import type { PgClient } from '../supabase/functions/_backend/utils/pg.ts'
+import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { onManifestCreateTestUtils, updateDeltaFileSize, updateDeltaFileSizesBatch } from '../supabase/functions/_backend/triggers/on_manifest_create.ts'
 import { __queueConsumerTestUtils__ } from '../supabase/functions/_backend/triggers/queue_consumer.ts'
-import { s3TestUtils, type StorageSizeDiagnostics } from '../supabase/functions/_backend/utils/s3.ts'
+import * as pgModule from '../supabase/functions/_backend/utils/pg.ts'
+import { s3, s3TestUtils, type StorageSizeDiagnostics } from '../supabase/functions/_backend/utils/s3.ts'
+
+type DeltaFileRow = Database['public']['Tables']['delta_files']['Row']
+
+function makeDeltaRecord(id: number | null, overrides: Partial<DeltaFileRow> = {}): DeltaFileRow {
+  return {
+    app_id: 'com.example.app',
+    created_at: '2026-12-01T00:00:00Z',
+    entry_key: `entry-${id ?? 'null'}`,
+    file_hash: 'a'.repeat(64),
+    file_name: `file-${id ?? 'null'}.js`,
+    file_size: 0,
+    id: id as number,
+    path_key: `path-${id ?? 'null'}`,
+    s3_path: `orgs/org-1/apps/com.example.app/delta/${'a'.repeat(64)}_file-${id ?? 'null'}.js`,
+    ...overrides,
+  } as DeltaFileRow
+}
+
+function makeQueueMeta(msgId: number, readCount = 1) {
+  return {
+    cfId: `cf-${msgId}`,
+    queueMsgId: String(msgId),
+    queueName: 'on_manifest_create',
+    queueReadCount: String(readCount),
+  }
+}
+
+function makeMockContext(options: {
+  attachmentBucket?: { head: ReturnType<typeof vi.fn> } | Record<string, unknown>
+  perMessageBudget?: number
+} = {}): Context {
+  const vars = new Map<string, unknown>([
+    ['requestId', 'req-test'],
+  ])
+  if (options.perMessageBudget !== undefined)
+    vars.set('manifestSizeLookupSubrequestBudgetPerMessage', options.perMessageBudget)
+
+  const env: Record<string, unknown> = {
+    S3_BUCKET: 'capgo',
+    S3_ENDPOINT: 'https://r2.example.invalid',
+  }
+  if (options.attachmentBucket !== undefined)
+    env.ATTACHMENT_BUCKET = options.attachmentBucket
+
+  return {
+    env,
+    get: (key: string) => vars.get(key),
+    set: (key: string, value: unknown) => vars.set(key, value),
+    req: {
+      header: () => undefined,
+    },
+    json: (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+      headers: { 'content-type': 'application/json' },
+      status,
+    }),
+  } as unknown as Context
+}
+
+interface RecordedQuery {
+  sql: string
+  values?: unknown[]
+}
+
+function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_path: string | null }>, options: {
+  failSelect?: Error
+  failUpdate?: Error
+} = {}) {
+  const queries: RecordedQuery[] = []
+  const deletedMsgIds: number[][] = []
+
+  const runQuery = async (sql: string, values?: unknown[]) => {
+    queries.push({ sql, values })
+    if (sql.includes('UPDATE public.delta_files')) {
+      if (options.failUpdate)
+        throw options.failUpdate
+      const ids = (values?.[0] as Array<number | string>) ?? []
+      const sizes = (values?.[1] as number[]) ?? []
+      for (let i = 0; i < ids.length; i++) {
+        const existing = rowsById.get(Number(ids[i]))
+        if (existing && existing.file_size === 0)
+          existing.file_size = sizes[i]!
+      }
+      return { rowCount: ids.length, rows: [] }
+    }
+    if (sql.includes('FROM public.delta_files')) {
+      if (options.failSelect)
+        throw options.failSelect
+      const ids = (values?.[0] as Array<number | string>) ?? []
+      const rows = ids
+        .map(id => rowsById.get(Number(id)))
+        .filter((row): row is { id: number, file_size: number, s3_path: string | null } => Boolean(row))
+        .map(row => ({ row }))
+      return { rows }
+    }
+    if (sql.includes('pgmq.delete')) {
+      const msgIds = (values?.[1] as number[]) ?? []
+      deletedMsgIds.push(msgIds)
+      return { rows: [] }
+    }
+    return { rows: [] }
+  }
+
+  const txClient = {
+    query: vi.fn(runQuery),
+    release: vi.fn(),
+  }
+
+  const db = {
+    query: vi.fn(runQuery),
+    connect: vi.fn(async () => txClient),
+  }
+
+  return {
+    db: db as unknown as PgClient,
+    deletedMsgIds,
+    queries,
+    txClient,
+  }
+}
 
 function missingDiagnostics(): StorageSizeDiagnostics {
   return {
@@ -39,6 +162,10 @@ function transientDiagnostics(): StorageSizeDiagnostics {
 }
 
 describe('on_manifest_create size lookup', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it.concurrent('retries R2 size reads a few times inside one queue attempt', () => {
     expect(onManifestCreateTestUtils.sizeRetryAttempts).toBe(4)
   })
@@ -80,5 +207,304 @@ describe('on_manifest_create size lookup', () => {
     expect(failed.map(row => row.msg_id)).toEqual([2])
     expect(__queueConsumerTestUtils__.isSuccessfulQueueResult(chunk[0]!)).toBe(true)
     expect(__queueConsumerTestUtils__.isSuccessfulQueueResult(chunk[1]!)).toBe(false)
+  })
+
+  it('batches a 100-item chunk into 1 SELECT and 1 UPDATE on the shared DB handle using ATTACHMENT_BUCKET.head()', async () => {
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>()
+    const items = Array.from({ length: 100 }, (_, i) => {
+      const id = i + 1
+      const s3Path = `orgs/org-1/apps/com.example.app/delta/${'b'.repeat(64)}_chunk-${id}.js`
+      rowsById.set(id, { id, file_size: 0, s3_path: s3Path })
+      return {
+        queue: makeQueueMeta(id),
+        record: makeDeltaRecord(id, { s3_path: s3Path }),
+      }
+    })
+
+    const { db, queries } = makeMockDb(rowsById)
+    const getPgClientSpy = vi.spyOn(pgModule, 'getPgClient')
+    const s3Spy = vi.spyOn(s3, 'getSizeDiagnostics')
+
+    const head = vi.fn(async (key: string) => {
+      const match = /chunk-(\d+)\.js$/.exec(key)
+      const id = match ? Number(match[1]) : 1
+      return {
+        size: 1000 + id,
+        uploaded: new Date('2026-12-01T12:00:00Z'),
+      }
+    })
+    const c = makeMockContext({ attachmentBucket: { head } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes).toHaveLength(100)
+    expect(outcomes.every(outcome => outcome.ok && outcome.response.status === 200)).toBe(true)
+    // Shared DB handle: zero extra getPgClient calls, exactly 1 batched SELECT and 1 batched UPDATE.
+    expect(getPgClientSpy).not.toHaveBeenCalled()
+    expect(queries).toHaveLength(2)
+    expect(queries[0]!.sql).toContain('WHERE delta_file.id = ANY($1::bigint[])')
+    expect(queries[0]!.values?.[0]).toHaveLength(100)
+    expect(queries[1]!.sql).toContain('FROM unnest($1::bigint[], $2::bigint[]) AS v(id, file_size)')
+    expect(queries[1]!.sql).toContain('WHERE df.id = v.id AND df.file_size = 0')
+    expect(queries[1]!.values?.[0]).toHaveLength(100)
+    expect(queries[1]!.values?.[1]).toHaveLength(100)
+
+    // Direct R2 binding used, zero external S3 HTTP calls.
+    expect(head).toHaveBeenCalledTimes(100)
+    expect(s3Spy).not.toHaveBeenCalled()
+    for (let id = 1; id <= 100; id++) {
+      expect(rowsById.get(id)?.file_size).toBe(1000 + id)
+    }
+  })
+
+  it('falls back to s3.getSizeDiagnostics when ATTACHMENT_BUCKET is unbound', async () => {
+    const s3Path = `orgs/org-1/apps/com.example.app/delta/${'c'.repeat(64)}_fallback.js`
+    const rowsById = new Map([[7, { id: 7, file_size: 0, s3_path: s3Path }]])
+    const { db, queries } = makeMockDb(rowsById)
+    const s3Spy = vi.spyOn(s3, 'getSizeDiagnostics').mockResolvedValue({
+      bucket: 'capgo',
+      candidateKeys: [s3Path],
+      candidates: [{
+        fileId: s3Path,
+        finalSize: 4096,
+        head: { rawSize: 4096, size: 4096, success: true },
+        usedFallback: false,
+      }],
+      endpoint: 'https://r2.example.invalid',
+      fileId: s3Path,
+      selectedCandidateKey: s3Path,
+      size: 4096,
+    })
+
+    const c = makeMockContext() // no ATTACHMENT_BUCKET binding
+    const response = await updateDeltaFileSize(c, makeDeltaRecord(7, { s3_path: s3Path }), makeQueueMeta(7), db)
+
+    expect(response.status).toBe(200)
+    expect(s3Spy).toHaveBeenCalledTimes(1)
+    expect(s3Spy).toHaveBeenCalledWith(c, s3Path)
+    expect(queries).toHaveLength(2)
+    expect(rowsById.get(7)?.file_size).toBe(4096)
+  })
+
+  it('handles mixed outcomes in one chunk without failing healthy siblings', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/${'d'.repeat(64)}_`
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>([
+      [1, { id: 1, file_size: 512, s3_path: `${prefix}already-sized.js` }], // already sized -> 200 ack, no R2 head, no UPDATE
+      [2, { id: 2, file_size: 0, s3_path: `${prefix}found.js` }], // found in R2 -> 200 ack, UPDATE
+      [3, { id: 3, file_size: 0, s3_path: `${prefix}missing.js` }], // 404 missing -> 200 ack, no UPDATE
+      [4, { id: 4, file_size: 0, s3_path: `${prefix}transient.js` }], // transient R2 error -> 503 retry, no UPDATE
+      // id 5 is gone from DB -> 200 ack, no R2 head, no UPDATE
+      [6, { id: 6, file_size: 0, s3_path: `${prefix}found.js` }], // duplicate s3_path -> reuses lookup, UPDATE
+    ])
+
+    const head = vi.fn(async (key: string) => {
+      if (key.endsWith('found.js'))
+        return { size: 2048, uploaded: new Date('2026-12-01T12:00:00Z') }
+      if (key.endsWith('missing.js'))
+        return null
+      if (key.endsWith('transient.js'))
+        throw Object.assign(new Error('R2 temporary outage'), { status: 503 })
+      return null
+    })
+
+    const { db, queries } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head }, perMessageBudget: 8 })
+
+    const items = [
+      { queue: makeQueueMeta(101), record: makeDeltaRecord(1) }, // already sized
+      { queue: makeQueueMeta(102), record: makeDeltaRecord(2) }, // found in R2
+      { queue: makeQueueMeta(103), record: makeDeltaRecord(3) }, // 404 missing
+      { queue: makeQueueMeta(104), record: makeDeltaRecord(4) }, // transient error
+      { queue: makeQueueMeta(105), record: makeDeltaRecord(5) }, // gone from DB
+      { queue: makeQueueMeta(106), record: makeDeltaRecord(6) }, // shares s3_path with id 2
+      { queue: makeQueueMeta(107), record: makeDeltaRecord(null) }, // invalid missing id -> 400 no_s3_path
+      { queue: makeQueueMeta(108), record: makeDeltaRecord(2) }, // duplicate id 2 in same chunk
+    ]
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    // 1. Already sized -> 200
+    expect(outcomes[0]!.ok).toBe(true)
+    // 2. Found in R2 -> 200
+    expect(outcomes[1]!.ok).toBe(true)
+    // 3. Definitive 404 missing -> 200 (acked without file_size)
+    expect(outcomes[2]!.ok).toBe(true)
+    // 4. Transient R2 error -> 503 manifest_size_not_found (kept for queue retry)
+    expect(outcomes[3]!.ok).toBe(false)
+    const err3 = !outcomes[3]!.ok ? __queueConsumerTestUtils__.httpExceptionToQueueResponse(outcomes[3]!.error) : null
+    expect(err3?.status).toBe(503)
+    expect(await err3?.json()).toMatchObject({ error: 'manifest_size_not_found' })
+    // 5. Gone from DB -> 200
+    expect(outcomes[4]!.ok).toBe(true)
+    // 6. Duplicate s3_path -> 200
+    expect(outcomes[5]!.ok).toBe(true)
+    // 7. Missing id -> 400 no_s3_path (did not poison the chunk's SELECT)
+    expect(outcomes[6]!.ok).toBe(false)
+    const err6 = !outcomes[6]!.ok ? __queueConsumerTestUtils__.httpExceptionToQueueResponse(outcomes[6]!.error) : null
+    expect(err6?.status).toBe(400)
+    expect(await err6?.json()).toMatchObject({ error: 'no_s3_path' })
+    // 8. Duplicate id 2 -> 200
+    expect(outcomes[7]!.ok).toBe(true)
+
+    // Exactly 1 SELECT + 1 UPDATE (only ids 2 and 6, deduplicated).
+    expect(queries).toHaveLength(2)
+    expect(queries[1]!.values).toEqual([[2, 6], [2048, 2048]])
+    expect(rowsById.get(1)?.file_size).toBe(512)
+    expect(rowsById.get(2)?.file_size).toBe(2048)
+    expect(rowsById.get(3)?.file_size).toBe(0)
+    expect(rowsById.get(4)?.file_size).toBe(0)
+    expect(rowsById.get(6)?.file_size).toBe(2048)
+
+    // Deduplicated found.js called once, missing.js called once (no retry on 404), transient.js retried up to budget (4 attempts).
+    const calledKeys = head.mock.calls.map(call => call[0] as string)
+    expect(calledKeys.filter(k => k.endsWith('found.js'))).toHaveLength(1)
+    expect(calledKeys.filter(k => k.endsWith('missing.js'))).toHaveLength(1)
+    expect(calledKeys.filter(k => k.endsWith('transient.js'))).toHaveLength(4)
+  })
+
+  it('processes an on_manifest_create chunk through queue_consumer with 1 SELECT, 1 UPDATE, and per-message checkpoint acks', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/${'e'.repeat(64)}_`
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>([
+      [11, { id: 11, file_size: 0, s3_path: `${prefix}ok.js` }],
+      [12, { id: 12, file_size: 900, s3_path: `${prefix}sized.js` }],
+      [13, { id: 13, file_size: 0, s3_path: `${prefix}missing.js` }],
+      [14, { id: 14, file_size: 0, s3_path: `${prefix}transient.js` }],
+    ])
+    const head = vi.fn(async (key: string) => {
+      if (key.endsWith('ok.js'))
+        return { size: 3072, uploaded: new Date('2026-12-01T12:00:00Z') }
+      if (key.endsWith('missing.js'))
+        return null
+      throw Object.assign(new Error('R2 503'), { status: 503 })
+    })
+
+    const { db, deletedMsgIds, queries } = makeMockDb(rowsById)
+    const getPgClientSpy = vi.spyOn(pgModule, 'getPgClient')
+    // Per-message budget of 2 keeps the transient case to 1 attempt so the test runs instantaneously without fake timers.
+    const c = makeMockContext({ attachmentBucket: { head }, perMessageBudget: 2 })
+
+    const messages = [
+      { msg_id: 1, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'INSERT', table: 'delta_files', record: makeDeltaRecord(11) } } },
+      { msg_id: 2, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'INSERT', table: 'delta_files', record: makeDeltaRecord(12) } } },
+      { msg_id: 3, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'INSERT', table: 'delta_files', record: makeDeltaRecord(13) } } },
+      { msg_id: 4, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'INSERT', table: 'delta_files', record: makeDeltaRecord(14) } } },
+      { msg_id: 5, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'INSERT', table: 'manifest', record: { id: 99 } } } },
+      { msg_id: 6, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'UPDATE', table: 'apps', record: {} } } },
+    ]
+
+    const results = await __queueConsumerTestUtils__.processQueueMessageChunks(c, db, 'on_manifest_create', messages, 100, false)
+
+    expect(getPgClientSpy).not.toHaveBeenCalled()
+    expect(results.map(r => [r.msg_id, r.httpResponse.status])).toEqual([
+      [1, 200],
+      [2, 200],
+      [3, 200],
+      [4, 503],
+      [5, 200],
+      [6, 400],
+    ])
+    expect(results[3]!.errorDetails.errorCode).toBe('manifest_size_not_found')
+    expect(results[5]!.errorDetails.errorCode).toBe('invalid_manifest_queue_payload')
+
+    // Only successful messages (1, 2, 3, 5) are checkpoint-deleted from pgmq; 4 and 6 remain for retry/alerting.
+    expect(deletedMsgIds).toEqual([[1, 2, 3, 5]])
+
+    // Delta table touched by exactly 1 SELECT + 1 UPDATE (only id 11).
+    const deltaQueries = queries.filter(q => q.sql.includes('delta_files'))
+    expect(deltaQueries).toHaveLength(2)
+    expect(rowsById.get(11)?.file_size).toBe(3072)
+  })
+
+  it('keeps already-resolved siblings successful if the batched UPDATE fails', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/${'f'.repeat(64)}_`
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>([
+      [21, { id: 21, file_size: 128, s3_path: `${prefix}already-sized.js` }],
+      [22, { id: 22, file_size: 0, s3_path: `${prefix}needs-update.js` }],
+      [23, { id: 23, file_size: 0, s3_path: `${prefix}missing.js` }],
+    ])
+    const head = vi.fn(async (key: string) => key.endsWith('needs-update.js') ? { size: 777, uploaded: new Date() } : null)
+    const { db } = makeMockDb(rowsById, { failUpdate: new Error('non-transient permission error') })
+    const c = makeMockContext({ attachmentBucket: { head } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, [
+      { queue: makeQueueMeta(21), record: makeDeltaRecord(21) },
+      { queue: makeQueueMeta(22), record: makeDeltaRecord(22) },
+      { queue: makeQueueMeta(23), record: makeDeltaRecord(23) },
+    ], db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes[0]!.ok).toBe(true) // already sized stays 200
+    expect(outcomes[1]!.ok).toBe(false) // pending DB write fails
+    expect(outcomes[2]!.ok).toBe(true) // 404 missing stays 200
+  })
+
+  it('rejects out-of-range bigint string ids without failing valid siblings and locks updates in entry_key order', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/${'d'.repeat(64)}_`
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>([
+      [31, { id: 31, file_size: 0, s3_path: `${prefix}valid.js` }],
+    ])
+    const head = vi.fn(async () => ({ size: 512, uploaded: new Date() }))
+    const { db, queries } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, [
+      { queue: makeQueueMeta(1), record: makeDeltaRecord(31) },
+      { queue: makeQueueMeta(2), record: makeDeltaRecord(null, { id: '9223372036854775808' as unknown as number }) },
+      { queue: makeQueueMeta(3), record: makeDeltaRecord(null, { id: '99999999999999999999999999' as unknown as number }) },
+    ], db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes[0]!.ok).toBe(true)
+    expect(outcomes[1]!.ok).toBe(false)
+    expect(outcomes[2]!.ok).toBe(false)
+    expect(rowsById.get(31)?.file_size).toBe(512)
+
+    const selectQuery = queries.find(q => !q.sql.includes('UPDATE public.delta_files') && q.sql.includes('FROM public.delta_files'))
+    expect(selectQuery?.values).toEqual([[31]])
+
+    const updateQuery = queries.find(q => q.sql.includes('UPDATE public.delta_files'))
+    expect(updateQuery?.sql).toContain('ORDER BY entry_key')
+    expect(updateQuery?.sql).toContain('FOR NO KEY UPDATE')
+  })
+
+  it('bounds concurrent R2 head() calls without holding slots during retry backoff sleeps', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/${'c'.repeat(64)}_`
+    const count = 18
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>()
+    const items = []
+    for (let i = 1; i <= count; i++) {
+      const s3Path = `${prefix}retry-${i}.js`
+      rowsById.set(i, { id: i, file_size: 0, s3_path: s3Path })
+      items.push({ queue: makeQueueMeta(i), record: makeDeltaRecord(i, { s3_path: s3Path }) })
+    }
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const attemptsByKey = new Map<string, number>()
+    const head = vi.fn(async (key: string) => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 2))
+        const attempt = (attemptsByKey.get(key) ?? 0) + 1
+        attemptsByKey.set(key, attempt)
+        if (attempt === 1)
+          throw Object.assign(new Error('transient R2 503'), { status: 503 })
+        return { size: 2048, uploaded: new Date() }
+      }
+      finally {
+        inFlight--
+      }
+    })
+
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head } })
+    const start = performance.now()
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeLookupConcurrency: 6, sizeRetryDelayMs: 40 })
+    const elapsedMs = performance.now() - start
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(maxInFlight).toBeLessThanOrEqual(6)
+    // If the 40ms backoff held one of 6 slots across 18 items, 3 waves would take >= 120ms;
+    // releasing slots during sleep finishes in ~1 backoff (~40-90ms).
+    expect(elapsedMs).toBeLessThan(115)
   })
 })
