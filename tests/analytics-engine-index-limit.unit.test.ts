@@ -1,10 +1,15 @@
 import type { Context } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  analyticsEngineIndexByteLength,
   isAnalyticsEngineIndexValid,
+  isValidAppIdByteLength,
+  MAX_ANALYTICS_ENGINE_INDEX_BYTES,
   MAX_APP_ID_BYTES,
   writeAnalyticsDataPoint,
+  writeAnalyticsDataPointRetryOnce,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { getNotificationIndex } from '../supabase/functions/_backend/utils/nativeNotifications.ts'
 import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
 import { statsRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
 import { trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
@@ -64,8 +69,49 @@ describe('analytics engine index limits', () => {
     expect(writeDataPoint).toHaveBeenCalledOnce()
   })
 
-  it('flags indexes at the byte limit as valid', () => {
-    const index = `com.${'b'.repeat(MAX_APP_ID_BYTES - 5)}`
-    expect(isAnalyticsEngineIndexValid(index)).toBe(true)
+  it('accepts a 96-byte ASCII index and rejects 97 bytes', () => {
+    const atLimit = 'a'.repeat(MAX_ANALYTICS_ENGINE_INDEX_BYTES)
+    const overLimit = 'a'.repeat(MAX_ANALYTICS_ENGINE_INDEX_BYTES + 1)
+    expect(analyticsEngineIndexByteLength(atLimit)).toBe(96)
+    expect(analyticsEngineIndexByteLength(overLimit)).toBe(97)
+    expect(isAnalyticsEngineIndexValid(atLimit)).toBe(true)
+    expect(isAnalyticsEngineIndexValid(overLimit)).toBe(false)
+  })
+
+  it('caps app_id at 93 bytes for notification registry index suffix', () => {
+    const atLimit = 'a'.repeat(MAX_APP_ID_BYTES)
+    const overLimit = 'a'.repeat(MAX_APP_ID_BYTES + 1)
+    expect(isValidAppIdByteLength(atLimit)).toBe(true)
+    expect(isValidAppIdByteLength(overLimit)).toBe(false)
+    expect(isAnalyticsEngineIndexValid(getNotificationIndex(atLimit, '00'))).toBe(true)
+    expect(analyticsEngineIndexByteLength(getNotificationIndex(atLimit, '00'))).toBe(96)
+    expect(isAnalyticsEngineIndexValid(getNotificationIndex(overLimit, '00'))).toBe(false)
+  })
+
+  it('retries DEVICE_USAGE writes once when the first valid-index attempt fails', () => {
+    let calls = 0
+    const writeDataPoint = vi.fn(() => {
+      calls += 1
+      if (calls === 1)
+        throw new TypeError('writeDataPoint(): transient')
+    })
+    expect(writeAnalyticsDataPointRetryOnce({ writeDataPoint }, {
+      blobs: ['device-1'],
+      doubles: [1],
+      indexes: ['com.example.app'],
+    })).toBe(true)
+    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry DEVICE_USAGE writes for oversize indexes', () => {
+    const writeDataPoint = vi.fn(() => {
+      throw new TypeError('writeDataPoint(): Size of indexes[0] exceeds 96 bytes).')
+    })
+    expect(writeAnalyticsDataPointRetryOnce({ writeDataPoint }, {
+      blobs: ['device-1'],
+      doubles: [1],
+      indexes: [oversizeReverseDomainAppId()],
+    })).toBe(false)
+    expect(writeDataPoint).not.toHaveBeenCalled()
   })
 })

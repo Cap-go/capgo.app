@@ -86,3 +86,16 @@ export function writeAnalyticsDataPoint(
     return false
   }
 }
+
+/** One bounded retry when indexes are valid but the first write failed or threw. */
+export function writeAnalyticsDataPointRetryOnce(
+  dataset: AnalyticsEngineDatasetLike,
+  point: AnalyticsEngineDataPoint,
+  context?: { requestId?: string, source?: string },
+): boolean {
+  if (writeAnalyticsDataPoint(dataset, point, context))
+    return true
+  if (!analyticsEngineIndexesValid(point.indexes))
+    return false
+  return writeAnalyticsDataPoint(dataset, point, context)
+}

@@ -1325,9 +1325,10 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   if (env.APP_LOG_EXTERNAL && onPremTotals.size > 0) {
     const points = buildOnPremExternalDataPoints(onPremTotals)
     for (const point of points) {
-      writeAnalyticsDataPoint(env.APP_LOG_EXTERNAL, point, { source: 'APP_LOG_EXTERNAL_snippet_replay' })
+      if (!writeAnalyticsDataPoint(env.APP_LOG_EXTERNAL, point, { source: 'APP_LOG_EXTERNAL_snippet_replay' }))
+        throw new Error('snippet_edge_onprem_aggregate_write_failed')
       onPremPoints += 1
-      onPremEvents += point.doubles[1]
+      onPremEvents += point.doubles?.[1] ?? 0
     }
   }
   if (progressExists)

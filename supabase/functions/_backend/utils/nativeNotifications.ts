@@ -506,7 +506,7 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
   if (!c.env.NOTIFICATION_REGISTRY)
     return
 
-  writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
+  const wrote = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       params.deviceKey,
       params.recipientKey,
@@ -530,6 +530,8 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
     ],
     indexes: [getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY_tombstone' })
+  if (!wrote)
+    throw simpleError('notification_registry_tombstone_failed', 'Notification registry tombstone failed')
 }
 
 export function buildNotificationRegistryLookupQuery(params: {
@@ -777,7 +779,7 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
     deviceKey = await deriveDeviceKey(c, input.appId, input.nativeInstallId)
 
   const index = getNotificationEventIndex(input.appId, campaignId)
-  writeAnalyticsDataPoint(c.env.NOTIFICATION_EVENTS, {
+  const wrote = writeAnalyticsDataPoint(c.env.NOTIFICATION_EVENTS, {
     blobs: [
       input.event,
       campaignId ?? '',
@@ -796,6 +798,8 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
     ],
     indexes: [index],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_EVENTS' })
+  if (!wrote)
+    throw simpleError('notification_event_write_failed', 'Notification event write failed')
 }
 
 export async function enqueueNativeNotification(c: Context<MiddlewareKeyVariables>, message: NativeNotificationQueueMessage) {

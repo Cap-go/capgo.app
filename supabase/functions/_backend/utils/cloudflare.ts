@@ -18,7 +18,7 @@ import {
   needsAnalyticsEngineSearchPostFilter,
   normalizeAnalyticsEngineCursorTime,
 } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
-import { writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
+import { writeAnalyticsDataPoint, writeAnalyticsDataPointRetryOnce } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import {
@@ -189,7 +189,7 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
 
       const platformValue = getUsagePlatformValue(normalizedPlatform)
 
-      const wroteUsage = writeAnalyticsDataPoint(c.env.DEVICE_USAGE, {
+      const wroteUsage = writeAnalyticsDataPointRetryOnce(c.env.DEVICE_USAGE, {
         blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
         doubles: [platformValue],
         indexes: [app_id],

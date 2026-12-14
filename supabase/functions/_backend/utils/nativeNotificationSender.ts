@@ -830,7 +830,7 @@ function tombstoneDevice(env: NotificationEnv, appId: string, device: NativeNoti
   if (!binding?.writeDataPoint)
     return
   const bucket = getNotificationBucket(device.recipient_key)
-  writeAnalyticsDataPoint(binding as AnalyticsEngineDatasetLike, {
+  const wrote = writeAnalyticsDataPoint(binding as AnalyticsEngineDatasetLike, {
     blobs: [
       device.device_key,
       device.recipient_key,
@@ -848,6 +848,8 @@ function tombstoneDevice(env: NotificationEnv, appId: string, device: NativeNoti
     doubles: [0, Math.max(0, Math.trunc(device.badge ?? 0)), Number(device.permission ?? 0), 0],
     indexes: [getNotificationIndex(appId, bucket)],
   }, { source: 'NOTIFICATION_REGISTRY_sender_tombstone' })
+  if (!wrote)
+    throw new Error('notification_registry_tombstone_failed')
 }
 
 async function sendToDevice(env: NotificationEnv, message: NativeNotificationQueueMessage, device: NativeNotificationRegistryRow, notificationId: string, cache: SendCredentialCache): Promise<SendOutcome> {
