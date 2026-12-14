@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { closeClientMock, sendNotifOrgMock, sendNotifToOrgMembersOnceMock } = vi.hoisted(() => ({
+const { closeClientMock, isOrgPlanStillValidMock, sendNotifOrgMock, sendNotifToOrgMembersOnceMock } = vi.hoisted(() => ({
   closeClientMock: vi.fn(),
+  isOrgPlanStillValidMock: vi.fn(),
   sendNotifOrgMock: vi.fn(),
   sendNotifToOrgMembersOnceMock: vi.fn(),
 }))
@@ -10,6 +11,10 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn(error => error),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/notification_plan_check.ts', () => ({
+  isOrgPlanStillValid: isOrgPlanStillValidMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
@@ -73,6 +78,8 @@ describe('plugin notification trigger', () => {
     process.env.API_SECRET = API_SECRET
     closeClientMock.mockResolvedValue(undefined)
     sendNotifOrgMock.mockReset()
+    isOrgPlanStillValidMock.mockReset()
+    isOrgPlanStillValidMock.mockResolvedValue(false)
     sendNotifToOrgMembersOnceMock.mockReset()
   })
 
@@ -94,6 +101,42 @@ describe('plugin notification trigger', () => {
     expect(body).toContain('Plugin notification batch failed')
     expect(sendNotifOrgMock).toHaveBeenCalledTimes(1)
     expect(closeClientMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a queued missing payment notice when the org has paid since it was queued', async () => {
+    isOrgPlanStillValidMock.mockResolvedValue(true)
+
+    const response = await requestPluginNotifications([orgQueueItem()])
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ reason?: string, status: string }> }
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ processed: 1, failed: 0 })
+    expect(body.results).toEqual([{ status: 'settled', reason: 'plan_valid' }])
+    expect(isOrgPlanStillValidMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pgClient: { id: 'pg-client' } }), 'org-1', 'com.test.app')
+    expect(sendNotifOrgMock).not.toHaveBeenCalled()
+  })
+
+  it('still delivers a queued missing payment notice while the plan is not valid', async () => {
+    isOrgPlanStillValidMock.mockResolvedValue(false)
+    sendNotifOrgMock.mockResolvedValue({ sent: true, lastSendAt: '2026-06-07T00:00:00.000Z' })
+
+    const response = await requestPluginNotifications([orgQueueItem()])
+    const body = await response.json() as { results: Array<{ status: string }> }
+
+    expect(response.status).toBe(200)
+    expect(body.results).toEqual([{ status: 'delivered', lastSendAt: '2026-06-07T00:00:00.000Z' }])
+    expect(sendNotifOrgMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not recheck the plan for other org notifications', async () => {
+    isOrgPlanStillValidMock.mockResolvedValue(true)
+    sendNotifOrgMock.mockResolvedValue({ sent: true, lastSendAt: '2026-06-07T00:00:00.000Z' })
+
+    const response = await requestPluginNotifications([{ ...orgQueueItem(), eventName: 'user:plugin_issue' }])
+
+    expect(response.status).toBe(200)
+    expect(isOrgPlanStillValidMock).not.toHaveBeenCalled()
+    expect(sendNotifOrgMock).toHaveBeenCalledTimes(1)
   })
 
   it('accepts queued org notifications that are already throttled by cron', async () => {
