@@ -68,6 +68,8 @@ function classifyUnitTests() {
     const needsModuleIsolation = (
       /\b(?:vi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv)|process\.chdir|globalThis\.)/.test(content)
       || /\bprocess\.env\.[A-Z0-9_]+\s*=|\bdelete\s+process\.env\./.test(content)
+      || content.includes('cloudflare_workers/')
+      || content.includes('collectAnalyticsEngineSqlFixtures')
       || content.includes('vite.config')
     )
     if (

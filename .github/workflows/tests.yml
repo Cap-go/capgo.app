@@ -1011,15 +1011,15 @@ jobs:
             run: bash scripts/setup-bun.sh
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - name: Pre-pull Supabase images
-        background: true
-        continue-on-error: true
-        run: |
-          supabase services --workdir . -o json \
-            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
-            | xargs -P 6 -n 1 docker pull -q
-      - name: Install dependencies
-        run: bun install
+      - parallel:
+          - name: Pre-pull Supabase images
+            continue-on-error: true
+            run: |
+              supabase services --workdir . -o json \
+                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
+                | xargs -P 4 -n 1 docker pull -q
+          - name: Install dependencies
+            run: bun install
       - id: playwright_version
         name: Resolve Playwright version
         run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"

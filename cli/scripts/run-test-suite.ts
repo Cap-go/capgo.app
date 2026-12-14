@@ -34,16 +34,17 @@ const EXPANDABLE_CHAIN_STEPS = new Set([
   'test:onboarding-run-targets',
 ])
 
-// Longest-processing-time-first ordering keeps slow tests from starting late as stragglers.
-const PRIORITY_STEPS = [
+// Heavy subprocess-spawning tests. Spread them apart in the queue instead of running
+// all of them at index 0..3 simultaneously (which starved 5s timeouts on 4-vCPU CI runners).
+const HEAVY_STEPS = new Set([
+  'test:credentials-export',
   'test:notify-app-ready-background',
   'test:mcp-migrate-appflow:run',
   'test:migrate-appflow:run',
   'test:builder-login-gate',
   'test:bundle-validation',
-  'test:credentials-export',
   'test:functional',
-]
+])
 
 interface PoolTask {
   name: string
@@ -65,7 +66,7 @@ function readSuiteTasks(): { setup: PoolTask[], pool: PoolTask[] } {
     throw new Error('Missing `test:suite` script in cli/package.json')
 
   const setup: PoolTask[] = []
-  const pool: PoolTask[] = []
+  const rawPool: PoolTask[] = []
 
   const pushTask = (name: string) => {
     if (SETUP_STEPS.has(name)) {
@@ -79,11 +80,11 @@ function readSuiteTasks(): { setup: PoolTask[], pool: PoolTask[] } {
         const tokens = parts[i].split(/\s+/)
         const [cmd, ...args] = tokens
         const label = args[args.length - 1]?.split('/').pop()?.replace(/\.(?:m?js|ts)$/, '') || `${i + 1}`
-        pool.push({ name: `${name}[${label}]`, command: cmd, args })
+        rawPool.push({ name: `${name}[${label}]`, command: cmd, args })
       }
       return
     }
-    pool.push({ name, command: 'bun', args: ['run', name] })
+    rawPool.push({ name, command: 'bun', args: ['run', name] })
   }
 
   for (const part of suite.split('&&')) {
@@ -95,11 +96,20 @@ function readSuiteTasks(): { setup: PoolTask[], pool: PoolTask[] } {
     pushTask(match[1])
   }
 
-  const priorityIndex = (taskName: string) => {
-    const idx = PRIORITY_STEPS.findIndex(prefix => taskName === prefix || taskName.startsWith(`${prefix}[`))
-    return idx === -1 ? PRIORITY_STEPS.length : idx
+  // Interleave heavy tests with fast tests so at most one heavy subprocess test starts
+  // early while fast tasks keep the other cores busy without saturating CPU.
+  const heavy = rawPool.filter(task => HEAVY_STEPS.has(task.name))
+  const light = rawPool.filter(task => !HEAVY_STEPS.has(task.name))
+  const pool: PoolTask[] = []
+  const stride = Math.max(4, Math.floor(light.length / Math.max(1, heavy.length + 1)))
+  let lightIdx = 0
+  for (const heavyTask of heavy) {
+    pool.push(heavyTask)
+    for (let i = 0; i < stride && lightIdx < light.length; i++)
+      pool.push(light[lightIdx++])
   }
-  pool.sort((a, b) => priorityIndex(a.name) - priorityIndex(b.name))
+  while (lightIdx < light.length)
+    pool.push(light[lightIdx++])
 
   return { setup, pool }
 }

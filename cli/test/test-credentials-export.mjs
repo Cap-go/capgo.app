@@ -86,7 +86,11 @@ function testCli(name, fn) {
 }
 
 async function runCliTestQueue() {
-  const concurrency = Math.max(2, Math.min(8, availableParallelism() * 2))
+  // Inside CI's parallel CLI test pool, keep per-script subprocess fan-out modest
+  // so sibling tests on 4-vCPU runners do not hit 5s test timeouts from CPU starvation.
+  const concurrency = process.env.CI
+    ? 2
+    : Math.max(2, Math.min(8, availableParallelism() * 2))
   let next = 0
   async function worker() {
     while (next < cliTestQueue.length) {
