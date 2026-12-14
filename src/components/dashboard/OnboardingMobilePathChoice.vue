@@ -438,7 +438,7 @@ async function backToChoice() {
 
 function toggleCustomAppId() {
   if (!editingAppId.value)
-    customAppIdInput.value = derivedApp.value?.appId ?? ''
+    customAppIdInput.value = effectiveAppId.value
   editingAppId.value = !editingAppId.value
 }
 
