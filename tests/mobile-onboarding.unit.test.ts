@@ -13,6 +13,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   invokeCapgoApi: vi.fn(),
+  getCapgoApiErrorCode: vi.fn(async () => null as string | null),
   checkPermissions: vi.fn(),
   appLookup: vi.fn(),
   appFilter: vi.fn().mockReturnThis(),
@@ -65,7 +66,7 @@ vi.mock('vue-sonner', () => ({
 
 vi.mock('~/services/capgoApi', () => ({
   invokeCapgoApi: mocks.invokeCapgoApi,
-  getCapgoApiErrorCode: vi.fn(async () => null),
+  getCapgoApiErrorCode: mocks.getCapgoApiErrorCode,
 }))
 
 vi.mock('~/services/console', () => ({
@@ -248,6 +249,7 @@ describe('OnboardingMobilePathChoice component', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.getCapgoApiErrorCode.mockReset().mockResolvedValue(null)
     mainState.user.onboarding = {}
     orgState.organizations = []
     orgState.currentOrganization = null
@@ -261,6 +263,7 @@ describe('OnboardingMobilePathChoice component', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     app?.unmount()
     host?.remove()
     app = null
@@ -430,7 +433,8 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(container.querySelector('output')?.textContent).toContain('code-sync-load-failed')
   })
 
-  it('retries a failed and then stale workspace refresh before creating and indexing the app', async () => {
+  it('retries a failed refresh on user retry and auto-recovers from a stale workspace refresh before creating the app', async () => {
+    vi.useFakeTimers()
     orgState.organizations = [{ gid: 'readonly', name: 'Existing' }]
     mocks.checkPermissions.mockResolvedValue(false)
     mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_repo: 'acme/notes' }
@@ -445,13 +449,18 @@ describe('OnboardingMobilePathChoice component', () => {
       ok: true, usedAppId: 'com.acme.notes', app: { app_id: 'com.acme.notes' },
     })
     const container = mountComponent()
-    await flush()
+    await vi.advanceTimersByTimeAsync(0)
     const form = container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
-    for (let attempt = 0; attempt < 3; attempt++) {
-      expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
-      form.dispatchEvent(new Event('submit', { cancelable: true }))
-      await flush()
-    }
+
+    // Attempt 1 fails immediately on network error without repeating POST on retry.
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+
+    // Attempt 2 receives a stale list, auto-retries after 250ms, and succeeds without a third submit.
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await vi.advanceTimersByTimeAsync(300)
+
     expect(mocks.invokeCapgoApi.mock.calls.filter(([path]) => path === 'organization')).toHaveLength(1)
     expect(mocks.createOnboardingAppWithFallbackIds).toHaveBeenCalledTimes(1)
     expect(orgState.upsertOrganizationApp).toHaveBeenCalledWith(expect.objectContaining({ owner_org: 'new-org', app_id: 'com.acme.notes' }))
@@ -591,7 +600,10 @@ describe('OnboardingMobilePathChoice component', () => {
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
     await flush()
 
-    // Workspace input stays visible because the existing org lacks org.create_app.
+    // Workspace summary stays visible because the existing org lacks org.create_app, and Edit opens the input.
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-summary"]')).not.toBeNull()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-edit-org"]')?.click()
+    await flush()
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-input"]')).not.toBeNull()
 
     const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
@@ -628,7 +640,8 @@ describe('OnboardingMobilePathChoice component', () => {
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
     await flush()
 
-    // Existing org is reused so the workspace input is hidden.
+    // Existing org is reused so neither workspace summary nor input is shown.
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-summary"]')).toBeNull()
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-input"]')).toBeNull()
 
     const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
@@ -650,6 +663,13 @@ describe('OnboardingMobilePathChoice component', () => {
       }),
       expect.anything(),
     )
+    // Plain app name without a GitHub repo skips Step 2 and opens Step 3 directly.
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
+    expect(mainState.user.onboarding.mobile_path_github_skipped).toBe(true)
+    // Tapping the amber pill still opens Step 2 cleanly.
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-connect-github-pill"]')?.click()
+    await flush()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-github"]')).not.toBeNull()
   })
 
   it('keeps a user-edited repository in CodeSyncSettings after a failed save so retry submits the edited repo', async () => {
@@ -848,5 +868,97 @@ describe('OnboardingMobilePathChoice component', () => {
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
     await flush()
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-workspace"]')).not.toBeNull()
+  })
+
+  it('auto-disambiguates a 23505 conflict on the untouched default workspace name', async () => {
+    mocks.getCapgoApiErrorCode.mockResolvedValueOnce('23505')
+    let orgPostCount = 0
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string, body?: { name?: string } }) => {
+      if (path === 'organization' && opts?.method === 'POST') {
+        orgPostCount += 1
+        if (orgPostCount === 1)
+          return { data: null, error: new Error('duplicate') }
+        return { data: { id: 'org-disambiguated' }, error: null }
+      }
+      return { data: { configured: false }, error: null }
+    })
+    mocks.fetchOrganizations.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+      orgState.organizations = [{ gid: 'org-disambiguated', name: 'Unique Workspace' }]
+    })
+    mocks.createOnboardingAppWithFallbackIds.mockResolvedValue({
+      ok: true,
+      usedAppId: 'com.acme.notes',
+      app: { app_id: 'com.acme.notes', name: 'Notes' },
+    })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    const orgPosts = mocks.invokeCapgoApi.mock.calls.filter(([path, opts]) => path === 'organization' && opts?.method === 'POST')
+    expect(orgPosts).toHaveLength(2)
+    expect(orgPosts[1]?.[1]?.body?.name).toMatch(/^.+ [0-9a-f]{4}$/)
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-coded"]')).not.toBeNull()
+  })
+
+  it('shows inline workspace validation errors for short names and custom 23505 conflicts', async () => {
+    mocks.getCapgoApiErrorCode.mockResolvedValue('23505')
+    mocks.invokeCapgoApi.mockResolvedValue({ data: null, error: new Error('duplicate') })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-edit-org"]')?.click()
+    await flush()
+    const orgInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-org-input"]')!
+    orgInput.value = 'Ab'
+    orgInput.dispatchEvent(new Event('input'))
+    await flush()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-error"]')?.textContent).toContain('onboarding-company-name-min-length')
+
+    orgInput.value = 'Taken Workspace'
+    orgInput.dispatchEvent(new Event('input'))
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'My App'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    await flush()
+
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-error"]')?.textContent).toContain('org-with-this-name-exists')
+    expect(mocks.toastError).toHaveBeenCalledWith('org-with-this-name-exists')
+
+    // Editing the workspace name clears the conflict error immediately.
+    orgInput.value = 'Fresh Workspace'
+    orgInput.dispatchEvent(new Event('input'))
+    await flush()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-org-error"]')).toBeNull()
+  })
+
+  it('lets a user switch directly from desktop handoff confirmation to the phone AI setup', async () => {
+    mocks.requestConsoleCaptchaFallbackEmail.mockResolvedValue({ error: null })
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-desktop"]')?.click()
+    await flush()
+    expect(container.querySelector('[data-test="onboarding-mobile-desktop-sent"]')).not.toBeNull()
+
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-desktop-switch-vibe"]')?.click()
+    await flush()
+    expect(container.querySelector('[data-test="onboarding-mobile-vibe-workspace"]')).not.toBeNull()
+    expect(mocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_mobile_path_selected', { path: 'vibe_coded' })
   })
 })

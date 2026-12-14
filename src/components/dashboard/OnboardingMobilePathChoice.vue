@@ -76,8 +76,10 @@ const retryMessage = () => toast.error(t('something-went-wrong-try-again-later')
 const repoOrAppInput = ref(savedState.repository ?? savedState.appName ?? '')
 const customAppIdInput = ref('')
 const editingAppId = ref(false)
+const editingOrgName = ref(false)
 const hasEditedOrgName = ref(false)
 const orgNameInput = ref('')
+const orgNameError = ref<string | null>(null)
 const vibeOrgId = ref<string | null>(hasSavedOrganization ? savedState.orgId : null)
 const vibeAppId = ref<string | null>(null)
 const vibeAppName = ref<string | null>(savedState.appName)
@@ -155,7 +157,13 @@ async function restoreSavedApp(token: number) {
   }
   vibeOrgId.value = orgId
   vibeAppId.value = appId
-  vibeStep.value = 'github'
+  if (savedState.githubSkipped) {
+    hasVisitedMcp.value = true
+    vibeStep.value = 'mcp'
+  }
+  else {
+    vibeStep.value = 'github'
+  }
   return true
 }
 
@@ -245,8 +253,12 @@ const orgName = computed({
   set: (value: string) => {
     hasEditedOrgName.value = true
     orgNameInput.value = value
+    orgNameError.value = null
   },
 })
+const orgNameTooShort = computed(() => !vibeOrgId.value && orgName.value.trim().length > 0 && orgName.value.trim().length < 3)
+const visibleOrgNameError = computed(() => orgNameTooShort.value ? t('onboarding-company-name-min-length') : orgNameError.value)
+const showOrgNameInput = computed(() => !vibeOrgId.value && (editingOrgName.value || Boolean(visibleOrgNameError.value) || orgName.value.trim().length < 3))
 const currentOrgName = computed(() => {
   const existing = selectableOrganizations.value.find(org => org.gid === vibeOrgId.value)
   return existing?.name ?? orgName.value.trim()
@@ -365,7 +377,7 @@ async function choose(path: 'desktop_handoff' | 'vibe_coded' | 'this_phone') {
     screen.value = 'desktop_handoff'
     return
   }
-  vibeStep.value = vibeAppId.value ? 'github' : 'workspace'
+  vibeStep.value = vibeAppId.value ? (savedState.githubSkipped ? 'mcp' : 'github') : 'workspace'
   screen.value = 'vibe_coded'
 }
 
@@ -383,15 +395,44 @@ function toggleCustomAppId() {
   editingAppId.value = !editingAppId.value
 }
 
+function randomOrgSuffix(): string {
+  const bytes = new Uint8Array(2)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function requestCreateOrganization(name: string) {
+  return invokeCapgoApi<{ id: string }>('organization', {
+    method: 'POST',
+    body: {
+      name,
+      email: main.auth?.email ?? '',
+      estimatedMau: 0,
+      startingOut: true,
+      intent: 'builder',
+      developmentEnvironment: 'hosted_builder',
+    },
+  })
+}
+
 // The catalog cannot index an app until its owner is in the organization store.
 // A failed or stale refresh must retry the read without repeating the POST.
 async function loadCreatedOrganization(orgId: string): Promise<string> {
-  await organizationStore.fetchOrganizations({ loadImages: false })
-  if (!selectableOrganizations.value.some(org => org.gid === orgId))
-    throw new Error('Created organization not yet available')
-  organizationStore.setCurrentOrganization(orgId)
-  pendingOrgId.value = null
-  return orgId
+  const maxStaleRetries = 2
+  for (let attempt = 0; attempt <= maxStaleRetries; attempt++) {
+    if (attempt > 0) {
+      await new Promise(resolve => setTimeout(resolve, 250 * attempt))
+      if (unmounted)
+        throw new Error('Created organization load cancelled')
+    }
+    await organizationStore.fetchOrganizations({ loadImages: false })
+    if (selectableOrganizations.value.some(org => org.gid === orgId)) {
+      organizationStore.setCurrentOrganization(orgId)
+      pendingOrgId.value = null
+      return orgId
+    }
+  }
+  throw new Error('Created organization not yet available')
 }
 
 async function ensureOrganizationForMobileVibe(): Promise<string | null> {
@@ -411,25 +452,33 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
   }
   vibeOrgId.value = null
 
+  orgNameError.value = null
   const name = orgName.value.trim()
   if (name.length < 3) {
+    editingOrgName.value = true
+    orgNameError.value = t('onboarding-company-name-min-length')
     toast.error(t('cannot-create-org'))
     return null
   }
-  const { data, error } = await invokeCapgoApi<{ id: string }>('organization', {
-    method: 'POST',
-    body: {
-      name,
-      email: main.auth?.email ?? '',
-      estimatedMau: 0,
-      startingOut: true,
-      intent: 'builder',
-      developmentEnvironment: 'hosted_builder',
-    },
-  })
+  let { data, error } = await requestCreateOrganization(name)
+  if ((error || !data?.id) && !hasEditedOrgName.value && await getCapgoApiErrorCode(error) === '23505') {
+    const disambiguated = `${name.slice(0, 75).trim()} ${randomOrgSuffix()}`
+    const retry = await requestCreateOrganization(disambiguated)
+    if (!retry.error && retry.data?.id) {
+      hasEditedOrgName.value = true
+      orgNameInput.value = disambiguated
+    }
+    data = retry.data
+    error = retry.error
+  }
   if (error || !data?.id) {
     const code = await getCapgoApiErrorCode(error)
-    toast.error(code === '23505' ? t('org-with-this-name-exists') : t('cannot-create-org'))
+    const message = code === '23505' ? t('org-with-this-name-exists') : t('cannot-create-org')
+    if (code === '23505') {
+      editingOrgName.value = true
+      orgNameError.value = message
+    }
+    toast.error(message)
     return null
   }
 
@@ -525,20 +574,28 @@ async function setupWorkspaceAndApp() {
       })
     }
 
+    const hasGithubRepo = Boolean(vibeRepository.value)
     if (!await rememberMobileOnboarding(current => withMobileOnboardingState(current, {
       path: 'vibe_coded',
       orgId: vibeOrgId.value,
       appId: vibeAppId.value,
       appName: vibeAppName.value,
       repository: vibeRepository.value || null,
-      githubSkipped: false,
+      githubSkipped: !hasGithubRepo,
       completedAt: null,
     }))) {
       retryMessage()
       return
     }
+    savedState = readMobileOnboardingState(main.user?.onboarding)
     pendingAppSave.value = false
-    vibeStep.value = 'github'
+    if (hasGithubRepo) {
+      vibeStep.value = 'github'
+    }
+    else {
+      hasVisitedMcp.value = true
+      vibeStep.value = 'mcp'
+    }
   }
   catch {
     retryMessage()
@@ -589,6 +646,7 @@ async function skipGithubForNow() {
     retryMessage()
     return
   }
+  savedState = readMobileOnboardingState(main.user?.onboarding)
   sendOnboardingEvent('onboarding_mobile_vibe_github_skipped', {
     org_id: vibeOrgId.value ?? '',
     app_id: vibeAppId.value ?? '',
@@ -693,6 +751,10 @@ async function openCreatedApp() {
               <Spinner v-if="isSending" inline class="h-4 w-4" aria-hidden="true" />
               {{ t('onboarding-mobile-resend') }}
             </button>
+            <button type="button" class="d-btn min-h-12" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-switch-vibe" @click="choose('vibe_coded')">
+              <IconSparkles class="h-4 w-4 text-primary-500" aria-hidden="true" />
+              {{ t('onboarding-mobile-desktop-switch-vibe') }}
+            </button>
             <button type="button" class="d-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 dark:text-slate-400" @click="screen = 'choice'">
               <IconArrowLeft class="h-4 w-4" aria-hidden="true" />
               {{ t('button-back') }}
@@ -766,17 +828,39 @@ async function openCreatedApp() {
               </div>
             </div>
 
-            <label v-if="!vibeOrgId" class="grid gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+            <div v-if="!vibeOrgId && !showOrgNameInput" class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-slate-950/70 dark:text-slate-300" data-test="onboarding-mobile-vibe-org-summary">
+              <div class="flex items-center justify-between gap-2">
+                <span class="truncate">
+                  {{ t('onboarding-mobile-vibe-org-label') }}:
+                  <strong class="font-semibold text-slate-900 dark:text-white">{{ orgName }}</strong>
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 font-medium text-primary-500 hover:underline dark:text-primary-400"
+                  data-test="onboarding-mobile-vibe-edit-org"
+                  @click="editingOrgName = true"
+                >
+                  {{ t('edit') }}
+                </button>
+              </div>
+            </div>
+
+            <label v-else-if="showOrgNameInput" class="grid gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
               <span>{{ t('onboarding-mobile-vibe-org-label') }}</span>
               <input
                 v-model="orgName"
                 type="text"
                 required
                 minlength="3"
+                :aria-invalid="Boolean(visibleOrgNameError) || undefined"
+                :aria-describedby="visibleOrgNameError ? 'onboarding-mobile-vibe-org-error' : undefined"
                 class="d-input d-input-bordered w-full"
                 data-test="onboarding-mobile-vibe-org-input"
               >
-              <span class="text-xs font-normal text-slate-500 dark:text-slate-400">
+              <p v-if="visibleOrgNameError" id="onboarding-mobile-vibe-org-error" class="text-xs font-normal text-rose-600 dark:text-rose-400" data-test="onboarding-mobile-vibe-org-error">
+                {{ visibleOrgNameError }}
+              </p>
+              <span v-else class="text-xs font-normal text-slate-500 dark:text-slate-400">
                 {{ t('onboarding-mobile-vibe-org-hint') }}
               </span>
             </label>
@@ -817,20 +901,6 @@ async function openCreatedApp() {
             </p>
           </div>
 
-          <div :inert="savingSkip" class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-white/10 dark:bg-slate-950/60">
-            <CodeSyncSettings
-              :app-id="vibeAppId"
-              :initial-repository="vibeRepository"
-              embedded
-              hide-header
-              :submit-label="t('onboarding-mobile-vibe-connect-github')"
-              @busy="codeSyncBusy = $event"
-              @loaded="onCodeSyncLoaded"
-              @saved="onCodeSyncSaved"
-              @removed="onCodeSyncRemoved"
-            />
-          </div>
-
           <div class="flex flex-col gap-2">
             <button
               v-if="codeSyncStatus?.configured"
@@ -846,13 +916,27 @@ async function openCreatedApp() {
             </button>
             <button
               type="button"
-              class="d-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+              :class="codeSyncStatus?.configured ? 'd-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white' : ['d-btn min-h-11 w-full', onboardingSecondaryButtonClass]"
               :disabled="codeSyncBusy || savingSkip"
               data-test="onboarding-mobile-vibe-skip-github"
               @click="skipGithubForNow"
             >
               {{ t('onboarding-mobile-vibe-skip-github') }}
             </button>
+          </div>
+
+          <div :inert="savingSkip" class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-white/10 dark:bg-slate-950/60">
+            <CodeSyncSettings
+              :app-id="vibeAppId"
+              :initial-repository="vibeRepository"
+              embedded
+              hide-header
+              :submit-label="t('onboarding-mobile-vibe-connect-github')"
+              @busy="codeSyncBusy = $event"
+              @loaded="onCodeSyncLoaded"
+              @saved="onCodeSyncSaved"
+              @removed="onCodeSyncRemoved"
+            />
           </div>
         </div>
 
