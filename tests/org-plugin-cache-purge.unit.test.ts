@@ -42,6 +42,16 @@ describe('purgeOrgPluginCaches', () => {
     expect(mocks.enqueue).not.toHaveBeenCalled()
   })
 
+  it('reports failure but still drains when a scope could not be queued', async () => {
+    mocks.listOrgAppIds.mockResolvedValue(['com.example.a'])
+    mocks.enqueue.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    await expect(purgeOrgPluginCaches(c, 'org-1')).resolves.toBe(false)
+
+    expect(mocks.enqueue).toHaveBeenCalledTimes(3)
+    expect(mocks.nudge).toHaveBeenCalledTimes(1)
+  })
+
   it('never throws when a purge step fails', async () => {
     mocks.listOrgAppIds.mockResolvedValue(['com.example.a'])
     mocks.enqueue.mockRejectedValue(new Error('db down'))

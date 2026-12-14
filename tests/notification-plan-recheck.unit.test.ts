@@ -81,6 +81,21 @@ describe('sendNotifOrgWithResult payment recheck', () => {
     expect(await notificationRows()).toBe(0)
   })
 
+  it('leaves an existing claim untouched when the org already has a valid plan', async () => {
+    await database.query(
+      "INSERT INTO public.notifications(owner_org, event, uniq_id, last_send_at, total_send) VALUES ($1, 'org:missing_payment', $2, '2026-01-01 00:00:00+00', 3)",
+      [orgId, appId],
+    )
+    mocks.isOrgPlanStillValid.mockResolvedValue(true)
+
+    const result = await send('org:missing_payment')
+
+    expect(result).toEqual({ sent: false, skipped: 'plan_valid' })
+    expect(mocks.trackBentoEvent).not.toHaveBeenCalled()
+    const row = await database.query<{ count: number }>('SELECT total_send::int AS count FROM public.notifications')
+    expect(row.rows).toEqual([{ count: 3 }])
+  })
+
   it('rechecks the plan with the primary client, not the replica client', async () => {
     mocks.isOrgPlanStillValid.mockResolvedValue(false)
 

@@ -15,10 +15,16 @@ export async function purgeOrgPluginCaches(c: Context, orgId: string) {
     const appIds = await listOrgAppIds(c, orgId)
     if (!appIds?.length)
       return false
+    // enqueueUpdatesEdgeCachePurge reports failure as false instead of throwing: keep draining what was queued.
+    let allQueued = true
     for (const scope of ['app', 'plugin_state', 'plugin_state_snippet'] as const)
-      await enqueueUpdatesEdgeCachePurge(c, appIds, scope)
+      allQueued = await enqueueUpdatesEdgeCachePurge(c, appIds, scope) && allQueued
     if (hasPurgeTarget(c))
       await nudgeUpdatesCachePurgeDrain(c)
+    if (!allQueued) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin cache purge for org was not fully queued', orgId, appCount: appIds.length })
+      return false
+    }
     cloudlog({ requestId: c.get('requestId'), message: 'Plugin caches purged for org after charge', orgId, appCount: appIds.length })
     return true
   }
