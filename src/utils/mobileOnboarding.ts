@@ -158,7 +158,18 @@ const BARE_WEB_TLDS = new Set([
   'ch',
   'jp',
   'au',
+  'cloud',
+  'studio',
+  'tech',
+  'pro',
+  'live',
+  'page',
+  'run',
+  'build',
 ])
+
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+const ALPHA_TLD_RE = /^[a-z]{2,24}$/
 
 const REVERSE_DOMAIN_ROOTS = new Set([
   'com',
@@ -274,8 +285,14 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
       const isAppStyleReverseDomain = (labels[0] === 'app' || labels[0] === 'dev') && tld === 'app'
       if (!hasPathOrQuery && labels.length >= 3 && (REVERSE_DOMAIN_ROOTS.has(labels[0]!) || isAppStyleReverseDomain))
         return null
-      if (!BARE_WEB_TLDS.has(tld))
+      if (hasPathOrQuery) {
+        // Any valid DNS hostname followed by a path, query, or fragment is unambiguously a web URL.
+        if (!labels.every(label => DNS_LABEL_RE.test(label)) || !ALPHA_TLD_RE.test(tld))
+          return null
+      }
+      else if (!BARE_WEB_TLDS.has(tld)) {
         return null
+      }
     }
   }
 
@@ -344,11 +361,16 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
   }
 
   let safeName = trimmed
-  if (/^https?:\/\//i.test(trimmed)) {
-    // Rejected URL (e.g. localhost, IP, credentials, or single-segment GitHub URL):
-    // never leak query parameters, fragments, or embedded credentials into the app name.
+  const hasScheme = /^https?:\/\//i.test(trimmed)
+  const looksLikeRejectedUrl = hasScheme
+    || /^[^\s:@]+:[^\s@]*@[^\s]+/.test(trimmed)
+    || /^(?:localhost(?::\d+)?|\d+(?:\.\d+){3}(?::\d+)?)(?:[/?#]|$)/i.test(trimmed)
+    || (!/\s/.test(trimmed) && /^[^\s/?#]+\.[a-z0-9-]{2,}(?::\d+)?[/?#]/i.test(trimmed))
+  if (looksLikeRejectedUrl) {
+    // Rejected URL-like input (e.g. localhost, IP, embedded credentials, or single-segment GitHub URL):
+    // never leak query parameters, fragments, or credentials into the app name.
     try {
-      const rejectedUrl = new URL(trimmed)
+      const rejectedUrl = new URL(hasScheme ? trimmed : `https://${trimmed}`)
       const pathPart = rejectedUrl.pathname.split('/').filter(Boolean).pop()
       const host = rejectedUrl.hostname.toLowerCase()
       const isIpOrLocal = host === 'localhost' || host.endsWith('.localhost') || /^\d+(?:\.\d+)+$/.test(host)
@@ -357,7 +379,7 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
         : (isIpOrLocal ? 'My App' : deriveNameFromWebHostname(host))
     }
     catch {
-      safeName = trimmed.split(/[?#]/, 1)[0]!.replace(/^https?:\/\/[^@/]*@/i, '') || 'My App'
+      safeName = trimmed.split(/[?#]/, 1)[0]!.replace(/^(?:https?:\/\/)?[^@/]*@/i, '') || 'My App'
     }
   }
 

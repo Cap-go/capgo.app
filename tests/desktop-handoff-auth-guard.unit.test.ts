@@ -87,4 +87,20 @@ describe('desktop handoff auth guard', () => {
     )
     expect(next).toHaveBeenCalledWith({ path: '/login', query: { to: '/onboarding/app' } })
   })
+
+  it('preserves non-auth deep-link hash anchors in ?to= when redirecting to login', async () => {
+    const guard = await getGuard()
+    const next = vi.fn()
+    await guard(
+      {
+        path: '/settings/organization/plans',
+        fullPath: '/settings/organization/plans#credit-pricing',
+        meta: { middleware: 'auth' },
+        query: {},
+      },
+      { path: '/', fullPath: '/', meta: {}, query: {} },
+      next,
+    )
+    expect(next).toHaveBeenCalledWith({ path: '/login', query: { to: '/settings/organization/plans#credit-pricing' } })
+  })
 })

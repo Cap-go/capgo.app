@@ -266,7 +266,7 @@ async function trackHostedMcpToolCalls(c: Context<MiddlewareKeyVariables>, calle
   await Promise.all([
     ...toolCalls.map(({ legacy }) => trackPosthogEvent(c, { ...legacy, nonPersonTags: { ...legacy.nonPersonTags, client } })),
     trackPosthogEventBatch(c, analytics),
-    markHostedMcpConnected(c, caller.userId),
+    markHostedMcpConnected(c, caller.userId, c.get('apikey')?.rbac_id),
   ])
 }
 

@@ -102,6 +102,7 @@ const isPreviewingWebsite = ref(false)
 const promptCopied = ref(false)
 const mcpConnected = ref(false)
 const firstReleaseDetected = ref(false)
+const activationPollingActive = ref(false)
 let refreshingOrganizations = false
 let orgCheckGeneration = 0
 let codeSyncLoadGeneration = 0
@@ -287,6 +288,7 @@ function stopActivationPolling() {
     clearTimeout(activationPollTimer)
     activationPollTimer = undefined
   }
+  activationPollingActive.value = false
 }
 
 function isActivationPollingActive(): boolean {
@@ -295,10 +297,11 @@ function isActivationPollingActive(): boolean {
 
 function scheduleNextActivationPoll() {
   stopActivationPolling()
-  if (!isActivationPollingActive() || firstReleaseDetected.value)
+  if (!isActivationPollingActive() || (mcpConnected.value && firstReleaseDetected.value))
     return
   if (Date.now() - activationPollStartedAt >= MAX_ACTIVATION_POLL_MS)
     return
+  activationPollingActive.value = true
   const delay = nextActivationPollDelayMs(activationPollAttempt)
   activationPollTimer = setTimeout(() => {
     activationPollTimer = undefined
@@ -353,10 +356,11 @@ async function pollMobileActivationStatus() {
     scheduleNextActivationPoll()
     return
   }
-  if (firstReleaseDetected.value) {
+  if (mcpConnected.value && firstReleaseDetected.value) {
     stopActivationPolling()
     return
   }
+  activationPollingActive.value = true
   isPollingActivation = true
   try {
     const queries: Array<Promise<unknown>> = []
@@ -387,7 +391,7 @@ async function pollMobileActivationStatus() {
     }
     await Promise.allSettled(queries)
     activationPollAttempt++
-    if (firstReleaseDetected.value)
+    if (mcpConnected.value && firstReleaseDetected.value)
       stopActivationPolling()
     else
       scheduleNextActivationPoll()
@@ -1421,7 +1425,7 @@ async function openCreatedApp() {
             <ul class="space-y-1.5 pt-1 text-slate-700 dark:text-slate-200" aria-live="polite">
               <li class="flex items-center gap-2" data-test="onboarding-mobile-vibe-status-mcp">
                 <IconCheckCircle v-if="mcpConnected" class="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                <span v-else class="inline-block h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-primary-500" aria-hidden="true" />
+                <span v-else class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-primary-500" :class="{ 'animate-pulse': activationPollingActive }" aria-hidden="true" />
                 <span>{{ mcpConnected ? t('onboarding-mobile-vibe-status-mcp-connected') : t('onboarding-mobile-vibe-status-mcp-waiting') }}</span>
               </li>
               <li class="flex items-center gap-2" data-test="onboarding-mobile-vibe-status-release">

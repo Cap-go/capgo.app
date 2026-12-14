@@ -132,13 +132,15 @@ describe('markHostedMcpConnected', () => {
     trackPosthogEvent.mockResolvedValue(true)
   })
 
-  it('marks hosted MCP connected for mobile vibe_coded and AI setup users and tracks once', async () => {
+  it('marks hosted MCP connected for mobile vibe_coded and AI setup users scoped by rbac_id and tracks once', async () => {
     execute.mockResolvedValueOnce({ rows: [{ agent_first: true, mcp_first: true, intent: null, org_id: 'org-mobile-1' }] })
-    await markHostedMcpConnected(context(undefined), '00000000-0000-4000-8000-000000000002')
+    await markHostedMcpConnected(context(undefined), '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-0000000000bb')
     const query = JSON.stringify(execute.mock.calls[0]![0])
     expect(query).toContain('mobile_path')
     expect(query).toContain('vibe_coded')
     expect(query).toContain('mobile_path_org_id')
+    expect(query).toContain('role_bindings')
+    expect(query).toContain('00000000-0000-4000-8000-0000000000bb')
     expect(closeClient).toHaveBeenCalledTimes(1)
     expect(trackPosthogEvent.mock.calls.map(([, payload]) => payload.event)).toEqual([
       'onboarding_ai_agent_connected',

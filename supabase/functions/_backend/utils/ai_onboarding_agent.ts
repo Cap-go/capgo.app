@@ -59,9 +59,11 @@ async function emitOnboardingConnectionEvents(
 export async function markHostedMcpConnected(
   c: Context<MiddlewareKeyVariables>,
   userId: string | null | undefined,
+  rbacId?: string | null,
 ): Promise<void> {
   if (!userId)
     return
+  const keyRbacId = rbacId ?? null
   let pool: Awaited<ReturnType<typeof getPgClient>> | undefined
   let row: OnboardingConnectionRow | undefined
   try {
@@ -77,6 +79,25 @@ export async function markHostedMcpConnected(
           OR onboarding ->> 'setup_mode' = 'ai'
         )
         AND (
+          coalesce(
+            CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' THEN onboarding ->> 'mobile_path_org_id' END,
+            CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END
+          ) IS NULL
+          OR (
+            ${keyRbacId}::uuid IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM public.role_bindings AS bindings
+              WHERE bindings.principal_type = public.rbac_principal_apikey()
+                AND bindings.principal_id = ${keyRbacId}::uuid
+                AND bindings.org_id::text = coalesce(
+                  CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' THEN onboarding ->> 'mobile_path_org_id' END,
+                  CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END
+                )
+            )
+          )
+        )
+        AND (
           onboarding -> 'ai_agent_connected_at' IS NULL
           OR onboarding -> 'ai_mcp_connected_at' IS NULL
         )
@@ -84,7 +105,10 @@ export async function markHostedMcpConnected(
         coalesce(onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false) AS agent_first,
         coalesce(onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false) AS mcp_first,
         onboarding ->> 'intent' AS intent,
-        coalesce(onboarding ->> 'mobile_path_org_id', onboarding ->> 'ai_setup_org_id') AS org_id
+        coalesce(
+          CASE WHEN onboarding ->> 'mobile_path' = 'vibe_coded' THEN onboarding ->> 'mobile_path_org_id' END,
+          CASE WHEN onboarding ->> 'setup_mode' = 'ai' THEN onboarding ->> 'ai_setup_org_id' END
+        ) AS org_id
     `)
     row = result.rows[0]
   }

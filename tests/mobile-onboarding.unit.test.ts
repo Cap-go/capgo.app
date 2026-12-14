@@ -340,6 +340,16 @@ describe('mobileOnboarding helpers', () => {
       hostname: 'my-app.lovable.app',
       appName: 'My App',
     })
+    expect(parseWebAppUrl('my-app.cloud/preview')).toEqual({
+      url: 'https://my-app.cloud/preview',
+      hostname: 'my-app.cloud',
+      appName: 'My App',
+    })
+    expect(parseWebAppUrl('mysite.lol/preview?token=secret')).toEqual({
+      url: 'https://mysite.lol/preview',
+      hostname: 'mysite.lol',
+      appName: 'Mysite',
+    })
     expect(parseWebAppUrl('app.acme.com')).toEqual({
       url: 'https://app.acme.com',
       hostname: 'app.acme.com',
@@ -389,6 +399,18 @@ describe('mobileOnboarding helpers', () => {
     expect(deriveAppFromGithubOrName('http://localhost:3000/demo?token=secret#frag', 'Acme')).toEqual({
       appName: 'Demo',
       appId: 'com.acme.demo',
+      repository: null,
+      websiteUrl: null,
+    })
+    expect(deriveAppFromGithubOrName('localhost:3000/?token=abc', 'Acme')).toEqual({
+      appName: 'My App',
+      appId: 'com.acme.myapp',
+      repository: null,
+      websiteUrl: null,
+    })
+    expect(deriveAppFromGithubOrName('user:hunter2@myapp.com', 'Acme')).toEqual({
+      appName: 'Myapp',
+      appId: 'com.acme.myapp',
       repository: null,
       websiteUrl: null,
     })

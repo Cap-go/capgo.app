@@ -469,7 +469,10 @@ async function guard(
   }
   else if (from.path !== 'login' && !hasAuth) {
     main.auth = undefined
-    const loginReturnPath = to.fullPath.split('#', 1)[0] || to.path
+    const hashIndex = to.fullPath.indexOf('#')
+    const rawHash = hashIndex >= 0 ? to.fullPath.slice(hashIndex + 1) : ''
+    const hasAuthHashToken = /(?:^|&)(?:access_token|refresh_token|provider_token|provider_refresh_token|error_description)=/.test(rawHash)
+    const loginReturnPath = hasAuthHashToken ? (to.fullPath.slice(0, hashIndex) || to.path) : to.fullPath
     next({
       path: '/login',
       query: {
