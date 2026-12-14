@@ -116,8 +116,6 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: capgo-setup:test
-          cache-from: type=gha,scope=selfhost-capgo-setup-amd64
-          cache-to: type=gha,mode=max,scope=selfhost-capgo-setup-amd64
       # Empty database, setup-db, GoTrue on auth_cf, the other migrations, then both phases again.
       - name: Run both setup phases around GoTrue, then again (must apply nothing)
         run: selfhost/capgo-setup/test/two-phase.sh capgo-setup:test
@@ -154,8 +152,6 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: capgo-workers:test
-          cache-from: type=gha,scope=selfhost-capgo-workers-amd64
-          cache-to: type=gha,mode=max,scope=selfhost-capgo-workers-amd64
       - name: Smoke test
         run: selfhost/capgo-workers/test/smoke.sh capgo-workers:test
 
@@ -189,8 +185,6 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: capgo-proxy:test
-          cache-from: type=gha,scope=selfhost-capgo-proxy-amd64
-          cache-to: type=gha,mode=min,scope=selfhost-capgo-proxy-amd64
       - name: Start the stub Workers and the proxy
         run: |
           docker network create proxy-test
@@ -247,5 +241,3 @@ jobs:
           context: .
           file: selfhost/${{ matrix.image }}/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          cache-from: type=gha,scope=selfhost-${{ matrix.image }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=${{ matrix.image == 'capgo-proxy' && 'min' || 'max' }},scope=selfhost-${{ matrix.image }}-${{ matrix.arch }}

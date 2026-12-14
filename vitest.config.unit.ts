@@ -66,8 +66,9 @@ function classifyUnitTests() {
     const content = readFileSync(path.join(testsDir, name), 'utf8')
     const rel = `tests/${name}`
     const needsModuleIsolation = (
-      /\b(?:vi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv)|process\.chdir|globalThis\.)/.test(content)
-      || /\bprocess\.env\.[A-Z0-9_]+\s*=|\bdelete\s+process\.env\./.test(content)
+      /\b(?:vi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv|useFakeTimers)|process\.chdir|globalThis\.)/.test(content)
+      || /\bObject\.defineProperty\(\s*(?:globalThis|window)\b/.test(content)
+      || /\bprocess\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|\bdelete\s+process\.env(?:\.|\[)/.test(content)
       || content.includes('cloudflare_workers/')
       || content.includes('collectAnalyticsEngineSqlFixtures')
       || content.includes('vite.config')

@@ -19,6 +19,33 @@ const cliDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const cliEntry = join(cliDir, 'dist/index.js')
 const tempRoots = []
 
+function resolveCliConcurrency() {
+  if (!process.env.CI)
+    return Math.max(2, Math.min(8, availableParallelism() * 2))
+  return process.env.CAPGO_TEST_SUITE_RUNNER === '1' ? 1 : 2
+}
+
+// Cap total concurrent CLI child processes across both the test queue and in-test
+// Promise.all batches so CI suite runs never oversubscribe 4-vCPU runners.
+const CLI_CONCURRENCY = resolveCliConcurrency()
+let activeCliProcesses = 0
+const pendingCliWaiters = []
+
+async function withCliSlot(fn) {
+  while (activeCliProcesses >= CLI_CONCURRENCY)
+    await new Promise(resolve => pendingCliWaiters.push(resolve))
+  activeCliProcesses++
+  try {
+    return await fn()
+  }
+  finally {
+    activeCliProcesses--
+    const next = pendingCliWaiters.shift()
+    if (next)
+      next()
+  }
+}
+
 function runCli(args, fixture = {}) {
   const root = mkdtempSync(join(tmpdir(), 'capgo-credentials-export-'))
   const home = join(root, 'home')
@@ -57,7 +84,7 @@ function runCli(args, fixture = {}) {
     }
   }
 
-  return new Promise((resolveResult) => {
+  return withCliSlot(() => new Promise((resolveResult) => {
     execFile(process.execPath, [cliEntry, ...(fixture.prefixArgs ?? []), 'build', 'credentials', 'export', ...args], {
       cwd,
       encoding: 'utf8',
@@ -72,12 +99,12 @@ function runCli(args, fixture = {}) {
         CAPGO_DISABLE_TELEMETRY: '1',
       },
     }, (error, stdout, stderr) => {
-      const status = error
-        ? (typeof error.code === 'number' ? error.code : 1)
-        : 0
+      let status = 0
+      if (error)
+        status = typeof error.code === 'number' ? error.code : null
       resolveResult({ status, stdout, stderr, error, cwd, home })
     })
-  })
+  }))
 }
 
 const cliTestQueue = []
@@ -86,12 +113,6 @@ function testCli(name, fn) {
 }
 
 async function runCliTestQueue() {
-  // When invoked inside CI's parallel CLI suite runner, all runner cores are already
-  // saturated by sibling steps; stay serial to avoid oversubscribing 4-vCPU runners.
-  // Standalone invocations (local or targeted CI) fan out across available cores.
-  let concurrency = Math.max(2, Math.min(8, availableParallelism() * 2))
-  if (process.env.CI)
-    concurrency = process.env.CAPGO_TEST_SUITE_RUNNER === '1' ? 1 : 2
   let next = 0
   async function worker() {
     while (next < cliTestQueue.length) {
@@ -99,7 +120,7 @@ async function runCliTestQueue() {
       await test(item.name, item.fn)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, cliTestQueue.length) }, worker))
+  await Promise.all(Array.from({ length: Math.min(CLI_CONCURRENCY, cliTestQueue.length) }, worker))
 }
 
 let testsPassed = 0

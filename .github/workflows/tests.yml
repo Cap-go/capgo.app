@@ -104,6 +104,7 @@ jobs:
       run_cli_integration: ${{ steps.set.outputs.cli_integration }}
       run_notifications: ${{ steps.set.outputs.notifications }}
       release_fingerprint: ${{ steps.fingerprint.outputs.value }}
+      release_base_fingerprint: ${{ steps.fingerprint.outputs.base }}
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -120,7 +121,13 @@ jobs:
       - name: Fingerprint tested source for release reuse
         id: fingerprint
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: echo "value=$(node scripts/release-test-fingerprint.ts)" >> "$GITHUB_OUTPUT"
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          echo "value=$(node scripts/release-test-fingerprint.ts)" >> "$GITHUB_OUTPUT"
+          if [ "$PR_BASE_REF" = "main" ] && git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo "base=$(node scripts/release-test-fingerprint.ts HEAD^1)" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Detect changed paths
         if: github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == ''
@@ -173,14 +180,13 @@ jobs:
               - 'scripts/serve-backend-playwright.ts'
               - 'scripts/serve-stripe-emulator.ts'
               - 'scripts/visual-diff*.ts'
+              - 'shared/**'
+              - 'supabase/functions/shared/**'
             console_api:
-              - 'supabase/functions/_backend/private/console*'
-              - 'supabase/functions/_backend/private/stripe*'
-              - 'supabase/functions/_backend/private/apikey*'
-              - 'supabase/functions/_backend/private/organization*'
-              - 'supabase/functions/_backend/private/sso/**'
-              - 'supabase/functions/_backend/public/auth/**'
-              - 'cloudflare_workers/api/index.ts'
+              - 'supabase/functions/_backend/private/**'
+              - 'supabase/functions/_backend/public/**'
+              - 'supabase/functions/_backend/utils/**'
+              - 'cloudflare_workers/api/**'
               - 'cloudflare_workers/console/**'
             db:
               - 'supabase/migrations/**'
@@ -231,6 +237,7 @@ jobs:
               - 'supabase/functions/deno.json'
               - 'supabase/functions/deno.lock'
               - 'supabase/functions/shared/**'
+              - 'supabase/functions/_backend/**'
               - 'scripts/supabase-cloud-functions.ts'
             cli_integration_tests:
               - 'tests/cli*.test.ts'
@@ -485,7 +492,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/capgo-pglite-snapshots
-          key: pglite-migrations-v1-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml') }}
+          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
+          restore-keys: |
+            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-
       - name: Run unit tests
         # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
         # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
@@ -1475,6 +1484,7 @@ jobs:
         env:
           RUN_CAPGO: ${{ needs.changes.outputs.run_capgo }}
           RUN_CAPGO_FULL: ${{ needs.changes.outputs.run_capgo_full }}
+          RELEASE_BASE_FINGERPRINT: ${{ needs.changes.outputs.release_base_fingerprint }}
           RUN_UNIT: ${{ needs.changes.outputs.run_unit }}
           RUN_DB: ${{ needs.changes.outputs.run_db }}
           RUN_BACKEND: ${{ needs.changes.outputs.run_backend }}
@@ -1520,11 +1530,12 @@ jobs:
             touch release-tests/capgo
           fi
 
-          # Path-filtered PR runs prove every Capgo suite affected by this commit; bump_version.yml
-          # reuses this artifact only when no earlier unreleased Capgo commit sits ahead of the tag.
+          # Path-filtered PR runs against main prove every Capgo suite affected by this diff;
+          # encode both base and head fingerprints so a stacked PR cannot satisfy main's gate.
           capgo_pr_ok=false
           if [ "$RUN_CAPGO" = "true" ] \
             && [ "$capgo_ok" != "true" ] \
+            && [ -n "$RELEASE_BASE_FINGERPRINT" ] \
             && [ "$RES_DEAD_CODE" = "success" ] \
             && [ "$RES_LINT_TYPECHECK" = "success" ] \
             && scope_ok "$RUN_UNIT" "$RES_UNIT" \
@@ -1575,7 +1586,7 @@ jobs:
         if: steps.scopes.outputs.capgo_pr == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: release-tests-capgo-pr-${{ needs.changes.outputs.release_fingerprint }}
+          name: release-tests-capgo-pr-${{ needs.changes.outputs.release_base_fingerprint }}-${{ needs.changes.outputs.release_fingerprint }}
           path: release-tests/capgo-pr
           retention-days: 7
           overwrite: true

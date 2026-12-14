@@ -99,6 +99,10 @@ jobs:
           set -euo pipefail
 
           fingerprint="$(bun scripts/release-test-fingerprint.ts "$GITHUB_SHA")"
+          base_fingerprint=""
+          if git rev-parse --verify --quiet "$GITHUB_SHA^1" >/dev/null; then
+            base_fingerprint="$(bun scripts/release-test-fingerprint.ts "$GITHUB_SHA^1")"
+          fi
           repository_id="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.id')"
           echo "Release test fingerprint: $fingerprint"
 
@@ -118,9 +122,9 @@ jobs:
             return 1
           }
 
-          # A path-filtered PR run proves every suite affected by its commit. That is
-          # sufficient for release reuse only when no earlier unreleased source commit sits
-          # between the last capgo release tag and HEAD.
+          # A path-filtered PR run proves every suite affected by its diff against base_fingerprint.
+          # That is sufficient for release reuse only when no earlier unreleased source commit sits
+          # between the last capgo release tag and HEAD and both base and head trees match.
           single_unreleased_capgo_commit() {
             [ -n "$CAPGO_BASE" ] || return 1
             local count=0
@@ -144,7 +148,7 @@ jobs:
             if artifact_passed "release-tests-$scope-$fingerprint" "$scope"; then
               return 0
             fi
-            if [ "$scope" = "capgo" ] && single_unreleased_capgo_commit && artifact_passed "release-tests-capgo-pr-$fingerprint" "capgo (PR path-filtered)"; then
+            if [ "$scope" = "capgo" ] && [ -n "$base_fingerprint" ] && single_unreleased_capgo_commit && artifact_passed "release-tests-capgo-pr-$base_fingerprint-$fingerprint" "capgo (PR path-filtered)"; then
               return 0
             fi
             return 1

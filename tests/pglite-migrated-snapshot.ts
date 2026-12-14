@@ -2,8 +2,9 @@ import type { createPgliteEngine, MigrationFile } from 'tinbase'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { PGlite } from '@electric-sql/pglite'
 import { citext } from '@electric-sql/pglite/contrib/citext'
@@ -25,6 +26,28 @@ type PgliteDbEngine = Awaited<ReturnType<typeof createPgliteEngine>>
 const SHARED_BASE_CUTOFF = '20261130151526'
 const SNAPSHOT_DIR = join(process.env.CAPGO_PGLITE_CACHE_DIR || join(tmpdir(), 'capgo-pglite-snapshots'))
 const PGLITE_EXTENSIONS = { uuid_ossp, pgcrypto, citext, pg_trgm, ltree, hstore, fuzzystrmatch }
+const LOCK_WAIT_MS = 180_000
+const STALE_LOCK_MS = 60_000
+
+const require = createRequire(import.meta.url)
+
+function readInstalledPackageVersion(pkgName: string): string {
+  let dir = dirname(require.resolve(pkgName))
+  while (true) {
+    const candidate = join(dir, 'package.json')
+    if (existsSync(candidate)) {
+      const pkg = JSON.parse(readFileSync(candidate, 'utf8')) as { name?: string, version?: string }
+      if (pkg.name === pkgName && pkg.version)
+        return pkg.version
+    }
+    const parent = dirname(dir)
+    if (parent === dir)
+      throw new Error(`Unable to locate installed package.json for ${pkgName}`)
+    dir = parent
+  }
+}
+
+const SNAPSHOT_ENGINE_SIGNATURE = `pglite-snapshot-v2|tinbase@${readInstalledPackageVersion('tinbase')}|pglite@${readInstalledPackageVersion('@electric-sql/pglite')}\n`
 
 function wrapPglite(pg: PGlite): PgliteDbEngine {
   return {
@@ -61,7 +84,7 @@ function attachRestoredDatabase(pg: PGlite): Database {
 
 function hashMigrations(migrations: readonly MigrationFile[]): string {
   const hash = createHash('sha256')
-  hash.update('pglite-snapshot-v1\n')
+  hash.update(SNAPSHOT_ENGINE_SIGNATURE)
   for (const migration of migrations) {
     hash.update(migration.name)
     hash.update('\0')
@@ -81,26 +104,33 @@ async function openPgliteFromTar(tarPath: string): Promise<PGlite> {
   return pg
 }
 
-async function ensureSnapshot(migrations: readonly MigrationFile[], baseSnapshotPath?: string, baseMigrationsCount = 0): Promise<string> {
+async function ensureSnapshot(
+  migrations: readonly MigrationFile[],
+  baseSnapshotPath?: string,
+  baseMigrationsCount = 0,
+  forceRebuild = false,
+): Promise<string> {
   mkdirSync(SNAPSHOT_DIR, { recursive: true })
   const key = hashMigrations(migrations)
   const snapshotPath = join(SNAPSHOT_DIR, `migrations-${key}.tar`)
-  if (existsSync(snapshotPath))
+  if (!forceRebuild && existsSync(snapshotPath))
     return snapshotPath
 
   const lockPath = `${snapshotPath}.lock`
-  const deadline = Date.now() + 180_000
+  const deadline = Date.now() + LOCK_WAIT_MS
   let ownsLock = false
 
-  while (!existsSync(snapshotPath) && Date.now() < deadline) {
+  while ((forceRebuild || !existsSync(snapshotPath)) && Date.now() < deadline) {
     try {
       writeFileSync(lockPath, `${process.pid}\n`, { flag: 'wx' })
       ownsLock = true
       break
     }
-    catch {
+    catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST')
+        throw error
       try {
-        if (Date.now() - statSync(lockPath).mtimeMs > 180_000)
+        if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS)
           unlinkSync(lockPath)
       }
       catch {
@@ -110,7 +140,7 @@ async function ensureSnapshot(migrations: readonly MigrationFile[], baseSnapshot
     }
   }
 
-  if (existsSync(snapshotPath)) {
+  if (!forceRebuild && existsSync(snapshotPath)) {
     if (ownsLock)
       rmSync(lockPath, { force: true })
     return snapshotPath
@@ -121,15 +151,28 @@ async function ensureSnapshot(migrations: readonly MigrationFile[], baseSnapshot
 
   const tmpPath = `${snapshotPath}.${process.pid}.${Date.now()}.tmp`
   try {
-    const pg = baseSnapshotPath
-      ? await openPgliteFromTar(baseSnapshotPath)
-      : new PGlite({ extensions: PGLITE_EXTENSIONS })
-    await pg.waitReady
+    let pg: PGlite
+    let restoredFromBase = false
+    if (baseSnapshotPath) {
+      try {
+        pg = await openPgliteFromTar(baseSnapshotPath)
+        restoredFromBase = true
+      }
+      catch {
+        rmSync(baseSnapshotPath, { force: true })
+        pg = new PGlite({ extensions: PGLITE_EXTENSIONS })
+        await pg.waitReady
+      }
+    }
+    else {
+      pg = new PGlite({ extensions: PGLITE_EXTENSIONS })
+      await pg.waitReady
+    }
     try {
-      const database = baseSnapshotPath
+      const database = restoredFromBase
         ? attachRestoredDatabase(pg)
         : await Database.create(wrapPglite(pg))
-      const delta = migrations.slice(baseMigrationsCount)
+      const delta = restoredFromBase ? migrations.slice(baseMigrationsCount) : migrations
       if (delta.length > 0)
         await database.runMigrations([...delta])
       const tar = await pg.dumpDataDir('none')
@@ -145,6 +188,22 @@ async function ensureSnapshot(migrations: readonly MigrationFile[], baseSnapshot
     rmSync(tmpPath, { force: true })
     rmSync(lockPath, { force: true })
   }
+}
+
+async function resolveSnapshotPath(
+  allMigrations: readonly MigrationFile[],
+  selected: readonly MigrationFile[],
+  forceRebuild = false,
+): Promise<string> {
+  const baseIdx = allMigrations.findIndex(migration => migration.name.startsWith(SHARED_BASE_CUTOFF))
+  if (baseIdx > 0 && selected.length >= baseIdx && selected[baseIdx - 1]?.name === allMigrations[baseIdx - 1]?.name) {
+    const baseMigrations = allMigrations.slice(0, baseIdx)
+    const basePath = await ensureSnapshot(baseMigrations, undefined, 0, forceRebuild && selected.length === baseIdx)
+    return selected.length === baseIdx
+      ? basePath
+      : ensureSnapshot(selected, basePath, baseIdx, forceRebuild)
+  }
+  return ensureSnapshot(selected, undefined, 0, forceRebuild)
 }
 
 interface MigratedPgliteOptions {
@@ -172,20 +231,16 @@ export async function createMigratedPgliteDatabase(options: MigratedPgliteOption
     selected = project.migrations.filter(migration => migration.name < targetMigration!.name)
   }
 
-  const baseIdx = project.migrations.findIndex(migration => migration.name.startsWith(SHARED_BASE_CUTOFF))
-  let snapshotPath: string
-  if (baseIdx > 0 && selected.length >= baseIdx && selected[baseIdx - 1]?.name === project.migrations[baseIdx - 1]?.name) {
-    const baseMigrations = project.migrations.slice(0, baseIdx)
-    const basePath = await ensureSnapshot(baseMigrations)
-    snapshotPath = selected.length === baseIdx
-      ? basePath
-      : await ensureSnapshot(selected, basePath, baseIdx)
+  let snapshotPath = await resolveSnapshotPath(project.migrations, selected)
+  let pg: PGlite
+  try {
+    pg = await openPgliteFromTar(snapshotPath)
   }
-  else {
-    snapshotPath = await ensureSnapshot(selected)
+  catch {
+    rmSync(snapshotPath, { force: true })
+    snapshotPath = await resolveSnapshotPath(project.migrations, selected, true)
+    pg = await openPgliteFromTar(snapshotPath)
   }
-
-  const pg = await openPgliteFromTar(snapshotPath)
   await pg.exec('set search_path to "$user", public, extensions')
   const database = attachRestoredDatabase(pg)
   return { database, migrations: project.migrations, targetMigration }
