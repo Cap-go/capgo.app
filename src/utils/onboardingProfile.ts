@@ -88,6 +88,12 @@ export function filterInitialProfileProgressSteps(onboarding: unknown, isPhone: 
   return initialProfileOnboardingProgressSteps(onboarding).filter(step => includeName || step.id !== 'name')
 }
 
+export function filterInitialProfileAnalyticsSteps(onboarding: unknown, isPhone: boolean, showWelcome = false) {
+  const includeName = showsInitialNameStep(onboarding as Json | undefined, { isPhone })
+  const steps = initialProfileOnboardingSteps(onboarding, showWelcome)
+  return includeName ? steps : steps.filter(step => step !== 'name')
+}
+
 export function needsInitialOnboardingName(
   user: OnboardingProfileUser | null | undefined,
   hasOrganizations = false,
