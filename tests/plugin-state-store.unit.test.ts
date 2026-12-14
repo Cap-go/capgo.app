@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CacheHelper, canonicalCacheHostname } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
-import { resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { MEMORY_ESTIMATED_HEAP_MULTIPLIER, MEMORY_MAX_BYTES, MEMORY_MAX_DOCUMENT_BYTES, PLUGIN_STATE_CACHE, resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { PluginStateMiss } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
 import { buildPointerCacheRequest, LATE_READ_TIMEOUT_MS, POINTER_CACHE_PATH, R2_POINTER_TIMEOUT_MS, readPublishedPluginState, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
@@ -1348,5 +1348,261 @@ describe('pointer Cache API layer and hostname canonicalization', () => {
       expect(await (await app.request(`https://${host}/`, undefined, bindings)).json()).toEqual({ builtAt: 9 })
     expect(getPointer).not.toHaveBeenCalled()
     expect(getValue).not.toHaveBeenCalled()
+  })
+})
+
+describe('isolate memory cache sizing and serialization', () => {
+  const APP_ID = 'com.example.manifest-memory'
+  const ORG_ID = '00000000-0000-4000-8000-000000000001'
+
+  function appDocFixture(appId = APP_ID) {
+    return {
+      f: 1,
+      app_id: appId,
+      built_at: 1,
+      exists: true,
+      owner: { owner_org: ORG_ID, block_provider_infra_requests: false },
+      plan: { has_credits: false, customer_id: null, stripe: null },
+      channels: [],
+      overrides: {},
+    }
+  }
+
+  function buildManifestDoc(versionId: number, fileCount: number, pathPadding = 48, appId = APP_ID) {
+    const pad = 'p'.repeat(pathPadding)
+    const hashTail = 'a'.repeat(56)
+    const entries = Array.from({ length: fileCount }, (_, index) => {
+      const hash = `${String(index).padStart(8, '0')}${hashTail}`
+      return {
+        file_name: `assets/chunk-${String(index).padStart(5, '0')}.js`,
+        file_hash: hash,
+        s3_path: `${ORG_ID}/${appId}/${versionId}/${pad}/${index}.js`,
+      }
+    })
+    return {
+      f: 1,
+      built_at: versionId,
+      version_id: versionId,
+      app_id: appId,
+      deleted: false,
+      entries,
+      sizes: entries.map((entry, index) => [entry.file_hash, String(1000 + index)] as [string, string]),
+    }
+  }
+
+  function trackedResponseCache() {
+    const entries = new Map<string, { body: Uint8Array, headers: Headers }>()
+    const bodyReads = new Map<string, number>()
+    const bodyCancels = new Map<string, number>()
+    const encoder = new TextEncoder()
+    return {
+      entries,
+      bodyReads,
+      bodyCancels,
+      seed(url: string, bodyJson: string, revision: string) {
+        entries.set(url, {
+          body: encoder.encode(bodyJson),
+          headers: new Headers({ [PLUGIN_STATE_CACHE.revisionHeader]: revision }),
+        })
+      },
+      cache: {
+        match: async (request: Request) => {
+          const entry = entries.get(request.url)
+          if (!entry)
+            return undefined
+          const bytes = entry.body
+          let emitted = false
+          return new Response(new ReadableStream({
+            pull(controller) {
+              if (!emitted) {
+                emitted = true
+                bodyReads.set(request.url, (bodyReads.get(request.url) ?? 0) + 1)
+                controller.enqueue(bytes)
+              }
+              controller.close()
+            },
+            cancel() {
+              bodyCancels.set(request.url, (bodyCancels.get(request.url) ?? 0) + 1)
+            },
+          }, { highWaterMark: 0 }), { headers: entry.headers })
+        },
+        put: vi.fn(async (request: Request, response: Response) => {
+          entries.set(request.url, {
+            body: encoder.encode(await response.text()),
+            headers: new Headers(response.headers),
+          })
+        }),
+        delete: vi.fn(async (request: Request) => entries.delete(request.url)),
+      },
+    }
+  }
+
+  it('caches a realistic 5,000-file (~1.5 MB) manifest in isolate memory without calling JSON.stringify on cached envelope reads', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const store = trackedResponseCache()
+    vi.stubGlobal('caches', { open: async () => store.cache })
+
+    const appUrl = `https://plugin.eu.capgo.app${PLUGIN_STATE_CACHE.app.path}?app_id=${encodeURIComponent(APP_ID)}`
+    const manifestUrl = `https://plugin.eu.capgo.app${PLUGIN_STATE_CACHE.manifest.path}?app_id=${encodeURIComponent(APP_ID)}&version_id=101`
+    const manifestDoc = buildManifestDoc(101, 5000)
+    const manifestEnvelope = JSON.stringify({ v: manifestDoc })
+    // Verify fixture is realistically ~1.5 MB JSON (> 1 MiB, which the old 4x / 4 MiB cap rejected).
+    expect(manifestEnvelope.length).toBeGreaterThan(1_400_000)
+    expect(manifestEnvelope.length).toBeLessThan(2_000_000)
+
+    store.seed(appUrl, JSON.stringify({ v: appDocFixture() }), '1')
+    store.seed(manifestUrl, manifestEnvelope, '10')
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, APP_ID, 'device')
+      const loaded = await session?.manifest(101)
+      return c.text(String(loaded?.entries.length ?? 0))
+    })
+    const bindings = { PLUGIN_STATE: { get: vi.fn() }, PLUGIN_STATE_POINTERS: { get: vi.fn() } }
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    const parseSpy = vi.spyOn(JSON, 'parse')
+
+    // First request: reads Cache API envelope once, parses once, populates isolate memory with ZERO JSON.stringify calls.
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).text()).toBe('5000')
+    expect(store.bodyReads.get(manifestUrl)).toBe(1)
+    expect(stringifySpy).not.toHaveBeenCalled()
+    expect(parseSpy).toHaveBeenCalledTimes(2) // app doc + manifest doc
+
+    parseSpy.mockClear()
+
+    // Second request with same revision: reuses isolate memory without reading or parsing the Cache API body.
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).text()).toBe('5000')
+    expect(store.bodyReads.get(manifestUrl)).toBe(1)
+    expect(store.bodyCancels.get(manifestUrl)).toBe(1)
+    expect(parseSpy).not.toHaveBeenCalled()
+    expect(stringifySpy).not.toHaveBeenCalled()
+
+    // Bumping revision invalidates isolate memory and re-reads the new cached body once (still zero JSON.stringify).
+    const updatedManifest = buildManifestDoc(101, 5001)
+    const updatedEnvelope = JSON.stringify({ v: updatedManifest })
+    stringifySpy.mockClear()
+    store.seed(manifestUrl, updatedEnvelope, '11')
+
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).text()).toBe('5001')
+    expect(store.bodyReads.get(manifestUrl)).toBe(2)
+    expect(stringifySpy).not.toHaveBeenCalled()
+    expect(parseSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('serializes a cold KV document at most once across rememberDoc and Cache API put', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { open: async () => cache })
+
+    const appId = 'com.example.cold-single-stringify'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey = await pluginStateImmutableKey(appKey, '1')
+    const doc = appDocFixture(appId)
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: '1', kvKey }) }))
+    const getValue = vi.fn(async () => doc)
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, appId, 'device')
+      return c.text(session ? 'kv' : 'db')
+    })
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    const response = await app.request('https://plugin.eu.capgo.app/', undefined, {
+      PLUGIN_STATE: { get: getValue },
+      PLUGIN_STATE_POINTERS: { get: getPointer },
+    })
+    expect(await response.text()).toBe('kv')
+    // 1 stringify for the app doc envelope + 1 stringify for the pointer cache entry (never 2 for the doc).
+    const docStringifyCalls = stringifySpy.mock.calls.filter(([arg]) => typeof arg === 'object' && arg !== null && ('v' in arg || 'app_id' in arg))
+    expect(docStringifyCalls).toHaveLength(1)
+  })
+
+  it('rejects oversized documents past MEMORY_MAX_DOCUMENT_BYTES without calling JSON.stringify', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const store = trackedResponseCache()
+    vi.stubGlobal('caches', { open: async () => store.cache })
+
+    const appUrl = `https://plugin.eu.capgo.app${PLUGIN_STATE_CACHE.app.path}?app_id=${encodeURIComponent(APP_ID)}`
+    const manifestUrl = `https://plugin.eu.capgo.app${PLUGIN_STATE_CACHE.manifest.path}?app_id=${encodeURIComponent(APP_ID)}&version_id=202`
+    const maxRawBytes = Math.floor(MEMORY_MAX_DOCUMENT_BYTES / MEMORY_ESTIMATED_HEAP_MULTIPLIER)
+    // Build a valid manifest slightly larger than maxRawBytes (> 4 MiB JSON).
+    const oversizedDoc = buildManifestDoc(202, 2000, Math.ceil(maxRawBytes / 2000))
+    const oversizedEnvelope = JSON.stringify({ v: oversizedDoc })
+    expect(oversizedEnvelope.length - 6).toBeGreaterThan(maxRawBytes)
+
+    store.seed(appUrl, JSON.stringify({ v: appDocFixture() }), '1')
+    store.seed(manifestUrl, oversizedEnvelope, '20')
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, APP_ID, 'device')
+      const loaded = await session?.manifest(202)
+      return c.text(String(loaded?.entries.length ?? 0))
+    })
+    const bindings = { PLUGIN_STATE: { get: vi.fn() }, PLUGIN_STATE_POINTERS: { get: vi.fn() } }
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).text()).toBe('2000')
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).text()).toBe('2000')
+    // Not stored in isolate memory, so both requests read the Cache API body and neither calls JSON.stringify.
+    expect(store.bodyReads.get(manifestUrl)).toBe(2)
+    expect(store.bodyCancels.get(manifestUrl) ?? 0).toBe(0)
+    expect(stringifySpy).not.toHaveBeenCalled()
+  })
+
+  it('enforces LRU eviction under MEMORY_MAX_BYTES while keeping recently accessed manifests resident', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const store = trackedResponseCache()
+    vi.stubGlobal('caches', { open: async () => store.cache })
+
+    const appUrl = `https://plugin.eu.capgo.app${PLUGIN_STATE_CACHE.app.path}?app_id=${encodeURIComponent(APP_ID)}`
+    store.seed(appUrl, JSON.stringify({ v: appDocFixture() }), '1')
+
+    // Build manifests near the upper per-doc size (~3.2 MiB JSON -> ~6.4 MiB estimated each).
+    // With MEMORY_MAX_BYTES = 24 MiB, 3 of them fit (~19.2 MiB) and a 4th (~25.6 MiB) evicts the LRU entry.
+    const perDocRawTarget = Math.floor((MEMORY_MAX_BYTES / MEMORY_ESTIMATED_HEAP_MULTIPLIER) * 0.27)
+    expect(perDocRawTarget * MEMORY_ESTIMATED_HEAP_MULTIPLIER).toBeLessThan(MEMORY_MAX_DOCUMENT_BYTES)
+    const versionIds = [301, 302, 303, 304]
+    const urls = new Map<number, string>()
+    for (const versionId of versionIds) {
+      const url = `https://plugin.eu.capgo.app${PLUGIN_STATE_CACHE.manifest.path}?app_id=${encodeURIComponent(APP_ID)}&version_id=${versionId}`
+      const doc = buildManifestDoc(versionId, 1000, Math.ceil(perDocRawTarget / 1000))
+      const envelope = JSON.stringify({ v: doc })
+      expect((envelope.length - 6) * MEMORY_ESTIMATED_HEAP_MULTIPLIER).toBeLessThan(MEMORY_MAX_DOCUMENT_BYTES)
+      store.seed(url, envelope, String(versionId))
+      urls.set(versionId, url)
+    }
+
+    const app = new Hono()
+    app.get('/:versionId', async (c) => {
+      const session = await startPluginStateRequest(c, APP_ID, 'device')
+      const loaded = await session?.manifest(Number(c.req.param('versionId')))
+      return c.text(String(loaded?.version_id ?? 0))
+    })
+    const bindings = { PLUGIN_STATE: { get: vi.fn() }, PLUGIN_STATE_POINTERS: { get: vi.fn() } }
+
+    // Fill cache with 301, 302, 303 (all three fit within MEMORY_MAX_BYTES).
+    for (const id of [301, 302, 303])
+      expect(await (await app.request(`https://plugin.eu.capgo.app/${id}`, undefined, bindings)).text()).toBe(String(id))
+    // Touch 301 so it becomes MRU; 302 is now the LRU manifest.
+    expect(await (await app.request('https://plugin.eu.capgo.app/301', undefined, bindings)).text()).toBe('301')
+    expect(store.bodyReads.get(urls.get(301)!)).toBe(1)
+
+    // Loading 304 exceeds MEMORY_MAX_BYTES and evicts LRU (appDoc or 302 — in particular 302, not 301).
+    expect(await (await app.request('https://plugin.eu.capgo.app/304', undefined, bindings)).text()).toBe('304')
+
+    // 301 was recently used so it must still be served from isolate memory (still 1 body read).
+    expect(await (await app.request('https://plugin.eu.capgo.app/301', undefined, bindings)).text()).toBe('301')
+    expect(store.bodyReads.get(urls.get(301)!)).toBe(1)
+
+    // 302 was evicted under MEMORY_MAX_BYTES, so reading it again re-reads its Cache API body.
+    expect(await (await app.request('https://plugin.eu.capgo.app/302', undefined, bindings)).text()).toBe('302')
+    expect(store.bodyReads.get(urls.get(302)!)).toBe(2)
   })
 })
