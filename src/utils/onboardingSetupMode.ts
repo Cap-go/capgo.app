@@ -220,7 +220,7 @@ function extractNormalizedEmailParts(email: string | null | undefined): { local:
   }
 }
 
-const SECOND_LEVEL_CCTLD_LABELS = new Set(['co', 'com', 'ne', 'net', 'or', 'org'])
+const SECOND_LEVEL_CCTLD_LABELS = new Set(['ac', 'co', 'com', 'edu', 'gov', 'ne', 'net', 'or', 'org'])
 
 function isPrivateRelayEmailDomain(domain: string): boolean {
   for (const relayDomain of PRIVATE_RELAY_EMAIL_DOMAINS) {

@@ -19,6 +19,8 @@ import { resolveImagePath } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { isCurrentBrowserPhone } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 
 type OrganizationInvitationTarget = Pick<Organization, 'gid' | 'name' | 'role' | 'is_invite'>
 
@@ -142,6 +144,7 @@ async function handleOrganizationInvitation(org: OrganizationInvitationTarget) {
         role: 'primary',
         id: 'confirm-button',
         handler: async () => {
+          await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())
           const { data, error } = await capgo.rpc('accept_invitation_to_org', {
             org_id: org.gid,
           })

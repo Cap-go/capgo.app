@@ -2,9 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import InvitationPage from '../src/pages/onboarding/invitation.vue'
+import { allowsBlankAccountFirstName, allowsBlankAccountLastName } from '../src/utils/onboardingProfile'
 
 const mocks = vi.hoisted(() => ({
   userId: '550e8400-e29b-41d4-a716-446655440000',
+  mainStore: {
+    user: { id: '550e8400-e29b-41d4-a716-446655440000', first_name: '', last_name: '', onboarding: {} as Record<string, unknown> },
+  },
   invitation: { gid: '550e8400-e29b-41d4-a716-446655440001', name: 'Example organization', is_invite: true },
   rpc: vi.fn(),
   from: vi.fn(),
@@ -13,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   setCurrentOrganization: vi.fn(),
   replace: vi.fn(),
   success: vi.fn(),
+  replaceUserOnboardingWithRetry: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -20,7 +25,11 @@ vi.mock('vue-i18n', () => ({
   createI18n: () => ({ global: { t: (key: string) => key }, install: () => {} }),
 }))
 vi.mock('vue-sonner', () => ({ toast: { success: mocks.success } }))
-vi.mock('~/stores/main', () => ({ useMainStore: () => ({ user: { id: mocks.userId } }) }))
+vi.mock('~/stores/main', () => ({ useMainStore: () => mocks.mainStore }))
+vi.mock('~/services/userOnboardingWriteQueue', () => ({
+  replaceUserOnboardingWithRetry: mocks.replaceUserOnboardingWithRetry,
+  serializeUserOnboardingWrite: (_id: string, write: () => unknown) => write(),
+}))
 vi.mock('~/stores/display', () => ({ useDisplayStore: () => ({}) }))
 vi.mock('~/stores/organization', () => ({
   isPendingOrganizationInvite: (org: { is_invite: boolean }) => org.is_invite,
@@ -59,6 +68,11 @@ beforeEach(() => {
   vi.stubGlobal('useRouter', () => ({ replace: mocks.replace }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
   mocks.invitation.is_invite = true
+  mocks.mainStore.user = { id: mocks.userId, first_name: '', last_name: '', onboarding: {} }
+  mocks.replaceUserOnboardingWithRetry.mockImplementation(async (_id: string, current: unknown, build: (c: unknown) => unknown) => ({
+    status: 'persisted',
+    onboarding: build(current),
+  }))
   const hiddenMembership = {
     select: vi.fn().mockReturnThis(),
     eq: vi.fn().mockReturnThis(),
@@ -93,6 +107,29 @@ describe('pending organization invitation acceptance', () => {
       'https://api.capgo.app',
       expect.objectContaining({ pending_invitation_count: 1 }),
     )
+  })
+
+  it('records profile_skipped_name_gate on phones before accepting a pending invitation', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+
+    await joinInvitation()
+
+    expect(mocks.replaceUserOnboardingWithRetry).toHaveBeenCalledOnce()
+    expect(mocks.replaceUserOnboardingWithRetry.mock.invocationCallOrder[0]).toBeLessThan(mocks.rpc.mock.invocationCallOrder[0])
+    expect(mocks.mainStore.user.onboarding).toEqual(expect.objectContaining({ profile_skipped_name_gate: true }))
+    expect(allowsBlankAccountFirstName(mocks.mainStore.user)).toBe(true)
+    expect(allowsBlankAccountLastName(mocks.mainStore.user)).toBe(true)
+    expect(mocks.rpc).toHaveBeenCalledWith('accept_invitation_to_org', { org_id: mocks.invitation.gid })
   })
 
   it.each([

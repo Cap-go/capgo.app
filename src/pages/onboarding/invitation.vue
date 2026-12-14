@@ -18,6 +18,8 @@ import {
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { isCurrentBrowserPhone } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { clearPendingInviteSkip, rememberPendingInviteSkip } from '~/utils/pendingInviteSkip'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
@@ -97,6 +99,7 @@ async function loadPendingInvitations() {
       await continueAfterInvitationsResolved()
     }
     else {
+      void recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())
       const userId = getCurrentUserId()
       if (userId) {
         captureOrganizationInvitationEvent({
@@ -162,6 +165,7 @@ async function resolveInvitation(invitation: Organization, action: 'accept' | 'd
     clearPendingInviteSkip(userId)
 
     if (action === 'accept') {
+      await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())
       await runTrackedOrganizationInvitationMutation({
         failureReason: 'acceptance_failed',
         pendingInvitationCount,

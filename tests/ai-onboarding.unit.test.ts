@@ -90,6 +90,7 @@ describe('onboarding setup mode', () => {
     expect(defaultAiOrganizationName('', 'My organization', template, 'john@mail.acme.co.uk')).toBe('Acme')
     expect(defaultAiOrganizationName('', 'My organization', template, 'john@app.com.au')).toBe('App')
     expect(defaultAiOrganizationName('', 'My organization', template, 'john@email.com.br')).toBe('Email')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@dev.edu.au')).toBe('Dev')
     expect(defaultAiOrganizationName('', 'My organization', template, 'john@mail.yahoo.com')).toBe('John\'s organization')
     expect(defaultAiOrganizationName('', 'My organization', template, 'john@t-online.de')).toBe('John\'s organization')
     expect(defaultAiOrganizationName('', 'My organization', template, 'john@cox.net')).toBe('John\'s organization')
