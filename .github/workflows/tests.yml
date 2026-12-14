@@ -182,9 +182,13 @@ jobs:
               - 'scripts/playwright-*.ts'
               - 'scripts/serve-backend-playwright.ts'
               - 'scripts/serve-stripe-emulator.ts'
+              - 'scripts/supabase-worktree-*.ts'
               - 'scripts/visual-diff*.ts'
               - 'shared/**'
               - 'supabase/functions/shared/**'
+              - 'supabase/functions/_backend/utils/**'
+              - 'supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+              - 'cli/src/key/vault-envelope.ts'
             console_api:
               - 'supabase/functions/**'
               - 'cloudflare_workers/api/**'
