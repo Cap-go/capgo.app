@@ -151,6 +151,7 @@ describe('markHostedMcpConnected', () => {
     expect(sqlText).toContain('nullif(onboarding ->> \'mobile_path_completed_at\'')
     expect(sqlText).not.toContain('onboarding -> \'mobile_path_completed_at\' IS NULL')
     expect(sqlText).toContain('role_bindings')
+    expect(sqlText).toContain('FOR UPDATE')
     expect(params).toEqual(['00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-0000000000bb'])
     expect(closeClient).toHaveBeenCalledTimes(1)
     expect(trackPosthogEvent.mock.calls.map(([, payload]) => payload.event)).toEqual([

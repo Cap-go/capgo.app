@@ -424,6 +424,7 @@ describe('mobileOnboarding helpers', () => {
     expect(parseWebAppUrl('dev.acme.app')).toBeNull()
     expect(parseWebAppUrl('app.acme.app')).toBeNull()
     expect(parseWebAppUrl('dev.acme.build')).toBeNull()
+    expect(parseWebAppUrl('myapp.com.')).toBeNull()
     expect(parseWebAppUrl('Habit Tracker')).toBeNull()
 
     expect(deriveAppFromGithubOrName('https://habit-pulse.lovable.app', 'Acme')).toEqual({
@@ -1636,8 +1637,13 @@ describe('OnboardingMobilePathChoice component', () => {
       outcome: 'copied',
     })
 
-    // Retrying email updates confirmation state on success.
+    // Retrying email updates confirmation state on success, and a subsequent failed resend preserves the sent state.
     mocks.requestConsoleCaptchaFallbackEmail.mockResolvedValueOnce({ error: null })
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-desktop-resend"]')?.click()
+    await flush()
+    expect(container.querySelector('[data-test="onboarding-mobile-desktop-email-failed"]')).toBeNull()
+
+    mocks.requestConsoleCaptchaFallbackEmail.mockResolvedValueOnce({ error: new Error('rate_limited') })
     container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-desktop-resend"]')?.click()
     await flush()
     expect(container.querySelector('[data-test="onboarding-mobile-desktop-email-failed"]')).toBeNull()

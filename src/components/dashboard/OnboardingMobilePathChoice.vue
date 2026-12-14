@@ -680,7 +680,6 @@ async function sendDesktopLink() {
     const { error } = await requestConsoleCaptchaFallbackEmail(email.value, 'magic_link', desktopMagicLinkRedirectUrl.value)
     sendOnboardingEvent('onboarding_desktop_handoff_email_requested', { status: error ? 'failed' : 'sent' })
     if (error) {
-      desktopEmailSent.value = false
       toast.error(t('onboarding-mobile-email-failed'))
       return false
     }

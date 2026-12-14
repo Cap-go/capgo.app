@@ -308,7 +308,7 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
   if (parsed.username || parsed.password)
     return null
   const host = parsed.hostname.toLowerCase()
-  if (!host.includes('.') || host === 'github.com' || host === 'www.github.com')
+  if (!host.includes('.') || host.endsWith('.') || host === 'github.com' || host === 'www.github.com')
     return null
   if (host.startsWith('[') || /^\d+(?:\.\d+)+$/.test(host) || host === 'localhost' || host.endsWith('.localhost'))
     return null

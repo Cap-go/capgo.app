@@ -130,6 +130,7 @@ export async function markHostedMcpConnected(
           nullif(onboarding ->> 'mobile_path_org_id', '') AS mobile_org_id
         FROM public.users
         WHERE id = $1::uuid
+        FOR UPDATE
       )
       UPDATE public.users AS u
       SET onboarding = u.onboarding
