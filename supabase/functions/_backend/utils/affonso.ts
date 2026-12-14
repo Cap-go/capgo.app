@@ -28,6 +28,38 @@ export function isAffonsoClickId(value: unknown): value is string {
   return typeof value === 'string' && CLICK_ID.test(value)
 }
 
+const AFFONSO_TERMINAL_CLICK_ERROR_CODES = new Set(['CLICK_NOT_FOUND', 'INVALID_CLICK', 'CLICK_EXPIRED'])
+
+class AffonsoApiError extends Error {
+  readonly status: number
+  readonly body: string
+  constructor(url: string, status: number, body: string) {
+    super(`${url} responded ${status}: ${body.slice(0, 500)}`)
+    this.name = 'AffonsoApiError'
+    this.status = status
+    this.body = body
+  }
+}
+
+function affonsoHttpFailure(url: string, status: number, text: string) {
+  return new AffonsoApiError(url, status, text)
+}
+
+function isTerminalAffonsoClickFailure(error: unknown) {
+  if (!(error instanceof AffonsoApiError))
+    return false
+  if (error.status < 400 || error.status >= 500)
+    return false
+  try {
+    const json = JSON.parse(error.body) as { error?: { code?: string } }
+    const code = json?.error?.code
+    return !!code && AFFONSO_TERMINAL_CLICK_ERROR_CODES.has(code)
+  }
+  catch {
+    return false
+  }
+}
+
 export async function postBearerJson(url: string, apiKey: string, body: Record<string, unknown>) {
   const response = await fetch(url, {
     method: 'POST',
@@ -40,7 +72,7 @@ export async function postBearerJson(url: string, apiKey: string, body: Record<s
   })
   const text = await response.text()
   if (!response.ok)
-    throw new Error(`${url} responded ${response.status}: ${text.slice(0, 500)}`)
+    throw affonsoHttpFailure(url, response.status, text)
   return text ? JSON.parse(text) as Record<string, any> : {}
 }
 
@@ -83,14 +115,22 @@ export async function trackAffonsoSignup(
     return 'account_too_old'
 
   const name = [user.first_name, user.last_name].map(part => part?.trim()).filter(Boolean).join(' ').slice(0, 255)
-  const result = await postBearerJson(`${AFFONSO_API_URL}/signups`, apiKey, {
-    click_id: clickId,
-    email: user.email,
-    external_user_id: userId,
-    ...(name ? { name } : {}),
-  })
-  cloudlog({ requestId: c.get('requestId'), message: 'Affonso signup tracked', clickId, userId, status: result?.data?.status })
-  return 'tracked'
+  try {
+    const result = await postBearerJson(`${AFFONSO_API_URL}/signups`, apiKey, {
+      click_id: clickId,
+      email: user.email,
+      external_user_id: userId,
+      ...(name ? { name } : {}),
+    })
+    cloudlog({ requestId: c.get('requestId'), message: 'Affonso signup tracked', clickId, userId, status: result?.data?.status })
+    return 'tracked'
+  }
+  catch (error) {
+    if (!isTerminalAffonsoClickFailure(error))
+      throw error
+    cloudlog({ requestId: c.get('requestId'), message: 'Affonso signup skipped unknown click', clickId, userId })
+    return 'invalid_click'
+  }
 }
 
 /**
@@ -101,7 +141,12 @@ export function scheduleAffonsoSignup(c: Context, clickId: unknown) {
   const userId = c.get('auth')?.userId
   if (!userId || !isAffonsoClickId(clickId) || !getEnv(c, 'AFFONSO_API_KEY'))
     return
-  backgroundTask(c, trackAffonsoSignup(c, clickId, userId).catch((error) => {
+  backgroundTask(c, trackAffonsoSignup(c, clickId, userId).then((result) => {
+    if (result === 'invalid_click')
+      return
+    if (result !== 'tracked')
+      cloudlog({ requestId: c.get('requestId'), message: 'Affonso signup not tracked', clickId, userId, result })
+  }).catch((error) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Affonso signup tracking failed', clickId, userId, error })
   }))
 }

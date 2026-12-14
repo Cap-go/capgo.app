@@ -4,7 +4,9 @@ const invokeCapgoApi = vi.fn()
 const referral = vi.fn()
 
 vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi }))
-vi.mock('~/services/attributionCookies', () => ({ getAffonsoReferral: referral }))
+const clearAffonsoReferral = vi.fn()
+
+vi.mock('~/services/attributionCookies', () => ({ getAffonsoReferral: referral, clearAffonsoReferral }))
 
 const store = new Map<string, string>()
 
@@ -16,7 +18,9 @@ beforeEach(() => {
   })
   invokeCapgoApi.mockReset()
   referral.mockReset()
+  clearAffonsoReferral.mockReset()
   referral.mockResolvedValue('clk_1')
+  vi.resetModules()
 })
 
 describe('sendAffonsoSignup', () => {
@@ -43,6 +47,18 @@ describe('sendAffonsoSignup', () => {
     }
     expect(invokeCapgoApi).toHaveBeenCalledTimes(3)
     expect(store.size).toBe(0)
+  })
+
+  it('clears a stale affiliate cookie after an invalid click', async () => {
+    invokeCapgoApi.mockResolvedValue({ data: { status: 'invalid_click' }, error: null })
+    const { sendAffonsoSignup } = await import('../src/services/affonso')
+
+    await sendAffonsoSignup('user-1')
+    await sendAffonsoSignup('user-1')
+
+    expect(invokeCapgoApi).toHaveBeenCalledTimes(1)
+    expect(clearAffonsoReferral).toHaveBeenCalledTimes(1)
+    expect(store.get('capgo_affonso_signup:user-1:clk_1')).toBe('1')
   })
 
   it('stops after an old account is declined', async () => {

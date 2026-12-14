@@ -30,3 +30,16 @@ export async function getAffonsoReferral() {
     return ''
   }
 }
+
+export async function clearAffonsoReferral() {
+  const name = 'affonso_referral'
+  try {
+    if ('cookieStore' in globalThis && globalThis.cookieStore) {
+      await globalThis.cookieStore.delete(name)
+      return
+    }
+    if (typeof document !== 'undefined')
+      document.cookie = `${encodeURIComponent(name)}=; Max-Age=0; path=/`
+  }
+  catch {}
+}
