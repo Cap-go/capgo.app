@@ -10,7 +10,7 @@ bun run typecheck:backend
 bun run db:check-queries
 ```
 
-The check uses the worktree's local PostgreSQL database. CI provisions the same database from migrations and fails on SQL errors, stale generated modules, or uncovered dynamic builders. Run `bun run db:down` when you no longer need that local database.
+The check uses the worktree's local PostgreSQL database. Run it against a clean provisioned database (before `bun run db:test` installs pgTAP's `test_overrides.now()` schema, which alters Reylo's static analysis). CI provisions the same database from migrations and fails on SQL errors, stale generated modules, or uncovered dynamic builders. Run `bun run db:down` when you no longer need that local database.
 
 ## Writing a query
 
