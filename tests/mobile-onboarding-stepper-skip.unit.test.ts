@@ -11,13 +11,18 @@ const mocks = vi.hoisted(() => ({
     replace: vi.fn(async () => undefined),
   },
   route: { query: {} as Record<string, string> },
-  invokeCapgoApi: vi.fn(async () => ({ data: {}, error: null })),
+  invokeCapgoApi: vi.fn(async () => ({ data: { id: 'org-ai-created' }, error: null })),
   sendOnboardingEvent: vi.fn(),
   from: vi.fn(),
+  replaceUserOnboardingWithRetry: vi.fn(async (_id: string, current: unknown, build: (c: unknown) => unknown) => ({
+    status: 'persisted',
+    onboarding: build(current),
+  })),
+  toastError: vi.fn(),
 }))
 
 const mainState = shallowReactive({
-  auth: { id: 'user-stepper-1', app_metadata: {} } as any,
+  auth: { id: 'user-stepper-1', email: 'demo@example.com', app_metadata: {} } as any,
   user: {
     id: 'user-stepper-1',
     email: 'demo@example.com',
@@ -43,7 +48,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
   useRouter: () => mocks.router,
 }))
-vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('vue-sonner', () => ({ toast: { error: mocks.toastError, success: vi.fn() } }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => mainState }))
 vi.mock('~/stores/organization', () => ({
   useOrganizationStore: () => orgState,
@@ -57,10 +62,7 @@ vi.mock('~/services/onboardingTracking', () => ({
   sendOnboardingEvent: mocks.sendOnboardingEvent,
 }))
 vi.mock('~/services/userOnboardingWriteQueue', () => ({
-  replaceUserOnboardingWithRetry: vi.fn(async (_id: string, current: unknown, build: (c: unknown) => unknown) => ({
-    status: 'persisted',
-    onboarding: build(current),
-  })),
+  replaceUserOnboardingWithRetry: mocks.replaceUserOnboardingWithRetry,
   serializeUserOnboardingWrite: (_id: string, write: () => unknown) => write(),
 }))
 vi.mock('~/services/apikeys', () => ({
@@ -192,6 +194,42 @@ describe('mobile onboarding stepper omits skipped About you step on setup-mode a
     const desktopSteps = [...desktopContainer.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')].map(el => el.textContent ?? '')
     expect(desktopSteps).toHaveLength(4)
     expect(desktopSteps[0]).toContain('unified-onboarding-step-about-you')
+  })
+
+  it('blocks AI org creation when profile_skipped_name_gate persistence fails on phones', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    orgState.organizations = []
+    orgState.currentOrganization = null
+    mainState.user = { ...mainState.user, onboarding: { intent: 'ota' } }
+    mocks.replaceUserOnboardingWithRetry.mockResolvedValueOnce({ status: 'error', onboarding: {} })
+    mocks.invokeCapgoApi.mockClear()
+
+    const container = await mountComponent(OnboardingSetupModeChoice, { initialScreen: 'ai' })
+    await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-ai-plan"]')).not.toBeNull())
+    container.querySelector<HTMLInputElement>('[data-test="onboarding-ai-goal-ota"] input')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    container.querySelector<HTMLInputElement>('[data-test="onboarding-ai-plan-option"] input')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    const orgInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-ai-org-name"]')!
+    orgInput.value = 'Example Org'
+    orgInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-ai-plan"]')!.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))
+    await vi.waitFor(() => expect(mocks.toastError).toHaveBeenCalled())
+
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalledWith('organization', expect.objectContaining({ method: 'POST' }))
+    vi.unstubAllGlobals()
   })
 
   it('shows email once with an email-derived avatar initial in DropdownProfile when names are empty', async () => {
