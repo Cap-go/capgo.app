@@ -235,9 +235,8 @@ export function appDayTotals(reads: Map<string, Map<string, DaySum>>, date: stri
 export const ZONE_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql'
 /**
  * The queue consumer aborts a dispatch after 15 s. A max job (`APPS_PER_REQUEST`
- * owner pairs) must need at most three sequential stages per zone on a cold
- * isolate: settings, one parallel wave of every alias-batch query, then one
- * parallel unfiltered retry wave when the zone rejects query-string filters.
+ * owner pairs) must need at most two sequential stages per zone on a cold
+ * isolate: settings, then one parallel wave of every alias-batch query.
  */
 const GRAPHQL_TIMEOUT_MS = 4_500
 /** Workers allow six connections awaiting response headers per invocation. */

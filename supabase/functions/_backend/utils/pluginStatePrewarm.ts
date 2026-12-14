@@ -484,11 +484,12 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
     }
   }
 
-  const regionSendChains = new Map(targets.map(region => [region.name, Promise.resolve() as Promise<unknown>]))
+  const regionSendChains = targets.length > 1
+    ? new Map(targets.map(region => [region.name, Promise.resolve() as Promise<unknown>]))
+    : null
   const sendToTargets = (batch: PreparedPrewarmBatch): Promise<RegionPrewarmResult[]> =>
     Promise.all(targets.map((region) => {
-      const afterPrevious = regionSendChains.get(region.name) ?? Promise.resolve()
-      const send = afterPrevious.catch(() => undefined).then(() => withPrewarmConnection(
+      const dispatch = () => withPrewarmConnection(
         c,
         async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
           ? prewarmRegion(region, secret, batch, lastStart)
@@ -498,7 +499,11 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
         if (error instanceof PrewarmSlotTimeoutError)
           return { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' }
         throw error
-      }))
+      })
+      if (!regionSendChains)
+        return dispatch()
+      const afterPrevious = regionSendChains.get(region.name) ?? Promise.resolve()
+      const send = afterPrevious.catch(() => undefined).then(dispatch)
       regionSendChains.set(region.name, send.then(() => undefined, () => undefined))
       return send
     }))

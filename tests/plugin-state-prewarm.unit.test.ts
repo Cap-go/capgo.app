@@ -2167,17 +2167,24 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       vi.stubEnv('PLUGIN_STATE_KV', 'on')
       vi.spyOn(console, 'log').mockImplementation(() => undefined)
       const { env: euEnv, publish } = providers()
-      const appIds = Array.from({ length: PREWARM_MAX_APPS + 2 }, (_, i) => `com.example.pipe${i}`)
+      const appIds = Array.from({ length: PREWARM_MAX_APPS * 3 + 2 }, (_, i) => `com.example.pipe${i}`)
       for (const id of appIds)
         await publish(await pluginStateAppKey(id), '1', { ...appDoc([], []), app_id: id })
 
       const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      let stalledInflight = 0
+      let maxStalledInflight = 0
       const batchCalls: Array<{ origin: string, appIds: string[] }> = []
       vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
         const origin = new URL(String(url)).origin
         if (origin === stalledOrigin) {
+          stalledInflight++
+          maxStalledInflight = Math.max(maxStalledInflight, stalledInflight)
           return await new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted due to timeout')))
+            init?.signal?.addEventListener('abort', () => {
+              stalledInflight--
+              reject(new Error('The operation was aborted due to timeout'))
+            })
           })
         }
         const decoded = await readPrewarmRequestBody(new Request(String(url), init)) as { push?: Array<{ app_id: string }> }
@@ -2193,17 +2200,18 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-pipe', set: () => {}, executionCtx: undefined } as any
       const runPromise = prewarmPluginStateRegions(apiContext, appIds)
 
-      // Well before the 8 s stalled-region timeout, healthy regions already receive both push batches.
+      // Well before the 8 s stalled-region timeout, healthy regions receive all 4 batches while the stalled region holds <= 1 slot.
       await vi.waitFor(() => {
         const healthyCallsBeforeTimeout = batchCalls.filter(call => call.origin !== stalledOrigin)
         const healthyWarmedApps = new Set(healthyCallsBeforeTimeout.flatMap(call => call.appIds))
         expect(healthyWarmedApps.size).toBe(appIds.length)
       }, { timeout: 2_000, interval: 10 })
+      expect(maxStalledInflight).toBe(1)
 
-      await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS + 100)
+      await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
       const results = await runPromise
       expect(results.filter(r => r.region === PLUGIN_REGIONS[0]!.name).every(r => r.status === null)).toBe(true)
-      expect(results.filter(r => r.region !== PLUGIN_REGIONS[0]!.name && r.status === 200)).toHaveLength((PLUGIN_REGIONS.length - 1) * 2)
+      expect(results.filter(r => r.region !== PLUGIN_REGIONS[0]!.name && r.status === 200)).toHaveLength((PLUGIN_REGIONS.length - 1) * 4)
     }
     finally {
       vi.useRealTimers()
@@ -2302,5 +2310,179 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       cached: 0,
       skipped: undefined,
     })
+
+    // 3. Superseded app push whose secondary entry fails still reports the kept revision ('6').
+    const { cache } = memoryCache()
+    resetPluginStateMemory()
+    await onRegionalHost({}, c => applyPushedPluginStateApp(c, app6, Date.now() + 6000, prewarmOperations()))
+    const basePut = cache.put.getMockImplementation()!
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (request.url !== APP_URL && new URL(request.url).pathname !== POINTER_CACHE_PATH)
+        throw new Error('secondary cache write failed')
+      return basePut(request, response)
+    })
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    expect(await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed5, Date.now() + 6000, prewarmOperations()))).toEqual({
+      app_id: APP_ID,
+      revision: '6',
+      cached: 0,
+      error: 'plugin state missing: cache write failed',
+    })
+  })
+
+  it('registers timed-out document deletion in removeEntry with background waitUntil', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    runtime.key = 'workerd'
+    try {
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      const { cache, entries } = memoryCache()
+      const pushed5 = await pushedFixture(APP_ID, '5')
+      const pushed6 = await pushedFixture(APP_ID, '6')
+      const appOnly5: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+
+      const baseDelete = cache.delete.getMockImplementation()!
+      cache.delete.mockImplementation(async (request: Request) => {
+        if (request.url === APP_URL)
+          await new Promise(resolve => setTimeout(resolve, 1_500))
+        return baseDelete(request)
+      })
+
+      const env = {
+        PLUGIN_STATE_POINTERS: { get: vi.fn(async () => ({ json: async () => pushed6.entries[0]!.pointer })) },
+      }
+      const waitUntilPromises: Promise<unknown>[] = []
+      const app = new Hono()
+      let outcome: unknown
+      app.all('*', async (c) => {
+        outcome = await applyPushedPluginStateApp(c, appOnly5, Date.now() + 1_000, prewarmOperations())
+        return c.json({ ok: true })
+      })
+      const pending = app.request(
+        'https://plugin.na.capgo.app/updates',
+        { method: 'POST' },
+        env,
+        { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+      )
+      await vi.advanceTimersByTimeAsync(1_100)
+      await pending
+      expect(outcome).toMatchObject({ cached: 0, error: expect.stringContaining('entry removal still pending') })
+      expect(waitUntilPromises.length).toBeGreaterThan(0)
+      expect(entries.has(APP_URL)).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await Promise.all(waitUntilPromises)
+      expect(entries.has(APP_URL)).toBe(false)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('falls back oversized pending push groups to app_ids when inflight room does not open before assembly deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      const { env: euEnv, publish } = providers()
+
+      const makeIncompressible = (length: number, seedStart: number) => {
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+        let seed = seedStart >>> 0
+        const chars = Array.from({ length }, () => {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+          return alphabet[seed >>> 26]!
+        })
+        return chars.join('')
+      }
+
+      const appIds = ['com.example.cap1', 'com.example.cap2', 'com.example.cap3']
+      for (const [idx, appId] of appIds.entries()) {
+        const versionId = 900 + idx
+        await publish(await pluginStateAppKey(appId), '1', {
+          ...appDoc([channelRow(1, { id: versionId, name: '1.0.0' })], [versionId]),
+          app_id: appId,
+        })
+        await publish(await pluginStateVersionKey(appId, '1.0.0'), '1', { id: versionId, owner_org: OWNER, deleted: false })
+        await publish(pluginStateManifestKey(versionId), '1', {
+          f: 1,
+          built_at: 1,
+          version_id: versionId,
+          app_id: appId,
+          deleted: false,
+          entries: [{ file_name: 'bundle.js', file_hash: makeIncompressible(5_000_000, (idx + 1) * 97_531), s3_path: 'bundle.js' }],
+          sizes: [],
+        })
+      }
+
+      const inflightCapBytes = MAX_PUSH_PREWARM_COMPRESSED_BYTES * 2
+      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+      const heldResponses: (() => void)[] = []
+      let releaseBlocked = false
+      const pushAppsSeen: string[] = []
+      const pullAppsSeen: string[] = []
+      const activePushBytesByBatch = new Set<number>()
+      let currentPushInflight = 0
+      let maxPushInflight = 0
+
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        const origin = new URL(String(url)).origin
+        const req = new Request(String(url), init)
+        const decoded = await readPrewarmRequestBody(req) as { push?: PushedPluginStateApp[], app_ids?: string[] }
+        if (Array.isArray(decoded.push)) {
+          const apps = decoded.push.map(app => app.app_id)
+          pushAppsSeen.push(...apps)
+          const compressedBytes = (init?.body as Uint8Array | undefined)?.byteLength ?? 0
+          const batchKey = apps.length === 1 ? appIds.indexOf(apps[0]!) : -1
+          if (batchKey >= 0 && !activePushBytesByBatch.has(batchKey)) {
+            activePushBytesByBatch.add(batchKey)
+            currentPushInflight += compressedBytes
+            maxPushInflight = Math.max(maxPushInflight, currentPushInflight)
+          }
+          if (origin === stalledOrigin && !releaseBlocked) {
+            await new Promise<void>(resolve => heldResponses.push(resolve))
+          }
+          if (origin === stalledOrigin && batchKey >= 0 && activePushBytesByBatch.has(batchKey)) {
+            activePushBytesByBatch.delete(batchKey)
+            currentPushInflight -= compressedBytes
+          }
+          return Response.json({ results: apps.map(app_id => ({ app_id, revision: '1', cached: 3 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
+        }
+        const ids = decoded.app_ids ?? []
+        pullAppsSeen.push(...ids)
+        return Response.json({ results: ids.map(app_id => ({ app_id, revision: '1', cached: 3 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
+      }))
+
+      const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+      const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-cap', set: () => {}, executionCtx: undefined } as any
+      const runPromise = prewarmPluginStateRegions(apiContext, appIds)
+
+      // Batch 1 (cap1) and Batch 2 (cap2) start (~7.5 MiB total); Batch 3 (cap3) waits on waitForInflightRoom (timer <= 4_000 ms).
+      await vi.waitFor(() => {
+        expect(heldResponses.length).toBeGreaterThanOrEqual(1)
+        const waitedForRoom = setTimeoutSpy.mock.calls.some(([, ms]) => typeof ms === 'number' && ms > 0 && ms <= 4_000)
+        expect(waitedForRoom).toBe(true)
+      }, { timeout: 5_000, interval: 10 })
+
+      await vi.advanceTimersByTimeAsync(4_100)
+      await vi.waitFor(() => {
+        expect(pullAppsSeen).toContain('com.example.cap3')
+      }, { timeout: 2_000, interval: 10 })
+
+      releaseBlocked = true
+      for (const release of heldResponses.splice(0))
+        release()
+
+      const results = await runPromise
+      expect(maxPushInflight).toBeLessThanOrEqual(inflightCapBytes)
+      expect(pushAppsSeen).not.toContain('com.example.cap3')
+      expect(pullAppsSeen).toContain('com.example.cap3')
+      expect(results.every(r => r.status === 200)).toBe(true)
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })
