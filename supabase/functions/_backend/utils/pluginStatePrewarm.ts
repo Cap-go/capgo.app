@@ -460,6 +460,8 @@ export class PrewarmNotConfigured extends Error {
   }
 }
 
+const PUSH_MAX_INFLIGHT_BYTES = MAX_PUSH_PREWARM_COMPRESSED_BYTES * 2
+
 async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayMs: number): Promise<RegionPrewarmResult[]> {
   const targets = pluginStatePrewarmTargets(c)
   const unique = [...new Set(appIds)]
@@ -511,9 +513,51 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   const maxAppBytes = MAX_PUSH_PREWARM_BYTES - PUSH_WRAPPER_OVERHEAD_BYTES
   const withManifestSlot = createManifestLimiter(1)
   const fallbackAppIds: string[] = []
-  const results: RegionPrewarmResult[] = []
+  const pendingSends: Promise<RegionPrewarmResult[]>[] = []
+  let inflightBytes = 0
+  const releaseWaiters: (() => void)[] = []
   let currentGroup: SerializedPushApp[] = []
   let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
+
+  const waitForInflightRoom = async (batchBytes: number, deadlineMs: number): Promise<void> => {
+    while (inflightBytes > 0 && inflightBytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
+      const remaining = deadlineMs - Date.now()
+      if (remaining <= 0)
+        return
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(() => {
+          const index = releaseWaiters.indexOf(wake)
+          if (index >= 0)
+            releaseWaiters.splice(index, 1)
+          resolve()
+        }, remaining)
+        releaseWaiters.push(wake)
+      })
+    }
+  }
+
+  const enqueuePushBatch = async (batch: PreparedPrewarmBatch): Promise<void> => {
+    const batchBytes = typeof batch.body === 'string'
+      ? utf8Encoder.encode(batch.body).byteLength
+      : batch.body.byteLength
+    await waitForInflightRoom(batchBytes, Math.min(assemblyEndsAt, lastStart))
+    inflightBytes += batchBytes
+    const sendPromise = delayPending
+      ? (async () => {
+          await awaitDelayOnce()
+          return sendToTargets(batch)
+        })()
+      : sendToTargets(batch)
+    pendingSends.push(sendPromise.finally(() => {
+      inflightBytes = Math.max(0, inflightBytes - batchBytes)
+      for (const wake of releaseWaiters.splice(0))
+        wake()
+    }))
+  }
 
   const flushPushGroup = async () => {
     if (!currentGroup.length)
@@ -522,11 +566,8 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
     currentGroup = []
     currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
     const batches = await encodePushGroup(group, fallbackAppIds)
-    if (!batches.length)
-      return
-    await awaitDelayOnce()
     for (const batch of batches)
-      results.push(...await sendToTargets(batch))
+      await enqueuePushBatch(batch)
   }
 
   for (const appId of unique) {
@@ -553,15 +594,16 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   await flushPushGroup()
 
   if (fallbackAppIds.length) {
-    await awaitDelayOnce()
-    const fallbackBatches: PreparedPrewarmBatch[] = []
-    for (let i = 0; i < fallbackAppIds.length; i += PREWARM_MAX_APPS)
-      fallbackBatches.push(legacyPullBatch(fallbackAppIds.slice(i, i + PREWARM_MAX_APPS)))
-    const grouped = await Promise.all(fallbackBatches.map(sendToTargets))
-    results.push(...grouped.flat())
+    for (let i = 0; i < fallbackAppIds.length; i += PREWARM_MAX_APPS) {
+      const batch = legacyPullBatch(fallbackAppIds.slice(i, i + PREWARM_MAX_APPS))
+      pendingSends.push((async () => {
+        await awaitDelayOnce()
+        return sendToTargets(batch)
+      })())
+    }
   }
 
-  return results
+  return (await Promise.all(pendingSends)).flat()
 }
 
 /**

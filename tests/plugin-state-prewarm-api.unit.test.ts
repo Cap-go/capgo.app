@@ -254,6 +254,7 @@ describe('POST /app/:id/prewarm', () => {
 
     const fetchedPayloads: Record<string, unknown>[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      events.push('fetch:start')
       const req = new Request(url, init)
       const decoded = await readPrewarmRequestBody(req) as Record<string, unknown>
       fetchedPayloads.push(decoded)
@@ -268,9 +269,10 @@ describe('POST /app/:id/prewarm', () => {
     }))
 
     await prewarmPluginStateRegions(context(bindings), [...smallAppIds, bigApp])
-    // Incremental dispatch flushed batch 1 (10 apps) before assembling app #11.
-    expect(events.indexOf('fetch:push:10')).toBeGreaterThan(-1)
-    expect(events.indexOf('fetch:push:10')).toBeLessThan(events.indexOf('read:app10'))
+    // Incremental dispatch started batch 1 requests before assembling app #11.
+    expect(events.indexOf('fetch:start')).toBeGreaterThan(-1)
+    expect(events.indexOf('fetch:start')).toBeLessThan(events.indexOf('read:app10'))
+    expect(events).toContain('fetch:push:10')
     // Oversized app aborted manifest loop cleanly without ever reading manifest #5 (504).
     expect(events).not.toContain('read:manifest5')
     expect(fetchedPayloads.some(payload => Array.isArray(payload.app_ids) && payload.app_ids.includes(bigApp))).toBe(true)

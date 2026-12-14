@@ -16,7 +16,6 @@ import {
   FILES_BANDWIDTH_READ_PREFIXES,
   isBudgetDepleted,
   isQueryableAppId,
-  lacksQueryFilter,
   ownedAppKey,
   parseAppDaysResponse,
   parseZoneBandwidthTags,
@@ -102,27 +101,17 @@ describe('zone bandwidth queries', () => {
     expect(FILES_BANDWIDTH_PATH_PREFIXES.slice(0, FILES_BANDWIDTH_READ_PREFIXES.length)).toEqual([...FILES_BANDWIDTH_READ_PREFIXES])
   })
 
-  it('keeps only the reads the files handler counted', () => {
+  it('keeps only the reads the files handler counted without device_id filtering', () => {
     const filter = billableReadFilter(['/p/%'])
     expect(filter).toContain('requestSource: "eyeball"')
     // A HEAD has no body.
     expect(filter).toContain('clientRequestHTTPMethodName: "GET"')
     expect(filter).toContain('edgeResponseStatus_in: [200, 206]')
-    // device\_id is escaped in the GraphQL text (\\_), so `?deviceXid=d` cannot match.
-    expect(filter).toContain(String.raw`{ OR: [{ clientRequestQuery_like: "?device\\_id=_%" }, { clientRequestQuery_like: "%&device\\_id=_%" }] }`)
-    expect(filter).toContain(String.raw`{ clientRequestQuery_notlike: "?device\\_id=&%" }`)
-    expect(filter).not.toContain('"?device_id=')
+    expect(filter).not.toContain('clientRequestQuery')
     for (const suffix of FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES)
       expect(filter).toContain(`{ clientRequestHTTPHost_notlike: "%${suffix}" }`)
     expect(filter).toContain('OR: [{ clientRequestPath_like: "/p/%" }]')
-  })
-
-  it('reads a zone without the device_id predicate when it cannot filter on the query', () => {
-    expect(lacksQueryFilter({ data: null, errors: [{ message: 'zone \'x\' does not have access to the field \'clientrequestquery\' from the path' }] })).toBe(true)
-    expect(lacksQueryFilter({ data: null, errors: [{ message: 'quota' }] })).toBe(false)
-    const window = dayWindow('2026-11-01')
-    expect(buildAppDaysQuery(ZONE, [ownedAppKey(ORG, 'a')], window, false)).not.toContain('clientRequestQuery')
-    expect(buildAppDaysQuery(ZONE, [ownedAppKey(ORG, 'a')], window)).toContain('clientRequestQuery_like')
+    expect(buildAppDaysQuery(ZONE, [ownedAppKey(ORG, 'a')], dayWindow('2026-11-01'))).not.toContain('clientRequestQuery')
   })
 
   it('refuses app IDs that could break out of the query or widen the LIKE', () => {

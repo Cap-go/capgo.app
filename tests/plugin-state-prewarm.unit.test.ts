@@ -8,7 +8,7 @@ import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils
 import { resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { applyPushedPluginStateApp, executionColo, prewarmBundles, prewarmOperations, prewarmPluginStateApp, prewarmSlotsForTests, shouldReplaceCachedGeneration } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
-import { PREWARM_CLEANUP_RESERVE_MS } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarmLimits.ts'
+import { PREWARM_CALL_TIMEOUT_MS, PREWARM_CLEANUP_RESERVE_MS, PREWARM_MAX_APPS } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarmLimits.ts'
 import { gzipBytesBounded, MAX_PUSH_PREWARM_BYTES, MAX_PUSH_PREWARM_COMPRESSED_BYTES, parsePushedPluginStatePayload, readPrewarmRequestBody, type PushedPluginStateApp } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePushPrewarm.ts'
 import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
@@ -1554,7 +1554,7 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     const pushed5 = await pushedFixture(APP_ID, '5')
     const olderResult = await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed5))
     const equalResult = await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed6))
-    expect(olderResult).toEqual({ app_id: APP_ID, revision: '5', cached: 0, skipped: undefined })
+    expect(olderResult).toEqual({ app_id: APP_ID, revision: '6', cached: 0, skipped: undefined })
     expect(equalResult).toEqual({ app_id: APP_ID, revision: '6', cached: 0, skipped: undefined })
     expect(cache.put).not.toHaveBeenCalled()
     expect(entries.get(APP_URL)?.headers.get('X-Plugin-State-Revision')).toBe('6')
@@ -2157,5 +2157,150 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     const outcome = await onRegionalHost({}, c => applyPushedPluginStateApp(c, appOnly, Date.now() + 6000, prewarmOperations()))
     expect(outcome).toMatchObject({ cached: 0, error: 'plugin state missing: cache pointer write failed' })
     expect(entries.has(APP_URL)).toBe(false)
+  })
+
+  it('pipelines push batches so one stalled region does not block later batches for healthy regions', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      const { env: euEnv, publish } = providers()
+      const appIds = Array.from({ length: PREWARM_MAX_APPS + 2 }, (_, i) => `com.example.pipe${i}`)
+      for (const id of appIds)
+        await publish(await pluginStateAppKey(id), '1', { ...appDoc([], []), app_id: id })
+
+      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const batchCalls: Array<{ origin: string, appIds: string[] }> = []
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        const origin = new URL(String(url)).origin
+        if (origin === stalledOrigin) {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted due to timeout')))
+          })
+        }
+        const decoded = await readPrewarmRequestBody(new Request(String(url), init)) as { push?: Array<{ app_id: string }> }
+        const reqApps = (decoded.push ?? []).map(app => app.app_id)
+        batchCalls.push({ origin, appIds: reqApps })
+        return new Response(JSON.stringify({
+          colo: 'CMH',
+          results: reqApps.map(app_id => ({ app_id, revision: '1', cached: 4 })),
+        }), { status: 200, headers: { 'content-type': 'application/json', 'cf-placement': 'remote-CMH' } })
+      }))
+
+      const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+      const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-pipe', set: () => {}, executionCtx: undefined } as any
+      const runPromise = prewarmPluginStateRegions(apiContext, appIds)
+
+      // Well before the 8 s stalled-region timeout, healthy regions already receive both push batches.
+      await vi.waitFor(() => {
+        const healthyCallsBeforeTimeout = batchCalls.filter(call => call.origin !== stalledOrigin)
+        const healthyWarmedApps = new Set(healthyCallsBeforeTimeout.flatMap(call => call.appIds))
+        expect(healthyWarmedApps.size).toBe(appIds.length)
+      }, { timeout: 2_000, interval: 10 })
+
+      await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS + 100)
+      const results = await runPromise
+      expect(results.filter(r => r.region === PLUGIN_REGIONS[0]!.name).every(r => r.status === null)).toBe(true)
+      expect(results.filter(r => r.region !== PLUGIN_REGIONS[0]!.name && r.status === 200)).toHaveLength((PLUGIN_REGIONS.length - 1) * 2)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('chains background document deletion when pointer deletion times out during eviction', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      const { cache, entries } = memoryCache()
+      const pushed5 = await pushedFixture(APP_ID, '5')
+      const pushed6 = await pushedFixture(APP_ID, '6')
+      const appOnly5: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+
+      const baseDelete = cache.delete.getMockImplementation()!
+      cache.delete.mockImplementation(async (request: Request) => {
+        if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+          await new Promise(resolve => setTimeout(resolve, 1_500))
+        return baseDelete(request)
+      })
+
+      let r2Reads = 0
+      const env = {
+        PLUGIN_STATE_POINTERS: { get: vi.fn(async () => {
+          r2Reads++
+          return { json: async () => (r2Reads >= 1 ? pushed6 : pushed5).entries[0]!.pointer }
+        }) },
+      }
+      const waitUntilPromises: Promise<unknown>[] = []
+      const app = new Hono()
+      let outcome: unknown
+      app.all('*', async (c) => {
+        outcome = await applyPushedPluginStateApp(c, appOnly5, Date.now() + 1_000, prewarmOperations())
+        return c.json({ ok: true })
+      })
+      const pending = app.request(
+        'https://plugin.na.capgo.app/updates',
+        { method: 'POST' },
+        env,
+        { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+      )
+      await vi.advanceTimersByTimeAsync(1_100)
+      await pending
+      expect(outcome).toMatchObject({ cached: 0, error: expect.stringContaining('entry removal still pending') })
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await Promise.all(waitUntilPromises)
+      const pointerUrl = await onRegionalHost(env, async (c) => {
+        const helper = new CacheHelper(c)
+        return buildPointerCacheRequest(helper, pushed5.entries[0]!.logicalKey, [pluginStateAppCacheTag(APP_ID)]).url
+      })
+      expect(entries.has(pointerUrl)).toBe(false)
+      expect(entries.has(APP_URL)).toBe(false)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports the kept newer revision and omits skipped unpublished state on superseded pushes', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    memoryCache()
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const app6: PushedPluginStateApp = { ...pushed6, entries: [pushed6.entries[0]!] }
+    expect(await onRegionalHost({}, c => applyPushedPluginStateApp(c, app6, Date.now() + 6000, prewarmOperations()))).toEqual({
+      app_id: APP_ID,
+      revision: '6',
+      cached: 1,
+      skipped: undefined,
+    })
+
+    // 1. Superseded via isolate high-water mark with an older "unpublished" (value: null) push:
+    const pushed5Unpublished: PushedPluginStateApp = {
+      app_id: APP_ID,
+      revision: '5',
+      entries: [{
+        ...pushed6.entries[0]!,
+        pointer: { f: 1, generation: '5', kvKey: null },
+        revision: '5',
+        value: null,
+      }],
+    }
+    expect(await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed5Unpublished, Date.now() + 6000, prewarmOperations()))).toEqual({
+      app_id: APP_ID,
+      revision: '6',
+      cached: 0,
+      skipped: undefined,
+    })
+
+    // 2. Superseded via Cache API header check after resetting isolate memory:
+    resetPluginStateMemory()
+    expect(await onRegionalHost({}, c => applyPushedPluginStateApp(c, pushed5Unpublished, Date.now() + 6000, prewarmOperations()))).toEqual({
+      app_id: APP_ID,
+      revision: '6',
+      cached: 0,
+      skipped: undefined,
+    })
   })
 })

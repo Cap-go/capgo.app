@@ -591,15 +591,39 @@ export async function applyPushedPluginStateApp(
   const tags = [pluginStateAppCacheTag(pushedApp.app_id)]
   const warmed = new Set<string>()
   const workEndsAt = budgetEndsAt - PREWARM_CLEANUP_RESERVE_MS
+  let keptAppRevision: string | null = pushedApp.revision
+  let appSuperseded = false
 
-  const removeEntry = async (request: Request, logicalKey: string, endsAt: number): Promise<'removed' | 'kept' | 'pending'> => {
+  const removeEntry = async (
+    request: Request,
+    logicalKey: string,
+    endsAt: number,
+    hold?: (pending: Promise<unknown>) => void,
+  ): Promise<'removed' | 'kept' | 'pending'> => {
     warmed.delete(request.url)
+    const deleteDocFallback = () => startOperation(
+      ops,
+      Date.now() + PREWARM_LATE_WRITE_CHECK_MS,
+      () => helper.delete(request),
+    ).then(
+      docStarted => docStarted.running,
+      () => helper.delete(request),
+    ).catch(() => false)
+
     const pointerStarted = await startOperation(ops, endsAt, () => deleteCachedPointer(helper, logicalKey, tags)).catch(() => null)
     const pointerRes = pointerStarted
       ? await raceTimeout(pointerStarted.running, endsAt - Date.now())
       : false
     if (pointerRes === 'timeout') {
-      void pointerStarted?.running.catch(() => undefined)
+      const docCleanup = pointerStarted!.running.then(
+        async (deleted) => {
+          if (deleted)
+            await deleteDocFallback()
+        },
+        () => undefined,
+      )
+      hold?.(docCleanup)
+      void backgroundTask(c, docCleanup)
       return 'pending'
     }
     if (!pointerRes)
@@ -620,20 +644,21 @@ export async function applyPushedPluginStateApp(
     logicalKey: string,
     written: string | null,
     endsAt: number,
+    hold?: (pending: Promise<unknown>) => void,
   ): Promise<'current' | 'removed' | 'kept' | 'pending'> => {
     if (isStrictlyNewerGeneration(getIsolatePushRevision(request.url), written))
-      return removeEntry(request, logicalKey, endsAt)
+      return removeEntry(request, logicalKey, endsAt, hold)
     if (pointers) {
       let latest: string | null
       try {
         latest = await readPublishedGeneration(pointers, logicalKey, endsAt - PREWARM_CLEANUP_RESERVE_MS, ops)
       }
       catch {
-        const removal = await removeEntry(request, logicalKey, endsAt)
+        const removal = await removeEntry(request, logicalKey, endsAt, hold)
         throw new PluginStateMiss(`publication check after write unavailable${removalSuffix(removal)}`)
       }
       if (isStrictlyNewerGeneration(latest, written))
-        return removeEntry(request, logicalKey, endsAt)
+        return removeEntry(request, logicalKey, endsAt, hold)
     }
     recordIsolatePushRevision(request.url, written)
     return 'current'
@@ -646,8 +671,14 @@ export async function applyPushedPluginStateApp(
       throw new PluginStateMiss('prewarm budget exhausted')
 
     // Never overwrite a newer revision already recorded in this isolate or Cache API.
-    if (isStrictlyNewerGeneration(getIsolatePushRevision(request.url), entry.revision))
+    const isolatedRevision = getIsolatePushRevision(request.url)
+    if (isStrictlyNewerGeneration(isolatedRevision, entry.revision)) {
+      if (entry.kind === 'app') {
+        keptAppRevision = isolatedRevision ?? null
+        appSuperseded = true
+      }
       return
+    }
 
     const { running: lookup } = await startOperation(ops, workEndsAt, () => helper.lookupResponse(request))
     const lookupMs = Math.min(PREWARM_CACHE_LOOKUP_TIMEOUT_MS, workEndsAt - Date.now())
@@ -661,10 +692,20 @@ export async function applyPushedPluginStateApp(
     void current?.body?.cancel().catch(() => undefined)
     if (!shouldReplaceCachedGeneration(currentRevision, entry.revision)) {
       recordIsolatePushRevision(request.url, currentRevision ?? entry.revision)
+      if (entry.kind === 'app' && isStrictlyNewerGeneration(currentRevision, entry.revision)) {
+        keptAppRevision = currentRevision ?? null
+        appSuperseded = true
+      }
       return
     }
-    if (isStrictlyNewerGeneration(getIsolatePushRevision(request.url), entry.revision))
+    const latestIsolateRevision = getIsolatePushRevision(request.url)
+    if (isStrictlyNewerGeneration(latestIsolateRevision, entry.revision)) {
+      if (entry.kind === 'app') {
+        keptAppRevision = latestIsolateRevision ?? null
+        appSuperseded = true
+      }
       return
+    }
 
     if (workEndsAt - Date.now() <= 0)
       throw new PluginStateMiss('prewarm budget exhausted')
@@ -687,7 +728,7 @@ export async function applyPushedPluginStateApp(
       const docLate = docRunning.then(async (docLanded) => {
         if (!docLanded)
           return
-        await reconcilePushedEntry(request, entry.logicalKey, entry.revision, Date.now() + PREWARM_LATE_WRITE_CHECK_MS)
+        await reconcilePushedEntry(request, entry.logicalKey, entry.revision, Date.now() + PREWARM_LATE_WRITE_CHECK_MS, hold)
       }).catch((lateError: unknown) => {
         cloudlog({ requestId: c.get('requestId'), message: 'plugin state push prewarm late write not reconciled', app_id: pushedApp.app_id, document: layout.path, error: errorMessage(lateError) })
       })
@@ -702,10 +743,10 @@ export async function applyPushedPluginStateApp(
           return
         const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
         if (!(await Promise.resolve(docCurrent))) {
-          await removeEntry(request, entry.logicalKey, lateEndsAt)
+          await removeEntry(request, entry.logicalKey, lateEndsAt, hold)
           return
         }
-        await reconcilePushedEntry(request, entry.logicalKey, entry.revision, lateEndsAt)
+        await reconcilePushedEntry(request, entry.logicalKey, entry.revision, lateEndsAt, hold)
       }).catch((lateError: unknown) => {
         cloudlog({ requestId: c.get('requestId'), message: 'plugin state push prewarm late write not reconciled', app_id: pushedApp.app_id, document: layout.path, error: errorMessage(lateError) })
       })
@@ -722,7 +763,7 @@ export async function applyPushedPluginStateApp(
       const docLate = docRunning.then(async (docLanded): Promise<boolean> => {
         if (!docLanded)
           return false
-        const check = await reconcilePushedEntry(request, entry.logicalKey, entry.revision, Date.now() + PREWARM_LATE_WRITE_CHECK_MS)
+        const check = await reconcilePushedEntry(request, entry.logicalKey, entry.revision, Date.now() + PREWARM_LATE_WRITE_CHECK_MS, hold)
         return check === 'current'
       })
       const loggedDocLate = docLate.catch((lateError: unknown) => {
@@ -739,10 +780,10 @@ export async function applyPushedPluginStateApp(
           const docCurrent = await loggedDocLate
           const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
           if (!docCurrent) {
-            await removeEntry(request, entry.logicalKey, lateEndsAt)
+            await removeEntry(request, entry.logicalKey, lateEndsAt, hold)
             return
           }
-          await reconcilePushedEntry(request, entry.logicalKey, entry.revision, lateEndsAt)
+          await reconcilePushedEntry(request, entry.logicalKey, entry.revision, lateEndsAt, hold)
         }).catch((lateError: unknown) => {
           cloudlog({ requestId: c.get('requestId'), message: 'plugin state push prewarm late write not reconciled', app_id: pushedApp.app_id, document: layout.path, error: errorMessage(lateError) })
         })
@@ -752,7 +793,7 @@ export async function applyPushedPluginStateApp(
       else if (pointerStored === true) {
         const pointerCleanup = loggedDocLate.then(async (docCurrent) => {
           if (!docCurrent)
-            await removeEntry(request, entry.logicalKey, Date.now() + PREWARM_LATE_WRITE_CHECK_MS)
+            await removeEntry(request, entry.logicalKey, Date.now() + PREWARM_LATE_WRITE_CHECK_MS, hold)
         }).catch(() => undefined)
         hold?.(pointerCleanup)
         void backgroundTask(c, pointerCleanup)
@@ -761,7 +802,7 @@ export async function applyPushedPluginStateApp(
     }
     if (!docStored) {
       if (pointerStored === true)
-        await removeEntry(request, entry.logicalKey, budgetEndsAt)
+        await removeEntry(request, entry.logicalKey, budgetEndsAt, hold)
       else if (pointerStored === 'timeout')
         reconcileLatePointer(false)
       throw new PluginStateMiss('cache write failed')
@@ -769,7 +810,7 @@ export async function applyPushedPluginStateApp(
 
     const reconcileAfterDocPut = (async () => {
       try {
-        const entryCheck = await reconcilePushedEntry(request, entry.logicalKey, entry.revision, budgetEndsAt)
+        const entryCheck = await reconcilePushedEntry(request, entry.logicalKey, entry.revision, budgetEndsAt, hold)
         return { ok: true as const, check: entryCheck }
       }
       catch (error) {
@@ -785,7 +826,7 @@ export async function applyPushedPluginStateApp(
     if (pointerStored === 'timeout')
       throw new PluginStateMiss('cache write timed out')
     if (pointerStored === false) {
-      const removal = await removeEntry(request, entry.logicalKey, budgetEndsAt)
+      const removal = await removeEntry(request, entry.logicalKey, budgetEndsAt, hold)
       throw new PluginStateMiss(`cache pointer write failed${removalSuffix(removal)}`)
     }
     if (check !== 'current')
@@ -806,9 +847,9 @@ export async function applyPushedPluginStateApp(
       return { app_id: pushedApp.app_id, revision: pushedApp.revision, cached: warmed.size, error: errorMessage(failed.reason) }
     return {
       app_id: pushedApp.app_id,
-      revision: pushedApp.revision,
+      revision: keptAppRevision,
       cached: warmed.size,
-      skipped: appEntry && appEntry.value === null ? 'unpublished' : undefined,
+      skipped: !appSuperseded && appEntry && appEntry.value === null ? 'unpublished' : undefined,
     }
   }
   catch (error) {
