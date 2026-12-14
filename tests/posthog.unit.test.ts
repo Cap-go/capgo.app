@@ -393,7 +393,7 @@ describe('posthog helper', () => {
     expect(body.properties.$exception_list[0].value).toBe('internal error; reference')
   })
 
-  it('fingerprints drizzle errors by queried table', async () => {
+  it('fingerprints pgSession errors by queried table', async () => {
     const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
 
@@ -418,7 +418,7 @@ describe('posthog helper', () => {
     expect(body.properties.pg_error_code).toBe('42P01')
   })
 
-  it('includes the postgres cause message on drizzle exception events', async () => {
+  it('includes the postgres cause message on pgSession exception events', async () => {
     const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
     envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
 

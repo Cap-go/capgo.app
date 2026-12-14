@@ -19,17 +19,20 @@ vi.mock('hono/adapter', async (original) => ({
 }))
 // Only the network driver is replaced. Policy admission, getPgClient,
 // getDatabaseURL, replica selection and deletion/cache handlers are real.
-vi.mock('pg', () => {
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', async () => {
+  const { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } = await import('./support/reylo-mock-client.ts')
   class Client {
+    readonly [DRIZZLE_CONNECTION_SYMBOL] = true
+    readonly isPooled = false
     constructor(config: { connectionString: string }) { fixture.clients.push(config) }
     on() { return this }
     async connect() {}
     async end() {}
-    async query(text: string, values?: unknown[]) {
+    async query(text: string, values?: unknown[], options?: any) {
       fixture.queries.push({ text, values })
       if (fixture.outage)
         throw Object.assign(new Error('Synthetic transient database outage'), { code: 'ECONNRESET' })
-      return { rows: text.includes('SELECT deleted, deleted_at') && fixture.deleted ? [{ deleted: true, deleted_at: null }] : [] }
+      return encodeMockQueryResult({ rows: text.includes('SELECT deleted, deleted_at') && fixture.deleted ? [{ deleted: true, deleted_at: null }] : [] }, options)
     }
   }
   return { Client, Pool: Client, default: { Client, Pool: Client } }

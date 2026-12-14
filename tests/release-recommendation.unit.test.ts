@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ permission: vi.fn(), paid: vi.fn(), query: vi.fn(), metadata: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
 vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requirePaidPlan: mocks.paid }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({ query: mocks.query }), closeClient: vi.fn() }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => mockPgClient(mocks.query), closeClient: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ apikeyPrincipal: vi.fn(), withRlsContext: mocks.metadata }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => '', isValidAppId: (s: string) => s.includes('.') }))
 const { recommendRelease, parseRecommendation } = await import('../supabase/functions/_backend/public/bundle/recommend.ts')
@@ -59,7 +60,7 @@ describe('paid release recommendations', () => {
     expect(run).toHaveBeenCalledTimes(1)
   })
   it('rejects occupied names including deleted versions', async () => {
-    mocks.query.mockImplementation(async (sql: string) => ({ rows: sql.startsWith('SELECT 1') ? [{}] : [] }))
+    mocks.query.mockImplementation(async (sql: string) => ({ rows: sql.startsWith('SELECT 1') ? [{ ok: 1 }] : [] }))
     await expect(recommendRelease(context(vi.fn().mockResolvedValue(result)), input, key)).rejects.toMatchObject({ status: 502 })
     expect(mocks.query.mock.calls.at(-1)?.[0]).toContain('failures = failures + 1')
   })

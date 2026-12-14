@@ -1,7 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { scheduleTrialPlan, startTrialPlanNow } from '../supabase/functions/_backend/utils/stripe_trial_plan'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
-const mocks = vi.hoisted(() => ({ billing: vi.fn(), query: vi.fn(async () => ({ rows: [] })), assertHeld: vi.fn(), lockLost: false }))
+const mocks = vi.hoisted(() => ({ billing: vi.fn(), query: vi.fn(async (_sql?: string, _params?: readonly unknown[]) => ({ rows: [] })), assertHeld: vi.fn(), lockLost: false }))
 vi.mock('../supabase/functions/_backend/utils/regional_price.ts', async (original) => ({
   ...await original<typeof import('../supabase/functions/_backend/utils/regional_price')>(), getCustomerBilling: mocks.billing,
 }))
@@ -13,11 +14,29 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ getStripe: vi
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({ syncBentoSubscriberTags: vi.fn(), trackBentoEvent: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   TRANSACTION_IDLE_TIMEOUT_MS: 10000,
-  getPgClient: vi.fn(), checkoutPgClient: async () => ({ query: async () => ({ rows: [] }) }), releasePgClient: vi.fn(), closeClient: vi.fn(),
+  getPgClient: vi.fn(),
+  checkoutPgClient: async () => mockPgClient(async (sql: string) => {
+    if (sql.includes('pg_advisory'))
+      return { rows: [{ pg_advisory_lock: '' }] }
+    if (sql.startsWith('SELECT 1'))
+      return { rows: [{ ok: 1 }] }
+    return { rows: [] }
+  }),
+  releasePgClient: vi.fn(),
+  closeClient: vi.fn(),
 }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
-  servicePrincipal: {}, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({ query: mocks.query }),
-  queryJson: async (_client: unknown, sql: string) => sql.includes('stripe_info') ? [{ product_id: 'prod_solo', trial_at: '2100-01-01', status: null, subscription_id: null }] : [],
+  servicePrincipal: {},
+  withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql, params) => {
+    if (sql.includes('pg_advisory'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
+    if (sql.startsWith('SELECT 1'))
+      return { rows: [{ ok: 1 }] }
+    if (sql.includes('FROM public.stripe_info') && !sql.includes('trial_activation_receipts')) {
+      return { rows: [{ product_id: 'prod_solo', trial_at: '2100-01-01T00:00:00.000Z', status: null, subscription_id: null }] }
+    }
+    return mocks.query(sql, params)
+  })),
 }))
 vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (original) => ({
   ...await original<typeof import('../supabase/functions/_backend/utils/stripe_billing')>(),

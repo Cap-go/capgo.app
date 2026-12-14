@@ -1,3 +1,4 @@
+import { runSqlScript } from './run-sql-script.ts'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import net from 'node:net'
 import type { Browser, Page } from '@playwright/test'
 import { chromium } from '@playwright/test'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { installMocks, maskIdentities } from './marketing-screenshots/mocks'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
 import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
@@ -433,7 +434,7 @@ async function seedDemoData() {
   const client = new Client({ connectionString: dbUrl })
   await client.connect()
   try {
-    await client.query(readFileSync(resolve(repoRoot, 'scripts/marketing-screenshots/seed.sql'), 'utf8'))
+    await runSqlScript(client, readFileSync(resolve(repoRoot, 'scripts/marketing-screenshots/seed.sql'), 'utf8'))
   }
   finally {
     await client.end()

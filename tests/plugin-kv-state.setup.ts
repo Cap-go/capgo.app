@@ -9,7 +9,8 @@
  * queue: the KV state then holds what the test wrote, as it would a few
  * seconds after the write in production.
  */
-import { Pool } from 'pg'
+import { runSqlScript } from '../scripts/run-sql-script.ts'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, expect } from 'vitest'
 import { API_SECRET, CLOUDFLARE_API_URL, CLOUDFLARE_PLUGIN_URL, POSTGRES_URL } from './test-utils.ts'
 
@@ -146,7 +147,7 @@ const RESTORE_SELF_WAKEUPS_SQL = `
 
 beforeAll(async () => {
   const pool = getSetupPool()
-  await pool.query(DROP_SELF_WAKEUPS_SQL)
+  await runSqlScript(pool, DROP_SELF_WAKEUPS_SQL)
   await pool.query(`
     INSERT INTO private.settings (name, value) VALUES ('CAPGO_PLUGIN_STATE_SYNC_ENABLED', 'true')
     ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`)
@@ -161,7 +162,7 @@ afterAll(async () => {
     const pool = setupPool
     setupPool = null
     try {
-      await pool.query(RESTORE_SELF_WAKEUPS_SQL)
+      await runSqlScript(pool, RESTORE_SELF_WAKEUPS_SQL)
     }
     finally {
       await pool.end()

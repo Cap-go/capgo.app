@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '11111111-1111-4111-8111-111111111111'
@@ -70,14 +71,12 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 
 // mocks.app keeps the supabase-js `{ data, error }` shape of the apps lookup.
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({
-    query: async (text: string) => {
-      expect(text).toContain('FROM public.apps')
-      const { data, error } = mocks.app as { data: unknown, error: unknown }
-      if (error)
-        throw error
-      return { rows: data ? [data] : [] }
-    },
+  getPgClient: async () => mockPgClient(async (text: string) => {
+    expect(text).toContain('FROM public.apps')
+    const { data, error } = mocks.app as { data: unknown, error: unknown }
+    if (error)
+      throw error
+    return { rows: data ? [data as Record<string, unknown>] : [] }
   }),
   closeClient: () => {},
 }))

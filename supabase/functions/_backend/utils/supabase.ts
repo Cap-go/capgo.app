@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-// @ts-types="npm:@types/pg"
+import type { JsonInput } from 'reylo'
 import type { BillingPlanBentoState } from './billing_bento_tags.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
@@ -9,7 +9,7 @@ import { HTTPException } from 'hono/http-exception'
 import { applyDirectOfferBentoTags, buildBillingPlanBentoTags } from './billing_bento_tags.ts'
 import { buildChannelInsertOrExistingSql, resolveChannelInsert } from './channel_insert.ts'
 import { buildNormalizedDeviceForWrite, hasComparableDeviceChanged, nullableString } from './deviceComparison.ts'
-import { CREATE_DEFAULT_API_KEYS_SQL } from './default_apikeys.ts'
+import { createDefaultApiKeys } from './default_apikeys.ts'
 import { getDirectOfferStatus } from './direct_offer.ts'
 import { gotrueAdmin } from './gotrue_admin.ts'
 import { simpleError } from './hono.ts'
@@ -21,6 +21,73 @@ import { isFreshPgClientRetryError } from './pg_errors.ts'
 import { authPrincipal, queryJson, rlsContextSql, withRlsContext } from './pg_rls.ts'
 import { getPlanPriceInterval } from './plan_price_interval.ts'
 import { devicesOffsetClause } from './devicesPageOffset.ts'
+import {
+  checkApikeyHasOrgRead,
+  checkAppOwner as checkAppOwnerQuery,
+  checkUserDeletionScheduled,
+  checkUserHasApikeys,
+  countInstallSources,
+  countUserApikeys,
+  deleteLegacyChannelDevices,
+  findActiveApikeyByIdRows,
+  findApikeyByValueRows,
+  findChannelDeviceByTriple,
+  getCurrentPlanNameOrg as getCurrentPlanNameOrgQuery,
+  getExistingDeviceForTrack,
+  getOrgBuildTimeUnit,
+  getOrgEnforceHashedApiKeys,
+  getOrgExtraMau as getOrgExtraMauQuery,
+  getOrgRequireApikeyExpiration,
+  getPlanByName,
+  getPlanUsageAndFit as getPlanUsageAndFitQuery,
+  getPlanUsageAndFitUncached as getPlanUsageAndFitUncachedQuery,
+  getPlanUsagePercentDetailed,
+  getStripeInfoByCustomerId,
+  getTotalMetrics,
+  insertBandwidthUsage,
+  insertDeviceUsage,
+  insertStatsLog,
+  insertVersionUsage,
+  isAllowedActionOrg as isAllowedActionOrgQuery,
+  isCanceledOrg as isCanceledOrgQuery,
+  isGoodPlanV5Org,
+  isOnboardedOrg as isOnboardedOrgQuery,
+  isOnboardingNeededOrg,
+  isPayingOrg as isPayingOrgQuery,
+  isTrialOrg as isTrialOrgQuery,
+  listAllApps,
+  listAppOwnerOrgsByIds,
+  listAppsCreatedBefore,
+  listChannelDeviceOverridesForCounts,
+  listDeletedAppsAtDate,
+  listDeviceVersionsByApp,
+  listDeviceVersionsByChannel,
+  listDeviceVersionsByDeviceIds,
+  listDeviceVersionsForDefaultPlatforms,
+  listOrgApikeyExpirationPolicies,
+  listPublicChannelsForCounts,
+  listUserActiveOrgsForApikeys,
+  lockUserForApikeyCreation,
+  readBandwidthUsageRpc,
+  readDeviceUsageRpc,
+  readNativeActiveDevicesSummaryRpc,
+  readNativeDailyPlatformActiveRpc,
+  readNativeVersionUsageRpc,
+  readStatsInsightsActions,
+  readStatsInsightsDaily,
+  readStatsInsightsDevices,
+  readStatsInsightsSummary,
+  readStatsInsightsVersions,
+  readVersionUsageRpc,
+  reconcileAndUpsertChannelDevice,
+  recordBuildTime as recordBuildTimeQuery,
+  setBuildTimeExceededByOrg,
+  setCreateApikeyLockTimeout,
+  setStripeInfoMauExceeded,
+  setStripeInfoStorageExceeded,
+  updateBuildLogCreatedAt,
+  upsertVersionMeta,
+} from './queries.generated.ts'
 import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsights.ts'
 import { Constants } from './supabase.types.ts'
 import { isStripeConfigured } from './utils.ts'
@@ -89,14 +156,14 @@ function definedColumns(row: object): { columns: string[], values: unknown[] } {
 }
 
 /** `INSERT INTO table (...) VALUES (...)` for the defined columns of `row`, with placeholders starting at $1. */
-function buildInsertSql(table: string, row: object): { text: string, columns: string[], values: unknown[] } {
+export function buildInsertSql(table: string, row: object): { text: string, columns: string[], values: unknown[] } {
   const { columns, values } = definedColumns(row)
   const placeholders = values.map((_, index) => `$${index + 1}`)
   return { text: `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders.join(', ')})`, columns, values }
 }
 
 /** PostgREST upsert (`merge-duplicates`): insert, or overwrite the provided columns on conflict. */
-function buildUpsertSql(table: string, row: object, conflictColumns: string[]): { text: string, values: unknown[] } {
+export function buildUpsertSql(table: string, row: object, conflictColumns: string[]): { text: string, values: unknown[] } {
   const insert = buildInsertSql(table, row)
   const updates = insert.columns.map(column => `${column} = EXCLUDED.${column}`)
   return {
@@ -105,11 +172,10 @@ function buildUpsertSql(table: string, row: object, conflictColumns: string[]): 
   }
 }
 
-/** Inserts `row` as service role and resolves `{ error }` instead of throwing, like the supabase-js builder did. */
-async function insertAdminRow(c: Context, table: string, row: object, logMessage: string): Promise<{ error: unknown | null }> {
+/** Runs an admin insert query and resolves `{ error }` instead of throwing, like the supabase-js builder did. */
+async function runAdminInsert(c: Context, run: (pg: PgClient) => Promise<unknown>, logMessage: string): Promise<{ error: unknown | null }> {
   try {
-    const { text, values } = buildInsertSql(table, row)
-    await withAdminPg(c, pg => pg.query(text, values))
+    await withAdminPg(c, run)
     return { error: null }
   }
   catch (error) {
@@ -142,7 +208,7 @@ function hasDeviceVersionCompare(params: Pick<ReadDevicesParams, 'os_version_com
   return Boolean(params.os_version_compare || params.version_name_compare)
 }
 
-function buildDevicesSqlWhere(params: ReadDevicesParams, customIdMode: boolean) {
+export function buildDevicesSqlWhere(params: ReadDevicesParams, customIdMode: boolean) {
   const values: unknown[] = [params.app_id]
   const clauses = ['app_id = $1']
 
@@ -337,9 +403,9 @@ export async function getAppsFromSB(c: Context, referenceDate?: Date): Promise<s
 
   try {
     try {
-      const { rows } = createdBeforeIso
-        ? await pgClient.query<{ app_id: string }>('SELECT app_id FROM public.apps WHERE created_at < $1::timestamptz', [createdBeforeIso])
-        : await pgClient.query<{ app_id: string }>('SELECT app_id FROM public.apps')
+      const rows = createdBeforeIso
+        ? await listAppsCreatedBefore.run(pgClient, { createdBefore: createdBeforeIso })
+        : await listAllApps.run(pgClient)
       apps = rows.map(row => row.app_id)
     }
     catch (error) {
@@ -350,19 +416,11 @@ export async function getAppsFromSB(c: Context, referenceDate?: Date): Promise<s
       try {
         let page = 0
         while (true) {
-          const { rows } = await pgClient.query<{ app_id: string }>(
-            `SELECT app_id
-            FROM public.deleted_apps
-            WHERE (
-              created_at < $1::timestamptz
-              -- Legacy rows used created_at=deleted_at before on_app_delete copied the original app timestamp.
-              OR created_at = deleted_at
-            )
-              AND deleted_at >= $1::timestamptz
-            ORDER BY app_id
-            LIMIT $2 OFFSET $3`,
-            [createdBeforeIso, limit, page * limit],
-          )
+          const rows = await listDeletedAppsAtDate.run(pgClient, {
+            createdBefore: createdBeforeIso,
+            rowLimit: limit,
+            rowOffset: page * limit,
+          })
 
           if (rows.length === 0)
             break
@@ -452,37 +510,21 @@ async function reconcileAndUpsertChannelDeviceInTx(
   try {
     // Single transaction: caller-RLS DELETE and atomic canonical upsert commit or roll back together.
     await withPgTransaction(pg, async (client) => {
-      await client.query(
-        `DELETE FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE}`,
-        [app_id, device_id, options.rawDeviceId],
-      )
+      await deleteLegacyChannelDevices.run(client, {
+        deviceId: device_id,
+        appId: app_id,
+        rawDeviceId: options.rawDeviceId,
+      })
       await client.query('RESET ROLE')
-      const result = await client.query<{ has_legacy_conflict: boolean }>(
-        `WITH remaining_legacy AS (
-          SELECT 1
-          FROM public.channel_devices
-          WHERE app_id = $1::varchar
-            AND device_id <> $3::text
-            AND (device_id = $6::text OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3::text)
-          LIMIT 1
-        ),
-        upserted AS (
-          INSERT INTO public.channel_devices (app_id, channel_id, device_id, owner_org, is_self_set)
-          SELECT $1::varchar, $2::bigint, $3::text, $4::uuid, $5::boolean
-          WHERE NOT EXISTS (SELECT 1 FROM remaining_legacy)
-          ON CONFLICT (app_id, device_id) DO UPDATE SET
-            channel_id = EXCLUDED.channel_id,
-            owner_org = EXCLUDED.owner_org,
-            is_self_set = EXCLUDED.is_self_set
-          WHERE channel_devices.channel_id IS DISTINCT FROM EXCLUDED.channel_id
-            OR channel_devices.owner_org IS DISTINCT FROM EXCLUDED.owner_org
-            OR channel_devices.is_self_set IS DISTINCT FROM EXCLUDED.is_self_set
-          RETURNING device_id
-        )
-        SELECT EXISTS (SELECT 1 FROM remaining_legacy) AS has_legacy_conflict`,
-        [app_id, channel_id, device_id, update.owner_org, update.is_self_set ?? false, options.rawDeviceId],
-      )
-      if (result.rows?.[0]?.has_legacy_conflict)
+      const result = await reconcileAndUpsertChannelDevice.run(client, {
+        appId: app_id,
+        channelId: channel_id,
+        deviceId: device_id,
+        ownerOrg: update.owner_org ?? null,
+        isSelfSet: update.is_self_set ?? false,
+        rawDeviceId: options.rawDeviceId,
+      })
+      if (result.has_legacy_conflict)
         throw new LegacyChannelDeviceConflictError()
     }, { appendSql: rlsContextSql(options.principal) })
     return { error: null, hasLegacyConflict: false }
@@ -512,12 +554,14 @@ export async function updateOrCreateChannelDevice(
         if (options)
           return reconcileAndUpsertChannelDeviceInTx(pg, update, options)
 
-        const rows = await queryJson<Database['public']['Tables']['channel_devices']['Row']>(
-          pg,
-          'SELECT * FROM public.channel_devices WHERE device_id = $1 AND channel_id = $2 AND app_id = $3',
-          [device_id, channel_id, app_id],
-        )
-        const existingChannelDevice = rows.length === 1 ? rows[0] : null
+        const found = await findChannelDeviceByTriple.run(pg, {
+          deviceId: device_id,
+          channelId: channel_id,
+          appId: app_id,
+        })
+        const existingChannelDevice: Database['public']['Tables']['channel_devices']['Row'] | null = found
+          ? { ...found, id: Number(found.id), channel_id: Number(found.channel_id) }
+          : null
 
         if (existingChannelDevice) {
           const fieldsDiffer = Object.keys(update).some(key =>
@@ -551,11 +595,8 @@ export async function checkAppOwner(c: Context, userId: string | undefined, appI
   if (!appId || !userId)
     return false
   try {
-    const { rows } = await withAdminPg(c, pg => pg.query<{ owned: boolean }>(
-      'SELECT EXISTS (SELECT 1 FROM public.apps WHERE user_id = $1 AND app_id = $2) AS owned',
-      [userId, appId],
-    ))
-    return rows[0]?.owned === true
+    const row = await withAdminPg(c, pg => checkAppOwnerQuery.run(pg, { userId, appId }))
+    return row.owned === true
   }
   catch (error) {
     cloudlogErr(error)
@@ -569,21 +610,12 @@ export async function apikeyHasOrgRight(c: Context, key: Database['public']['Tab
 
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ allowed: boolean }>(
-      `
-      SELECT public.rbac_has_permission(
-        public.rbac_principal_apikey(),
-        $1::uuid,
-        public.rbac_perm_org_read(),
-        $2::uuid,
-        NULL::varchar,
-        NULL::bigint
-      ) AS allowed
-      `,
-      [key.rbac_id, orgId],
-    )
+    const row = await checkApikeyHasOrgRead.run(pgClient, {
+      apikeyRbacId: key.rbac_id,
+      orgId,
+    })
 
-    return result.rows[0]?.allowed === true
+    return row.allowed === true
   }
   finally {
     closeClient(c, pgClient)
@@ -636,33 +668,23 @@ export async function getTotalStats(c: Context, orgId?: string): Promise<PlanTot
       uninstall: 0,
     }
   }
-  return singleRpcRow<PlanTotal>(c, 'SELECT * FROM public.get_total_metrics(org_id => $1::uuid)', [orgId])
+  const rows = await withAdminPg(c, pg => getTotalMetrics.run(pg, { orgId }))
+  if (rows.length !== 1)
+    throw new Error(SINGLE_ROW_ERROR_MESSAGE)
+  const row = rows[0]!
+  return {
+    mau: Number(row.mau ?? 0),
+    bandwidth: Number(row.bandwidth ?? 0),
+    storage: Number(row.storage ?? 0),
+    build_time_unit: Number(row.build_time_unit ?? 0),
+    get: Number(row.get ?? 0),
+    fail: Number(row.fail ?? 0),
+    install: Number(row.install ?? 0),
+    uninstall: Number(row.uninstall ?? 0),
+  }
 }
 
 const SINGLE_ROW_ERROR_MESSAGE = 'JSON object requested, multiple (or no) rows returned'
-
-/** `.rpc(...).single()` as service role: the only row as PostgREST JSON, or an error when there is not exactly one. */
-async function singleRpcRow<T>(c: Context, text: string, values: unknown[]): Promise<T> {
-  const rows = await withAdminPg(c, pg => queryJson<T>(pg, text, values))
-  if (rows.length !== 1)
-    throw new Error(SINGLE_ROW_ERROR_MESSAGE)
-  return rows[0]!
-}
-
-/** Scalar `.rpc(...)` as service role: the function's value, aliased `result` in `text`. */
-async function scalarRpc<T>(c: Context, text: string, values: unknown[]): Promise<T | null> {
-  const { rows } = await withAdminPg(c, pg => pg.query<{ result: T | null }>(text, values))
-  return rows[0]?.result ?? null
-}
-
-/**
- * scalarRpc for a function that writes. Hyperdrive can answer a bare SELECT of
- * one from its query cache without running it; a transaction is never cached.
- */
-async function scalarWriteRpc<T>(c: Context, text: string, values: unknown[]): Promise<T | null> {
-  const { rows } = await withAdminPg(c, pg => withPgTransaction(pg, tx => tx.query<{ result: T | null }>(text, values)))
-  return rows[0]?.result ?? null
-}
 
 export interface PlanUsage {
   total_percent: number
@@ -687,19 +709,36 @@ export async function getPlanUsagePercent(c: Context, orgId?: string): Promise<P
       build_time_percent: 0,
     }
   }
-  return singleRpcRow<PlanUsage>(c, 'SELECT * FROM public.get_plan_usage_percent_detailed(orgid => $1::uuid)', [orgId])
+  const rows = await withAdminPg(c, pg => getPlanUsagePercentDetailed.run(pg, { orgId }))
+  if (rows.length !== 1)
+    throw new Error(SINGLE_ROW_ERROR_MESSAGE)
+  const row = rows[0]!
+  return {
+    total_percent: row.total_percent ?? 0,
+    mau_percent: row.mau_percent ?? 0,
+    bandwidth_percent: row.bandwidth_percent ?? 0,
+    storage_percent: row.storage_percent ?? 0,
+    build_time_percent: row.build_time_percent ?? 0,
+  }
 }
 
 async function readPlanUsageAndFit(c: Context, fn: 'get_plan_usage_and_fit' | 'get_plan_usage_and_fit_uncached', orgId: string): Promise<PlanUsageAndFit> {
-  const text = `SELECT * FROM public.${fn}(orgid => $1::uuid)`
-  if (fn === 'get_plan_usage_and_fit')
-    return singleRpcRow<PlanUsageAndFit>(c, text, [orgId])
-  // The uncached variant recomputes and writes the org metrics cache: in a
-  // transaction, Hyperdrive never answers it with an earlier cached result.
-  const rows = await withAdminPg(c, pg => withPgTransaction(pg, tx => queryJson<PlanUsageAndFit>(tx, text, [orgId])))
+  const rows = fn === 'get_plan_usage_and_fit'
+    ? await withAdminPg(c, pg => getPlanUsageAndFitQuery.run(pg, { orgId }))
+    // The uncached variant recomputes and writes the org metrics cache: in a
+    // transaction, Hyperdrive never answers it with an earlier cached result.
+    : await withAdminPg(c, pg => withPgTransaction(pg, tx => getPlanUsageAndFitUncachedQuery.run(tx, { orgId })))
   if (rows.length !== 1)
     throw new Error(SINGLE_ROW_ERROR_MESSAGE)
-  return rows[0]!
+  const row = rows[0]!
+  return {
+    is_good_plan: row.is_good_plan ?? false,
+    total_percent: row.total_percent ?? 0,
+    mau_percent: row.mau_percent ?? 0,
+    bandwidth_percent: row.bandwidth_percent ?? 0,
+    storage_percent: row.storage_percent ?? 0,
+    build_time_percent: row.build_time_percent ?? 0,
+  }
 }
 
 export async function getPlanUsageAndFit(c: Context, orgId: string): Promise<PlanUsageAndFit> {
@@ -785,7 +824,7 @@ export async function isGoodPlanOrg(c: Context, orgId: string): Promise<boolean>
   }
 
   try {
-    const data = await scalarRpc<boolean>(c, 'SELECT public.is_good_plan_v5_org(orgid => $1::uuid) AS result', [orgId])
+    const data = (await withAdminPg(c, pg => isGoodPlanV5Org.run(pg, { orgId }))).result
 
     // In local/on-prem or misconfigured environments, Stripe isn't available and the
     // RPC may conservatively return false due to missing stripe_info state. Fall back
@@ -812,7 +851,7 @@ export async function isGoodPlanOrg(c: Context, orgId: string): Promise<boolean>
 
 export async function isOnboardedOrg(c: Context, orgId: string): Promise<boolean> {
   try {
-    const data = await scalarRpc<boolean>(c, 'SELECT public.is_onboarded_org(orgid => $1::uuid) AS result', [orgId])
+    const data = (await withAdminPg(c, pg => isOnboardedOrgQuery.run(pg, { orgId }))).result
     return data ?? false
   }
   catch (error) {
@@ -831,13 +870,14 @@ async function setStripeInfoExceededFlag(
   disabled: boolean,
   logOrgId?: string,
 ): Promise<boolean> {
-  let rowCount: number | null
+  let updated: { customer_id: string } | null
   try {
     // Return the updated row key so we can detect "0 rows affected".
-    rowCount = (await withAdminPg(c, pg => pg.query(
-      `UPDATE public.stripe_info SET ${quoteIdent(column)} = $1 WHERE customer_id = $2 RETURNING customer_id`,
-      [disabled, customerId],
-    ))).rowCount
+    updated = await withAdminPg(c, pg => (
+      column === 'mau_exceeded'
+        ? setStripeInfoMauExceeded.run(pg, { disabled, customerId })
+        : setStripeInfoStorageExceeded.run(pg, { disabled, customerId })
+    ))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: `${logName} error`, orgId: logOrgId, customerId, disabled, error })
@@ -845,7 +885,7 @@ async function setStripeInfoExceededFlag(
   }
   // Treat "no row matched" as failure to avoid silently "succeeding" while not persisting the change.
   // This also protects against accidental mismatched `customerId`.
-  if (!rowCount) {
+  if (!updated) {
     cloudlogErr({ requestId: c.get('requestId'), message: `${logName} no stripe_info row matched`, orgId: logOrgId, customerId, disabled })
     return false
   }
@@ -878,7 +918,7 @@ export async function set_build_time_exceeded(c: Context, orgId: string, disable
   try {
     // In a transaction: a bare SELECT of this writing function can be answered
     // from Hyperdrive's query cache without running it.
-    await withAdminPg(c, pg => withPgTransaction(pg, tx => tx.query('SELECT public.set_build_time_exceeded_by_org(org_id => $1::uuid, disabled => $2::boolean)', [orgId, disabled])))
+    await withAdminPg(c, pg => withPgTransaction(pg, tx => setBuildTimeExceededByOrg.run(tx, { orgId, disabled })))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'set_build_time_exceeded error', orgId, error })
@@ -902,18 +942,15 @@ export async function recordBuildTime(
       let data: string | null
       try {
         // In a transaction so Hyperdrive never answers it from its query cache.
-        const { rows } = await withPgTransaction(pg, tx => tx.query<{ result: string | null }>(
-          `SELECT public.record_build_time(
-            p_org_id => $1::uuid,
-            p_user_id => $2::uuid,
-            p_build_id => $3::varchar,
-            p_platform => $4::varchar,
-            p_build_time_unit => $5::bigint,
-            p_app_id => $6::varchar
-          ) AS result`,
-          [orgId, userId, buildId, platform, buildTimeSeconds, appId],
-        ))
-        data = rows[0]?.result ?? null
+        const row = await withPgTransaction(pg, tx => recordBuildTimeQuery.run(tx, {
+          orgId,
+          userId,
+          buildId,
+          platform,
+          buildTimeSeconds,
+          appId,
+        }))
+        data = row.result ?? null
       }
       catch (error) {
         cloudlogErr({ requestId: c.get('requestId'), message: 'recordBuildTime error', orgId, userId, buildId, error })
@@ -923,10 +960,7 @@ export async function recordBuildTime(
       if (completedAt) {
         const completedAtIso = new Date(completedAt).toISOString()
         try {
-          await pg.query(
-            'UPDATE public.build_logs SET created_at = $1::timestamptz WHERE org_id = $2 AND build_id = $3',
-            [completedAtIso, orgId, buildId],
-          )
+          await updateBuildLogCreatedAt.run(pg, { completedAt: completedAtIso, orgId, buildId })
         }
         catch (updateError) {
           cloudlogErr({
@@ -956,11 +990,14 @@ export async function getOrgBuildTimeSeconds(
   endDate: string,
 ): Promise<{ total_build_time_unit: number, total_builds: number }> {
   try {
-    return await singleRpcRow<{ total_build_time_unit: number, total_builds: number }>(
-      c,
-      'SELECT * FROM public.get_org_build_time_unit(p_org_id => $1::uuid, p_start_date => $2::date, p_end_date => $3::date)',
-      [orgId, startDate, endDate],
-    )
+    const rows = await withAdminPg(c, pg => getOrgBuildTimeUnit.run(pg, { orgId, startDate, endDate }))
+    if (rows.length !== 1)
+      throw new Error(SINGLE_ROW_ERROR_MESSAGE)
+    const row = rows[0]!
+    return {
+      total_build_time_unit: Number(row.total_build_time_unit ?? 0),
+      total_builds: Number(row.total_builds ?? 0),
+    }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getOrgBuildTimeSeconds error', orgId, error })
@@ -970,7 +1007,7 @@ export async function getOrgBuildTimeSeconds(
 
 export async function isOnboardingNeeded(c: Context, userId: string): Promise<boolean> {
   try {
-    const data = await scalarRpc<boolean>(c, 'SELECT public.is_onboarding_needed_org(orgid => $1::uuid) AS result', [userId])
+    const data = (await withAdminPg(c, pg => isOnboardingNeededOrg.run(pg, { orgId: userId }))).result
     return data ?? false
   }
   catch (error) {
@@ -981,7 +1018,7 @@ export async function isOnboardingNeeded(c: Context, userId: string): Promise<bo
 
 export async function isCanceledOrg(c: Context, orgId: string): Promise<boolean> {
   try {
-    const data = await scalarRpc<boolean>(c, 'SELECT public.is_canceled_org(orgid => $1::uuid) AS result', [orgId])
+    const data = (await withAdminPg(c, pg => isCanceledOrgQuery.run(pg, { orgId }))).result
     return data ?? false
   }
   catch (error) {
@@ -992,7 +1029,7 @@ export async function isCanceledOrg(c: Context, orgId: string): Promise<boolean>
 
 export async function isPayingOrg(c: Context, orgId: string): Promise<boolean> {
   try {
-    const data = await scalarRpc<boolean>(c, 'SELECT public.is_paying_org(orgid => $1::uuid) AS result', [orgId])
+    const data = (await withAdminPg(c, pg => isPayingOrgQuery.run(pg, { orgId }))).result
     return data ?? false
   }
   catch (error) {
@@ -1003,7 +1040,7 @@ export async function isPayingOrg(c: Context, orgId: string): Promise<boolean> {
 
 export async function isTrialOrg(c: Context, orgId: string): Promise<number> {
   try {
-    const data = await scalarRpc<number>(c, 'SELECT public.is_trial_org(orgid => $1::uuid) AS result', [orgId])
+    const data = (await withAdminPg(c, pg => isTrialOrgQuery.run(pg, { orgId }))).result
     return data ?? 0
   }
   catch (error) {
@@ -1014,7 +1051,7 @@ export async function isTrialOrg(c: Context, orgId: string): Promise<number> {
 
 export async function isAllowedActionOrg(c: Context, orgId: string): Promise<boolean> {
   try {
-    const data = await scalarRpc<boolean>(c, 'SELECT public.is_allowed_action_org(orgid => $1::uuid) AS result', [orgId])
+    const data = (await withAdminPg(c, pg => isAllowedActionOrgQuery.run(pg, { orgId }))).result
     return data ?? false
   }
   catch (error) {
@@ -1037,49 +1074,33 @@ export async function createApiKey(c: Context, userId: string) {
     // on_user_update runs this for every profile change, and almost every user
     // already has keys. Bail out before locking the user row; the locked
     // recheck below still guards the rare first provisioning.
-    const existingKeys = await pgClient.query<{ has_keys: boolean }>(
-      'SELECT EXISTS (SELECT 1 FROM public.apikeys WHERE user_id = $1::uuid) AS has_keys',
-      [userId],
-    )
-    if (existingKeys.rows[0]?.has_keys)
+    const existingKeys = await checkUserHasApikeys.run(pgClient, { userId })
+    if (existingKeys.has_keys)
       return
     await beginWriteTransaction(pgClient)
     inTransaction = true
-    await pgClient.query(`SET LOCAL lock_timeout = '5s'`)
+    await setCreateApikeyLockTimeout.run(pgClient)
 
     // Serialize with delete_user(). Its to_delete_accounts FK check takes a
     // KEY SHARE lock on public.users, which conflicts with this UPDATE lock.
     // The separate query below therefore gets a fresh READ COMMITTED snapshot
     // after any in-flight deletion transaction has finished.
-    const userLockResult = await pgClient.query(
-      'SELECT id FROM public.users WHERE id = $1::uuid FOR UPDATE',
-      [userId],
-    )
-    if (userLockResult.rowCount === 0) {
+    const userLockResult = await lockUserForApikeyCreation.run(pgClient, { userId })
+    if (!userLockResult) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'createApiKey error', userId, error: 'user not found' })
       await pgClient.query('ROLLBACK')
       return
     }
 
-    const deletionResult = await pgClient.query<{ deletion_scheduled: boolean }>(
-      `SELECT EXISTS (
-         SELECT 1
-         FROM public.to_delete_accounts
-         WHERE account_id = $1::uuid
-       ) AS deletion_scheduled`,
-      [userId],
-    )
-    if (deletionResult.rows[0]?.deletion_scheduled) {
+    const deletionResult = await checkUserDeletionScheduled.run(pgClient, { userId })
+    if (deletionResult.deletion_scheduled) {
       cloudlog({ requestId: c.get('requestId'), message: 'createApiKey skipped, account deletion scheduled', userId })
       await pgClient.query('ROLLBACK')
       return
     }
 
-    const totalResult = await pgClient.query<{ count: string }>(
-      'SELECT count(*)::text AS count FROM public.apikeys WHERE user_id = $1::uuid',
-      [userId],
-    )
-    const total = Number(totalResult.rows[0]?.count ?? '0')
+    const totalResult = await countUserApikeys.run(pgClient, { userId })
+    const total = Number(totalResult.count ?? 0)
     if (!Number.isFinite(total)) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'createApiKey error', userId, error: 'total is invalid' })
       await pgClient.query('ROLLBACK')
@@ -1090,39 +1111,15 @@ export async function createApiKey(c: Context, userId: string) {
       return
     }
 
-    const orgResult = await pgClient.query<{ org_id: string }>(
-      `SELECT DISTINCT rb.org_id
-       FROM public.role_bindings rb
-       WHERE rb.principal_type = public.rbac_principal_user()
-         AND rb.principal_id = $1::uuid
-         AND rb.org_id IS NOT NULL
-         AND (rb.expires_at IS NULL OR rb.expires_at > now())
-
-       UNION
-
-       SELECT DISTINCT g.org_id
-       FROM public.group_members gm
-       INNER JOIN public.groups g ON g.id = gm.group_id
-       INNER JOIN public.role_bindings rb
-         ON rb.principal_type = public.rbac_principal_group()
-         AND rb.principal_id = gm.group_id
-         AND rb.org_id = g.org_id
-       WHERE gm.user_id = $1::uuid
-         AND rb.org_id IS NOT NULL
-         AND (rb.expires_at IS NULL OR rb.expires_at > now())`,
-      [userId],
-    )
-    if (orgResult.rows.length === 0) {
+    const orgRows = await listUserActiveOrgsForApikeys.run(pgClient, { userId })
+    if (orgRows.length === 0) {
       cloudlog({ requestId: c.get('requestId'), message: 'createApiKey skipped, no org membership', userId })
       await pgClient.query('ROLLBACK')
       return
     }
 
     // Default keys are capped at the owner's own rights per org/app.
-    await pgClient.query(
-      CREATE_DEFAULT_API_KEYS_SQL,
-      [userId],
-    )
+    await createDefaultApiKeys.run(pgClient, { userId })
     await pgClient.query('COMMIT')
   }
   catch (error) {
@@ -1263,25 +1260,34 @@ function processSegments(segmentsObj: any): { segments: string[], deleteSegments
   return { segments, deleteSegments }
 }
 
-export async function getStripeCustomer(c: Context, customerId: string) {
-  const rows = await withAdminPg(c, pg => queryJson<Database['public']['Tables']['stripe_info']['Row']>(
-    pg,
-    'SELECT * FROM public.stripe_info WHERE customer_id = $1',
-    [customerId],
-  ))
-  if (rows.length > 1)
-    throw new Error(SINGLE_ROW_ERROR_MESSAGE)
-  return rows[0] ?? null
+export async function getStripeCustomer(c: Context, customerId: string): Promise<Database['public']['Tables']['stripe_info']['Row'] | null> {
+  const row = await withAdminPg(c, pg => getStripeInfoByCustomerId.run(pg, { customerId }))
+  if (!row)
+    return null
+  return {
+    ...row,
+    plan_usage: row.plan_usage === null ? null : Number(row.plan_usage),
+    extra_mau: Number(row.extra_mau),
+  } as unknown as Database['public']['Tables']['stripe_info']['Row']
 }
 
-export async function getDefaultPlan(c: Context) {
+export async function getDefaultPlan(c: Context): Promise<Database['public']['Tables']['plans']['Row'] | null> {
   try {
-    const rows = await withAdminPg(c, pg => queryJson<Database['public']['Tables']['plans']['Row']>(
-      pg,
-      'SELECT * FROM public.plans WHERE name = $1',
-      ['Solo'],
-    ))
-    return rows.length === 1 ? rows[0]! : null
+    const rows = await withAdminPg(c, pg => getPlanByName.run(pg, { planName: 'Solo' }))
+    if (rows.length !== 1)
+      return null
+    const row = rows[0]!
+    return {
+      ...row,
+      price_m: Number(row.price_m),
+      price_y: Number(row.price_y),
+      storage: Number(row.storage),
+      bandwidth: Number(row.bandwidth),
+      mau: Number(row.mau),
+      build_time_unit: Number(row.build_time_unit),
+      observe_events: Number(row.observe_events),
+      terminal_time_unit: Number(row.terminal_time_unit),
+    } as unknown as Database['public']['Tables']['plans']['Row']
   }
   catch {
     return null
@@ -1294,11 +1300,15 @@ export function trackBandwidthUsageSB(
   appId: string,
   fileSize: number,
 ) {
-  return insertAdminRow(c, 'public.bandwidth_usage', {
-    device_id: deviceId.toLowerCase(),
-    app_id: appId,
-    file_size: fileSize,
-  }, 'trackBandwidthUsageSB error')
+  return runAdminInsert(
+    c,
+    pg => insertBandwidthUsage.run(pg, {
+      deviceId: deviceId.toLowerCase(),
+      appId,
+      fileSize,
+    }),
+    'trackBandwidthUsageSB error',
+  )
 }
 
 export function trackVersionUsageSB(
@@ -1310,13 +1320,17 @@ export function trackVersionUsageSB(
 ) {
   const channelName = typeof channel === 'string' ? channel : channel?.name
   const channelId = typeof channel === 'object' && channel ? channel.id : null
-  return insertAdminRow(c, 'public.version_usage', {
-    version_name: versionName,
-    app_id: appId,
-    action,
-    channel_name: channelName ?? null,
-    channel_id: channelId ?? null,
-  }, 'trackVersionUsageSB error')
+  return runAdminInsert(
+    c,
+    pg => insertVersionUsage.run(pg, {
+      versionName,
+      appId,
+      action,
+      channelName: channelName ?? null,
+      channelId: channelId ?? null,
+    }),
+    'trackVersionUsageSB error',
+  )
 }
 
 export function trackDeviceUsageSB(
@@ -1327,13 +1341,17 @@ export function trackDeviceUsageSB(
   platform: string,
   versionBuild?: string | null,
 ) {
-  return insertAdminRow(c, 'public.device_usage', {
-    device_id: deviceId.toLowerCase(),
-    app_id: appId,
-    org_id: orgId,
-    platform: platform || 'unknown',
-    version_build: versionBuild || 'unknown',
-  }, 'trackDeviceUsageSB error')
+  return runAdminInsert(
+    c,
+    pg => insertDeviceUsage.run(pg, {
+      deviceId: deviceId.toLowerCase(),
+      appId,
+      orgId,
+      platform: platform || 'unknown',
+      versionBuild: versionBuild || 'unknown',
+    }),
+    'trackDeviceUsageSB error',
+  )
 }
 
 export async function trackMetaSB(
@@ -1345,12 +1363,14 @@ export async function trackMetaSB(
 ): Promise<{ data: boolean | null, error: unknown | null }> {
   cloudlog({ requestId: c.get('requestId'), message: 'createStatsMeta', app_id, version_id, size, at })
   try {
-    const data = await scalarWriteRpc<boolean>(
-      c,
-      'SELECT public.upsert_version_meta(p_app_id => $1::varchar, p_version_id => $2::bigint, p_size => $3::bigint, p_timestamp => $4::timestamptz) AS result',
-      [app_id, version_id, size, at ?? null],
-    )
-    return { data, error: null }
+    // In a transaction: Hyperdrive can answer a bare SELECT of a writing function from cache.
+    const row = await withAdminPg(c, pg => withPgTransaction(pg, tx => upsertVersionMeta.run(tx, {
+      appId: app_id,
+      versionId: version_id,
+      size,
+      timestamp: at ?? null,
+    })))
+    return { data: row.result ?? null, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -1373,16 +1393,10 @@ async function trackDeviceWithPg(c: Context, pg: PgClient, device: DeviceWithout
   type ExistingDeviceRow = Pick<Database['public']['Tables']['devices']['Row'], 'version_name' | 'platform' | 'plugin_version' | 'os_version' | 'version_build' | 'custom_id' | 'is_prod' | 'is_emulator' | 'install_source' | 'default_channel' | 'key_id' | 'country_code'>
   let existingRow: ExistingDeviceRow | null = null
   try {
-    const rows = await queryJson<ExistingDeviceRow>(
-      pg,
-      `SELECT version_name, platform, plugin_version, os_version, version_build, custom_id, is_prod, is_emulator, install_source, default_channel, key_id, country_code
-       FROM public.devices
-       WHERE app_id = $1 AND device_id = $2`,
-      [device.app_id, device.device_id],
-    )
-    if (rows.length > 1)
-      throw new Error(SINGLE_ROW_ERROR_MESSAGE)
-    existingRow = rows[0] ?? null
+    existingRow = await getExistingDeviceForTrack.run(pg, {
+      appId: device.app_id,
+      deviceId: device.device_id,
+    })
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error fetching existing device', error })
@@ -1440,79 +1454,105 @@ async function trackDeviceWithPg(c: Context, pg: PgClient, device: DeviceWithout
 }
 
 export function trackLogsSB(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], version_name: string, metadata?: StatsMetadata) {
-  return insertAdminRow(c, 'public.stats', {
-    app_id,
-    created_at: new Date().toISOString(),
-    device_id,
-    action,
-    version_name,
-    metadata,
-  }, 'trackLogsSB error')
+  return runAdminInsert(
+    c,
+    pg => insertStatsLog.run(pg, {
+      appId: app_id,
+      createdAt: new Date().toISOString(),
+      deviceId: device_id,
+      action,
+      versionName: version_name,
+      metadata: (metadata ?? null) as unknown as JsonInput | null,
+    }),
+    'trackLogsSB error',
+  )
 }
 
-type UsageRpc = 'read_device_usage' | 'read_bandwidth_usage' | 'read_version_usage'
-type UsageRpcRows<F extends UsageRpc> = Database['public']['Functions'][F]['Returns']
-
-/**
- * Service-role read of a usage RPC's rows as PostgREST JSON. Errors were ignored by these callers
- * (supabase-js `data ?? []`). Preserve that fallback unless a caller requires a strict read.
- */
-async function readUsageRpc<F extends UsageRpc>(c: Context, fn: F, args: Record<string, unknown>, options: { throwOnError?: boolean } = {}): Promise<UsageRpcRows<F>> {
-  const entries = Object.entries(args)
-  const namedArgs = entries.map(([name], index) => `${quoteIdent(name)} => $${index + 1}`)
+export async function readDeviceUsageSB(c: Context, app_id: string, period_start: string, period_end: string): Promise<Database['public']['Functions']['read_device_usage']['Returns']> {
   try {
-    return await withAdminPg(c, pg => queryJson(pg, `SELECT * FROM public.${fn}(${namedArgs.join(', ')})`, entries.map(([, value]) => value))) as UsageRpcRows<F>
+    const rows = await withAdminPg(c, pg => readDeviceUsageRpc.run(pg, {
+      appId: app_id,
+      periodStart: period_start,
+      periodEnd: period_end,
+    }))
+    return rows.map(row => ({
+      date: row.date ?? '',
+      mau: Number(row.mau ?? 0),
+      app_id: row.app_id ?? '',
+    }))
   }
   catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: `Error reading ${fn}`, app_id: args.p_app_id, error })
-    if (options.throwOnError)
-      throw error
-    return [] as unknown as UsageRpcRows<F>
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading read_device_usage', app_id, error })
+    return []
   }
 }
 
-export function readDeviceUsageSB(c: Context, app_id: string, period_start: string, period_end: string) {
-  return readUsageRpc(c, 'read_device_usage', { p_app_id: app_id, p_period_start: period_start, p_period_end: period_end })
-}
-
-export function readBandwidthUsageSB(c: Context, app_id: string, period_start: string, period_end: string) {
-  return readUsageRpc(c, 'read_bandwidth_usage', { p_app_id: app_id, p_period_start: period_start, p_period_end: period_end })
+export async function readBandwidthUsageSB(c: Context, app_id: string, period_start: string, period_end: string): Promise<Database['public']['Functions']['read_bandwidth_usage']['Returns']> {
+  try {
+    const rows = await withAdminPg(c, pg => readBandwidthUsageRpc.run(pg, {
+      appId: app_id,
+      periodStart: period_start,
+      periodEnd: period_end,
+    }))
+    return rows.map(row => ({
+      date: row.date ?? '',
+      bandwidth: Number(row.bandwidth ?? 0),
+      app_id: row.app_id ?? '',
+    }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading read_bandwidth_usage', app_id, error })
+    return []
+  }
 }
 
 export async function readStatsVersionSB(c: Context, app_id: string, period_start: string, period_end: string, channel?: VersionUsageChannel | string, options: { throwOnError?: boolean } = {}): Promise<VersionUsage[]> {
   const channelId = typeof channel === 'object' && channel ? channel.id : null
   const channelName = typeof channel === 'string' ? channel : channelId ? null : channel?.name
-  const args = {
-    p_app_id: app_id,
-    p_period_start: period_start,
-    p_period_end: period_end,
-    ...(channelName ? { p_channel_name: channelName } : {}),
-    ...(channelId ? { p_channel_id: channelId } : {}),
-  }
-  const data = await readUsageRpc(c, 'read_version_usage', args, options)
-  // Cast to VersionUsage[] - the SQL function returns version_name but auto-generated types are stale
-  return data as unknown as VersionUsage[]
-}
-
-type NativeUsageRpc = 'read_native_version_usage' | 'read_native_active_devices_summary' | 'read_native_daily_platform_active'
-
-/** Native usage RPCs authorize the caller themselves, so they run as the request principal (RLS on). */
-async function readNativeUsageRpc<T>(c: Context, fn: NativeUsageRpc, principal: RlsPrincipal, app_id: string, period_start: string, period_end: string, logMessage: string): Promise<T[]> {
   try {
-    return await withRlsContext(c, principal, client => queryJson<T>(
-      client,
-      `SELECT * FROM public.${fn}(p_app_id => $1::varchar, p_period_start => $2::timestamp, p_period_end => $3::timestamp)`,
-      [app_id, period_start, period_end],
-    ))
+    const rows = await withAdminPg(c, pg => readVersionUsageRpc.run(pg, {
+      appId: app_id,
+      periodStart: period_start,
+      periodEnd: period_end,
+      channelName: channelName ?? null,
+      channelId: channelId ?? null,
+    }))
+    return rows.map(row => ({
+      app_id: row.app_id ?? '',
+      version_name: row.version_name ?? '',
+      date: row.date ?? '',
+      get: Number(row.get ?? 0),
+      fail: Number(row.fail ?? 0),
+      install: Number(row.install ?? 0),
+      uninstall: Number(row.uninstall ?? 0),
+    }))
   }
   catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: logMessage, error })
-    throw error
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading read_version_usage', app_id, error })
+    if (options.throwOnError)
+      throw error
+    return []
   }
 }
 
-export function readNativeVersionUsageSB(c: Context, app_id: string, period_start: string, period_end: string, principal: RlsPrincipal): Promise<NativeVersionUsage[]> {
-  return readNativeUsageRpc<NativeVersionUsage>(c, 'read_native_version_usage', principal, app_id, period_start, period_end, 'Error reading native version usage')
+export async function readNativeVersionUsageSB(c: Context, app_id: string, period_start: string, period_end: string, principal: RlsPrincipal): Promise<NativeVersionUsage[]> {
+  try {
+    const rows = await withRlsContext(c, principal, client => readNativeVersionUsageRpc.run(client, {
+      appId: app_id,
+      periodStart: period_start,
+      periodEnd: period_end,
+    }))
+    return rows.map(row => ({
+      date: row.date ?? '',
+      platform: row.platform ?? 'unknown',
+      version_build: row.version_build ?? '',
+      devices: Number(row.devices ?? 0),
+    }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading native version usage', error })
+    throw error
+  }
 }
 
 export async function readNativeActiveDevicesSummarySB(
@@ -1522,12 +1562,22 @@ export async function readNativeActiveDevicesSummarySB(
   period_end: string,
   principal: RlsPrincipal,
 ): Promise<NativeActiveDevicesByPlatformRow[]> {
-  const data = await readNativeUsageRpc<{ platform?: string | null, devices?: number | string | null }>(c, 'read_native_active_devices_summary', principal, app_id, period_start, period_end, 'Error reading native active devices summary')
+  try {
+    const data = await withRlsContext(c, principal, client => readNativeActiveDevicesSummaryRpc.run(client, {
+      appId: app_id,
+      periodStart: period_start,
+      periodEnd: period_end,
+    }))
 
-  return data.map(row => ({
-    platform: row.platform ?? 'unknown',
-    devices: Math.max(0, Number(row.devices) || 0),
-  }))
+    return data.map(row => ({
+      platform: row.platform ?? 'unknown',
+      devices: Math.max(0, Number(row.devices) || 0),
+    }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading native active devices summary', error })
+    throw error
+  }
 }
 
 export async function readNativeDailyPlatformActiveSB(
@@ -1537,13 +1587,23 @@ export async function readNativeDailyPlatformActiveSB(
   period_end: string,
   principal: RlsPrincipal,
 ): Promise<Array<{ date: string, platform: string, devices: number }>> {
-  const data = await readNativeUsageRpc<{ date?: string | null, platform?: string | null, devices?: number | string | null }>(c, 'read_native_daily_platform_active', principal, app_id, period_start, period_end, 'Error reading native daily platform active')
+  try {
+    const data = await withRlsContext(c, principal, client => readNativeDailyPlatformActiveRpc.run(client, {
+      appId: app_id,
+      periodStart: period_start,
+      periodEnd: period_end,
+    }))
 
-  return data.map(row => ({
-    date: row.date ?? '',
-    platform: row.platform ?? 'unknown',
-    devices: Math.max(0, Number(row.devices) || 0),
-  }))
+    return data.map(row => ({
+      date: row.date ?? '',
+      platform: row.platform ?? 'unknown',
+      devices: Math.max(0, Number(row.devices) || 0),
+    }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading native daily platform active', error })
+    throw error
+  }
 }
 
 /**
@@ -1612,16 +1672,15 @@ export function partitionChannelDeviceOverrides(
 export async function readChannelDeviceOverrideIdsSB(c: Context, app_id: string, channel: VersionUsageChannel | string): Promise<ChannelDeviceOverrideIds | undefined> {
   let rows: ChannelDeviceOverrideRow[]
   try {
-    rows = await withAdminPg(c, pg => queryJson<ChannelDeviceOverrideRow>(
-      pg,
-      `SELECT cd.device_id, cd.channel_id,
-        (SELECT json_build_object('name', ch.name) FROM public.channels ch WHERE ch.id = cd.channel_id) AS channels
-       FROM public.channel_devices cd
-       WHERE cd.app_id = $1
-       ORDER BY cd.updated_at DESC
-       LIMIT $2`,
-      [app_id, CHANNEL_DEVICE_OVERRIDES_SCAN_LIMIT + 1],
-    ))
+    const rawRows = await withAdminPg(c, pg => listChannelDeviceOverridesForCounts.run(pg, {
+      appId: app_id,
+      scanLimit: CHANNEL_DEVICE_OVERRIDES_SCAN_LIMIT + 1,
+    }))
+    rows = rawRows.map(row => ({
+      device_id: row.device_id,
+      channel_id: Number(row.channel_id),
+      channels: row.channels,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading channel_devices overrides for device counts', app_id, error })
@@ -1686,14 +1745,8 @@ export async function readChannelDefaultPlatformsSB(
   options: { throwOnError?: boolean } = {},
 ): Promise<ChannelDevicePlatform[]> {
   try {
-    const rows = await withAdminPg(c, pg => queryJson<PublicChannelRow>(
-      pg,
-      `SELECT id, name, ios, android, electron
-       FROM public.channels
-       WHERE app_id = $1 AND public = true
-       ORDER BY name ASC, id ASC`,
-      [app_id],
-    ))
+    const rawRows = await withAdminPg(c, pg => listPublicChannelsForCounts.run(pg, { appId: app_id }))
+    const rows: PublicChannelRow[] = rawRows.map(row => ({ ...row, id: Number(row.id) }))
     return pickChannelDefaultPlatforms(rows, channel)
   }
   catch (error) {
@@ -1747,10 +1800,9 @@ export async function readDeviceVersionCountsSB(
   try {
     let defaultChannelRows: DeviceVersionRow[]
     try {
-      const result = channelName
-        ? await pgClient.query<DeviceVersionRow>('SELECT device_id, version_name FROM public.devices WHERE app_id = $1 AND default_channel = $2', [app_id, channelName])
-        : await pgClient.query<DeviceVersionRow>('SELECT device_id, version_name FROM public.devices WHERE app_id = $1', [app_id])
-      defaultChannelRows = result.rows
+      defaultChannelRows = channelName
+        ? await listDeviceVersionsByChannel.run(pgClient, { appId: app_id, channelName })
+        : await listDeviceVersionsByApp.run(pgClient, { appId: app_id })
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device version counts', error })
@@ -1760,11 +1812,10 @@ export async function readDeviceVersionCountsSB(
     const defaultForPlatforms = channelName ? (overrides?.defaultForPlatforms ?? []) : []
     if (defaultForPlatforms.length) {
       try {
-        const { rows } = await pgClient.query<DeviceVersionRow>(
-          `SELECT device_id, version_name FROM public.devices
-           WHERE app_id = $1 AND (default_channel IS NULL OR default_channel = '') AND platform::text = ANY($2::text[])`,
-          [app_id, defaultForPlatforms],
-        )
+        const rows = await listDeviceVersionsForDefaultPlatforms.run(pgClient, {
+          appId: app_id,
+          platforms: defaultForPlatforms,
+        })
         defaultChannelRows.push(...rows)
       }
       catch (error) {
@@ -1776,10 +1827,10 @@ export async function readDeviceVersionCountsSB(
     const into = channelName ? (overrides?.into ?? []) : []
     if (into.length) {
       try {
-        forcedIntoRows = (await pgClient.query<DeviceVersionRow>(
-          'SELECT device_id, version_name FROM public.devices WHERE app_id = $1 AND device_id = ANY($2::text[])',
-          [app_id, into],
-        )).rows
+        forcedIntoRows = await listDeviceVersionsByDeviceIds.run(pgClient, {
+          appId: app_id,
+          deviceIds: into,
+        })
       }
       catch (error) {
         cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading forced channel devices for version counts', error })
@@ -1871,115 +1922,32 @@ export async function readStatsSB(c: Context, params: ReadStatsParams) {
 
 export async function readStatsInsightsSB(c: Context, params: ReadStatsInsightsParams): Promise<StatsInsightsResult> {
   const pgClient = await getPgClient(c)
-  const actionValues = params.actions?.length ? params.actions : []
-  const versionName = params.version_name?.trim()
-  const values: unknown[] = [params.app_id, params.start_date, params.end_date]
-  const extraFilters: string[] = []
-  if (actionValues.length > 0) {
-    extraFilters.push(`AND action = ANY($${values.length + 1}::public.stats_action[])`)
-    values.push(actionValues)
+  const actionValues = (params.actions?.length ? params.actions : []) as Database['public']['Enums']['stats_action'][]
+  const versionName = params.version_name?.trim() || null
+  const queryParams = {
+    hasActions: actionValues.length > 0,
+    actions: actionValues,
+    versionName,
+    appId: params.app_id,
+    startDate: params.start_date,
+    endDate: params.end_date,
   }
-  if (versionName) {
-    extraFilters.push(`AND version_name = $${values.length + 1}`)
-    values.push(versionName)
-  }
-  const extraFilter = extraFilters.join('\n        ')
 
   try {
-    const summaryQuery = `
-      SELECT
-        COUNT(*)::text AS total,
-        COUNT(DISTINCT device_id)::text AS device_count,
-        COUNT(DISTINCT action)::text AS action_count
-      FROM public.stats
-      WHERE app_id = $1
-        AND created_at >= $2::timestamptz
-        AND created_at < $3::timestamptz
-        ${extraFilter}
-    `
-
-    const actionsQuery = `
-      SELECT
-        action::text AS action,
-        COUNT(*)::text AS total,
-        COUNT(DISTINCT device_id)::text AS device_count,
-        COUNT(DISTINCT version_name)::text AS version_count,
-        MIN(created_at)::text AS first_seen,
-        MAX(created_at)::text AS last_seen,
-        COALESCE((ARRAY_AGG(version_name ORDER BY created_at DESC))[1], 'unknown') AS latest_version_name,
-        COALESCE((ARRAY_AGG(device_id ORDER BY created_at DESC))[1], '') AS latest_device_id
-      FROM public.stats
-      WHERE app_id = $1
-        AND created_at >= $2::timestamptz
-        AND created_at < $3::timestamptz
-        ${extraFilter}
-      GROUP BY action
-      ORDER BY COUNT(*) DESC
-      LIMIT 20
-    `
-
-    const dailyQuery = `
-      SELECT
-        TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
-        action::text AS action,
-        COUNT(*)::text AS total
-      FROM public.stats
-      WHERE app_id = $1
-        AND created_at >= $2::timestamptz
-        AND created_at < $3::timestamptz
-        ${extraFilter}
-      GROUP BY 1, 2
-      ORDER BY 1 ASC, COUNT(*) DESC
-    `
-
-    const versionsQuery = `
-      SELECT
-        action::text AS action,
-        COALESCE(NULLIF(version_name, ''), 'unknown') AS version_name,
-        COUNT(*)::text AS total,
-        COUNT(DISTINCT device_id)::text AS device_count,
-        MAX(created_at)::text AS last_seen
-      FROM public.stats
-      WHERE app_id = $1
-        AND created_at >= $2::timestamptz
-        AND created_at < $3::timestamptz
-        ${extraFilter}
-      GROUP BY action, COALESCE(NULLIF(version_name, ''), 'unknown')
-      ORDER BY COUNT(*) DESC
-      LIMIT 30
-    `
-
-    const devicesQuery = `
-      SELECT
-        action::text AS action,
-        device_id,
-        COUNT(*)::text AS total,
-        COALESCE((ARRAY_AGG(version_name ORDER BY created_at DESC))[1], 'unknown') AS version_name,
-        MAX(created_at)::text AS last_seen
-      FROM public.stats
-      WHERE app_id = $1
-        AND created_at >= $2::timestamptz
-        AND created_at < $3::timestamptz
-        ${extraFilter}
-      GROUP BY action, device_id
-      ORDER BY COUNT(*) DESC
-      LIMIT 30
-    `
-
-    const [summaryResult, actionsResult, dailyResult, versionsResult, devicesResult] = await Promise.all([
-      pgClient.query(summaryQuery, values),
-      pgClient.query(actionsQuery, values),
-      pgClient.query(dailyQuery, values),
-      pgClient.query(versionsQuery, values),
-      pgClient.query(devicesQuery, values),
+    const [summary, actions, daily, versions, devices] = await Promise.all([
+      readStatsInsightsSummary.run(pgClient, queryParams),
+      readStatsInsightsActions.run(pgClient, queryParams),
+      readStatsInsightsDaily.run(pgClient, queryParams),
+      readStatsInsightsVersions.run(pgClient, queryParams),
+      readStatsInsightsDevices.run(pgClient, queryParams),
     ])
 
     return normalizeStatsInsightsResult({
-      summary: summaryResult.rows[0],
-      actions: actionsResult.rows,
-      daily: dailyResult.rows,
-      versions: versionsResult.rows,
-      devices: devicesResult.rows,
+      summary,
+      actions,
+      daily,
+      versions,
+      devices,
     })
   }
   catch (error) {
@@ -2002,17 +1970,11 @@ export async function readDevicesSB(c: Context, params: ReadDevicesParams, custo
 export async function countInstallSourcesSB(c: Context, app_id: string): Promise<Record<string, number>> {
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ install_source: string, total: string }>(`
-      SELECT install_source, COUNT(*)::text AS total
-      FROM public.devices
-      WHERE app_id = $1
-        AND install_source IS NOT NULL
-        AND install_source != ''
-      GROUP BY install_source
-    `, [app_id])
+    const rows = await countInstallSources.run(pgClient, { appId: app_id })
 
-    return result.rows.reduce<Record<string, number>>((acc, row) => {
-      acc[row.install_source] = Number(row.total)
+    return rows.reduce<Record<string, number>>((acc, row) => {
+      if (row.install_source)
+        acc[row.install_source] = Number(row.total)
       return acc
     }, {})
   }
@@ -2051,14 +2013,8 @@ const DEFAULT_PLAN_NAME = 'Solo'
 // Enterprise MAU slider: MAU bought on top of the plan allowance (part of the plan quota).
 export async function getOrgExtraMau(c: Context, orgId: string): Promise<number> {
   try {
-    const { rows } = await withAdminPg(c, pg => pg.query<{ extra_mau: number | string | null }>(
-      `SELECT si.extra_mau
-       FROM public.orgs o
-       LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
-       WHERE o.id = $1`,
-      [orgId],
-    ))
-    return Number(rows[0]?.extra_mau ?? 0)
+    const row = await withAdminPg(c, pg => getOrgExtraMauQuery.run(pg, { orgId }))
+    return Number(row?.extra_mau ?? 0)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getOrgExtraMau', orgId, error })
@@ -2071,7 +2027,7 @@ export async function getCurrentPlanNameOrg(c: Context, orgId?: string): Promise
     return DEFAULT_PLAN_NAME
   let data: string | null
   try {
-    data = await scalarRpc<string>(c, 'SELECT public.get_current_plan_name_org(orgid => $1::uuid) AS result', [orgId])
+    data = (await withAdminPg(c, pg => getCurrentPlanNameOrgQuery.run(pg, { orgId }))).result
   }
   catch (error) {
     throw new Error(error instanceof Error ? error.message : String(error))
@@ -2092,16 +2048,12 @@ export async function checkKey(c: Context, authorization: string | undefined): P
   const authorizationPrefix = authorization.substring(0, 8)
   try {
     // Use find_apikey_by_value SQL function to look up both plain-text and hashed keys
-    let rows: Database['public']['Tables']['apikeys']['Row'][]
+    let rows: findApikeyByValueRows.Row[]
     try {
       rows = await runAdminAuthPgLookup(
         c,
         'checkKey',
-        pg => queryJson<Database['public']['Tables']['apikeys']['Row']>(
-          pg,
-          'SELECT * FROM public.find_apikey_by_value(key_value => $1::text)',
-          [authorization],
-        ),
+        pg => findApikeyByValueRows.run(pg, { keyValue: authorization }),
         { authorizationPrefix },
       )
     }
@@ -2112,7 +2064,8 @@ export async function checkKey(c: Context, authorization: string | undefined): P
       return null
     }
     // Mirrors `.single()`: anything but exactly one match is an invalid key.
-    const data = rows.length === 1 ? rows[0]! : null
+    const raw = rows.length === 1 ? rows[0]! : null
+    const data = raw ? ({ ...raw, id: Number(raw.id) } as Database['public']['Tables']['apikeys']['Row']) : null
     if (!data) {
       cloudlog({ requestId: c.get('requestId'), message: 'Invalid apikey', authorizationPrefix })
       return null
@@ -2147,22 +2100,15 @@ export async function checkKeyById(
     return null
   try {
     // Expiration check is done in SQL: expires_at IS NULL OR expires_at > now()
-    const values: unknown[] = [id]
-    let userFilter = ''
-    if (userId) {
-      values.push(userId)
-      userFilter = ' AND user_id = $2'
-    }
-    const rows = await runAdminAuthPgLookup(
+    const row = await runAdminAuthPgLookup(
       c,
       'checkKeyById',
-      pg => queryJson<Database['public']['Tables']['apikeys']['Row']>(
-        pg,
-        `SELECT * FROM public.apikeys WHERE id = $1 AND (expires_at IS NULL OR expires_at > now())${userFilter}`,
-        values,
-      ),
+      pg => findActiveApikeyByIdRows.run(pg, {
+        expectedUserId: userId ?? null,
+        id,
+      }),
     )
-    return rows.length === 1 ? rows[0]! : null
+    return row ? ({ ...row, id: Number(row.id) } as Database['public']['Tables']['apikeys']['Row']) : null
   }
   catch (error) {
     if (error instanceof HTTPException)
@@ -2219,10 +2165,7 @@ export async function resolveApikeyPolicyOrgIds(
 
     let apps: { app_id: string | null, owner_org: string | null }[]
     try {
-      apps = await withRlsContext(c, lookupPrincipal, async client => (await client.query<{ app_id: string | null, owner_org: string | null }>(
-        'SELECT app_id, owner_org FROM public.apps WHERE app_id = ANY($1::text[])',
-        [appIds],
-      )).rows)
+      apps = await withRlsContext(c, lookupPrincipal, client => listAppOwnerOrgsByIds.run(client, { appIds }))
     }
     catch (error) {
       throw simpleError('failed_to_resolve_apikey_policy_scope', 'Failed to resolve API key policy scope', { supabaseError: error })
@@ -2300,10 +2243,7 @@ export async function validateExpirationAgainstOrgPolicies(
   // Fetch all org policies in a single query. Lookup errors were ignored (no policies to enforce).
   let orgs: ApiKeyExpirationPolicyRow[]
   try {
-    orgs = await withRlsContext(c, principal, async client => (await client.query<ApiKeyExpirationPolicyRow>(
-      'SELECT id, require_apikey_expiration, max_apikey_expiration_days FROM public.orgs WHERE id = ANY($1::uuid[])',
-      [orgIds],
-    )).rows)
+    orgs = await withRlsContext(c, principal, client => listOrgApikeyExpirationPolicies.run(client, { orgIds }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'validateExpirationAgainstOrgPolicies: unable to load org policies', orgIds, error })
@@ -2315,20 +2255,6 @@ export async function validateExpirationAgainstOrgPolicies(
   }
 
   assertExpirationMatchesOrgPolicies(orgs, expiresAt)
-}
-
-/** `orgs.select(column).eq('id', orgId).single()` as `principal`: the row, or null unless exactly one is visible. */
-async function selectSingleOrgColumn<T>(
-  c: Context,
-  principal: RlsPrincipal,
-  column: 'require_apikey_expiration' | 'enforce_hashed_api_keys',
-  orgId: string,
-): Promise<T | null> {
-  const rows = await withRlsContext(c, principal, async client => (await client.query<T & object>(
-    `SELECT ${quoteIdent(column)} FROM public.orgs WHERE id = $1`,
-    [orgId],
-  )).rows)
-  return rows.length === 1 ? rows[0]! : null
 }
 
 /**
@@ -2343,7 +2269,7 @@ export async function checkApikeyMeetsOrgPolicy(
   let org: { require_apikey_expiration: boolean } | null = null
   let error: unknown = null
   try {
-    org = await selectSingleOrgColumn<{ require_apikey_expiration: boolean }>(c, principal, 'require_apikey_expiration', orgId)
+    org = await withRlsContext(c, principal, client => getOrgRequireApikeyExpiration.run(client, { orgId }))
   }
   catch (lookupError) {
     error = lookupError
@@ -2378,7 +2304,7 @@ export async function checkKeyOrgEnforcement(
 ): Promise<boolean> {
   try {
     // Check if org enforces hashed keys
-    const org = await selectSingleOrgColumn<{ enforce_hashed_api_keys: boolean }>(c, principal, 'enforce_hashed_api_keys', orgId)
+    const org = await withRlsContext(c, principal, client => getOrgEnforceHashedApiKeys.run(client, { orgId }))
       .catch(() => null)
 
     if (!org) {

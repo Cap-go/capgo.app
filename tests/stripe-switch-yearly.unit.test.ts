@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   getActiveSubscriptionId: vi.fn(),
@@ -9,7 +10,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: {},
-  withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({ query: async () => ({ rows: [] }) }),
+  withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string) => {
+    if (sql.includes('pg_advisory'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
+    if (sql.startsWith('SELECT 1'))
+      return { rows: [{ ok: 1 }] }
+    return { rows: [] }
+  })),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal) => {

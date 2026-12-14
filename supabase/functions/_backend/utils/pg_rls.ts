@@ -1,9 +1,15 @@
+import { escapeLiteral as quotePgLiteral } from '../plugin_runtime/utils/pg_driver.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, JWTClaims } from './hono.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import { simpleError } from './hono.ts'
-import { closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
+import {
+  applyRlsContextWithoutRole,
+  applyRlsContextWithRole,
+  setRequestApikeyHeader as setRequestApikeyHeaderQuery,
+} from './queries.generated.ts'
 
 /**
  * Who a direct Postgres statement runs as, mirroring the PostgREST roles it replaces:
@@ -74,17 +80,23 @@ interface QueryClient {
  */
 export async function applyRlsContext(client: QueryClient, principal: RlsPrincipal): Promise<void> {
   const settings = rlsContextSettings(principal)
-  await client.query(
-    `SELECT
-      pg_catalog.set_config('request.jwt.claims', $1, true),
-      pg_catalog.set_config('request.jwt.claim.sub', $2, true),
-      pg_catalog.set_config('request.jwt.claim.role', $3, true),
-      pg_catalog.set_config('request.headers', $4, true)${settings.role ? `,
-      pg_catalog.set_config('role', $5, true)` : ''}`,
-    settings.role
-      ? [settings.claims, settings.sub, settings.claimRole, settings.headers, settings.role]
-      : [settings.claims, settings.sub, settings.claimRole, settings.headers],
-  )
+  if (settings.role) {
+    await applyRlsContextWithRole.run(client as PgQueryClient, {
+      claims: settings.claims,
+      sub: settings.sub,
+      claimRole: settings.claimRole,
+      headers: settings.headers,
+      role: settings.role,
+    })
+  }
+  else {
+    await applyRlsContextWithoutRole.run(client as PgQueryClient, {
+      claims: settings.claims,
+      sub: settings.sub,
+      claimRole: settings.claimRole,
+      headers: settings.headers,
+    })
+  }
 }
 
 /**
@@ -93,16 +105,15 @@ export async function applyRlsContext(client: QueryClient, principal: RlsPrincip
  * checked permissions and must still call functions revoked from anon. Must run inside BEGIN/COMMIT.
  */
 export async function setRequestApikeyHeader(client: QueryClient, apikey: string): Promise<void> {
-  await client.query(
-    'SELECT pg_catalog.set_config(\'request.headers\', $1, true)',
-    [JSON.stringify({ capgkey: apikey })],
-  )
+  await setRequestApikeyHeaderQuery.run(client as PgQueryClient, {
+    headers: JSON.stringify({ capgkey: apikey }),
+  })
 }
 
 /**
  * Runs `text` (a SELECT, or INSERT/UPDATE/DELETE ... RETURNING) and returns each row as Postgres
  * serializes it to JSON (`to_json`, column order kept), which is what PostgREST returns: bigint as number, timestamptz as
- * `2024-01-01T00:00:00+00:00`, json columns as objects. Raw node-postgres rows instead carry
+ * `2024-01-01T00:00:00+00:00`, json columns as objects. Raw driver rows instead carry
  * Date objects and bigint strings, so use this whenever rows reach a response, webhook payload,
  * or other JSON a supabase-js caller used to receive.
  */
@@ -120,32 +131,26 @@ export async function queryJsonOne<T>(client: QueryClient, text: string, values:
 }
 
 /**
- * Quotes `value` as a Postgres string literal, like node-postgres `escapeLiteral`: quotes and
+ * Quotes `value` as a Postgres string literal, using the driver helper: quotes and
  * backslashes are doubled, and an `E` prefix is added when a backslash is present so the literal
- * means the same with any `standard_conforming_strings`. NUL is rejected because the simple query
- * protocol would cut the statement there and Postgres text cannot hold it anyway.
+ * means the same with any `standard_conforming_strings`. PostgreSQL text cannot contain NUL.
  */
-export function quotePgLiteral(value: string): string {
-  if (value.includes('\0'))
-    throw new Error('Postgres literal cannot contain NUL')
-  const quoted = `'${value.replaceAll('\'', '\'\'').replaceAll('\\', '\\\\')}'`
-  return value.includes('\\') ? ` E${quoted}` : quoted
-}
+export { quotePgLiteral }
 
 /**
  * `applyRlsContext` as literal SQL, so it can ride on the BEGIN round trip of `withPgTransaction`
- * (simple query protocol, no bind parameters). Every value is quoted with `quotePgLiteral`.
+ * (pipelined setup, no bind parameters). Every value is quoted with `quotePgLiteral`.
  */
 export function rlsContextSql(principal: RlsPrincipal): string {
   const settings = rlsContextSettings(principal)
   const parts = [
-    `pg_catalog.set_config('request.jwt.claims', ${quotePgLiteral(settings.claims)}, true)`,
-    `pg_catalog.set_config('request.jwt.claim.sub', ${quotePgLiteral(settings.sub)}, true)`,
-    `pg_catalog.set_config('request.jwt.claim.role', ${quotePgLiteral(settings.claimRole)}, true)`,
-    `pg_catalog.set_config('request.headers', ${quotePgLiteral(settings.headers)}, true)`,
+    `pg_catalog.set_config('request.jwt.claims', ${quotePgLiteral(settings.claims)}, true) AS setting_request_jwt_claims`,
+    `pg_catalog.set_config('request.jwt.claim.sub', ${quotePgLiteral(settings.sub)}, true) AS setting_request_jwt_claim_sub`,
+    `pg_catalog.set_config('request.jwt.claim.role', ${quotePgLiteral(settings.claimRole)}, true) AS setting_request_jwt_claim_role`,
+    `pg_catalog.set_config('request.headers', ${quotePgLiteral(settings.headers)}, true) AS setting_request_headers`,
   ]
   if (settings.role)
-    parts.push(`pg_catalog.set_config('role', ${quotePgLiteral(settings.role)}, true)`)
+    parts.push(`pg_catalog.set_config('role', ${quotePgLiteral(settings.role)}, true) AS setting_role`)
   return `SELECT ${parts.join(', ')}`
 }
 
@@ -164,12 +169,12 @@ export function withRlsTransaction<T>(pg: PgClient, principal: RlsPrincipal, run
 export async function withRlsContext<T>(
   c: Context,
   principal: RlsPrincipal,
-  run: (client: PgQueryClient, drizzle: ReturnType<typeof getDrizzleClient>) => Promise<T>,
+  run: (client: PgQueryClient, pgSession: ReturnType<typeof getPgExecutor>) => Promise<T>,
   options?: { readOnly?: boolean },
 ): Promise<T> {
   const pg = await getPgClient(c, options?.readOnly ?? false)
   try {
-    return await withRlsTransaction(pg, principal, client => run(client, getDrizzleClient(client)))
+    return await withRlsTransaction(pg, principal, client => run(client, getPgExecutor(client)))
   }
   catch (error) {
     if (isFreshPgClientRetryError(error))

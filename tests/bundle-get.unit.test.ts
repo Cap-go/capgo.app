@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionMock = vi.fn()
 const queryJsonMock = vi.fn()
@@ -15,7 +16,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: (c: unknown, principal: unknown, run: (client: unknown) => unknown) => {
     withRlsContextMock(principal)
-    return run({})
+    return run(mockPgClient(async (text, values) => ({ rows: await queryJsonMock(text, values) })))
   },
   queryJson: (_client: unknown, text: string, values: unknown[]) => queryJsonMock(text, values),
   queryJsonOne: async (_client: unknown, text: string, values: unknown[]) => (await queryJsonMock(text, values))[0] ?? null,

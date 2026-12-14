@@ -15,10 +15,10 @@ const REPLICA_CLIENT = { kind: 'replica' }
 const getPgClientMock = vi.fn(async (_c: unknown, readOnly = false) => (
   readOnly ? REPLICA_CLIENT : PRIMARY_CLIENT
 ))
-const getDrizzleClientMock = vi.fn((client: { kind: string }) => client)
-const getAppOwnerPostgresMock = vi.fn(async (_c: unknown, _appId: string, drizzleClient: { kind: string }) => {
+const getPgExecutorMock = vi.fn((client: { kind: string }) => client)
+const getAppOwnerPostgresMock = vi.fn(async (_c: unknown, _appId: string, pgDb: { kind: string }) => {
   // Replica healthy; primary owner lookup fails closed as null (the misclassify).
-  if (drizzleClient?.kind === 'replica') {
+  if (pgDb?.kind === 'replica') {
     return {
       allow_device_custom_id: true,
       block_provider_infra_requests: false,
@@ -76,7 +76,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts', 
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getEffectiveDeviceChannelNamePostgres: getEffectiveDeviceChannelNamePostgresMock,
   getPgClient: getPgClientMock,
   getReadReplicaBinding: vi.fn(() => null),
@@ -133,8 +133,8 @@ describe('stats custom_id primary onprem misclassify repro', () => {
     getPgClientMock.mockImplementation(async (_c: unknown, readOnly = false) => (
       readOnly ? REPLICA_CLIENT : PRIMARY_CLIENT
     ))
-    getAppOwnerPostgresMock.mockImplementation(async (_c: unknown, _appId: string, drizzleClient: { kind: string }) => {
-      if (drizzleClient?.kind === 'replica') {
+    getAppOwnerPostgresMock.mockImplementation(async (_c: unknown, _appId: string, pgDb: { kind: string }) => {
+      if (pgDb?.kind === 'replica') {
         return {
           allow_device_custom_id: true,
           block_provider_infra_requests: false,

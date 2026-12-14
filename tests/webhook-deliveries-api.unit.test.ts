@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   mockCheckWebhookPermissionV2,
@@ -7,8 +8,6 @@ const {
   mockGetPgClient,
   mockGetWebhookById,
   mockGetWebhookPublicUrlValidationError,
-  mockQueryJson,
-  mockQueryJsonOne,
   mockQueueWebhookDelivery,
 } = vi.hoisted(() => ({
   mockCheckWebhookPermissionV2: vi.fn(),
@@ -17,8 +16,6 @@ const {
   mockGetPgClient: vi.fn(),
   mockGetWebhookById: vi.fn(),
   mockGetWebhookPublicUrlValidationError: vi.fn(),
-  mockQueryJson: vi.fn(),
-  mockQueryJsonOne: vi.fn(),
   mockQueueWebhookDelivery: vi.fn(),
 }))
 
@@ -31,11 +28,6 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mockGetPgClient,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
-  queryJson: mockQueryJson,
-  queryJsonOne: mockQueryJsonOne,
-}))
-
 vi.mock('../supabase/functions/_backend/utils/webhook.ts', () => ({
   getDeliveryById: mockGetDeliveryById,
   getWebhookById: mockGetWebhookById,
@@ -45,6 +37,32 @@ vi.mock('../supabase/functions/_backend/utils/webhook.ts', () => ({
 }))
 
 const { getDeliveries, retryDelivery } = await import('../supabase/functions/_backend/public/webhooks/deliveries.ts')
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const WEBHOOK_ID = '00000000-0000-4000-8000-000000000002'
+const DELIVERY_ID = '00000000-0000-4000-8000-000000000003'
+
+function deliveryRow(index: number) {
+  return {
+    id: `00000000-0000-4000-8000-${String(index + 10).padStart(12, '0')}`,
+    webhook_id: WEBHOOK_ID,
+    org_id: ORG_ID,
+    audit_log_id: null,
+    event_type: 'apps.UPDATE',
+    status: 'delivered',
+    request_payload: {},
+    response_status: 200,
+    response_body: 'ok',
+    response_headers: null,
+    attempt_count: 1,
+    max_attempts: 5,
+    next_retry_at: null,
+    created_at: '2026-06-01T00:00:00.000Z',
+    completed_at: '2026-06-01T00:00:01.000Z',
+    duration_ms: 42,
+    delivery_version: 'v1',
+  }
+}
 
 function createContext() {
   return {
@@ -56,16 +74,16 @@ function createContext() {
   } as any
 }
 
-const auth = { userId: 'user-1' } as any
+const auth = { userId: '00000000-0000-4000-8000-000000000099' } as any
 
 describe('webhook deliveries backend handlers', () => {
-  let pg: { query: ReturnType<typeof vi.fn> }
+  let pgQuery: ReturnType<typeof vi.fn<(sql: string, params?: readonly unknown[]) => Promise<{ rows?: Record<string, unknown>[], rowCount?: number }>>>
+  let pg: ReturnType<typeof mockPgClient>
 
   beforeEach(() => {
     vi.clearAllMocks()
-    pg = {
-      query: vi.fn().mockResolvedValue({ rows: [{ id: 'wh-1', org_id: 'org-1' }], rowCount: 1 }),
-    }
+    pgQuery = vi.fn<(sql: string, params?: readonly unknown[]) => Promise<{ rows?: Record<string, unknown>[], rowCount?: number }>>().mockResolvedValue({ rows: [{ id: WEBHOOK_ID, org_id: ORG_ID }], rowCount: 1 })
+    pg = mockPgClient((sql, params) => pgQuery(sql, params))
     mockCheckWebhookPermissionV2.mockResolvedValue(undefined)
     mockGetPgClient.mockResolvedValue(pg)
     mockGetWebhookPublicUrlValidationError.mockResolvedValue(null)
@@ -74,8 +92,8 @@ describe('webhook deliveries backend handlers', () => {
 
   it.each([-1, '-1', 1.5, '1.5', '', 'abc', null, Number.NaN])('rejects invalid page parameter %p', async (page) => {
     await expect(getDeliveries(createContext(), {
-      orgId: 'org-1',
-      webhookId: 'wh-1',
+      orgId: ORG_ID,
+      webhookId: WEBHOOK_ID,
       page,
     }, auth)).rejects.toMatchObject({
       cause: { error: 'invalid_body' },
@@ -84,20 +102,22 @@ describe('webhook deliveries backend handlers', () => {
   })
 
   it('queries LIMIT 51 and derives fallback pagination when the count query fails', async () => {
-    const fiftyOneRows = Array.from({ length: 51 }, (_, index) => ({ id: `del-${index}` }))
-    mockQueryJson.mockResolvedValueOnce(fiftyOneRows)
-    mockQueryJsonOne.mockRejectedValueOnce(new Error('count timed out'))
+    const fiftyOneRows = Array.from({ length: 51 }, (_, index) => deliveryRow(index))
+    pgQuery
+      .mockResolvedValueOnce({ rows: [{ id: WEBHOOK_ID, org_id: ORG_ID }] })
+      .mockResolvedValueOnce({ rows: fiftyOneRows })
+      .mockRejectedValueOnce(new Error('count timed out'))
 
     const response = await getDeliveries(createContext(), {
-      orgId: 'org-1',
-      webhookId: 'wh-1',
+      orgId: ORG_ID,
+      webhookId: WEBHOOK_ID,
       page: '1',
     }, auth)
 
-    expect(mockQueryJson).toHaveBeenCalledWith(
-      pg,
+    expect(pgQuery).toHaveBeenNthCalledWith(
+      2,
       expect.stringContaining('LIMIT $2 OFFSET $3'),
-      ['wh-1', 51, 50],
+      [WEBHOOK_ID, 51, 50],
     )
     const body = await response.json() as { deliveries: unknown[], pagination: Record<string, unknown> }
     expect(body.deliveries).toHaveLength(50)
@@ -111,13 +131,15 @@ describe('webhook deliveries backend handlers', () => {
   })
 
   it('sets has_more to false when count query fails and rows do not exceed page size', async () => {
-    const twelveRows = Array.from({ length: 12 }, (_, index) => ({ id: `del-${index}` }))
-    mockQueryJson.mockResolvedValueOnce(twelveRows)
-    mockQueryJsonOne.mockRejectedValueOnce(new Error('count unavailable'))
+    const twelveRows = Array.from({ length: 12 }, (_, index) => deliveryRow(index))
+    pgQuery
+      .mockResolvedValueOnce({ rows: [{ id: WEBHOOK_ID, org_id: ORG_ID }] })
+      .mockResolvedValueOnce({ rows: twelveRows })
+      .mockRejectedValueOnce(new Error('count unavailable'))
 
     const response = await getDeliveries(createContext(), {
-      orgId: 'org-1',
-      webhookId: 'wh-1',
+      orgId: ORG_ID,
+      webhookId: WEBHOOK_ID,
       page: 1,
     }, auth)
 
@@ -133,12 +155,14 @@ describe('webhook deliveries backend handlers', () => {
   })
 
   it('returns null total on an empty out-of-range page when count query fails', async () => {
-    mockQueryJson.mockResolvedValueOnce([])
-    mockQueryJsonOne.mockRejectedValueOnce(new Error('count unavailable'))
+    pgQuery
+      .mockResolvedValueOnce({ rows: [{ id: WEBHOOK_ID, org_id: ORG_ID }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockRejectedValueOnce(new Error('count unavailable'))
 
     const response = await getDeliveries(createContext(), {
-      orgId: 'org-1',
-      webhookId: 'wh-1',
+      orgId: ORG_ID,
+      webhookId: WEBHOOK_ID,
       page: 5,
     }, auth)
 
@@ -154,13 +178,15 @@ describe('webhook deliveries backend handlers', () => {
   })
 
   it('uses exact count when count query succeeds', async () => {
-    const fiftyOneRows = Array.from({ length: 51 }, (_, index) => ({ id: `del-${index}` }))
-    mockQueryJson.mockResolvedValueOnce(fiftyOneRows)
-    mockQueryJsonOne.mockResolvedValueOnce({ count: 120 })
+    const fiftyOneRows = Array.from({ length: 51 }, (_, index) => deliveryRow(index))
+    pgQuery
+      .mockResolvedValueOnce({ rows: [{ id: WEBHOOK_ID, org_id: ORG_ID }] })
+      .mockResolvedValueOnce({ rows: fiftyOneRows })
+      .mockResolvedValueOnce({ rows: [{ count: 120 }] })
 
     const response = await getDeliveries(createContext(), {
-      orgId: 'org-1',
-      webhookId: 'wh-1',
+      orgId: ORG_ID,
+      webhookId: WEBHOOK_ID,
       page: 0,
     }, auth)
 
@@ -177,9 +203,9 @@ describe('webhook deliveries backend handlers', () => {
 
   it('rejects concurrent retryDelivery when atomic UPDATE matches 0 failed rows', async () => {
     mockGetDeliveryById.mockResolvedValue({
-      id: 'del-1',
-      org_id: 'org-1',
-      webhook_id: 'wh-1',
+      id: DELIVERY_ID,
+      org_id: ORG_ID,
+      webhook_id: WEBHOOK_ID,
       status: 'failed',
       attempt_count: 3,
       response_status: 500,
@@ -187,35 +213,35 @@ describe('webhook deliveries backend handlers', () => {
       completed_at: '2026-06-01T00:00:00.000Z',
       duration_ms: 120,
       next_retry_at: null,
-      request_payload: { event: 'apps.UPDATE', event_id: 'evt-1', timestamp: '2026-06-01T00:00:00.000Z', org_id: 'org-1', data: {} },
+      request_payload: { event: 'apps.UPDATE', event_id: 'evt-1', timestamp: '2026-06-01T00:00:00.000Z', org_id: ORG_ID, data: {} },
     })
     mockGetWebhookById.mockResolvedValue({
-      id: 'wh-1',
-      org_id: 'org-1',
+      id: WEBHOOK_ID,
+      org_id: ORG_ID,
       url: 'https://example.com/hook',
       enabled: true,
     })
-    pg.query.mockResolvedValueOnce({ rows: [], rowCount: 0 })
+    pgQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 })
 
     await expect(retryDelivery(createContext(), {
-      orgId: 'org-1',
-      deliveryId: 'del-1',
+      orgId: ORG_ID,
+      deliveryId: DELIVERY_ID,
     }, auth)).rejects.toMatchObject({
       cause: { error: 'delivery_not_failed' },
     })
 
-    expect(pg.query).toHaveBeenCalledWith(
+    expect(pgQuery).toHaveBeenCalledWith(
       expect.stringContaining("WHERE id = $1 AND org_id = $2 AND status = 'failed'"),
-      ['del-1', 'org-1'],
+      [DELIVERY_ID, ORG_ID],
     )
     expect(mockQueueWebhookDelivery).not.toHaveBeenCalled()
   })
 
   it('rolls back delivery to failed state when queueWebhookDelivery throws after reset', async () => {
     const failedDelivery = {
-      id: 'del-1',
-      org_id: 'org-1',
-      webhook_id: 'wh-1',
+      id: DELIVERY_ID,
+      org_id: ORG_ID,
+      webhook_id: WEBHOOK_ID,
       status: 'failed',
       attempt_count: 5,
       response_status: 502,
@@ -223,39 +249,40 @@ describe('webhook deliveries backend handlers', () => {
       completed_at: '2026-06-01T00:00:00.000Z',
       duration_ms: 345,
       next_retry_at: '2026-06-01T01:00:00.000Z',
-      request_payload: { event: 'apps.UPDATE', event_id: 'evt-1', timestamp: '2026-06-01T00:00:00.000Z', org_id: 'org-1', data: {} },
+      request_payload: { event: 'apps.UPDATE', event_id: 'evt-1', timestamp: '2026-06-01T00:00:00.000Z', org_id: ORG_ID, data: {} },
     }
     mockGetDeliveryById.mockResolvedValue(failedDelivery)
     mockGetWebhookById.mockResolvedValue({
-      id: 'wh-1',
-      org_id: 'org-1',
+      id: WEBHOOK_ID,
+      org_id: ORG_ID,
       url: 'https://example.com/hook',
       enabled: true,
     })
 
-    const resetPg = { query: vi.fn().mockResolvedValue({ rows: [{ id: 'del-1' }], rowCount: 1 }) }
-    const rollbackPg = { query: vi.fn().mockResolvedValue({ rows: [], rowCount: 1 }) }
+    const resetPg = mockPgClient(vi.fn().mockResolvedValue({ rows: [{ id: DELIVERY_ID }], rowCount: 1 }))
+    const rollbackQuery = vi.fn().mockResolvedValue({ rows: [], rowCount: 1 })
+    const rollbackPg = mockPgClient(rollbackQuery)
     mockGetPgClient
       .mockResolvedValueOnce(resetPg)
       .mockResolvedValueOnce(rollbackPg)
     mockQueueWebhookDelivery.mockRejectedValueOnce(new Error('pgmq unavailable'))
 
     await expect(retryDelivery(createContext(), {
-      orgId: 'org-1',
-      deliveryId: 'del-1',
+      orgId: ORG_ID,
+      deliveryId: DELIVERY_ID,
     }, auth)).rejects.toThrow('pgmq unavailable')
 
-    expect(rollbackPg.query).toHaveBeenCalledWith(
-      expect.stringContaining("WHERE id = $1 AND org_id = $2 AND status = 'pending'"),
+    expect(rollbackQuery).toHaveBeenCalledWith(
+      expect.stringContaining("WHERE id = $7 AND org_id = $8 AND status = 'pending'"),
       [
-        'del-1',
-        'org-1',
         5,
         502,
         'Bad Gateway',
         '2026-06-01T00:00:00.000Z',
         345,
         '2026-06-01T01:00:00.000Z',
+        DELIVERY_ID,
+        ORG_ID,
       ],
     )
     expect(mockCloseClient).toHaveBeenCalledTimes(2)

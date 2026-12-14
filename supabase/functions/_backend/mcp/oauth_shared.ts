@@ -4,6 +4,12 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { getClientIP } from '../utils/rate_limit.ts'
 import { getEnv } from '../utils/utils.ts'
 import { sha256Hex } from './oauth_utils.ts'
+import {
+  acquireIpRateLimitLock,
+  countRecentAgentIdentityRegistrationsByIp,
+  countRecentMcpOauthClientsByIp,
+  countRecentMcpOauthRequestsByIp,
+} from './queries.generated.ts'
 
 /** Helpers shared by the MCP OAuth server (oauth.ts) and auth.md agent registration (agent_identity.ts). */
 export type McpContext = Context<MiddlewareKeyVariables>
@@ -90,6 +96,12 @@ export async function getClientIpHash(c: McpContext): Promise<string | null> {
  * Returns null when the IP is over the limit.
  */
 
+const COUNT_RECENT_BY_IP_QUERY = {
+  mcp_oauth_clients: countRecentMcpOauthClientsByIp,
+  mcp_oauth_requests: countRecentMcpOauthRequestsByIp,
+  agent_identity_registrations: countRecentAgentIdentityRegistrationsByIp,
+} as const
+
 export async function insertWithIpLimit<T>(
   c: McpContext,
   table: 'mcp_oauth_clients' | 'mcp_oauth_requests' | 'agent_identity_registrations',
@@ -99,12 +111,12 @@ export async function insertWithIpLimit<T>(
 ): Promise<T | null> {
   return withPg(c, pg => withPgTransaction(pg, async (client) => {
     if (ipHash) {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${table}:${ipHash}`])
-      const { rows } = await client.query<{ count: string }>(
-        `SELECT count(*) FROM public.${table} WHERE ip_hash = $1 AND created_at > now() - make_interval(secs => $2)`,
-        [ipHash, limit.windowSeconds],
-      )
-      if (Number(rows[0]?.count ?? 0) >= limit.limit)
+      await acquireIpRateLimitLock.run(client, { lockKey: `${table}:${ipHash}` })
+      const { count } = await COUNT_RECENT_BY_IP_QUERY[table].run(client, {
+        ipHash,
+        windowSeconds: limit.windowSeconds,
+      })
+      if (count >= limit.limit)
         return null
     }
     return insert(client)

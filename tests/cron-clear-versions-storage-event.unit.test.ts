@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // A bundle whose size was unknown at upload is repaired by cron_clear_versions. Storage is billed
 // in GB-hours from version_meta events, so the repair must record the bundle's upload event.
@@ -16,7 +17,7 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: pgQuery })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
   withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
 }))
@@ -35,7 +36,7 @@ const version = {
   id: 77,
   app_id: 'com.test.repair',
   name: '1.0.0',
-  owner_org: 'org-1',
+  owner_org: '11111111-1111-4111-8111-111111111111',
   user_id: 'user-1',
   r2_path: 'orgs/org-1/apps/com.test.repair/1.0.0.zip',
 }
@@ -52,8 +53,10 @@ describe('cron_clear_versions storage event', () => {
   beforeEach(() => {
     pgQuery.mockReset()
     pgQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT checksum FROM public.app_versions'))
+      if (sql.includes('SELECT checksum') && sql.includes('public.app_versions'))
         return { rows: [{ checksum: 'abc' }], rowCount: 1 }
+      if (sql.includes('upsert_version_meta'))
+        return { rows: [{ upsert_version_meta: true }], rowCount: 1 }
       return { rows: [], rowCount: 0 }
     })
   })
@@ -70,7 +73,7 @@ describe('cron_clear_versions storage event', () => {
 
   it('fails the job when the event cannot be recorded', async () => {
     pgQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT checksum FROM public.app_versions'))
+      if (sql.includes('SELECT checksum') && sql.includes('public.app_versions'))
         return { rows: [{ checksum: 'abc' }], rowCount: 1 }
       if (sql.includes('upsert_version_meta'))
         throw new Error('connection reset')

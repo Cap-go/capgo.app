@@ -21,10 +21,10 @@ import { parseServingPolicyDocument } from '../plugin_runtime/utils/servingPolic
 
 import type { KVNamespace, KVNamespacePutOptions, R2Bucket, R2Conditional, R2ListOptions } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { PluginStateAppDoc, PluginStateChannelRow, PluginStateDeviceDoc, PluginStateManifestDoc, PluginStateManifestFallbackDoc, PluginStatePlan, PluginStateStripe, PluginStateVersionDoc } from '../plugin_runtime/utils/pluginStateFormat.ts'
 import type { ServingPolicy } from '../plugin_runtime/utils/servingRegions.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { sql } from 'drizzle-orm'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import {
@@ -42,11 +42,40 @@ import {
 import { parsePluginStateApp, parsePluginStatePointer } from '../plugin_runtime/utils/pluginStateValidation.ts'
 import { selectPluginStateChannelListIds, selectPluginStateChannels, selectPluginStateOwner } from '../plugin_runtime/utils/pluginStateSelects.ts'
 import { pluginStateAppCacheTag, pluginStateSnippetAppCacheTag } from '../plugin_runtime/utils/updatesCacheTag.ts'
-import { versionManifestRowsWithSizeSql } from '../plugin_runtime/utils/version_manifest_sql.ts'
 import { BRES, middlewareAPISecret, parseBody } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { backgroundTask, getEnv } from '../utils/utils.ts'
+import {
+  ackPluginStateGc,
+  ackPluginStateSyncProgress,
+  ackServingPolicySync,
+  checkPluginStateAppExists,
+  checkReplicaCommitMarkerLocal,
+  checkReplicaCommitMarkerSubscription,
+  claimPluginStateGc,
+  claimPluginStateSync,
+  claimServingPolicySyncSource,
+  commitPluginStateInventory,
+  deferServingPolicySync,
+  enqueuePluginStateFullSync,
+  getPluginStateManifestVersion,
+  getPluginStateServingRegions,
+  listPluginStateDevicePage,
+  listPluginStateInventoryApps,
+  listPluginStateKnownDevices,
+  listPluginStateKnownVersions,
+  listPluginStateMatchingDevices,
+  listPluginStateMatchingVersions,
+  listPluginStateVersionPage,
+  pluginStateSyncEnabled,
+  preparePluginStateInventory,
+  readPluginStateInlineOverrides,
+  readPluginStateManifestRows,
+  readPluginStateOrgPlan,
+  readPluginStateStripeInfo,
+  readPluginStateSyncStatuses,
+} from './queries.generated.ts'
 import { purgeUpdatesCacheTags } from './updates_cache_purge.ts'
 
 /** Stay inside the 30s waitUntil budget; the cron tick picks up the rest. */
@@ -78,7 +107,7 @@ const MAX_BUSY_RETRIES = 40
 const FORWARD_TIMEOUT_MS = 25_000
 const FORWARDED_HEADER = 'x-capgo-plugin-state-forwarded'
 
-type Db = ReturnType<typeof getDrizzleClient>
+type Db = ReturnType<typeof getPgExecutor>
 type Pg = Awaited<ReturnType<typeof getPgClient>>
 type SyncContext = Context<MiddlewareKeyVariables>
 
@@ -86,7 +115,7 @@ type SyncContext = Context<MiddlewareKeyVariables>
 // cached by Hyperdrive even though its custom function mutates the database.
 // Commit each mutation before doing any KV/R2 work; keep shared read caching.
 function mutate<T>(pg: Pg, run: (db: Db) => Promise<T>): Promise<T> {
-  return withPgTransaction(pg, client => run(getDrizzleClient(client, { logger: false })))
+  return withPgTransaction(pg, client => run(getPgExecutor(client, { logger: false })))
 }
 
 interface ClaimedApp {
@@ -151,11 +180,6 @@ export function getPluginStateStore(c: SyncContext): KVNamespace | null {
 
 export function getPluginStatePointers(c: SyncContext): R2Bucket | null {
   return (c.env as { PLUGIN_STATE_POINTERS?: R2Bucket } | undefined)?.PLUGIN_STATE_POINTERS ?? null
-}
-
-async function rows<T>(db: Db, query: ReturnType<typeof sql>): Promise<T[]> {
-  const result = await db.execute<Record<string, unknown>>(query)
-  return result.rows as T[]
 }
 
 async function runLimited<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -251,25 +275,14 @@ export function createPluginStateSourceReader(c: SyncContext, deadline: number, 
             throw new Error('plugin state claim has no source commit barrier')
           pg = await getPgClient(c, 'eu-replica')
           return await withPgTransaction(pg, async (client) => {
-            const db = getDrizzleClient(client, { logger: false })
+            const db = getPgExecutor(client, { logger: false })
             // During initial table copy a heartbeat can stream before source
             // tables finish copying. All inputs must stream in its subscription.
             // Local/CI uses an explicitly configured fixture database instead.
             const localFixture = getEnv(c, 'ENV_NAME').endsWith('-local') && Boolean(getEnv(c, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL'))
-            const subscriptionReady = localFixture ? sql`true` : sql`EXISTS (
-              SELECT 1 FROM pg_catalog.pg_subscription_rel marker_rel
-              WHERE marker_rel.srrelid = 'public.read_replica_commit_marker'::regclass AND marker_rel.srsubstate = 'r'
-                AND (SELECT count(*) FROM pg_catalog.pg_subscription_rel source_rel
-                  JOIN pg_catalog.pg_class source_table ON source_table.oid = source_rel.srrelid
-                  JOIN pg_catalog.pg_namespace source_schema ON source_schema.oid = source_table.relnamespace
-                  WHERE source_rel.srsubid = marker_rel.srsubid AND source_rel.srsubstate = 'r'
-                    AND source_schema.nspname = 'public'
-                    AND source_table.relname = ANY (ARRAY['apps', 'orgs', 'stripe_info', 'channels', 'channel_devices',
-                      'app_versions', 'version_files', 'delta_files', 'delta_sessions', 'read_replica_commit_marker']::text[])) = 10
-            )`
-            const [marker] = await rows<{ ready: boolean }>(db, sql`
-              SELECT committed_at >= ${requiredCommitAt}::timestamptz AND ${subscriptionReady} AS ready
-              FROM public.read_replica_commit_marker WHERE id = 1`)
+            const marker = localFixture
+              ? await checkReplicaCommitMarkerLocal.run(db, { requiredCommitAt })
+              : await checkReplicaCommitMarkerSubscription.run(db, { requiredCommitAt })
             if (marker?.ready !== true)
               throw new Error('EU source commit marker has not reached the claimed change')
             return run(db)
@@ -289,10 +302,6 @@ export function createPluginStateSourceReader(c: SyncContext, deadline: number, 
 }
 
 type SourceReader = ReturnType<typeof createPluginStateSourceReader>
-
-function sourceRows<T>(source: SourceReader, query: ReturnType<typeof sql>) {
-  return source.read(db => rows<T>(db, query))
-}
 
 interface PublicationBudget { remaining: number }
 interface KvStore {
@@ -531,41 +540,23 @@ function putJson(store: SyncStore, key: string, value: unknown) {
 
 // ---- Documents ------------------------------------------------------------
 
-interface StripeRow {
-  status: string | null
-  trial_at: string | null
-  trial_date: string | null
-  mau_exceeded: boolean | null
-  storage_exceeded: boolean | null
-  bandwidth_exceeded: boolean | null
-}
-
 /** Plan inputs of buildPlanValidationExpression for the app owner. */
 async function readPlan(db: Db, ownerOrg: string): Promise<PluginStatePlan> {
-  const [org] = await rows<{ customer_id: string | null, has_credits: boolean }>(db, sql`
-    SELECT o.customer_id, COALESCE((pg_catalog.to_jsonb(o) ->> 'has_usage_credits')::boolean, false) AS has_credits
-    FROM public.orgs o
-    WHERE o.id = ${ownerOrg}::uuid`)
+  const org = await readPluginStateOrgPlan.run(db, { ownerOrg })
   const customerId = org?.customer_id ?? null
   let stripe: PluginStateStripe | null = null
   if (customerId !== null) {
-    const [row] = await rows<StripeRow>(db, sql`
-      SELECT s.status, s.trial_at::text AS trial_at, (s.trial_at::date)::text AS trial_date,
-        s.mau_exceeded, s.storage_exceeded, s.bandwidth_exceeded
-      FROM public.stripe_info s
-      WHERE s.customer_id = ${customerId}
-      LIMIT 1`)
+    const row = await readPluginStateStripeInfo.run(db, { customerId })
     stripe = row ?? null
   }
   return { has_credits: org?.has_credits === true, customer_id: customerId, stripe }
 }
 
 async function readInlineOverrides(db: Db, appId: string): Promise<Record<string, number> | null> {
-  const overrides = await rows<{ device_id: string, channel_id: string | number }>(db, sql`
-    SELECT cd.device_id, cd.channel_id
-    FROM public.channel_devices cd
-    WHERE cd.app_id = ${appId}
-    LIMIT ${PLUGIN_STATE_INLINE_OVERRIDES_LIMIT + 1}`)
+  const overrides = await readPluginStateInlineOverrides.run(db, {
+    appId,
+    limit: PLUGIN_STATE_INLINE_OVERRIDES_LIMIT + 1,
+  })
   if (overrides.length > PLUGIN_STATE_INLINE_OVERRIDES_LIMIT)
     return null
   // Null prototype: a "__proto__" device id must stay an own key.
@@ -587,7 +578,7 @@ function servedVersionIds(channels: PluginStateChannelRow[]) {
   return [...ids]
 }
 
-function manifestFallback(version: { id: string | number, app_id: string }, reason: PluginStateManifestFallbackDoc['reason'] = 'kv_value_limit'): PluginStateManifestFallbackDoc {
+function manifestFallback(version: { id: string | number | bigint, app_id: string }, reason: PluginStateManifestFallbackDoc['reason'] = 'kv_value_limit'): PluginStateManifestFallbackDoc {
   return {
     f: PLUGIN_STATE_FORMAT,
     built_at: Date.now(),
@@ -599,11 +590,7 @@ function manifestFallback(version: { id: string | number, app_id: string }, reas
 }
 
 async function buildManifestDocSnapshot(db: Db, versionId: number): Promise<PluginStateManifestDoc | PluginStateManifestFallbackDoc | null> {
-  const [version] = await rows<{ id: string | number, app_id: string, deleted: boolean | null, has_version_files?: boolean }>(db, sql`
-    SELECT av.id, av.app_id, av.deleted, vf.app_version_id IS NOT NULL AS has_version_files
-    FROM public.app_versions av
-    LEFT JOIN public.version_files vf ON vf.app_version_id = av.id
-    WHERE av.id = ${versionId}::bigint`)
+  const version = await getPluginStateManifestVersion.run(db, { versionId })
   if (!version)
     return null
   if (version.has_version_files === false) {
@@ -623,41 +610,7 @@ async function buildManifestDocSnapshot(db: Db, versionId: number): Promise<Plug
   // only the header row with NULL manifest columns so oversize rows never
   // transfer over the wire or buffer in Worker memory.
   const limitBytes = Math.min(KV_MAX_VALUE_BYTES, MANIFEST_MEMORY_LIMIT_BYTES)
-  const manifestRows = await rows<{
-    estimated_bytes: string | number
-    file_name?: string | null
-    file_hash?: string | null
-    s3_path?: string | null
-    file_size?: number | string | null
-    expected?: number | string | null
-  }>(db, sql`
-    WITH manifest AS MATERIALIZED (
-      SELECT
-        row_number() OVER () AS ord,
-        m.*
-      FROM (${versionManifestRowsWithSizeSql(sql`${versionId}::bigint`)}) AS m
-    ),
-    est AS (
-      SELECT COALESCE(SUM(
-        pg_catalog.octet_length(pg_catalog.to_json(manifest.file_name)::text)
-        + pg_catalog.octet_length(pg_catalog.to_json(manifest.s3_path)::text)
-        + 2 * pg_catalog.octet_length(pg_catalog.to_json(manifest.file_hash)::text)
-        + COALESCE(pg_catalog.octet_length(pg_catalog.to_json(manifest.file_size)::text), 4)
-        + 128
-      ), 0) + 4096 AS estimated_bytes
-      FROM manifest
-    )
-    SELECT
-      est.estimated_bytes,
-      manifest.file_name,
-      manifest.file_hash,
-      manifest.s3_path,
-      manifest.file_size,
-      manifest.expected
-    FROM est
-    LEFT JOIN manifest
-      ON est.estimated_bytes <= ${limitBytes}
-    ORDER BY manifest.ord`)
+  const manifestRows = await readPluginStateManifestRows.run(db, { versionId, limitBytes })
   const estimatedBytes = Number(manifestRows[0]?.estimated_bytes ?? 0)
   if (estimatedBytes > KV_MAX_VALUE_BYTES)
     return manifestFallback(version)
@@ -665,12 +618,12 @@ async function buildManifestDocSnapshot(db: Db, versionId: number): Promise<Plug
     return manifestFallback(version, 'worker_memory_limit')
   const files = manifestRows.filter(
     (row): row is {
-      estimated_bytes: string | number
+      estimated_bytes: bigint
       file_name: string
       file_hash: string
       s3_path: string
-      file_size: number | string | null
-      expected: number | string
+      file_size: bigint | null
+      expected: number
     } => row.expected != null && row.file_name != null && row.file_hash != null && row.s3_path != null,
   )
   const complete = files.length > 0 && files.length === Number(files[0].expected)
@@ -818,10 +771,7 @@ async function writeAppDoc(source: SourceReader, store: SyncStore, appId: string
 
 async function syncVersionNames(source: SourceReader, store: SyncStore, appId: string, names: string[], completed: (name: string) => void) {
   const unique = [...new Set(names)]
-  const found = await sourceRows<{ id: string | number, owner_org: string, name: string, deleted: boolean | null }>(source, sql`
-    SELECT av.id, av.owner_org, av.name, av.deleted
-    FROM public.app_versions av
-    WHERE av.app_id = ${appId} AND av.name = ANY (${sql.param(unique)}::text[])`)
+  const found = await source.read(db => listPluginStateMatchingVersions.run(db, { appId, names: unique }))
   const byName = new Map(found.map(row => [row.name, row]))
   await runLimited(unique, KV_CONCURRENCY, async (name) => {
     const key = await pluginStateVersionKey(appId, name)
@@ -837,10 +787,7 @@ async function syncVersionNames(source: SourceReader, store: SyncStore, appId: s
 
 async function syncDevices(source: SourceReader, store: SyncStore, appId: string, deviceIds: string[]) {
   const unique = [...new Set(deviceIds)]
-  const found = await sourceRows<{ device_id: string, channel_id: string | number }>(source, sql`
-    SELECT cd.device_id, cd.channel_id
-    FROM public.channel_devices cd
-    WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${sql.param(unique)}::text[])`)
+  const found = await source.read(db => listPluginStateMatchingDevices.run(db, { appId, deviceIds: unique }))
   const byDevice = new Map(found.map(row => [row.device_id, row]))
   await runLimited(unique, KV_CONCURRENCY, async (deviceId) => {
     const key = await pluginStateDeviceKey(appId, deviceId)
@@ -901,7 +848,7 @@ function listedReferences(keys: ListedPointer[], prefix: string) {
  * A missing app only gets the cleanup and a tombstone.
  */
 async function fullSync(source: SourceReader, store: SyncStore, appId: string, ref: string, deadline: number): Promise<{ done: boolean, removed: boolean, cursor?: string }> {
-  const exists = (await sourceRows<{ found: number }>(source, sql`SELECT 1 AS found FROM public.apps WHERE app_id = ${appId} LIMIT 1`)).length > 0
+  const exists = (await source.read(db => checkPluginStateAppExists.run(db, { appId }))) !== null
   let cursor = parseCursor(ref)
   if (!exists && (cursor.p === 'versions' || cursor.p === 'devices'))
     cursor = { p: 'clean_versions', cursor: null }
@@ -910,23 +857,15 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
     try {
       switch (cursor.p) {
       case 'versions': {
-        const page = await sourceRows<{ id: string | number, owner_org: string, name: string, deleted: boolean | null }>(source, sql`
-          SELECT av.id, av.owner_org, av.name, av.deleted
-          FROM public.app_versions av
-          WHERE av.app_id = ${appId} AND (${cursor.after}::text IS NULL OR av.name > ${cursor.after}::text)
-          ORDER BY av.name
-          LIMIT ${PAGE_SIZE}`)
+        const after = cursor.after
+        const page = await source.read(db => listPluginStateVersionPage.run(db, { appId, after, limit: PAGE_SIZE }))
         await runLimited(page, KV_CONCURRENCY, async row => putJson(store, await pluginStateVersionKey(appId, row.name), { id: Number(row.id), owner_org: row.owner_org, deleted: row.deleted } satisfies PluginStateVersionDoc))
         cursor = page.length < PAGE_SIZE ? { p: 'devices', after: null } : { p: 'versions', after: page.at(-1)!.name }
         break
       }
       case 'devices': {
-        const page = await sourceRows<{ device_id: string, channel_id: string | number }>(source, sql`
-          SELECT cd.device_id, cd.channel_id
-          FROM public.channel_devices cd
-          WHERE cd.app_id = ${appId} AND (${cursor.after}::text IS NULL OR cd.device_id > ${cursor.after}::text)
-          ORDER BY cd.device_id
-          LIMIT ${PAGE_SIZE}`)
+        const after = cursor.after
+        const page = await source.read(db => listPluginStateDevicePage.run(db, { appId, after, limit: PAGE_SIZE }))
         await runLimited(page, KV_CONCURRENCY, async row => putJson(store, await pluginStateDeviceKey(appId, row.device_id), { channel_id: Number(row.channel_id) } satisfies PluginStateDeviceDoc))
         cursor = page.length < PAGE_SIZE ? { p: 'clean_versions', cursor: null } : { p: 'devices', after: page.at(-1)!.device_id }
         break
@@ -937,7 +876,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
         const references = listedReferences(listed.keys, prefix)
         const names = references.map(entry => entry.ref)
         const kept = exists && names.length > 0
-          ? new Set((await sourceRows<{ name: string }>(source, sql`SELECT av.name FROM public.app_versions av WHERE av.app_id = ${appId} AND av.name = ANY (${sql.param(names)}::text[])`)).map(row => row.name))
+          ? new Set((await source.read(db => listPluginStateKnownVersions.run(db, { appId, names }))).map(row => row.name))
           : new Set<string>()
         await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
         cursor = listed.list_complete ? { p: 'clean_devices', cursor: null } : { p: 'clean_versions', cursor: listed.cursor }
@@ -949,7 +888,7 @@ async function fullSync(source: SourceReader, store: SyncStore, appId: string, r
         const references = listedReferences(listed.keys, prefix)
         const deviceIds = references.map(entry => entry.ref)
         const kept = exists && deviceIds.length > 0
-          ? new Set((await sourceRows<{ device_id: string }>(source, sql`SELECT cd.device_id FROM public.channel_devices cd WHERE cd.app_id = ${appId} AND cd.device_id = ANY (${sql.param(deviceIds)}::text[])`)).map(row => row.device_id))
+          ? new Set((await source.read(db => listPluginStateKnownDevices.run(db, { appId, deviceIds }))).map(row => row.device_id))
           : new Set<string>()
         await runLimited(references.filter(entry => !kept.has(entry.ref)), KV_CONCURRENCY, entry => store.deleteListed(entry.pointer))
         cursor = listed.list_complete ? { p: 'manifests', after: null, revision: null } : { p: 'clean_devices', cursor: listed.cursor }
@@ -1006,13 +945,12 @@ async function readSyncStatuses(pg: Pg, apps: ClaimedApp[]) {
     && item.jobs.some(job => job.kind === 'app' || job.kind === 'device')).map(item => item.app_id)
   if (appIds.length === 0)
     return new Map<string, SyncStatus>()
-  const statuses = await mutate(pg, db => rows<SyncStatus & { app_id: string }>(db, sql`
-    SELECT app.app_id,
-      EXISTS (SELECT 1 FROM public.plugin_state_sync_apps s WHERE s.app_id = app.app_id AND s.full_synced_at IS NOT NULL) AS fully_synced,
-      EXISTS (SELECT 1 FROM public.plugin_state_sync_pending p WHERE p.app_id = app.app_id AND p.kind = 'full') AS pending_full,
-      EXISTS (SELECT 1 FROM public.plugin_state_sync_failed f WHERE f.app_id = app.app_id AND f.kind = 'full') AS archived_full
-    FROM pg_catalog.unnest(${sql.param(appIds)}::text[]) AS app(app_id)`))
-  return new Map(statuses.map(status => [status.app_id, status]))
+  const statuses = await mutate(pg, db => readPluginStateSyncStatuses.run(db, { appIds }))
+  return new Map(
+    statuses
+      .filter((status): status is SyncStatus & { app_id: string } => status.app_id !== null)
+      .map(status => [status.app_id, status]),
+  )
 }
 
 async function syncFullApp(source: SourceReader, store: SyncStore, item: ClaimedApp, fullJobs: ClaimedApp['jobs'], deadline: number): Promise<AppOutcome> {
@@ -1097,23 +1035,28 @@ async function syncApp(source: SourceReader, store: SyncStore, item: ClaimedApp,
 /** Inventory and cursor commits are separate: never hold a primary transaction
  * open while enumerating EU. CAS makes concurrent/replaced pages harmless. */
 export async function inventoryPluginState(c: SyncContext, pg: Pg, deadline: number, kind: 'policy' | 'payload') {
-  const [prepared] = await mutate(pg, db => rows<{ page: { after: string | null, required_commit_at: string, epoch: string | null, known_ids: string[] } | null }>(db,
-    sql`SELECT public.prepare_plugin_state_inventory(${kind}) AS page`))
-  const page = prepared?.page
+  const prepared = await mutate(pg, db => preparePluginStateInventory.run(db, { kind }))
+  const page = prepared.page as { after: string | null, required_commit_at: string, epoch: string | null, known_ids: string[] } | null
   if (!page)
     return
   try {
     const source = createPluginStateSourceReader(c, deadline, page.required_commit_at)
     const limit = kind === 'policy' ? 100 : 25
-    const apps = await sourceRows<{ app_id: string }>(source, sql`
-      SELECT inventory.app_id FROM (
-        (SELECT app_id FROM public.apps WHERE app_id > ${page.after ?? ''} ORDER BY app_id LIMIT ${limit})
-        UNION SELECT known.app_id FROM pg_catalog.unnest(${sql.param(page.known_ids)}::text[]) AS known(app_id)
-      ) inventory ORDER BY inventory.app_id LIMIT ${limit}`)
+    const apps = await source.read(db => listPluginStateInventoryApps.run(db, {
+      after: page.after ?? '',
+      knownIds: page.known_ids,
+      innerLimit: limit,
+      outerLimit: limit,
+    }))
     // Let Postgres order the merged page using the cursor/index collation.
-    const ids = apps.map(app => app.app_id)
-    await mutate(pg, db => db.execute(sql`SELECT public.commit_plugin_state_inventory(
-      ${kind}, ${page.after}::text, ${page.required_commit_at}::timestamptz, ${page.epoch}::text, ${sql.param(ids)}::text[])`))
+    const ids = apps.map(app => app.app_id).filter((id): id is string => id !== null)
+    await mutate(pg, db => commitPluginStateInventory.run(db, {
+      kind,
+      after: page.after,
+      requiredCommitAt: page.required_commit_at,
+      epoch: page.epoch,
+      appIds: ids,
+    }))
   }
   catch (error) {
     // No cursor or coverage ACK on lag/outage. The existing tick retries it.
@@ -1136,8 +1079,8 @@ async function inventoryPluginStateSafely(c: SyncContext, pg: Pg, deadline: numb
 }
 
 async function claim(pg: Pg): Promise<ClaimResult> {
-  const [row] = await mutate(pg, db => rows<{ result: ClaimResult }>(db, sql`SELECT public.claim_plugin_state_sync(p_limit => ${CLAIM_LIMIT}::integer) AS result`))
-  return row?.result ?? { status: 'empty' }
+  const row = await mutate(pg, db => claimPluginStateSync.run(db, { limit: CLAIM_LIMIT }))
+  return (row.result as ClaimResult | null) ?? { status: 'empty' }
 }
 
 const immutableMetadataSchema = z.object({
@@ -1198,14 +1141,16 @@ export async function collectPluginStateGarbage(namespace: KvStore, pointers: Po
 }
 
 async function drainPluginStateGarbage(pg: Pg, namespace: KvStore, pointers: PointerStore, budget: PublicationBudget, deadline: number) {
-  const [claimed] = await mutate(pg, db => rows<{ result: { lease_token: string, cursor: string | null } | null }>(db, sql`SELECT public.claim_plugin_state_gc() AS result`))
-  const lease = claimed?.result
+  const claimed = await mutate(pg, db => claimPluginStateGc.run(db))
+  const lease = claimed.result as { lease_token: string, cursor: string | null } | null
   if (!lease)
     return
   const progress = await collectPluginStateGarbage(namespace, pointers, { budget, deadline, cursor: lease.cursor })
-  await mutate(pg, db => db.execute(sql`SELECT public.ack_plugin_state_gc(
-    ${lease.lease_token}::uuid, ${progress.cursor}::text, ${progress.complete}::boolean
-  )`))
+  await mutate(pg, db => ackPluginStateGc.run(db, {
+    leaseToken: lease.lease_token,
+    cursor: progress.cursor,
+    complete: progress.complete,
+  }))
 }
 
 export interface PluginStateDrainResult {
@@ -1247,8 +1192,8 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       budget.remaining -= POLICY_OPERATION_BUDGET - policyBudget.remaining
     }
     await inventoryPluginStateSafely(c, pg, deadline, 'policy', result)
-    const [switches] = await mutate(pg, db => rows<{ enabled: boolean }>(db, sql`SELECT public.plugin_state_sync_enabled() AS enabled`))
-    if (!switches?.enabled || !namespace)
+    const switches = await mutate(pg, db => pluginStateSyncEnabled.run(db))
+    if (!switches.enabled || !namespace)
       return result
     await inventoryPluginStateSafely(c, pg, deadline, 'payload', result)
     let busyRetries = 0
@@ -1299,20 +1244,20 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       // ACK validates the lease and persists the next cursor atomically. A
       // stale drain must never enqueue an older continuation after replacement.
       const continuations = Object.fromEntries(done.filter(outcome => outcome.continuation !== undefined).map(outcome => [outcome.appId, outcome.continuation]))
-      await mutate(pg, db => db.execute(sql`SELECT public.ack_plugin_state_sync_progress(
-        p_lease_token => ${claimed.lease_token}::uuid,
-        p_done => ${sql.param(done.map(outcome => outcome.appId))}::text[],
-        p_failed => ${sql.param(failed.map(outcome => outcome.appId))}::text[],
-        p_deferred => ${sql.param(deferred.map(outcome => outcome.appId))}::text[],
-        p_retry_after_seconds => 10,
-        p_full_done => ${sql.param(done.filter(outcome => outcome.fullDone && !outcome.removed).map(outcome => outcome.appId))}::text[],
-        p_removed => ${sql.param(done.filter(outcome => outcome.removed).map(outcome => outcome.appId))}::text[],
-        p_versions_changed => ${sql.param(done.filter(outcome => outcome.versionsChanged).map(outcome => outcome.appId))}::text[],
-        p_changed_apps => ${sql.param(outcomes.filter(outcome => outcome.changed).map(outcome => outcome.appId))}::text[],
-        p_continuations => ${JSON.stringify(continuations)}::jsonb,
-        p_app_published => ${sql.param(done.filter(outcome => outcome.appPublished).map(outcome => outcome.appId))}::text[],
-        p_completed => ${JSON.stringify(Object.fromEntries(outcomes.filter(outcome => outcome.completed?.length).map(outcome => [outcome.appId, outcome.completed])))}::jsonb
-      )`))
+      await mutate(pg, db => ackPluginStateSyncProgress.run(db, {
+        leaseToken: claimed.lease_token!,
+        done: done.map(outcome => outcome.appId),
+        failed: failed.map(outcome => outcome.appId),
+        deferred: deferred.map(outcome => outcome.appId),
+        retryAfterSeconds: 10,
+        fullDone: done.filter(outcome => outcome.fullDone && !outcome.removed).map(outcome => outcome.appId),
+        removed: done.filter(outcome => outcome.removed).map(outcome => outcome.appId),
+        versionsChanged: done.filter(outcome => outcome.versionsChanged).map(outcome => outcome.appId),
+        changedApps: outcomes.filter(outcome => outcome.changed).map(outcome => outcome.appId),
+        continuations: continuations as JsonInput,
+        appPublished: done.filter(outcome => outcome.appPublished).map(outcome => outcome.appId),
+        completed: Object.fromEntries(outcomes.filter(outcome => outcome.completed?.length).map(outcome => [outcome.appId, outcome.completed])) as JsonInput,
+      }))
       result.apps += done.length
       result.failed += failed.length
 
@@ -1342,7 +1287,7 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
 /** True when the enforced policy changed and its cached copies must be purged. */
 async function publishClaimedServingPolicy(c: SyncContext, claim: ClaimedServingPolicy, pointers: PointerStore, budget: PublicationBudget, deadline: number): Promise<boolean> {
   const source = createPluginStateSourceReader(c, deadline, claim.required_commit_at)
-  const [row] = await sourceRows<{ serving_regions: unknown, serving_region_mode: unknown }>(source, sql`SELECT serving_regions, serving_region_mode FROM public.apps WHERE app_id = ${claim.app_id}`)
+  const row = await source.read(db => getPluginStateServingRegions.run(db, { appId: claim.app_id }))
   if (!row)
     return false
   const publish = createServingPolicyPublisher(pointers, claim.generation, budget)
@@ -1362,7 +1307,18 @@ export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: Poi
   // also bounds deleted/no-op rows, which consume no provider operations.
   const maxClaims = Math.floor(budget.remaining / POLICY_PUBLICATION_OPERATIONS)
   for (let claimed = 0; claimed < maxClaims && Date.now() < deadline && budget.remaining >= POLICY_PUBLICATION_OPERATIONS; claimed++) {
-    const [claim] = await mutate(pg, db => rows<ClaimedServingPolicy>(db, sql`SELECT * FROM public.claim_serving_policy_sync_source()`))
+    const [rawClaim] = await mutate(pg, db => claimServingPolicySyncSource.run(db))
+    const claim = rawClaim && rawClaim.token && rawClaim.generation && rawClaim.app_id && rawClaim.required_commit_at
+      ? {
+          token: rawClaim.token,
+          generation: rawClaim.generation,
+          app_id: rawClaim.app_id,
+          active_epoch: rawClaim.active_epoch,
+          required_commit_at: rawClaim.required_commit_at,
+          attempts: rawClaim.attempts ?? undefined,
+          purge_required: rawClaim.purge_required ?? undefined,
+        } satisfies ClaimedServingPolicy
+      : undefined
     if (!claim)
       break
     result.claims++
@@ -1381,11 +1337,11 @@ export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: Poi
       cloudlogErr({ message: 'serving policy sync failed', app_id: claim.app_id, error: serializeError(error) })
     }
     if (deferred)
-      await mutate(pg, db => db.execute(sql`SELECT public.defer_serving_policy_sync(${claim.token}::uuid)`))
+      await mutate(pg, db => deferServingPolicySync.run(db, { token: claim.token }))
     else
       // A changed policy queues its edge purge (with re-purges) in the same
       // transaction that settles the job: cached copies cannot outlive it.
-      await mutate(pg, db => db.execute(sql`SELECT public.ack_serving_policy_sync(${claim.token}::uuid, ${ok}, ${changed})`))
+      await mutate(pg, db => ackServingPolicySync.run(db, { token: claim.token, ok, changed }))
     if (!ok)
       break
   }
@@ -1428,7 +1384,7 @@ app.post('/', middlewareAPISecret, async (c) => {
   if (apps.length > 0) {
     const pg = await getPgClient(c)
     try {
-      await mutate(pg, db => db.execute(sql`SELECT public.enqueue_plugin_state_full_sync(${sql.param(apps)}::text[])`))
+      await mutate(pg, db => enqueuePluginStateFullSync.run(db, { appIds: apps }))
     }
     finally {
       closeClient(c, pg)

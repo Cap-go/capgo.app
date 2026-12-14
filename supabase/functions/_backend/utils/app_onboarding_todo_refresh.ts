@@ -1,22 +1,29 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { z } from 'zod'
+import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
 import type { onboardingRefreshBody } from './app_onboarding_refresh.ts'
 import type { TodoEvidenceResult } from './app_onboarding_todo_evidence.ts'
 import type { AppOnboardingPatch, AppOnboardingStepHistoryChange } from './appOnboarding.ts'
 import type { BuilderBuildOutcome } from './builder_onboarding_checklist.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import type { getDrizzleClient } from './pg.ts'
-import { sql } from 'drizzle-orm'
 import { emitCommittedAppOnboardingBento } from './app_onboarding_bento.ts'
 import { buildAppOnboardingStepPosthogEvent } from './app_onboarding_posthog.ts'
 import { gatherTodoEvidence, getTodoEvidenceNeeds, loadTodoEvidenceCandidates } from './app_onboarding_todo_evidence.ts'
 import { appendAppOnboardingStepHistory, applyAppOnboardingPatch, getAppOnboardingStepHistoryChanges, inferredAddCodeStep, parseAppOnboarding, shouldInferAddCode } from './appOnboarding.ts'
+import {
+  bulkUpdateAppOnboarding,
+  listBuilderBuildEvidence,
+  lockAppsForTodoRefresh,
+  setOnboardingTodoRefreshTimeouts,
+  tryCompletePendingAppOnboardingBatch,
+} from './billing_queries.generated.ts'
 import { buildBuilderBuildOutcomePatch } from './builder_onboarding_checklist.ts'
 import { cloudlogErr } from './logging.ts'
 import { trackPosthogEventBatch } from './posthog.ts'
 import { backgroundTask } from './utils.ts'
 
-type Database = Pick<ReturnType<typeof getDrizzleClient>, 'execute' | 'transaction'>
+type Database = PgExecutor
 type Body = z.infer<typeof onboardingRefreshBody>
 
 interface LockedApp extends Record<string, unknown> {
@@ -34,31 +41,17 @@ interface StepEvent {
 
 type BuilderBuildEvidence = Map<string, Array<Pick<BuilderBuildOutcome, 'platform' | 'status'>>>
 
-async function loadBuilderBuildEvidence(database: Pick<Database, 'execute'>, appIds: string[]): Promise<BuilderBuildEvidence> {
+async function loadBuilderBuildEvidence(database: PgExecutor | PgTransaction, appIds: string[]): Promise<BuilderBuildEvidence> {
   if (!appIds.length)
     return new Map()
-  const { rows } = await database.execute<{
-    app_id: string
-    platform: 'ios' | 'android'
-    succeeded: boolean
-    failed: boolean
-  }>(sql`
-    SELECT app_id, platform,
-      bool_or(status IN ('succeeded', 'released')) AS succeeded,
-      bool_or(status = 'failed') AS failed
-    FROM public.build_requests
-    WHERE app_id = ANY(${sql.param(appIds)}::varchar[])
-      AND platform IN ('ios', 'android')
-      AND status IN ('succeeded', 'released', 'failed')
-    GROUP BY app_id, platform
-  `)
+  const rows = await listBuilderBuildEvidence.run(database, { appIds })
   const outcomes: BuilderBuildEvidence = new Map()
   for (const row of rows) {
     const status = row.succeeded ? 'succeeded' : row.failed ? 'failed' : null
     if (!status)
       continue
     const appOutcomes = outcomes.get(row.app_id) ?? []
-    appOutcomes.push({ platform: row.platform, status })
+    appOutcomes.push({ platform: row.platform as BuilderBuildOutcome['platform'], status })
     outcomes.set(row.app_id, appOutcomes)
   }
   return outcomes
@@ -122,15 +115,8 @@ export async function refreshAppOnboardingTodoBatch(
     return { updated: 0, steps: 0, cfErrors: evidence.errors.length }
 
   const events = await database.transaction(async (tx) => {
-    await tx.execute(sql`SELECT
-      pg_catalog.set_config('statement_timeout', '8s', true),
-      pg_catalog.set_config('lock_timeout', '5s', true)
-    `)
-    const { rows } = await tx.execute<LockedApp>(sql`
-      SELECT app_id, onboarding, owner_org FROM public.apps
-      WHERE app_id = ANY(${sql.param(positiveIds)}::varchar[])
-      ORDER BY app_id FOR UPDATE
-    `)
+    await setOnboardingTodoRefreshTimeouts.run(tx)
+    const rows = await lockAppsForTodoRefresh.run(tx, { appIds: positiveIds })
     const changed: StepEvent[] = []
     const updates: Array<{ app_id: string, onboarding: Record<string, unknown> }> = []
     for (const row of rows) {
@@ -146,17 +132,8 @@ export async function refreshAppOnboardingTodoBatch(
       changed.push({ appId: row.app_id, orgId: row.owner_org, onboarding, changes })
     }
     if (updates.length) {
-      await tx.execute(sql`
-        UPDATE public.apps AS app
-        SET onboarding = updated.onboarding, updated_at = now()
-        FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(updates)}::jsonb)
-          AS updated(app_id varchar, onboarding jsonb)
-        WHERE app.app_id = updated.app_id
-      `)
-      await tx.execute(sql`
-        SELECT public.try_complete_pending_onboarding_if_setup_done(changed.app_id)
-        FROM pg_catalog.unnest(${sql.param(updates.map(update => update.app_id))}::varchar[]) AS changed(app_id)
-      `)
+      await bulkUpdateAppOnboarding.run(tx, { updates: updates as unknown as JsonInput })
+      await tryCompletePendingAppOnboardingBatch.run(tx, { appIds: updates.map(update => update.app_id) })
     }
     return changed
   })

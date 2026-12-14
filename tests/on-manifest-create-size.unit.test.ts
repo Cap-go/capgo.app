@@ -6,6 +6,7 @@ import { onManifestCreateTestUtils, updateDeltaFileSize, updateDeltaFileSizesBat
 import { __queueConsumerTestUtils__ } from '../supabase/functions/_backend/triggers/queue_consumer.ts'
 import * as pgModule from '../supabase/functions/_backend/utils/pg.ts'
 import { s3, s3TestUtils, type StorageSizeDiagnostics } from '../supabase/functions/_backend/utils/s3.ts'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 type DeltaFileRow = Database['public']['Tables']['delta_files']['Row']
 
@@ -69,6 +70,16 @@ interface RecordedQuery {
   values?: unknown[]
 }
 
+function parsePgNumArray(value: unknown): number[] {
+  if (Array.isArray(value))
+    return value.map(Number)
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    return inner ? inner.split(',').map(part => Number(part.replaceAll('"', ''))) : []
+  }
+  return []
+}
+
 function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_path: string | null }>, options: {
   failSelect?: Error
   failUpdate?: Error
@@ -76,44 +87,47 @@ function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_pa
   const queries: RecordedQuery[] = []
   const deletedMsgIds: number[][] = []
 
-  const runQuery = async (sql: string, values?: unknown[]) => {
+  const runQuery = async (sql: string, values?: unknown[], queryOptions?: any) => {
     queries.push({ sql, values })
     if (sql.includes('UPDATE public.delta_files')) {
       if (options.failUpdate)
         throw options.failUpdate
-      const ids = (values?.[0] as Array<number | string>) ?? []
-      const sizes = (values?.[1] as number[]) ?? []
+      const ids = parsePgNumArray(values?.[0])
+      const sizes = parsePgNumArray(values?.[1])
       for (let i = 0; i < ids.length; i++) {
-        const existing = rowsById.get(Number(ids[i]))
+        const existing = rowsById.get(ids[i]!)
         if (existing && existing.file_size === 0)
           existing.file_size = sizes[i]!
       }
-      return { rowCount: ids.length, rows: [] }
+      return encodeMockQueryResult({ rowCount: ids.length, rows: [] }, queryOptions)
     }
     if (sql.includes('FROM public.delta_files')) {
       if (options.failSelect)
         throw options.failSelect
-      const ids = (values?.[0] as Array<number | string>) ?? []
+      const ids = parsePgNumArray(values?.[0])
       const rows = ids
-        .map(id => rowsById.get(Number(id)))
+        .map(id => rowsById.get(id))
         .filter((row): row is { id: number, file_size: number, s3_path: string | null } => Boolean(row))
-        .map(row => ({ row }))
-      return { rows }
+      return encodeMockQueryResult({ rows }, queryOptions)
     }
     if (sql.includes('pgmq.delete')) {
-      const msgIds = (values?.[1] as number[]) ?? []
+      const msgIds = parsePgNumArray(values?.[1])
       deletedMsgIds.push(msgIds)
-      return { rows: [] }
+      return encodeMockQueryResult({ rows: [{ delete: true }] }, queryOptions)
     }
-    return { rows: [] }
+    return encodeMockQueryResult({ rows: [] }, queryOptions)
   }
 
   const txClient = {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     query: vi.fn(runQuery),
     release: vi.fn(),
   }
 
   const db = {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     query: vi.fn(runQuery),
     connect: vi.fn(async () => txClient),
   }
@@ -243,11 +257,11 @@ describe('on_manifest_create size lookup', () => {
     expect(getPgClientSpy).not.toHaveBeenCalled()
     expect(queries).toHaveLength(2)
     expect(queries[0]!.sql).toContain('WHERE delta_file.id = ANY($1::bigint[])')
-    expect(queries[0]!.values?.[0]).toHaveLength(100)
-    expect(queries[1]!.sql).toContain('FROM unnest($1::bigint[], $2::bigint[]) AS v(id, file_size)')
+    expect(parsePgNumArray(queries[0]!.values?.[0])).toHaveLength(100)
+    expect(queries[1]!.sql).toContain('unnest(input.ids, input.sizes) AS v(id, file_size)')
     expect(queries[1]!.sql).toContain('WHERE df.id = v.id AND df.file_size = 0')
-    expect(queries[1]!.values?.[0]).toHaveLength(100)
-    expect(queries[1]!.values?.[1]).toHaveLength(100)
+    expect(parsePgNumArray(queries[1]!.values?.[0])).toHaveLength(100)
+    expect(parsePgNumArray(queries[1]!.values?.[1])).toHaveLength(100)
 
     // Direct R2 binding used, zero external S3 HTTP calls.
     expect(head).toHaveBeenCalledTimes(100)
@@ -348,7 +362,7 @@ describe('on_manifest_create size lookup', () => {
 
     // Exactly 1 SELECT + 1 UPDATE (only ids 2 and 6, deduplicated).
     expect(queries).toHaveLength(2)
-    expect(queries[1]!.values).toEqual([[2, 6], [2048, 2048]])
+    expect(queries[1]!.values?.map(parsePgNumArray)).toEqual([[2, 6], [2048, 2048]])
     expect(rowsById.get(1)?.file_size).toBe(512)
     expect(rowsById.get(2)?.file_size).toBe(2048)
     expect(rowsById.get(3)?.file_size).toBe(0)
@@ -458,10 +472,10 @@ describe('on_manifest_create size lookup', () => {
     expect(rowsById.get(31)?.file_size).toBe(512)
 
     const selectQuery = queries.find(q => !q.sql.includes('UPDATE public.delta_files') && q.sql.includes('FROM public.delta_files'))
-    expect(selectQuery?.values).toEqual([[31]])
+    expect(selectQuery?.values?.map(parsePgNumArray)).toEqual([[31]])
 
     const updateQuery = queries.find(q => q.sql.includes('UPDATE public.delta_files'))
-    expect(updateQuery?.sql).toContain('ORDER BY entry_key')
+    expect(updateQuery?.sql).toContain('ORDER BY df.entry_key')
     expect(updateQuery?.sql).toContain('FOR NO KEY UPDATE')
   })
 

@@ -4,6 +4,7 @@ import {
   deliverPendingUserBentoEvents,
   recordUserBentoEvent,
 } from '../supabase/functions/_backend/utils/user_bento_events.ts'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   backgroundTask: vi.fn(),
@@ -91,12 +92,14 @@ function sentCommandOnboarding(extraEvents: Record<string, unknown> = {}) {
 }
 
 function createFastPool(result: QueryResult | Error) {
-  const query = vi.fn(async (_sql: unknown, _params?: unknown[]) => {
+  const query = vi.fn(async (_sql: unknown, _params?: unknown[], options?: { mode?: 'buffer' }) => {
     if (result instanceof Error)
       throw result
-    return result
+    return encodeMockQueryResult(result, options as any)
   })
   return {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     connect: vi.fn(),
     query,
   }
@@ -109,22 +112,29 @@ function createTransactionPool(options: {
   query?: (sql: string, params: unknown[] | undefined) => Promise<QueryResult>
 } = {}) {
   const statements: string[] = []
-  const query = vi.fn(async (rawSql: unknown, params?: unknown[]) => {
+  const query = vi.fn(async (rawSql: unknown, params?: unknown[], queryOptions?: { mode?: 'buffer' }) => {
     const sql = normalizeSql(rawSql)
     statements.push(sql)
-    if (options.query)
-      return options.query(sql, params)
-    if (sql.startsWith('SELECT email, onboarding FROM public.users')) {
-      return {
+    let res: QueryResult
+    if (options.query) {
+      res = await options.query(sql, params)
+    }
+    else if (sql.startsWith('SELECT email, onboarding FROM public.users')) {
+      res = {
         rows: options.lockRows ?? [{
           email: options.email ?? 'bento.user@example.com',
           onboarding: options.lockOnboarding ?? {},
         }],
       }
     }
-    return { rows: [] }
+    else {
+      res = { rows: [] }
+    }
+    return encodeMockQueryResult(res, queryOptions as any)
   })
   const client = {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     query,
     release: vi.fn(),
   }
@@ -138,7 +148,7 @@ function expectAdditiveBentoPatch(queryCall: unknown[] | undefined) {
   expect(queryCall).toBeDefined()
   const sql = normalizeSql(queryCall?.[0])
   expect(sql).toContain('SET onboarding = jsonb_set(onboarding, \'{bento_events}\'')
-  expect(sql).toContain('CASE WHEN jsonb_typeof(onboarding -> \'bento_events\') = \'object\' THEN onboarding -> \'bento_events\' ELSE \'{}\'::jsonb END || $2::jsonb')
+  expect(sql).toContain('CASE WHEN jsonb_typeof(onboarding -> \'bento_events\') = \'object\' THEN onboarding -> \'bento_events\' ELSE \'{}\'::jsonb END || $1::jsonb')
   expect(sql).not.toContain('SET onboarding = $2')
 }
 
@@ -191,7 +201,6 @@ describe('user Bento event delivery', () => {
     const update = patchCall(observationTx.client)
     expectAdditiveBentoPatch(update)
     expect(update?.[1]).toEqual([
-      USER_ID,
       JSON.stringify({
         'cli:command_invoked': {
           details: [{
@@ -202,6 +211,7 @@ describe('user Bento event delivery', () => {
           occurrence_count: 1,
         },
       }),
+      USER_ID,
     ])
     expect(observationTx.client.query.mock.invocationCallOrder[3])
       .toBeLessThan(mocks.backgroundTask.mock.invocationCallOrder[0]!)
@@ -250,10 +260,10 @@ describe('user Bento event delivery', () => {
       rows: [{ email: 'bento.user@example.com', onboarding: pendingLogin }],
     })
     fastPool.query
-      .mockResolvedValueOnce({ rows: [{ email: 'bento.user@example.com', onboarding: pendingLogin }] })
-      .mockResolvedValueOnce({ rows: [{ email: 'bento.user@example.com', onboarding: sentLogin }] })
+      .mockImplementationOnce(async (_sql, _params, opts) => encodeMockQueryResult({ rows: [{ email: 'bento.user@example.com', onboarding: pendingLogin }] }, opts as any))
+      .mockImplementationOnce(async (_sql, _params, opts) => encodeMockQueryResult({ rows: [{ email: 'bento.user@example.com', onboarding: sentLogin }] }, opts as any))
     const deliveryTx = createTransactionPool({ lockOnboarding: pendingLogin })
-    const sharedPool = { ...deliveryTx.pool, query: fastPool.query }
+    const sharedPool = { [DRIZZLE_CONNECTION_SYMBOL]: true, isPooled: false, ...deliveryTx.pool, query: fastPool.query }
     mocks.getPgClient.mockReturnValue(sharedPool)
 
     const tags = {
@@ -361,8 +371,8 @@ describe('user Bento event delivery', () => {
     )
     const update = patchCall(tx.client)
     expectAdditiveBentoPatch(update)
-    expect(update?.[1]?.[0]).toBe(USER_ID)
-    expect(JSON.parse(String(update?.[1]?.[1]))).toEqual({
+    expect(update?.[1]?.[1]).toBe(USER_ID)
+    expect(JSON.parse(String(update?.[1]?.[0]))).toEqual({
       'cli:login_successful': {
         ...onboarding.bento_events['cli:login_successful'],
         sent_at: expect.any(String),

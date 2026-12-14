@@ -1,0 +1,4 @@
+sqlcommenter: false
+js:
+  drivers:
+    - pg

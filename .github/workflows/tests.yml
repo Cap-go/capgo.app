@@ -205,6 +205,7 @@ jobs:
               - 'cloudflare_workers/console/**'
               - 'cloudflare_workers/.env.local'
             db:
+              - '.reylo.yaml'
               - 'supabase/migrations/**'
               - 'supabase/bootstrap.sql'
               - 'supabase/seed.sql'
@@ -213,9 +214,12 @@ jobs:
               - 'supabase/schemas/**'
               - 'supabase/templates/**'
               - 'supabase/tests/**'
+              - 'supabase/functions/_backend/**/*.sql'
+              - 'cloudflare_workers/**/*.sql'
               - 'sql/**'
               - 'read_replicate/**'
               - 'scripts/local-db.ts'
+              - 'scripts/reylo*.ts'
               - 'scripts/test-local-db-sql.sh'
               - 'scripts/check-read-replica-schema.sh'
               - 'scripts/write-read-replica-schema-catalog.ts'
@@ -554,6 +558,8 @@ jobs:
         run: bun run db:provision
       - name: Provision again (must be a no-op)
         run: bun run db:provision
+      - name: Check raw PostgreSQL queries with Reylo
+        run: bun run db:check-queries
       - name: Run pgTAP tests (supabase/tests)
         run: bun run db:test
       - name: Lint SQL (plpgsql_check)

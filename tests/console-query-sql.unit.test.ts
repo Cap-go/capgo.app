@@ -1,7 +1,7 @@
 import type { QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from '../supabase/functions/_backend/private/console_query_sql'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql, sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it } from 'vitest'
-import { drizzleFrom, finishConsoleQuery, readSqlError, statusForSqlState } from '../supabase/functions/_backend/private/console_query_run'
+import { finishConsoleQuery, readSqlError, statusForSqlState } from '../supabase/functions/_backend/private/console_query_run'
 import { compileConsoleQuery, functionFromCatalogRow, shapeConsoleQueryResult } from '../supabase/functions/_backend/private/console_query_sql'
 
 function column(name: string, udt: string): QueryColumn {
@@ -115,10 +115,6 @@ describe('console query sql', () => {
     })
     expect(listed.text).toContain('t."principal_id" = ANY($1::text[])')
     expect(listed.values).toEqual([['a', 'b']])
-    const dialect = new PgDialect()
-    const bound = dialect.sqlToQuery(drizzleFrom(listed.text, listed.values))
-    expect(bound.sql).toContain('= ANY($1::text[])')
-    expect(bound.params).toEqual([['a', 'b']])
 
     const orgs = compile({
       kind: 'table',
@@ -126,9 +122,8 @@ describe('console query sql', () => {
       args: [],
       operations: [{ method: 'select', args: ['app_id'] }, { method: 'in', args: ['owner_org', ['11111111-1111-4111-8111-111111111111']] }],
     })
-    const oneOrg = dialect.sqlToQuery(drizzleFrom(orgs.text, orgs.values))
-    expect(oneOrg.sql).toContain('= ANY($1::uuid[])')
-    expect(oneOrg.params).toEqual([['11111111-1111-4111-8111-111111111111']])
+    expect(orgs.text).toContain('= ANY($1::uuid[])')
+    expect(orgs.values).toEqual([['11111111-1111-4111-8111-111111111111']])
 
     const onboarding = compile({
       kind: 'table',
@@ -590,18 +585,21 @@ describe('console query sql', () => {
   })
 
   it('does not treat a quoted placeholder as a bind', () => {
-    const dialect = new PgDialect()
-    const quoted = dialect.sqlToQuery(drizzleFrom('select \'$1\', "$1", $1::uuid', ['real-id']))
-    expect(quoted.sql).toContain('\'$1\'')
+
+    const value = 'real-id'
+    const quoted = compileSql(sql`select '$1', "$1", ${value}::uuid`)
+    expect(quoted.sql).toContain("'$1'")
     expect(quoted.sql).toContain('"$1"')
     expect(quoted.params).toEqual(['real-id'])
 
-    const repeated = dialect.sqlToQuery(drizzleFrom('select $1::text, $1::text', ['a']))
-    expect(repeated.params).toEqual(['a', 'a'])
+    const param = sql`${value}::text`
+    const repeated = compileSql(sql`select ${param}, ${param}`)
+    expect(repeated.sql).toBe('select $1::text, $2::text')
+    expect(repeated.params).toEqual([value, value])
 
-    const dollar = dialect.sqlToQuery(drizzleFrom('select $body$ $1 $body$, $1::text', ['kept']))
+    const dollar = compileSql(sql`select $body$ $1 $body$, ${value}::text`)
     expect(dollar.sql).toContain('$body$ $1 $body$')
-    expect(dollar.params).toEqual(['kept'])
+    expect(dollar.params).toEqual([value])
   })
 
   it('maps permission failures by session and rethrows connection failures', () => {

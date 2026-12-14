@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   getEnvMock,
@@ -68,26 +69,24 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => undefined,
-  getPgClient: async () => ({
-    async query(text: string, values: unknown[] = []) {
-      const run = async (result: Promise<{ data: unknown, error: unknown }>) => {
-        const { data, error } = await result
-        if (error)
-          throw error
-        return { rows: data ? [data] : [] }
-      }
-      if (/^SELECT .* FROM public\.users WHERE email ILIKE \$1/s.test(text))
-        return run(usersMaybeSingleMock())
-      if (/^UPDATE public\.users/s.test(text)) {
-        usersUpdateEqMock({
-          email_preferences: JSON.parse(values[0] as string),
-          enable_notifications: values[1],
-          opt_for_newsletters: values[2],
-        })
-        return run(usersUpdateMaybeSingleMock())
-      }
-      throw new Error(`unexpected query ${text}`)
-    },
+  getPgClient: async () => mockPgClient(async (text: string, values: readonly unknown[] = []) => {
+    const run = async (result: Promise<{ data: unknown, error: unknown }>) => {
+      const { data, error } = await result
+      if (error)
+        throw error
+      return { rows: data ? [data as Record<string, unknown>] : [] }
+    }
+    if (/^SELECT .*\s+FROM public\.users\s+WHERE email ILIKE \$1/s.test(text))
+      return run(usersMaybeSingleMock())
+    if (/^UPDATE public\.users/s.test(text)) {
+      usersUpdateEqMock({
+        email_preferences: typeof values[0] === 'string' ? JSON.parse(values[0]) : values[0],
+        enable_notifications: values[1],
+        opt_for_newsletters: values[2],
+      })
+      return run(usersUpdateMaybeSingleMock())
+    }
+    throw new Error(`unexpected query ${text}`)
   }),
 }))
 

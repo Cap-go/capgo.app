@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
@@ -44,7 +45,26 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: vi.fn(() => ({ kind: 'auth' })),
   queryJson: mocks.queryJson,
   queryJsonOne: mocks.queryJsonOne,
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({}),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
+    mockPgClient(async (sql: string) => {
+      if (sql.includes('FROM public.plans')) {
+        const rows = (await mocks.queryJson()) ?? []
+        return {
+          rows: rows.map((r: Record<string, unknown>) => ({
+            stripe_id: r.stripe_id ?? null,
+            stripe_id_us: r.stripe_id_us ?? null,
+            price_m_id: r.price_m_id ?? null,
+            price_y_id: r.price_y_id ?? null,
+            price_m_id_us: r.price_m_id_us ?? null,
+            price_y_id_us: r.price_y_id_us ?? null,
+            regional_price_ids: r.regional_price_ids ?? null,
+          })),
+        }
+      }
+      const row = await mocks.queryJsonOne()
+      return { rows: row ? [row] : [] }
+    }),
+  ),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
@@ -150,9 +170,7 @@ describe('pending_ customer_id handling across private billing routes', () => {
     mocks.listInvoices.mockResolvedValue([])
     mocks.getOpenInvoiceSummary.mockResolvedValue(null)
     mocks.getTrialPlanSummary.mockResolvedValue(null)
-    mocks.getPgClient.mockResolvedValue({
-      query: vi.fn().mockResolvedValue({ rows: [{ id: ORG_ID }] }),
-    })
+    mocks.getPgClient.mockResolvedValue(mockPgClient(vi.fn().mockResolvedValue({ rows: [{ id: ORG_ID }] })))
     mocks.getBillingAccountForCustomer.mockResolvedValue('ee')
     mocks.isStripeConfiguredForAccount.mockReturnValue(true)
     mocks.queryJson.mockResolvedValue([])

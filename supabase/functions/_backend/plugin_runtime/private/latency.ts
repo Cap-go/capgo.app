@@ -18,7 +18,7 @@ app.get('/', async (c) => {
     }
   }
 
-  // pg-cloudflare can lose its socket during connect or SELECT 1.
+  // Cloudflare Workers sockets can close during connect or SELECT 1.
   const res = await probe().catch((error: unknown) => {
     if (!(error instanceof TypeError) || error.message !== 'This socket has been closed.')
       throw error

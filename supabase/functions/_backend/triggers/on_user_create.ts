@@ -16,6 +16,7 @@ import { createApiKey } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { backgroundTask } from '../utils/utils.ts'
+import { listPlanNames } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 const BENTO_REGISTERED_FROM_MOBILE_EVENT = 'user:registered_from_mobile'
@@ -30,7 +31,7 @@ async function getAuthUser(c: Context, userId: string) {
 async function staleTrialTags(c: Context, userId: string) {
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<{ name: string }>('SELECT name FROM public.plans')
+    const rows = await listPlanNames.run(pg)
     return await hasProvisionedCardTrial(pg, userId) ? [] : directOfferTrialTagsToRemove(rows.map(plan => plan.name))
   }
   finally {
