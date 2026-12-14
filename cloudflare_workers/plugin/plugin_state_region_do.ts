@@ -73,6 +73,7 @@ export class PluginStateRegion extends DurableObject<unknown> {
   private readonly lru = new Map<string, LruEntry>()
   private lruBytes = 0
   private schemaReady = false
+  private rowCount: number | null = null
 
   constructor(ctx: ConstructorParameters<typeof DurableObject>[0], env: unknown) {
     super(ctx, env)
@@ -100,6 +101,16 @@ export class PluginStateRegion extends DurableObject<unknown> {
     this.schemaReady = true
   }
 
+  private ensureRowCount(): number {
+    if (this.rowCount === null) {
+      const countRows = this.state.storage.sql
+        .exec<SqlCountRow>('SELECT COUNT(*) AS count FROM plugin_state_docs')
+        .toArray()
+      this.rowCount = typeof countRows[0]?.count === 'number' ? countRows[0].count : 0
+    }
+    return this.rowCount
+  }
+
   private pruneExpiredAndExcess(now: number): void {
     const cutoff = now - PLUGIN_STATE_REGION_DO_TTL_MS
     const expiredRows = this.state.storage.sql
@@ -110,11 +121,10 @@ export class PluginStateRegion extends DurableObject<unknown> {
         continue
       this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE cache_key = ?', row.cache_key)
       this.deleteLru(row.cache_key)
+      if (this.rowCount !== null)
+        this.rowCount = Math.max(0, this.rowCount - 1)
     }
-    const countRows = this.state.storage.sql
-      .exec<SqlCountRow>('SELECT COUNT(*) AS count FROM plugin_state_docs')
-      .toArray()
-    const total = typeof countRows[0]?.count === 'number' ? countRows[0].count : 0
+    const total = this.ensureRowCount()
     const excess = total - PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS
     if (excess <= 0)
       return
@@ -127,6 +137,8 @@ export class PluginStateRegion extends DurableObject<unknown> {
         continue
       this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE cache_key = ?', row.cache_key)
       this.deleteLru(row.cache_key)
+      if (this.rowCount !== null)
+        this.rowCount = Math.max(0, this.rowCount - 1)
     }
   }
 
@@ -193,6 +205,8 @@ export class PluginStateRegion extends DurableObject<unknown> {
     const updatedAt = typeof row.updated_at === 'number' ? row.updated_at : 0
     if (isExpiredTimestamp(updatedAt, now)) {
       this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE cache_key = ?', cacheKey)
+      if (this.rowCount !== null)
+        this.rowCount = Math.max(0, this.rowCount - 1)
       return null
     }
     const appId = typeof row.app_id === 'string' ? row.app_id : ''
@@ -222,8 +236,10 @@ export class PluginStateRegion extends DurableObject<unknown> {
       const incomingRevision = typeof doc.revision === 'string' && doc.revision.length > 0 ? doc.revision : null
       const cached = this.lru.get(doc.cacheKey)
       let hasExisting = false
+      let existedInDb = false
       let existingRevision: string | null = null
       if (cached) {
+        existedInDb = true
         if (isExpiredTimestamp(cached.updatedAt, now)) {
           this.deleteLru(doc.cacheKey)
         }
@@ -236,7 +252,8 @@ export class PluginStateRegion extends DurableObject<unknown> {
         const existingRows = this.state.storage.sql
           .exec<SqlExistingRow>('SELECT revision, updated_at FROM plugin_state_docs WHERE cache_key = ?', doc.cacheKey)
           .toArray()
-        if (existingRows.length > 0 && !isExpiredTimestamp(existingRows[0]?.updated_at, now)) {
+        existedInDb = existingRows.length > 0
+        if (existedInDb && !isExpiredTimestamp(existingRows[0]?.updated_at, now)) {
           hasExisting = true
           const raw = existingRows[0]?.revision
           existingRevision = typeof raw === 'string' && raw.length > 0 ? raw : null
@@ -246,6 +263,7 @@ export class PluginStateRegion extends DurableObject<unknown> {
         skippedStale++
         continue
       }
+      this.ensureRowCount()
       this.state.storage.sql.exec(
         'INSERT OR REPLACE INTO plugin_state_docs (cache_key, app_id, revision, body, updated_at) VALUES (?, ?, ?, ?, ?)',
         doc.cacheKey,
@@ -254,6 +272,8 @@ export class PluginStateRegion extends DurableObject<unknown> {
         doc.body,
         now,
       )
+      if (!existedInDb && this.rowCount !== null)
+        this.rowCount++
       this.setLru(doc.cacheKey, appId, incomingRevision, doc.body, now)
       stored++
     }
@@ -277,6 +297,8 @@ export class PluginStateRegion extends DurableObject<unknown> {
       }
       this.deleteLru(cacheKey)
     }
+    if (deleted > 0 && this.rowCount !== null)
+      this.rowCount = Math.max(0, this.rowCount - deleted)
     return { deleted }
   }
 
@@ -292,6 +314,8 @@ export class PluginStateRegion extends DurableObject<unknown> {
       if (typeof row.cache_key === 'string')
         this.deleteLru(row.cache_key)
     }
+    if (rows.length > 0 && this.rowCount !== null)
+      this.rowCount = Math.max(0, this.rowCount - rows.length)
     for (const [key, entry] of [...this.lru.entries()]) {
       if (entry.appId === appId)
         this.deleteLru(key)

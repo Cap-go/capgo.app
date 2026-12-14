@@ -599,6 +599,31 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     expect(store.rows.has('ps1:a:com.example.fresh1')).toBe(false)
     expect(store.rows.has('ps1:v:overflow-79')).toBe(true)
     expect(store.rows.has('ps1:v:overflow-tail')).toBe(true)
+    expect(store.sql.exec.mock.calls.filter(([q]) => String(q).toUpperCase().includes('SELECT COUNT(*)')).length).toBe(1)
+
+    // deleteDocs and deleteApp decrement in-memory rowCount without extra SELECT COUNT(*) scans.
+    expect(region.deleteDocs(['ps1:v:overflow-79', 'ps1:v:overflow-tail'])).toEqual({ deleted: 2 })
+    expect(region.deleteApp('com.example.overflow')).toEqual({ deleted: 79 })
+    expect(store.rows.size).toBe(PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS - 81)
+
+    // Refilling exact deleted slots stays at capacity without prematurely evicting fill-79.
+    const refill = Array.from({ length: 81 }, (_, i) => ({
+      cacheKey: `ps1:v:refill-${i}`,
+      appId: 'com.example.refill',
+      revision: '1',
+      body: '{"v":1}',
+    }))
+    expect(region.putDocs(refill, t1 + 40)).toMatchObject({ stored: 81 })
+    expect(store.rows.size).toBe(PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS)
+    expect(store.rows.has('ps1:v:fill-79')).toBe(true)
+
+    // One write past capacity trims fill-79, showing rowCount did not undercount either.
+    expect(region.putDocs([
+      { cacheKey: 'ps1:v:refill-extra', appId: 'com.example.refill', revision: '1', body: '{"v":1}' },
+    ], t1 + 50)).toMatchObject({ stored: 1 })
+    expect(store.rows.size).toBe(PLUGIN_STATE_REGION_DO_MAX_SQLITE_ROWS)
+    expect(store.rows.has('ps1:v:fill-79')).toBe(false)
+    expect(store.sql.exec.mock.calls.filter(([q]) => String(q).toUpperCase().includes('SELECT COUNT(*)')).length).toBe(1)
   })
 
   it('seeds DO from real prewarm without a cached pointer and hits DO on cold colo after one R2 pointer read', async () => {
@@ -746,6 +771,121 @@ describe('PluginStateRegion Durable Object & helpers', () => {
       expect(await updatedRes.json()).toEqual({ served: true, appId })
       expect(kvGet).toHaveBeenCalledTimes(1)
       expect(doOperations).toEqual(['/get', '/delete', '/put'])
+    }
+    finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('skips DO writes for missing pointers, missing per-device overrides, and tombstone pointers', async () => {
+    resetPluginStateMemory()
+    let entries = new Map<string, Response>()
+    const installCache = () => {
+      const cache = {
+        match: vi.fn(async (request: Request) => entries.get(request.url)?.clone()),
+        put: vi.fn(async (request: Request, response: Response) => { entries.set(request.url, response.clone()) }),
+        delete: vi.fn(async (request: Request) => entries.delete(request.url)),
+      }
+      vi.stubGlobal('caches', { open: async () => cache })
+      return cache
+    }
+    installCache()
+
+    const pointers = new Map<string, unknown>()
+    const kv = new Map<string, unknown>()
+    const r2Get = vi.fn(async (key: string) => {
+      const pointer = pointers.get(key)
+      return pointer ? { json: async () => pointer } : null
+    })
+    const kvGet = vi.fn(async (key: string) => kv.get(key) ?? null)
+
+    const { ns, sqlStores } = createDoNamespace()
+    const doOperations: string[] = []
+    const instrumentedNs = {
+      idFromName: ns.idFromName,
+      get: (id: unknown, options?: { locationHint?: string }) => {
+        const stub = ns.get(id, options)
+        return {
+          fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+            doOperations.push(new URL(String(input)).pathname)
+            return stub.fetch(input, init)
+          },
+        }
+      },
+    }
+
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
+    vi.stubEnv('ENV_NAME', 'capgo_plugin-na-prod')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    try {
+      const baseEnv = {
+        ENV_NAME: 'capgo_plugin-na-prod',
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_POINTERS: { get: r2Get },
+        PLUGIN_STATE_REGION_DO: instrumentedNs,
+      }
+      const reqApp = new Hono()
+      reqApp.get('/:appId', async (c) => {
+        const targetAppId = c.req.param('appId')
+        const session = await startPluginStateRequest(c, targetAppId, 'dev-missing')
+        let overrideError = false
+        if (session) {
+          await session.overrideChannelId('dev-missing').catch(() => {
+            overrideError = true
+          })
+        }
+        return c.json({ served: Boolean(session), overrideError })
+      })
+
+      // (a) Unpublished app (missing R2 pointer): cold misses do not touch or pollute DO.
+      const unpubAppId = 'com.example.unpublished'
+      const firstUnpub = await reqApp.request(`https://plugin.na.capgo.app/${unpubAppId}`, undefined, baseEnv)
+      expect(await firstUnpub.json()).toEqual({ served: false, overrideError: false })
+      expect(doOperations).toEqual([])
+      expect(sqlStores.size).toBe(0)
+
+      entries = new Map()
+      installCache()
+      resetPluginStateMemory()
+      const secondUnpub = await reqApp.request(`https://plugin.na.capgo.app/${unpubAppId}`, undefined, baseEnv)
+      expect(await secondUnpub.json()).toEqual({ served: false, overrideError: false })
+      expect(doOperations).toEqual([])
+      expect(sqlStores.size).toBe(0)
+
+      // (b) Published app without inline overrides: only the published app doc goes to DO, never missing device docs.
+      const largeAppId = 'com.example.largeoverrides'
+      const largeAppKey = await pluginStateAppKey(largeAppId)
+      const largeKvKey = await pluginStateImmutableKey(largeAppKey, '50')
+      pointers.set(largeAppKey, { f: 1, generation: '50', kvKey: largeKvKey })
+      kv.set(largeKvKey, {
+        f: 1,
+        app_id: largeAppId,
+        built_at: Date.now(),
+        exists: true,
+        owner: { owner_org: '00000000-0000-4000-8000-000000000001', block_provider_infra_requests: false },
+        plan: { has_credits: false, customer_id: null, stripe: null },
+        channels: [],
+      })
+
+      const largeRes = await reqApp.request(`https://plugin.na.capgo.app/${largeAppId}`, undefined, baseEnv)
+      expect(await largeRes.json()).toEqual({ served: true, overrideError: true })
+      expect(doOperations).toEqual(['/get', '/put'])
+      const largeShard = sqlStores.get(pluginStateRegionDoName('na', pluginStateRegionShard(largeAppId)))
+      expect(largeShard?.rows.size).toBe(1)
+      expect(largeShard?.rows.has(largeAppKey)).toBe(true)
+
+      // (c) Tombstone pointer (kvKey === null): never written to DO.
+      doOperations.length = 0
+      const tombstoneAppId = 'com.example.tombstone'
+      const tombstoneAppKey = await pluginStateAppKey(tombstoneAppId)
+      pointers.set(tombstoneAppKey, { f: 1, generation: '51', kvKey: null })
+      const tombRes = await reqApp.request(`https://plugin.na.capgo.app/${tombstoneAppId}`, undefined, baseEnv)
+      expect(await tombRes.json()).toEqual({ served: true, overrideError: false })
+      expect(doOperations).toEqual([])
+      const tombShard = sqlStores.get(pluginStateRegionDoName('na', pluginStateRegionShard(tombstoneAppId)))
+      expect(tombShard?.rows.has(tombstoneAppKey) ?? false).toBe(false)
     }
     finally {
       vi.unstubAllEnvs()

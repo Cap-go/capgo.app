@@ -350,9 +350,9 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
             else {
               try {
                 const envelope: unknown = JSON.parse(regionDoc.body)
-                if (!envelope || typeof envelope !== 'object' || !('v' in envelope))
+                if (!envelope || typeof envelope !== 'object' || !('v' in envelope) || envelope.v === null)
                   return { hit: false }
-                parsed = envelope.v === null ? null : options.parse(envelope.v)
+                parsed = options.parse(envelope.v)
                 if (options.reuseParsed && regionDoc.revision)
                   rememberDoc(request.url, { revision: regionDoc.revision, value: parsed }, Math.max(0, utf8ByteLength(regionDoc.body) - ENVELOPE_OVERHEAD_BYTES))
               }
@@ -472,7 +472,7 @@ async function putDocument<T>(
     .catch((): DocumentWrite => (docStored ? 'stale' : 'not_cached'))
   if (isPluginStateRegionDoEnabled(c)) {
     if (outcome === 'cached') {
-      if (!skipRegionDoPut) {
+      if (!skipRegionDoPut && revision !== null && value !== null) {
         const body = serialized ?? JSON.stringify({ v: value })
         await putPluginStateRegionDocs(c, options.appId, [{ appId: options.appId, cacheKey: options.kvKey, revision, body }])
           .catch(() => null)
@@ -522,7 +522,7 @@ export async function syncPrewarmedAppToRegionDo(
     return
   }
   const body = await cachedDoc.text().catch(() => null)
-  if (!body || utf8ByteLength(body) > PLUGIN_STATE_REGION_DO_MAX_ENTRY_BYTES)
+  if (!body || body === '{"v":null}' || utf8ByteLength(body) > PLUGIN_STATE_REGION_DO_MAX_ENTRY_BYTES)
     return
   await putPluginStateRegionDocs(c, appId, [{ appId, cacheKey: kvKey, revision: expectedRevision, body }])
     .catch(() => null)
