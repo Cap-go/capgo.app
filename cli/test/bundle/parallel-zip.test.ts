@@ -112,4 +112,22 @@ describe('async parallel zip compression', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('archives sibling directory symlink aliases under both paths while still breaking true cycles', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'capgo-zip-alias-'))
+    try {
+      await mkdir(join(root, 'z-assets'), { recursive: true })
+      await writeFile(join(root, 'z-assets', 'app.js'), 'console.log(1)')
+      await symlink(join(root, 'z-assets'), join(root, 'a-assets'))
+      await symlink(root, join(root, 'z-assets', 'loop'))
+
+      const zipBuf = await zipFolderParallel(root)
+      const parsed = new AdmZip(zipBuf)
+      expect(parsed.getEntry('a-assets/app.js')?.getData().toString('utf-8')).toBe('console.log(1)')
+      expect(parsed.getEntry('z-assets/app.js')?.getData().toString('utf-8')).toBe('console.log(1)')
+    }
+    finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })

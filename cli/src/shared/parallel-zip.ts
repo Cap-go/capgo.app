@@ -416,7 +416,7 @@ export async function zipFolderParallel(
   options: ParallelZipOptions = {},
 ): Promise<Buffer> {
   const rootRealPath = realpathSync(folderPath)
-  const visited = new Set<string>([rootRealPath])
+  const activeDirs = new Set<string>([rootRealPath])
   const entries: ParallelZipEntryInput[] = []
 
   const walk = (dirPath: string, relPrefix: string) => {
@@ -434,9 +434,14 @@ export async function zipFolderParallel(
           unixMode: stats.mode,
         })
         const realDir = realpathSync(fullPath)
-        if (!visited.has(realDir)) {
-          visited.add(realDir)
-          walk(fullPath, relZipPath)
+        if (!activeDirs.has(realDir)) {
+          activeDirs.add(realDir)
+          try {
+            walk(fullPath, relZipPath)
+          }
+          finally {
+            activeDirs.delete(realDir)
+          }
         }
       }
       else if (stats.isFile()) {
