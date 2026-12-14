@@ -15,7 +15,7 @@ import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetri
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, PUSH_ASSEMBLY_MAX_CONNECTIONS, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
+import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, pushInflightBytesForTests, PrewarmNotConfigured, prewarmPluginStateRegions, PUSH_ASSEMBLY_MAX_CONNECTIONS, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
 
 // Node by default; a test sets 'workerd' to run as a Cloudflare worker.
 const runtime = vi.hoisted(() => ({ key: null as string | null }))
@@ -2850,6 +2850,85 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     }
   })
 
+  it('shares push in-flight byte budget across four overlapping runs of one invocation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      const { env: euEnv, publish } = providers()
+      const inflightCapBytes = MAX_PUSH_PREWARM_COMPRESSED_BYTES * 2
+      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      const runAppIds = (run: number) => [`com.example.cap4r${run}.a`, `com.example.cap4r${run}.b`]
+      for (const [run, appId, idx] of [0, 1, 2, 3].flatMap(run => runAppIds(run).map((appId, idx) => [run, appId, idx] as const))) {
+        const versionId = 1_100 + run * 10 + idx
+        await publish(await pluginStateAppKey(appId), '1', {
+          ...appDoc([channelRow(1, { id: versionId, name: '1.0.0' })], [versionId]),
+          app_id: appId,
+        })
+        await publish(await pluginStateVersionKey(appId, '1.0.0'), '1', { id: versionId, owner_org: OWNER, deleted: false })
+        await publish(pluginStateManifestKey(versionId), '1', {
+          f: 1,
+          built_at: 1,
+          version_id: versionId,
+          app_id: appId,
+          deleted: false,
+          entries: [{ file_name: 'bundle.js', file_hash: makeIncompressiblePayload(5_000_000, versionId * 11_371), s3_path: 'bundle.js' }],
+          sizes: [],
+        })
+      }
+
+      const heldByRun = new Map<number, () => void>()
+      let releaseAll = false
+      let maxObservedInflight = 0
+
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        const origin = new URL(String(url)).origin
+        const req = new Request(String(url), init)
+        const decoded = await readPrewarmRequestBody(req) as { push?: PushedPluginStateApp[] }
+        if (!Array.isArray(decoded.push)) {
+          const ids = (decoded as { app_ids?: string[] }).app_ids ?? []
+          return Response.json({ results: ids.map(app_id => ({ app_id, revision: '1', cached: 1 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
+        }
+        const apps = decoded.push.map(app => app.app_id)
+        const runKey = Number(apps[0]?.match(/cap4r(\d)/)?.[1] ?? -1)
+        if (origin === stalledOrigin) {
+          if (!releaseAll && runKey >= 0)
+            await new Promise<void>(resolve => heldByRun.set(runKey, resolve))
+          heldByRun.delete(runKey)
+        }
+        return Response.json({ results: apps.map(app_id => ({ app_id, revision: '1', cached: 3 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
+      }))
+
+      const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
+      const apiContext = { env: euEnv, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-cap4', set: () => {}, executionCtx: undefined } as any
+      const pending: Promise<unknown>[] = []
+      for (let run = 0; run < 4; run++) {
+        pending.push(prewarmPluginStateRegions(apiContext, runAppIds(run)))
+        if (run < 3)
+          await vi.advanceTimersByTimeAsync(1_000)
+      }
+      await vi.waitFor(() => {
+        maxObservedInflight = Math.max(maxObservedInflight, pushInflightBytesForTests(apiContext))
+        expect(maxObservedInflight).toBeGreaterThan(inflightCapBytes / 2)
+        expect(maxObservedInflight).toBeLessThanOrEqual(inflightCapBytes)
+        expect(heldByRun.size).toBeGreaterThan(0)
+      }, { timeout: 5_000, interval: 10 })
+      releaseAll = true
+      for (const release of heldByRun.values())
+        release()
+      heldByRun.clear()
+      await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS + 4_100)
+      const results = (await Promise.all(pending)).flat() as Array<{ status: number | null }>
+      expect(maxObservedInflight).toBeLessThanOrEqual(inflightCapBytes)
+      expect(results.filter(r => r.status === 200).length).toBeGreaterThan(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('repairs missing or stale pointers on equal-generation retries without rewriting documents', async () => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     const { cache, entries } = memoryCache()
@@ -3119,6 +3198,47 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     expect(entries.has(APP_URL)).toBe(false)
     expect(entries.has(pointerUrl)).toBe(true)
     expect(JSON.parse(entries.get(pointerUrl)!.body)).toMatchObject({ p: { generation: '6' } })
+  })
+
+  it('treats a failed equal-generation document recheck as unavailable', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { cache, entries } = memoryCache()
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const appOnly5: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
+    const pointerUrl = await onRegionalHost({}, async (c) => {
+      const helper = new CacheHelper(c)
+      return buildPointerCacheRequest(helper, pushed5.entries[0]!.logicalKey, [pluginStateAppCacheTag(APP_ID)]).url
+    })
+
+    entries.set(APP_URL, {
+      body: JSON.stringify({ v: pushed5.entries[0]!.value }),
+      headers: new Headers({ [PLUGIN_STATE_CACHE.revisionHeader]: '5' }),
+    })
+    entries.set(pointerUrl, {
+      body: JSON.stringify({ p: pushed6.entries[0]!.pointer }),
+      headers: new Headers(),
+    })
+
+    const baseMatch = cache.match.getMockImplementation()!
+    let appDocLookups = 0
+    cache.match.mockImplementation(async (request: Request) => {
+      if (request.url === APP_URL) {
+        appDocLookups++
+        if (appDocLookups >= 2)
+          throw new Error('cache unavailable')
+      }
+      return baseMatch(request)
+    })
+
+    const outcome = await onRegionalHost({}, c => applyPushedPluginStateApp(c, appOnly5))
+    expect(outcome).toMatchObject({
+      cached: 0,
+      error: 'plugin state missing: publication moved during the prewarm; cache lookup unavailable',
+    })
+    expect(appDocLookups).toBeGreaterThanOrEqual(2)
+    expect(entries.has(APP_URL)).toBe(true)
+    expect(entries.get(APP_URL)!.headers.get(PLUGIN_STATE_CACHE.revisionHeader)).toBe('5')
   })
 
   it('holds prewarm connection slots until timed-out assembly reads settle and reserves a send slot', async () => {

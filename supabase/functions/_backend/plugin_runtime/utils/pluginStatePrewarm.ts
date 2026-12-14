@@ -1001,7 +1001,9 @@ export async function applyPushedPluginStateApp(
               void recheckStarted.running.then(response => response?.body?.cancel()).catch(() => undefined)
             return { observedRevision: supersedingRevision, status: 'unavailable' }
           }
-          if (!rechecked)
+          if (rechecked === undefined)
+            return { observedRevision: supersedingRevision, status: 'unavailable' }
+          if (rechecked === null)
             return { observedRevision: supersedingRevision, status: 'already_missing' }
           const recheckRevision = rechecked.headers.get(PLUGIN_STATE_CACHE.revisionHeader)
           void rechecked.body?.cancel().catch(() => undefined)

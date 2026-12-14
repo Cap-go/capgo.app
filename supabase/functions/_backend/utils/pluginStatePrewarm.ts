@@ -71,6 +71,11 @@ function pushInflightBudget(c: Context): PushInflightBudget {
   return budget
 }
 
+/** Observes shared push compressed-byte reservations for one purge invocation (tests). */
+export function pushInflightBytesForTests(c: Context): number {
+  return pushInflightBudget(c).bytes
+}
+
 function releasePrewarmSlot(slots: PrewarmSlots, wasAssembly: boolean) {
   slots.open--
   if (wasAssembly)
