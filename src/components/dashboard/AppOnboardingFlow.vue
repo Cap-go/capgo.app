@@ -95,7 +95,7 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { applyProfileSkippedNameGateOnboarding, canEditInitialOnboardingName, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '~/utils/onboardingProfile'
+import { applyProfileSkippedNameGateOnboarding, canEditInitialOnboardingName, consumeProfileOnboardingHandoff, filterInitialProfileAnalyticsSteps, filterInitialProfileProgressSteps, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '~/utils/onboardingProfile'
 import {
   captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
@@ -689,8 +689,7 @@ const appOnboardingSteps = computed<Array<{ id: OnboardingFlowStep, label: strin
 })
 const stepperStepId = computed(() => flowStep.value === 'publish_app_question' ? 'intent' : flowStep.value)
 const onboardingProgressSteps = computed<Array<{ id: OnboardingProgressStepId, label: string }>>(() => initialProfileOnboarding.value
-  ? initialProfileOnboardingProgressSteps(onboardingForABTests.value)
-      .filter(step => includesInitialNameStep.value || step.id !== 'name')
+  ? filterInitialProfileProgressSteps(onboardingForABTests.value, isCurrentBrowserPhone())
       .map(step => ({ id: step.id, label: t(step.labelKey) }))
   : appOnboardingSteps.value)
 const currentProgressStepId = computed<OnboardingProgressStepId>(() => stepperStepId.value)
@@ -771,7 +770,7 @@ function ensurePublishAppQuestionStepTracked(steps: OnboardingAnalyticsStep[] = 
 
 function computeTrackedAnalyticsSteps(): OnboardingAnalyticsStep[] {
   if (props.preOrg && !props.newOrganization)
-    return initialProfileOnboardingSteps(onboardingForABTests.value, false)
+    return filterInitialProfileAnalyticsSteps(onboardingForABTests.value, isCurrentBrowserPhone(), false)
 
   const steps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
     if (step.id === 'details')
