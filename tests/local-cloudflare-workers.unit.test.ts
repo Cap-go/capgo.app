@@ -1,66 +1,29 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { localCompatibilityDate, prepareLocalWorkerConfig } from '../scripts/local-cloudflare-workers.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
+import { prepareLocalWorkerConfig } from '../scripts/local-cloudflare-workers.ts'
 import router from '../scripts/local-cloudflare-router.ts'
 import { LOCAL_URL_HEADER, LOCAL_WORKER_HEADER } from '../scripts/local-cloudflare-proxy-headers.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 
-function fixture() {
-  const folder = mkdtempSync(join(tmpdir(), 'capgo-single-worker-test-'))
-  for (const kind of ['api', 'plugin', 'files']) {
-    const worker = join(folder, 'cloudflare_workers', kind)
-    mkdirSync(worker, { recursive: true })
-    writeFileSync(join(worker, 'index.ts'), 'export default {}')
-    writeFileSync(join(worker, 'wrangler.jsonc'), JSON.stringify({
-      name: `synthetic-${kind}`, main: './index.ts', compatibility_flags: ['nodejs_compat'],
-      env: { local: { name: `synthetic-${kind}-local`, vars: { EXISTING: 'kept' },
-        kv_namespaces: [{ binding: 'STATE', id: 'synthetic-state' }],
-        r2_buckets: [{ binding: 'POINTERS', bucket_name: 'synthetic-pointers' }, { binding: 'ATTACHMENT_BUCKET', bucket_name: 'synthetic-attachments' }] } },
-    }))
-  }
-  return folder
-}
-
 describe('single-owner local Workers launcher', () => {
-  it('leaves the remote-only AI binding out, as a single --local wrangler dev does', () => {
-    const folder = fixture()
-    try {
-      const path = join(folder, 'cloudflare_workers/api/wrangler.jsonc')
-      const original = JSON.parse(readFileSync(path, 'utf8'))
-      writeFileSync(path, JSON.stringify({ ...original, ai: { binding: 'AI' }, env: { local: { ...original.env.local, ai: { binding: 'AI' } } } }))
-      const config = prepareLocalWorkerConfig(path, '2026-09-30') as Record<string, unknown> & { env: { local: Record<string, unknown> } }
-      expect(config).not.toHaveProperty('ai')
-      expect(config.env.local).not.toHaveProperty('ai')
-      expect(config.env.local.kv_namespaces).toEqual([{ binding: 'STATE', id: 'synthetic-state' }])
-    }
-    finally { rmSync(folder, { recursive: true, force: true }) }
+  it('leaves the remote-only AI binding out, as a single --local wrangler dev does', async () => {
+    expect(await readWorkerConfig('api', 'local')).toHaveProperty('ai')
+    expect(await prepareLocalWorkerConfig('api', '2026-09-30')).not.toHaveProperty('ai')
   })
 
-  it('keeps bindings and flags while resolving each original entrypoint', () => {
-    const folder = fixture()
-    try {
-      const path = join(folder, 'cloudflare_workers/api/wrangler.jsonc')
-      const original = readFileSync(path, 'utf8')
-      const config = prepareLocalWorkerConfig(path, '2026-09-30')
-      expect(config.main).toBe(join(dirname(path), 'index.ts'))
-      expect(config.compatibility_date).toBe('2026-09-30')
-      expect((config as Record<string, unknown>).compatibility_flags).toEqual(['nodejs_compat'])
-      expect(config.env.local).toEqual({ name: 'synthetic-api-local', vars: { EXISTING: 'kept' },
-        kv_namespaces: [{ binding: 'STATE', id: 'synthetic-state' }],
-        r2_buckets: [{ binding: 'POINTERS', bucket_name: 'synthetic-pointers' }, { binding: 'ATTACHMENT_BUCKET', bucket_name: 'synthetic-attachments' }] })
-      expect(readFileSync(path, 'utf8')).toBe(original)
-    }
-    finally { rmSync(folder, { recursive: true, force: true }) }
-  })
-
-  it('clamps every copied worker to the same local compatibility date', () => {
-    expect(localCompatibilityDate({ WRANGLER_DEV_MAX_COMPATIBILITY_DATE: '2026-09-30' })).toBe('2026-09-30')
-    expect(localCompatibilityDate({ WRANGLER_DEV_COMPATIBILITY_DATE: '2026-08-01' })).toBe('2026-08-01')
+  it.each(['api', 'plugin', 'files'] as const)('keeps the %s bindings and flags while resolving its entrypoint and date', async (kind) => {
+    const { ai: _ai, ...original } = await readWorkerConfig(kind, 'local')
+    expect(await prepareLocalWorkerConfig(kind, '2026-09-30')).toEqual({
+      ...original,
+      main: join(ROOT, 'cloudflare_workers', kind, 'index.ts'),
+      compatibility_date: '2026-09-30',
+    })
   })
 
   it.each(['api', 'plugin', 'files'])('preserves %s requests and removes private proxy headers', async (kind) => {
@@ -97,7 +60,7 @@ describe('single-owner local Workers launcher', () => {
   })
 
   it('keeps per-worker secrets private and removes proxies/configs after child failure', () => {
-    const folder = fixture()
+    const folder = mkdtempSync(join(tmpdir(), 'capgo-single-worker-test-'))
     try {
       const persist = join(folder, 'persist')
       const bin = join(folder, 'bin')
@@ -114,9 +77,9 @@ describe('single-owner local Workers launcher', () => {
         for(let i=2;i<process.argv.length;i++)if(process.argv[i]==='-c')configs.push(process.argv[++i])
         const workers=configs.slice(1).map(path=>{
           const config=JSON.parse(readFileSync(path,'utf8'))
-          const secretPath=join(dirname(path),'.dev.vars.local')
+          const secretPath=join(dirname(path),'.dev.vars')
           const secrets=parse(readFileSync(secretPath,'utf8'))
-          return {name:config.env.local.name,primary:secrets.SUPABASE_DB_URL==='postgres://synthetic.invalid/test',replica:secrets.LOCAL_READ_REPLICA_SUPABASE_DB_URL==='postgres://replica.invalid/test',kv:secrets.PLUGIN_STATE_KV,apiOnly:secrets.UPDATES_CACHE_LOCAL_PURGE_URL!==undefined,mode:statSync(secretPath).mode&0o777,secretInVars:JSON.stringify(config).includes('never-print-this')}
+          return {name:config.name,primary:secrets.SUPABASE_DB_URL==='postgres://synthetic.invalid/test',replica:secrets.LOCAL_READ_REPLICA_SUPABASE_DB_URL==='postgres://replica.invalid/test',kv:secrets.PLUGIN_STATE_KV,apiOnly:secrets.UPDATES_CACHE_LOCAL_PURGE_URL!==undefined,mode:statSync(secretPath).mode&0o777,secretInVars:JSON.stringify(config).includes('never-print-this')}
         })
         console.log(JSON.stringify({configCount:configs.length,workers}))
         process.exit(42)
@@ -124,7 +87,7 @@ describe('single-owner local Workers launcher', () => {
       const bunx = join(bin, 'bunx')
       writeFileSync(bunx, '#!/usr/bin/env bash\nexec bun "$SYNTHETIC_INSPECT_SCRIPT" "$@"\n')
       chmodSync(bunx, 0o755)
-      const result = spawnSync('bun', [join(ROOT, 'scripts/local-cloudflare-workers.ts'), folder, runtimeEnv, persist, '18731', '18732', '18733', '18734', '18735'], {
+      const result = spawnSync('bun', [join(ROOT, 'scripts/local-cloudflare-workers.ts'), runtimeEnv, persist, '18731', '18732', '18733', '18734', '18735'], {
         cwd: ROOT, encoding: 'utf8', timeout: 10000,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, SYNTHETIC_INSPECT_SCRIPT: stub },
       })
@@ -132,7 +95,7 @@ describe('single-owner local Workers launcher', () => {
       expect(result.stderr).toContain('Local Workers runtime exited with code 42')
       const output = JSON.parse(result.stdout.trim())
       expect(output.configCount).toBe(4)
-      expect(output.workers).toEqual(['api', 'plugin', 'files'].map(kind => ({ name: `synthetic-${kind}-local`, primary: true, replica: true, kv: 'on', apiOnly: kind === 'api', mode: 0o600, secretInVars: false })))
+      expect(output.workers).toEqual(['api', 'plugin', 'files'].map(kind => ({ name: `capgo_${kind}-local`, primary: true, replica: true, kv: 'on', apiOnly: kind === 'api', mode: 0o600, secretInVars: false })))
       expect(result.stdout + result.stderr).not.toContain('never-print-this')
       expect(readdirSync(persist)).toEqual([])
     }

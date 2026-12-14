@@ -1,88 +1,281 @@
 <script setup lang="ts">
 import type { ReleaseLiveDeployment, ReleaseLiveRollout } from '~/composables/useReleaseLive'
-import { onClickOutside, useElementBounding, useMutationObserver, useWindowSize } from '@vueuse/core'
-import { computed, onMounted, ref, useId, useTemplateRef } from 'vue'
+import type { OrgCompatibilityAlert } from '~/services/compatibilityEvents'
+import { onClickOutside, onKeyStroke, useMutationObserver } from '@vueuse/core'
+import { computed, nextTick, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconBell from '~icons/lucide/bell'
+import { useRoute } from 'vue-router'
 import CompatibilityBanner from '~/components/dashboard/CompatibilityBanner.vue'
 import DeploymentBanner from '~/components/dashboard/DeploymentBanner.vue'
 import ReleaseBanner from '~/components/dashboard/ReleaseBanner.vue'
+import EmptyState from '~/components/EmptyState.vue'
+import Spinner from '~/components/Spinner.vue'
+import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import IconBell from '~/icons/notifications.svg?component'
+import { loadOrgProblemOccurrences } from '~/services/compatibilityEvents'
+import { useConsole } from '~/services/console'
+import { getCachedImageSrc } from '~/services/imageCache'
 
-// The deploy, release and compatibility banners used to stack above the
-// overview and push the data below the fold. They now live behind one calm
-// "Activity" button with a count; the banners stay mounted so each keeps loading its own
-// state and the count stays accurate.
-defineProps<{
-  appId: string
-  release: ReleaseLiveDeployment | null
-  adoptionPercent: number | null
+interface OrgAlertApp {
+  app_id: string
+  name?: string | null
+  icon_url?: string | null
+}
+
+// One global top-bar bell button that stays visible everywhere in the console:
+// - Inside an app (`/app/:app`), displays that app's deploy, release, and
+//   compatibility banners.
+// - Outside an app (`/apps`, `/dashboard`, `/settings`, `/more`, etc.), shows
+//   org-wide compatibility alerts attributed to each affected app.
+const props = withDefaults(defineProps<{
+  appId?: string
+  appName?: string
+  appIconUrl?: string | null
+  organizationName?: string
+  organizationApps?: readonly OrgAlertApp[]
+  release?: ReleaseLiveDeployment | null
+  adoptionPercent?: number | null
   rollout?: ReleaseLiveRollout | null
-}>()
+  variant?: 'topbar' | 'inline'
+}>(), {
+  appId: '',
+  appName: '',
+  appIconUrl: null,
+  organizationName: '',
+  organizationApps: () => [],
+  release: null,
+  adoptionPercent: null,
+  rollout: null,
+  variant: 'topbar',
+})
 
 const emit = defineEmits<{
   deployed: []
 }>()
 
 const { t } = useI18n()
+const route = useRoute()
+const capgo = useConsole()
 const open = ref(false)
-const alertCount = ref(0)
+const appAlertCount = ref(0)
+const orgAlerts = ref<OrgCompatibilityAlert[]>([])
+const orgLoading = ref(false)
+const orgLoadError = ref(false)
 const panelId = useId()
-const toggle = useTemplateRef<HTMLElement>('toggle')
+const toggle = useTemplateRef<HTMLButtonElement>('toggle')
 const panel = useTemplateRef<HTMLElement>('panel')
 const stack = useTemplateRef<HTMLElement>('stack')
+const compatibilityBanner = useTemplateRef<InstanceType<typeof CompatibilityBanner>>('compatibilityBanner')
+const deploymentBanner = useTemplateRef<InstanceType<typeof DeploymentBanner>>('deploymentBanner')
+let orgLoadSequence = 0
 
-// The panel lives in a fixed layer on <body>: page containers clip overflow,
-// so an absolutely positioned dropdown got cut when the button sits mid-row.
-// It is placed under the button and clamped to the viewport.
-const PANEL_MAX_WIDTH = 640
-const VIEWPORT_GUTTER = 16
-const { bottom: toggleBottom, left: toggleLeft, update: updateToggleBounds } = useElementBounding(toggle)
-const { width: viewportWidth } = useWindowSize()
-const panelStyle = computed(() => {
-  const width = Math.min(PANEL_MAX_WIDTH, viewportWidth.value - VIEWPORT_GUTTER * 2)
-  const maxLeft = viewportWidth.value - width - VIEWPORT_GUTTER
-  // Opens rightward from the button, into the page rather than over the sidebar.
-  const left = Math.min(Math.max(toggleLeft.value, VIEWPORT_GUTTER), maxLeft)
-  return { top: `${toggleBottom.value + 8}px`, left: `${left}px`, width: `${width}px` }
+const isAppScope = computed(() => Boolean(props.appId))
+
+function acronymFor(label: string): string {
+  const trimmed = label.trim()
+  if (!trimmed)
+    return '?'
+  const parts = trimmed.split(/\s+/)
+  const first = parts[0]?.[0] ?? ''
+  const second = parts.length > 1 ? (parts[1]?.[0] ?? '') : (parts[0]?.[1] ?? '')
+  return (first + second).toUpperCase()
+}
+
+const displayAppName = computed(() => props.appName?.trim() || props.appId)
+const displayAppSubtitle = computed(() => (props.appName?.trim() && props.appName.trim() !== props.appId ? props.appId : ''))
+const appAcronym = computed(() => acronymFor(displayAppName.value))
+const orgHeaderTitle = computed(() => props.organizationName?.trim() || t('notifications'))
+const orgAcronym = computed(() => acronymFor(orgHeaderTitle.value))
+
+const orgAppById = computed(() => {
+  const map = new Map<string, OrgAlertApp>()
+  for (const app of props.organizationApps)
+    map.set(app.app_id, app)
+  return map
 })
 
-function toggleOpen() {
-  updateToggleBounds()
-  open.value = !open.value
+const orgAppIdsKey = computed(() => props.organizationApps.map(app => app.app_id).sort().join(','))
+
+const orgAlertsWithMeta = computed(() => orgAlerts.value.map((alert) => {
+  const app = orgAppById.value.get(alert.appId)
+  const name = app?.name?.trim() || alert.appId
+  return {
+    ...alert,
+    appName: name,
+    appSubtitle: app?.name?.trim() && app.name.trim() !== alert.appId ? alert.appId : '',
+    appIconUrl: app?.icon_url ?? null,
+    appAcronym: acronymFor(name),
+  }
+}))
+
+const alertCount = computed(() => (isAppScope.value ? appAlertCount.value : orgAlerts.value.length))
+
+const toggleAriaLabel = computed(() => {
+  const contextLabel = isAppScope.value ? displayAppName.value : orgHeaderTitle.value
+  const countSuffix = alertCount.value > 0 ? ` (${alertCount.value})` : ''
+  return contextLabel && contextLabel !== t('notifications')
+    ? `${t('notifications')}${countSuffix} — ${contextLabel}`
+    : `${t('notifications')}${countSuffix}`
+})
+
+async function refreshOrgAlerts() {
+  const seq = ++orgLoadSequence
+  if (isAppScope.value) {
+    orgAlerts.value = []
+    orgLoading.value = false
+    orgLoadError.value = false
+    return
+  }
+  const appIds = props.organizationApps.map(app => app.app_id)
+  if (appIds.length === 0) {
+    orgAlerts.value = []
+    orgLoading.value = false
+    orgLoadError.value = false
+    return
+  }
+  orgLoading.value = true
+  orgLoadError.value = false
+  try {
+    const nextAlerts = await loadOrgProblemOccurrences(capgo, appIds)
+    if (seq === orgLoadSequence && !isAppScope.value) {
+      orgAlerts.value = nextAlerts
+      orgLoadError.value = false
+    }
+  }
+  catch (error) {
+    console.error('[AlertsMenu] Error loading organization alerts:', error)
+    if (seq === orgLoadSequence && !isAppScope.value)
+      orgLoadError.value = true
+  }
+  finally {
+    if (seq === orgLoadSequence)
+      orgLoading.value = false
+  }
 }
 
-function countAlerts() {
+function refreshBanners() {
+  if (isAppScope.value) {
+    void compatibilityBanner.value?.refresh()
+    void deploymentBanner.value?.refresh()
+  }
+  else {
+    void refreshOrgAlerts()
+  }
+}
+
+const { style: panelStyle, update: updatePanelPosition } = useAnchorPlacement({
+  anchor: () => toggle.value,
+  panelRef: panel,
+  active: () => open.value,
+  align: 'end',
+  defaultWidth: 560,
+  margin: 12,
+  maxHeight: () => 480,
+})
+
+async function toggleOpen() {
+  open.value = !open.value
+  if (open.value) {
+    refreshBanners()
+    updatePanelPosition()
+    await nextTick()
+    if (open.value)
+      updatePanelPosition()
+  }
+}
+
+function close(restoreFocus = false) {
+  if (!open.value)
+    return
+  open.value = false
+  if (restoreFocus)
+    toggle.value?.focus()
+}
+
+function countAppAlerts() {
+  if (!isAppScope.value) {
+    appAlertCount.value = 0
+    return
+  }
   // Hidden banners render as comment nodes, so element children are the
   // banners that currently have something to say.
-  alertCount.value = stack.value?.children.length ?? 0
-  if (alertCount.value === 0)
-    open.value = false
+  appAlertCount.value = stack.value?.children.length ?? 0
 }
 
-useMutationObserver(stack, countAlerts, { childList: true })
-onMounted(countAlerts)
+watch(() => route.fullPath, () => {
+  close(false)
+})
+
+watch(() => [route.path, props.appId] as const, ([nextPath, nextAppId], [prevPath, prevAppId]) => {
+  // Only refresh app banners on same-app route transitions (e.g. upload -> overview);
+  // appId changes already trigger each banner's own appId watcher, and org-wide
+  // alerts refresh via the [isAppScope, orgAppIdsKey] watcher and on menu open.
+  if (nextAppId && nextAppId === prevAppId && nextPath !== prevPath)
+    refreshBanners()
+})
+
+watch([isAppScope, orgAppIdsKey], async () => {
+  if (isAppScope.value) {
+    orgLoadSequence++
+    orgAlerts.value = []
+    orgLoading.value = false
+    orgLoadError.value = false
+    await nextTick()
+    countAppAlerts()
+  }
+  else {
+    appAlertCount.value = 0
+    orgAlerts.value = []
+    orgLoadError.value = false
+    void refreshOrgAlerts()
+  }
+}, { immediate: true })
+
+watch(() => props.appId, async (nextAppId, prevAppId) => {
+  if (nextAppId && prevAppId && nextAppId !== prevAppId) {
+    appAlertCount.value = 0
+    await nextTick()
+    countAppAlerts()
+  }
+})
+
+useMutationObserver(stack, countAppAlerts, { childList: true })
+onMounted(countAppAlerts)
 onClickOutside(panel, () => {
-  open.value = false
+  close(false)
 }, { ignore: [toggle] })
+onKeyStroke('Escape', (event) => {
+  if (!open.value)
+    return
+  event.preventDefault()
+  close(true)
+})
 </script>
 
 <template>
-  <div class="relative" data-testid="alerts-menu">
+  <div class="relative flex items-center" data-testid="alerts-menu">
     <button
-      v-show="alertCount > 0"
       ref="toggle"
       type="button"
-      class="relative inline-flex items-center gap-2 px-3 text-sm font-medium transition-colors bg-white border rounded-lg h-11 border-slate-200 text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+      class="relative focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+      :class="props.variant === 'inline'
+        ? 'inline-flex items-center gap-2 px-3 text-sm font-medium transition-colors bg-white border rounded-lg h-11 border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+        : 'd-btn d-btn-ghost d-btn-square d-btn-sm text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white lg:text-slate-300 lg:hover:bg-slate-700/70 lg:hover:text-white'"
       :aria-expanded="open"
       :aria-controls="panelId"
-      :title="t('activity')"
+      :aria-label="toggleAriaLabel"
+      :title="toggleAriaLabel"
       data-testid="alerts-menu-toggle"
       @click="toggleOpen"
-      @keydown.escape="open = false"
     >
-      <IconBell class="w-4 h-4" />
-      <span class="sr-only">{{ t('activity') }}</span>
-      <span class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 text-xs font-semibold text-white rounded-full bg-azure-500">
+      <IconBell :class="props.variant === 'inline' ? 'w-4 h-4' : 'size-4.5'" aria-hidden="true" />
+      <span class="sr-only">{{ t('notifications') }}</span>
+      <span
+        v-if="alertCount > 0"
+        class="d-badge d-badge-xs pointer-events-none min-w-4 border-0 bg-azure-500 px-1 text-[10px] font-semibold tabular-nums text-white"
+        :class="props.variant === 'inline' ? '' : 'absolute -top-0.5 -right-0.5'"
+        data-testid="alerts-menu-badge"
+      >
         {{ alertCount }}
       </span>
     </button>
@@ -91,16 +284,120 @@ onClickOutside(panel, () => {
         v-show="open"
         :id="panelId"
         ref="panel"
-        class="fixed z-50 p-2 bg-white border shadow-xl rounded-xl border-slate-200 dark:bg-slate-800 dark:border-white/10"
+        class="fixed z-40 flex w-[min(calc(100vw-24px),35rem)] flex-col overflow-hidden bg-white border shadow-xl rounded-xl border-slate-200 dark:bg-slate-800 dark:border-slate-700"
         :style="panelStyle"
         data-testid="alerts-menu-panel"
-        @keydown.escape="open = false"
       >
-        <div ref="stack" class="flex flex-col gap-2 [&>*]:mb-0!">
-          <CompatibilityBanner :app-id="appId" />
-          <DeploymentBanner :app-id="appId" @deployed="emit('deployed')" />
-          <ReleaseBanner :app-id="appId" :release="release" :adoption-percent="adoptionPercent" :rollout="rollout" />
+        <!-- Scope header: current app when inside an app, or current organization on global pages -->
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
+          <div v-if="isAppScope" class="flex min-w-0 items-center gap-2">
+            <img
+              v-if="props.appIconUrl"
+              :src="getCachedImageSrc(props.appIconUrl)"
+              :alt="`${displayAppName} icon`"
+              class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
+            >
+            <span
+              v-else
+              class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+              aria-hidden="true"
+            >
+              {{ appAcronym }}
+            </span>
+            <span class="truncate text-xs font-semibold text-slate-900 dark:text-white">
+              {{ displayAppName }}
+            </span>
+            <span v-if="displayAppSubtitle" class="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500">
+              {{ displayAppSubtitle }}
+            </span>
+          </div>
+          <div v-else class="flex min-w-0 items-center gap-2">
+            <span
+              class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+              aria-hidden="true"
+            >
+              {{ orgAcronym }}
+            </span>
+            <span class="truncate text-xs font-semibold text-slate-900 dark:text-white">
+              {{ orgHeaderTitle }}
+            </span>
+          </div>
+          <span
+            v-if="alertCount > 0"
+            class="d-badge d-badge-xs shrink-0 border-0 bg-azure-500/15 text-[10px] font-semibold tabular-nums text-azure-700 dark:bg-azure-500/20 dark:text-azure-200"
+          >
+            {{ alertCount }}
+          </span>
         </div>
+
+        <!-- App-scoped banners stay mounted while in an app so each banner refreshes its own count -->
+        <div
+          v-show="isAppScope && appAlertCount > 0"
+          ref="stack"
+          class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!"
+        >
+          <template v-if="isAppScope">
+            <CompatibilityBanner :key="`compat:${props.appId}`" ref="compatibilityBanner" :app-id="props.appId" @navigate="close(false)" />
+            <DeploymentBanner :key="`deploy:${props.appId}`" ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(true)" @deployed="emit('deployed')" />
+            <ReleaseBanner :key="`release:${props.appId}`" :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
+          </template>
+        </div>
+
+        <!-- Org-wide alerts across apps when outside a single app -->
+        <div
+          v-if="!isAppScope && orgAlertsWithMeta.length > 0"
+          class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!"
+          data-testid="alerts-menu-org-list"
+        >
+          <CompatibilityBanner
+            v-for="item in orgAlertsWithMeta"
+            :key="item.appId"
+            :app-id="item.appId"
+            :preloaded-count="item.count"
+            :app-name="item.appName"
+            :app-icon-url="item.appIconUrl"
+            :app-acronym="item.appAcronym"
+            @navigate="close(false)"
+          />
+        </div>
+
+        <!-- Lookup error state with retry (preserves any previously loaded org alerts above) -->
+        <div
+          v-if="!isAppScope && orgLoadError"
+          class="flex items-center justify-between gap-3 px-4 py-3 text-sm text-amber-800 dark:text-amber-200"
+          data-testid="alerts-menu-error"
+          role="alert"
+        >
+          <span>{{ t('error-loading-data') }}</span>
+          <button
+            type="button"
+            class="d-btn d-btn-xs d-btn-outline shrink-0"
+            data-testid="alerts-menu-retry"
+            @click="refreshOrgAlerts"
+          >
+            {{ t('retry') }}
+          </button>
+        </div>
+
+        <!-- Loading state while org-wide lookup or retry is pending -->
+        <div
+          v-else-if="!isAppScope && orgLoading"
+          class="flex items-center justify-center gap-2 px-4 text-center text-sm text-slate-500 dark:text-slate-400"
+          :class="orgAlertsWithMeta.length > 0 ? 'border-t border-slate-100 py-2.5 dark:border-slate-700/70' : 'py-6'"
+          data-testid="alerts-menu-loading"
+        >
+          <Spinner size="size-4" />
+          <span>{{ t('loading') }}</span>
+        </div>
+
+        <!-- Empty state when there are no active notifications -->
+        <EmptyState
+          v-else-if="alertCount === 0"
+          compact
+          :icon="IconBell"
+          :title="t('no-notifications')"
+          data-testid="alerts-menu-empty"
+        />
       </div>
     </Teleport>
   </div>

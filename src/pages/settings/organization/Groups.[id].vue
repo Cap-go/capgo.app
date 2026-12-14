@@ -8,12 +8,15 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconLock from '~icons/heroicons/lock-closed'
-import IconTrash from '~icons/heroicons/trash'
-import IconUsers from '~icons/heroicons/users'
 import DataTable from '~/components/DataTable.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
+import PageHeader from '~/components/PageHeader.vue'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconLock from '~/icons/lock.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
@@ -341,6 +344,7 @@ async function fetchGroup(targetGroupId = groupId.value, generation?: number): P
   editName.value = loadedGroup.name
   editDescription.value = loadedGroup.description ?? ''
   displayStore.NavTitle = loadedGroup.name
+  displayStore.setGroupName(loadedGroup.id, loadedGroup.name)
   return loadedGroup
 }
 
@@ -591,6 +595,7 @@ async function saveGroup() {
     group.value.name = editName.value.trim()
     group.value.description = editDescription.value.trim() || null
     displayStore.NavTitle = group.value.name
+    displayStore.setGroupName(group.value.id, group.value.name)
     toast.success(t('group-updated'))
   }
   catch (error) {
@@ -791,43 +796,42 @@ async function removeMemberFromGroup(userId: string) {
 <template>
   <div>
     <div v-if="isPermissionLoading" class="flex items-center justify-center py-12">
-      <span class="d-loading d-loading-spinner d-loading-lg" />
+      <Spinner inline class="size-8" />
     </div>
 
     <div
       v-else-if="!canShow || !canManage"
-      class="flex flex-col bg-white border shadow-sm md:p-6 md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10"
+      class="flex flex-col px-4 py-4 sm:px-0 md:py-0"
     >
-      <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-        {{ t('groups') }}
-      </h2>
-      <p class="mt-2 text-sm text-slate-500">
-        {{ t('groups-unavailable') }}
-      </p>
+      <PageHeader
+        :title="t('groups')"
+        :description="t('groups-unavailable')"
+      />
     </div>
 
     <div v-else>
-      <div class="flex flex-col px-4 pt-4 bg-white border shadow-sm md:p-8 md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+      <div class="flex flex-col px-4 py-4 sm:px-0 md:py-0">
         <!-- Back link -->
         <div class="mb-6">
           <RouterLink
             to="/settings/organization/groups"
             class="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
           >
-            <span>←</span>
+            <IconArrowLeft class="size-4" />
             <span>{{ t('groups') }}</span>
           </RouterLink>
         </div>
 
         <div v-if="isLoading" class="flex items-center justify-center py-12">
-          <span class="d-loading d-loading-spinner d-loading-lg" />
+          <Spinner inline class="size-8" />
         </div>
 
         <!-- Create / Edit mode -->
         <template v-else-if="isCreateMode || group">
-          <h1 class="mb-6 text-2xl font-bold dark:text-white text-slate-800">
-            {{ isCreateMode ? t('create-group') : group!.name }}
-          </h1>
+          <PageHeader
+            class="mb-6"
+            :title="isCreateMode ? t('create-group') : group!.name"
+          />
 
           <!-- Group information -->
           <section class="mb-8">
@@ -944,9 +948,7 @@ async function removeMemberFromGroup(userId: string) {
                     :disabled="isSubmitting"
                     @click="showAppDropdown = !showAppDropdown"
                   >
-                    <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                      <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
-                    </svg>
+                    <IconPlus class="w-4 h-4" />
                     {{ t('add-app') }}
                   </button>
 
@@ -1058,7 +1060,7 @@ async function removeMemberFromGroup(userId: string) {
               :disabled="isSubmitting || !editName.trim()"
               @click="isCreateMode ? createGroup() : saveGroup()"
             >
-              <span v-if="isSubmitting" class="d-loading d-loading-spinner d-loading-xs" />
+              <Spinner v-if="isSubmitting" inline class="size-4" />
               {{ isCreateMode ? t('create') : t('save') }}
             </button>
           </div>

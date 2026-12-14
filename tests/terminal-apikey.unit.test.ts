@@ -9,11 +9,10 @@ const db = vi.hoisted(() => ({
   queries: [] as { sql: string, params: unknown[] }[],
 }))
 
-vi.mock('pg', () => ({
-  Client: class {
-    async connect() {}
-    async end() {}
-    async query(sql: string, params: unknown[]) {
+vi.mock('drizzle-orm/postgres/client', () => ({
+  connect: async () => ({
+    async end() {},
+    async query(sql: string, params: unknown[] = []) {
       db.queries.push({ sql, params })
       if (sql.includes('find_apikey_by_value'))
         return { rowCount: 1, rows: [{ id: '7', user_id: USER, rbac_id: RBAC, expires_at: null }] }
@@ -26,8 +25,8 @@ vi.mock('pg', () => ({
       if (sql.includes('owner_org'))
         return { rowCount: 1, rows: [{ owner_org: ORG }] }
       throw new Error(`unexpected query: ${sql}`)
-    }
-  },
+    },
+  }),
 }))
 
 const ORG = 'ab111111-1111-4111-8111-111111111111'

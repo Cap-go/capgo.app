@@ -12,11 +12,11 @@ import { checkWebhookPermissionV2 } from './index.ts'
 import { webhookPublicSelect } from './response.ts'
 
 const bodySchema = z.object({
-  orgId: z.string(),
-  webhookId: z.string(),
-  name: z.string().min(1).optional(),
-  url: z.url().optional(),
-  events: z.array(z.string()).min(1).optional(),
+  orgId: z.string().trim().min(1),
+  webhookId: z.string().trim().min(1),
+  name: z.string().trim().min(1).optional(),
+  url: z.string().trim().pipe(z.url()).optional(),
+  events: z.array(z.string().trim().min(1)).min(1).optional(),
   enabled: z.boolean().optional(),
   deliveryVersion: z.string().optional(),
   delivery_version: z.string().optional(),
@@ -79,7 +79,7 @@ function buildWebhookUpdateData(
   if (body.url !== undefined)
     updateData.url = body.url
   if (body.events !== undefined)
-    updateData.events = body.events
+    updateData.events = [...new Set(body.events)]
   if (body.enabled !== undefined)
     updateData.enabled = body.enabled
   if (deliveryVersion !== undefined)

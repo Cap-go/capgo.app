@@ -4,7 +4,6 @@ import type { UpdateDeliveryScope, UpdateDeliveryStatsResponse } from '~/composa
 import type { PluginVersionRow } from '~/services/pluginVersionRecommendation'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconTimer from '~icons/lucide/timer'
 import ChangelogUpdateBadge from '~/components/changelog/ChangelogUpdateBadge.vue'
 import { Line } from '~/components/dashboard/lazyCharts'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
@@ -12,6 +11,7 @@ import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { buildDemoUpdateDeliveryStats, useUpdateDeliveryStats } from '~/composables/useUpdateDeliveryStats'
+import IconTimer from '~/icons/delivery.svg?component'
 import { formatLocalDateShort } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { deliveryTimingMinVersion, pluginMajorFromVersion, supportsDeliveryTiming } from '~/services/pluginVersionRecommendation'
@@ -228,7 +228,7 @@ watch(
 
 <template>
   <section class="flex flex-col gap-4" data-testid="update-delivery-latency">
-    <PageHeader v-if="!dense" :title="t('update-delivery-latency')" :description="t('update-delivery-latency-help')">
+    <PageHeader v-if="!dense" :title="t('update-delivery-latency')" :help="t('update-delivery-latency-help')" docs-url="https://capgo.app/docs/webapp/observe/">
       <template #badges>
         <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
         <span

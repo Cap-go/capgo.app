@@ -128,4 +128,34 @@ describe('pg_errors', () => {
     expect(isReadOnlyPgConnectionRetryError(bareConnect)).toBe(true)
     expect(isTransientDatabaseError(bareConnect)).toBe(false)
   })
+
+  it.each([
+    ['pgbouncer cached connect failure with 08P01', Object.assign(new Error('server login has been failing, cached error: connect failed (server_login_retry)'), { name: 'error', code: '08P01', severity: 'ERROR' }), true],
+    ['bare pgbouncer cached connect failure', new Error('server login has been failing, cached error: connect failed (server_login_retry)'), true],
+    ['pgbouncer cached server crash', Object.assign(new Error('server login has been failing, cached error: server conn crashed? (server_login_retry)'), { code: '08P01' }), true],
+    ['pgbouncer cached server_connect_timeout', Object.assign(new Error('server login has been failing, cached error: server_connect_timeout (server_login_retry)'), { code: '08P01' }), true],
+    ['pgbouncer cached server_login_timeout', Object.assign(new Error('server login has been failing, cached error: server_login_timeout (server_login_retry)'), { code: '08P01' }), true],
+    ['pgbouncer cached server closed unexpectedly', Object.assign(new Error('server login has been failing, cached error: server closed the connection unexpectedly (server_login_retry)'), { code: '08P01' }), true],
+    ['pgbouncer cached reserved slots failure', Object.assign(new Error('server login has been failing, cached error: remaining connection slots are reserved for non-replication superuser connections (server_login_retry)'), { code: '08P01' }), false],
+    ['pgbouncer cached database startup failure', Object.assign(new Error('server login has been failing, cached error: the database system is starting up (server_login_retry)'), { code: '08P01' }), false],
+  ])('treats %s as transient database error in both copies', (_name, error, readOnlyRetry) => {
+    for (const errors of [{ isDatabaseOriginError, isReadOnlyPgConnectionRetryError, isTransientDatabaseError, isTransientPgError }, pluginPgErrors]) {
+      expect(errors.isDatabaseOriginError(error)).toBe(true)
+      expect(errors.isTransientPgError(error)).toBe(true)
+      expect(errors.isTransientDatabaseError(error)).toBe(true)
+      expect(errors.isReadOnlyPgConnectionRetryError(error)).toBe(readOnlyRetry)
+    }
+  })
+
+  it.each([
+    ['pgbouncer cached password failure', Object.assign(new Error('server login has been failing, cached error: password authentication failed for user "postgres" (server_login_retry)'), { name: 'error', code: '08P01', severity: 'ERROR' })],
+    ['pgbouncer cached pg_hba failure', Object.assign(new Error('server login has been failing, cached error: no pg_hba.conf entry for host (server_login_retry)'), { code: '08P01' })],
+    ['unrelated generic connect failed', new Error('connect failed')],
+  ])('does not treat %s as transient in either copy', (_name, error) => {
+    for (const errors of [{ isReadOnlyPgConnectionRetryError, isTransientDatabaseError, isTransientPgError }, pluginPgErrors]) {
+      expect(errors.isTransientPgError(error)).toBe(false)
+      expect(errors.isTransientDatabaseError(error)).toBe(false)
+      expect(errors.isReadOnlyPgConnectionRetryError(error)).toBe(false)
+    }
+  })
 })

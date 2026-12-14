@@ -83,6 +83,23 @@ Org-perm / invite **oracle** RPCs (`invite_user_to_org_rbac`, `get_org_perm_for_
 CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
 
+## MUST NOT: bump the Capgo major for a native change
+
+A plugin update or a new store build is a normal minor release. CI bumps the
+Capgo major only when the Capacitor major changes, or for a commit marked
+breaking on purpose (next section).
+
+Old store builds stay safe through each bundle's `min_update_version`, which
+`scripts/native-release.ts` sets when it finds a native change. The `production`
+and `dev` channels compare it (`--disable-auto-update metadata`). You MUST NOT set
+them back to `major`, or remove `--min-update-version` from the OTA upload: phones
+could then install a bundle that needs native code they do not have.
+
+`capgo build needed` decides what a native change is, for us and for customers. It
+compares each plugin's `native_fingerprint` (all its native files), so a plugin
+release without native changes needs no store build. Fix a wrong answer there, not
+with an exception in our workflows.
+
 ## MUST NOT: ship an architecture change outside a major version
 
 Capgo is open source and people self-host it (the Docker Compose stack in
@@ -121,7 +138,8 @@ You MUST NOT remove the `ctx.abort()` reset or `scope.settle()` in
 `cloudflare_workers/api/queue_do.ts`, add an alarm without a stop condition, or
 leave a timer, socket or unawaited promise in a DO that is not reset (the single
 always-on `QueueDispatcher` loop is the only exception). Emergency
-stop for a queue: delete its row in `public.queue_do_targets`.
+stop: remove the `QUEUE_DISPATCHER` binding and deploy (see the Emergency stop
+section of docs/durable-objects.md).
 
 ### Plugin endpoint security triage (HARD RULE)
 
@@ -199,14 +217,14 @@ backfill code, design for this scale:
   (`cloudflare_workers/api/queue_dispatcher.ts`) claims it every second via
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
-  removed in Capgo 25 (`20261206170000_drop_pg_net_major`); do not add it back.
-  The dispatcher still calls the consumers at `<db_url>/functions/v1/triggers/...`,
+  removed in Capgo 25 (`20261208100000_drop_pg_net_major`); do not add it back.
+  The dispatcher still calls the non-queue wakeups at `<db_url>/functions/v1/triggers/...`,
   so `triggers` is the one Supabase Edge Function left (Capgo Cloud deploys only
   it; the compose stack's proxy sends that path to the Workers). Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Queues listed in
-  `public.queue_do_targets` run on the Queue DOs instead of `/sync`; read
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Every pgmq queue runs on
+  the Queue DOs (there is no `/sync` consumer); read
   [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and

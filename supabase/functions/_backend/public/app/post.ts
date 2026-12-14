@@ -40,29 +40,33 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
     throw quickError(401, 'not_authenticated', 'Not authenticated')
   }
 
-  if (!body.app_id) {
+  const appId = typeof body.app_id === 'string' ? body.app_id.trim() : ''
+  const appName = typeof body.name === 'string' ? body.name.trim() : ''
+  const ownerOrg = typeof body.owner_org === 'string' ? body.owner_org.trim() : ''
+
+  if (!appId) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
-    throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
+  if (!isValidAppId(appId)) {
+    throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   }
-  if (!body.name) {
+  if (!appName) {
     throw simpleError('missing_name', 'Missing name', { body })
   }
-  if (!body.owner_org) {
+  if (!ownerOrg) {
     throw quickError(400, 'missing_owner_org', 'Missing owner_org', { body })
   }
 
   // Check if the user is allowed to create an app in this organization (auth context set by middlewareKey)
-  if (!(await checkPermission(c, 'org.create_app', { orgId: body.owner_org }))) {
-    throw quickError(403, 'cannot_access_organization', 'You can\'t access this organization', { org_id: body.owner_org })
+  if (!(await checkPermission(c, 'org.create_app', { orgId: ownerOrg }))) {
+    throw quickError(403, 'cannot_access_organization', 'You can\'t access this organization', { org_id: ownerOrg })
   }
 
   let normalizedIcon: string | null = null
   if (body.icon) {
     normalizedIcon = resolveWritableImageValue(
       body.icon,
-      { orgId: body.owner_org, appId: body.app_id },
+      { orgId: ownerOrg, appId },
       getStorageAllowedOrigins(c),
     )
   }
@@ -82,10 +86,10 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
       throw new Error(`Cannot resolve email for app creator ${auth.userId}`)
 
     const dataInsert = {
-      owner_org: body.owner_org,
-      app_id: body.app_id,
+      owner_org: ownerOrg,
+      app_id: appId,
       icon_url: normalizedIcon ?? '',
-      name: body.name,
+      name: appName,
       retention: 2592000,
       default_upload_channel: 'dev',
       need_onboarding: body.need_onboarding ?? false,
@@ -156,7 +160,7 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
       // the oracle risk is acceptable here because app IDs are public identifiers
       // and the caller already needs organization write access to reach this code.
       throw quickError(409, 'app_id_already_exists', 'App ID already exists', {
-        app_id: body.app_id,
+        app_id: appId,
         constraint: pgError.constraint,
         detail: pgError.detail,
       })

@@ -367,6 +367,24 @@ describe('bundle upload sessions', () => {
     expect(channelRow?.version).toBe((await versionRow('11.0.2'))?.id)
   })
 
+  it('accepts a new plugin version with the same native fingerprint', async () => {
+    const channel = 'upload-session-fingerprint'
+    const camera = { name: '@capacitor/camera', version: '6.0.0', native_fingerprint: `v1:${'a'.repeat(64)}` }
+
+    const first = await prepare('21.0.0', { channel, native_packages: [camera] })
+    expect(first.status).toBe(200)
+    await putZip(first.data.bundle_upload.url, bundleZip('notifyAppReady(); // 21'))
+    expect((await api('complete', { upload_token: first.data.upload_token })).status).toBe(200)
+    expect((await versionRow('21.0.0'))?.native_packages).toEqual([camera])
+
+    const changed = await prepare('21.0.1', { channel, fail_on_incompatible: true, native_packages: [{ ...camera, version: '6.0.1', native_fingerprint: `v1:${'b'.repeat(64)}` }] })
+    expect(changed.data.error).toBe('incompatible_bundle')
+
+    const same = await prepare('21.0.1', { channel, fail_on_incompatible: true, native_packages: [{ ...camera, version: '6.0.1' }] })
+    expect(same.status).toBe(200)
+    expect((await api('abort', { upload_token: same.data.upload_token })).status).toBe(200)
+  })
+
   it('sets a progressive rollout on a channel with a stable bundle', async () => {
     const conflict = await prepare('8.0.0', { rollout_percentage: 10, delete_linked_bundle_on_upload: true })
     expect(conflict.data.error).toBe('invalid_options')

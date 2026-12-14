@@ -6,6 +6,7 @@
 // biome-ignore lint: disable
 export {}
 declare global {
+  const APP_TAB_SECTION_ID: typeof import('./composables/useAppSectionNav').APP_TAB_SECTION_ID
   const CHANNEL_CHANGE_DIALOG_ID: typeof import('./composables/useChannelChangeConfirm').CHANNEL_CHANGE_DIALOG_ID
   const CLI_PROGRESS_POLL_BASE_MS: typeof import('./composables/useAppOnboardingCliProgress').CLI_PROGRESS_POLL_BASE_MS
   const CLI_PROGRESS_POLL_FAST_PHASE_MS: typeof import('./composables/useAppOnboardingCliProgress').CLI_PROGRESS_POLL_FAST_PHASE_MS
@@ -14,6 +15,7 @@ declare global {
   const EffectScope: typeof import('vue').EffectScope
   const RBAC_ORG_ROLE_I18N_KEYS: typeof import('./stores/organization').RBAC_ORG_ROLE_I18N_KEYS
   const RELEASE_LIVE_POLL_INTERVAL_MS: typeof import('./composables/useReleaseLive').RELEASE_LIVE_POLL_INTERVAL_MS
+  const TABBAR_KEYS: typeof import('./composables/useNativeChrome').TABBAR_KEYS
   const WEBHOOK_EVENT_TYPES: typeof import('./stores/webhooks').WEBHOOK_EVENT_TYPES
   const asyncComputed: typeof import('@vueuse/core').asyncComputed
   const autoResetRef: typeof import('@vueuse/core').autoResetRef
@@ -144,12 +146,15 @@ declare global {
   const unrefElement: typeof import('@vueuse/core').unrefElement
   const until: typeof import('@vueuse/core').until
   const useActiveElement: typeof import('@vueuse/core').useActiveElement
+  const useAnchorPlacement: typeof import('./composables/useAnchorPopover').useAnchorPlacement
   const useAnchorPopover: typeof import('./composables/useAnchorPopover').useAnchorPopover
   const useAnimate: typeof import('@vueuse/core').useAnimate
+  const useAppAlertsStore: typeof import('./stores/appAlerts').useAppAlertsStore
   const useAppDetailStore: typeof import('./stores/appDetail').useAppDetailStore
   const useAppNavigation: typeof import('./composables/useAppNavigation').useAppNavigation
   const useAppOnboardingCliProgress: typeof import('./composables/useAppOnboardingCliProgress').useAppOnboardingCliProgress
   const useAppPage: typeof import('./composables/useAppPage').useAppPage
+  const useAppSectionNav: typeof import('./composables/useAppSectionNav').useAppSectionNav
   const useArrayDifference: typeof import('@vueuse/core').useArrayDifference
   const useArrayEvery: typeof import('@vueuse/core').useArrayEvery
   const useArrayFilter: typeof import('@vueuse/core').useArrayFilter
@@ -169,6 +174,7 @@ declare global {
   const useBattery: typeof import('@vueuse/core').useBattery
   const useBillingPaidAt: typeof import('./composables/useBillingPaidAt').useBillingPaidAt
   const useBluetooth: typeof import('@vueuse/core').useBluetooth
+  const useBreadcrumbs: typeof import('./composables/useBreadcrumbs').useBreadcrumbs
   const useBreakpoints: typeof import('@vueuse/core').useBreakpoints
   const useBroadcastChannel: typeof import('@vueuse/core').useBroadcastChannel
   const useBrowserLocation: typeof import('@vueuse/core').useBrowserLocation
@@ -213,6 +219,7 @@ declare global {
   const useDocumentVisibility: typeof import('@vueuse/core').useDocumentVisibility
   const useDraggable: typeof import('@vueuse/core').useDraggable
   const useDropZone: typeof import('@vueuse/core').useDropZone
+  const useDropdownMenu: typeof import('./composables/useDropdownMenu').useDropdownMenu
   const useEdgeSwipeBack: typeof import('./composables/useEdgeSwipeBack').useEdgeSwipeBack
   const useElementBounding: typeof import('@vueuse/core').useElementBounding
   const useElementByPoint: typeof import('@vueuse/core').useElementByPoint
@@ -306,6 +313,8 @@ declare global {
   const useScrollLock: typeof import('@vueuse/core').useScrollLock
   const useSeoMeta: typeof import('@vueuse/head').useSeoMeta
   const useSessionStorage: typeof import('@vueuse/core').useSessionStorage
+  const useSettingsNav: typeof import('./composables/useSettingsNav').useSettingsNav
+  const useSettingsPermissionsStore: typeof import('./stores/settingsPermissions').useSettingsPermissionsStore
   const useSetupMethodPreference: typeof import('./composables/useSetupMethodPreference').useSetupMethodPreference
   const useShare: typeof import('@vueuse/core').useShare
   const useSlots: typeof import('vue').useSlots
@@ -376,8 +385,11 @@ declare global {
   export type { Component, Slot, Slots, ComponentPublicInstance, ComputedRef, DirectiveBinding, ExtractDefaultPropTypes, ExtractPropTypes, ExtractPublicPropTypes, InjectionKey, PropType, Ref, ShallowRef, MaybeRef, MaybeRefOrGetter, VNode, WritableComputedRef } from 'vue'
   import('vue')
   // @ts-ignore
-  export type { UseAnchorPopoverOptions } from './composables/useAnchorPopover'
+  export type { UseAnchorPlacementOptions, UseAnchorPopoverOptions } from './composables/useAnchorPopover'
   import('./composables/useAnchorPopover')
+  // @ts-ignore
+  export type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from './composables/useBreadcrumbs'
+  import('./composables/useBreadcrumbs')
   // @ts-ignore
   export type { BuildRequestRow, BuildCardLoadContext } from './composables/useBuildCardStats'
   import('./composables/useBuildCardStats')
@@ -391,6 +403,9 @@ declare global {
   export type { UpdateEndpointRequest } from './composables/useDeviceUpdateFormat'
   import('./composables/useDeviceUpdateFormat')
   // @ts-ignore
+  export type { UseDropdownMenuOptions } from './composables/useDropdownMenu'
+  import('./composables/useDropdownMenu')
+  // @ts-ignore
   export type { ReleaseLiveDeployment, ReleaseLiveChannel, ReleaseLiveBucket, ReleaseLiveRollout, LegacyCheckFailures, ReleaseLiveResponse } from './composables/useReleaseLive'
   import('./composables/useReleaseLive')
   // @ts-ignore
@@ -399,6 +414,9 @@ declare global {
   // @ts-ignore
   export type { UpdateDeliveryScope, UpdateDeliveryStatsResponse } from './composables/useUpdateDeliveryStats'
   import('./composables/useUpdateDeliveryStats')
+  // @ts-ignore
+  export type { AppLiveAlertState } from './stores/appAlerts'
+  import('./stores/appAlerts')
   // @ts-ignore
   export type { DialogV2Button, DialogV2Options } from './stores/dialogv2'
   import('./stores/dialogv2')
@@ -418,6 +436,7 @@ import { UnwrapRef } from 'vue'
 declare module 'vue' {
   interface GlobalComponents {}
   interface ComponentCustomProperties {
+    readonly APP_TAB_SECTION_ID: UnwrapRef<typeof import('./composables/useAppSectionNav')['APP_TAB_SECTION_ID']>
     readonly CHANNEL_CHANGE_DIALOG_ID: UnwrapRef<typeof import('./composables/useChannelChangeConfirm')['CHANNEL_CHANGE_DIALOG_ID']>
     readonly CLI_PROGRESS_POLL_BASE_MS: UnwrapRef<typeof import('./composables/useAppOnboardingCliProgress')['CLI_PROGRESS_POLL_BASE_MS']>
     readonly CLI_PROGRESS_POLL_FAST_PHASE_MS: UnwrapRef<typeof import('./composables/useAppOnboardingCliProgress')['CLI_PROGRESS_POLL_FAST_PHASE_MS']>
@@ -426,6 +445,7 @@ declare module 'vue' {
     readonly EffectScope: UnwrapRef<typeof import('vue')['EffectScope']>
     readonly RBAC_ORG_ROLE_I18N_KEYS: UnwrapRef<typeof import('./stores/organization')['RBAC_ORG_ROLE_I18N_KEYS']>
     readonly RELEASE_LIVE_POLL_INTERVAL_MS: UnwrapRef<typeof import('./composables/useReleaseLive')['RELEASE_LIVE_POLL_INTERVAL_MS']>
+    readonly TABBAR_KEYS: UnwrapRef<typeof import('./composables/useNativeChrome')['TABBAR_KEYS']>
     readonly WEBHOOK_EVENT_TYPES: UnwrapRef<typeof import('./stores/webhooks')['WEBHOOK_EVENT_TYPES']>
     readonly asyncComputed: UnwrapRef<typeof import('@vueuse/core')['asyncComputed']>
     readonly autoResetRef: UnwrapRef<typeof import('@vueuse/core')['autoResetRef']>
@@ -474,7 +494,6 @@ declare module 'vue' {
     readonly isAdminRole: UnwrapRef<typeof import('./stores/organization')['isAdminRole']>
     readonly isDefined: UnwrapRef<typeof import('@vueuse/core')['isDefined']>
     readonly isNativeChromeEnabled: UnwrapRef<typeof import('./composables/useNativeChrome')['isNativeChromeEnabled']>
-    readonly isNavigationPathActive: UnwrapRef<typeof import('./composables/useAppNavigation')['isNavigationPathActive']>
     readonly isPendingOrganizationInvite: UnwrapRef<typeof import('./stores/organization')['isPendingOrganizationInvite']>
     readonly isProxy: UnwrapRef<typeof import('vue')['isProxy']>
     readonly isReactive: UnwrapRef<typeof import('vue')['isReactive']>
@@ -487,7 +506,6 @@ declare module 'vue' {
     readonly markRaw: UnwrapRef<typeof import('vue')['markRaw']>
     readonly nativeNavbarSegmentsSupported: UnwrapRef<typeof import('./composables/useNativeChrome')['nativeNavbarSegmentsSupported']>
     readonly nextTick: UnwrapRef<typeof import('vue')['nextTick']>
-    readonly normalizeNavigationPath: UnwrapRef<typeof import('./composables/useAppNavigation')['normalizeNavigationPath']>
     readonly onActivated: UnwrapRef<typeof import('vue')['onActivated']>
     readonly onBeforeMount: UnwrapRef<typeof import('vue')['onBeforeMount']>
     readonly onBeforeRouteLeave: UnwrapRef<typeof import('vue-router')['onBeforeRouteLeave']>
@@ -553,12 +571,15 @@ declare module 'vue' {
     readonly unrefElement: UnwrapRef<typeof import('@vueuse/core')['unrefElement']>
     readonly until: UnwrapRef<typeof import('@vueuse/core')['until']>
     readonly useActiveElement: UnwrapRef<typeof import('@vueuse/core')['useActiveElement']>
+    readonly useAnchorPlacement: UnwrapRef<typeof import('./composables/useAnchorPopover')['useAnchorPlacement']>
     readonly useAnchorPopover: UnwrapRef<typeof import('./composables/useAnchorPopover')['useAnchorPopover']>
     readonly useAnimate: UnwrapRef<typeof import('@vueuse/core')['useAnimate']>
+    readonly useAppAlertsStore: UnwrapRef<typeof import('./stores/appAlerts')['useAppAlertsStore']>
     readonly useAppDetailStore: UnwrapRef<typeof import('./stores/appDetail')['useAppDetailStore']>
     readonly useAppNavigation: UnwrapRef<typeof import('./composables/useAppNavigation')['useAppNavigation']>
     readonly useAppOnboardingCliProgress: UnwrapRef<typeof import('./composables/useAppOnboardingCliProgress')['useAppOnboardingCliProgress']>
     readonly useAppPage: UnwrapRef<typeof import('./composables/useAppPage')['useAppPage']>
+    readonly useAppSectionNav: UnwrapRef<typeof import('./composables/useAppSectionNav')['useAppSectionNav']>
     readonly useArrayDifference: UnwrapRef<typeof import('@vueuse/core')['useArrayDifference']>
     readonly useArrayEvery: UnwrapRef<typeof import('@vueuse/core')['useArrayEvery']>
     readonly useArrayFilter: UnwrapRef<typeof import('@vueuse/core')['useArrayFilter']>
@@ -578,6 +599,7 @@ declare module 'vue' {
     readonly useBattery: UnwrapRef<typeof import('@vueuse/core')['useBattery']>
     readonly useBillingPaidAt: UnwrapRef<typeof import('./composables/useBillingPaidAt')['useBillingPaidAt']>
     readonly useBluetooth: UnwrapRef<typeof import('@vueuse/core')['useBluetooth']>
+    readonly useBreadcrumbs: UnwrapRef<typeof import('./composables/useBreadcrumbs')['useBreadcrumbs']>
     readonly useBreakpoints: UnwrapRef<typeof import('@vueuse/core')['useBreakpoints']>
     readonly useBroadcastChannel: UnwrapRef<typeof import('@vueuse/core')['useBroadcastChannel']>
     readonly useBrowserLocation: UnwrapRef<typeof import('@vueuse/core')['useBrowserLocation']>
@@ -622,6 +644,7 @@ declare module 'vue' {
     readonly useDocumentVisibility: UnwrapRef<typeof import('@vueuse/core')['useDocumentVisibility']>
     readonly useDraggable: UnwrapRef<typeof import('@vueuse/core')['useDraggable']>
     readonly useDropZone: UnwrapRef<typeof import('@vueuse/core')['useDropZone']>
+    readonly useDropdownMenu: UnwrapRef<typeof import('./composables/useDropdownMenu')['useDropdownMenu']>
     readonly useEdgeSwipeBack: UnwrapRef<typeof import('./composables/useEdgeSwipeBack')['useEdgeSwipeBack']>
     readonly useElementBounding: UnwrapRef<typeof import('@vueuse/core')['useElementBounding']>
     readonly useElementByPoint: UnwrapRef<typeof import('@vueuse/core')['useElementByPoint']>
@@ -715,6 +738,8 @@ declare module 'vue' {
     readonly useScrollLock: UnwrapRef<typeof import('@vueuse/core')['useScrollLock']>
     readonly useSeoMeta: UnwrapRef<typeof import('@vueuse/head')['useSeoMeta']>
     readonly useSessionStorage: UnwrapRef<typeof import('@vueuse/core')['useSessionStorage']>
+    readonly useSettingsNav: UnwrapRef<typeof import('./composables/useSettingsNav')['useSettingsNav']>
+    readonly useSettingsPermissionsStore: UnwrapRef<typeof import('./stores/settingsPermissions')['useSettingsPermissionsStore']>
     readonly useSetupMethodPreference: UnwrapRef<typeof import('./composables/useSetupMethodPreference')['useSetupMethodPreference']>
     readonly useShare: UnwrapRef<typeof import('@vueuse/core')['useShare']>
     readonly useSlots: UnwrapRef<typeof import('vue')['useSlots']>

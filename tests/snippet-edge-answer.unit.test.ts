@@ -10,7 +10,7 @@ import { markPluginStateServed } from '../supabase/functions/_backend/plugin_run
 import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
 import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
-import { buildReplayRequest, chunkSnippetEdgeRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, unpackSnippetEdgeChunk } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { buildReplayRequest, chunkSnippetEdgeRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, unpackSnippetEdgeChunk } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
 
@@ -677,7 +677,10 @@ describe('snippet edge stats queue', () => {
     const body = { snippetEdgeStatsPacked: await Promise.all(chunks.map(packSnippetEdgeChunk)) }
     const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
     await consumeSnippetEdgeStatsMessage(env, 'm1', body, deliver)
-    expect(deliver.mock.calls).toEqual([['m1:0', { snippetEdgeStats: chunks[0] }], ['m1:1', { snippetEdgeStats: chunks[1] }]])
+    expect(deliver.mock.calls).toEqual([
+      ['m1:0', { snippetEdgeStats: chunks[0] }, { attempt: 1, maxAttempts: 3 }],
+      ['m1:1', { snippetEdgeStats: chunks[1] }, { attempt: 1, maxAttempts: 3 }],
+    ])
     expect(env.SNIPPET_EDGE_STATS_REPLAY.send).not.toHaveBeenCalled()
   })
 
@@ -689,7 +692,7 @@ describe('snippet edge stats queue', () => {
     expect(deliver.mock.calls).toEqual([['m1', { snippetEdgeStats: [stat(1)] }], ['m2', notification]])
   })
 
-  it('queues the undelivered chunks of a packed message again when one fails, without the delivered ones', async () => {
+  it('queues only the failed chunks of a packed message again when some fail, without the delivered ones', async () => {
     const { env } = buildEnv(null)
     const parts = await Promise.all([[stat(1)], [stat(2)], [stat(3)]].map(packSnippetEdgeChunk))
     const deliver = vi.fn(async (id: string) => {
@@ -697,53 +700,142 @@ describe('snippet edge stats queue', () => {
         throw new Error('relay 503')
     })
     await expect(consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)).resolves.toBeUndefined()
-    expect(deliver).toHaveBeenCalledTimes(2)
+    expect(deliver).toHaveBeenCalledTimes(3)
     expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledOnce()
     const [resent, options] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0]
     expect(options).toMatchObject({ contentType: 'v8', delaySeconds: 60 })
-    expect(await recordsOf([resent])).toEqual([stat(2), stat(3)])
+    expect(resent.attempts).toEqual([1])
+    expect(await recordsOf([resent])).toEqual([stat(2)])
+  })
+
+  it('delivers packed chunks concurrently up to SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY', async () => {
+    const { env } = buildEnv(null)
+    const chunkCount = SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY * 2
+    const parts = await Promise.all(Array.from({ length: chunkCount }, (_, index) => packSnippetEdgeChunk([stat(index + 1)])))
+    let inFlight = 0
+    let maxInFlight = 0
+    const pendingResolvers: Array<() => void> = []
+    const deliveredIds: string[] = []
+    const deliver = vi.fn(async (id: string) => {
+      deliveredIds.push(id)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise<void>((resolve) => {
+        pendingResolvers.push(() => {
+          inFlight--
+          resolve()
+        })
+        if (pendingResolvers.length >= SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY || deliveredIds.length === chunkCount) {
+          queueMicrotask(() => {
+            while (pendingResolvers.length > 0)
+              pendingResolvers.shift()!()
+          })
+        }
+      })
+    })
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)
+    expect(deliver).toHaveBeenCalledTimes(chunkCount)
+    expect(maxInFlight).toBe(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).not.toHaveBeenCalled()
+  })
+
+  it('re-queues only failed chunks in original index order across concurrent waves', async () => {
+    const { env } = buildEnv(null)
+    const chunkCount = SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY + 4
+    const parts = await Promise.all(Array.from({ length: chunkCount }, (_, index) => packSnippetEdgeChunk([stat(index + 1)])))
+    const failingIndices = new Set([1, 4, chunkCount - 2])
+    const deliver = vi.fn(async (id: string) => {
+      const index = Number(id.split(':')[1])
+      // Complete later chunks faster than earlier ones to ensure failed order is index-based, not completion-based.
+      await new Promise(resolve => setTimeout(resolve, (chunkCount - index) * 2))
+      if (failingIndices.has(index))
+        throw new Error(`relay 503 for ${index}`)
+    })
+    await expect(consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)).resolves.toBeUndefined()
+    expect(deliver).toHaveBeenCalledTimes(chunkCount)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledOnce()
+    const [resent, options] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0]
+    expect(options).toMatchObject({ contentType: 'v8', delaySeconds: 60 })
+    expect(resent.attempts).toEqual([1, 1, 1])
+    expect(await recordsOf([resent])).toEqual([stat(2), stat(5), stat(chunkCount - 1)])
+  })
+
+  it('stops launching later waves on wave-1 outage while preserving unstarted attempt counts and progressing past persistently failing chunks', async () => {
+    const { env } = buildEnv(null)
+    const wave = SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY
+    const parts = await Promise.all(Array.from({ length: wave * 2 }, (_, index) => packSnippetEdgeChunk([stat(index + 1)])))
+    const deliveredLater: string[] = []
+    const deliver = vi.fn(async (_id: string, chunk: any) => {
+      const idx = Number(JSON.parse(chunk.snippetEdgeStats[0].b).n) - 1
+      if (idx < wave)
+        throw new Error('relay 503')
+      deliveredLater.push(chunk.snippetEdgeStats[0].b)
+    })
+
+    // Round 1: wave 1 (0..wave-1) fails; wave 2 is not launched and keeps attempt count 0.
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)
+    expect(deliver).toHaveBeenCalledTimes(wave)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(1)
+    const [round1] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0]
+    expect(round1.attempts).toEqual([...Array.from({ length: wave }, () => 1), ...Array.from({ length: wave }, () => 0)])
+
+    // Round 2: wave 1 reaches attempt 2; wave 2 still keeps attempt count 0.
+    await consumeSnippetEdgeStatsMessage(env, 'm2', round1, deliver)
+    expect(deliver).toHaveBeenCalledTimes(wave * 2)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(2)
+    const [round2] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[1]
+    expect(round2.attempts).toEqual([...Array.from({ length: wave }, () => 2), ...Array.from({ length: wave }, () => 0)])
+
+    // Round 3: wave 1 exhausts MAX_REPLAY_ATTEMPTS and is dropped; wave 2 is re-queued intact at attempt 0.
+    await consumeSnippetEdgeStatsMessage(env, 'm3', round2, deliver)
+    expect(deliver).toHaveBeenCalledTimes(wave * 3)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(3)
+    const [round3] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[2]
+    expect(round3.attempts).toBeUndefined()
+    expect(await recordsOf([round3])).toEqual(Array.from({ length: wave }, (_, index) => stat(wave + index + 1)))
+
+    // Round 4: untouched healthy chunks in wave 2 all succeed on their first attempt.
+    await consumeSnippetEdgeStatsMessage(env, 'm4', round3, deliver)
+    expect(deliveredLater).toHaveLength(wave)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(3)
   })
 
   it('bounds re-queues per chunk: a chunk is dropped only after its own third failure', async () => {
     const { env } = buildEnv(null)
     const parts = await Promise.all([[stat(1)], [stat(2)]].map(packSnippetEdgeChunk))
-    const failing = vi.fn(async () => {
-      throw new Error('relay 503')
+    const failChunk0 = vi.fn(async (id: string) => {
+      if (id.endsWith(':0'))
+        throw new Error('relay 503')
     })
-    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, failing)
-    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0][0].attempts).toEqual([1, 0])
-    await consumeSnippetEdgeStatsMessage(env, 'm2', { snippetEdgeStatsPacked: parts, attempts: [1, 0] }, failing)
-    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[1][0].attempts).toEqual([2, 0])
-    // Third failure of chunk 0: dropped, and chunk 1 (never attempted) still gets its own tries.
-    await consumeSnippetEdgeStatsMessage(env, 'm3', { snippetEdgeStatsPacked: parts, attempts: [2, 0] }, failing)
-    expect(failing).toHaveBeenLastCalledWith('m3:1', { snippetEdgeStats: [stat(2)] })
-    const [last] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[2]
-    expect(last.attempts).toEqual([1])
-    expect(await recordsOf([last])).toEqual([stat(2)])
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, failChunk0)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0][0].attempts).toEqual([1])
+    await consumeSnippetEdgeStatsMessage(env, 'm2', { snippetEdgeStatsPacked: parts, attempts: [1, 0] }, failChunk0)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[1][0].attempts).toEqual([2])
+    // Third failure of chunk 0: dropped, while chunk 1 succeeds and nothing is re-queued.
+    await consumeSnippetEdgeStatsMessage(env, 'm3', { snippetEdgeStatsPacked: parts, attempts: [2, 0] }, failChunk0)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores malformed non-string action values in getR2NotificationObjectKey', () => {
+    expect(getR2NotificationObjectKey({ action: 123, object: { key: 'log.ndjson.gz' } })).toBeNull()
+    expect(getR2NotificationObjectKey({ action: null, object: { key: 'log.ndjson.gz' } })).toBeNull()
+    expect(getR2NotificationObjectKey({ action: 'PutObject', object: { key: 'log.ndjson.gz' } })).toBe('log.ndjson.gz')
   })
 
   it('never drops a chunk that failed fewer than three times when other chunks failed before it', async () => {
     const { env } = buildEnv(null)
     const parts = await Promise.all([[stat(1)], [stat(2)], [stat(3)], [stat(4)]].map(packSnippetEdgeChunk))
-    // A fails, then B, then C, each once: D was never attempted.
-    const delivered: string[] = []
-    let failOn = 0
-    let body: any = { snippetEdgeStatsPacked: parts }
-    for (let round = 0; round < 3; round++) {
-      env.SNIPPET_EDGE_STATS_REPLAY.send.mockClear()
-      await consumeSnippetEdgeStatsMessage(env, `r${round}`, body, async (_id: string, chunk: any) => {
-        const b = chunk.snippetEdgeStats[0].b
-        if (b === stat(failOn + 1).b && !delivered.includes(`fail${failOn}`)) {
-          delivered.push(`fail${failOn}`)
-          throw new Error('relay 503')
-        }
-        delivered.push(b)
-      })
-      body = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0][0]
-      failOn++
-    }
-    expect(body.attempts).toEqual([1, 0])
-    expect(await recordsOf([body])).toEqual([stat(3), stat(4)])
+    // Backward-compatible asymmetric attempts carried over from prior partial failures:
+    // chunk 0 hits attempt 3 (dropped), chunks 1 & 2 stay under limit, chunk 3 succeeds.
+    await consumeSnippetEdgeStatsMessage(env, 'r0', { snippetEdgeStatsPacked: parts, attempts: [2, 1, 0, 0] }, async (_id: string, chunk: any) => {
+      const b = chunk.snippetEdgeStats[0].b
+      if (b !== stat(4).b)
+        throw new Error('relay 503')
+    })
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledOnce()
+    const [resent] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0]
+    expect(resent.attempts).toEqual([2, 1])
+    expect(await recordsOf([resent])).toEqual([stat(2), stat(3)])
   })
 
   it('throws so the message is retried when the re-send of a failed packed chunk fails', async () => {
@@ -760,7 +852,7 @@ describe('snippet edge stats queue', () => {
     const parts = [new Uint8Array([1, 2, 3]), await packSnippetEdgeChunk([stat(1)])]
     const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
     await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)
-    expect(deliver.mock.calls).toEqual([['m1:1', { snippetEdgeStats: [stat(1)] }]])
+    expect(deliver.mock.calls).toEqual([['m1:1', { snippetEdgeStats: [stat(1)] }, { attempt: 1, maxAttempts: 3 }]])
   })
 
   it('replays a packed message in process', async () => {

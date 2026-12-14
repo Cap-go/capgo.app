@@ -1,9 +1,11 @@
 import type { Json } from '~/types/database.types'
 import type { OnboardingAnalyticsStep, OnboardingDevelopmentEnvironment } from '~/utils/onboardingProgressAnalytics'
-import { hasNewChannelTreatment, hasWebNativeDevelopmentEnvironmentTreatment } from '~/utils/onboardingABTests'
+import { hasFastFirstAppOnboardingTreatment, hasNewChannelTreatment, hasWebNativeDevelopmentEnvironmentTreatment } from '~/utils/onboardingABTests'
 import { USER_ONBOARDING_DEVELOPMENT_ENVIRONMENTS } from '~/utils/userOnboardingProgress'
 
 interface OnboardingProfileUser {
+  id?: string | null
+  created_at?: string | null
   first_name?: string | null
   last_name?: string | null
   created_via_invite?: boolean
@@ -35,7 +37,8 @@ export function needsInitialOnboardingName(user: OnboardingProfileUser | null | 
     return false
   const onboarding = user.onboarding && typeof user.onboarding === 'object' && !Array.isArray(user.onboarding) ? user.onboarding : {}
   const confirmedAt = onboarding.profile_completed_at
-  return !user.first_name?.trim() || !user.last_name?.trim()
+  const requiresLastName = !hasFastFirstAppOnboardingTreatment(user)
+  return !user.first_name?.trim() || (requiresLastName && !user.last_name?.trim())
     || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))
 }
 
@@ -84,4 +87,25 @@ export function initialProfileOnboardingProgressSteps(onboarding: unknown): Arra
     ...(hasNewChannelTreatment(onboarding) ? [{ id: 'channel' as const, labelKey: 'unified-onboarding-step-channel' }] : []),
     { id: 'setup', labelKey: 'unified-onboarding-step-setup' },
   ]
+}
+
+// Phones get their own onboarding path: the CLI setup needs a computer. Tablets (including
+// split-screen iPads in desktop-site mode) keep the normal flow. A narrow touch screen also
+// counts for phone browsers that mask their device string unless the device is an iPad.
+export function isPhoneOnboarding(
+  userAgent: string,
+  narrowTouchScreen: boolean,
+  options?: { minScreenSide?: number },
+): boolean {
+  if (/iPad|Tablet|PlayBook|Silk/i.test(userAgent))
+    return false
+  if (/Android/i.test(userAgent) && !/Mobile/i.test(userAgent))
+    return false
+  if (/iPhone|iPod|Android.+Mobile|Windows Phone/i.test(userAgent))
+    return true
+  if (/Macintosh/i.test(userAgent)) {
+    const minScreenSide = options?.minScreenSide
+    return narrowTouchScreen && typeof minScreenSide === 'number' && minScreenSide > 0 && minScreenSide < 640
+  }
+  return narrowTouchScreen
 }

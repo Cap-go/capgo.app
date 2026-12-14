@@ -3,6 +3,7 @@ import type { Json } from '~/types/database.types'
 import { onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getLocalConfig } from '~/services/console'
 import { pushEvent } from '~/services/posthog'
@@ -80,7 +81,7 @@ async function startBuilder() {
     </p>
 
     <a href="https://capgo.app/native-build/" target="_blank" rel="noopener noreferrer" class="mt-4 inline-flex min-h-8 items-center text-xs font-medium text-azure-600 underline-offset-4 hover:underline dark:text-azure-400">
-      {{ t('builder-intro-learn-more') }} →
+      {{ t('builder-intro-learn-more') }} <IconArrowRight class="inline size-4" />
     </a>
   </section>
 </template>

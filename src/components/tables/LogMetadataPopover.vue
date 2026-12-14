@@ -2,9 +2,9 @@
 import { computed, useId, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconInformation from '~icons/heroicons/information-circle'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconInformation from '~/icons/info.svg?component'
 
 const props = defineProps<{
   json: string

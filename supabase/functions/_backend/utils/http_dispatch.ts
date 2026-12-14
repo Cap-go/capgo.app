@@ -75,22 +75,49 @@ export function dispatchAllowedOrigins(urls: readonly (string | undefined)[]): s
   return [...new Set(urls.map(url => (url ? originOf(url) : null)).filter((origin): origin is string => origin !== null))]
 }
 
+// Wakeups whose handlers also run on the API Worker. The SQL writes the Supabase
+// Edge URL (get_db_url()), and the Edge copy only forwards to the API Worker or
+// drains against the database from Supabase's runtime.
+const SELF_TRIGGER_PATHS = new Set([
+  '/functions/v1/triggers/updates_cache_purge',
+  '/functions/v1/triggers/plugin_state_sync',
+])
+const SELF_TRIGGER_ORIGIN = 'https://api-self.capgo.internal'
+
+/** The API_SELF URL for a wakeup the API Worker handles itself, else null. */
+export function selfTriggerUrl(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  }
+  catch {
+    return null
+  }
+  if (!SELF_TRIGGER_PATHS.has(parsed.pathname))
+    return null
+  return `${SELF_TRIGGER_ORIGIN}${parsed.pathname.slice('/functions/v1'.length)}${parsed.search}`
+}
+
 function dispatchCallCount(row: HttpDispatchRow): number {
   return Math.min(Math.max(Math.trunc(row.calls), 1), HTTP_DISPATCH_MAX_CALLS_PER_ROW)
 }
 
-/** One batch for a QueueConsumer Durable Object: its POST /run body. */
+/**
+ * One batch for a QueueConsumer Durable Object: its POST /run body.
+ * Intentionally omits outbox `timeout_ms`: that value is the 8 s HTTP `/sync`
+ * 202-handshake timeout, not a QueueConsumer batch duration limit (see
+ * `QueueDispatcher.runQueueDo`).
+ */
 export interface QueueDoRun {
   queueName: string
   batchSize?: number
-  timeoutMs: number
 }
 
 /**
  * Split claimed rows into Queue Durable Object runs (one per call) and the
  * wakeups that stay HTTP calls. Every pgmq queue wakeup (a body naming its own
  * target as queue_name) is a run: queues have no other consumer. Other targets
- * (plugin_state_sync, updates_cache_purge) stay HTTP calls to their URL.
+ * (plugin_state_sync, updates_cache_purge) stay HTTP calls.
  */
 export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: QueueDoRun[], http: HttpDispatchRow[] } {
   const runs: QueueDoRun[] = []
@@ -102,11 +129,8 @@ export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: Queu
       continue
     }
     const batchSize = typeof body.batch_size === 'number' && body.batch_size > 0 ? body.batch_size : undefined
-    for (let i = 0; i < dispatchCallCount(row); i++) {
-      runs.push(batchSize === undefined
-        ? { queueName: row.target, timeoutMs: row.timeout_ms }
-        : { queueName: row.target, batchSize, timeoutMs: row.timeout_ms })
-    }
+    for (let i = 0; i < dispatchCallCount(row); i++)
+      runs.push(batchSize === undefined ? { queueName: row.target } : { queueName: row.target, batchSize })
   }
   return { runs, http }
 }

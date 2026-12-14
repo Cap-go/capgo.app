@@ -7,6 +7,7 @@ import {
   HTTP_DISPATCH_CLAIM_LIMIT,
   HTTP_DISPATCH_MAX_CALLS_PER_ROW,
   isAllowedDispatchUrl,
+  selfTriggerUrl,
   splitQueueDoRows,
 } from '../supabase/functions/_backend/utils/http_dispatch.ts'
 
@@ -236,7 +237,7 @@ describe('queue Durable Object rows', () => {
   it.concurrent('turns every queue wakeup into one run per call', () => {
     const { runs, http } = splitQueueDoRows([row({ calls: 3 })])
     expect(http).toEqual([])
-    expect(runs).toEqual(Array.from({ length: 3 }, () => ({ queueName: 'on_app_update', batchSize: 100, timeoutMs: 8000 })))
+    expect(runs).toEqual(Array.from({ length: 3 }, () => ({ queueName: 'on_app_update', batchSize: 100 })))
   })
 
   it.concurrent('caps runs per row and coalesces identical wakeups like HTTP calls', () => {
@@ -246,7 +247,7 @@ describe('queue Durable Object rows', () => {
 
   it.concurrent('leaves batch size to the Queue DO when the wakeup has none', () => {
     const { runs } = splitQueueDoRows([row({ body: { queue_name: 'on_app_update' } })])
-    expect(runs).toEqual([{ queueName: 'on_app_update', timeoutMs: 8000 }])
+    expect(runs).toEqual([{ queueName: 'on_app_update' }])
   })
 
   it.concurrent('keeps every row that is not a wakeup for its own queue an HTTP wakeup', () => {
@@ -273,25 +274,21 @@ function queueConsumerNamespace(respond: (name: string) => Promise<Response> = a
   return { namespace, calls }
 }
 
-function pendingQueueDoStub() {
+function deferredQueueDoNamespace() {
   const calls: { name: string, url: string, init: RequestInit }[] = []
+  const resolvers: (() => void)[] = []
   const namespace = {
     idFromName: vi.fn((name: string) => ({ name })),
     get: vi.fn((id: { name: string }) => ({
       fetch: vi.fn((url: string, init: RequestInit) => {
         calls.push({ name: id.name, url, init })
-        const signal = init.signal
-        if (!signal)
-          return Promise.reject(new Error('missing AbortSignal'))
-        return new Promise<Response>((_resolve, reject) => {
-          signal.addEventListener('abort', () => {
-            reject(signal.reason ?? new Error('aborted'))
-          }, { once: true })
+        return new Promise<Response>((resolve) => {
+          resolvers.push(() => resolve(Response.json({ ok: true })))
         })
       }),
     })),
   }
-  return { namespace, calls }
+  return { namespace, calls, resolvers }
 }
 
 describe('QueueDispatcher queue Durable Object routing', () => {
@@ -315,7 +312,8 @@ describe('QueueDispatcher queue Durable Object routing', () => {
       expect(call.name).toBe('cron_email')
       expect(new URL(call.url).pathname).toBe('/run')
       expect(call.init.method).toBe('POST')
-      expect(JSON.parse(call.init.body as string)).toEqual({ queueName: 'cron_email', batchSize: 50, timeoutMs: 8000 })
+      expect(JSON.parse(call.init.body as string)).toEqual({ queueName: 'cron_email', batchSize: 50 })
+      expect(call.init.signal).toBeUndefined()
     }
     // Only the wakeup that is not a queue goes over HTTP.
     const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
@@ -337,44 +335,15 @@ describe('QueueDispatcher queue Durable Object routing', () => {
     expect(alarms).toHaveLength(1)
   })
 
-  it('aborts a pending Queue DO fetch when outbox timeout_ms elapses', async () => {
+  it('does not attach an AbortSignal or abort a slow Queue DO batch when outbox timeout_ms elapses', async () => {
     vi.useFakeTimers()
-    const queueDoTimeoutMs = 100
-    const { namespace, calls } = pendingQueueDoStub()
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { namespace, calls, resolvers } = deferredQueueDoNamespace()
     const routed = row({
       target: 'cron_email',
       body: { queue_name: 'cron_email' },
-      timeout_ms: queueDoTimeoutMs,
-      calls: 1,
-    })
-    const { dispatcher } = createDispatcher(
-      async () => Response.json({ rows: [routed] }),
-      { QUEUE_CONSUMER: namespace },
-    )
-
-    const alarmPromise = dispatcher.alarm()
-    await alarmPromise
-    expect(calls).toHaveLength(1)
-
-    const signal = calls[0]!.init.signal as AbortSignal
-    expect(signal.aborted).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(queueDoTimeoutMs - 1)
-    expect(signal.aborted).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(1)
-    expect(signal.aborted).toBe(true)
-    await vi.runAllTimersAsync()
-  })
-
-  it('clears the Queue DO abort timer when the stub responds before timeout_ms', async () => {
-    vi.useFakeTimers()
-    const queueDoTimeoutMs = 200
-    const { namespace, calls } = queueConsumerNamespace()
-    const routed = row({
-      target: 'cron_email',
-      body: { queue_name: 'cron_email' },
-      timeout_ms: queueDoTimeoutMs,
+      timeout_ms: 8000,
       calls: 1,
     })
     const { dispatcher } = createDispatcher(
@@ -384,12 +353,17 @@ describe('QueueDispatcher queue Durable Object routing', () => {
 
     await dispatcher.alarm()
     expect(calls).toHaveLength(1)
+    expect(calls[0]!.init.signal).toBeUndefined()
 
-    const signal = calls[0]!.init.signal as AbortSignal
-    expect(signal.aborted).toBe(false)
+    // QueueConsumer runs batches awaited and bounds messages itself; advancing
+    // far past the 8s HTTP /sync handshake timeout must not disconnect it.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(consoleError).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(queueDoTimeoutMs + 50)
-    expect(signal.aborted).toBe(false)
+    resolvers[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(consoleLog).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
   })
 
   it('logs a failed or rejected Queue DO run and keeps ticking', async () => {
@@ -433,5 +407,75 @@ describe('http_dispatch claim route', () => {
     expect(sql).not.toMatch(/queue_do_targets/)
     expect(params).toEqual([HTTP_DISPATCH_CLAIM_LIMIT])
     expect(closeClientMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('self-handled trigger wakeups', () => {
+  const purge = row({ id: '1', target: 'updates_cache_purge', url: PURGE_URL, body: { wake: true }, timeout_ms: 5000 })
+  const sync = row({ id: '2', target: 'plugin_state_sync', url: PLUGIN_STATE_URL, body: { wake: true }, timeout_ms: 5000 })
+
+  it.concurrent('maps only the cache purge and plugin state sync paths to the API worker', () => {
+    expect(selfTriggerUrl(PURGE_URL)).toBe('https://api-self.capgo.internal/triggers/updates_cache_purge')
+    expect(selfTriggerUrl(PLUGIN_STATE_URL)).toBe('https://api-self.capgo.internal/triggers/plugin_state_sync')
+    expect(selfTriggerUrl(CONSUMER_URL)).toBeNull()
+    expect(selfTriggerUrl(`${ORIGIN}/functions/v1/triggers/updates_cache_purge/prewarm`)).toBeNull()
+    expect(selfTriggerUrl(`${ORIGIN}/triggers/updates_cache_purge`)).toBeNull()
+    expect(selfTriggerUrl('not a url')).toBeNull()
+  })
+
+  it('sends them through API_SELF with the same body and headers where routing is on', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const responses = [Response.json({ rows: [purge, sync, row({ id: '3', target: 'cron_sync_sub', body: null })] })]
+    const { dispatcher, apiSelf } = createDispatcher(async () => responses.shift() ?? new Response('{}'), { QUEUE_DO_ROUTING: 'on' })
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(apiSelf.fetch).toHaveBeenCalledTimes(3))
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    const selfCalls = (apiSelf.fetch.mock.calls as unknown as [string, RequestInit][]).slice(1)
+    expect(selfCalls.map(([url]) => url)).toEqual([
+      'https://api-self.capgo.internal/triggers/updates_cache_purge',
+      'https://api-self.capgo.internal/triggers/plugin_state_sync',
+    ])
+    for (const [, init] of selfCalls) {
+      expect(init.method).toBe('POST')
+      expect(init.headers).toEqual({ 'Content-Type': 'application/json', 'apisecret': 'secret' })
+      expect(JSON.parse(init.body as string)).toEqual({ wake: true })
+      expect(init.signal).toBeInstanceOf(AbortSignal)
+    }
+    // Every other wakeup keeps its outbox URL.
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(CONSUMER_URL)
+  })
+
+  it.each([
+    ['routing is not on in this worker (preprod, self-host)', {}],
+    ['routing has another value', { QUEUE_DO_ROUTING: 'true' }],
+  ])('keeps the outbox URL when %s', async (_case, env) => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const responses = [Response.json({ rows: [purge, sync] })]
+    const { dispatcher, apiSelf } = createDispatcher(async () => responses.shift() ?? new Response('{}'), env)
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    expect(fetchMock.mock.calls.map(call => (call as unknown as [string])[0])).toEqual([PURGE_URL, PLUGIN_STATE_URL])
+    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('still rejects a matching path on an origin that is not allowed', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const foreign = { ...purge, url: 'https://attacker.example/functions/v1/triggers/updates_cache_purge' }
+    const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [foreign] }), { QUEUE_DO_ROUTING: 'on' })
+
+    await dispatcher.alarm()
+
+    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_url_rejected'))
+    errorSpy.mockRestore()
   })
 })

@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { z } from 'zod'
-import { numberLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
+import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { queryJson, queryJsonOne } from '../../utils/pg_rls.ts'
@@ -10,9 +10,9 @@ import { checkWebhookPermissionV2 } from './index.ts'
 import { webhookPublicSchema, webhookPublicSelect, webhooksPublicSchema } from './response.ts'
 
 const bodySchema = z.object({
-  orgId: z.string(),
-  webhookId: z.string().optional(),
-  page: numberLikeSchema.optional(),
+  orgId: z.string().trim().min(1),
+  webhookId: z.string().trim().min(1).optional(),
+  page: integerLikeSchema.pipe(z.number().int().min(0)).optional(),
 })
 
 export async function get(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, auth: AuthInfo): Promise<Response> {
@@ -96,6 +96,6 @@ export async function get(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
     return c.json(dataParsed.data)
   }
   finally {
-    closeClient(c, pg)
+    await closeClient(c, pg)
   }
 }

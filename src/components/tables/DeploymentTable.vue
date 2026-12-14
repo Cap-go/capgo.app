@@ -2,7 +2,7 @@
 import type { Ref } from 'vue'
 import type { TableColumn } from '../comp_def'
 import dayjs from 'dayjs'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -42,6 +42,7 @@ const isLoading = ref(false)
 const currentPage = ref(1)
 const range = ref<[Date, Date]>([dayjs().subtract(30, 'day').toDate(), new Date()])
 const filters = ref()
+let latestDataRequest = 0
 
 const paginatedRange = computed(() => {
   const rangeStart = range.value ? range.value[0].getTime() : undefined
@@ -56,63 +57,79 @@ const paginatedRange = computed(() => {
   }
 })
 
-async function getData() {
+async function getData({ append = false } = {}) {
+  const requestId = ++latestDataRequest
   isLoading.value = true
   try {
     const { data: currentSession } = await capgo.auth.getSession()!
-    if (!currentSession.session)
+    if (requestId !== latestDataRequest)
       return
+    if (!currentSession.session) {
+      if (!append)
+        elements.value = []
+      return
+    }
     const currentJwt = currentSession.session.access_token
 
-    try {
-      const response = await fetch(`${getConsoleApiHost()}/private/stats`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'authorization': `Bearer ${currentJwt ?? ''}`,
-        },
-        body: JSON.stringify({
-          appId: props.appId,
-          devicesId: props.deviceId ? [props.deviceId] : undefined,
-          search: search.value ? search.value : undefined,
-          order: getActiveOrder(columns.value),
-          rangeStart: paginatedRange.value.rangeStart,
-          rangeEnd: paginatedRange.value.rangeEnd,
-          actions: [
-            'set',
-            'set_fail',
-            'update_fail',
-            'download_fail',
-            'unzip_fail',
-            'checksum_fail',
-            'decrypt_fail',
-            'reset',
-          ],
-        }),
-      })
+    const response = await fetch(`${getConsoleApiHost()}/private/stats`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'authorization': `Bearer ${currentJwt ?? ''}`,
+      },
+      body: JSON.stringify({
+        appId: props.appId,
+        devicesId: props.deviceId ? [props.deviceId] : undefined,
+        search: search.value ? search.value : undefined,
+        order: getActiveOrder(columns.value),
+        rangeStart: paginatedRange.value.rangeStart,
+        rangeEnd: paginatedRange.value.rangeEnd,
+        actions: [
+          'set',
+          'set_fail',
+          'update_fail',
+          'download_fail',
+          'unzip_fail',
+          'checksum_fail',
+          'decrypt_fail',
+          'reset',
+        ],
+      }),
+    })
 
-      if (!response.ok) {
-        console.log('Cannot get stats', response.status)
-        return
-      }
+    if (requestId !== latestDataRequest)
+      return
 
-      const dataD = await response.json() as DeploymentData[]
+    if (!response.ok) {
+      console.log('Cannot get stats', response.status)
+      toast.error(t('something-went-wrong-try-again-later'))
+      return
+    }
+
+    const dataD = await response.json() as DeploymentData[]
+    if (requestId !== latestDataRequest)
+      return
+    if (append)
       elements.value.push(...dataD)
-    }
-    catch (err) {
-      console.log('Cannot get deployments', err)
-    }
+    else
+      elements.value = dataD
   }
-  catch (error) {
-    console.error(error)
+  catch (err) {
+    if (requestId !== latestDataRequest)
+      return
+    console.log('Cannot get deployments', err)
+    toast.error(t('something-went-wrong-try-again-later'))
   }
-  isLoading.value = false
+  finally {
+    if (requestId === latestDataRequest)
+      isLoading.value = false
+  }
 }
 async function refreshData() {
   try {
     currentPage.value = 1
-    elements.value.length = 0
-    await getData()
+    elements.value = []
+    await getData({ append: false })
   }
   catch (error) {
     console.error(error)
@@ -166,7 +183,7 @@ columns.value = [
 // TableLog emits `reload` only from "Load older" after decrementing currentPage.
 async function loadOlder() {
   try {
-    await getData()
+    await getData({ append: true })
   }
   catch (error) {
     console.error(error)
@@ -199,14 +216,26 @@ async function openOneVersion(one: Element) {
     toast.error(t('version-name-missing'))
 }
 
+const activeOrderSignature = computed(() => JSON.stringify(getActiveOrder(columns.value)))
+
 onMounted(async () => {
   await refreshData()
 })
-watch(props, async () => {
+onUnmounted(() => {
+  latestDataRequest += 1
+})
+watch(() => [props.appId, props.deviceId], async () => {
   await refreshData()
 })
 watch(range, async () => {
   await refreshData()
+})
+watch(search, async () => {
+  await refreshData()
+})
+watch(activeOrderSignature, async (nextOrder, prevOrder) => {
+  if (nextOrder !== prevOrder)
+    await refreshData()
 })
 </script>
 

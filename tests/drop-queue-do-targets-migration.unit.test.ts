@@ -4,7 +4,7 @@ import { loadSupabaseProject } from 'tinbase/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { HTTP_DISPATCH_CLAIM_SQL } from '../supabase/functions/_backend/utils/http_dispatch.ts'
 
-// 20261207092419_drop_queue_do_targets: every queue runs on its Queue Durable
+// 20261214152058_drop_queue_do_targets: every queue runs on its Queue Durable
 // Object, so the per-queue switch is gone and the claim no longer reads it.
 const WAKEUP_URL = 'http://localhost/functions/v1/triggers/queue_consumer/sync'
 

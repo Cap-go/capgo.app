@@ -1,6 +1,6 @@
-import type { DurableObjectNamespace, DurableObjectState, RequestInit as CfRequestInit } from '@cloudflare/workers-types'
+import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
 import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
-import { buildHttpDispatchRequests, dispatchAllowedOrigins, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
+import { buildHttpDispatchRequests, dispatchAllowedOrigins, selfTriggerUrl, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 
 const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000
@@ -25,6 +25,9 @@ interface Env {
   QUEUE_DISPATCHER?: unknown
   // Queue Durable Objects (queue_do.ts): every pgmq queue wakeup runs there.
   QUEUE_CONSUMER?: DurableObjectNamespace
+  // "on" (prod, local): send the updates_cache_purge and plugin_state_sync
+  // wakeups to API_SELF instead of the Supabase Edge URL.
+  QUEUE_DO_ROUTING?: string
 }
 
 function log(event: string, fields: Record<string, unknown> = {}) {
@@ -179,20 +182,24 @@ export class QueueDispatcher {
       void this.runQueueDo(namespace, run)
   }
 
-  // Not through the HTTP slots: a Durable Object call does not use the six
-  // connections. Not awaited by the tick, like pg_net: the Queue DO bounds its
-  // own run with the per-message timeouts.
+  // DO NOT add a timeout or AbortSignal to this stub.fetch() call (reverted
+  // from PR #4396). Reasons:
+  // 1. QueueConsumer responds only after the whole batch finishes (minutes for
+  //    slow or version queues), so the outbox `timeout_ms` (8 s for most queues)
+  //    would abort healthy batches.
+  // 2. Aborting stub.fetch() from QueueDispatcher does NOT cancel QueueConsumer:
+  //    the DO keeps processing in the background while Cloudflare records client-
+  //    disconnect DO errors (masking real failures) and logs
+  //    `queue_dispatcher_queue_do_error`.
+  // 3. This call is fire-and-forget (`void`) and does not consume any of the 6
+  //    HTTP connection slots; work is already bounded inside the Queue DO layer
+  //    by per-message `withTimeout(timeoutMs + 30 s)` + `ctx.abort()` resets on
+  //    QueueMessage (see `cloudflare_workers/api/queue_do.ts` and
+  //    `docs/durable-objects.md`).
   private async runQueueDo(namespace: DurableObjectNamespace, run: QueueDoRun) {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), run.timeoutMs)
     try {
       const stub = namespace.get(namespace.idFromName(run.queueName))
-      const init: CfRequestInit = {
-        method: 'POST',
-        body: JSON.stringify(run),
-        signal: controller.signal as CfRequestInit['signal'],
-      }
-      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, init)
+      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, { method: 'POST', body: JSON.stringify(run) })
       await response.arrayBuffer()
       if (!response.ok)
         log('queue_dispatcher_queue_do_failed', { target: run.queueName, status: response.status })
@@ -201,14 +208,21 @@ export class QueueDispatcher {
       // Unprocessed messages become readable again in pgmq, as after a lost HTTP call.
       logError('queue_dispatcher_queue_do_error', error, { target: run.queueName })
     }
-    finally {
-      clearTimeout(timeoutId)
-    }
+  }
+
+  // Only where QUEUE_DO_ROUTING is "on" (prod, local). Preprod and self-host
+  // keep the outbox URL.
+  private selfTriggerUrl(request: HttpDispatchRequest) {
+    return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(request.url) : null
   }
 
   private async send(request: HttpDispatchRequest) {
     try {
-      const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) })
+      const init = { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) }
+      // Cache purge and plugin state sync run on this Worker: call it directly
+      // instead of the Supabase Edge triggers function.
+      const selfUrl = this.selfTriggerUrl(request)
+      const response = selfUrl ? await this.env.API_SELF!.fetch(selfUrl, init) : await fetch(request.url, init)
       // Drain the body so the connection is released.
       await response.arrayBuffer()
       if (!response.ok)

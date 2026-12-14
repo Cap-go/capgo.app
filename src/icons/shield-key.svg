@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+  <path fill-rule="evenodd" d="M10 1 18 4v5c0 4.7-3.1 8-8 10-4.9-2-8-5.3-8-10V4ZM10 5a3 3 0 0 0-1 5.83V15h2v-1h2v-2h-2v-1.17A3 3 0 0 0 10 5Z"/>
+  <circle cx="10" cy="8" r="1.25" fill="var(--nav-icon-accent, currentColor)"/>
+</svg>

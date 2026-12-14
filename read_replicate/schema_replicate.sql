@@ -513,6 +513,7 @@ CREATE TABLE public.stripe_info (
     billing_address jsonb,
     billing_currency text,
     terminal_time_exceeded boolean DEFAULT false,
+    dunning_emails text[] DEFAULT '{}'::text[] NOT NULL,
     CONSTRAINT stripe_info_billing_account_check CHECK ((billing_account = ANY (ARRAY['ee'::text, 'us'::text]))),
     CONSTRAINT stripe_info_billing_currency_check CHECK ((billing_currency ~ '^[a-z]{3}$'::text))
 );
@@ -1013,6 +1014,13 @@ CREATE UNIQUE INDEX idx_apps_owner_org_app_id ON public.apps USING btree (owner_
 
 
 --
+-- Name: idx_channel_devices_owner_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_channel_devices_owner_org ON public.channel_devices USING btree (owner_org);
+
+
+--
 -- Name: idx_channels_app_id_name; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1052,6 +1060,13 @@ CREATE INDEX idx_channels_rollout_targets ON public.channels USING btree (app_id
 --
 
 CREATE INDEX idx_channels_rollout_version ON public.channels USING btree (rollout_version) WHERE (rollout_version IS NOT NULL);
+
+
+--
+-- Name: idx_onboarding_demo_data_owner_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_onboarding_demo_data_owner_org ON public.onboarding_demo_data USING btree (owner_org);
 
 
 --

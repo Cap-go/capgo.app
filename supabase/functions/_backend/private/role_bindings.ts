@@ -519,7 +519,7 @@ export async function getCallerMaxPriorityRank(
     return result[0]?.max_rank ?? 0
   }
 
-  const result = await drizzle.execute(
+  const result = await drizzle.execute<{ max_rank?: number | string | null }>(
     sql`
       WITH active_caller_bindings AS (
         SELECT role_bindings.role_id, role_bindings.scope_type
@@ -551,7 +551,7 @@ export async function getCallerMaxPriorityRank(
     `,
   )
 
-  const maxRank = (result.rows[0] as { max_rank?: number | string | null } | undefined)?.max_rank
+  const maxRank = result.rows[0]?.max_rank
   if (typeof maxRank === 'number') {
     return maxRank
   }
@@ -766,7 +766,7 @@ export async function updateRoleBindingRole(
   roleId: string,
   callerMaxRank: number,
 ): Promise<RoleBindingRecord | null> {
-  const updateResult = await drizzle.execute(sql`
+  const updateResult = await drizzle.execute<RoleBindingRecord>(sql`
     UPDATE public.role_bindings AS rb
     SET role_id = ${roleId}::uuid
     FROM public.roles AS bound_role
@@ -783,7 +783,7 @@ export async function updateRoleBindingRole(
     RETURNING rb.*
   `)
 
-  return (updateResult.rows[0] as RoleBindingRecord | undefined) ?? null
+  return updateResult.rows[0] ?? null
 }
 
 export function isLastSuperAdminDemotionError(error: unknown): boolean {

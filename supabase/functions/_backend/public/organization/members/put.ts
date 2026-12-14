@@ -54,8 +54,7 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
       .from(schema.users)
       .where(eq(schema.users.email, body.email))
       .limit(2)
-      .catch(() => null)
-    if (targetUsers?.length !== 1)
+    if (targetUsers.length !== 1)
       throw quickError(404, 'user_not_found', 'User not found')
     targetUserId = targetUsers[0].id
     if (targetUserId === auth.userId)
@@ -65,7 +64,6 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
       .select({ created_by: schema.orgs.created_by })
       .from(schema.orgs)
       .where(eq(schema.orgs.id, body.orgId))
-      .catch(() => [])
     if (!org)
       throw quickError(404, 'organization_not_found', 'Organization not found', { orgId: body.orgId })
     if (org.created_by === targetUserId)
@@ -122,7 +120,7 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
       throw error
     if (isLastSuperAdminDemotionError(error))
       throw simpleError('CANNOT_REMOVE_LAST_SUPER_ADMIN', 'Cannot demote the last super admin of the organization', { orgId: body.orgId })
-    throw simpleError('cannot_update_member_role', 'Cannot update member role', { error: error instanceof Error ? error.message : String(error) })
+    throw quickError(500, 'cannot_update_member_role', 'Cannot update member role', { error: error instanceof Error ? error.message : String(error) }, error)
   }
   finally {
     if (pgClient)

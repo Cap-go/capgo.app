@@ -5,7 +5,7 @@ import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../../supabase/functions/_backend/utils/pg.ts'
 import { getEnv, trimTrailingSlashes } from '../../../supabase/functions/_backend/utils/utils.ts'
 import { renderOrgInvitationEmail } from '../email_templates/org_invite.ts'
-import { sendCloudflareEmail } from '../email_templates/send.ts'
+import { isRecipientSuppressedError, sendCloudflareEmail } from '../email_templates/send.ts'
 
 export interface OrgInvitation {
   id: string
@@ -72,8 +72,9 @@ export function orgInvitationLink(c: Context, invitation: OrgInvitation): string
     : `${webappUrl}/dashboard?invite_org=${encodeURIComponent(invitation.org_id)}`
 }
 
-export async function sendOrgInvitationEmail(c: Context<MiddlewareKeyVariables>, invitationId: string) {
+export async function sendOrgInvitationEmail(c: Context<MiddlewareKeyVariables>, invitationId: string): Promise<boolean> {
   const pgPool = await getPgClient(c)
+  let suppressed = false
   try {
     await withPgTransaction(pgPool, async (client) => {
       // Cover the queue's 15-second HTTP timeout plus the Worker's 30-second
@@ -86,6 +87,7 @@ export async function sendOrgInvitationEmail(c: Context<MiddlewareKeyVariables>,
       }
 
       const isNewUser = invitation.tmp_user_id !== null
+      const emailActionType = isNewUser ? 'org_invite_new' : 'org_invite_existing'
       const content = renderOrgInvitationEmail(isNewUser, {
         org_name: invitation.org_name,
         org_admin_name: invitation.org_admin_name,
@@ -93,10 +95,26 @@ export async function sendOrgInvitationEmail(c: Context<MiddlewareKeyVariables>,
         invited_last_name: invitation.last_name?.trim() || '',
         invite_link: orgInvitationLink(c, invitation),
       })
-      const messageId = await sendCloudflareEmail(c, invitation.email, content, {
-        invitationId,
-        email_action_type: isNewUser ? 'org_invite_new' : 'org_invite_existing',
-      })
+      let messageId: string
+      try {
+        messageId = await sendCloudflareEmail(c, invitation.email, content, {
+          invitationId,
+          email_action_type: emailActionType,
+        })
+      }
+      catch (error) {
+        if (isRecipientSuppressedError(error)) {
+          suppressed = true
+          cloudlog({
+            requestId: c.get('requestId'),
+            message: 'organization invitation email skipped: recipient suppressed by Cloudflare',
+            invitationId,
+            email_action_type: emailActionType,
+          })
+          return
+        }
+        throw error
+      }
       // The marker acknowledges provider acceptance, not recipient inbox delivery.
       await client.query(`
         UPDATE public.org_invitation_email_requests
@@ -108,4 +126,5 @@ export async function sendOrgInvitationEmail(c: Context<MiddlewareKeyVariables>,
   finally {
     closeClient(c, pgPool)
   }
+  return !suppressed
 }

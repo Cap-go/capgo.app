@@ -10,6 +10,8 @@ import { emitCommittedAppOnboardingHistory } from '../utils/app_onboarding_posth
 import { getAppOnboardingStepIds, hasSupportedOtaTodoList, inferredAddCodeStep, parseAppOnboarding, pickAppOnboardingSource, shouldInferAddCode } from '../utils/appOnboarding.ts'
 import { tryCompletePendingAppOnboarding } from '../utils/appOnboardingCompletion.ts'
 import { persistAuthorizedOnboardingMutation } from '../utils/appOnboardingMutation.ts'
+import { resolveCardTrialEligibility } from '../utils/direct_offer.ts'
+import { isDelayedTrialCandidate } from '../utils/direct_offer_metadata.ts'
 import { parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -32,7 +34,7 @@ const selectChannelBodySchema = z.object({ appId: appIdSchema, channel: z.string
 type Observations = Partial<Record<'login_cli_mcp' | 'add_channel' | 'run_device' | 'upload_bundle' | 'test_update', boolean>>
 // Runs one statement as the caller (their JWT, else their API key), with RLS.
 interface CallerDb { pg: PgClient, principal: RlsPrincipal }
-type BillingSummary = { status: 'available', orgId: string, orgCreatedAt: string | null, trialEndsAt: string | null, hasPaid: boolean, isPaying: boolean, hasCredits: boolean } | { status: 'unavailable' }
+type BillingSummary = { status: 'available', orgId: string, orgCreatedAt: string | null, trialProvisionedAt?: string | null, trialEndsAt: string | null, hasPaid: boolean, requiresCardForTrial: boolean, isPaying: boolean, hasCredits: boolean } | { status: 'unavailable' }
 
 async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPrincipal, orgId: string): Promise<BillingSummary> {
   try {
@@ -41,15 +43,17 @@ async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPri
     // Use the caller's RLS context and the existing org/customer foreign key.
     // No Stripe call or credit-ledger aggregation is needed for CLI notices.
     // Own connection: this runs concurrently with the progress checks.
-    const data = await withRlsContext(c, principal, client => queryJsonOne<{ created_at: string | null, has_usage_credits: boolean | null, stripe_info: { status: string | null, trial_at: string | null, paid_at: string | null } | null }>(
+    const data = await withRlsContext(c, principal, client => queryJsonOne<{ created_by: string | null, created_at: string | null, has_usage_credits: boolean | null, stripe_info: { provisioned_at: string | null, status: string | null, trial_at: string | null, paid_at: string | null, canceled_at: string | null, subscription_id: string | null } | null }>(
       client,
-      `SELECT o.created_at, o.has_usage_credits,
-        (SELECT pg_catalog.to_json(s) FROM (SELECT si.status, si.trial_at, si.paid_at FROM public.stripe_info si WHERE si.customer_id = o.customer_id) s) AS stripe_info
+      `SELECT o.created_at, o.has_usage_credits, o.created_by,
+        (SELECT pg_catalog.to_json(s) FROM (SELECT si.created_at AS provisioned_at, si.status, si.trial_at, si.paid_at, si.canceled_at, si.subscription_id FROM public.stripe_info si WHERE si.customer_id = o.customer_id) s) AS stripe_info
       FROM public.orgs o WHERE o.id = $1`,
       [orgId],
     ))
     if (!data?.stripe_info)
       return { status: 'unavailable' }
+    const row = { ...data.stripe_info, created_at: data.created_at, created_by: data.created_by }
+    const requiresCardForTrial = await resolveCardTrialEligibility(c, row)
     return {
       status: 'available',
       orgId,
@@ -58,6 +62,9 @@ async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPri
       trialEndsAt: data.stripe_info.trial_at,
       // Ever paid (stripe_info.paid_at set): a churned org is not a never-paid direct-offer org.
       hasPaid: !!data.stripe_info.paid_at,
+      requiresCardForTrial,
+      // Only delayed legacy offers need a second timestamp for the CLI check.
+      ...(requiresCardForTrial && isDelayedTrialCandidate(row) ? { trialProvisionedAt: row.provisioned_at } : {}),
       // Match is_paying_org and has_usage_credits_org without extra RPCs.
       isPaying: data.stripe_info.status === 'succeeded',
       hasCredits: data.has_usage_credits ?? false,
@@ -73,19 +80,28 @@ async function hasRow(db: CallerDb, text: string, values: unknown[]) {
   return withRlsTransaction(db.pg, db.principal, async client => (await client.query(text, values)).rows.length > 0)
 }
 
-// Default channels (orgs.default_channels_enabled) exist from app creation, so
-// only a channel serving a bundle proves the step there; the dashboard marks it
-// done when the user picks a channel. `observed` undefined = no proof yet.
+// Default channels (orgs.default_channels_enabled) give apps a `production`
+// channel at creation, so there only a channel serving a bundle proves the step;
+// the dashboard marks it done when the user picks a channel. Apps created before
+// their org got the flag have no preset channel and keep the plain rule.
+// `observed` undefined = no proof yet.
 async function observeChannel(db: CallerDb, appId: string): Promise<{ observed: boolean | undefined, defaultChannels: boolean }> {
-  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<{ proof: boolean, preset: boolean }>(
-    `SELECT (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL) AS proof, o.default_channels_enabled IS TRUE AS preset
-    FROM public.channels ch LEFT JOIN public.orgs o ON o.id = ch.owner_org
-    WHERE ch.app_id = $1 ORDER BY 1 DESC LIMIT 1`,
+  // Read outside RLS: per-channel read denials must not flip the app's rule.
+  // The route already authorized app.read, and this only exposes a boolean.
+  const preset = (await db.pg.query<{ preset: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM public.channels d JOIN public.orgs o ON o.id = d.owner_org
+      WHERE d.app_id = $1 AND d.name = 'production' AND o.default_channels_enabled) AS preset`,
     [appId],
+  )).rows[0]?.preset === true
+  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<{ proof: boolean }>(
+    `SELECT (NOT $2::boolean OR ch.version IS NOT NULL) AS proof
+    FROM public.channels ch
+    WHERE ch.app_id = $1 ORDER BY 1 DESC LIMIT 1`,
+    [appId, preset],
   )).rows[0])
   if (!row)
     return { observed: false, defaultChannels: false }
-  return { observed: row.proof === false ? undefined : true, defaultChannels: row.preset === true }
+  return { observed: row.proof === false ? undefined : true, defaultChannels: preset }
 }
 
 async function hasPublishedBundle(db: CallerDb, appId: string) {

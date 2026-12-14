@@ -1,5 +1,6 @@
 import { readServingPolicy } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
-import type { ExecutionContext, MessageBatch } from '@cloudflare/workers-types'
+import type { ExecutionContext, Message, MessageBatch } from '@cloudflare/workers-types'
+import type { Context } from 'hono'
 import { timingSafeEqual } from 'hono/utils/buffer'
 import type { SnippetEdgeStatsEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { app as channel_self } from '../../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts'
@@ -9,12 +10,25 @@ import { app as cache_purge_local } from '../../supabase/functions/_backend/plug
 import { app as latency } from '../../supabase/functions/_backend/plugin_runtime/private/latency.ts'
 import { app as plugin_state_prewarm } from '../../supabase/functions/_backend/plugin_runtime/private/plugin_state_prewarm.ts'
 import { app as ok } from '../../supabase/functions/_backend/plugin_runtime/public/ok.ts'
+import { buildAlertFingerprint, getAlertEnvironment } from '../../supabase/functions/_backend/plugin_runtime/utils/alert_webhook.ts'
+import { sendDiscordAlert } from '../../supabase/functions/_backend/plugin_runtime/utils/discord.ts'
 import { BRES, createAllCatch, createHono, quickError, useCors } from '../../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
-import { cloudlog } from '../../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
+import { cloudlog, cloudlogErr } from '../../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { pluginSkipsSupabaseStatsFallback } from '../../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
-import { consumeSnippetEdgeStatsMessage, handleSnippetEdgeStatsMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import {
+  consumeSnippetEdgeStatsMessage,
+  getR2NotificationObjectKey,
+  handleSnippetEdgeStatsMessage,
+  isSnippetEdgeFileResumeMessage,
+  isSnippetEdgePackedReplayMessage,
+  relaySnippetEdgeStatsMessage,
+  SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY,
+  SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY,
+  SNIPPET_EDGE_STATS_CONSUME_PATH,
+  snippetEdgeQueueMaxAttempts,
+} from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { getEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
 
@@ -117,7 +131,7 @@ app.post(SNIPPET_EDGE_STATS_CONSUME_PATH, async (c) => {
   const provided = c.req.header('apisecret')
   if (!secret || !provided || !await timingSafeEqual(provided, secret))
     throw quickError(401, 'invalid_api_secret', 'Invalid API secret')
-  const payload: unknown = await c.req.raw.clone().json().catch(() => null)
+  const payload: unknown = await c.req.json().catch(() => null)
   const id = payload && typeof payload === 'object' ? (payload as { id?: unknown }).id : undefined
   if (typeof id !== 'string' || !id)
     throw quickError(400, 'invalid_body', 'Expected a relayed queue message')
@@ -143,20 +157,159 @@ createAllCatch(app, functionName)
  * in the placed fetch handler instead; without it (local), in process. Batches
  * stay small: one invocation may call at most 32 workers through bindings.
  */
+async function reportExhaustedPackedQueueFailure(
+  env: SnippetEdgeStatsEnv,
+  batchQueue: string,
+  messageId: string,
+  messageAttempt: number,
+  queueMaxAttempts: number,
+  error: unknown,
+) {
+  const err = error instanceof Error ? error : new Error(String(error))
+  const errorMessage = err.message || String(error)
+  cloudlogErr({
+    requestId: messageId,
+    functionName,
+    kind: 'queue_exhausted',
+    queueName: batchQueue,
+    attempt: messageAttempt,
+    maxAttempts: queueMaxAttempts,
+    errorMessage,
+  })
+  const values: Record<string, unknown> = { requestId: messageId, functionName }
+  const alertContext = {
+    env,
+    get: (key: string) => values[key],
+  } as unknown as Context
+  const envName = getAlertEnvironment(alertContext)
+  await sendDiscordAlert(alertContext, {
+    content: `🚨 **${functionName}** Queue Exhausted Alert`,
+    embeds: [{
+      title: `❌ ${batchQueue} exhausted retries`,
+      description: `**Error:** ${err.name}\n**Message:** ${errorMessage}`,
+      color: 0xFF0000,
+      timestamp: new Date().toISOString(),
+      fields: [{
+        name: 'Queue Details',
+        value: `**Queue:** ${batchQueue}\n**Message ID:** ${messageId}\n**Attempt:** ${messageAttempt}/${queueMaxAttempts}`,
+        inline: false,
+      }],
+      footer: { text: `Function: ${functionName} | Environment: ${envName}` },
+    }],
+  }, {
+    agentContext: {
+      kind: 'alert',
+      envName,
+      functionName,
+      requestId: messageId,
+      errorName: err.name,
+      errorMessage,
+      fingerprint: buildAlertFingerprint([functionName, 'queue_exhausted', batchQueue, err.name, errorMessage]),
+    },
+  }).catch((alertError: unknown) => {
+    cloudlogErr({ requestId: messageId, functionName, message: 'sendDiscordAlert failed', error: alertError })
+  })
+}
+
+function queueMessageFileKey(body: unknown): string | null {
+  try {
+    if (isSnippetEdgeFileResumeMessage(body))
+      return body.snippetEdgeStatsFile
+    return getR2NotificationObjectKey(body)
+  }
+  catch {
+    return null
+  }
+}
+
+/**
+ * Groups batch messages into concurrent lanes while serializing messages that
+ * target the same R2 object key so duplicate R2 event notifications cannot race.
+ */
+function groupQueueMessageLanes(messages: readonly Message<unknown>[]): Message<unknown>[][] {
+  const lanes: Message<unknown>[][] = []
+  const lanesByFileKey = new Map<string, Message<unknown>[]>()
+  for (const message of messages) {
+    const fileKey = queueMessageFileKey(message.body)
+    if (fileKey) {
+      const existing = lanesByFileKey.get(fileKey)
+      if (existing) {
+        existing.push(message)
+        continue
+      }
+      const lane = [message]
+      lanesByFileKey.set(fileKey, lane)
+      lanes.push(lane)
+      continue
+    }
+    lanes.push([message])
+  }
+  return lanes
+}
+
+function createConcurrencyLimiter(limit: number) {
+  let active = 0
+  const waiting: Array<() => void> = []
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit)
+      await new Promise<void>(resolve => waiting.push(resolve))
+    else
+      active++
+    try {
+      return await task()
+    }
+    finally {
+      const next = waiting.shift()
+      if (next)
+        next()
+      else
+        active--
+    }
+  }
+}
+
 async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx: ExecutionContext) {
-  for (const message of batch.messages) {
+  const queueMaxAttempts = snippetEdgeQueueMaxAttempts(batch.queue)
+  const lanes = groupQueueMessageLanes(batch.messages)
+  if (lanes.length === 0)
+    return
+  // Shared outbound relay cap ensures total concurrent PLACED_SELF fetches never
+  // exceed Cloudflare Workers' 6 simultaneous outbound connection limit.
+  const limitRelay = createConcurrencyLimiter(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY)
+
+  async function processMessage(message: Message<unknown>) {
+    const messageAttempt = typeof message.attempts === 'number' && Number.isInteger(message.attempts) && message.attempts > 0
+      ? message.attempts
+      : 1
     try {
       // A packed replay message is unpacked here: each chunk is relayed on its own.
-      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body) => env.PLACED_SELF
-        ? relaySnippetEdgeStatsMessage(env, id, body)
+      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF
+        ? limitRelay(() => relaySnippetEdgeStatsMessage(env, id, body, {
+            queueName: batch.queue,
+            msgId: id,
+            readCount: retry ? retry.attempt : messageAttempt,
+            maxReads: retry?.maxAttempts ?? queueMaxAttempts,
+          }))
         : handleSnippetEdgeStatsMessage(env, id, body, request => app.fetch(request, env, ctx)))
       message.ack()
     }
     catch (error) {
       cloudlog({ requestId: message.id, message: 'snippet edge stats queue error', error })
+      if (messageAttempt >= queueMaxAttempts && isSnippetEdgePackedReplayMessage(message.body))
+        ctx.waitUntil(reportExhaustedPackedQueueFailure(env, batch.queue, message.id, messageAttempt, queueMaxAttempts, error))
       message.retry()
     }
   }
+
+  let next = 0
+  async function worker() {
+    while (next < lanes.length) {
+      const lane = lanes[next++]!
+      for (const message of lane)
+        await processMessage(message)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY, lanes.length) }, worker))
 }
 
 export default {

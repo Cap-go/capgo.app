@@ -46,14 +46,14 @@ interface DeliveryMessage {
  */
 app.post('/', middlewareAPISecret, async (c) => {
   try {
-    const body = await c.req.json()
+    const body = await c.req.json<Partial<DeliveryMessage> & { payload?: DeliveryMessage }>()
 
     // queue_consumer posts the queue payload directly, while direct trigger calls may
     // still send the full pgmq envelope. Only unwrap when the delivery envelope is
     // not already present on the body.
     const deliveryData: DeliveryMessage = body?.delivery_id && body?.webhook_id && body?.url
-      ? body
-      : (body.payload || body)
+      ? body as DeliveryMessage
+      : (body?.payload || body as DeliveryMessage)
     const urlInfo = getWebhookLogUrlMetadata(typeof deliveryData?.url === 'string' ? deliveryData.url : '')
 
     cloudlog({

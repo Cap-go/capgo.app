@@ -156,8 +156,8 @@ describe('delta storage v2 compatibility view', () => {
     const versionId = await insertVersion(pool)
     await insertLegacyRows(versionId, ['b.js', 'a.js'])
     const read = async () => {
-      const rows = await database.execute(versionManifestRowsSql(sql`${versionId}::bigint`))
-      const json = await database.execute(sql`SELECT ${versionManifestJsonSql(sql`${versionId}::bigint`)} AS entries`)
+      const rows = await database.execute<Record<string, unknown>>(versionManifestRowsSql(sql`${versionId}::bigint`))
+      const json = await database.execute<{ entries: unknown }>(sql`SELECT ${versionManifestJsonSql(sql`${versionId}::bigint`)} AS entries`)
       return { rows: completeVersionManifest(rows.rows as never), json: json.rows[0].entries }
     }
 
@@ -723,8 +723,8 @@ describe('delta storage v2 compacted rows', () => {
       expect(sessions.rows[0].path_session === null).toBe(sessionsEnabled)
 
       const database = drizzle({ client })
-      const rows = await database.execute(versionManifestRowsSql(sql`${versionId}::bigint`))
-      const json = await database.execute(sql`SELECT ${versionManifestJsonSql(sql`${versionId}::bigint`)} AS entries`)
+      const rows = await database.execute<Record<string, unknown>>(versionManifestRowsSql(sql`${versionId}::bigint`))
+      const json = await database.execute<{ entries: unknown }>(sql`SELECT ${versionManifestJsonSql(sql`${versionId}::bigint`)} AS entries`)
       expect(completeVersionManifest(rows.rows as never)).toEqual(entries)
       expect(json.rows[0].entries).toEqual(entries)
 

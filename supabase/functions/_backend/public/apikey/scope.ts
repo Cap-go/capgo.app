@@ -122,7 +122,8 @@ function parseOptionalAppId(value: unknown): string | null {
     return null
   if (typeof value !== 'string')
     throw quickError(400, 'invalid_bindings', 'app_id must be a string when provided')
-  return value
+  const trimmed = value.trim()
+  return trimmed || null
 }
 
 function parseOptionalChannelId(value: unknown): string | number | null {
@@ -152,16 +153,16 @@ export function sanitizeClientBindings(bindings: unknown[]): ClientBindingInput[
       throw quickError(400, 'invalid_bindings', 'Each binding must be an object')
     }
     const value = binding as Record<string, unknown>
-    const role_name = value.role_name
-    const scope_type = value.scope_type
-    const org_id = value.org_id
-    if (typeof role_name !== 'string' || !role_name) {
+    const role_name = typeof value.role_name === 'string' ? value.role_name.trim() : ''
+    const scope_type = typeof value.scope_type === 'string' ? value.scope_type.trim() : value.scope_type
+    const org_id = typeof value.org_id === 'string' ? value.org_id.trim() : ''
+    if (!role_name) {
       throw quickError(400, 'invalid_bindings', 'Each binding must have a role_name')
     }
     if (scope_type !== 'org' && scope_type !== 'app' && scope_type !== 'channel') {
       throw quickError(400, 'invalid_bindings', 'Each binding must have a valid scope_type (org, app, channel)')
     }
-    if (typeof org_id !== 'string' || !org_id) {
+    if (!org_id) {
       throw quickError(400, 'invalid_bindings', 'Each binding must have an org_id')
     }
     return {
@@ -357,16 +358,16 @@ export async function selectOwnedApiKeyByIdentifier<T = ApiKeyRow>(
   }
 }
 
-export async function deleteOwnedApiKeyByIdentifier(c: Context<MiddlewareKeyVariables>, auth: AuthInfo, id: string): Promise<{ error: unknown }> {
+export async function deleteOwnedApiKeyByIdentifier(c: Context<MiddlewareKeyVariables>, auth: AuthInfo, id: string): Promise<{ deleted: boolean, error: unknown }> {
   const filter = ownedApiKeyFilter(id)
   try {
-    await withRlsContext(c, apiKeyManagerPrincipal(c, auth), client => client.query(
-      `DELETE FROM public.apikeys WHERE user_id = $1::uuid AND ${filter.column} = $2`,
+    const result = await withRlsContext(c, apiKeyManagerPrincipal(c, auth), client => client.query(
+      `DELETE FROM public.apikeys WHERE user_id = $1::uuid AND ${filter.column} = $2 RETURNING id`,
       [auth.userId, filter.value],
     ))
-    return { error: null }
+    return { deleted: (result.rows?.length ?? 0) > 0, error: null }
   }
   catch (error) {
-    return { error }
+    return { deleted: false, error }
   }
 }

@@ -77,8 +77,9 @@ After editing a published skill, run `bun run generate:mcp-skills` and commit `c
 7. `POST /private/mcp_oauth/approve` creates a single-use code that is valid for 60 seconds.
    - Only the SHA-256 hash of the code is stored.
    - The API key is stored encrypted with AES-GCM, using a key derived from the code, so a database dump alone cannot recover it.
-8. The client exchanges the code and its `code_verifier` at `/mcp/oauth/token`. The `access_token` it receives is that API key. `expires_in` is set when an org policy makes the key expire.
-9. To revoke access, delete the key on the API keys page or call `/mcp/oauth/revoke` (RFC 7009).
+8. The client exchanges the code and its `code_verifier` at `/mcp/oauth/token`. The `access_token` it receives is that API key, with `expires_in` and a `refresh_token`. `expires_in` is about 5 minutes shorter than the key's real expiry, so clients refresh while the key still works.
+9. `grant_type=refresh_token` returns the same API key with its expiry pushed out by the lifetime the user picked at consent (at most 90 days, and never past the strictest max key lifetime of the orgs the key is bound to). Each refresh rotates the refresh token: the old one stops working. A refresh token expires 30 days after its access token, and stops working as soon as the key is deleted.
+10. To revoke access, delete the key on the API keys page or call `/mcp/oauth/revoke` (RFC 7009) with the access token, the refresh token, or the refresh token that the last refresh replaced (so a revoke racing a refresh still works). Revoking deletes the key, unless the key was regenerated since the grant: the replacement key belongs to the user and is kept.
 
 ## MCP Events
 
@@ -112,7 +113,7 @@ The hosted tools cover:
 - push notifications,
 - documentation search and skill discovery.
 
-API tools use typed zod schemas over existing public API routes. The route is replayed inside the API worker with the caller's API key, so RBAC, rate limits and audit logs behave exactly like the REST API. Skill tools read the bundled public catalog without calling those routes.
+API tools use typed zod schemas over existing public API routes. Input properties keep their camelCase names (`appId`), but the server also accepts the snake_case spelling (`app_id`) at any nesting level, because some clients rewrite camelCase names. A snake_case key is renamed only when the schema does not declare it as-is and the camelCase key is not also sent. The route is replayed inside the API worker with the caller's API key, so RBAC, rate limits and audit logs behave exactly like the REST API. Skill tools read the bundled public catalog without calling those routes.
 
 Tool annotations tell clients how careful to be:
 - `readOnlyHint` marks tools that only read data.
@@ -131,3 +132,19 @@ The separate upload sends a user-prepared JSON file directly to Capgo, where cre
 The OpenAI plugin package for this server lives at the repo root (`plugin.json`, `mcp.json`, `skills/`, `assets/plugin/`); its notes are in `integrations/openai-plugin/`. Build the submission ZIP with `bun scripts/build-openai-plugin.ts`. OpenAI domain verification is served from `/.well-known/openai-apps-challenge` using the `OPENAI_APPS_CHALLENGE_TOKEN` worker secret.
 
 Muse connector verification is served from `/.well-known/muse-challenge/<token>` as plain text `muse-challenge=<token>`. The current challenge is built into that route and expires on 2026-12-02. Set the `MUSE_CHALLENGE_TOKEN` worker secret to publish a later challenge without a code change.
+
+### MCP Registry manifest
+
+`server.json` at the repo root is the [MCP Registry](https://registry.modelcontextprotocol.io) manifest for `app.capgo/capgo`. Its identity fields match `MCP_SERVER_INFO`, and its `version` is the Capgo release version. `server.json` is listed in `bumpFiles` of `.versionrc.json`, so `standard-version` bumps it together with `package.json` and commits it in the release commit. `tests/mcp-server-json.unit.test.ts` checks that they stay in sync.
+
+Publishing to the registry stays manual, because it needs the domain key for `capgo.app`. After a release, from the repo root:
+
+```bash
+mcp-publisher validate server.json
+# KEY_PEM is the path to the Ed25519 private key PEM file that matches the MCPv1 record served at https://capgo.app/.well-known/mcp-registry-auth
+MCP_PRIVATE_KEY="$(openssl pkey -in "$KEY_PEM" -noout -text | sed -n '/priv:/,/pub:/p' | sed '1d;$d' | tr -d ' :\n')" \
+  mcp-publisher login http --domain capgo.app \
+  && mcp-publisher publish
+```
+
+`mcp-publisher login` reads the signing key only from `MCP_PRIVATE_KEY`, `--private-key-file` (hex) or `--private-key`. Prefer the environment variable or the file, because `--private-key` exposes the key in process arguments. Never commit the key.

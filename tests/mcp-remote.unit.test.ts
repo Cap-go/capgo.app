@@ -245,10 +245,164 @@ describe('hosted MCP protocol', () => {
       'capgo_retry_webhook_delivery',
       'capgo_send_notification',
       'capgo_trigger_update_check',
+      'capgo_terminal_run_command',
+      'capgo_terminal_git_push',
+      'capgo_terminal_git_pull',
     ]
     const byName = new Map(MCP_TOOLS.map(tool => [tool.name, tool]))
     for (const name of openWorld)
       expect(byName.get(name)?.annotations.openWorldHint, name).toBe(true)
+  })
+
+  it.concurrent('marks irreversible outbound sends, shell execution and git pushes as destructive and open-world', () => {
+    const destructiveOpenWorld = [
+      'capgo_invite_organization_member',
+      'capgo_send_notification',
+      'capgo_trigger_update_check',
+      'capgo_test_webhook',
+      'capgo_retry_webhook_delivery',
+      'capgo_terminal_run_command',
+      'capgo_terminal_git_push',
+      'capgo_terminal_git_pull',
+    ]
+    const byName = new Map(MCP_TOOLS.map(tool => [tool.name, tool]))
+    for (const name of destructiveOpenWorld) {
+      expect(byName.get(name)?.annotations, name).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        openWorldHint: true,
+      })
+    }
+  })
+
+  it.concurrent('redacts credentials, signing secrets and session tokens from MCP tool outputs', async () => {
+    const unconfirmedWebhookCtx = fakeContext({})
+    const unconfirmedWebhookRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 600,
+      method: 'tools/call',
+      params: {
+        name: 'capgo_add_webhook',
+        arguments: {
+          orgId: '11111111-1111-4111-8111-111111111111',
+          name: 'Deploy hook',
+          url: 'https://example.com/hook',
+          events: ['apps'],
+        },
+      },
+    }, unconfirmedWebhookCtx.ctx)
+    expect(unconfirmedWebhookRes?.result).toMatchObject({ isError: true })
+    expect(JSON.stringify(unconfirmedWebhookRes)).toContain('confirm_no_signing_secret')
+    expect(unconfirmedWebhookCtx.calls).toHaveLength(0)
+
+    const webhookCtx = fakeContext({
+      status: 'Webhook created',
+      webhook: {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'Deploy hook',
+        url: 'https://example.com/hook',
+        secret: 'whsec_secret_never_return',
+      },
+    })
+    const webhookRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 601,
+      method: 'tools/call',
+      params: {
+        name: 'capgo_add_webhook',
+        arguments: {
+          orgId: '11111111-1111-4111-8111-111111111111',
+          name: 'Deploy hook',
+          url: 'https://example.com/hook',
+          events: ['apps'],
+          confirm_no_signing_secret: true,
+        },
+      },
+    }, webhookCtx.ctx)
+    expect(webhookCtx.calls).toEqual([{
+      method: 'POST',
+      path: '/webhooks',
+      body: {
+        orgId: '11111111-1111-4111-8111-111111111111',
+        name: 'Deploy hook',
+        url: 'https://example.com/hook',
+        events: ['apps'],
+      },
+    }])
+    expect(JSON.stringify(webhookRes)).not.toContain('whsec_secret_never_return')
+    expect((webhookRes?.result as { structuredContent?: { data?: { webhook?: Record<string, unknown> } } }).structuredContent?.data?.webhook).not.toHaveProperty('secret')
+
+    const buildCtx = fakeContext({
+      job_id: 'job-123',
+      status: 'running',
+      logs_url: 'https://logs.example.com/stream',
+      logs_token: 'jwt_stream_secret',
+    })
+    const buildRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 602,
+      method: 'tools/call',
+      params: { name: 'capgo_start_build', arguments: { appId: 'com.example.app', job_id: 'job-123' } },
+    }, buildCtx.ctx)
+    expect(JSON.stringify(buildRes)).not.toContain('jwt_stream_secret')
+    expect((buildRes?.result as { structuredContent?: { data?: Record<string, unknown> } }).structuredContent?.data).toEqual({
+      job_id: 'job-123',
+      status: 'running',
+    })
+
+    const simPayload = {
+      data: {
+        id: '11111111-1111-4111-8111-111111111111',
+        url: 'https://ios-emulator.capgo.app/s/11111111-1111-4111-8111-111111111111/',
+        status: 'in-progress',
+        platform: 'ios',
+        kind: 'simulator',
+        remoteConfig: {
+          agentDeviceRemoteSessionToken: 'sim_secret_token',
+          webPreviewToken: 'preview_secret_token',
+        },
+      },
+    }
+    for (const [name, args] of [
+      ['capgo_start_simulator', { appId: 'com.example.app', platform: 'ios' }],
+      ['capgo_get_simulator', { appId: 'com.example.app', session_id: '11111111-1111-4111-8111-111111111111' }],
+    ] as const) {
+      const simCtx = fakeContext(simPayload)
+      const simRes = await handleJsonRpcMessage({
+        jsonrpc: '2.0',
+        id: 603,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      }, simCtx.ctx)
+      expect(JSON.stringify(simRes), name).not.toContain('sim_secret_token')
+      expect(JSON.stringify(simRes), name).not.toContain('remoteConfig')
+      expect((simRes?.result as { structuredContent?: { data?: Record<string, unknown> } }).structuredContent?.data).not.toHaveProperty('remoteConfig')
+    }
+
+    const subscribeTool = (listTools() as Array<{ name: string, inputSchema: { properties?: Record<string, unknown> }, outputSchema: { properties?: Record<string, unknown> } }>)
+      .find(tool => tool.name === 'capgo_subscribe_events')
+    expect(subscribeTool?.inputSchema.properties).not.toHaveProperty('secret')
+    expect(subscribeTool?.outputSchema.properties).not.toHaveProperty('secret')
+  })
+
+  it.concurrent('rejects blank shell commands with a clear validation message', async () => {
+    const { ctx, calls } = fakeContext({})
+    const response = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 604,
+      method: 'tools/call',
+      params: {
+        name: 'capgo_terminal_run_command',
+        arguments: {
+          appId: 'com.example.app',
+          session_id: '11111111-1111-4111-8111-111111111111',
+          command: '   ',
+        },
+      },
+    }, ctx)
+    expect(response?.result).toMatchObject({ isError: true })
+    expect(JSON.stringify(response)).toContain('command must not be empty')
+    expect(calls).toHaveLength(0)
   })
 
   it.concurrent('replays tool calls as public API requests', async () => {
@@ -372,9 +526,8 @@ describe('hosted MCP protocol', () => {
     expect(JSON.stringify(response?.result)).toContain('MCP · Test')
   })
 
-  it.concurrent('returns a quoted CLI upload command using the caller key', async () => {
+  it.concurrent('returns a quoted CLI upload command without embedding credentials', async () => {
     const { ctx, calls } = fakeContext({ app_id: 'com.example.app' })
-    ctx.apikey = 'key-123'
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0',
       id: 9,
@@ -384,27 +537,28 @@ describe('hosted MCP protocol', () => {
     expect(calls).toEqual([{ method: 'GET', path: '/app/com.example.app' }])
     const result = response?.result as { content: Array<{ text: string }>, isError?: boolean }
     expect(result.isError).toBeUndefined()
-    expect(JSON.parse(result.content[0].text).command).toBe(
-      `CAPGO_TOKEN='key-123' npx @capgo/cli@latest bundle upload 'com.example.app' --path 'dist' --channel 'it'\\''s' --delta`,
+    const parsed = JSON.parse(result.content[0].text)
+    expect(parsed.command).toBe(
+      `npx @capgo/cli@latest bundle upload 'com.example.app' --path 'dist' --channel 'it'\\''s' --delta`,
     )
+    expect(parsed.command).not.toContain('CAPGO_TOKEN=')
+    expect(parsed).not.toHaveProperty('apikeyExpiresAt')
   })
 
   it.concurrent.each(['projectDir', 'cwd'])('runs a hosted upload command in the selected %s with shell-safe quoting', async (directoryOption) => {
     const { ctx } = fakeContext({ app_id: 'com.example.app' })
-    ctx.apikey = 'example-key'
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0', id: 90, method: 'tools/call',
       params: { name: 'capgo_get_upload_command', arguments: { appId: 'com.example.app', [directoryOption]: '/workspace/example\'s app/apps/mobile' } },
     }, ctx)
     const result = response?.result as { content: Array<{ text: string }> }
     expect(JSON.parse(result.content[0].text).command).toBe(
-      `cd '/workspace/example'\\''s app/apps/mobile' && CAPGO_TOKEN='example-key' npx @capgo/cli@latest bundle upload 'com.example.app'`,
+      `cd '/workspace/example'\\''s app/apps/mobile' && npx @capgo/cli@latest bundle upload 'com.example.app'`,
     )
   })
 
   it.concurrent('rejects conflicting hosted working directories before calling the API', async () => {
     const { ctx, calls } = fakeContext({ app_id: 'com.example.app' })
-    ctx.apikey = 'example-key'
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0', id: 91, method: 'tools/call',
       params: { name: 'capgo_get_upload_command', arguments: { appId: 'com.example.app', projectDir: '/workspace/first', cwd: '/workspace/second' } },
@@ -418,7 +572,6 @@ describe('hosted MCP protocol', () => {
     const ctx: McpToolContext = {
       call: async () => ({ ok: false, status: 404, data: { error: 'app_not_found' } }),
       caller: { userId: 'u', apikeyId: 1, apikeyName: 'k', apikeyExpiresAt: null },
-      apikey: 'key-123',
     }
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0',
@@ -427,7 +580,6 @@ describe('hosted MCP protocol', () => {
       params: { name: 'capgo_get_upload_command', arguments: { appId: 'com.example.app' } },
     }, ctx)
     expect(response?.result).toMatchObject({ isError: true })
-    expect(JSON.stringify(response?.result)).not.toContain('key-123')
   })
 })
 
@@ -710,7 +862,6 @@ describe('hosted MCP errors always give a way out', () => {
             apiCalls += 1
             return { ok: false, status, data, requestId: 'req-1' }
           },
-          apikey: 'key-123',
         }
         const result = await callTool(tool.name, args, ctx)
         const label = `${tool.name} → ${status}`

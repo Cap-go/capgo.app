@@ -7,13 +7,14 @@ import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, shallow
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconDownload from '~icons/heroicons/arrow-down-tray'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconEye from '~icons/heroicons/eye'
-import IconRocket from '~icons/lucide/rocket'
-import IconX from '~icons/lucide/x'
 import BuilderIntroduction from '~/components/dashboard/BuilderIntroduction.vue'
 import BuildLiveProgress from '~/components/dashboard/BuildLiveProgress.vue'
+import Spinner from '~/components/Spinner.vue'
+import IconDownload from '~/icons/download.svg?component'
+import IconEye from '~/icons/eye.svg?component'
+import IconRocket from '~/icons/rocket.svg?component'
+import IconDevice from '~/icons/smartphone.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { hasSupportedBuilderTodoList } from '~/services/builderOnboardingChecklist'
 import { isBuildSucceeded } from '~/services/buildLiveStream'
 import { dismissBuildNextSteps, isBuildActive, isBuildNextStepsDismissed, latestSucceededBuild, savedBuildState } from '~/services/buildNextSteps'
@@ -571,7 +572,7 @@ function savedBuildCell(elem: Element) {
         track('Build Next Step Clicked', { action: 'simulator', source: 'table' })
         void openSavedBuild(jobId)
       },
-    }, [opening ? h('span', { class: 'd-loading d-loading-spinner d-loading-xs' }) : h(IconDevice, { class: 'size-4' })]))
+    }, [opening ? h(Spinner, { inline: true, class: 'size-4' }) : h(IconDevice, { class: 'size-4' })]))
   }
   return h('div', { class: 'flex flex-wrap items-center gap-1' }, children)
 }

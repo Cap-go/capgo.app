@@ -77,6 +77,9 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     ['PUT', '/functions/v1/bundle', 'https://api.capgo.app/bundle'],
     ['DELETE', '/functions/v1/bundle/ai_bump_level?x=1', 'https://api.capgo.app/bundle/ai_bump_level?x=1'],
     ['POST', '/functions/v1/private/set_manifest', 'https://api.capgo.app/private/set_manifest'],
+    ['DELETE', '/functions/v1/private/delete_failed_version', 'https://api.capgo.app/private/delete_failed_version'],
+    ['POST', '/functions/v1/private/stats?x=1', 'https://api.capgo.app/private/stats?x=1'],
+    ['POST', '/functions/v1/private/download_link', 'https://files.capgo.app/private/download_link'],
     ['POST', '/functions/v1/files/upload_link', 'https://files.capgo.app/files/upload_link'],
     ['PATCH', '/functions/v1/files/upload/attachments/abc', 'https://files.capgo.app/files/upload/attachments/abc'],
   ])('forwards old-CLI %s %s to the Cloudflare backend', async (method, path, target) => {
@@ -116,7 +119,8 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
   it.each([
     'https://sb.capgo.app/functions/v1/channel',
     'https://sb.capgo.app/functions/v1/bundles',
-    'https://sb.capgo.app/functions/v1/private/delete_failed_version',
+    'https://sb.capgo.app/functions/v1/private',
+    'https://sb.capgo.app/functions/v1/privates/config',
     'https://sb.capgo.app/functions/v1/files',
     'https://other.capgo.app/functions/v1/bundle',
   ])('passes %s through unchanged', async (url) => {

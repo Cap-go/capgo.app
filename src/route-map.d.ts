@@ -234,6 +234,20 @@ declare module 'vue-router/auto-routes' {
       { app: ParamValue<false> },
       | never
     >,
+    '/app/[app].notifications.api': RouteRecordInfo<
+      '/app/[app].notifications.api',
+      '/app/:app/notifications/api',
+      { app: ParamValue<true> },
+      { app: ParamValue<false> },
+      | never
+    >,
+    '/app/[app].notifications.broadcasts': RouteRecordInfo<
+      '/app/[app].notifications.broadcasts',
+      '/app/:app/notifications/broadcasts',
+      { app: ParamValue<true> },
+      { app: ParamValue<false> },
+      | never
+    >,
     '/app/[app].observe.compatibility': RouteRecordInfo<
       '/app/[app].observe.compatibility',
       '/app/:app/observe/compatibility',
@@ -395,6 +409,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/more': RouteRecordInfo<
+      '/more',
+      '/more',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/oauth/authorize': RouteRecordInfo<
       '/oauth/authorize',
       '/oauth/authorize',
@@ -440,6 +461,13 @@ declare module 'vue-router/auto-routes' {
     '/onboarding/set_password': RouteRecordInfo<
       '/onboarding/set_password',
       '/onboarding/set_password',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/organizations': RouteRecordInfo<
+      '/organizations',
+      '/organizations',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -898,6 +926,22 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | 'app'
     }
+    'src/pages/app/[app].notifications.api.vue': {
+      routes:
+        | '/app/[app].notifications.api'
+      views:
+        | never
+      pathParamNames:
+        | 'app'
+    }
+    'src/pages/app/[app].notifications.broadcasts.vue': {
+      routes:
+        | '/app/[app].notifications.broadcasts'
+      views:
+        | never
+      pathParamNames:
+        | 'app'
+    }
     'src/pages/app/[app].observe.compatibility.vue': {
       routes:
         | '/app/[app].observe.compatibility'
@@ -1082,6 +1126,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'src/pages/more.vue': {
+      routes:
+        | '/more'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'src/pages/oauth/authorize.vue': {
       routes:
         | '/oauth/authorize'
@@ -1133,6 +1185,14 @@ declare module 'vue-router/auto-routes' {
     'src/pages/onboarding/set_password.vue': {
       routes:
         | '/onboarding/set_password'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/pages/organizations.vue': {
+      routes:
+        | '/organizations'
       views:
         | never
       pathParamNames:

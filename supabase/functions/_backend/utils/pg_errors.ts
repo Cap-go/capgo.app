@@ -26,6 +26,10 @@ const TRANSIENT_PG_SQLSTATES = new Set([
   '40P01',
 ])
 
+const PGBOUNCER_TRANSIENT_LOGIN_RETRY_RE = /server login has been failing, cached error: (?:connect failed|server conn crashed\?|server_(?:connect|login)_timeout)/i
+const SERVER_CLOSED_UNEXPECTEDLY_RE = /server closed the connection unexpectedly/i
+const PG_BACKEND_UNAVAILABLE_RE = /remaining connection slots are reserved|the database system is (?:starting up|shutting down|in recovery mode)/i
+
 // Split into small patterns so each stays readable (and under Sonar's regex complexity limit).
 const TRANSIENT_ERROR_MESSAGE_PATTERNS = [
   /connection (?:terminated|ended|closed|refused|reset)/i,
@@ -35,6 +39,9 @@ const TRANSIENT_ERROR_MESSAGE_PATTERNS = [
   /network[ _]?error/i,
   /socket hang up|hyperdrive|too many clients already|waiting for an open slot/i,
   /timed out while (?:waiting for a message from the origin database|creating a new server connection)/i,
+  PGBOUNCER_TRANSIENT_LOGIN_RETRY_RE,
+  SERVER_CLOSED_UNEXPECTEDLY_RE,
+  PG_BACKEND_UNAVAILABLE_RE,
 ]
 
 function isTransientErrorMessage(message: string): boolean {
@@ -45,7 +52,17 @@ const DRIZZLE_ERROR_NAMES = new Set(['DrizzleError', 'DrizzleQueryError', 'Trans
 
 const DATABASE_MESSAGE_RE = /Failed query:|(?:FROM|INTO|UPDATE|SELECT|INSERT|DELETE)\s+(?:[\w"$]+\.)?[\w"$]+|relation\s+"[^"]+"\s+does not exist|Connection terminated unexpectedly|timeout exceeded when trying to connect|too many clients already|canceling statement due to/i
 
-const PG_CONNECTION_MESSAGE_RE = /postgres(?:ql)?(?:[.:@/\s]|$|-)|hyperdrive|pgbouncer|db\.[\w.-]+\.supabase\.(?:co|com)|neon\.tech|\.pooler\.|aws-.*-pooler|encountered a connection error|not queryable/i
+const PG_CONNECTION_MESSAGE_PATTERNS = [
+  /postgres(?:ql)?(?:[.:@/\s]|$|-)|hyperdrive|pgbouncer|encountered a connection error|not queryable/i,
+  /db\.[\w.-]+\.supabase\.(?:co|com)|neon\.tech|\.pooler\.|aws-.*-pooler/i,
+  /server login has been failing, cached error:|server_login_retry/i,
+  SERVER_CLOSED_UNEXPECTEDLY_RE,
+  PG_BACKEND_UNAVAILABLE_RE,
+]
+
+function isPgConnectionMessage(message: string): boolean {
+  return PG_CONNECTION_MESSAGE_PATTERNS.some(pattern => pattern.test(message))
+}
 
 const PG_CONNECT_PORTS = new Set([5432, 5433, 54322, 6543, 6432])
 
@@ -100,7 +117,7 @@ function isNodePgConnectError(error: unknown): boolean {
 
   const message = readPgErrorField(error, 'message')
   if (typeof message === 'string') {
-    if (DATABASE_MESSAGE_RE.test(message) || PG_CONNECTION_MESSAGE_RE.test(message))
+    if (DATABASE_MESSAGE_RE.test(message) || isPgConnectionMessage(message))
       return true
     if (PG_CONNECT_PORT_MESSAGE_RE.test(message))
       return true
@@ -215,7 +232,7 @@ export function isDatabaseOriginError(error: unknown, depth = 0): boolean {
     if (typeof message === 'string') {
       if (DATABASE_MESSAGE_RE.test(message))
         return true
-      if (PG_CONNECTION_MESSAGE_RE.test(message))
+      if (isPgConnectionMessage(message))
         return true
     }
   }
@@ -235,7 +252,15 @@ export function isTransientDatabaseError(error: unknown): boolean {
   return isTransientPgError(error) && isDatabaseOriginError(error)
 }
 
-const READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_RE = /not queryable|encountered a connection error|connection terminated|timed out while creating a new server connection/i
+const READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_PATTERNS = [
+  /not queryable|encountered a connection error|connection terminated|timed out while creating a new server connection/i,
+  PGBOUNCER_TRANSIENT_LOGIN_RETRY_RE,
+  SERVER_CLOSED_UNEXPECTEDLY_RE,
+]
+
+function isReadOnlyPgConnectionRetryMessage(message: string): boolean {
+  return READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_PATTERNS.some(pattern => pattern.test(message))
+}
 
 function hasReadOnlyPgConnectionRetrySignal(error: unknown, depth = 0): boolean {
   if (!error || depth > 6)
@@ -246,7 +271,7 @@ function hasReadOnlyPgConnectionRetrySignal(error: unknown, depth = 0): boolean 
     return true
 
   const message = readPgErrorField(error, 'message')
-  if (typeof message === 'string' && READ_ONLY_PG_CONNECTION_RETRY_MESSAGE_RE.test(message))
+  if (typeof message === 'string' && isReadOnlyPgConnectionRetryMessage(message))
     return true
 
   const cause = readPgErrorField(error, 'cause')

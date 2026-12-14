@@ -2,7 +2,8 @@ import type { Context } from 'hono'
 import type { AuthInfo, JWTClaims } from './hono.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import { simpleError } from './hono.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from './pg.ts'
+import { closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
+import { isFreshPgClientRetryError } from './pg_errors.ts'
 
 /**
  * Who a direct Postgres statement runs as, mirroring the PostgREST roles it replaces:
@@ -169,6 +170,11 @@ export async function withRlsContext<T>(
   const pg = await getPgClient(c, options?.readOnly ?? false)
   try {
     return await withRlsTransaction(pg, principal, client => run(client, getDrizzleClient(client)))
+  }
+  catch (error) {
+    if (isFreshPgClientRetryError(error))
+      releasePgClient(pg, pg, error instanceof Error ? error : true)
+    throw error
   }
   finally {
     closeClient(c, pg)

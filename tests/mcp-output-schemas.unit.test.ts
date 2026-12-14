@@ -213,7 +213,6 @@ const payloads = {
   },
   capgo_get_upload_command: {
     command: 'example-command',
-    apikeyExpiresAt: null,
     note: 'Local execution only',
   },
   capgo_list_bundles: [bundle],
@@ -554,7 +553,6 @@ function context(payload: unknown): McpToolContext {
       apikeyName: 'Example key',
       apikeyExpiresAt: null,
     },
-    apikey: 'example-test-key',
     apikeyRow: {
       id: 1,
       name: 'Example key',

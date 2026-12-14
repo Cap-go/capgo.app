@@ -6,7 +6,7 @@ import { HTTPException } from 'hono/http-exception'
 import type { ExistingChannel } from '../../utils/channel_insert.ts'
 import { buildChannelInsertOrExistingSql, ChannelAlreadyExistsError, resolveChannelInsert } from '../../utils/channel_insert.ts'
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
-import { BRES, simpleError } from '../../utils/hono.ts'
+import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { queryJson, queryJsonOne, setRequestApikeyHeader } from '../../utils/pg_rls.ts'
@@ -71,6 +71,8 @@ interface ChannelSet {
   auto_pause_action?: 'pause' | 'rollback' | 'notify'
   autoPauseCooldownMinutes?: number
   auto_pause_cooldown_minutes?: number
+  create_only?: boolean
+  createOnly?: boolean
 }
 
 function definedOrAlias<T>(value: T | undefined, alias: T | undefined): T | undefined {
@@ -99,6 +101,7 @@ function normalizeChannelSet(body: ChannelSet): ChannelSet {
     autoPauseAction: definedOrAlias(body.autoPauseAction, body.auto_pause_action),
     autoPauseCooldownMinutes: definedOrAlias(body.autoPauseCooldownMinutes, body.auto_pause_cooldown_minutes),
     updatePackage: definedOrAlias(body.updatePackage, body.update_package),
+    create_only: definedOrAlias(body.create_only, body.createOnly),
   }
 }
 
@@ -350,21 +353,48 @@ function isChannelCreationConflict(error: unknown): boolean {
     && 'constraint' in error && error.constraint === 'unique_name_app_id'
 }
 
-/** POST /channel: creates or updates a channel, retrying once as an update when the channel turns out to exist. */
-export async function post(c: Context<MiddlewareKeyVariables>, body: ChannelSet, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
-  body = normalizeChannelSet(body)
+function validateChannelPostBody(rawBody: ChannelSet): ChannelSet {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
+  }
+  const body = normalizeChannelSet(rawBody)
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
+  if (body.channel === undefined || body.channel === null || (typeof body.channel === 'string' && body.channel.trim() === '')) {
+    throw simpleError('missing_channel_name', 'You must provide a channel name')
+  }
+  if (typeof body.channel !== 'string' || body.channel.includes('\0')) {
+    throw simpleError('invalid_channel', 'Invalid channel')
+  }
+  if (body.create_only != null && typeof body.create_only !== 'boolean') {
+    throw simpleError('invalid_create_only', 'create_only must be a boolean', { create_only: body.create_only })
+  }
+  return body
+}
+
+/** POST /channel: creates or updates a channel, retrying once as an update when the channel turns out to exist. */
+export async function post(c: Context<MiddlewareKeyVariables>, rawBody: ChannelSet, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
+  const body = validateChannelPostBody(rawBody)
   const pg = await getPgClient(c)
   try {
     try {
       return await upsertChannel(c, pg, body, apikey)
     }
     catch (error) {
+      if (body.create_only && (error instanceof ChannelAlreadyExistsError || isChannelCreationConflict(error))) {
+        throw quickError(
+          409,
+          'channel_exists',
+          'Channel already exists',
+          { app_id: body.app_id, channel: body.channel, exists: true },
+          undefined,
+          { alert: false },
+        )
+      }
       // The lookup read a cached or stale "missing" (Hyperdrive caches reads), and the
       // insert returned the real row instead of failing. Authorize and update that row.
       if (error instanceof ChannelAlreadyExistsError)
@@ -403,7 +433,22 @@ async function upsertChannel(
     throw error
   })
 
-  if (existingChannel) {
+  if (body.create_only) {
+    if (!(await checkPermission(c, 'app.create_channel', { appId: body.app_id }))) {
+      throw simpleError('cannot_access_app', 'You can\'t access this app', { app_id: body.app_id })
+    }
+    if (existingChannel) {
+      throw quickError(
+        409,
+        'channel_exists',
+        'Channel already exists',
+        { app_id: body.app_id, channel: body.channel, exists: true },
+        undefined,
+        { alert: false },
+      )
+    }
+  }
+  else if (existingChannel) {
     const canUpdateChannel = await checkPermission(c, 'channel.update_settings', { appId: body.app_id, channelId: existingChannel.id })
     if (!canUpdateChannel) {
       throw simpleError('cannot_access_app', 'You can\'t access this app', { app_id: body.app_id, channel: body.channel })

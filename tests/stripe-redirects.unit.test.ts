@@ -116,6 +116,7 @@ function mockBillingAccountLookup(billingAccount = 'ee') {
 }
 
 afterEach(() => {
+  delete mockedEnv.STRIPE_SECRET_KEY_US
   delete mockedEnv.STRIPE_API_BASE_URL
   delete mockedEnv.STRIPE_PUBLISHABLE_KEY
   mockedEnv.ENV = 'local'
@@ -248,6 +249,24 @@ describe('stripe redirect URL allowlist', () => {
 
     expect(result.url).toBe('')
     expect(createSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['us', 'ee'])('cancels future trial starts in the %s account before deleting billing details', async (account) => {
+    mockBillingAccountLookup(account)
+    mockedEnv.STRIPE_SECRET_KEY_US = 'sk_test_us'
+    const cancel = vi.fn()
+    const stripe = {
+      subscriptionSchedules: { list: () => [
+        { id: 'future', status: 'not_started', metadata: { capgo_trial_plan: 'true' } },
+        { id: 'unrelated', status: 'not_started', metadata: {} },
+      ], cancel },
+      subscriptions: { list: () => [] },
+    }
+    vi.mocked(Stripe).mockImplementation(function () { return stripe } as any)
+    const { cancelSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await expect(cancelSubscription(createContext(), 'cus_delete')).resolves.toBe(true)
+    expect(vi.mocked(Stripe).mock.calls.at(-1)?.[0]).toBe(account === 'us' ? 'sk_test_us' : 'sk_test_123')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('future', { invoice_now: false, prorate: false }, expect.anything())
   })
 
   it('fails loudly when a US customer has no US Stripe key', async () => {
@@ -760,21 +779,22 @@ describe('stripe redirect URL allowlist', () => {
   })
 
   it.each([
-    ['FR', 'eur', {}, 'price_monthly_p70'],
-    ['ES', 'eur', {}, 'price_monthly_from_plan'],
+    ['RE', 'eur', {}, 'price_monthly_p70'],
+    ['GR', 'eur', {}, 'price_monthly_from_plan'],
+    ['FR', 'eur', {}, 'price_monthly_from_plan'],
     ['US', 'usd', {}, 'price_monthly_from_plan'],
     // A regional price is only sold in its region's currency.
-    ['FR', 'usd', {}, 'price_monthly_from_plan'],
+    ['RE', 'usd', {}, 'price_monthly_from_plan'],
     // The buyer turned the regional discount down.
-    ['FR', 'eur', { standardPrice: true }, 'price_monthly_from_plan'],
+    ['RE', 'eur', { standardPrice: true }, 'price_monthly_from_plan'],
     // A currency only the full price lists falls back to it instead of failing on the regional price.
-    ['FR', 'gbp', {}, 'price_monthly_from_plan'],
+    ['RE', 'gbp', {}, 'price_monthly_from_plan'],
   ])('sells the regional price of the visitor country (%s in %s %o)', async (country, currency, options, expectedPrice) => {
     const plan = {
       stripe_id: 'prod_test',
       price_m_id: 'price_monthly_from_plan',
       price_y_id: 'price_yearly_from_plan',
-      // Spain (p60) has no price of its own here, so it must fall back to the full price, never a cheaper tier.
+      // Greece (p60) has no price of its own here, so it must fall back to the full price, never a cheaper tier.
       regional_price_ids: { p70: { price_m_id: 'price_monthly_p70', price_y_id: 'price_yearly_p70' }, p50: { price_m_id: 'price_monthly_p50' } },
     }
     mockedSupabaseAdmin.mockReturnValue({

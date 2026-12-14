@@ -31,9 +31,9 @@ import {
 } from './credentials.ts'
 import { deleteCodeSync, getCodeSync, putCodeSync, terminalGitSync } from './code_sync.ts'
 import { setupAndroidSigningRoute } from './android_signing.ts'
-import { createInstallLink, installFile, installManifest, installPage } from './install.ts'
-import { createIosRegistrationLink, deleteIosDevice, iosRegistrationCallback, iosRegistrationDone, iosRegistrationPage, iosRegistrationProfile, listIosDevices } from './ios_devices.ts'
-import { setupIosSigningRoute } from './ios_signing.ts'
+import { createInstallLink, installFile, installIcon, installManifest, installPage } from './install.ts'
+import { createIosRegistrationLink, deleteIosDevice, iosRegistrationCallback, iosRegistrationDone, iosRegistrationIcon, iosRegistrationPage, iosRegistrationProfile, listIosDevices } from './ios_devices.ts'
+import { listRemoteIosAppsRoute, setupIosSigningRoute } from './ios_signing.ts'
 import { streamBuildLogs } from './logs.ts'
 import { getBuildLogsToken } from './logs_token.ts'
 import { requestBuild } from './request.ts'
@@ -169,6 +169,8 @@ app.delete('/ios/devices', middlewareKey(['all', 'write']), async (c) => {
   return deleteIosDevice(c, body.app_id ?? c.req.query('app_id'), body.udid ?? c.req.query('udid'))
 })
 
+app.get('/ios/apps', middlewareKey(['all', 'write', 'read']), async c => listRemoteIosAppsRoute(c, c.req.query('app_id')))
+
 app.post('/ios/signing', middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<Record<string, unknown>>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
@@ -183,6 +185,7 @@ app.post('/android/signing', middlewareKey(['all', 'write']), async (c) => {
 
 // Pages opened on the iPhone itself; auth is the signed link (7 days).
 app.get('/ios/register/:token', async c => iosRegistrationPage(c, c.req.param('token')))
+app.get('/ios/register/:token/icon', async c => iosRegistrationIcon(c, c.req.param('token')))
 app.get('/ios/register/:token/profile', async c => iosRegistrationProfile(c, c.req.param('token')))
 app.post('/ios/register/:token/callback', async c => iosRegistrationCallback(c, c.req.param('token')))
 app.get('/ios/register/:token/done', async c => iosRegistrationDone(c, c.req.param('token')))
@@ -193,6 +196,7 @@ app.post('/install/link', middlewareKey(['all', 'write', 'read']), async (c) => 
   return createInstallLink(c, body)
 })
 app.get('/install/:token', async c => installPage(c, c.req.param('token')))
+app.get('/install/:token/icon', async c => installIcon(c, c.req.param('token')))
 app.get('/install/:token/manifest.plist', async c => installManifest(c, c.req.param('token')))
 app.get('/install/:token/file', async c => installFile(c, c.req.param('token')))
 

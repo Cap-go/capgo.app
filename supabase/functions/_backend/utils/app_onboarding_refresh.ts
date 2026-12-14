@@ -106,7 +106,7 @@ export async function refreshAppOnboardingBatch(
       WHERE app_id = ANY(${sql.param(dueIds)}::varchar[])
       ORDER BY app_id FOR UPDATE
     `)
-    const result = await tx.execute(sql`
+    const result = await tx.execute<{ app_id: string }>(sql`
       WITH signals AS (
         SELECT * FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(signals)}::jsonb) AS s(
           app_id varchar, last_device_at timestamptz,

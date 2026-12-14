@@ -18,6 +18,7 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
   if (typeof body.device_id !== 'string' || !body.device_id.trim() || body.device_id.includes('\0')) {
     throw simpleError('invalid_device_id', 'Invalid device_id')
   }
+  const normalizedDeviceId = body.device_id.trim().toLowerCase()
 
   if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
@@ -64,21 +65,27 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     if (dataChannel.public) {
       throw simpleError('public_channel_override', 'Cannot set channel override for public channel')
     }
-    const { error: channelDeviceError } = await updateOrCreateChannelDevice(c, {
-      device_id: body.device_id,
+    const { error: channelDeviceError, hasLegacyConflict } = await updateOrCreateChannelDevice(c, {
+      device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
       app_id: body.app_id,
       owner_org: dataChannel.owner_org,
       // Public API override: never expires (only /channel_self rows are self-set).
       is_self_set: false,
-    })
+    }, { principal, rawDeviceId: body.device_id })
     if (channelDeviceError) {
       if (readPgErrorCode(channelDeviceError) === '23503')
         throw quickError(404, 'channel_not_found', 'Cannot find channel')
       throw quickError(500, 'channel_device_error', 'Error setting channel override', {}, channelDeviceError)
     }
+    if (hasLegacyConflict) {
+      throw quickError(403, 'cannot_access_channel', 'You can\'t manage forced devices for the device\'s existing channel', {
+        app_id: body.app_id,
+        channel: body.channel,
+      })
+    }
     if (!(await syncLegacyChannelSelfOverrideForDevice(c, principal, {
-      device_id: body.device_id,
+      device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
       app_id: body.app_id,
     }))) {

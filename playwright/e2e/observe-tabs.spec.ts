@@ -16,7 +16,7 @@ test.describe('Observe sections', () => {
     const nativeTab = page.getByRole('button', { name: 'Native', exact: true })
     const compatibilityTab = page.getByRole('button', { name: 'Compatibility', exact: true })
     const logsTab = page.getByRole('button', { name: 'Logs', exact: true })
-    const securityTab = page.getByRole('button', { name: /security updates/i })
+    const securityTab = page.getByRole('button', { name: 'Security updates', exact: true })
 
     await expect(liveReleaseTab).toBeVisible()
     await expect(errorsTab).toBeVisible()
@@ -105,17 +105,31 @@ test.describe('Observe sections', () => {
     await expect(page).toHaveURL(/\/app\/com\.demo\.app\/observe\/errors(?:\?|$)/)
 
     await page.setViewportSize({ width: 375, height: 667 })
-    await expect(liveReleaseTab).toBeVisible()
-    await expect(logsTab).toBeVisible()
+    // Dismiss support prompt so mobile clicks are not intercepted.
+    await dismissSupportPrompt(page)
 
-    const releasesBox = await liveReleaseTab.boundingBox()
+    const mobileTrigger = page.locator('[data-test="breadcrumb-app-subpage"]')
+    await expect(mobileTrigger).toBeVisible()
+    await expect(mobileTrigger).toContainText('Update health')
+
+    await mobileTrigger.click()
+    const mobileMenu = page.locator('[data-test="breadcrumb-dropdown-menu"]')
+    await expect(mobileMenu).toBeVisible()
+    const mobileLiveRelease = mobileMenu.getByRole('menuitem', { name: 'Live release', exact: true })
+    const mobileLogs = mobileMenu.getByRole('menuitem', { name: 'Logs', exact: true })
+    const mobileNative = mobileMenu.getByRole('menuitem', { name: 'Native', exact: true })
+    await expect(mobileLiveRelease).toBeVisible()
+    await expect(mobileLogs).toBeVisible()
+
+    const releasesBox = await mobileLiveRelease.boundingBox()
     expect(releasesBox?.x).toBeGreaterThanOrEqual(0)
 
-    // Dismiss support prompt so mobile tab clicks are not intercepted.
-    await dismissSupportPrompt(page)
-    await nativeTab.click()
+    await mobileNative.click()
     await expect(page).toHaveURL(/\/app\/com\.demo\.app\/observe\/native(?:\?|$)/)
-    await expect(nativeTab).toHaveAttribute('aria-current', 'page')
+    await expect(mobileMenu).toBeHidden()
+    await expect(mobileTrigger).toContainText('Native')
+    await mobileTrigger.click()
+    await expect(mobileNative).toHaveAttribute('aria-current', 'page')
   })
 
   test('one Observe period defaults to 7 days and follows the user across tabs', async ({ page }) => {

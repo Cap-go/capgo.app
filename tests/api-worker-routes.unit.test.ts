@@ -13,6 +13,9 @@ const cases: { name: string, method: string, path: string, body?: unknown, expec
   { name: 'onboarding_progress', method: 'POST', path: '/private/onboarding_progress', expected: NO_AUTH },
   { name: 'native_observe_stats', method: 'POST', path: '/private/native_observe_stats', body: { app_id: 'com.test.app', days: 7 }, expected: NO_AUTH },
   { name: 'observe', method: 'POST', path: '/private/observe', body: { appId: 'com.test.app', view: 'summary', days: 7 }, expected: NO_AUTH },
+  // Old Supabase `private` route; the sb.capgo.app snippet forwards it here.
+  { name: 'roles', method: 'GET', path: '/private/roles', expected: NO_AUTH },
+  { name: 'roles by scope', method: 'GET', path: '/private/roles/org', expected: NO_AUTH },
   // Anonymous magic-link lookup: no auth required, so it reaches body validation.
   { name: 'organization_invitation magic-lookup', method: 'POST', path: '/private/organization_invitation/magic-lookup', body: {}, expected: { status: 400, error: 'invalid_json_body' } },
   // API-key only endpoint.

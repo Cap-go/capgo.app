@@ -156,8 +156,12 @@ async function getData(options: { append?: boolean } = {}) {
         }),
       })
 
+      if (requestId !== latestDataRequest)
+        return
+
       if (!response.ok) {
         console.log('Cannot get stats', response.status)
+        toast.error(t('something-went-wrong-try-again-later'))
         return
       }
 
@@ -171,11 +175,17 @@ async function getData(options: { append?: boolean } = {}) {
         elements.value = dataD
     }
     catch (err) {
+      if (requestId !== latestDataRequest)
+        return
       console.log('Cannot get devices', err)
+      toast.error(t('something-went-wrong-try-again-later'))
     }
   }
   catch (error) {
+    if (requestId !== latestDataRequest)
+      return
     console.error(error)
+    toast.error(t('something-went-wrong-try-again-later'))
   }
   finally {
     if (requestId === latestDataRequest)

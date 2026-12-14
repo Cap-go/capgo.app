@@ -29,7 +29,7 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     ...capgoRootMatchers,
     /^\.github\/workflows\/build_and_deploy\.yml$/,
     /^\.github\/workflows\/build_mobile_ios\.yml$/,
-    /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope)\.ts$/,
+    /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope|native-release)\.ts$/,
     /^scripts\/push-release-migrations\.sh$/,
     /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^aliproxy\//,
@@ -59,7 +59,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^supabase\//,
     /^capacitor\.config\.ts$/,
     /^vite\.config\.mts$/,
-    /^wrangler\.jsonc$/,
   ],
   cli: [
     /^cli\/src\//,
@@ -71,7 +70,12 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^cli\/\.npmrc$/,
   ],
   notifications: [
-    /^packages\/capacitor-notifications\//,
+    // Match build inputs and shipped native files. README edits ship with
+    // the next plugin release and must not trigger a native app rebuild.
+    /^packages\/capacitor-notifications\/(?:package\.json|tsconfig\.json|Package\.swift|[^/]+\.podspec)$/,
+    /^packages\/capacitor-notifications\/src\/.+\.ts$/,
+    /^packages\/capacitor-notifications\/(?:ios\/Sources|android\/src\/main)\//,
+    /^packages\/capacitor-notifications\/android\/(?:build\.gradle(?:\.kts)?|gradle\.properties|consumer-rules\.pro)$/,
   ],
 }
 
@@ -111,7 +115,8 @@ function getCommitShas(before: string, after: string, run: GitRunner = runGit): 
 }
 
 function getChangedFiles(commit: string, run: GitRunner = runGit): string[] {
-  const files = run(['show', '--format=', '--name-only', commit])
+  // A rename out of a shipped directory removes a release input. Keep both paths.
+  const files = run(['show', '--format=', '--name-only', '--no-renames', commit])
   return files ? files.split('\n').filter(Boolean) : []
 }
 

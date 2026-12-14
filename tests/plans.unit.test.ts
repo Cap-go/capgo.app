@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
+  checkExpiringPaymentMethodForOrgMock,
   cloudlogErrMock,
   cloudlogMock,
   getCurrentPlanNameOrgMock,
@@ -11,6 +12,7 @@ const {
   isGoodPlanOrgMock,
   isOnboardedOrgMock,
   isOnboardingNeededMock,
+  isStripeConfiguredMock,
   getTotalStatsMock,
   isTrialOrgMock,
   getPgClientMock,
@@ -21,9 +23,12 @@ const {
   sendEventToTrackingMock,
   sendNotifToOrgMembersMock,
   sendNotifToOrgMembersOnceMock,
+  stripeInfoUpdatesMock,
   supabaseAdminMock,
+  syncSubscriptionDataMock,
   terminalSecondsMock,
 } = vi.hoisted(() => ({
+  checkExpiringPaymentMethodForOrgMock: vi.fn(async (): Promise<{ status: 'notified', bucket: number } | { status: 'skipped', bucket: null } | { status: 'failed', bucket: number | null, error: unknown }> => ({ status: 'skipped', bucket: null })),
   cloudlogErrMock: vi.fn(),
   cloudlogMock: vi.fn(),
   getCurrentPlanNameOrgMock: vi.fn(async (_c?: unknown, _orgId?: string): Promise<string> => 'Solo'),
@@ -32,6 +37,7 @@ const {
   isGoodPlanOrgMock: vi.fn(async () => false),
   isOnboardedOrgMock: vi.fn(async (_c: unknown, orgId: string) => !orgId.includes('onboarding')),
   isOnboardingNeededMock: vi.fn(async (_c: unknown, orgId: string) => orgId.includes('onboarding')),
+  isStripeConfiguredMock: vi.fn(() => true),
   getTotalStatsMock: vi.fn(),
   isTrialOrgMock: vi.fn(async () => 0),
   getPgClientMock: vi.fn(async () => ({})),
@@ -42,8 +48,14 @@ const {
   sendEventToTrackingMock: vi.fn(async () => undefined),
   sendNotifToOrgMembersMock: vi.fn(async () => true),
   sendNotifToOrgMembersOnceMock: vi.fn(async (_c: unknown, _event: string, _pref: string, _data: unknown, orgId: string) => !orgId.includes('already-claimed')),
+  stripeInfoUpdatesMock: vi.fn(),
   supabaseAdminMock: vi.fn(),
+  syncSubscriptionDataMock: vi.fn(),
   terminalSecondsMock: vi.fn((_orgId: unknown) => 0),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/card_expiry_dunning.ts', () => ({
+  checkExpiringPaymentMethodForOrg: checkExpiringPaymentMethodForOrgMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/credit_auto_top_up.ts', () => ({
@@ -71,7 +83,7 @@ vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () =>
 }))
 
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
-  syncSubscriptionData: vi.fn(),
+  syncSubscriptionData: syncSubscriptionDataMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
@@ -97,7 +109,7 @@ vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
   getEnv: vi.fn((_c: unknown, key: string) => key === 'WEBAPP_URL' ? 'https://console.capgo.app/' : undefined),
-  isStripeConfigured: vi.fn(),
+  isStripeConfigured: isStripeConfiguredMock,
   trimTrailingSlashes: (value: string) => {
     let end = value.length
     while (end > 0 && value[end - 1] === '/')
@@ -154,6 +166,10 @@ async function replayOnAdminMock(text: string, values: unknown[] = []): Promise<
   if (text.includes('FROM public.orgs')) {
     const data = await unwrapSingle(admin.from('orgs').select('*').eq('id', values[0]).maybeSingle())
     return data ? [data] : []
+  }
+  if (text.includes('UPDATE public.stripe_info')) {
+    stripeInfoUpdatesMock(text, values)
+    return []
   }
   throw new Error(`unexpected query ${text}`)
 }
@@ -782,6 +798,58 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
   })
 
+  const day = 24 * 60 * 60 * 1000
+  // A cycle that started at 00:00 UTC 15 days ago.
+  const cycleStart = Math.floor(Date.now() / day) * day - 15 * day
+  it.each([
+    ['keeps the plan allowance in the cycle the trial ended in', Date.now() - 2 * day, 1000],
+    ['bills from zero in a later cycle', Date.now() - 40 * day, 0],
+    ['bills from zero when trial_at is later on the cycle start day', cycleStart + 12 * 60 * 60 * 1000, 0],
+    ['bills from zero for a zero-length trial created after the cycle start', cycleStart + 5 * day + 3_600_000, 0, cycleStart + 5 * day + 3_600_000],
+  ])('credit-only org after its trial %s', async (_label, trialAt, included, createdAt?: number) => {
+    getTotalStatsMock.mockResolvedValue({ mau: 0, storage: 0, bandwidth: 0, build_time_unit: 8815, get: 0, fail: 0, install: 0, uninstall: 0 })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: new Date(cycleStart).toISOString(), subscription_anchor_end: new Date(cycleStart + 30 * day).toISOString() }
+        : { overage_unpaid: 0 }, error: null })),
+    }))
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await handleOrgNotificationsAndEvents(createContext(), {
+      customer_id: 'cus_credit_only_after_trial',
+      has_usage_credits: true,
+      name: 'Credit Only Org',
+      stripe_info: { status: 'canceled', subscription_id: null, trial_at: new Date(trialAt).toISOString(), created_at: createdAt ? new Date(createdAt).toISOString() : null },
+    }, `org-credit-only-trial-${trialAt}`, false, ZERO_USAGE, replayDrizzle as any)
+
+    expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({
+      p_metric: 'build_time',
+      p_overage_amount: 8815 - included,
+      p_included_amount: included,
+      p_details: { usage: 8815, limit: included },
+    }))
+  })
+
+  it('does not bill usage against a zero allowance when the plan cannot load', async () => {
+    const orgId = 'org-plan-unavailable'
+    getCurrentPlanNameOrgMock.mockImplementation(async (_c?: unknown, id?: string) => id === orgId ? 'No such plan' : 'Solo')
+    getTotalStatsMock.mockResolvedValue({ mau: 0, storage: 0, bandwidth: 0, build_time_unit: 8815, get: 0, fail: 0, install: 0, uninstall: 0 })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : { overage_unpaid: 0 }, error: null })),
+    }))
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any))
+        .rejects
+        .toThrow('plan_unavailable')
+      expect(rpcNames()).not.toContain('apply_usage_overage')
+    }
+    finally {
+      getCurrentPlanNameOrgMock.mockImplementation(async () => 'Solo')
+    }
+  })
+
   it('never bills, flags or upgrades for bandwidth far above the plan', async () => {
     getTotalStatsMock.mockResolvedValue({
       mau: 500,
@@ -958,5 +1026,146 @@ describe('userAbovePlan overage billing cycle', () => {
     expect(result.exceededFlags?.mau_exceeded).toBe(true)
     expect(orgNotificationCalls(sendNotifToOrgMembersMock, orgId)).toHaveLength(1)
     expect(sendNotifToOrgMembersOnceMock).not.toHaveBeenCalledWith(expect.anything(), 'user:need_onboarding', expect.anything(), expect.anything(), orgId, orgId, expect.anything())
+  })
+})
+
+describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
+  function setupSyncOrg(orgId: string) {
+    isStripeConfiguredMock.mockReturnValue(true)
+    checkExpiringPaymentMethodForOrgMock.mockReset()
+    checkExpiringPaymentMethodForOrgMock.mockResolvedValue({ status: 'skipped', bucket: null })
+    syncSubscriptionDataMock.mockReset()
+    stripeInfoUpdatesMock.mockClear()
+    getPlanUsageAndFitUncachedMock.mockResolvedValue({
+      is_good_plan: true,
+      ...ZERO_USAGE,
+    })
+    getTotalStatsMock.mockResolvedValue({ mau: 0, bandwidth: 0, storage: 0, build_time_unit: 0 })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({
+        data: name === 'get_cycle_info_org'
+          ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+          : null,
+        error: null,
+      })),
+    }))
+    supabaseAdminMock.mockReturnValue({
+      rpc: rpcMock,
+      from: (table: string) => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: table === 'orgs'
+                ? {
+                    id: orgId,
+                    customer_id: 'cus_dunning',
+                    has_usage_credits: false,
+                    name: 'Dunning Org',
+                    website: null,
+                    onboarding: null,
+                    stripe_info: {
+                      status: 'succeeded',
+                      subscription_id: 'sub_dunning',
+                      subscription_anchor_start: '2026-10-01T00:00:00Z',
+                      subscription_anchor_end: '2026-11-01T00:00:00Z',
+                      trial_at: null,
+                      created_at: '2025-01-01T00:00:00Z',
+                      product_id: 'prod_solo',
+                      price_id: 'price_solo',
+                    },
+                  }
+                : null,
+              error: null,
+            }),
+            single: async () => ({ data: { name: 'Solo', terminal_time_unit: 3600 }, error: null }),
+          }),
+        }),
+      }),
+    })
+  }
+
+  it('skips card-expiry customer fallback when syncSubscriptionData fails', async () => {
+    const orgId = 'org-sync-failed'
+    setupSyncOrg(orgId)
+    syncSubscriptionDataMock.mockResolvedValueOnce({ ok: false })
+
+    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+
+    expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
+    expect(stripeInfoUpdatesMock).toHaveBeenCalled()
+
+    // Also treats an unexpected undefined sync result as failed rather than a confirmed missing card.
+    checkExpiringPaymentMethodForOrgMock.mockClear()
+    syncSubscriptionDataMock.mockResolvedValueOnce(undefined)
+    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+    expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
+  })
+
+  it('allows customer invoice-default fallback when syncSubscriptionData confirms subscription has no default payment method', async () => {
+    const orgId = 'org-sync-no-pm'
+    setupSyncOrg(orgId)
+    syncSubscriptionDataMock.mockResolvedValueOnce({
+      ok: true,
+      subscriptionFound: true,
+      hasDefaultPaymentMethod: false,
+      defaultPaymentMethodCard: null,
+    })
+
+    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+
+    expect(checkExpiringPaymentMethodForOrgMock).toHaveBeenCalledWith(
+      expect.anything(),
+      orgId,
+      'cus_dunning',
+      null,
+    )
+  })
+
+  it('skips customer invoice-default fallback when subscription uses a non-card default payment method', async () => {
+    const orgId = 'org-sync-sepa-pm'
+    setupSyncOrg(orgId)
+    syncSubscriptionDataMock.mockResolvedValueOnce({
+      ok: true,
+      subscriptionFound: true,
+      hasDefaultPaymentMethod: true,
+      defaultPaymentMethodCard: null,
+    })
+
+    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)
+
+    expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
+  })
+
+  it('persists plan status first and propagates card-expiry delivery failures so cron_sync_sub retries', async () => {
+    const orgId = 'org-dunning-delivery-failed'
+    setupSyncOrg(orgId)
+    const card = { expMonth: 6, expYear: 2026, last4: '4242', brand: 'visa', fingerprint: 'fp_1', paymentMethodId: 'pm_1' }
+    syncSubscriptionDataMock.mockResolvedValueOnce({
+      ok: true,
+      subscriptionFound: true,
+      hasDefaultPaymentMethod: true,
+      defaultPaymentMethodCard: card,
+    })
+    const deliveryError = new Error('bento tracking returned false')
+    checkExpiringPaymentMethodForOrgMock.mockResolvedValueOnce({
+      status: 'failed',
+      bucket: 1,
+      error: deliveryError,
+    })
+
+    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await expect(syncSubscriptionAndEvents(createContext(), orgId, replayDrizzle as any)).rejects.toThrow('bento tracking returned false')
+
+    expect(checkExpiringPaymentMethodForOrgMock).toHaveBeenCalledWith(
+      expect.anything(),
+      orgId,
+      'cus_dunning',
+      card,
+    )
+    // Plan eligibility was still persisted before rethrowing the notification failure.
+    expect(stripeInfoUpdatesMock).toHaveBeenCalled()
   })
 })

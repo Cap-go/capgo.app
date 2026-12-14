@@ -2,8 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { resolveUnpaidCopyVariant } from '~/services/paymentRequired'
 import { useOrganizationStore } from '~/stores/organization'
@@ -39,8 +39,8 @@ function goToPlans() {
     </h2>
     <div v-if="showNoTrialCopy" class="mb-6 max-w-md text-gray-600 dark:text-gray-400">
       <p>{{ t('no-trial-choose-plan-description') }}</p>
-      <p class="mt-2 text-sm font-medium text-gray-700 dark:text-gray-300" data-test="no-trial-money-back">
-        {{ t('no-trial-money-back-guarantee-description') }}
+      <p class="mt-2 text-sm font-medium text-gray-700 dark:text-gray-300" data-test="trial-card-required-note">
+        {{ t('trial-card-required-description') }}
       </p>
     </div>
     <p v-else class="mb-6 max-w-md text-gray-600 dark:text-gray-400">

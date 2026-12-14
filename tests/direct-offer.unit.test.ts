@@ -1,11 +1,14 @@
 import type { UserResponse } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computeNewOrgTrialEnd, DEFAULT_TRIAL_DAYS, getDirectOfferStatus, isDirectOfferMetadata, isDirectOfferUser, MAX_TRIAL_DAYS, parseNewOrgTrialDays, resolveNewOrgTrialEnd } from '../supabase/functions/_backend/utils/direct_offer.ts'
+import { isCardTrialEligible, isDelayedTrialCandidate } from '../supabase/functions/_backend/utils/direct_offer_metadata.ts'
 
 describe('direct offer trial', () => {
-  it.concurrent('only the literal direct value is a direct offer', () => {
+  it.concurrent('only the literal trial_card and legacy direct values are ad offers', () => {
+    expect(isDirectOfferMetadata({ offer: 'trial_card' })).toBe(true)
     expect(isDirectOfferMetadata({ offer: 'direct' })).toBe(true)
     expect(isDirectOfferMetadata({ offer: 'Direct' })).toBe(false)
+    expect(isDirectOfferMetadata({ offer: 'trial_card ' })).toBe(false)
     expect(isDirectOfferMetadata({ offer: 'direct ' })).toBe(false)
     expect(isDirectOfferMetadata({ offer: true })).toBe(false)
     expect(isDirectOfferMetadata({})).toBe(false)
@@ -108,6 +111,15 @@ describe('NEW_ORG_TRIAL_DAYS', () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(await trialDays()).toBe(15)
     expect(errorLog).not.toHaveBeenCalled()
+  })
+
+  it('excludes a one-day API trial even when the org insert follows the expiry calculation', async () => {
+    vi.stubEnv('NEW_ORG_TRIAL_DAYS', '1')
+    const trial = await resolveNewOrgTrialEnd(context, lookup({}), 'user-id')
+    const created = new Date(trial.getTime() - dayMs + 1000)
+    const row = { created_at: created, provisioned_at: created, trial_at: trial, canceled_at: trial, status: 'canceled', paid_at: null, subscription_id: null }
+    expect(isCardTrialEligible(row)).toBe(false)
+    expect(isDelayedTrialCandidate(row)).toBe(false)
   })
 
   it('36500 gives a 100-year trial', async () => {

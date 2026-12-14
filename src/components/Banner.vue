@@ -13,6 +13,7 @@ const props = defineProps({
   text: { type: String, default: '' },
   color: { type: String, default: '' },
   desktop: { type: Boolean, default: false },
+  darkSurface: { type: Boolean, default: false },
 })
 
 const { t } = useI18n()
@@ -76,7 +77,7 @@ const statusLabel = computed(() => {
 
 const statusDetail = computed(() => {
   if (showNoTrialStatus.value)
-    return t('no-trial-money-back-guarantee-description')
+    return t('trial-card-required-description')
   if (status.value.kind === 'near_limit') {
     const metric = t(`plan-usage-metric-${status.value.usageMetric}`)
     const percent = status.value.usagePercent ?? 0
@@ -121,9 +122,11 @@ const badgeClass = computed(() => {
   }
 })
 
-const detailColor = computed(() => status.value.tone === 'critical'
-  ? 'text-red-700 dark:text-red-300'
-  : 'text-amber-700 dark:text-amber-300')
+const detailColor = computed(() => {
+  if (status.value.tone === 'critical')
+    return props.darkSurface ? 'text-red-700 dark:text-red-300 lg:text-red-300' : 'text-red-700 dark:text-red-300'
+  return props.darkSurface ? 'text-amber-700 dark:text-amber-300 lg:text-amber-300' : 'text-amber-700 dark:text-amber-300'
+})
 
 const bannerColor = computed(() => {
   if (status.value.tone === 'critical')

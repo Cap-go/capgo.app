@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs'
-import { z } from 'zod'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app as files } from '../supabase/functions/_backend/files/files.ts'
@@ -121,9 +119,29 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const response = await serve(env)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('cached zip bytes')
-    expect(fixture.clients.map(client => client.connectionString)).toEqual(['postgres://forbidden-primary'])
+    // Serving uses a standalone cacheable primary SELECT; background restore
+    // confirms deletion state with an uncached primary transaction before put.
+    expect(fixture.clients.map(client => client.connectionString)).toEqual([
+      'postgres://forbidden-primary',
+      'postgres://forbidden-primary',
+    ])
+    expect(fixture.queries[0]?.text).toContain('SELECT deleted, deleted_at')
+    expect(fixture.queries[0]?.text).not.toMatch(/BEGIN|COMMIT/i)
+    expect(fixture.queries[1]?.text).toMatch(/^BEGIN READ ONLY;/)
+    expect(fixture.queries[2]?.text).toContain('SELECT deleted, deleted_at')
+    expect(fixture.queries[3]?.text).toBe('COMMIT')
     expect(put).toHaveBeenCalledOnce()
     expect(put.mock.calls[0]?.[0]).toBe(key)
+  })
+  it('fails open for serving but skips R2 restore when primary deletion lookup errors on disabled builds', async () => {
+    fixture.epoch = null
+    fixture.deleted = false
+    fixture.outage = true
+    const { env, put } = environment()
+    const response = await serve(env)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('cached zip bytes')
+    expect(put).not.toHaveBeenCalled()
   })
   it('does not turn a missing EU replica into a permissive deleted-zip result', async () => {
     const { env, put } = environment()
@@ -139,26 +157,20 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     expect(fixture.clients).toEqual([])
     expect(put).not.toHaveBeenCalled()
   })
-  it('prepares every production replica binding from the existing plugin source configuration', () => {
-    const bindings = z.object({ hyperdrive: z.array(z.object({ binding: z.string(), id: z.string() })) })
-    const fileConfig = z.object({ env: z.object({ prod: bindings }) }).parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/files/wrangler.jsonc', import.meta.url), 'utf8')))
-    const pluginConfig = z.object({ env: z.object({ prod_eu: bindings }) }).parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/plugin/wrangler.jsonc', import.meta.url), 'utf8')))
-    const reads = fileConfig.env.prod.hyperdrive.filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
+  it('prepares every production replica binding from the existing plugin source configuration', async () => {
+    const { hyperdrive = [] } = await readWorkerConfig('files', 'prod')
+    const reads = hyperdrive.filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
     // Only the EU replica is left: every other region's replica is retired.
     expect(reads.map(binding => binding.binding.replace('HYPERDRIVE_CAPGO_READ_', ''))).toEqual(['EU'])
     expect(reads.every(binding => (SERVING_REGIONS as readonly string[]).includes(binding.binding.replace('HYPERDRIVE_CAPGO_READ_', '')))).toBe(true)
-    expect(reads).toEqual(pluginConfig.env.prod_eu.hyperdrive)
-    const primary = fileConfig.env.prod.hyperdrive.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')
+    expect(reads).toEqual((await readWorkerConfig('plugin', 'prod_eu')).hyperdrive)
+    const primary = hyperdrive.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')
     expect(reads.every(binding => binding.id !== primary?.id)).toBe(true)
   })
-  it('binds the alpha files worker to the replicas of the alpha plugin worker, and never relabels the preprod primary', () => {
-    const bindings = z.object({ hyperdrive: z.array(z.object({ binding: z.string(), id: z.string() })).default([]) })
-    const environments = z.object({ env: z.object({ preprod: bindings, alpha: bindings }) })
-    const fileConfig = environments.parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/files/wrangler.jsonc', import.meta.url), 'utf8')))
-    const pluginConfig = environments.parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/plugin/wrangler.jsonc', import.meta.url), 'utf8')))
-    const reads = (env: { hyperdrive: { binding: string }[] }) => env.hyperdrive.filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
-    expect(reads(fileConfig.env.alpha)).toEqual(pluginConfig.env.alpha.hyperdrive)
+  it('binds the alpha files worker to the replicas of the alpha plugin worker, and never relabels the preprod primary', async () => {
+    const reads = async (mode: string) => ((await readWorkerConfig('files', mode)).hyperdrive ?? []).filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
+    expect(await reads('alpha')).toEqual((await readWorkerConfig('plugin', 'alpha')).hyperdrive)
     // Preproduction has no replica: its direct binding is the primary.
-    expect(reads(fileConfig.env.preprod)).toEqual([])
+    expect(await reads('preprod')).toEqual([])
   })
 })

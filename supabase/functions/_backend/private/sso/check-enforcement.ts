@@ -1,10 +1,12 @@
 import type { Context } from 'hono'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
+import { HTTPException } from 'hono/http-exception'
 import { createHono, parseBody, quickError, useCors } from '../../utils/hono.ts'
 import { getClaimsFromJWT, middlewareAuth } from '../../utils/hono_jwt.ts'
-import { cloudlog } from '../../utils/logging.ts'
-import { authPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
+import { authPrincipal } from '../../utils/pg_rls.ts'
 import { version } from '../../utils/version.ts'
+import { querySsoRpcWithRetry } from './domain-enforcement.ts'
 
 const SPOOF_ADMIN_AUTHORIZATION_HEADER = 'x-capgo-spoof-admin-authorization'
 
@@ -14,12 +16,7 @@ function toBearerAuthorization(authorization: string) {
 
 // supabase-js style result: a failed query becomes `error` so each lookup keeps its own error branch.
 async function callAsPrincipal(c: Context, principal: RlsPrincipal, text: string, values: unknown[] = []): Promise<{ data: Record<string, any>[], error: null } | { data: null, error: Error }> {
-  try {
-    return { data: await withRlsContext(c, principal, client => queryJson<Record<string, any>>(client, text, values)), error: null }
-  }
-  catch (error) {
-    return { data: null, error: error instanceof Error ? error : new Error(String(error)) }
-  }
+  return querySsoRpcWithRetry<Record<string, any>>(c, principal, text, values, 'check_enforcement')
 }
 
 export const app = createHono('', version)
@@ -75,8 +72,8 @@ app.post('/', middlewareAuth, async (c) => {
   try {
     const { data: providerData, error: providerError } = await callAsPrincipal(c, principal, 'SELECT * FROM public.check_domain_sso(p_domain => $1)', [domain])
     if (providerError) {
-      cloudlog({ requestId, context: 'check_enforcement - provider query error', error: providerError.message, domain })
-      return quickError(500, 'query_error', 'Failed to check SSO enforcement')
+      cloudlogErr({ requestId, context: 'check_enforcement - provider query error', error: providerError.message, domain })
+      return quickError(500, 'query_error', 'Failed to check SSO enforcement', {}, providerError)
     }
 
     if (!providerData || (Array.isArray(providerData) && providerData.length === 0)) {
@@ -87,8 +84,8 @@ app.post('/', middlewareAuth, async (c) => {
     const { data: enforcementData, error: enforcementError } = await callAsPrincipal(c, principal, 'SELECT * FROM public.get_sso_enforcement_by_domain(p_domain => $1)', [domain])
 
     if (enforcementError) {
-      cloudlog({ requestId, context: 'check_enforcement - enforcement query error', error: enforcementError.message, domain })
-      return quickError(500, 'query_error', 'Failed to check SSO enforcement')
+      cloudlogErr({ requestId, context: 'check_enforcement - enforcement query error', error: enforcementError.message, domain })
+      return quickError(500, 'query_error', 'Failed to check SSO enforcement', {}, enforcementError)
     }
 
     if (!enforcementData || (Array.isArray(enforcementData) && enforcementData.length === 0)) {
@@ -137,8 +134,8 @@ app.post('/', middlewareAuth, async (c) => {
     const isSuperAdmin = superAdminRows?.[0]?.result
 
     if (roleError) {
-      cloudlog({ requestId, context: 'check_enforcement - role query error', error: roleError.message, orgId, userId })
-      return quickError(500, 'query_error', 'Failed to check user role')
+      cloudlogErr({ requestId, context: 'check_enforcement - role query error', error: roleError.message, orgId, userId })
+      return quickError(500, 'query_error', 'Failed to check user role', {}, roleError)
     }
 
     if (isSuperAdmin) {
@@ -151,7 +148,9 @@ app.post('/', middlewareAuth, async (c) => {
     return c.json({ allowed: false, reason: 'sso_enforced' })
   }
   catch (err) {
-    cloudlog({ requestId, context: 'check_enforcement - unexpected error', error: String(err), email })
-    return quickError(500, 'internal_error', 'Internal server error')
+    if (err instanceof HTTPException)
+      throw err
+    cloudlogErr({ requestId, context: 'check_enforcement - unexpected error', error: String(err), email })
+    return quickError(500, 'internal_error', 'Internal server error', {}, err)
   }
 })

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { statisticsTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
+import { readQuickErrorOriginalCause } from '../supabase/functions/_backend/utils/pg_errors.ts'
 
 const fakeContext = {
   get: vi.fn(() => undefined),
@@ -54,6 +55,43 @@ describe('statistics retry helpers', () => {
     ])
 
     expect(result).toEqual({ error: 'app_not_found', status: 404 })
+  })
+
+  it('retries dead pg client not-queryable errors and recovers', async () => {
+    const query = vi.fn()
+      .mockRejectedValueOnce(new Error('Client has encountered a connection error and is not queryable'))
+      .mockResolvedValueOnce({ data: [{ owner_org: '00000000-0000-4000-8000-000000000001' }], error: null })
+
+    const result = await statisticsTestUtils.executeStatsQueryWithRetry(fakeContext, 'statistics_app_lookup', query)
+
+    expect(result).toEqual({ data: [{ owner_org: '00000000-0000-4000-8000-000000000001' }], error: null })
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves originalCause on getStatsAppOwnerOrgOrThrow 500 errors without leaking raw error in moreInfo', async () => {
+    const transientError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
+    const db = vi.fn(async () => {
+      throw transientError
+    }) as any
+
+    let caught: any
+    try {
+      await statisticsTestUtils.getStatsAppOwnerOrgOrThrow(
+        fakeContext,
+        { userId: 'user-1', authType: 'jwt', apikey: null, jwt: 'jwt' },
+        'com.demo.app',
+        db,
+      )
+    }
+    catch (error) {
+      caught = error
+    }
+
+    expect(caught?.status).toBe(500)
+    expect(caught?.cause?.error).toBe('cannot_get_app_statistics')
+    expect(caught?.cause?.moreInfo).toEqual({})
+    expect(readQuickErrorOriginalCause(caught)).toBe(transientError)
+    expect(db).toHaveBeenCalledTimes(3)
   })
 
   it('ignores unrelated 404 errors when looking for missing apps', () => {

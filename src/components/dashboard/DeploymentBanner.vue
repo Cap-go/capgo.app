@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { BundlePickerRow } from '~/services/bundleColumns'
 /**
  * DeploymentBanner Component
  *
@@ -23,12 +24,12 @@
  * <DeploymentBanner :app-id="appId" @deployed="refreshData" />
  */
 
-import type { BundlePickerRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconInfo from '~icons/lucide/info'
+import IconInfo from '~/icons/info.svg?component'
+import IconRocket from '~/icons/rocket.svg?component'
 import { BUNDLE_PICKER_COLUMNS } from '~/services/bundleColumns'
 import { useConsole } from '~/services/console'
 import { checkPermissionsBatch } from '~/services/permissions'
@@ -50,6 +51,7 @@ const props = defineProps<Props>()
  */
 const emit = defineEmits<{
   deployed: []
+  openDialog: []
 }>()
 
 // Initialize services and stores
@@ -75,6 +77,7 @@ const defaultChannels = ref<DefaultChannel[]>([])
 const selectedChannelIds = ref<number[]>([])
 
 const deployDialogId = 'deploy-default-channels'
+let loadSequence = 0
 
 type PlatformKey = 'ios' | 'android' | 'electron'
 interface DeployTarget {
@@ -83,6 +86,14 @@ interface DeployTarget {
   platforms: PlatformKey[]
   needsDeploy: boolean
 }
+
+interface PendingDeploymentConfirmation {
+  appId: string
+  bundle: BundlePickerRow
+  targets: DeployTarget[]
+}
+
+const pendingConfirmation = ref<PendingDeploymentConfirmation | null>(null)
 
 const deployTargets = computed<DeployTarget[]>(() => {
   const bundle = latestBundle.value
@@ -137,33 +148,39 @@ const showBanner = computed(() => {
  * @async
  * @returns {Promise<void>}
  */
-async function loadData() {
-  if (!props.appId) {
+async function loadData(options?: { background?: boolean }) {
+  const appId = props.appId
+  const seq = ++loadSequence
+  if (!appId) {
+    defaultChannels.value = []
+    latestBundle.value = null
+    selectedChannelIds.value = []
     loading.value = false
     return
   }
-  loading.value = true
-  defaultChannels.value = []
-  latestBundle.value = null
-  selectedChannelIds.value = []
-  console.log('[DeploymentBanner] Loading data for app:', props.appId)
+  if (!options?.background) {
+    loading.value = true
+    defaultChannels.value = []
+    latestBundle.value = null
+    selectedChannelIds.value = []
+  }
+  console.log('[DeploymentBanner] Loading data for app:', appId)
 
   try {
     // Step 1: Get default channels configuration (public download channels)
     const { data: publicChannels } = await capgo
       .from('channels')
       .select('id, name, ios, android, electron, public, version')
-      .eq('app_id', props.appId)
+      .eq('app_id', appId)
       .eq('public', true)
 
     const platformChannels = publicChannels?.filter(channel => channel.ios || channel.android || channel.electron) ?? []
     const promotable = await checkPermissionsBatch(platformChannels.map(channel => ({
       permissions: 'channel.promote_bundle' as const,
-      scope: { appId: props.appId, channelId: channel.id },
+      scope: { appId, channelId: channel.id },
     })))
     const allowedChannels = platformChannels.map((channel, idx) => (promotable[idx] ? channel : null))
-
-    defaultChannels.value = allowedChannels.filter((channel): channel is DefaultChannel => channel !== null)
+    const nextDefaultChannels = allowedChannels.filter((channel): channel is DefaultChannel => channel !== null)
 
     // Step 2: Get latest bundle (excluding special bundle types)
     // We filter out 'unknown' and 'builtin' bundles as these are not deployable
@@ -171,13 +188,17 @@ async function loadData() {
     const { data: bundles } = await capgo
       .from('app_versions')
       .select(BUNDLE_PICKER_COLUMNS)
-      .eq('app_id', props.appId)
+      .eq('app_id', appId)
       .eq('deleted', false)
       .neq('name', 'unknown')
       .neq('name', 'builtin')
       .order('created_at', { ascending: false })
       .limit(1)
 
+    if (seq !== loadSequence)
+      return
+
+    defaultChannels.value = nextDefaultChannels
     latestBundle.value = bundles?.[0] ?? null
   }
   catch (error) {
@@ -187,7 +208,8 @@ async function loadData() {
   }
   finally {
     // Always reset loading state, even if errors occurred
-    loading.value = false
+    if (seq === loadSequence)
+      loading.value = false
   }
 }
 
@@ -208,13 +230,16 @@ async function loadData() {
  * @async
  * @returns {Promise<void>}
  */
-async function executeDeployment() {
+async function executeDeployment(confirmed?: PendingDeploymentConfirmation) {
+  const appId = confirmed?.appId ?? props.appId
+  const bundle = confirmed?.bundle ?? latestBundle.value
+  const targets = confirmed?.targets ?? deployTargets.value
+
   // Safety check: validate required data is present
-  if (!latestBundle.value || selectedChannelIds.value.length === 0)
+  if (!appId || !bundle || selectedChannelIds.value.length === 0)
     return
 
-  const bundle = latestBundle.value
-  const allowedTargetIds = new Set(deployTargets.value.map(target => target.id))
+  const allowedTargetIds = new Set(targets.map(target => target.id))
   const targetIds = selectedChannelIds.value.filter(id => allowedTargetIds.has(id))
   if (targetIds.length === 0) {
     toast.error(t('no-permission'))
@@ -235,7 +260,7 @@ async function executeDeployment() {
       .from('channels')
       .update({ version: bundle.id })
       .in('id', targetIds)
-      .eq('app_id', props.appId) // Extra safety: ensure we're updating the right channels
+      .eq('app_id', appId) // Extra safety: ensure we're updating the right channels
       .select()
 
     console.log('[DeploymentBanner] Deployment result:', { data, error })
@@ -249,11 +274,13 @@ async function executeDeployment() {
 
     // Success! Update local state immediately (optimistic update)
     // This hides the banner instantly without waiting for data reload
-    defaultChannels.value = defaultChannels.value.map(channel =>
-      targetIds.includes(channel.id)
-        ? { ...channel, version: bundle.id }
-        : channel,
-    )
+    if (props.appId === appId) {
+      defaultChannels.value = defaultChannels.value.map(channel =>
+        targetIds.includes(channel.id)
+          ? { ...channel, version: bundle.id }
+          : channel,
+      )
+    }
 
     // Show success feedback to user
     toast.success(t('deployment-success', { bundle: bundle.name }))
@@ -263,7 +290,8 @@ async function executeDeployment() {
     emit('deployed')
 
     // Reload data in background to ensure banner stays hidden
-    await loadData()
+    if (props.appId === appId)
+      await loadData({ background: true })
   }
   catch (err) {
     console.error('[DeploymentBanner] Deploy error:', err)
@@ -323,10 +351,21 @@ async function handleDeploy() {
   if (!latestBundle.value || deployTargets.value.length === 0)
     return
 
-  const bundle = latestBundle.value
+  // Snapshot the confirmed app, bundle, and targets so a concurrent background
+  // refresh cannot silently swap what gets deployed when the user confirms.
+  const confirmed: PendingDeploymentConfirmation = {
+    appId: props.appId,
+    bundle: { ...latestBundle.value },
+    targets: deployTargets.value.map(target => ({
+      ...target,
+      platforms: [...target.platforms],
+    })),
+  }
+  pendingConfirmation.value = confirmed
   seedSelectedTargets()
+  emit('openDialog')
 
-  const bundleName = bundle.name
+  const bundleName = confirmed.bundle.name
 
   // Open confirmation dialog with deployment details
   // User must explicitly confirm before deployment proceeds
@@ -340,6 +379,9 @@ async function handleDeploy() {
       {
         text: t('button-cancel'),
         role: 'cancel',
+        handler: () => {
+          pendingConfirmation.value = null
+        },
       },
       {
         text: t('deploy-confirm'),
@@ -351,7 +393,8 @@ async function handleDeploy() {
             return
           }
           dialogStore.closeDialog({ text: t('deploy-confirm'), role: 'danger' })
-          await executeDeployment()
+          pendingConfirmation.value = null
+          await executeDeployment(confirmed)
         },
       },
     ],
@@ -449,7 +492,7 @@ watch(
  * if needed (e.g., after manual channel updates).
  */
 defineExpose({
-  refresh: loadData,
+  refresh: () => loadData({ background: true }),
 })
 </script>
 
@@ -486,7 +529,7 @@ defineExpose({
       class="d-btn d-btn-sm d-btn-primary shrink-0"
       @click="handleDeploy"
     >
-      <!-- Button text changes during deployment -->
+      <IconRocket v-if="!deploying" class="size-4" />
       <span>{{ deploying ? t('deploying') : t('deploy-now-button') }}</span>
     </button>
   </div>
@@ -508,7 +551,7 @@ defineExpose({
       </div>
       <div class="space-y-2">
         <label
-          v-for="target in deployTargets"
+          v-for="target in (pendingConfirmation?.targets ?? deployTargets)"
           :key="target.id"
           class="flex items-start gap-3 p-3 rounded-lg border border-slate-200 hover:border-slate-300 dark:border-slate-700 dark:hover:border-slate-600"
         >

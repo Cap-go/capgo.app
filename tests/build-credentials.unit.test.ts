@@ -226,7 +226,7 @@ describe('build credentials normalizers', () => {
   })
 
   it.concurrent('rejects invalid values with CLI messages', () => {
-    expectValidationError(() => normalizeCredentialValues('ios', { CAPGO_IOS_DISTRIBUTION: 'enterprise' }), 'Invalid CAPGO_IOS_DISTRIBUTION value: \'enterprise\'. Must be one of: app_store, ad_hoc')
+    expectValidationError(() => normalizeCredentialValues('ios', { CAPGO_IOS_DISTRIBUTION: 'enterprise' }), 'Invalid CAPGO_IOS_DISTRIBUTION value: \'enterprise\'. Must be one of: app_store, ad_hoc, unsigned')
     expectValidationError(() => normalizeCredentialValues('ios', { CAPGO_IOS_XCODE_VERSION: 'latest' }), 'Use a version like 26, 26.1 or 16.4.1')
     expectValidationError(() => normalizeCredentialValues('android', { PLAY_STORE_TRACK: 'nightly' }), 'android-track must be one of: internal, alpha, beta, production')
     expectValidationError(() => normalizeCredentialValues('android', { PLAY_STORE_IN_APP_UPDATE_PRIORITY: '9' }), 'in-app-update-priority must be an integer between 0 and 5')
@@ -260,10 +260,14 @@ describe('build credentials requirement matrix', () => {
     expect(checkCredentialRequirements('ios', { ...base, BUILD_OUTPUT_UPLOAD_ENABLED: 'true' }).missing[0]).toMatch(/--skip-build-number-bump and --skip-marketing-version-bump/)
     expect(checkCredentialRequirements('ios', { ...base, BUILD_OUTPUT_UPLOAD_ENABLED: 'true', SKIP_BUILD_NUMBER_BUMP: 'true', SKIP_MARKETING_VERSION_BUMP: 'true' }).missing).toEqual([])
     expect(checkCredentialRequirements('ios', { ...base, CAPGO_IOS_DISTRIBUTION: 'ad_hoc' }).missing).toEqual([])
+    expect(checkCredentialRequirements('ios', { CAPGO_IOS_DISTRIBUTION: 'unsigned', BUILD_OUTPUT_UPLOAD_ENABLED: 'true' }).missing).toEqual([])
+    expect(checkCredentialRequirements('ios', { CAPGO_IOS_DISTRIBUTION: 'unsigned' }).missing[0]).toMatch(/BUILD_OUTPUT_UPLOAD_ENABLED=true .*--ios-distribution unsigned/)
   })
 
   it.concurrent('requires app_store + API key for iOS store review submission', () => {
     expect(checkCredentialRequirements('ios', { ...completeIos, CAPGO_IOS_DISTRIBUTION: 'ad_hoc', CAPGO_STORE_SUBMIT_REVIEW: 'true' }).missing)
+      .toContain('--submit-to-store-review on iOS requires --ios-distribution app_store')
+    expect(checkCredentialRequirements('ios', { CAPGO_IOS_DISTRIBUTION: 'unsigned', BUILD_OUTPUT_UPLOAD_ENABLED: 'true', CAPGO_STORE_SUBMIT_REVIEW: 'true' }).missing)
       .toContain('--submit-to-store-review on iOS requires --ios-distribution app_store')
   })
 
@@ -324,6 +328,27 @@ describe('mergeStoredCredentialsForBuild', () => {
     expect(result.buildCredentials).not.toHaveProperty('FASTLANE_USER')
     expect(result.buildCredentials).not.toHaveProperty('FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD')
     expect(result.buildCredentials).not.toHaveProperty('APPLE_APP_ID')
+  })
+
+  it.concurrent('allows unsigned iOS builds with zero stored credentials and strips any stored Apple signing/upload keys', () => {
+    const emptyStored = mergeStoredCredentialsForBuild({
+      platform: 'ios',
+      stored: {},
+      requestCredentials: {},
+      requestBuildOptions: { iosDistribution: 'unsigned', outputUploadEnabled: true },
+    })
+    expect(emptyStored.buildOptions.iosDistribution).toBe('unsigned')
+    expect(emptyStored.buildOptions.outputUploadEnabled).toBe(true)
+    expect(emptyStored.buildCredentials).toEqual({})
+
+    const withStored = mergeStoredCredentialsForBuild({
+      platform: 'ios',
+      stored: { ...completeIos, SENTRY_AUTH_TOKEN: 'keep-me' },
+      requestCredentials: {},
+      requestBuildOptions: { iosDistribution: 'unsigned', outputUploadEnabled: true },
+    })
+    expect(withStored.buildOptions.iosDistribution).toBe('unsigned')
+    expect(withStored.buildCredentials).toEqual({ SENTRY_AUTH_TOKEN: 'keep-me' })
   })
 
   it.concurrent('keeps symbols upload off by default and maps the stored opt-in to build_options', () => {

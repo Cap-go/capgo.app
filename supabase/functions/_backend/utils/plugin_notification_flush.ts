@@ -2,11 +2,13 @@ import type { Context } from 'hono'
 import type { PluginNotificationQueueItem } from './plugin_notification_queue.ts'
 import { parseCronExpression } from 'cron-schedule'
 import { deliverQueuedPluginNotifications } from '../triggers/plugin_notifications.ts'
+import { mapWithConcurrency } from './concurrency.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
-import { parsePluginNotificationQueueItem, PLUGIN_NOTIFICATION_QUEUE_PREFIX, suppressPluginNotificationQueue } from './plugin_notification_queue.ts'
+import { MAX_PLUGIN_NOTIFICATION_BATCH, parsePluginNotificationQueueItem, PLUGIN_NOTIFICATION_QUEUE_PREFIX, suppressPluginNotificationQueue } from './plugin_notification_queue.ts'
 import { getEnv } from './utils.ts'
 
 const PLUGIN_NOTIFICATION_FLUSH_LIMIT = 100
+export const PLUGIN_NOTIFICATION_KV_CONCURRENCY = 16
 /** Per HTTP transfer timeout only, not the whole flush. Scheduled API flush delivers in-process without this signal. Aborting the request does not prove server-side work stopped. */
 export const PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS = 15_000
 const PLUGIN_NOTIFICATION_PROCESSING_PREFIX = 'plugin:notif:processing:v1:'
@@ -31,13 +33,23 @@ interface PluginNotificationTriggerItemResult {
 }
 
 interface PluginNotificationTriggerBody {
+  invalid?: number
+  moreInfo?: {
+    invalid?: number
+    results?: PluginNotificationTriggerItemResult[]
+  }
   results?: PluginNotificationTriggerItemResult[]
 }
 
-interface PluginNotificationTransferResult {
+interface PluginNotificationBatchTransferResult {
   accepted: boolean
-  itemResult?: PluginNotificationTriggerItemResult
+  itemResults?: PluginNotificationTriggerItemResult[]
 }
+
+type ScannedQueueEntry
+  = | { kind: 'deleted' }
+    | { kind: 'locked' }
+    | { kind: 'reserved', item: PluginNotificationQueueItem, itemKey: string, processingKey: string }
 
 function getPluginNotificationTriggerUrl(c: Context) {
   // Triggers run in the API worker only (no Supabase Edge Functions).
@@ -98,10 +110,48 @@ function getPluginNotificationSuppressionTtlSeconds(
   return null
 }
 
-async function postPluginNotificationBatch(c: Context, items: PluginNotificationQueueItem[]): Promise<PluginNotificationTransferResult> {
+function parseTriggerBody(rawBody: string): PluginNotificationTriggerBody | null {
+  if (!rawBody)
+    return null
+  try {
+    const parsed = JSON.parse(rawBody)
+    if (parsed && typeof parsed === 'object')
+      return parsed as PluginNotificationTriggerBody
+  }
+  catch {
+    // Non-JSON upstream error (e.g. Cloudflare 522 HTML page).
+  }
+  return null
+}
+
+function getAlignedItemResults(
+  results: PluginNotificationTriggerItemResult[] | undefined,
+  invalidCount: number | undefined,
+  expectedCount: number,
+): PluginNotificationTriggerItemResult[] | undefined {
+  if ((invalidCount ?? 0) !== 0)
+    return undefined
+  if (!Array.isArray(results) || results.length !== expectedCount)
+    return undefined
+  return results
+}
+
+function isBatchItemAccepted(
+  transfer: PluginNotificationBatchTransferResult,
+  itemResult: PluginNotificationTriggerItemResult | undefined,
+): boolean {
+  if (itemResult?.status === 'failed')
+    return false
+  if (itemResult?.status === 'delivered' || itemResult?.status === 'throttled' || itemResult?.status === 'settled')
+    return true
+  return transfer.accepted
+}
+
+async function postPluginNotificationBatch(c: Context, items: PluginNotificationQueueItem[]): Promise<PluginNotificationBatchTransferResult> {
   // Cron flush runs on the API worker: deliver in-process to avoid brittle self-HTTP (prod 522s).
   if (c.get('deliverPluginNotificationsInProcess')) {
     const result = await deliverQueuedPluginNotifications(c, items)
+    const itemResults = getAlignedItemResults(result.results, result.invalid, items.length)
     if (result.failed > 0) {
       // Summary only: each failed item already logged its own cause. Keep this
       // off the error console so Workers Issues groups the real cause, not this.
@@ -113,9 +163,9 @@ async function postPluginNotificationBatch(c: Context, items: PluginNotification
         throttled: result.throttled,
         invalid: result.invalid,
       })
-      return { accepted: false }
+      return { accepted: false, itemResults }
     }
-    return { accepted: true, itemResult: result.results[0] }
+    return { accepted: true, itemResults }
   }
 
   const url = getPluginNotificationTriggerUrl(c)
@@ -137,12 +187,19 @@ async function postPluginNotificationBatch(c: Context, items: PluginNotification
 
   if (response.ok) {
     const body = await response.json().catch(() => null) as PluginNotificationTriggerBody | null
-    return { accepted: true, itemResult: body?.results?.[0] }
+    const itemResults = getAlignedItemResults(body?.results, body?.invalid, items.length)
+    return { accepted: true, itemResults }
   }
 
   const body = await response.text().catch(() => '')
   cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification trigger transfer failed', url, status: response.status, statusText: response.statusText, body })
-  return { accepted: false }
+  const parsedBody = parseTriggerBody(body)
+  const itemResults = getAlignedItemResults(
+    parsedBody?.moreInfo?.results ?? parsedBody?.results,
+    parsedBody?.moreInfo?.invalid ?? parsedBody?.invalid,
+    items.length,
+  )
+  return { accepted: false, itemResults }
 }
 
 function buildProcessingKey(queueKey: string) {
@@ -162,19 +219,18 @@ async function reserveQueueItem(store: KVNamespace, queueKey: string) {
   return processingKey
 }
 
-async function releaseProcessingKeys(store: KVNamespace, processingKeys: string[]) {
-  for (const key of processingKeys) {
-    await store.delete(key)
-  }
-}
-
 async function releaseProcessingKeysSafely(c: Context, store: KVNamespace, processingKeys: string[]) {
-  try {
-    await releaseProcessingKeys(store, processingKeys)
-  }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification queue lock release failed', error: serializeError(error) })
-  }
+  if (processingKeys.length === 0)
+    return
+
+  await mapWithConcurrency(processingKeys, PLUGIN_NOTIFICATION_KV_CONCURRENCY, async (key) => {
+    try {
+      await store.delete(key)
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification queue lock release failed', key, error: serializeError(error) })
+    }
+  })
 }
 
 async function processBatch(
@@ -183,38 +239,68 @@ async function processBatch(
   items: PluginNotificationQueueItem[],
   itemKeys: string[],
   processingKeys: string[],
+  unsettledProcessingKeys: Set<string>,
 ): Promise<{ transferred: number, deleted: number, failed: number }> {
   let transferred = 0
   let deleted = 0
   let failed = 0
-  for (const [index, item] of items.entries()) {
-    const itemKey = itemKeys[index]!
-    const processingKey = processingKeys[index]!
 
+  for (let offset = 0; offset < items.length; offset += MAX_PLUGIN_NOTIFICATION_BATCH) {
+    const batchItems = items.slice(offset, offset + MAX_PLUGIN_NOTIFICATION_BATCH)
+    const batchItemKeys = itemKeys.slice(offset, offset + MAX_PLUGIN_NOTIFICATION_BATCH)
+    const batchProcessingKeys = processingKeys.slice(offset, offset + MAX_PLUGIN_NOTIFICATION_BATCH)
+
+    let transfer: PluginNotificationBatchTransferResult
     try {
-      const transfer = await postPluginNotificationBatch(c, [item])
-      if (!transfer.accepted) {
-        failed++
-        await releaseProcessingKeysSafely(c, store, [processingKey])
-        continue
-      }
-
-      const suppressionTtlSeconds = getPluginNotificationSuppressionTtlSeconds(c, item, transfer.itemResult)
-      if (suppressionTtlSeconds !== null) {
-        await suppressPluginNotificationQueue(store, itemKey, suppressionTtlSeconds)
-      }
-      await store.delete(itemKey)
-      deleted++
-      transferred++
-      // Keep the processing lock: it expires via expirationTtl and the queue item
-      // is gone, so an explicit delete is a paid KV op (~1 per delivered item) for nothing.
-      // A same-key re-enqueue within the lock TTL is flushed on a later tick.
+      transfer = await postPluginNotificationBatch(c, batchItems)
     }
     catch (error) {
-      failed++
-      await releaseProcessingKeysSafely(c, store, [processingKey])
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification queue transfer failed', key: itemKey, error: serializeError(error) })
+      failed += batchItems.length
+      await releaseProcessingKeysSafely(c, store, batchProcessingKeys)
+      for (const processingKey of batchProcessingKeys)
+        unsettledProcessingKeys.delete(processingKey)
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'Plugin notification queue transfer failed',
+        key: batchItemKeys[0],
+        batchSize: batchItems.length,
+        error: serializeError(error),
+      })
+      continue
     }
+
+    await mapWithConcurrency(batchItems, PLUGIN_NOTIFICATION_KV_CONCURRENCY, async (item, index) => {
+      const itemKey = batchItemKeys[index]!
+      const processingKey = batchProcessingKeys[index]!
+      const itemResult = transfer.itemResults?.[index]
+
+      if (!isBatchItemAccepted(transfer, itemResult)) {
+        failed++
+        await releaseProcessingKeysSafely(c, store, [processingKey])
+        unsettledProcessingKeys.delete(processingKey)
+        return
+      }
+
+      try {
+        const suppressionTtlSeconds = getPluginNotificationSuppressionTtlSeconds(c, item, itemResult)
+        if (suppressionTtlSeconds !== null) {
+          await suppressPluginNotificationQueue(store, itemKey, suppressionTtlSeconds)
+        }
+        await store.delete(itemKey)
+        // Keep the processing lock: it expires via expirationTtl and the queue item
+        // is gone, so an explicit delete is a paid KV op (~1 per delivered item) for nothing.
+        // A same-key re-enqueue within the lock TTL is flushed on a later tick.
+        unsettledProcessingKeys.delete(processingKey)
+        deleted++
+        transferred++
+      }
+      catch (error) {
+        failed++
+        await releaseProcessingKeysSafely(c, store, [processingKey])
+        unsettledProcessingKeys.delete(processingKey)
+        cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification queue transfer failed', key: itemKey, error: serializeError(error) })
+      }
+    })
   }
 
   return { transferred, deleted, failed }
@@ -245,39 +331,68 @@ export async function flushQueuedPluginNotifications(c: Context, limit = PLUGIN_
     })
     cursor = listed.cursor
 
-    const items: PluginNotificationQueueItem[] = []
-    const itemKeys: string[] = []
-    const processingKeys: string[] = []
-    for (const key of listed.keys) {
-      scanned++
-      const raw = await store.get(key.name)
-      if (!raw) {
-        await store.delete(key.name)
-        deleted++
-        continue
+    const unsettledProcessingKeys = new Set<string>()
+    try {
+      const seenKeys = new Set<string>()
+      const listedKeys = listed.keys as Array<{ name: string }>
+      const scannedEntries = await mapWithConcurrency(
+        listedKeys,
+        PLUGIN_NOTIFICATION_KV_CONCURRENCY,
+        async (key): Promise<ScannedQueueEntry> => {
+          if (seenKeys.has(key.name))
+            return { kind: 'locked' }
+          seenKeys.add(key.name)
+
+          const raw = await store.get(key.name)
+          if (!raw) {
+            await store.delete(key.name)
+            return { kind: 'deleted' }
+          }
+
+          const item = parsePluginNotificationQueueItem(c, key.name, raw)
+          if (!item) {
+            await store.delete(key.name)
+            return { kind: 'deleted' }
+          }
+
+          const processingKey = await reserveQueueItem(store, key.name)
+          if (!processingKey)
+            return { kind: 'locked' }
+
+          unsettledProcessingKeys.add(processingKey)
+          return { kind: 'reserved', item, itemKey: key.name, processingKey }
+        },
+      )
+
+      const items: PluginNotificationQueueItem[] = []
+      const itemKeys: string[] = []
+      const processingKeys: string[] = []
+      for (const entry of scannedEntries) {
+        scanned++
+        if (entry.kind === 'deleted') {
+          deleted++
+          continue
+        }
+        if (entry.kind === 'reserved') {
+          items.push(entry.item)
+          itemKeys.push(entry.itemKey)
+          processingKeys.push(entry.processingKey)
+        }
       }
 
-      const item = parsePluginNotificationQueueItem(c, key.name, raw)
-      if (!item) {
-        await store.delete(key.name)
-        deleted++
-        continue
+      if (items.length > 0) {
+        const result = await processBatch(c, store, items, itemKeys, processingKeys, unsettledProcessingKeys)
+        transferred += result.transferred
+        deleted += result.deleted
+        failed += result.failed
       }
-
-      const processingKey = await reserveQueueItem(store, key.name)
-      if (!processingKey)
-        continue
-
-      items.push(item)
-      itemKeys.push(key.name)
-      processingKeys.push(processingKey)
     }
-
-    if (items.length > 0) {
-      const result = await processBatch(c, store, items, itemKeys, processingKeys)
-      transferred += result.transferred
-      deleted += result.deleted
-      failed += result.failed
+    finally {
+      if (unsettledProcessingKeys.size > 0) {
+        const remainingKeys = Array.from(unsettledProcessingKeys)
+        unsettledProcessingKeys.clear()
+        await releaseProcessingKeysSafely(c, store, remainingKeys)
+      }
     }
 
     if (listed.list_complete)

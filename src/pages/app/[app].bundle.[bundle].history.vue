@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { BundleSummaryRow } from '~/services/bundleColumns'
-import { ref, watchEffect } from 'vue'
+import { onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import EmptyState from '~/components/EmptyState.vue'
-import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
+import PageHeader from '~/components/PageHeader.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import { fetchBundleSummaryById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 
@@ -18,45 +19,36 @@ const packageId = ref<string>('')
 const id = ref<number>(0)
 const loading = ref(true)
 const version = ref<BundleSummaryRow>()
+let loadGeneration = 0
 
-async function getVersion() {
-  if (!id.value)
-    return
-
-  try {
-    const { data, error } = await capgo
-      .from('app_versions')
-      .select(BUNDLE_SUMMARY_COLUMNS)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
-      .single()
-
-    if (error) {
-      console.error('no version', error)
-      return
-    }
-
-    version.value = data
-
-    if (version.value?.name)
-      displayStore.setBundleName(String(version.value.id), version.value.name)
-    displayStore.NavTitle = version.value?.name ?? t('bundle')
-  }
-  catch (error) {
-    console.error(error)
-  }
-}
+onBeforeUnmount(() => {
+  loadGeneration++
+})
 
 watchEffect(async () => {
   if (route.path.includes('/bundle/') && route.path.includes('/history')) {
+    const generation = ++loadGeneration
     loading.value = true
-    packageId.value = route.params.app as string
-    id.value = Number(route.params.bundle as string)
-    await getVersion()
-    loading.value = false
-    if (!version.value?.name)
-      displayStore.NavTitle = t('bundle')
-    displayStore.defaultBack = `/app/${route.params.app}/bundles`
+    version.value = undefined
+    const nextAppId = String(route.params.app ?? '')
+    const nextBundleId = parsePositiveIntParam(route.params.bundle)
+    packageId.value = nextAppId
+    id.value = nextBundleId
+    displayStore.NavTitle = t('bundle')
+    try {
+      const loadedVersion = await fetchBundleSummaryById(capgo, nextAppId, nextBundleId)
+      if (generation !== loadGeneration)
+        return
+      version.value = loadedVersion
+      if (loadedVersion?.name)
+        displayStore.setBundleName(String(loadedVersion.id), loadedVersion.name)
+      displayStore.NavTitle = loadedVersion?.name ?? t('bundle')
+      displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/bundles`
+    }
+    finally {
+      if (generation === loadGeneration)
+        loading.value = false
+    }
   }
 })
 </script>
@@ -65,7 +57,13 @@ watchEffect(async () => {
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="version">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="t('history')"
+          :help="t('deployment-history-description')"
+          :help-label="t('section-intro-question-history')"
+          docs-url="https://capgo.app/docs/webapp/bundles/"
+        />
         <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <HistoryTable
             :bundle-id="id"

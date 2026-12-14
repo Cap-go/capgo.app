@@ -1,7 +1,7 @@
 import type { RESTPostAPIWebhookWithTokenJSONBody } from 'discord-api-types/v10'
 import type { Context } from 'hono'
 import { cloudlogErr } from './logging.ts'
-import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
+import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode, readQuickErrorOriginalCause } from './pg_errors.ts'
 import { getEnv } from './utils.ts'
 
 export interface AlertAgentPayload {
@@ -86,6 +86,7 @@ export function getAlertEnvironment(c: Context): string {
 
 function normalizeFingerprintSegment(value: string, maxLength = 120): string {
   return value
+    .replace(/(internal error; reference)\s*=\s*\S+/gi, '$1')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':uuid')
     .replace(/\b[0-9a-f]{16,}\b/gi, ':hex')
     .replace(/(?<!pg:)\b\d+\b/g, ':n')
@@ -134,6 +135,17 @@ function isAllowedAlertWebhookUrl(rawUrl: string): boolean {
   }
 }
 
+function isValidHttpHeaderValue(value: string): boolean {
+  if (!value)
+    return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || (code >= 0x7F && code <= 0x9F) || code > 0xFF)
+      return false
+  }
+  return true
+}
+
 const DRIZZLE_ALERT_ERROR_NAMES = new Set(['DrizzleError', 'DrizzleQueryError', 'TransactionRollbackError'])
 const SKIPPED_SAFE_ERROR_KEYS = new Set(['name', 'message', 'stack', 'params', 'cause', 'code'])
 
@@ -159,8 +171,11 @@ function stripDrizzleQueryParamsFromStack(stack: string): string {
 }
 
 function buildErrorCauseSummary(error: unknown): { code?: string, causeMessage?: string, summary?: string } {
-  const code = readPgErrorCode(error)
-  const causeMessage = readPgErrorCauseMessage(error)
+  const root = readQuickErrorOriginalCause(error) ?? error
+  const code = readPgErrorCode(root)
+  const causeMessage = typeof root === 'string'
+    ? root.replace(/\s+/g, ' ').slice(0, 500)
+    : readPgErrorCauseMessage(root)
   if (code && causeMessage)
     return { code, causeMessage, summary: `[pg:${code}] ${causeMessage}` }
   if (code)
@@ -323,8 +338,12 @@ export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgent
       'Content-Type': 'application/json',
     }
     const secret = getEnv(c, 'ALERT_AGENT_WEBHOOK_SECRET').trim()
-    if (secret)
+    if (secret) {
       headers['X-Capgo-Alert-Signature'] = await signAlertPayload(serialized, secret)
+      // Bearer is the webhook secret. Send it only on HTTPS when valid as an HTTP header value.
+      if (new URL(agentWebhookUrl).protocol === 'https:' && isValidHttpHeaderValue(secret))
+        headers.Authorization = `Bearer ${secret}`
+    }
 
     const response = await fetch(agentWebhookUrl, {
       method: 'POST',

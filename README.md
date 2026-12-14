@@ -50,6 +50,8 @@ MCP endpoint), and the `@capgo/cli` workspace (including the local MCP server).
 
 ## Use with AI coding agents
 
+[![Cap-go/capgo.app MCP server](https://glama.ai/mcp/servers/Cap-go/capgo.app/badges/score.svg)](https://glama.ai/mcp/servers/Cap-go/capgo.app)
+
 Install the Capgo Capacitor skills in your agent (Claude Code, Codex, Cursor,
 Copilot, Gemini CLI):
 
@@ -121,9 +123,9 @@ Capgo runs on Cloudflare Workers and Supabase:
 - **Supabase** provides the database (Postgres, migrations, pgmq), auth and
   storage, plus one Edge Function, `triggers` (see below).
 
-The one Supabase Edge Function left is `triggers`: the API worker's
-`QueueDispatcher` still sends the `plugin_state_sync` and
-`updates_cache_purge` wakeups there. pgmq queues run on the API worker's Queue
+The one Supabase Edge Function left is `triggers`: it still serves the
+`plugin_state_sync` and `updates_cache_purge` wakeups outside prod, where the
+API worker does not take them itself. pgmq queues run on the API worker's Queue
 Durable Objects. To self-host Capgo, run the Docker Compose stack: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
 ## Why Cloudflare Workers + Supabase
@@ -151,7 +153,7 @@ If you're self-hosting, the key pieces live in a few top-level directories:
   - `supabase/seed.sql` - Local seed data for tests/dev
 - `supabase/schemas/prod.sql` - Production schema dump (reference only)
 - `cloudflare_workers/` - **Required** Cloudflare Workers: `api/`, `plugin/`,
-  `files/` (entry points and `wrangler.jsonc` deploy config)
+  `files/` (entry points and `cloudflare.config.ts` deploy config)
   - `cloudflare_workers/snippet/` - Geo routing for replicas ([automatic deployment of all snippets](docs/snippets-deployment.md))
   - Worker entry points and deploy config live here
 - `src/` - Frontend Vue 3 web console (Vite + Tailwind + DaisyUI)
@@ -375,8 +377,6 @@ throwaway CI job).
     Fire up Vite server automatically
   - [Volar](https://marketplace.visualstudio.com/items?itemName=johnsoncodehk.volar) -
     Vue 3 `<script setup>` IDE support
-  - [Iconify IntelliSense](https://marketplace.visualstudio.com/items?itemName=antfu.iconify) -
-    Icon inline display and autocomplete
   - [i18n Ally](https://marketplace.visualstudio.com/items?itemName=lokalise.i18n-ally) -
     All in one i18n support
   - [Windi CSS Intellisense](https://marketplace.visualstudio.com/items?itemName=voorjaar.windicss-intellisense) -
@@ -528,11 +528,13 @@ https://supabase.com/docs/reference/cli/supabase-seed-buckets
 ### Deploy the Cloudflare Workers (API, plugin, files)
 
 Every endpoint runs on three workers configured in
-`cloudflare_workers/{api,plugin,files}/wrangler.jsonc`. Add your own
-environment to each one, upload its secrets with `wrangler secret bulk` (the
-same values as `supabase/functions/.env`, plus
-`CLOUDFLARE_FUNCTION_URL` and `FILES_PUBLIC_URL`), and deploy with
-`bunx wrangler deploy -c cloudflare_workers/<worker>/wrangler.jsonc --env <env>`.
+`cloudflare_workers/{api,plugin,files}/cloudflare.config.ts`. Add your own mode
+(an entry of `modes`) to each one, deploy it with
+`bun scripts/cloudflare.ts deploy <worker> <mode>` (set `CLOUDFLARE_API_TOKEN`,
+or run `bunx cf auth login` first), and upload its secrets with
+`bunx wrangler secret bulk <env file> --name <worker name>` (the same values as
+`supabase/functions/.env`, plus `CLOUDFLARE_FUNCTION_URL` and
+`FILES_PUBLIC_URL`). Add `--dry-run` to check a deploy without uploading it.
 Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 `BENTO_SECRET_KEY`, `BENTO_SITE_UUID` in the API worker secrets).
 
