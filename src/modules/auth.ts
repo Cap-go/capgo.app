@@ -469,10 +469,11 @@ async function guard(
   }
   else if (from.path !== 'login' && !hasAuth) {
     main.auth = undefined
+    const loginReturnPath = to.fullPath.split('#', 1)[0] || to.path
     next({
       path: '/login',
       query: {
-        to: to.fullPath,
+        to: loginReturnPath,
       },
     })
   }
