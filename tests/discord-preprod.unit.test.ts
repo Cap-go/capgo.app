@@ -111,6 +111,7 @@ describe.each([
     expect(agentCall).toBeDefined()
     const headers = agentCall![1].headers as Record<string, string>
     expect(headers['X-Capgo-Alert-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+    expect(headers.Authorization).toBe(`Bearer ${secret}`)
     const parsed = JSON.parse(String(agentCall![1].body))
     expect(parsed).toMatchObject({
       source: 'capgo_alert',
@@ -134,6 +135,42 @@ describe.each([
     vi.stubEnv('ENV_NAME', 'capgo_api-preprod')
     await app.request('/private/test/550e8400-e29b-41d4-a716-446655440000')
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('delivers signature without Bearer when secret is not a valid header value or URL is HTTP', async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      // Construct a Request so invalid header values throw just like Node/Bun fetch.
+      void new Request(input, init)
+      return new Response(null, { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      await send(c, { content: 'alert' })
+      return c.text('ok')
+    })
+
+    for (const testCase of [
+      { url: 'https://t3-agent.test/webhook', secret: '€secret', expectedBearer: undefined },
+      { url: 'https://t3-agent.test/webhook', secret: 'secret\r\ninjected', expectedBearer: undefined },
+      { url: 'https://t3-agent.test/webhook', secret: 'secret\x7Fvalue', expectedBearer: undefined },
+      { url: 'http://t3-agent.test/webhook', secret: 'test-signing-secret-1234', expectedBearer: undefined },
+      { url: 'https://t3-agent.test/webhook', secret: 'test-signing-secret-1234', expectedBearer: 'Bearer test-signing-secret-1234' },
+    ]) {
+      fetchMock.mockClear()
+      vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', testCase.url)
+      vi.stubEnv('ALERT_AGENT_WEBHOOK_SECRET', testCase.secret)
+
+      await app.request('/')
+
+      const agentCall = fetchMock.mock.calls.find(call => call[0] === testCase.url)
+      expect(agentCall).toBeDefined()
+      const headers = agentCall![1]!.headers as Record<string, string>
+      expect(headers['X-Capgo-Alert-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+      expect(headers.Authorization).toBe(testCase.expectedBearer)
+    }
   })
 })
 

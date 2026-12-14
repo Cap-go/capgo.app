@@ -135,6 +135,17 @@ function isAllowedAlertWebhookUrl(rawUrl: string): boolean {
   }
 }
 
+function isValidHttpHeaderValue(value: string): boolean {
+  if (!value)
+    return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || (code >= 0x7F && code <= 0x9F) || code > 0xFF)
+      return false
+  }
+  return true
+}
+
 const DRIZZLE_ALERT_ERROR_NAMES = new Set(['DrizzleError', 'DrizzleQueryError', 'TransactionRollbackError'])
 const SKIPPED_SAFE_ERROR_KEYS = new Set(['name', 'message', 'stack', 'params', 'cause', 'code'])
 
@@ -327,8 +338,12 @@ export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgent
       'Content-Type': 'application/json',
     }
     const secret = getEnv(c, 'ALERT_AGENT_WEBHOOK_SECRET').trim()
-    if (secret)
+    if (secret) {
       headers['X-Capgo-Alert-Signature'] = await signAlertPayload(serialized, secret)
+      // Bearer is the webhook secret. Send it only on HTTPS when valid as an HTTP header value.
+      if (new URL(agentWebhookUrl).protocol === 'https:' && isValidHttpHeaderValue(secret))
+        headers.Authorization = `Bearer ${secret}`
+    }
 
     const response = await fetch(agentWebhookUrl, {
       method: 'POST',
