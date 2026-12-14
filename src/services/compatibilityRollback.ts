@@ -37,8 +37,9 @@ export async function getPermittedRollbackChannelIds(
 
 /**
  * Re-check channel.promote_bundle in parallel (coalesced into one batched RPC)
- * and roll back every permitted channel concurrently, preserving target order
- * in the outcome lists and isolating per-channel failures.
+ * and roll back every permitted channel sequentially so the Postgres
+ * `refresh_app_rollout_channel_count` trigger never races under READ COMMITTED,
+ * preserving target order in the outcome lists and isolating per-channel failures.
  */
 export async function executeCompatibilityRollbacks(
   targets: readonly CompatibilityRollbackTarget[],
@@ -54,32 +55,29 @@ export async function executeCompatibilityRollbacks(
     targets.map(target => checkPermissions('channel.promote_bundle', { channelId: target.channelId })),
   )
 
-  const outcomes = await Promise.all(targets.map(async (target, index) => {
+  const rolledBackChannels: string[] = []
+  const failedChannels: string[] = []
+
+  for (const [index, target] of targets.entries()) {
     if (!allowedFlags[index]) {
       console.error('[Compatibility] No permission to roll back channel', target.channelName)
-      return { ok: false as const, channelName: target.channelName }
+      failedChannels.push(target.channelName)
+      continue
     }
     try {
       const { error } = await updateChannelVersion(target)
       if (error) {
         console.error('[Compatibility] Error rolling back channel', target.channelName, error)
-        return { ok: false as const, channelName: target.channelName }
+        failedChannels.push(target.channelName)
       }
-      return { ok: true as const, channelName: target.channelName }
+      else {
+        rolledBackChannels.push(target.channelName)
+      }
     }
     catch (error) {
       console.error('[Compatibility] Error rolling back channel', target.channelName, error)
-      return { ok: false as const, channelName: target.channelName }
+      failedChannels.push(target.channelName)
     }
-  }))
-
-  const rolledBackChannels: string[] = []
-  const failedChannels: string[] = []
-  for (const outcome of outcomes) {
-    if (outcome.ok)
-      rolledBackChannels.push(outcome.channelName)
-    else
-      failedChannels.push(outcome.channelName)
   }
 
   return { rolledBackChannels, failedChannels }

@@ -106,9 +106,9 @@ describe('parallel compatibility rollback permission checks', () => {
       // Denied channel 2 must not be updated.
       expect(updatedIds).not.toContain(2)
       expect(updatedIds).toHaveLength(11)
-      // Updates ran concurrently rather than strictly sequentially.
-      expect(maxInFlight).toBeGreaterThan(1)
-      // Exact input order preserved in both lists despite out-of-order completion.
+      // Updates run sequentially so Postgres rollout_channel_count triggers cannot race.
+      expect(maxInFlight).toBe(1)
+      // Exact input order preserved in both lists.
       expect(result.failedChannels).toEqual(['ch-2', 'ch-4', 'ch-7'])
       expect(result.rolledBackChannels).toEqual([
         'ch-1',
