@@ -10,14 +10,13 @@ import type { Compatibility, CompatibilityDetails, IncompatibilityReason, Native
 import type { Organization } from './types/api'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir, platform as osPlatform } from 'node:os'
 import path, { dirname, join, relative, resolve, sep } from 'node:path'
 import { cwd, env, stdin, stdout } from 'node:process'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { log as clackLog, confirm as confirmC, isCancel, select, spinner as spinnerC } from '@clack/prompts'
 import { canParse, format, lessThan, parse, parseRange, rangeIntersects } from '@std/semver'
-import AdmZip from 'adm-zip'
 import { isCI } from 'ci-info'
 // Native fetch is available in Node.js >= 18
 import prettyjson from 'prettyjson'
@@ -28,6 +27,7 @@ import { createTimedFetch, isApiInstrumentationEnabled } from './analytics/api-p
 import { readCapgoCliApiErrorPayload } from './api/capgo-http-error-payload'
 import { CapgoApiHttpError } from './api/http-error'
 import { invokeCapgoCliApiResultWithRetry } from './shared/retryable-capgo-api-error'
+import { zipFolderParallel } from './shared/parallel-zip'
 import { assertMinCliVersion } from './api/min-cli-version'
 import { sendCliEvent } from './app/debug'
 import { getActiveUploadReporter } from './bundle/reporter'
@@ -1865,36 +1865,13 @@ export async function zipFile(filePath: string): Promise<Buffer> {
   }
 }
 
-export function zipFileUnix(filePath: string) {
-  const zip = new AdmZip()
-  zip.addLocalFolder(filePath)
-  return zip.toBuffer()
+export async function zipFileUnix(filePath: string): Promise<Buffer> {
+  return zipFolderParallel(filePath)
 }
 
 export async function zipFileWindows(filePath: string): Promise<Buffer> {
   log.info('Zipping file windows mode')
-  const zip = new AdmZip()
-
-  const addToZip = (folderPath: string, zipPath: string) => {
-    const items = readdirSync(folderPath)
-
-    for (const item of items) {
-      const itemPath = join(folderPath, item)
-      const stats = statSync(itemPath)
-
-      if (stats.isFile()) {
-        const fileContent = readFileSync(itemPath)
-        zip.addFile(join(zipPath, item).split(sep).join('/'), fileContent)
-      }
-      else if (stats.isDirectory()) {
-        addToZip(itemPath, join(zipPath, item))
-      }
-    }
-  }
-
-  addToZip(filePath, '')
-
-  return zip.toBuffer()
+  return zipFolderParallel(filePath)
 }
 
 export function appAddHintMessage(appId: string): string {
