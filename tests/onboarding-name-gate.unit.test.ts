@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { allowsBlankOnboardingLastName, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff } from '../src/utils/onboardingProfile'
+import { allowsBlankOnboardingLastName, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff, showsInitialNameStep } from '../src/utils/onboardingProfile'
 
 const onboarding = {}
 
@@ -37,6 +37,9 @@ describe('required initial onboarding name', () => {
     expect(needsInitialOnboardingName(newSignup, false, { isPhone: true })).toBe(false)
     expect(needsInitialOnboardingName(newSignup, false, { isPhone: false })).toBe(true)
     expect(needsInitialOnboardingName(newSignup, false)).toBe(true)
+    expect(showsInitialNameStep(onboarding, { isPhone: true })).toBe(false)
+    expect(showsInitialNameStep({ profile_completed_at: '2026-12-14T12:00:00Z' }, { isPhone: true })).toBe(true)
+    expect(showsInitialNameStep(onboarding, { isPhone: false })).toBe(true)
   })
   it.each([{}, { version: 4 }, { abtests: { onboarding_v6: { branch: 'B', assigned_at: '2026-10-19' } } }])('requires names regardless of stored version or experiment data: %j', (stored) => {
     expect(needsInitialOnboardingName({ onboarding: stored })).toBe(true)

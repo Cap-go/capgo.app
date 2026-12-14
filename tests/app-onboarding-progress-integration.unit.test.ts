@@ -95,7 +95,7 @@ vi.mock('~/services/console', () => ({
       from: (table: string) => {
         const query = {
           update: (payload: Record<string, unknown>) => ({
-            eq: (columnOrUserId: string, expectedValue?: unknown) => table === 'apps'
+            eq: (columnOrUserId: string, _expectedValue?: unknown) => table === 'apps'
               ? Promise.resolve({ data: null, error: null })
               : ({
                   filter: (_column: string, _operator: string, expected: string) => ({
@@ -1363,6 +1363,93 @@ describe('app onboarding progress analytics integration', () => {
       clearOnboardingAppDraft(draftUserId)
       apiMock.mockImplementation(async () => ({ data: { assignments: writerMocks.abTestAssignments }, error: null }))
       vi.unstubAllGlobals()
+      writerMocks.main.user = previousUser
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.organization.currentOrganization = previousOrganization
+      writerMocks.abTestAssignments = previousAssignments
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+
+  it('omits About you from the stepper and hides Back to About you on phones that skipped /onboarding/name while keeping analytics step indices intact', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const previousOrganization = writerMocks.organization.currentOrganization
+    const previousAssignments = writerMocks.abTestAssignments
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+
+    writerMocks.route.query = {}
+    writerMocks.organization.currentOrganization = null
+    writerMocks.abTestAssignments = {}
+    writerMocks.router.replace.mockClear()
+    writerMocks.sendOnboardingEvent.mockClear()
+    writerMocks.replaceUserOnboardingIfUnchanged.mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
+      data: { ...writerMocks.main.user, onboarding },
+      error: null,
+    }))
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+    })
+
+    // Phone without completed profile skips /onboarding/name and omits the About you step + Back button.
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    writerMocks.main.user = {
+      id: 'user-phone-skip-name',
+      image_url: 'avatar.png',
+      first_name: '',
+      last_name: '',
+      onboarding: { version: 6 },
+    }
+    const phoneContainer = document.createElement('div')
+    const phoneApp = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    phoneApp.config.warnHandler = () => undefined
+    try {
+      phoneApp.mount(phoneContainer)
+      await vi.waitFor(() => expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_step_viewed', expect.objectContaining({ step: 'intent' })))
+      expect(writerMocks.router.replace).not.toHaveBeenCalledWith(expect.objectContaining({ path: '/onboarding/name' }))
+      const phoneSteps = [...phoneContainer.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')].map(el => el.textContent ?? '')
+      expect(phoneSteps.some(text => text.includes('unified-onboarding-step-about-you'))).toBe(false)
+      expect(phoneSteps[0]).toContain('unified-onboarding-step-intent')
+      expect(phoneContainer.querySelector('[data-test="app-onboarding-back-profile"]')).toBeNull()
+      // Analytics version 6 keeps canonical step indices (intent is index 1, after name).
+      expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_step_viewed', expect.objectContaining({
+        step: 'intent',
+        step_index: 1,
+        onboarding_version: 6,
+      }))
+    }
+    finally {
+      phoneApp.unmount()
+      phoneContainer.remove()
+      vi.unstubAllGlobals()
+    }
+
+    // Desktop with completed profile retains About you in the stepper and the Back to About you button.
+    writerMocks.sendOnboardingEvent.mockClear()
+    writerMocks.main.user = {
+      id: 'user-desktop-with-name',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: { version: 6, profile_completed_at: '2026-12-14T12:00:00Z' },
+    }
+    const desktopContainer = document.createElement('div')
+    const desktopApp = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    desktopApp.config.warnHandler = () => undefined
+    try {
+      desktopApp.mount(desktopContainer)
+      await vi.waitFor(() => expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_step_viewed', expect.objectContaining({ step: 'intent' })))
+      const desktopSteps = [...desktopContainer.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')].map(el => el.textContent ?? '')
+      expect(desktopSteps[0]).toContain('unified-onboarding-step-about-you')
+      expect(desktopContainer.querySelector('[data-test="app-onboarding-back-profile"]')).not.toBeNull()
+    }
+    finally {
+      desktopApp.unmount()
+      desktopContainer.remove()
       writerMocks.main.user = previousUser
       writerMocks.route.query = previousRouteQuery
       writerMocks.organization.currentOrganization = previousOrganization

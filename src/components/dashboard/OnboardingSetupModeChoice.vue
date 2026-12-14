@@ -31,7 +31,7 @@ import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
 import { aiGoalToIntent, aiIntentEventProperties, aiOnboardingPathFor, defaultAiOrganizationName, readAiOnboardingGoal, withAiSetupOrganization, withOnboardingFields, withOnboardingSetupMode, withoutAiAgentProgress } from '~/utils/onboardingSetupMode'
 
 type SetupScreen = 'choice' | 'ai' | 'invite'
@@ -106,8 +106,11 @@ const planStops = computed(() => onboardingPlanStops(main.plans))
 const selectedPlan = computed(() => planIndex.value === null ? null : planStops.value[planIndex.value] ?? null)
 const canCreate = computed(() => !!goal.value && !!selectedPlan.value && orgName.value.trim().length >= 3 && !isCreating.value)
 const steps = computed(() => [
-  // Existing users creating another organization already filled in their profile.
-  ...(props.newOrganization ? [] : [{ id: 'name', label: t('unified-onboarding-step-about-you') }]),
+  // Existing users creating another organization already filled in their profile,
+  // and phone signups skip the standalone About you screen.
+  ...(!props.newOrganization && showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() })
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []),
   { id: 'mode', label: t('ai-onboarding-step-mode') },
   { id: 'plan', label: t('ai-onboarding-step-plan') },
   isInvite.value

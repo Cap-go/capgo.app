@@ -46,6 +46,13 @@ export function hasCompletedInitialOnboardingProfile(onboarding: Json | undefine
   return typeof confirmedAt === 'string' && Number.isFinite(Date.parse(confirmedAt))
 }
 
+export function showsInitialNameStep(
+  onboarding: Json | undefined,
+  options?: { isPhone?: boolean },
+): boolean {
+  return !options?.isPhone || hasCompletedInitialOnboardingProfile(onboarding)
+}
+
 export function needsInitialOnboardingName(
   user: OnboardingProfileUser | null | undefined,
   hasOrganizations = false,

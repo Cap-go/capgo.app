@@ -95,7 +95,7 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
 import {
   captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
@@ -297,7 +297,7 @@ const skippedPublishAppQuestion = ref(false)
 const billingAccount = ref<'ee' | 'us' | undefined>()
 const selectedIntent = ref<OnboardingIntent | null>(null)
 const initialProfileOnboarding = computed(() => props.preOrg && !props.newOrganization && !props.setupAppId)
-const includesInitialNameStep = computed(() => !isCurrentBrowserPhone() || hasCompletedInitialOnboardingProfile(main.user?.onboarding))
+const includesInitialNameStep = computed(() => showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() }))
 const canReturnToProfile = computed(() => initialProfileOnboarding.value && includesInitialNameStep.value && canEditInitialOnboardingName(main.user, organizationStore.hasOrganizations))
 const intentStepLabel = computed(() => t('unified-onboarding-step-intent'))
 function onboardingAnalyticsVersion() {
@@ -770,10 +770,8 @@ function ensurePublishAppQuestionStepTracked(steps: OnboardingAnalyticsStep[] = 
 }
 
 function computeTrackedAnalyticsSteps(): OnboardingAnalyticsStep[] {
-  if (props.preOrg && !props.newOrganization) {
-    const steps = initialProfileOnboardingSteps(onboardingForABTests.value, false)
-    return includesInitialNameStep.value ? steps : steps.filter(step => step !== 'name')
-  }
+  if (props.preOrg && !props.newOrganization)
+    return initialProfileOnboardingSteps(onboardingForABTests.value, false)
 
   const steps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
     if (step.id === 'details')
