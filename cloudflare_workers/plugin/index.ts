@@ -1,5 +1,5 @@
 import { readServingPolicy } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
-import type { ExecutionContext, MessageBatch } from '@cloudflare/workers-types'
+import type { ExecutionContext, Message, MessageBatch } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { timingSafeEqual } from 'hono/utils/buffer'
 import type { SnippetEdgeStatsEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
@@ -17,7 +17,18 @@ import { cloudlog, cloudlogErr } from '../../supabase/functions/_backend/plugin_
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { pluginSkipsSupabaseStatsFallback } from '../../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
-import { consumeSnippetEdgeStatsMessage, handleSnippetEdgeStatsMessage, isSnippetEdgePackedReplayMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH, snippetEdgeQueueMaxAttempts } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import {
+  consumeSnippetEdgeStatsMessage,
+  getR2NotificationObjectKey,
+  handleSnippetEdgeStatsMessage,
+  isSnippetEdgeFileResumeMessage,
+  isSnippetEdgePackedReplayMessage,
+  relaySnippetEdgeStatsMessage,
+  SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY,
+  SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY,
+  SNIPPET_EDGE_STATS_CONSUME_PATH,
+  snippetEdgeQueueMaxAttempts,
+} from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { getEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
 
@@ -120,7 +131,7 @@ app.post(SNIPPET_EDGE_STATS_CONSUME_PATH, async (c) => {
   const provided = c.req.header('apisecret')
   if (!secret || !provided || !await timingSafeEqual(provided, secret))
     throw quickError(401, 'invalid_api_secret', 'Invalid API secret')
-  const payload: unknown = await c.req.raw.clone().json().catch(() => null)
+  const payload: unknown = await c.req.json().catch(() => null)
   const id = payload && typeof payload === 'object' ? (payload as { id?: unknown }).id : undefined
   if (typeof id !== 'string' || !id)
     throw quickError(400, 'invalid_body', 'Expected a relayed queue message')
@@ -200,21 +211,85 @@ async function reportExhaustedPackedQueueFailure(
   })
 }
 
+function queueMessageFileKey(body: unknown): string | null {
+  try {
+    if (isSnippetEdgeFileResumeMessage(body))
+      return body.snippetEdgeStatsFile
+    return getR2NotificationObjectKey(body)
+  }
+  catch {
+    return null
+  }
+}
+
+/**
+ * Groups batch messages into concurrent lanes while serializing messages that
+ * target the same R2 object key so duplicate R2 event notifications cannot race.
+ */
+function groupQueueMessageLanes(messages: readonly Message<unknown>[]): Message<unknown>[][] {
+  const lanes: Message<unknown>[][] = []
+  const lanesByFileKey = new Map<string, Message<unknown>[]>()
+  for (const message of messages) {
+    const fileKey = queueMessageFileKey(message.body)
+    if (fileKey) {
+      const existing = lanesByFileKey.get(fileKey)
+      if (existing) {
+        existing.push(message)
+        continue
+      }
+      const lane = [message]
+      lanesByFileKey.set(fileKey, lane)
+      lanes.push(lane)
+      continue
+    }
+    lanes.push([message])
+  }
+  return lanes
+}
+
+function createConcurrencyLimiter(limit: number) {
+  let active = 0
+  const waiting: Array<() => void> = []
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit)
+      await new Promise<void>(resolve => waiting.push(resolve))
+    else
+      active++
+    try {
+      return await task()
+    }
+    finally {
+      const next = waiting.shift()
+      if (next)
+        next()
+      else
+        active--
+    }
+  }
+}
+
 async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx: ExecutionContext) {
   const queueMaxAttempts = snippetEdgeQueueMaxAttempts(batch.queue)
-  for (const message of batch.messages) {
+  const lanes = groupQueueMessageLanes(batch.messages)
+  if (lanes.length === 0)
+    return
+  // Shared outbound relay cap ensures total concurrent PLACED_SELF fetches never
+  // exceed Cloudflare Workers' 6 simultaneous outbound connection limit.
+  const limitRelay = createConcurrencyLimiter(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY)
+
+  async function processMessage(message: Message<unknown>) {
     const messageAttempt = typeof message.attempts === 'number' && Number.isInteger(message.attempts) && message.attempts > 0
       ? message.attempts
       : 1
     try {
       // A packed replay message is unpacked here: each chunk is relayed on its own.
-      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF // NOSONAR: sequential delivery avoids duplicate R2 notification races and bounds worker fan-out
-        ? relaySnippetEdgeStatsMessage(env, id, body, {
+      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF
+        ? limitRelay(() => relaySnippetEdgeStatsMessage(env, id, body, {
             queueName: batch.queue,
             msgId: id,
             readCount: retry ? retry.attempt : messageAttempt,
             maxReads: retry?.maxAttempts ?? queueMaxAttempts,
-          })
+          }))
         : handleSnippetEdgeStatsMessage(env, id, body, request => app.fetch(request, env, ctx)))
       message.ack()
     }
@@ -225,6 +300,16 @@ async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx
       message.retry()
     }
   }
+
+  let next = 0
+  async function worker() {
+    while (next < lanes.length) {
+      const lane = lanes[next++]!
+      for (const message of lane)
+        await processMessage(message)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY, lanes.length) }, worker))
 }
 
 export default {
