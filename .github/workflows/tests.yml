@@ -1088,6 +1088,7 @@ jobs:
           fi
           nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/gha-backend.ready \
             SKIP_SUPABASE_DB_RESET=true \
+            PLAYWRIGHT_QUIESCE_SCHEDULER=true \
             PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
             ENV=local \
             STRIPE_SECRET_KEY=sk_test_emulator \
