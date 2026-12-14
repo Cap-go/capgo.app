@@ -479,6 +479,8 @@ async function loadCreatedOrganization(orgId: string): Promise<string> {
         throw new Error('Created organization load cancelled')
     }
     await organizationStore.fetchOrganizations({ loadImages: false })
+    if (unmounted)
+      throw new Error('Created organization load cancelled')
     if (selectableOrganizations.value.some(org => org.gid === orgId)) {
       organizationStore.setCurrentOrganization(orgId)
       pendingOrgId.value = null
@@ -519,7 +521,11 @@ async function ensureOrganizationForMobileVibe(): Promise<string | null> {
     // (for example after a lost POST response or in another tab). Reuse it before creating another;
     // if refresh or permission lookup fails, let the error surface so we never create a duplicate.
     await organizationStore.fetchOrganizations({ loadImages: false })
+    if (unmounted)
+      throw new Error('Organization recovery cancelled')
     const recoveredOrgId = await findEligibleOrganization()
+    if (unmounted)
+      throw new Error('Organization recovery cancelled')
     if (recoveredOrgId) {
       vibeOrgId.value = recoveredOrgId
       organizationStore.setCurrentOrganization(recoveredOrgId)

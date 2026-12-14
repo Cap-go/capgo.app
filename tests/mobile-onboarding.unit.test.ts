@@ -1122,4 +1122,47 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(container.querySelector('[data-test="onboarding-mobile-vibe-workspace"]')).not.toBeNull()
     expect(mocks.sendOnboardingEvent).toHaveBeenCalledWith('onboarding_mobile_path_selected', { path: 'vibe_coded' })
   })
+
+  it('aborts default-name 23505 recovery without creating a suffixed organization after unmount', async () => {
+    mocks.getCapgoApiErrorCode.mockResolvedValueOnce('23505')
+    let orgPostCount = 0
+    mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === 'organization' && opts?.method === 'POST') {
+        orgPostCount += 1
+        return { data: null, error: new Error('duplicate') }
+      }
+      return { data: { configured: false }, error: null }
+    })
+
+    let resolveRecoveryFetch!: () => void
+    mocks.fetchOrganizations
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => new Promise<void>((resolve) => {
+        resolveRecoveryFetch = resolve
+      }))
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+
+    expect(orgPostCount).toBe(1)
+    app?.unmount()
+    app = null
+    resolveRecoveryFetch()
+    await flush()
+    await flush()
+
+    expect(orgPostCount).toBe(1)
+    expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
 })
