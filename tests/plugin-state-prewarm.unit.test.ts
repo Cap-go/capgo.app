@@ -947,6 +947,35 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     expect(pluginStatePrewarmTargets(context()).map(region => region.url)).toEqual(['http://localhost:8788/ok'])
   })
 
+  it('holds at most one slot per stalled region across overlapping runs of one invocation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
+      let stalled = 0
+      let maxStalled = 0
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (new URL(url).origin === stalledOrigin) {
+          maxStalled = Math.max(maxStalled, ++stalled)
+          await new Promise(resolve => setTimeout(resolve, PREWARM_CALL_TIMEOUT_MS))
+          stalled--
+          throw new Error('timeout')
+        }
+        return Response.json({ placement: null, results: [] }, { headers: { 'cf-placement': 'remote-CMH' } })
+      }))
+      const drain = context()
+      const pending = Promise.all(['a', 'b', 'c'].map(id => prewarmPluginStateRegions(drain, [`com.example.${id}`])))
+      await vi.advanceTimersByTimeAsync(30_000)
+      const healthy = (await pending).flat().filter(result => result.region !== PLUGIN_REGIONS[0]!.name)
+      expect(maxStalled).toBe(1)
+      expect(healthy.every(result => result.status === 200)).toBe(true)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('posts batches of at most 10 app ids to each regional hostname, three connections at a time', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
     vi.stubEnv('API_SECRET', 'prewarm-secret')

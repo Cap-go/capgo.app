@@ -47,6 +47,22 @@ interface PrewarmSlots {
 const prewarmSlots = new WeakMap<object, PrewarmSlots>()
 const regionSendChainsByRequest = new WeakMap<object, Map<string, Promise<unknown>>>()
 
+interface PushInflightBudget {
+  bytes: number
+  releaseWaiters: (() => void)[]
+}
+
+const pushInflightByRequest = new WeakMap<object, PushInflightBudget>()
+
+function pushInflightBudget(c: Context): PushInflightBudget {
+  let budget = pushInflightByRequest.get(c.req.raw)
+  if (!budget) {
+    budget = { bytes: 0, releaseWaiters: [] }
+    pushInflightByRequest.set(c.req.raw, budget)
+  }
+  return budget
+}
+
 function releasePrewarmSlot(slots: PrewarmSlots) {
   for (let next = slots.waiting.shift(); next; next = slots.waiting.shift()) {
     if (next())
@@ -528,13 +544,12 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   const withManifestSlot = createManifestLimiter(1)
   const fallbackAppIds: string[] = []
   const pendingSends: Promise<RegionPrewarmResult[]>[] = []
-  let inflightBytes = 0
-  const releaseWaiters: (() => void)[] = []
+  const inflight = pushInflightBudget(c)
   let currentGroup: SerializedPushApp[] = []
   let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
 
   const waitForInflightRoom = async (batchBytes: number, deadlineMs: number): Promise<boolean> => {
-    while (inflightBytes > 0 && inflightBytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
+    while (inflight.bytes > 0 && inflight.bytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
       const remaining = deadlineMs - Date.now()
       if (remaining <= 0)
         return false
@@ -544,12 +559,12 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
           resolve()
         }
         const timer = setTimeout(() => {
-          const index = releaseWaiters.indexOf(wake)
+          const index = inflight.releaseWaiters.indexOf(wake)
           if (index >= 0)
-            releaseWaiters.splice(index, 1)
+            inflight.releaseWaiters.splice(index, 1)
           resolve()
         }, remaining)
-        releaseWaiters.push(wake)
+        inflight.releaseWaiters.push(wake)
       })
     }
     return true
@@ -561,11 +576,11 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
       : batch.body.byteLength
     const waitDeadline = Math.min(assemblyEndsAt, lastStart)
     const hasRoom = await waitForInflightRoom(batchBytes, waitDeadline)
-    if (!hasRoom && inflightBytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
+    if (!hasRoom && inflight.bytes + batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
       fallbackAppIds.push(...batch.appIds)
       return
     }
-    inflightBytes += batchBytes
+    inflight.bytes += batchBytes
     const sendPromise = delayPending
       ? (async () => {
           await awaitDelayOnce()
@@ -573,8 +588,8 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
         })()
       : sendToTargets(batch)
     pendingSends.push(sendPromise.finally(() => {
-      inflightBytes = Math.max(0, inflightBytes - batchBytes)
-      for (const wake of releaseWaiters.splice(0))
+      inflight.bytes = Math.max(0, inflight.bytes - batchBytes)
+      for (const wake of inflight.releaseWaiters.splice(0))
         wake()
     }))
   }
