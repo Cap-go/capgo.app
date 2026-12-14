@@ -1,8 +1,9 @@
 import type { Context } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { execute, getPgClient, closeClient, trackPosthogEvent } = vi.hoisted(() => ({
+const { execute, query, getPgClient, closeClient, trackPosthogEvent } = vi.hoisted(() => ({
   execute: vi.fn(),
+  query: vi.fn(),
   getPgClient: vi.fn(),
   closeClient: vi.fn(),
   trackPosthogEvent: vi.fn(),
@@ -127,29 +128,35 @@ describe('markAiOnboardingAgentConnected', () => {
 describe('markHostedMcpConnected', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    getPgClient.mockResolvedValue({})
-    execute.mockResolvedValue({ rows: [] })
+    getPgClient.mockResolvedValue({ query })
+    query.mockResolvedValue({ rows: [] })
     trackPosthogEvent.mockResolvedValue(true)
   })
 
-  it('marks hosted MCP connected for mobile vibe_coded and AI setup users scoped by rbac_id and tracks once', async () => {
-    execute.mockResolvedValueOnce({ rows: [{ agent_first: true, mcp_first: true, intent: null, org_id: 'org-mobile-1' }] })
+  it('marks hosted MCP connected for mobile vibe_coded and AI setup users separately scoped by rbac_id', async () => {
+    query.mockResolvedValueOnce({
+      rows: [{
+        ai_agent_first: false,
+        ai_mcp_first: false,
+        mobile_mcp_first: true,
+        intent: null,
+        ai_org_id: 'org-desktop-2',
+        mobile_org_id: 'org-mobile-1',
+      }],
+    })
     await markHostedMcpConnected(context(undefined), '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-0000000000bb')
-    const query = JSON.stringify(execute.mock.calls[0]![0])
-    expect(query).toContain('mobile_path')
-    expect(query).toContain('vibe_coded')
-    expect(query).toContain('mobile_path_completed_at')
-    expect(query).toContain('nullif(onboarding ->> \'mobile_path_completed_at\'')
-    expect(query).not.toContain('onboarding -> \'mobile_path_completed_at\' IS NULL')
-    expect(query).toContain('mobile_path_org_id')
-    expect(query).toContain('role_bindings')
-    expect(query).toContain('00000000-0000-4000-8000-0000000000bb')
+    const [sqlText, params] = query.mock.calls[0]!
+    expect(sqlText).toContain('mobile_mcp_connected_at')
+    expect(sqlText).toContain('mobile_mcp_connected_org_id')
+    expect(sqlText).toContain('nullif(onboarding ->> \'mobile_path_completed_at\'')
+    expect(sqlText).not.toContain('onboarding -> \'mobile_path_completed_at\' IS NULL')
+    expect(sqlText).toContain('role_bindings')
+    expect(params).toEqual(['00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-0000000000bb'])
     expect(closeClient).toHaveBeenCalledTimes(1)
     expect(trackPosthogEvent.mock.calls.map(([, payload]) => payload.event)).toEqual([
-      'onboarding_ai_agent_connected',
       'onboarding_ai_mcp_connected',
     ])
-    expect(trackPosthogEvent.mock.calls[1]![1]).toMatchObject({
+    expect(trackPosthogEvent.mock.calls[0]![1]).toMatchObject({
       channel: 'onboarding',
       user_id: '00000000-0000-4000-8000-000000000002',
       groups: { organization: 'org-mobile-1' },

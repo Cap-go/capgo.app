@@ -10,6 +10,7 @@ import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import CodeSyncSettings from '~/components/dashboard/CodeSyncSettings.vue'
 import McpConnectCard from '~/components/McpConnectCard.vue'
 import Spinner from '~/components/Spinner.vue'
+import { useClipboardCopy } from '~/composables/useClipboardCopy'
 import IconAppWindow from '~/icons/app-window.svg?component'
 import IconArrowLeft from '~/icons/arrow-left.svg?component'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
@@ -38,6 +39,8 @@ import {
   buildDesktopMagicLinkRedirectUrl,
   buildMobileVibePrompt,
   deriveAppFromGithubOrName,
+  deriveAppIdFromPlainName,
+  isMobileMcpConnectedForOrg,
   readMobileOnboardingState,
   sanitizeWebsitePreviewName,
   withMobileOnboardingState,
@@ -46,7 +49,7 @@ import { createOnboardingAppWithFallbackIds } from '~/utils/onboardingAppCreateH
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
-import { defaultAiOrganizationName, readAiAgentProgress } from '~/utils/onboardingSetupMode'
+import { defaultAiOrganizationName } from '~/utils/onboardingSetupMode'
 
 type MobileScreen = 'choice' | 'desktop_handoff' | 'vibe_coded'
 type VibeStep = 'workspace' | 'github' | 'mcp'
@@ -99,7 +102,9 @@ const codeSyncStatus = ref<CodeSyncStatus | null>(null)
 const hasVisitedMcp = ref(false)
 const websitePreview = ref<{ url: string, name: string } | null>(null)
 const isPreviewingWebsite = ref(false)
-const promptCopied = ref(false)
+const desktopEmailSent = ref(false)
+const { copy: copyDesktopUrlToClipboard } = useClipboardCopy(0)
+const { copied: promptCopied, copy: copyPromptToClipboard } = useClipboardCopy()
 const mcpConnected = ref(false)
 const firstReleaseDetected = ref(false)
 const activationPollingActive = ref(false)
@@ -108,9 +113,8 @@ let orgCheckGeneration = 0
 let codeSyncLoadGeneration = 0
 let websitePreviewGeneration = 0
 let websitePreviewTimer: ReturnType<typeof setTimeout> | undefined
-let promptCopiedTimer: ReturnType<typeof setTimeout> | undefined
 let activationPollTimer: ReturnType<typeof setTimeout> | undefined
-let activationPollStartedAt = 0
+let activationPollDeadlineAt = 0
 let activationPollAttempt = 0
 let isPollingActivation = false
 const pendingAppSnapshot = ref<AppCreateSnapshot | null>(null)
@@ -247,6 +251,8 @@ async function clearUnavailableSelection(appId: string, orgId: string) {
       repository: null,
       websiteUrl: null,
       githubSkipped: false,
+      mcpConnectedAt: null,
+      mcpConnectedOrgId: null,
       ...(selection.path === 'this_phone' ? {} : { completedAt: null }),
     })
   })
@@ -257,6 +263,8 @@ async function clearUnavailableSelection(appId: string, orgId: string) {
   vibeRepository.value = savedState.repository ?? ''
   vibeWebsiteUrl.value = savedState.websiteUrl ?? ''
   repoOrAppInput.value = savedState.repository ?? savedState.websiteUrl ?? savedState.appName ?? ''
+  mcpConnected.value = false
+  firstReleaseDetected.value = false
 }
 
 async function refreshOrganizations() {
@@ -295,48 +303,73 @@ function isActivationPollingActive(): boolean {
   return !unmounted && screen.value === 'vibe_coded' && vibeStep.value === 'mcp' && Boolean(vibeAppId.value)
 }
 
+function isActivationPollExpired(): boolean {
+  return activationPollDeadlineAt <= 0 || Date.now() >= activationPollDeadlineAt
+}
+
 function scheduleNextActivationPoll() {
   stopActivationPolling()
   if (!isActivationPollingActive() || (mcpConnected.value && firstReleaseDetected.value))
     return
-  if (Date.now() - activationPollStartedAt >= MAX_ACTIVATION_POLL_MS)
+  const remaining = activationPollDeadlineAt - Date.now()
+  if (remaining <= 0)
     return
   activationPollingActive.value = true
-  const delay = nextActivationPollDelayMs(activationPollAttempt)
+  const delay = Math.min(nextActivationPollDelayMs(activationPollAttempt), remaining)
   activationPollTimer = setTimeout(() => {
     activationPollTimer = undefined
     void pollMobileActivationStatus()
   }, delay)
 }
 
-async function checkPublishedBundle(appId: string): Promise<boolean> {
+function buildLiveVersionQuery(appId: string) {
   const baseQuery = capgo.from('app_versions')
-    .select('id, manifest_count, external_url')
+    .select('id')
     .eq('app_id', appId) as any
   if (typeof baseQuery?.neq !== 'function' || typeof baseQuery?.limit !== 'function')
-    return false
-  const filtered = baseQuery
+    return null
+  return baseQuery
     .eq('deleted', false)
     .neq('storage_provider', 'revert_to_builtin')
     .neq('name', 'builtin')
     .neq('name', 'unknown')
-  const ordered = typeof filtered.order === 'function'
-    ? filtered.order('created_at', { ascending: false })
-    : filtered
-  const res = await ordered.limit(20)
-  if (unmounted || res?.error || !Array.isArray(res?.data) || res.data.length === 0)
+}
+
+async function checkPublishedBundle(appId: string): Promise<boolean> {
+  // Match hasPublishedBundle in onboarding_progress.ts: apply artifact filters BEFORE limiting
+  // so 20+ incomplete version rows cannot hide an earlier published bundle.
+  const manifestQuery = buildLiveVersionQuery(appId)
+  if (!manifestQuery || typeof manifestQuery.gt !== 'function')
     return false
-  const rows = res.data as Array<{ id?: number, manifest_count?: number | null, external_url?: string | null }>
-  if (rows.some(row => Number(row.manifest_count) > 0 || (typeof row.external_url === 'string' && row.external_url.trim().length > 0)))
+  const manifestRes = await manifestQuery.gt('manifest_count', 0).limit(1)
+  if (unmounted)
+    return false
+  if (!manifestRes?.error && Array.isArray(manifestRes?.data) && manifestRes.data.length > 0)
     return true
-  const ids = rows.map(row => row.id).filter((id): id is number => typeof id === 'number')
-  if (ids.length === 0)
-    return false
+
+  const externalQuery = buildLiveVersionQuery(appId)
+  if (externalQuery && typeof externalQuery.gt === 'function') {
+    const externalRes = await externalQuery.gt('external_url', '').limit(1)
+    if (unmounted)
+      return false
+    if (!externalRes?.error && Array.isArray(externalRes?.data) && externalRes.data.length > 0)
+      return true
+  }
+
   const metaQuery = capgo.from('app_versions_meta').select('id') as any
-  if (typeof metaQuery?.in !== 'function')
+  if (typeof metaQuery?.eq !== 'function' || typeof metaQuery?.gt !== 'function')
     return false
-  const metaRes = await metaQuery.in('id', ids).gt('size', 0).limit(1)
-  return !unmounted && !metaRes?.error && Array.isArray(metaRes?.data) && metaRes.data.length > 0
+  const metaRes = await metaQuery.eq('app_id', appId).gt('size', 0).limit(20)
+  if (unmounted || metaRes?.error || !Array.isArray(metaRes?.data) || metaRes.data.length === 0)
+    return false
+  const metaIds = (metaRes.data as Array<{ id?: number }>).map(row => row.id).filter((id): id is number => typeof id === 'number')
+  if (metaIds.length === 0)
+    return false
+  const verifiedQuery = buildLiveVersionQuery(appId)
+  if (!verifiedQuery || typeof verifiedQuery.in !== 'function')
+    return false
+  const verifiedRes = await verifiedQuery.in('id', metaIds).limit(1)
+  return !unmounted && !verifiedRes?.error && Array.isArray(verifiedRes?.data) && verifiedRes.data.length > 0
 }
 
 async function checkSucceededBuild(appId: string): Promise<boolean> {
@@ -349,9 +382,14 @@ async function checkSucceededBuild(appId: string): Promise<boolean> {
 
 async function pollMobileActivationStatus() {
   const appId = vibeAppId.value
+  const orgId = vibeOrgId.value
   const userId = main.user?.id
   if (unmounted || isPollingActivation || !appId || !userId)
     return
+  if (isActivationPollExpired()) {
+    stopActivationPolling()
+    return
+  }
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     scheduleNextActivationPoll()
     return
@@ -367,10 +405,9 @@ async function pollMobileActivationStatus() {
     if (!mcpConnected.value) {
       queries.push(
         Promise.resolve(capgo.from('users').select('onboarding').eq('id', userId).maybeSingle()).then((res: any) => {
-          if (unmounted || main.user?.id !== userId || res?.error || !res?.data)
+          if (unmounted || main.user?.id !== userId || vibeOrgId.value !== orgId || res?.error || !res?.data)
             return
-          const progress = readAiAgentProgress(res.data.onboarding)
-          if (progress.mcpConnected || progress.agentConnected)
+          if (isMobileMcpConnectedForOrg(res.data.onboarding, orgId))
             mcpConnected.value = true
         }),
       )
@@ -391,14 +428,17 @@ async function pollMobileActivationStatus() {
     }
     await Promise.allSettled(queries)
     activationPollAttempt++
-    if (mcpConnected.value && firstReleaseDetected.value)
+    if ((mcpConnected.value && firstReleaseDetected.value) || isActivationPollExpired())
       stopActivationPolling()
     else
       scheduleNextActivationPoll()
   }
   catch {
     activationPollAttempt++
-    scheduleNextActivationPoll()
+    if (isActivationPollExpired())
+      stopActivationPolling()
+    else
+      scheduleNextActivationPoll()
   }
   finally {
     isPollingActivation = false
@@ -407,14 +447,20 @@ async function pollMobileActivationStatus() {
 
 function startActivationPolling() {
   stopActivationPolling()
-  activationPollStartedAt = Date.now()
+  activationPollDeadlineAt = Date.now() + MAX_ACTIVATION_POLL_MS
   activationPollAttempt = 0
   void pollMobileActivationStatus()
 }
 
 function handleVisibilityChange() {
-  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && isActivationPollingActive())
-    startActivationPolling()
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && isActivationPollingActive()) {
+    if (isActivationPollExpired()) {
+      stopActivationPolling()
+      return
+    }
+    stopActivationPolling()
+    void pollMobileActivationStatus()
+  }
 }
 
 onMounted(() => {
@@ -431,10 +477,6 @@ onBeforeUnmount(() => {
   if (websitePreviewTimer) {
     clearTimeout(websitePreviewTimer)
     websitePreviewTimer = undefined
-  }
-  if (promptCopiedTimer) {
-    clearTimeout(promptCopiedTimer)
-    promptCopiedTimer = undefined
   }
   stopActivationPolling()
   if (typeof document !== 'undefined')
@@ -493,13 +535,10 @@ const derivedApp = computed(() => {
   if (!base)
     return null
   if (base.websiteUrl && websitePreview.value?.url === base.websiteUrl && websitePreview.value.name) {
-    const fromDetected = deriveAppFromGithubOrName(websitePreview.value.name, currentOrgName.value || 'capgo')
-    if (fromDetected) {
-      return {
-        ...base,
-        appName: websitePreview.value.name,
-        appId: fromDetected.appId,
-      }
+    return {
+      ...base,
+      appName: websitePreview.value.name,
+      appId: deriveAppIdFromPlainName(websitePreview.value.name, currentOrgName.value || 'capgo'),
     }
   }
   return base
@@ -547,13 +586,12 @@ watch(
 )
 
 watch(
-  [screen, vibeStep, vibeAppId],
-  ([nextScreen, nextStep, nextAppId]) => {
+  [screen, vibeStep, vibeAppId, vibeOrgId],
+  ([nextScreen, nextStep, nextAppId, nextOrgId]) => {
     stopActivationPolling()
     if (nextScreen === 'vibe_coded' && nextStep === 'mcp' && nextAppId) {
-      const initialProgress = readAiAgentProgress(main.user?.onboarding)
-      if (initialProgress.mcpConnected || initialProgress.agentConnected)
-        mcpConnected.value = true
+      mcpConnected.value = isMobileMcpConnectedForOrg(main.user?.onboarding, nextOrgId)
+      firstReleaseDetected.value = false
       startActivationPolling()
     }
   },
@@ -636,15 +674,17 @@ async function rememberMobileOnboarding(update: (current: Json) => Json): Promis
 // and redirects straight into /onboarding/app on desktop without leaking tokens into query params.
 async function sendDesktopLink() {
   if (isSending.value || !email.value)
-    return
+    return false
   isSending.value = true
   try {
     const { error } = await requestConsoleCaptchaFallbackEmail(email.value, 'magic_link', desktopMagicLinkRedirectUrl.value)
     sendOnboardingEvent('onboarding_desktop_handoff_email_requested', { status: error ? 'failed' : 'sent' })
     if (error) {
+      desktopEmailSent.value = false
       toast.error(t('onboarding-mobile-email-failed'))
       return false
     }
+    desktopEmailSent.value = true
     return true
   }
   finally {
@@ -653,14 +693,12 @@ async function sendDesktopLink() {
 }
 
 async function copyDesktopLink() {
-  try {
-    await navigator.clipboard.writeText(desktopHandoffUrl.value)
-    toast.success(t('onboarding-mobile-desktop-link-copied'))
-    sendOnboardingEvent('onboarding_desktop_handoff_shared', { method: 'clipboard', outcome: 'copied' })
-  }
-  catch {
+  if (!await copyDesktopUrlToClipboard(desktopHandoffUrl.value)) {
     toast.error(t('copy-fail'))
+    return
   }
+  toast.success(t('onboarding-mobile-desktop-link-copied'))
+  sendOnboardingEvent('onboarding_desktop_handoff_shared', { method: 'clipboard', outcome: 'copied' })
 }
 
 async function shareDesktopLink() {
@@ -703,8 +741,7 @@ async function choose(path: 'desktop_handoff' | 'vibe_coded' | 'this_phone') {
     return
   }
   if (path === 'desktop_handoff') {
-    if (!await sendDesktopLink())
-      return
+    await sendDesktopLink()
     void rememberMobileOnboarding(current => withMobileOnboardingState(current, { path: 'desktop_handoff' }))
     screen.value = 'desktop_handoff'
     return
@@ -1055,25 +1092,16 @@ function trackAiLaunch(provider: 'chatgpt' | 'claude') {
 }
 
 async function copyPrompt() {
-  try {
-    await navigator.clipboard.writeText(vibePrompt.value)
-    promptCopied.value = true
-    if (promptCopiedTimer)
-      clearTimeout(promptCopiedTimer)
-    promptCopiedTimer = setTimeout(() => {
-      promptCopied.value = false
-      promptCopiedTimer = undefined
-    }, 2500)
-    toast.success(t('onboarding-mobile-vibe-prompt-copied'))
-    sendOnboardingEvent('onboarding_mobile_vibe_prompt_copied', {
-      org_id: vibeOrgId.value ?? '',
-      app_id: vibeAppId.value ?? '',
-      github_connected: Boolean(codeSyncStatus.value?.configured),
-    })
-  }
-  catch {
+  if (!await copyPromptToClipboard(vibePrompt.value)) {
     toast.error(t('copy-fail'))
+    return
   }
+  toast.success(t('onboarding-mobile-vibe-prompt-copied'))
+  sendOnboardingEvent('onboarding_mobile_vibe_prompt_copied', {
+    org_id: vibeOrgId.value ?? '',
+    app_id: vibeAppId.value ?? '',
+    github_connected: Boolean(codeSyncStatus.value?.configured),
+  })
 }
 
 async function openCreatedApp() {
@@ -1143,13 +1171,16 @@ async function openCreatedApp() {
               <IconMailCheck class="h-6 w-6" aria-hidden="true" />
             </span>
             <h2 class="mt-4 text-2xl font-semibold text-slate-950 dark:text-white">
-              {{ t('onboarding-mobile-desktop-sent-title') }}
+              {{ desktopEmailSent ? t('onboarding-mobile-desktop-sent-title') : t('onboarding-mobile-desktop-label') }}
             </h2>
-            <p class="mt-2 break-words text-sm leading-6 text-slate-600 dark:text-slate-300">
+            <p v-if="desktopEmailSent" class="mt-2 break-words text-sm leading-6 text-slate-600 dark:text-slate-300">
               {{ t('onboarding-mobile-desktop-sent-desc', { email }) }}
             </p>
-            <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
+            <p v-if="desktopEmailSent" class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
               {{ t('onboarding-mobile-desktop-sent-hint') }}
+            </p>
+            <p v-else class="mt-2 text-sm leading-6 text-amber-700 dark:text-amber-300" data-test="onboarding-mobile-desktop-email-failed">
+              {{ t('onboarding-mobile-email-failed') }}
             </p>
           </div>
           <div class="flex flex-col gap-3">
@@ -1180,7 +1211,7 @@ async function openCreatedApp() {
             <div class="flex flex-col gap-2 border-t border-slate-200 pt-3 dark:border-white/15">
               <button type="button" class="d-btn min-h-11 w-full" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-resend" @click="sendDesktopLink().then(sent => sent && toast.success(t('onboarding-mobile-email-resent')))">
                 <Spinner v-if="isSending" inline class="h-4 w-4" aria-hidden="true" />
-                {{ t('onboarding-mobile-resend') }}
+                {{ desktopEmailSent ? t('onboarding-mobile-resend') : t('retry') }}
               </button>
               <button type="button" class="d-btn min-h-11 w-full" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-switch-vibe" @click="choose('vibe_coded')">
                 <IconSparkles class="h-4 w-4 text-primary-500" aria-hidden="true" />

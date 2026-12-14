@@ -86,17 +86,16 @@ describe('markAiOnboardingAgentConnected first-write detection', () => {
       trackPosthogEvent.mockClear()
       await markHostedMcpConnected(c, activeUserId, null)
       const activeOnboarding = (await client.query('SELECT onboarding FROM public.users WHERE id = $1', [activeUserId])).rows[0].onboarding
-      expect(activeOnboarding.ai_mcp_connected_at).toEqual(expect.any(String))
-      expect(activeOnboarding.ai_agent_connected_at).toEqual(expect.any(String))
+      expect(activeOnboarding.mobile_mcp_connected_at).toEqual(expect.any(String))
+      expect(activeOnboarding.ai_mcp_connected_at).toBeUndefined()
       expect(trackPosthogEvent.mock.calls.map(([, payload]) => payload.event)).toEqual([
-        'onboarding_ai_agent_connected',
         'onboarding_ai_mcp_connected',
       ])
 
       trackPosthogEvent.mockClear()
       await markHostedMcpConnected(c, completedUserId, null)
       const completedOnboarding = (await client.query('SELECT onboarding FROM public.users WHERE id = $1', [completedUserId])).rows[0].onboarding
-      expect(completedOnboarding.ai_mcp_connected_at).toBeUndefined()
+      expect(completedOnboarding.mobile_mcp_connected_at).toBeUndefined()
       expect(trackPosthogEvent).not.toHaveBeenCalled()
     }
     finally {

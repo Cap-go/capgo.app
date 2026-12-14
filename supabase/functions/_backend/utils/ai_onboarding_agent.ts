@@ -52,9 +52,19 @@ async function emitOnboardingConnectionEvents(
   }))
 }
 
+interface HostedMcpConnectionRow {
+  ai_agent_first: boolean
+  ai_mcp_first: boolean
+  mobile_mcp_first: boolean
+  intent: string | null
+  ai_org_id: string | null
+  mobile_org_id: string | null
+}
+
 /**
  * Records hosted MCP connector activity (OAuth token exchange or first tool call) so both
- * desktop AI setup and mobile onboarding can show live MCP connection status.
+ * desktop AI setup and mobile onboarding can show live MCP connection status without
+ * cross-contaminating separate organization setups.
  */
 export async function markHostedMcpConnected(
   c: Context<MiddlewareKeyVariables>,
@@ -65,85 +75,90 @@ export async function markHostedMcpConnected(
     return
   const keyRbacId = rbacId ?? null
   let pool: Awaited<ReturnType<typeof getPgClient>> | undefined
-  let row: OnboardingConnectionRow | undefined
+  let row: HostedMcpConnectionRow | undefined
   try {
     pool = await getPgClient(c)
-    const result = await getDrizzleClient(pool, { logger: false }).execute<OnboardingConnectionRow>(sql`
-      UPDATE public.users
-      SET onboarding = onboarding
-        || jsonb_build_object('ai_agent_connected_at', coalesce(onboarding -> 'ai_agent_connected_at', to_jsonb(now())))
-        || jsonb_build_object('ai_mcp_connected_at', coalesce(onboarding -> 'ai_mcp_connected_at', to_jsonb(now())))
-      WHERE id = ${userId}::uuid
-        AND (
+    if (typeof pool?.query !== 'function')
+      return
+    const result = await pool.query<HostedMcpConnectionRow>(
+      `WITH target AS (
+        SELECT
+          id,
+          onboarding ->> 'intent' AS intent,
+          (
+            onboarding ->> 'setup_mode' = 'ai'
+            AND (
+              nullif(onboarding ->> 'ai_setup_org_id', '') IS NULL
+              OR (
+                $2::uuid IS NOT NULL
+                AND EXISTS (
+                  SELECT 1
+                  FROM public.role_bindings AS bindings
+                  WHERE bindings.principal_type = public.rbac_principal_apikey()
+                    AND bindings.principal_id = $2::uuid
+                    AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'
+                )
+              )
+            )
+            AND (
+              onboarding -> 'ai_agent_connected_at' IS NULL
+              OR onboarding -> 'ai_mcp_connected_at' IS NULL
+            )
+          ) AS match_ai,
           (
             onboarding ->> 'mobile_path' = 'vibe_coded'
             AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL
             AND (
               nullif(onboarding ->> 'mobile_path_org_id', '') IS NULL
               OR (
-                ${keyRbacId}::uuid IS NOT NULL
+                $2::uuid IS NOT NULL
                 AND EXISTS (
                   SELECT 1
                   FROM public.role_bindings AS bindings
                   WHERE bindings.principal_type = public.rbac_principal_apikey()
-                    AND bindings.principal_id = ${keyRbacId}::uuid
+                    AND bindings.principal_id = $2::uuid
                     AND bindings.org_id::text = onboarding ->> 'mobile_path_org_id'
                 )
               )
             )
-          )
-          OR (
-            onboarding ->> 'setup_mode' = 'ai'
             AND (
-              nullif(onboarding ->> 'ai_setup_org_id', '') IS NULL
-              OR (
-                ${keyRbacId}::uuid IS NOT NULL
-                AND EXISTS (
-                  SELECT 1
-                  FROM public.role_bindings AS bindings
-                  WHERE bindings.principal_type = public.rbac_principal_apikey()
-                    AND bindings.principal_id = ${keyRbacId}::uuid
-                    AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'
-                )
-              )
+              nullif(onboarding ->> 'mobile_mcp_connected_at', '') IS NULL
+              OR nullif(onboarding ->> 'mobile_mcp_connected_org_id', '') IS DISTINCT FROM nullif(onboarding ->> 'mobile_path_org_id', '')
             )
+          ) AS match_mobile,
+          nullif(onboarding ->> 'ai_setup_org_id', '') AS ai_org_id,
+          nullif(onboarding ->> 'mobile_path_org_id', '') AS mobile_org_id
+        FROM public.users
+        WHERE id = $1::uuid
+      )
+      UPDATE public.users AS u
+      SET onboarding = u.onboarding
+        || CASE WHEN target.match_ai
+          THEN jsonb_build_object(
+            'ai_agent_connected_at', coalesce(u.onboarding -> 'ai_agent_connected_at', to_jsonb(now())),
+            'ai_mcp_connected_at', coalesce(u.onboarding -> 'ai_mcp_connected_at', to_jsonb(now()))
           )
-        )
-        AND (
-          onboarding -> 'ai_agent_connected_at' IS NULL
-          OR onboarding -> 'ai_mcp_connected_at' IS NULL
-        )
+          ELSE '{}'::jsonb
+        END
+        || CASE WHEN target.match_mobile
+          THEN jsonb_build_object(
+            'mobile_mcp_connected_at', to_jsonb(now()),
+            'mobile_mcp_connected_org_id', to_jsonb(target.mobile_org_id)
+          )
+          ELSE '{}'::jsonb
+        END
+      FROM target
+      WHERE u.id = target.id
+        AND (target.match_ai OR target.match_mobile)
       RETURNING
-        coalesce(onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false) AS agent_first,
-        coalesce(onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false) AS mcp_first,
-        onboarding ->> 'intent' AS intent,
-        CASE
-          WHEN onboarding ->> 'setup_mode' = 'ai'
-            AND nullif(onboarding ->> 'ai_setup_org_id', '') IS NOT NULL
-            AND ${keyRbacId}::uuid IS NOT NULL
-            AND EXISTS (
-              SELECT 1
-              FROM public.role_bindings AS bindings
-              WHERE bindings.principal_type = public.rbac_principal_apikey()
-                AND bindings.principal_id = ${keyRbacId}::uuid
-                AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'
-            )
-            THEN onboarding ->> 'ai_setup_org_id'
-          WHEN onboarding ->> 'mobile_path' = 'vibe_coded'
-            AND nullif(onboarding ->> 'mobile_path_completed_at', '') IS NULL
-            AND nullif(onboarding ->> 'mobile_path_org_id', '') IS NOT NULL
-            AND ${keyRbacId}::uuid IS NOT NULL
-            AND EXISTS (
-              SELECT 1
-              FROM public.role_bindings AS bindings
-              WHERE bindings.principal_type = public.rbac_principal_apikey()
-                AND bindings.principal_id = ${keyRbacId}::uuid
-                AND bindings.org_id::text = onboarding ->> 'mobile_path_org_id'
-            )
-            THEN onboarding ->> 'mobile_path_org_id'
-          ELSE NULL
-        END AS org_id
-    `)
+        (target.match_ai AND coalesce(u.onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false)) AS ai_agent_first,
+        (target.match_ai AND coalesce(u.onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false)) AS ai_mcp_first,
+        target.match_mobile AS mobile_mcp_first,
+        target.intent AS intent,
+        target.ai_org_id AS ai_org_id,
+        target.mobile_org_id AS mobile_org_id`,
+      [userId, keyRbacId],
+    )
     row = result.rows[0]
   }
   catch (error) {
@@ -153,7 +168,27 @@ export async function markHostedMcpConnected(
     if (pool)
       await closeClient(c, pool)
   }
-  await emitOnboardingConnectionEvents(c, userId, 'hosted_mcp', row)
+  if (!row)
+    return
+  const tasks: Array<Promise<unknown>> = []
+  if (row.ai_agent_first || row.ai_mcp_first) {
+    tasks.push(emitOnboardingConnectionEvents(c, userId, 'hosted_mcp', {
+      agent_first: row.ai_agent_first,
+      mcp_first: row.ai_mcp_first,
+      intent: row.intent,
+      org_id: row.ai_org_id,
+    }))
+  }
+  if (row.mobile_mcp_first && (!row.ai_mcp_first || row.mobile_org_id !== row.ai_org_id)) {
+    tasks.push(emitOnboardingConnectionEvents(c, userId, 'hosted_mcp', {
+      agent_first: false,
+      mcp_first: true,
+      intent: row.intent,
+      org_id: row.mobile_org_id,
+    }))
+  }
+  if (tasks.length)
+    await Promise.all(tasks)
 }
 
 export async function markAiOnboardingAgentConnected(

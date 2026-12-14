@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import { useClipboardCopy } from '~/composables/useClipboardCopy'
 import IconCheck from '~/icons/check.svg?component'
 import IconClipboard from '~/icons/clipboard.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
@@ -24,32 +24,14 @@ const mcpApiBase = typeof window !== 'undefined' && isChinaCapgoConsoleHostname(
 const hostedMcpUrl = `${mcpApiBase.replace(/\/$/, '')}/mcp`
 const { t } = useI18n()
 const organizationStore = useOrganizationStore()
-const copied = ref(false)
-let copiedTimer: ReturnType<typeof setTimeout> | undefined
-
-onBeforeUnmount(() => {
-  if (copiedTimer) {
-    clearTimeout(copiedTimer)
-    copiedTimer = undefined
-  }
-})
+const { copied, copy } = useClipboardCopy()
 
 async function copyHostedUrl() {
-  try {
-    await navigator.clipboard.writeText(hostedMcpUrl)
-    copied.value = true
-    if (copiedTimer)
-      clearTimeout(copiedTimer)
-    copiedTimer = setTimeout(() => {
-      copied.value = false
-      copiedTimer = undefined
-    }, 2500)
-    toast.success(t('mcp-connect-url-copied'))
-  }
-  catch {
+  if (!await copy(hostedMcpUrl)) {
     toast.error(t('copy-fail'))
     return
   }
+  toast.success(t('mcp-connect-url-copied'))
   sendEvent({
     channel: 'console-mcp',
     event: 'MCP Connect URL Copied',

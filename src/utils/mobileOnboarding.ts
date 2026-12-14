@@ -16,6 +16,8 @@ export interface MobileOnboardingState {
   websiteUrl: string | null
   githubSkipped: boolean
   completedAt: string | null
+  mcpConnectedAt: string | null
+  mcpConnectedOrgId: string | null
 }
 
 export interface ParsedGithubRepository {
@@ -291,32 +293,8 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
     return null
 
   const hasProtocol = /^https?:\/\//i.test(trimmed)
-  if (!hasProtocol) {
-    if (trimmed.includes('@'))
-      return null
-    const hostPart = trimmed.split(/[/?#]/, 1)[0]!.toLowerCase()
-    if (!hostPart || !hostPart.includes('.') || hostPart.startsWith('.') || hostPart.endsWith('.') || hostPart.includes('..'))
-      return null
-    const labels = hostPart.split('.').filter(Boolean)
-    if (labels.length < 2)
-      return null
-    const isKnownHost = WEB_HOSTING_SUFFIXES.some(suffix => hostPart.endsWith(suffix))
-    if (!isKnownHost) {
-      const hasPathOrQuery = /[/?#]/.test(trimmed)
-      const tld = labels[labels.length - 1]!
-      const isAppStyleReverseDomain = (labels[0] === 'app' || labels[0] === 'dev') && !CLASSIC_WEB_TLDS.has(tld)
-      if (!hasPathOrQuery && labels.length >= 3 && (REVERSE_DOMAIN_ROOTS.has(labels[0]!) || isAppStyleReverseDomain))
-        return null
-      if (hasPathOrQuery) {
-        // Any valid DNS hostname followed by a path, query, or fragment is unambiguously a web URL.
-        if (!labels.every(label => DNS_LABEL_RE.test(label)) || !ALPHA_TLD_RE.test(tld))
-          return null
-      }
-      else if (!BARE_WEB_TLDS.has(tld)) {
-        return null
-      }
-    }
-  }
+  if (!hasProtocol && (trimmed.startsWith('/') || trimmed.startsWith('.') || trimmed.includes('..')))
+    return null
 
   let parsed: URL
   try {
@@ -332,8 +310,30 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
   const host = parsed.hostname.toLowerCase()
   if (!host.includes('.') || host === 'github.com' || host === 'www.github.com')
     return null
-  if (/^\d+(?:\.\d+)+$/.test(host) || host === 'localhost' || host.endsWith('.localhost'))
+  if (host.startsWith('[') || /^\d+(?:\.\d+)+$/.test(host) || host === 'localhost' || host.endsWith('.localhost'))
     return null
+
+  if (!hasProtocol) {
+    const labels = host.split('.').filter(Boolean)
+    if (labels.length < 2)
+      return null
+    const isKnownHost = WEB_HOSTING_SUFFIXES.some(suffix => host.endsWith(suffix))
+    if (!isKnownHost) {
+      const hasPathOrQuery = /[/?#]/.test(trimmed) || Boolean(parsed.port)
+      const tld = labels[labels.length - 1]!
+      const isAppStyleReverseDomain = (labels[0] === 'app' || labels[0] === 'dev') && !CLASSIC_WEB_TLDS.has(tld)
+      if (!hasPathOrQuery && labels.length >= 3 && (REVERSE_DOMAIN_ROOTS.has(labels[0]!) || isAppStyleReverseDomain))
+        return null
+      if (hasPathOrQuery) {
+        // Any valid DNS hostname with a port, path, query, or fragment is unambiguously a web URL.
+        if (!labels.every(label => DNS_LABEL_RE.test(label)) || !ALPHA_TLD_RE.test(tld))
+          return null
+      }
+      else if (!BARE_WEB_TLDS.has(tld)) {
+        return null
+      }
+    }
+  }
 
   // Strip query parameters and fragments so preview tokens are never stored or forwarded to AI chats.
   const normalizedUrl = parsed.pathname === '/'
@@ -345,6 +345,14 @@ export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
     hostname: host,
     appName: deriveNameFromWebHostname(host),
   }
+}
+
+/** Derives a valid reverse-domain `app_id` directly from a plain title and org name (no repo/URL parsing). */
+export function deriveAppIdFromPlainName(appName: string, orgFallback = 'capgo'): string {
+  const orgSeg = toAppIdSegment(orgFallback, 'capgo')
+  const appSeg = toAppIdSegment(appName, 'app')
+  const candidate = `com.${orgSeg}.${appSeg}`
+  return isValidAppId(candidate) ? candidate : 'com.capgo.app'
 }
 
 /**
@@ -437,7 +445,19 @@ export function readMobileOnboardingState(onboarding: unknown): MobileOnboarding
     websiteUrl: readString(obj, 'mobile_path_website_url'),
     githubSkipped: obj.mobile_path_github_skipped === true,
     completedAt: readString(obj, 'mobile_path_completed_at'),
+    mcpConnectedAt: readString(obj, 'mobile_mcp_connected_at'),
+    mcpConnectedOrgId: readString(obj, 'mobile_mcp_connected_org_id'),
   }
+}
+
+/** Checks whether hosted MCP connection evidence belongs to the active mobile setup organization. */
+export function isMobileMcpConnectedForOrg(onboarding: unknown, orgId: string | null | undefined): boolean {
+  const state = readMobileOnboardingState(onboarding)
+  if (!state.mcpConnectedAt)
+    return false
+  if (!orgId)
+    return !state.mcpConnectedOrgId
+  return state.mcpConnectedOrgId === orgId
 }
 
 export function withMobileOnboardingState(
@@ -461,6 +481,10 @@ export function withMobileOnboardingState(
     next.mobile_path_github_skipped = patch.githubSkipped
   if ('completedAt' in patch)
     next.mobile_path_completed_at = patch.completedAt
+  if ('mcpConnectedAt' in patch)
+    next.mobile_mcp_connected_at = patch.mcpConnectedAt
+  if ('mcpConnectedOrgId' in patch)
+    next.mobile_mcp_connected_org_id = patch.mcpConnectedOrgId
   return next as Json
 }
 
