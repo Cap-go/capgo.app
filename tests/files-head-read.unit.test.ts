@@ -544,12 +544,19 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     )
   })
 
-  it('returns 404 for deleted versions on HEAD and GET', async () => {
+  it('returns 404 for deleted versions on HEAD and GET and cancels overlapped R2 body stream', async () => {
     queryMock.mockResolvedValue({
       rows: [{ deleted: true, deleted_at: '2026-08-16T00:00:00Z' }],
     })
+    const cancelSpy = vi.fn()
+    const trackedBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('deleted zip bytes'))
+      },
+      cancel: cancelSpy,
+    })
     retryHeadMock.mockResolvedValue(createR2HeadObject(100))
-    retryGetMock.mockResolvedValue(createR2Object(100))
+    retryGetMock.mockResolvedValue({ ...createR2Object(100), body: trackedBody })
     const appGlobal = await createFilesApp()
 
     const headResponse = await appGlobal.fetch(
@@ -567,7 +574,68 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     expect((await headResponse.arrayBuffer()).byteLength).toBe(0)
     expect(getResponse.status).toBe(404)
     expect(await getResponse.json()).toMatchObject({ error: 'not_found' })
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(createStatsBandwidthMock).not.toHaveBeenCalled()
+  })
+
+  it('overlaps zip deleted-version lookup with R2 get on cache miss and cancels stream if deleted', async () => {
+    let resolveDeletedQuery!: (value: { rows: Array<{ deleted: boolean, deleted_at: string | null }> }) => void
+    queryMock.mockImplementation(() => new Promise((resolve) => {
+      resolveDeletedQuery = resolve
+    }))
+
+    const cancelSpy = vi.fn()
+    const trackedBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('overlapped zip bytes'))
+      },
+      cancel: cancelSpy,
+    })
+    let r2GetStarted = false
+    retryGetMock.mockImplementation(async () => {
+      r2GetStarted = true
+      return { ...createR2Object(20), body: trackedBody }
+    })
+
+    const appGlobal = await createFilesApp()
+    const pendingResponse = appGlobal.fetch(
+      new Request(plainReadUrl),
+      { ATTACHMENT_BUCKET: {} },
+      { waitUntil: () => { } } as any,
+    )
+
+    // Allow microtasks to kick off both the DB lookup and R2 get concurrently.
+    await vi.waitFor(() => {
+      expect(r2GetStarted).toBe(true)
+      expect(queryMock).toHaveBeenCalledTimes(1)
+    })
+
+    // Only now resolve the DB lookup as deleted; no bytes may be served and the R2 stream must be cancelled.
+    resolveDeletedQuery({ rows: [{ deleted: true, deleted_at: '2026-08-16T00:00:00Z' }] })
+
+    const response = await pendingResponse
+    expect(response.status).toBe(404)
+    expect(await response.json()).toMatchObject({ error: 'not_found' })
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(createStatsBandwidthMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 instead of 206 for an out-of-range GET on a deleted zip', async () => {
+    queryMock.mockResolvedValue({
+      rows: [{ deleted: true, deleted_at: '2026-08-16T00:00:00Z' }],
+    })
+    retryHeadMock.mockResolvedValue(createR2HeadObject(100))
+    const appGlobal = await createFilesApp()
+
+    const response = await appGlobal.fetch(
+      new Request(plainReadUrl, { headers: { range: 'bytes=200-' } }),
+      { ATTACHMENT_BUCKET: {} },
+      { waitUntil: () => { } } as any,
+    )
+
+    expect(response.status).toBe(404)
+    expect(response.headers.get('content-range')).toBeNull()
+    expect(await response.json()).toMatchObject({ error: 'not_found' })
     expect(retryGetMock).not.toHaveBeenCalled()
-    expect(retryHeadMock).not.toHaveBeenCalled()
   })
 })
