@@ -1196,12 +1196,8 @@ describe('OnboardingMobilePathChoice component', () => {
 
     // Also verify unmount while checking permissions on an existing organization before org/app creation.
     orgState.organizations = [{ gid: 'org-1', name: 'Acme' }]
-    let resolvePermCheck!: (allowed: boolean) => void
-    mocks.checkPermissions.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
-      resolvePermCheck = resolve
-    }))
-
     const secondContainer = mountComponent()
+    await flush()
     secondContainer.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
     await flush()
 
@@ -1210,16 +1206,24 @@ describe('OnboardingMobilePathChoice component', () => {
     secondRepoInput.dispatchEvent(new Event('input'))
     await flush()
 
+    let resolvePermCheck: ((allowed: boolean) => void) | undefined
+    mocks.checkPermissions.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+      resolvePermCheck = resolve
+    }))
+    mocks.setCurrentOrganization.mockClear()
+
     secondContainer.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
       .dispatchEvent(new Event('submit', { cancelable: true }))
     await flush()
 
+    expect(resolvePermCheck).toBeTypeOf('function')
     app?.unmount()
     app = null
-    resolvePermCheck(false)
+    resolvePermCheck!(true)
     await flush()
     await flush()
 
+    expect(mocks.setCurrentOrganization).not.toHaveBeenCalled()
     expect(mocks.invokeCapgoApi).not.toHaveBeenCalledWith('organization', expect.anything())
     expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
   })
@@ -1270,7 +1274,7 @@ describe('OnboardingMobilePathChoice component', () => {
 
     // 2. Unmount while loadCreatedOrganization() is awaiting fetchOrganizations().
     orgState.organizations = []
-    let resolveCreatedRefresh!: () => void
+    let resolveCreatedRefresh: (() => void) | undefined
     mocks.invokeCapgoApi.mockImplementation(async (path: string, opts?: { method?: string }) => {
       if (path === 'organization' && opts?.method === 'POST')
         return { data: { id: 'org-created' }, error: null }
@@ -1294,16 +1298,19 @@ describe('OnboardingMobilePathChoice component', () => {
     secondRepoInput.dispatchEvent(new Event('input'))
     await flush()
 
+    mocks.setCurrentOrganization.mockClear()
     secondContainer.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
       .dispatchEvent(new Event('submit', { cancelable: true }))
     await flush()
 
+    expect(resolveCreatedRefresh).toBeTypeOf('function')
     app?.unmount()
     app = null
-    resolveCreatedRefresh()
+    resolveCreatedRefresh!()
     await flush()
     await flush()
 
+    expect(mocks.setCurrentOrganization).not.toHaveBeenCalled()
     expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
