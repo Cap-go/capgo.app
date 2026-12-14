@@ -6,6 +6,7 @@ const fixture = '/playwright/fixtures/toast-layout.html'
 type ScenarioName
   = | 'showUpdate'
     | 'showCliFeed'
+    | 'showLongAction'
     | 'showDualButtons'
     | 'showSimpleSuccess'
     | 'showNoClose'
@@ -192,6 +193,7 @@ function assertCleanToastLayout(audit: LayoutAuditResult, opts: { minCloseSize: 
 const allScenarios: ScenarioName[] = [
   'showUpdate',
   'showCliFeed',
+  'showLongAction',
   'showDualButtons',
   'showSimpleSuccess',
   'showNoClose',
@@ -208,7 +210,58 @@ test.describe('Sonner toast layout and button accessibility', () => {
       await showScenario(page, scenario)
       const audit = await auditToastLayout(page)
       assertCleanToastLayout(audit, { minCloseSize: 32, minActionHeight: 28 })
+      if (scenario === 'showLongAction')
+        expect(audit.toastRect.height).toBeLessThan(160)
+      if (scenario === 'showUpdate') {
+        const action = audit.items.find(item => item.key === 'action')!
+        expect(action.height).toBeLessThan(36)
+      }
     }
+  })
+
+  test('prevents clicking invisible buttons below collapsed dual-button toast stack on desktop', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await page.goto(fixture)
+    await page.waitForFunction(() => Boolean((window as any).toastLayoutPreview?.mounted))
+
+    await page.evaluate(() => {
+      const preview = (window as any).toastLayoutPreview
+      preview.dismissAll()
+      preview.showDualButtons()
+    })
+    await waitForMountedToast(page)
+
+    await page.evaluate(() => (window as any).toastLayoutPreview.showSimpleSuccess())
+    await page.waitForFunction(() => {
+      const front = document.querySelector('[data-sonner-toast][data-mounted="true"][data-front="true"]')
+      const back = document.querySelector('[data-sonner-toast][data-mounted="true"][data-expanded="false"][data-front="false"]')
+      return Boolean(front && back && Number(getComputedStyle(front).opacity) === 1)
+    })
+    await page.waitForTimeout(450)
+
+    const probe = await page.evaluate(() => {
+      const front = document.querySelector('[data-sonner-toast][data-front="true"]')!
+      const back = document.querySelector('[data-sonner-toast][data-expanded="false"][data-front="false"]')!
+      const backAction = back.querySelector('button[data-action]')!
+      const frontRect = front.getBoundingClientRect()
+      const backBtnRect = backAction.getBoundingClientRect()
+      const x = backBtnRect.left + backBtnRect.width / 2
+      const y = Math.max(frontRect.bottom + 12, backBtnRect.bottom - 4)
+      const hit = document.elementFromPoint(x, y)
+      return {
+        x,
+        y,
+        backHeight: back.getBoundingClientRect().height,
+        frontHeight: frontRect.height,
+        hitInsideToast: Boolean(hit?.closest('[data-sonner-toast]')),
+      }
+    })
+
+    expect(probe.backHeight).toBeLessThanOrEqual(probe.frontHeight + 1)
+    expect(probe.hitInsideToast).toBe(false)
+    await page.mouse.click(probe.x, probe.y)
+    expect(await page.evaluate(() => (window as any).toastLayoutPreview.actions)).toEqual([])
+    expect(await page.evaluate(() => (window as any).toastLayoutPreview.cancels)).toEqual([])
   })
 
   test('supports LTR and RTL layout without overlap on desktop', async ({ page }) => {
@@ -307,6 +360,50 @@ test.describe('Sonner toast layout and button accessibility', () => {
       await toast.locator('button[data-action]').tap()
       await expect(page.locator('[data-sonner-toast]')).toHaveCount(0)
       expect(await page.evaluate(() => (window as any).toastLayoutPreview.actions)).toEqual(['dualButtons'])
+    })
+
+    test('prevents tapping invisible action buttons below a collapsed toast stack on mobile', async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 667 })
+      await page.goto(fixture)
+      await page.waitForFunction(() => Boolean((window as any).toastLayoutPreview?.mounted))
+
+      await page.evaluate(() => {
+        const preview = (window as any).toastLayoutPreview
+        preview.dismissAll()
+        preview.showCliFeed()
+      })
+      await waitForMountedToast(page)
+
+      await page.evaluate(() => (window as any).toastLayoutPreview.showSimpleSuccess())
+      await page.waitForFunction(() => {
+        const front = document.querySelector('[data-sonner-toast][data-mounted="true"][data-front="true"]')
+        const back = document.querySelector('[data-sonner-toast][data-mounted="true"][data-expanded="false"][data-front="false"]')
+        return Boolean(front && back && Number(getComputedStyle(front).opacity) === 1)
+      })
+      await page.waitForTimeout(450)
+
+      const probe = await page.evaluate(() => {
+        const front = document.querySelector('[data-sonner-toast][data-front="true"]')!
+        const back = document.querySelector('[data-sonner-toast][data-expanded="false"][data-front="false"]')!
+        const backAction = back.querySelector('button[data-action]')!
+        const frontRect = front.getBoundingClientRect()
+        const backBtnRect = backAction.getBoundingClientRect()
+        const x = backBtnRect.left + backBtnRect.width / 2
+        const y = Math.max(frontRect.bottom + 12, backBtnRect.bottom - 4)
+        const hit = document.elementFromPoint(x, y)
+        return {
+          x,
+          y,
+          backHeight: back.getBoundingClientRect().height,
+          frontHeight: frontRect.height,
+          hitInsideToast: Boolean(hit?.closest('[data-sonner-toast]')),
+        }
+      })
+
+      expect(probe.backHeight).toBeLessThanOrEqual(probe.frontHeight + 1)
+      expect(probe.hitInsideToast).toBe(false)
+      await page.touchscreen.tap(probe.x, probe.y)
+      expect(await page.evaluate(() => (window as any).toastLayoutPreview.actions)).toEqual([])
     })
   })
 })

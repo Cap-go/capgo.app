@@ -1,8 +1,9 @@
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick } from 'vue'
+import { createApp, defineComponent, h, markRaw, nextTick } from 'vue'
 import { toast } from 'vue-sonner'
 import Toast from '../../src/components/Toast.vue'
 import IconNotifications from '../../src/icons/notifications.svg?component'
+import IconTerminal from '../../src/icons/terminal.svg?component'
 import { i18n } from '../../src/modules/i18n'
 import { showUploadReplicationToast } from '../../src/services/updateReplicationToast'
 import '../../src/styles/style.css'
@@ -22,11 +23,21 @@ const state = {
   },
   showCliFeed() {
     return toast('Bundle uploaded', {
+      icon: markRaw(IconTerminal),
       description: 'App: com.example.production-mobile-app',
       duration: Number.POSITIVE_INFINITY,
       action: {
         label: 'View',
         onClick: () => state.actions.push('cliFeed'),
+      },
+    })
+  },
+  showLongAction() {
+    return toast.info('Bundle deployment ready for rollout', {
+      duration: Number.POSITIVE_INFINITY,
+      action: {
+        label: 'Open compatibility and rollout report details',
+        onClick: () => state.actions.push('longAction'),
       },
     })
   },

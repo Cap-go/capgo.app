@@ -183,8 +183,10 @@ img {
   height: auto;
   padding: 4px 10px;
   border-radius: 6px;
-  white-space: nowrap;
-  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  max-width: 45%;
+  overflow-wrap: anywhere;
   touch-action: manipulation;
 }
 
@@ -250,15 +252,29 @@ img {
 [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) button[data-button] {
   white-space: normal;
   text-align: center;
+  max-width: 100%;
 }
 
 [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) button[data-cancel] {
   order: 3;
   margin-inline-start: var(--toast-icon-space);
+  max-width: calc(100% - var(--toast-icon-space));
 }
 
 [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-cancel]):has(button[data-action]) button[data-action] {
   order: 4;
+}
+
+/* Sonner clamps collapsed background toasts to the front toast's height and
+   fades their children with opacity: 0, leaving wrapped row-2 buttons
+   clickable below the stack. Disable pointer events and clip overflow on
+   collapsed background toasts until the stack expands. */
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'][data-expanded='false'][data-front='false']:not([data-removed='true']) {
+  overflow: hidden;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'][data-expanded='false'][data-front='false'] > * {
+  pointer-events: none;
 }
 
 @media (max-width: 767px), (pointer: coarse) {
@@ -272,6 +288,7 @@ img {
     font-size: 13px;
     white-space: normal;
     text-align: center;
+    max-width: 100%;
   }
 
   [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) {
@@ -295,6 +312,7 @@ img {
   [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) button[data-cancel] {
     order: 3;
     margin-inline-start: var(--toast-icon-space);
+    max-width: calc(100% - var(--toast-icon-space));
   }
 
   [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]) button[data-action] {
@@ -303,6 +321,7 @@ img {
 
   [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has(button[data-button]):not(:has(button[data-cancel])) button[data-action] {
     margin-inline-start: var(--toast-icon-space);
+    max-width: calc(100% - var(--toast-icon-space));
   }
 }
 
