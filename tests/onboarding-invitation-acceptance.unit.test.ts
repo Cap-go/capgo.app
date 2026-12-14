@@ -170,6 +170,34 @@ describe('pending organization invitation acceptance', () => {
   })
 
   it.each([
+    { label: 'error status', setup: () => mocks.replaceUserOnboardingWithRetry.mockResolvedValue({ status: 'error' }) },
+    { label: 'conflict status', setup: () => mocks.replaceUserOnboardingWithRetry.mockResolvedValue({ status: 'conflict' }) },
+    { label: 'thrown error', setup: () => mocks.replaceUserOnboardingWithRetry.mockRejectedValue(new Error('network down')) },
+  ])('keeps invitation retryable when persisting profile_skipped_name_gate fails with $label', async ({ setup }) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    setup()
+
+    const container = await joinInvitation()
+
+    expect(mocks.rpc).not.toHaveBeenCalled()
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(mocks.replace).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('pending-invite-join-failed')
+    expect(container.querySelector<HTMLButtonElement>('[data-test="pending-invite-join"]')?.disabled).toBe(false)
+  })
+
+  it.each([
     { data: 'NO_INVITE', error: null },
     { data: null, error: new Error('Acceptance failed') },
   ])('keeps the invitation pending when the RPC rejects acceptance: %j', async (response) => {

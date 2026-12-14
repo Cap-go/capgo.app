@@ -16,6 +16,8 @@ interface OnboardingProfileUserStore {
   } | null
 }
 
+export type ProfileSkippedNameGateWriteResult = 'not_needed' | 'persisted' | 'failed'
+
 /**
  * Persists `profile_skipped_name_gate: true` on `users.onboarding` for pre-org
  * phone signups who bypassed `/onboarding/name` (wizard or pending-invite path),
@@ -25,27 +27,34 @@ export async function recordProfileSkippedNameGateIfNeeded(
   main: OnboardingProfileUserStore,
   hasOrganizations: boolean,
   phoneSkipsNameStep: boolean,
-): Promise<void> {
+): Promise<ProfileSkippedNameGateWriteResult> {
   if (!shouldRecordProfileSkippedNameGate(main.user, hasOrganizations, { phoneSkipsNameStep }))
-    return
+    return 'not_needed'
   const userId = main.user?.id
   if (!userId)
-    return
+    return 'failed'
   try {
-    await serializeUserOnboardingWrite(userId, async () => {
-      if (main.user?.id !== userId || hasSkippedInitialOnboardingNameGate(main.user.onboarding))
-        return
+    return await serializeUserOnboardingWrite<ProfileSkippedNameGateWriteResult>(userId, async () => {
+      if (main.user?.id !== userId)
+        return 'failed'
+      if (hasSkippedInitialOnboardingNameGate(main.user.onboarding))
+        return 'not_needed'
       const result = await replaceUserOnboardingWithRetry(
         userId,
         main.user.onboarding ?? null,
         current => applyProfileSkippedNameGateOnboarding(current),
         () => main.user?.id === userId,
       )
-      if (result.status === 'persisted' && main.user?.id === userId)
+      if (result.status === 'persisted' && main.user?.id === userId) {
         main.user = { ...main.user, onboarding: result.onboarding }
+        return 'persisted'
+      }
+      console.warn('Cannot record skipped profile name gate:', result.status)
+      return 'failed'
     })
   }
   catch (error) {
     console.warn('Cannot record skipped profile name gate', error)
+    return 'failed'
   }
 }

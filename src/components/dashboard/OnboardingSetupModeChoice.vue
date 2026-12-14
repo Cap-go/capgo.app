@@ -32,6 +32,7 @@ import { useOrganizationStore } from '~/stores/organization'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
 import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { aiGoalToIntent, aiIntentEventProperties, aiOnboardingPathFor, defaultAiOrganizationName, readAiOnboardingGoal, withAiSetupOrganization, withOnboardingFields, withOnboardingSetupMode, withoutAiAgentProgress } from '~/utils/onboardingSetupMode'
 
 type SetupScreen = 'choice' | 'ai' | 'invite'
@@ -212,6 +213,10 @@ async function createOrganization() {
     // matching Getting started checklist (live updates, Builder or both). Without it the
     // app could get the wrong checklist, so stop here and let the user retry.
     // An earlier AI setup's agent markers belong to another organization: start fresh.
+    if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+      toast.error(t('account-error'))
+      return
+    }
     if (!await rememberOnboarding(current => withOnboardingFields(withoutAiAgentProgress(current), { intent }))) {
       toast.error(t('account-error'))
       return

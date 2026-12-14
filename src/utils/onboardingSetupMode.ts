@@ -271,10 +271,11 @@ function organizationNameFromWorkEmailDomain(domain: string): string {
 }
 
 function organizationNameSeedFromEmailLocal(local: string): string {
-  const compactLocal = local.replace(/[._+-]+/g, '')
+  const baseLocal = local.split('+')[0] ?? ''
+  const compactLocal = baseLocal.replace(/[._-]+/g, '')
   if (ROLE_EMAIL_LOCAL_PARTS.has(compactLocal))
     return ''
-  const segment = local.split(/[._+-]/).find(part => part.trim().length > 0)?.trim() ?? ''
+  const segment = baseLocal.split(/[._-]/).find(part => part.trim().length > 0)?.trim() ?? ''
   if (!/^[a-z]{2,24}$/i.test(segment))
     return ''
   const lower = segment.toLowerCase()

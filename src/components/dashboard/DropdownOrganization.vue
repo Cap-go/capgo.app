@@ -144,7 +144,10 @@ async function handleOrganizationInvitation(org: OrganizationInvitationTarget) {
         role: 'primary',
         id: 'confirm-button',
         handler: async () => {
-          await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())
+          if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+            toast.error(t('alert-unknown-error'))
+            return
+          }
           const { data, error } = await capgo.rpc('accept_invitation_to_org', {
             org_id: org.gid,
           })

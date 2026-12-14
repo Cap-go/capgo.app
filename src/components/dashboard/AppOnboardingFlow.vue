@@ -2282,6 +2282,10 @@ async function createOrganizationAndApp() {
 
   isSubmitting.value = true
   try {
+    if ((await ensureProfileSkippedNameGateRecorded()) === 'failed') {
+      toast.error(t('cannot-create-org'))
+      return
+    }
     const { data, error } = await invokeCapgoApi('organization', {
       method: 'POST',
       body: {
@@ -3274,7 +3278,7 @@ async function redirectToRequiredInitialName(retry = false): Promise<boolean> {
 }
 
 async function ensureProfileSkippedNameGateRecorded() {
-  await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, !includesInitialNameStep.value)
+  return recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, !includesInitialNameStep.value)
 }
 
 function trackDashboardExplored() {

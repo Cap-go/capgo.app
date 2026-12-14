@@ -165,7 +165,8 @@ async function resolveInvitation(invitation: Organization, action: 'accept' | 'd
     clearPendingInviteSkip(userId)
 
     if (action === 'accept') {
-      await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())
+      if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed')
+        throw new Error('PROFILE_SKIPPED_NAME_GATE_FAILED')
       await runTrackedOrganizationInvitationMutation({
         failureReason: 'acceptance_failed',
         pendingInvitationCount,
