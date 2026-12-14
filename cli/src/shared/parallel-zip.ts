@@ -1,0 +1,461 @@
+import { Buffer } from 'node:buffer'
+import { readdirSync, realpathSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { platform as osPlatform } from 'node:os'
+import { join, posix } from 'node:path'
+import { promisify } from 'node:util'
+import * as zlib from 'node:zlib'
+import { defaultCpuConcurrency, runWorkerPool } from './worker-pool'
+
+const deflateRawAsync = promisify(zlib.deflateRaw)
+
+const EMPTY_BUFFER = Buffer.alloc(0)
+
+// ZIP format signatures and constants (PKWARE APPNOTE 6.3.x)
+const LOCAL_FILE_HEADER_SIG = 0x04034B50
+const CENTRAL_DIR_HEADER_SIG = 0x02014B50
+const EOCD_SIG = 0x06054B50
+const ZIP64_EOCD_SIG = 0x06064B50
+const ZIP64_LOCATOR_SIG = 0x07064B50
+const ZIP64_EXTRA_HEADER_ID = 0x0001
+
+const LOCAL_FILE_HEADER_SIZE = 30
+const CENTRAL_DIR_HEADER_SIZE = 46
+const EOCD_SIZE = 22
+const ZIP64_EOCD_SIZE = 56
+const ZIP64_LOCATOR_SIZE = 20
+
+const ZIP_METHOD_STORED = 0
+const ZIP_METHOD_DEFLATED = 8
+const ZIP_FLAG_UTF8 = 0x0800
+const ZIP_VERSION_STORED = 10
+const ZIP_VERSION_DEFLATED = 20
+const ZIP_VERSION_ZIP64 = 45
+
+const UINT16_MAX = 0xFFFF
+const UINT32_MAX = 0xFFFFFFFF
+
+const DEFAULT_MADE_BY = (osPlatform() === 'win32' ? 0x0A00 : 0x0300) | 20
+
+const nativeCrc32: ((data: Uint8Array) => number) | undefined = (
+  zlib as typeof zlib & { crc32?: (data: Uint8Array) => number }
+).crc32
+
+let fallbackCrcTable: Uint32Array | undefined
+
+function getFallbackCrcTable(): Uint32Array {
+  if (!fallbackCrcTable) {
+    const table = new Uint32Array(256)
+    for (let i = 0; i < 256; i++) {
+      let c = i
+      for (let j = 0; j < 8; j++) {
+        c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1)
+      }
+      table[i] = c >>> 0
+    }
+    fallbackCrcTable = table
+  }
+  return fallbackCrcTable
+}
+
+/** Compute unsigned IEEE 802.3 CRC32 using native `zlib.crc32` when available, with a JS table fallback. */
+export function computeCrc32(data: Uint8Array): number {
+  if (data.length === 0)
+    return 0
+  if (typeof nativeCrc32 === 'function')
+    return nativeCrc32(data) >>> 0
+  const table = getFallbackCrcTable()
+  let crc = 0xFFFFFFFF
+  for (let i = 0; i < data.length; i++) {
+    crc = table[(crc ^ data[i]!) & 0xFF]! ^ (crc >>> 8)
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0
+}
+
+function toDosDateTime(date: Date): number {
+  const year = date.getFullYear()
+  if (year < 1980)
+    return 0
+  const dosDate = (((year - 1980) & 0x7F) << 9) | ((date.getMonth() + 1) << 5) | date.getDate()
+  const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1)
+  return ((dosDate << 16) | dosTime) >>> 0
+}
+
+function writeUInt64LE(buf: Buffer, value: number, offset: number): void {
+  const lo = value >>> 0
+  const hi = Math.floor(value / 0x100000000) >>> 0
+  buf.writeUInt32LE(lo, offset)
+  buf.writeUInt32LE(hi, offset + 4)
+}
+
+function normalizeZipEntryName(rawName: string, isDirectory: boolean): string {
+  const unixPath = rawName.replace(/\\/g, '/')
+  const normalized = posix.normalize(`/${unixPath}`).replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!normalized || normalized === '.')
+    return ''
+  return isDirectory ? `${normalized}/` : normalized
+}
+
+export interface ParallelZipEntryInput {
+  /** Path inside the archive (normalized to POSIX forward slashes). */
+  name: string
+  /** In-memory uncompressed data (ignored for directories; optional when `localPath` is set). */
+  data?: Buffer
+  /** Optional local filesystem path read asynchronously during parallel compression. */
+  localPath?: string
+  /** Whether this entry is a directory. */
+  isDirectory?: boolean
+  /** Store uncompressed (method 0) instead of deflating. */
+  store?: boolean
+  /** Modification timestamp (defaults to current time). */
+  mtime?: Date
+  /** Explicit ZIP `version made by` (defaults to UNIX 2.0 on macOS/Linux, NTFS 2.0 on Windows). */
+  madeBy?: number
+  /** Explicit 32-bit external file attributes (overrides `unixMode`). */
+  externalAttr?: number
+  /** Unix permission/type mode (e.g. `stats.mode`). */
+  unixMode?: number
+}
+
+export interface ParallelZipOptions {
+  /** Max concurrent file reads + deflateRaw operations (default: CPU core count up to 16). */
+  concurrency?: number
+  /** Sort entries lexicographically by normalized POSIX name before writing (default: true). */
+  sort?: boolean
+}
+
+interface PreparedZipEntry {
+  name: string
+  nameBuf: Buffer
+  compressedData: Buffer
+  uncompressedSize: number
+  compressedSize: number
+  crc: number
+  method: number
+  dosTime: number
+  madeBy: number
+  externalAttr: number
+}
+
+function computeExternalAttr(entry: ParallelZipEntryInput, isDirectory: boolean): number {
+  if (entry.externalAttr !== undefined)
+    return entry.externalAttr >>> 0
+  const dosAttr = isDirectory ? 0x10 : 0
+  const fileType = isDirectory ? 0o040000 : 0o100000
+  const perms = entry.unixMode !== undefined
+    ? (entry.unixMode & 0o7777)
+    : (isDirectory ? 0o755 : 0o644)
+  const unixAttr = (fileType | perms) & 0xFFFF
+  return (dosAttr | (unixAttr << 16)) >>> 0
+}
+
+/**
+ * Build a spec-compliant ZIP archive buffer using parallel async `zlib.deflateRaw`
+ * and native `zlib.crc32` (with JS fallback). Compatible with `AdmZip`, `unzip`,
+ * `java.util.zip.ZipInputStream`, and `SSZipArchive`.
+ */
+export async function buildZipBufferParallel(
+  rawEntries: readonly ParallelZipEntryInput[],
+  options: ParallelZipOptions = {},
+): Promise<Buffer> {
+  const defaultMtime = new Date()
+  const normalizedInputs: Array<{ entry: ParallelZipEntryInput, name: string, isDirectory: boolean }> = []
+  for (const entry of rawEntries) {
+    const isDirectory = Boolean(entry.isDirectory) || entry.name.endsWith('/')
+    const name = normalizeZipEntryName(entry.name, isDirectory)
+    if (!name)
+      continue
+    normalizedInputs.push({ entry, name, isDirectory })
+  }
+
+  if (options.sort !== false && normalizedInputs.length > 1) {
+    normalizedInputs.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  }
+
+  const concurrency = options.concurrency ?? defaultCpuConcurrency()
+  const prepared = await runWorkerPool<PreparedZipEntry>(normalizedInputs.length, concurrency, async (index) => {
+    const { entry, name, isDirectory } = normalizedInputs[index]!
+    const nameBuf = Buffer.from(name, 'utf-8')
+    const dosTime = toDosDateTime(entry.mtime ?? defaultMtime)
+    const madeBy = entry.madeBy ?? DEFAULT_MADE_BY
+    const externalAttr = computeExternalAttr(entry, isDirectory)
+
+    if (isDirectory) {
+      return {
+        name,
+        nameBuf,
+        compressedData: EMPTY_BUFFER,
+        uncompressedSize: 0,
+        compressedSize: 0,
+        crc: 0,
+        method: ZIP_METHOD_STORED,
+        dosTime,
+        madeBy,
+        externalAttr,
+      }
+    }
+
+    const rawData = entry.data !== undefined
+      ? entry.data
+      : entry.localPath
+        ? await readFile(entry.localPath)
+        : EMPTY_BUFFER
+
+    const uncompressedSize = rawData.length
+    if (uncompressedSize === 0) {
+      return {
+        name,
+        nameBuf,
+        compressedData: EMPTY_BUFFER,
+        uncompressedSize: 0,
+        compressedSize: 0,
+        crc: 0,
+        method: ZIP_METHOD_STORED,
+        dosTime,
+        madeBy,
+        externalAttr,
+      }
+    }
+
+    const crc = computeCrc32(rawData)
+    if (entry.store) {
+      return {
+        name,
+        nameBuf,
+        compressedData: rawData,
+        uncompressedSize,
+        compressedSize: uncompressedSize,
+        crc,
+        method: ZIP_METHOD_STORED,
+        dosTime,
+        madeBy,
+        externalAttr,
+      }
+    }
+
+    const compressedData = await deflateRawAsync(rawData)
+    return {
+      name,
+      nameBuf,
+      compressedData,
+      uncompressedSize,
+      compressedSize: compressedData.length,
+      crc,
+      method: ZIP_METHOD_DEFLATED,
+      dosTime,
+      madeBy,
+      externalAttr,
+    }
+  })
+
+  // Pass 1: compute exact offsets and total output size so we allocate once.
+  const localOffsets = new Array<number>(prepared.length)
+  const localExtraSizes = new Array<number>(prepared.length)
+  const centralExtraSizes = new Array<number>(prepared.length)
+  let offset = 0
+  let centralDirSize = 0
+
+  for (let i = 0; i < prepared.length; i++) {
+    const item = prepared[i]!
+    localOffsets[i] = offset
+
+    const needsZip64Size = item.compressedSize >= UINT32_MAX || item.uncompressedSize >= UINT32_MAX
+    const needsZip64Offset = offset >= UINT32_MAX
+    const localExtraSize = needsZip64Size ? 20 : 0
+    const centralExtraPayload = (needsZip64Size ? 16 : 0) + (needsZip64Offset ? 8 : 0)
+    const centralExtraSize = centralExtraPayload > 0 ? 4 + centralExtraPayload : 0
+
+    localExtraSizes[i] = localExtraSize
+    centralExtraSizes[i] = centralExtraSize
+
+    offset += LOCAL_FILE_HEADER_SIZE + item.nameBuf.length + localExtraSize + item.compressedSize
+    centralDirSize += CENTRAL_DIR_HEADER_SIZE + item.nameBuf.length + centralExtraSize
+  }
+
+  const centralDirOffset = offset
+  const entryCount = prepared.length
+  const needsZip64Eocd = entryCount >= UINT16_MAX
+    || centralDirSize >= UINT32_MAX
+    || centralDirOffset >= UINT32_MAX
+
+  const totalSize = centralDirOffset
+    + centralDirSize
+    + (needsZip64Eocd ? ZIP64_EOCD_SIZE + ZIP64_LOCATOR_SIZE : 0)
+    + EOCD_SIZE
+
+  const out = Buffer.allocUnsafe(totalSize)
+  let pos = 0
+
+  // Pass 2: write local file headers + compressed payloads.
+  for (let i = 0; i < prepared.length; i++) {
+    const item = prepared[i]!
+    const localExtraSize = localExtraSizes[i]!
+    const needsZip64Size = localExtraSize > 0
+    const versionNeeded = needsZip64Size
+      ? ZIP_VERSION_ZIP64
+      : item.method === ZIP_METHOD_DEFLATED ? ZIP_VERSION_DEFLATED : ZIP_VERSION_STORED
+
+    out.writeUInt32LE(LOCAL_FILE_HEADER_SIG, pos)
+    out.writeUInt16LE(versionNeeded, pos + 4)
+    out.writeUInt16LE(ZIP_FLAG_UTF8, pos + 6)
+    out.writeUInt16LE(item.method, pos + 8)
+    out.writeUInt32LE(item.dosTime, pos + 10)
+    out.writeUInt32LE(item.crc, pos + 14)
+    out.writeUInt32LE(needsZip64Size ? UINT32_MAX : item.compressedSize, pos + 18)
+    out.writeUInt32LE(needsZip64Size ? UINT32_MAX : item.uncompressedSize, pos + 22)
+    out.writeUInt16LE(item.nameBuf.length, pos + 26)
+    out.writeUInt16LE(localExtraSize, pos + 28)
+    pos += LOCAL_FILE_HEADER_SIZE
+
+    item.nameBuf.copy(out, pos)
+    pos += item.nameBuf.length
+
+    if (needsZip64Size) {
+      out.writeUInt16LE(ZIP64_EXTRA_HEADER_ID, pos)
+      out.writeUInt16LE(16, pos + 2)
+      writeUInt64LE(out, item.uncompressedSize, pos + 4)
+      writeUInt64LE(out, item.compressedSize, pos + 12)
+      pos += 20
+    }
+
+    if (item.compressedSize > 0) {
+      item.compressedData.copy(out, pos)
+      pos += item.compressedSize
+    }
+  }
+
+  // Pass 3: write central directory file headers.
+  for (let i = 0; i < prepared.length; i++) {
+    const item = prepared[i]!
+    const localOffset = localOffsets[i]!
+    const centralExtraSize = centralExtraSizes[i]!
+    const needsZip64Size = item.compressedSize >= UINT32_MAX || item.uncompressedSize >= UINT32_MAX
+    const needsZip64Offset = localOffset >= UINT32_MAX
+    const versionNeeded = (needsZip64Size || needsZip64Offset)
+      ? ZIP_VERSION_ZIP64
+      : item.method === ZIP_METHOD_DEFLATED ? ZIP_VERSION_DEFLATED : ZIP_VERSION_STORED
+
+    out.writeUInt32LE(CENTRAL_DIR_HEADER_SIG, pos)
+    out.writeUInt16LE(item.madeBy, pos + 4)
+    out.writeUInt16LE(versionNeeded, pos + 6)
+    out.writeUInt16LE(ZIP_FLAG_UTF8, pos + 8)
+    out.writeUInt16LE(item.method, pos + 10)
+    out.writeUInt32LE(item.dosTime, pos + 12)
+    out.writeUInt32LE(item.crc, pos + 16)
+    out.writeUInt32LE(needsZip64Size ? UINT32_MAX : item.compressedSize, pos + 20)
+    out.writeUInt32LE(needsZip64Size ? UINT32_MAX : item.uncompressedSize, pos + 24)
+    out.writeUInt16LE(item.nameBuf.length, pos + 28)
+    out.writeUInt16LE(centralExtraSize, pos + 30)
+    out.writeUInt16LE(0, pos + 32) // comment length
+    out.writeUInt16LE(0, pos + 34) // disk number start
+    out.writeUInt16LE(0, pos + 36) // internal file attributes
+    out.writeUInt32LE(item.externalAttr, pos + 38)
+    out.writeUInt32LE(needsZip64Offset ? UINT32_MAX : localOffset, pos + 42)
+    pos += CENTRAL_DIR_HEADER_SIZE
+
+    item.nameBuf.copy(out, pos)
+    pos += item.nameBuf.length
+
+    if (centralExtraSize > 0) {
+      out.writeUInt16LE(ZIP64_EXTRA_HEADER_ID, pos)
+      out.writeUInt16LE(centralExtraSize - 4, pos + 2)
+      let extraPos = pos + 4
+      if (needsZip64Size) {
+        writeUInt64LE(out, item.uncompressedSize, extraPos)
+        extraPos += 8
+        writeUInt64LE(out, item.compressedSize, extraPos)
+        extraPos += 8
+      }
+      if (needsZip64Offset) {
+        writeUInt64LE(out, localOffset, extraPos)
+      }
+      pos += centralExtraSize
+    }
+  }
+
+  // Pass 4: write ZIP64 EOCD + locator (if needed) and standard EOCD.
+  if (needsZip64Eocd) {
+    const zip64EocdOffset = pos
+    out.writeUInt32LE(ZIP64_EOCD_SIG, pos)
+    writeUInt64LE(out, ZIP64_EOCD_SIZE - 12, pos + 4)
+    out.writeUInt16LE(ZIP_VERSION_ZIP64, pos + 12)
+    out.writeUInt16LE(ZIP_VERSION_ZIP64, pos + 14)
+    out.writeUInt32LE(0, pos + 16) // number of this disk
+    out.writeUInt32LE(0, pos + 20) // disk where central directory starts
+    writeUInt64LE(out, entryCount, pos + 24)
+    writeUInt64LE(out, entryCount, pos + 32)
+    writeUInt64LE(out, centralDirSize, pos + 40)
+    writeUInt64LE(out, centralDirOffset, pos + 48)
+    pos += ZIP64_EOCD_SIZE
+
+    out.writeUInt32LE(ZIP64_LOCATOR_SIG, pos)
+    out.writeUInt32LE(0, pos + 4) // disk with start of zip64 EOCD
+    writeUInt64LE(out, zip64EocdOffset, pos + 8)
+    out.writeUInt32LE(1, pos + 16) // total number of disks
+    pos += ZIP64_LOCATOR_SIZE
+  }
+
+  out.writeUInt32LE(EOCD_SIG, pos)
+  out.writeUInt16LE(0, pos + 4) // disk number
+  out.writeUInt16LE(0, pos + 6) // disk with central directory
+  out.writeUInt16LE(Math.min(entryCount, UINT16_MAX), pos + 8)
+  out.writeUInt16LE(Math.min(entryCount, UINT16_MAX), pos + 10)
+  out.writeUInt32LE(Math.min(centralDirSize, UINT32_MAX), pos + 12)
+  out.writeUInt32LE(Math.min(centralDirOffset, UINT32_MAX), pos + 16)
+  out.writeUInt16LE(0, pos + 20) // archive comment length
+
+  return out
+}
+
+/**
+ * Walk a local directory recursively (guarding against symlink cycles via `realpathSync`)
+ * and build a POSIX-path ZIP buffer using parallel async deflate + native CRC32.
+ */
+export async function zipFolderParallel(
+  folderPath: string,
+  options: ParallelZipOptions = {},
+): Promise<Buffer> {
+  const rootRealPath = realpathSync(folderPath)
+  const activeDirs = new Set<string>([rootRealPath])
+  const entries: ParallelZipEntryInput[] = []
+
+  const walk = (dirPath: string, relPrefix: string) => {
+    const items = readdirSync(dirPath)
+    for (const item of items) {
+      const fullPath = join(dirPath, item)
+      const relZipPath = relPrefix ? `${relPrefix}/${item}` : item
+      const stats = statSync(fullPath)
+
+      if (stats.isDirectory()) {
+        entries.push({
+          name: `${relZipPath}/`,
+          isDirectory: true,
+          mtime: stats.mtime,
+          unixMode: stats.mode,
+        })
+        const realDir = realpathSync(fullPath)
+        if (!activeDirs.has(realDir)) {
+          activeDirs.add(realDir)
+          try {
+            walk(fullPath, relZipPath)
+          }
+          finally {
+            activeDirs.delete(realDir)
+          }
+        }
+      }
+      else if (stats.isFile()) {
+        entries.push({
+          name: relZipPath,
+          localPath: fullPath,
+          isDirectory: false,
+          mtime: stats.mtime,
+          unixMode: stats.mode,
+        })
+      }
+    }
+  }
+
+  walk(folderPath, '')
+  return buildZipBufferParallel(entries, options)
+}
