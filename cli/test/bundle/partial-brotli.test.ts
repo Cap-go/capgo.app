@@ -44,6 +44,8 @@ describe('delta upload Brotli selection and compression', () => {
         { name: 'assets/font.otf', bytes: Buffer.from('OTF-FONT-PAYLOAD-'.repeat(700)) },
         { name: 'assets/raw.bmp', bytes: Buffer.from('BMP-PIXEL-DATA-'.repeat(700)) },
         { name: 'assets/audio.wav', bytes: Buffer.from('RIFF-WAVE-PCM-'.repeat(700)) },
+        { name: 'assets/splash.png', bytes: Buffer.from('PNG-FLAT-UI-DATA-'.repeat(700)) },
+        { name: 'assets/hero.webp', bytes: Buffer.from('WEBP-FLAT-UI-DATA-'.repeat(700)) },
         // WASM magic header + compressible repeated bytecode sections (>= 8 KB)
         { name: 'assets/engine.wasm', bytes: Buffer.concat([Buffer.from([0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]), Buffer.from('\x01\x02\x03\x04\x05\x06\x07\x08'.repeat(2_000))]) },
       ]
@@ -90,10 +92,8 @@ describe('delta upload Brotli selection and compression', () => {
       // Deliberately highly compressible bytes so invoking Brotli would definitely compress them.
       const highlyCompressible = Buffer.from('A'.repeat(20_000))
       const expectedSkippedExtensions = [
-        '.png',
         '.jpg',
         '.jpeg',
-        '.webp',
         '.avif',
         '.gif',
         '.woff2',
@@ -121,7 +121,7 @@ describe('delta upload Brotli selection and compression', () => {
       // Verify both lowercase and uppercase extensions never invoke the compressor.
       const filenames = [
         ...expectedSkippedExtensions.map((ext, idx) => `media/file-${idx}${ext}`),
-        'media/HERO.PNG',
+        'media/HERO.AVIF',
         'media/PHOTO.JPG',
         'fonts/Inter.WOFF2',
         'video/Intro.MP4',

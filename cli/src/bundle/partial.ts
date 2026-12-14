@@ -148,23 +148,21 @@ const brotliCompressAsync = promisify(brotliCompress)
 const BROTLI_MIN_SIZE = 8192
 
 /**
- * Brotli quality 6 hits the sweet spot for delta uploads: ~50x-140x faster than
- * libbrotli's default quality 11 while staying within ~1-2% of its compressed size.
+ * Brotli quality 6 trades a modest compressed-size increase (~7-10% on JS/CSS/WASM
+ * vs libbrotli's default quality 11) for ~50x-140x faster delta upload compression.
  */
 export const DELTA_BROTLI_QUALITY = 6
 
 /**
- * Extensions whose formats are already compressed, so running Brotli wastes CPU
- * and rarely meets the size-savings threshold. Compressible binaries and vector
- * or uncompressed media (.wasm, .svg, .ttf, .otf, .bmp, .wav) are intentionally
- * excluded so they still benefit from Brotli.
+ * Extensions whose formats are already strongly compressed, so running Brotli
+ * wastes CPU and rarely meets the size-savings threshold. Compressible binaries
+ * and media (.wasm, .svg, .ttf, .otf, .bmp, .wav, .png, .webp) are intentionally
+ * excluded so flat/UI PNG/WebP and vector/uncompressed assets still benefit.
  */
 export const PRECOMPRESSED_BROTLI_EXTENSIONS = new Set([
-  // Images
-  '.png',
+  // Images (PNG/WebP intentionally omitted — UI PNG/WebP assets still shrink meaningfully under Brotli)
   '.jpg',
   '.jpeg',
-  '.webp',
   '.avif',
   '.gif',
   // Fonts (WOFF2 is already Brotli-compressed)
