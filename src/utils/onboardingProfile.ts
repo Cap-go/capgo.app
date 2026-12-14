@@ -39,14 +39,27 @@ export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null
   return Boolean(onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) && onboarding.profile_fast_mode === true)
 }
 
-export function needsInitialOnboardingName(user: OnboardingProfileUser | null | undefined, hasOrganizations = false): boolean {
+export function hasCompletedInitialOnboardingProfile(onboarding: Json | undefined): boolean {
+  if (!onboarding || typeof onboarding !== 'object' || Array.isArray(onboarding))
+    return false
+  const confirmedAt = onboarding.profile_completed_at
+  return typeof confirmedAt === 'string' && Number.isFinite(Date.parse(confirmedAt))
+}
+
+export function needsInitialOnboardingName(
+  user: OnboardingProfileUser | null | undefined,
+  hasOrganizations = false,
+  options?: { isPhone?: boolean },
+): boolean {
   if (!user || !canEditInitialOnboardingName(user, hasOrganizations))
     return false
-  const onboarding = user.onboarding && typeof user.onboarding === 'object' && !Array.isArray(user.onboarding) ? user.onboarding : {}
-  const confirmedAt = onboarding.profile_completed_at
+  // Phones land directly on /onboarding/app (mobile path chooser) instead of a
+  // blocking pre-onboarding name screen; desktop and tablet keep the name step.
+  if (options?.isPhone)
+    return false
   const requiresLastName = !allowsBlankOnboardingLastName(user)
   return !user.first_name?.trim() || (requiresLastName && !user.last_name?.trim())
-    || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))
+    || !hasCompletedInitialOnboardingProfile(user.onboarding)
 }
 
 export function readProfileOnboardingHandoff(state: unknown): { attemptId: string, runId: string } | null {

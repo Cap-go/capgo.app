@@ -1316,4 +1316,35 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
+
+  it('omits the About you step from the header stepper when phones skip /onboarding/name', async () => {
+    mainState.user = {
+      ...mainState.user,
+      onboarding: {},
+    }
+    const container = mountComponent()
+    await flush()
+
+    // Single-step choice screen hides the redundant progress nav.
+    expect(container.querySelector('nav[aria-label="app-onboarding-progress-label"]')).toBeNull()
+
+    // Vibe-coded flow starts at Step 1 (App) with 3 steps instead of a completed About you step.
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+    const vibeSteps = container.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')
+    expect(vibeSteps).toHaveLength(3)
+    expect(vibeSteps[0].textContent).toContain('onboarding-mobile-vibe-step-tab-app')
+    unmountComponent()
+
+    // Users who already completed About you still see the About you step.
+    mainState.user = {
+      ...mainState.user,
+      onboarding: { profile_completed_at: '2026-12-14T12:00:00Z' },
+    }
+    const completedContainer = mountComponent()
+    await flush()
+    const completedSteps = completedContainer.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')
+    expect(completedSteps).toHaveLength(2)
+    expect(completedSteps[0].textContent).toContain('unified-onboarding-step-about-you')
+  })
 })

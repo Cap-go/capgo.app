@@ -42,7 +42,7 @@ const stepProgress = computed(() => `${props.steps.length ? ((currentStepIndex.v
         {{ title }}
       </h1>
 
-      <nav class="mt-6" :aria-label="t('app-onboarding-progress-label')">
+      <nav v-if="steps.length > 1" class="mt-6" :aria-label="t('app-onboarding-progress-label')">
         <ol class="flex items-center gap-2">
           <li
             v-for="(entry, index) in steps"

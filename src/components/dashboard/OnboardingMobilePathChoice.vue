@@ -35,7 +35,7 @@ import {
 } from '~/utils/mobileOnboarding'
 import { createOnboardingAppWithFallbackIds } from '~/utils/onboardingAppCreateHelpers'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { hasCompletedInitialOnboardingProfile, readOnboardingCompanyName } from '~/utils/onboardingProfile'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
 import { defaultAiOrganizationName } from '~/utils/onboardingSetupMode'
 
@@ -316,16 +316,19 @@ const canCreateWorkspace = computed(() => {
 })
 
 const steps = computed(() => {
+  const nameStep = hasCompletedInitialOnboardingProfile(main.user?.onboarding)
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []
   if (screen.value === 'vibe_coded') {
     return [
-      { id: 'name', label: t('unified-onboarding-step-about-you') },
+      ...nameStep,
       { id: 'workspace', label: t('onboarding-mobile-vibe-step-tab-app') },
       { id: 'github', label: t('onboarding-mobile-vibe-step-tab-github') },
       { id: 'mcp', label: t('onboarding-mobile-vibe-step-tab-build') },
     ]
   }
   return [
-    { id: 'name', label: t('unified-onboarding-step-about-you') },
+    ...nameStep,
     { id: 'mode', label: t('ai-onboarding-step-mode') },
   ]
 })
