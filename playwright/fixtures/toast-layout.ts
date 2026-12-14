@@ -23,9 +23,9 @@ const state = {
   },
   showCliFeed() {
     return toast('Bundle uploaded', {
-      icon: markRaw(IconTerminal),
       description: 'App: com.example.production-mobile-app',
       duration: Number.POSITIVE_INFINITY,
+      icon: markRaw(IconTerminal),
       action: {
         label: 'View',
         onClick: () => state.actions.push('cliFeed'),

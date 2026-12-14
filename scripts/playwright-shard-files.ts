@@ -2,7 +2,7 @@
  * Prints the Playwright spec files for one CI shard, balanced by measured duration.
  *
  * Supports separating zero-backend static/fixture specs (`--mode=static`) from
- * authenticated/backend E2E specs (`--mode=e2e`) so the static specs run in
+ * authenticated/backend E2E specs (`--mode=e2e`) so the 12 static specs run in
  * parallel against `vite preview` alone (zero Docker/Supabase startup).
  *
  * Usage:

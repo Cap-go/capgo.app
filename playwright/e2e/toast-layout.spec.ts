@@ -382,27 +382,27 @@ test.describe('Sonner toast layout and button accessibility', () => {
       })
       await page.waitForTimeout(450)
 
-      const probe = await page.evaluate(() => {
+      const tapPoint = await page.evaluate(() => {
         const front = document.querySelector('[data-sonner-toast][data-front="true"]')!
-        const back = document.querySelector('[data-sonner-toast][data-expanded="false"][data-front="false"]')!
-        const backAction = back.querySelector('button[data-action]')!
-        const frontRect = front.getBoundingClientRect()
-        const backBtnRect = backAction.getBoundingClientRect()
-        const x = backBtnRect.left + backBtnRect.width / 2
-        const y = Math.max(frontRect.bottom + 12, backBtnRect.bottom - 4)
-        const hit = document.elementFromPoint(x, y)
+        const stackBottom = front.getBoundingClientRect().bottom
+        const background = document.querySelector('[data-sonner-toast][data-expanded="false"][data-front="false"]')!
+        const hiddenAction = background.querySelector('button[data-action]') as HTMLElement
+        const actionRect = hiddenAction.getBoundingClientRect()
         return {
-          x,
-          y,
-          backHeight: back.getBoundingClientRect().height,
-          frontHeight: frontRect.height,
-          hitInsideToast: Boolean(hit?.closest('[data-sonner-toast]')),
+          x: actionRect.left + actionRect.width / 2,
+          y: actionRect.top + actionRect.height / 2,
+          stackBottom,
+          actionBottom: actionRect.bottom,
+          backHeight: background.getBoundingClientRect().height,
+          frontHeight: front.getBoundingClientRect().height,
         }
       })
 
-      expect(probe.backHeight).toBeLessThanOrEqual(probe.frontHeight + 1)
-      expect(probe.hitInsideToast).toBe(false)
-      await page.touchscreen.tap(probe.x, probe.y)
+      expect(tapPoint.backHeight).toBeLessThanOrEqual(tapPoint.frontHeight + 1)
+      expect(tapPoint.actionBottom).toBeGreaterThan(tapPoint.stackBottom + 0.5)
+      expect(tapPoint.y).toBeGreaterThan(tapPoint.stackBottom + 0.5)
+
+      await page.touchscreen.tap(tapPoint.x, tapPoint.y)
       expect(await page.evaluate(() => (window as any).toastLayoutPreview.actions)).toEqual([])
     })
   })
