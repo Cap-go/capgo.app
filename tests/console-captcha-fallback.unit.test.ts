@@ -100,6 +100,32 @@ describe('console captcha fallback', () => {
     expect(JSON.parse(String(init.body))).toEqual({ email: 'user@example.com', create_user: false, data: {} })
   })
 
+  it('forwards allowlisted redirect_to on magic_link and drops disallowed origins', async () => {
+    const allowed = await app.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://console.capgo.app' },
+      body: JSON.stringify({
+        email: 'user@example.com',
+        purpose: 'magic_link',
+        redirect_to: 'https://console.capgo.app/onboarding/app',
+      }),
+    })
+    expect(allowed.status).toBe(200)
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://auth.example.co/auth/v1/otp?redirect_to=https%3A%2F%2Fconsole.capgo.app%2Fonboarding%2Fapp')
+
+    const disallowed = await app.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://console.capgo.app' },
+      body: JSON.stringify({
+        email: 'user@example.com',
+        purpose: 'magic_link',
+        redirect_to: 'https://evil.example/steal',
+      }),
+    })
+    expect(disallowed.status).toBe(200)
+    expect(String(fetchMock.mock.calls[1][0])).toBe('https://auth.example.co/auth/v1/otp')
+  })
+
   it('refuses magic link when SSO is enforced for the email domain', async () => {
     vi.mocked(domainEnforcementModule.isEmailDomainSsoEnforced).mockResolvedValueOnce(true)
 

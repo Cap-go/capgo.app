@@ -13,6 +13,7 @@ export interface MobileOnboardingState {
   appId: string | null
   appName: string | null
   repository: string | null
+  websiteUrl: string | null
   githubSkipped: boolean
   completedAt: string | null
 }
@@ -23,10 +24,17 @@ export interface ParsedGithubRepository {
   fullName: string
 }
 
+export interface ParsedWebAppUrl {
+  url: string
+  hostname: string
+  appName: string
+}
+
 export interface DerivedMobileApp {
   appName: string
   appId: string
   repository: string | null
+  websiteUrl: string | null
 }
 
 const GITHUB_SEGMENT_RE = /^[\w.-]+$/
@@ -106,9 +114,121 @@ function titleCaseRepoName(value: string): string {
   return words.map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
 }
 
+const WEB_HOSTING_SUFFIXES = [
+  '.lovable.app',
+  '.vercel.app',
+  '.netlify.app',
+  '.replit.app',
+  '.pages.dev',
+  '.web.app',
+  '.firebaseapp.com',
+  '.herokuapp.com',
+  '.fly.dev',
+  '.railway.app',
+  '.onrender.com',
+  '.bolt.new',
+  '.v0.dev',
+] as const
+
+const BARE_WEB_TLDS = new Set([
+  'app',
+  'com',
+  'io',
+  'dev',
+  'ai',
+  'co',
+  'net',
+  'org',
+  'xyz',
+  'site',
+  'me',
+  'gg',
+  'sh',
+  'so',
+  'to',
+  'eu',
+  'fr',
+  'de',
+  'uk',
+  'ca',
+  'nl',
+  'es',
+  'it',
+  'ch',
+  'jp',
+  'au',
+])
+
+const REVERSE_DOMAIN_ROOTS = new Set(['com', 'org', 'net', 'io', 'app', 'dev', 'ai', 'co', 'me', 'eu', 'fr', 'de', 'uk', 'ee'])
+
+function deriveNameFromWebHostname(hostname: string): string {
+  const cleanHost = hostname.toLowerCase().replace(/^www\./, '')
+  const labels = cleanHost.split('.').filter(Boolean)
+  const lead = labels[0] ?? cleanHost
+  return titleCaseRepoName(lead)
+}
+
 /**
- * Turns either a GitHub repo (`owner/repo` or URL) or a plain app name into a display name
- * and a valid reverse-domain `app_id`.
+ * Recognizes a live web app URL (`https://myapp.lovable.app`, `myapp.vercel.app`, `myapp.com`)
+ * while excluding GitHub repo URLs and reverse-domain bundle IDs (`com.example.myapp`).
+ */
+export function parseWebAppUrl(raw: string): ParsedWebAppUrl | null {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed))
+    return null
+  if (parseGithubRepository(trimmed))
+    return null
+
+  const hasProtocol = /^https?:\/\//i.test(trimmed)
+  if (!hasProtocol) {
+    if (trimmed.includes('/') || trimmed.includes('@') || !trimmed.includes('.'))
+      return null
+    const lower = trimmed.toLowerCase()
+    const labels = lower.split('.').filter(Boolean)
+    if (labels.length < 2)
+      return null
+    const isKnownHost = WEB_HOSTING_SUFFIXES.some(suffix => lower.endsWith(suffix))
+    if (!isKnownHost) {
+      if (labels.length >= 3 && REVERSE_DOMAIN_ROOTS.has(labels[0]!))
+        return null
+      const tld = labels[labels.length - 1]!
+      if (!BARE_WEB_TLDS.has(tld))
+        return null
+    }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(hasProtocol ? trimmed : `https://${trimmed}`)
+  }
+  catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return null
+  if (parsed.username || parsed.password)
+    return null
+  const host = parsed.hostname.toLowerCase()
+  if (!host.includes('.') || host === 'github.com' || host === 'www.github.com')
+    return null
+  if (/^\d+(?:\.\d+)+$/.test(host) || host === 'localhost' || host.endsWith('.localhost'))
+    return null
+
+  // Normalize trailing root slash for cleaner display/prompts while preserving paths.
+  const normalizedUrl = parsed.pathname === '/' && !parsed.search && !parsed.hash
+    ? parsed.origin
+    : parsed.toString()
+
+  return {
+    url: normalizedUrl,
+    hostname: host,
+    appName: deriveNameFromWebHostname(host),
+  }
+}
+
+/**
+ * Turns a GitHub repo (`owner/repo` or URL), a live web app URL (`https://myapp.lovable.app`),
+ * or a plain app name into a display name and a valid reverse-domain `app_id`.
  */
 export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo'): DerivedMobileApp | null {
   const trimmed = rawInput.trim()
@@ -124,6 +244,20 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
       appName: titleCaseRepoName(parsed.repo),
       appId: isValidAppId(candidate) ? candidate : `com.capgo.${repoSeg}`,
       repository: parsed.fullName,
+      websiteUrl: null,
+    }
+  }
+
+  const webApp = parseWebAppUrl(trimmed)
+  if (webApp) {
+    const orgSeg = toAppIdSegment(orgFallback, 'capgo')
+    const appSeg = toAppIdSegment(webApp.appName, 'app')
+    const candidate = `com.${orgSeg}.${appSeg}`
+    return {
+      appName: webApp.appName,
+      appId: isValidAppId(candidate) ? candidate : 'com.capgo.app',
+      repository: null,
+      websiteUrl: webApp.url,
     }
   }
 
@@ -134,6 +268,7 @@ export function deriveAppFromGithubOrName(rawInput: string, orgFallback = 'capgo
     appName: trimmed,
     appId: isValidAppId(candidate) ? candidate : 'com.capgo.app',
     repository: null,
+    websiteUrl: null,
   }
 }
 
@@ -150,6 +285,7 @@ export function readMobileOnboardingState(onboarding: unknown): MobileOnboarding
     appId: readString(obj, 'mobile_path_app_id'),
     appName: readString(obj, 'mobile_path_app_name'),
     repository: readString(obj, 'mobile_path_repo'),
+    websiteUrl: readString(obj, 'mobile_path_website_url'),
     githubSkipped: obj.mobile_path_github_skipped === true,
     completedAt: readString(obj, 'mobile_path_completed_at'),
   }
@@ -170,6 +306,8 @@ export function withMobileOnboardingState(
     next.mobile_path_app_name = patch.appName
   if ('repository' in patch)
     next.mobile_path_repo = patch.repository
+  if ('websiteUrl' in patch)
+    next.mobile_path_website_url = patch.websiteUrl
   if ('githubSkipped' in patch)
     next.mobile_path_github_skipped = patch.githubSkipped
   if ('completedAt' in patch)
@@ -211,11 +349,25 @@ export function shouldShowMobileOnboardingPath(options: {
   return options.setupScreen === 'choice' && options.isPhone
 }
 
+export function buildDesktopHandoffUrl(origin: string): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '') || 'https://console.capgo.app'
+  return `${cleanOrigin}/onboarding/app`
+}
+
+export function buildAiChatLaunchUrls(prompt: string): { chatgpt: string, claude: string } {
+  const encoded = encodeURIComponent(prompt)
+  return {
+    chatgpt: `https://chatgpt.com/?q=${encoded}`,
+    claude: `https://claude.ai/new?q=${encoded}`,
+  }
+}
+
 export function buildMobileVibePrompt(options: {
   appId: string
   appName?: string | null
   organizationName?: string | null
   repository?: string | null
+  websiteUrl?: string | null
   branch?: string | null
   githubConnected: boolean
 }): string {
@@ -231,6 +383,7 @@ export function buildMobileVibePrompt(options: {
     return `Use the Capgo MCP to turn my GitHub repository ${options.repository}${branchPart} into a native mobile app and install it on my phone using Capgo app ${appLabel}${orgPart}. Start a cloud terminal with capgo_start_terminal, pull my connected repository with capgo_terminal_git_pull, set up Capacitor and signing (capgo_setup_ios_signing or capgo_setup_android_signing), register my device if needed, build it, and give me the direct phone install link with capgo_get_build_install_link.`
   }
 
+  const websitePart = options.websiteUrl?.trim() ? ` at ${options.websiteUrl.trim()}` : ''
   const repositoryPart = options.repository ? ` ${options.repository}` : ''
-  return `Use the Capgo MCP to turn my web app into a native mobile app and install it on my phone using Capgo app ${appLabel}${orgPart}. Guide me to connect my GitHub repository${repositoryPart} to Capgo code sync if it is not connected yet, then start a cloud terminal with capgo_start_terminal, pull the repository with capgo_terminal_git_pull, set up Capacitor and signing (capgo_setup_ios_signing or capgo_setup_android_signing), build it, and give me the direct phone install link with capgo_get_build_install_link.`
+  return `Use the Capgo MCP to turn my web app${websitePart} into a native mobile app and install it on my phone using Capgo app ${appLabel}${orgPart}. Guide me to connect my GitHub repository${repositoryPart} to Capgo code sync if it is not connected yet, then start a cloud terminal with capgo_start_terminal, pull the repository with capgo_terminal_git_pull, set up Capacitor and signing (capgo_setup_ios_signing or capgo_setup_android_signing), build it, and give me the direct phone install link with capgo_get_build_install_link.`
 }

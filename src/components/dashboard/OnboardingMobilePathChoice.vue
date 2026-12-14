@@ -8,26 +8,34 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import CodeSyncSettings from '~/components/dashboard/CodeSyncSettings.vue'
-import McpConnectCard from '~/components/McpConnectCard.vue'
 import Spinner from '~/components/Spinner.vue'
 import IconAppWindow from '~/icons/app-window.svg?component'
 import IconArrowLeft from '~/icons/arrow-left.svg?component'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
 import IconClipboard from '~/icons/clipboard.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
 import IconGitBranch from '~/icons/git-branch.svg?component'
+import IconGlobe from '~/icons/globe.svg?component'
+import IconLink from '~/icons/link.svg?component'
 import IconMailCheck from '~/icons/mail-check.svg?component'
+import IconSend from '~/icons/send.svg?component'
 import IconSparkles from '~/icons/sparkles.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
-import { useConsole } from '~/services/console'
+import { PROD_API_URL, useConsole } from '~/services/console'
+import { CHINA_API_HOST, getConsoleApiHost, isChinaCapgoConsoleHostname } from '~/services/consoleApiHost'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { checkPermissions } from '~/services/permissions'
+import { sendEvent } from '~/services/tracking'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { isValidAppId } from '~/utils/appId'
 import {
+  buildAiChatLaunchUrls,
+  buildDesktopHandoffUrl,
   buildMobileVibePrompt,
   deriveAppFromGithubOrName,
   readMobileOnboardingState,
@@ -37,7 +45,7 @@ import { createOnboardingAppWithFallbackIds } from '~/utils/onboardingAppCreateH
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
-import { defaultAiOrganizationName } from '~/utils/onboardingSetupMode'
+import { defaultAiOrganizationName, readAiAgentProgress } from '~/utils/onboardingSetupMode'
 
 type MobileScreen = 'choice' | 'desktop_handoff' | 'vibe_coded'
 type VibeStep = 'workspace' | 'github' | 'mcp'
@@ -73,7 +81,7 @@ const pendingAppSave = ref(false)
 const pendingOrgId = ref<string | null>(null)
 const lookupFailed = ref(false)
 const retryMessage = () => toast.error(t('something-went-wrong-try-again-later'))
-const repoOrAppInput = ref(savedState.repository ?? savedState.appName ?? '')
+const repoOrAppInput = ref(savedState.repository ?? savedState.websiteUrl ?? savedState.appName ?? '')
 const customAppIdInput = ref('')
 const editingAppId = ref(false)
 const editingOrgName = ref(false)
@@ -85,13 +93,34 @@ const vibeOrgId = ref<string | null>(hasSavedOrganization ? savedState.orgId : n
 const vibeAppId = ref<string | null>(null)
 const vibeAppName = ref<string | null>(savedState.appName)
 const vibeRepository = ref<string>(savedState.repository ?? '')
+const vibeWebsiteUrl = ref<string>(savedState.websiteUrl ?? '')
 const codeSyncStatus = ref<CodeSyncStatus | null>(null)
 const hasVisitedMcp = ref(false)
+const websitePreview = ref<{ url: string, name: string } | null>(null)
+const isPreviewingWebsite = ref(false)
+const mcpUrlCopied = ref(false)
+const promptCopied = ref(false)
+const mcpConnected = ref(false)
+const firstReleaseDetected = ref(false)
 let refreshingOrganizations = false
 let orgCheckGeneration = 0
 let codeSyncLoadGeneration = 0
+let websitePreviewGeneration = 0
+let websitePreviewTimer: ReturnType<typeof setTimeout> | undefined
+let activationPollTimer: ReturnType<typeof setInterval> | undefined
+let isPollingActivation = false
 const pendingAppSnapshot = ref<AppCreateSnapshot | null>(null)
 let unmounted = false
+
+const ACTIVATION_POLL_INTERVAL_MS = 4000
+const WEBSITE_PREVIEW_DEBOUNCE_MS = 450
+
+const mcpApiBase = typeof window !== 'undefined' && isChinaCapgoConsoleHostname(window.location.hostname)
+  ? CHINA_API_HOST
+  : (getConsoleApiHost() !== PROD_API_URL ? getConsoleApiHost() : PROD_API_URL)
+const hostedMcpUrl = `${mcpApiBase.replace(/\/$/, '')}/mcp`
+const desktopHandoffUrl = computed(() => buildDesktopHandoffUrl(typeof window !== 'undefined' ? window.location.origin : 'https://console.capgo.app'))
+const canNativeShare = computed(() => typeof navigator !== 'undefined' && typeof navigator.share === 'function')
 
 async function findEligibleOrganization(): Promise<string | null> {
   const candidates = selectableOrganizations.value
@@ -206,6 +235,7 @@ async function clearUnavailableSelection(appId: string, orgId: string) {
       appId: null,
       appName: null,
       repository: null,
+      websiteUrl: null,
       githubSkipped: false,
       ...(selection.path === 'this_phone' ? {} : { completedAt: null }),
     })
@@ -215,7 +245,8 @@ async function clearUnavailableSelection(appId: string, orgId: string) {
   savedState = readMobileOnboardingState(main.user?.onboarding)
   vibeAppName.value = savedState.appName
   vibeRepository.value = savedState.repository ?? ''
-  repoOrAppInput.value = savedState.repository ?? savedState.appName ?? ''
+  vibeWebsiteUrl.value = savedState.websiteUrl ?? ''
+  repoOrAppInput.value = savedState.repository ?? savedState.websiteUrl ?? savedState.appName ?? ''
 }
 
 async function refreshOrganizations() {
@@ -242,7 +273,78 @@ async function refreshOrganizations() {
   }
 }
 
+function stopActivationPolling() {
+  if (activationPollTimer) {
+    clearInterval(activationPollTimer)
+    activationPollTimer = undefined
+  }
+}
+
+async function pollMobileActivationStatus() {
+  const appId = vibeAppId.value
+  const userId = main.user?.id
+  if (unmounted || isPollingActivation || !appId || !userId)
+    return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+    return
+  if (mcpConnected.value && firstReleaseDetected.value) {
+    stopActivationPolling()
+    return
+  }
+  isPollingActivation = true
+  try {
+    const queries: Array<Promise<unknown>> = []
+    if (!mcpConnected.value) {
+      queries.push(
+        Promise.resolve(capgo.from('users').select('onboarding').eq('id', userId).maybeSingle()).then((res: any) => {
+          if (unmounted || main.user?.id !== userId || res?.error || !res?.data)
+            return
+          const progress = readAiAgentProgress(res.data.onboarding)
+          if (progress.mcpConnected || progress.agentConnected)
+            mcpConnected.value = true
+        }),
+      )
+    }
+    if (!firstReleaseDetected.value) {
+      const bundleQuery = capgo.from('app_versions').select('id').eq('app_id', appId) as any
+      const buildQuery = capgo.from('build_requests').select('id').eq('app_id', appId) as any
+      if (typeof bundleQuery?.limit === 'function') {
+        queries.push(
+          Promise.resolve(bundleQuery.limit(1)).then((res: any) => {
+            if (!unmounted && !res?.error && Array.isArray(res?.data) && res.data.length > 0)
+              firstReleaseDetected.value = true
+          }),
+        )
+      }
+      if (typeof buildQuery?.limit === 'function') {
+        queries.push(
+          Promise.resolve(buildQuery.limit(1)).then((res: any) => {
+            if (!unmounted && !res?.error && Array.isArray(res?.data) && res.data.length > 0)
+              firstReleaseDetected.value = true
+          }),
+        )
+      }
+    }
+    await Promise.allSettled(queries)
+    if (mcpConnected.value && firstReleaseDetected.value)
+      stopActivationPolling()
+  }
+  catch {
+    // Non-blocking live status refresh.
+  }
+  finally {
+    isPollingActivation = false
+  }
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && screen.value === 'vibe_coded' && vibeStep.value === 'mcp' && vibeAppId.value)
+    void pollMobileActivationStatus()
+}
+
 onMounted(() => {
+  if (typeof document !== 'undefined')
+    document.addEventListener('visibilitychange', handleVisibilityChange)
   if (screen.value === 'vibe_coded' && savedState.appId && !hasSavedOrganization)
     void refreshOrganizations()
   else
@@ -251,6 +353,13 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true
+  if (websitePreviewTimer) {
+    clearTimeout(websitePreviewTimer)
+    websitePreviewTimer = undefined
+  }
+  stopActivationPolling()
+  if (typeof document !== 'undefined')
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 
 watch(
@@ -299,7 +408,80 @@ const currentOrgName = computed(() => {
   return existing?.name ?? orgName.value.trim()
 })
 
-const derivedApp = computed(() => deriveAppFromGithubOrName(repoOrAppInput.value, currentOrgName.value || 'capgo'))
+const rawDerivedApp = computed(() => deriveAppFromGithubOrName(repoOrAppInput.value, currentOrgName.value || 'capgo'))
+const derivedApp = computed(() => {
+  const base = rawDerivedApp.value
+  if (!base)
+    return null
+  if (base.websiteUrl && websitePreview.value?.url === base.websiteUrl && websitePreview.value.name) {
+    const fromDetected = deriveAppFromGithubOrName(websitePreview.value.name, currentOrgName.value || 'capgo')
+    if (fromDetected) {
+      return {
+        ...base,
+        appName: websitePreview.value.name,
+        appId: fromDetected.appId,
+      }
+    }
+  }
+  return base
+})
+
+watch(
+  () => rawDerivedApp.value?.websiteUrl ?? null,
+  (url) => {
+    if (websitePreviewTimer) {
+      clearTimeout(websitePreviewTimer)
+      websitePreviewTimer = undefined
+    }
+    const token = ++websitePreviewGeneration
+    if (!url) {
+      websitePreview.value = null
+      isPreviewingWebsite.value = false
+      return
+    }
+    if (websitePreview.value?.url === url)
+      return
+    websitePreview.value = null
+    isPreviewingWebsite.value = true
+    websitePreviewTimer = setTimeout(async () => {
+      websitePreviewTimer = undefined
+      try {
+        const { data, error } = await invokeCapgoApi<{ name?: string | null }>('private/website_preview', {
+          body: { website: url },
+        })
+        if (unmounted || token !== websitePreviewGeneration || isProvisioning.value || pendingAppSnapshot.value)
+          return
+        const detectedName = typeof data?.name === 'string' ? data.name.trim() : ''
+        if (!error && detectedName)
+          websitePreview.value = { url, name: detectedName }
+      }
+      catch {
+        // Best-effort metadata lookup: hostname-derived name stays usable on failure.
+      }
+      finally {
+        if (!unmounted && token === websitePreviewGeneration)
+          isPreviewingWebsite.value = false
+      }
+    }, WEBSITE_PREVIEW_DEBOUNCE_MS)
+  },
+  { immediate: true },
+)
+
+watch(
+  [screen, vibeStep, vibeAppId],
+  ([nextScreen, nextStep, nextAppId]) => {
+    stopActivationPolling()
+    if (nextScreen === 'vibe_coded' && nextStep === 'mcp' && nextAppId) {
+      const initialProgress = readAiAgentProgress(main.user?.onboarding)
+      if (initialProgress.mcpConnected || initialProgress.agentConnected)
+        mcpConnected.value = true
+      void pollMobileActivationStatus()
+      if (!mcpConnected.value || !firstReleaseDetected.value)
+        activationPollTimer = setInterval(() => void pollMobileActivationStatus(), ACTIVATION_POLL_INTERVAL_MS)
+    }
+  },
+  { immediate: true },
+)
 const effectiveAppId = computed(() => {
   if (editingAppId.value)
     return customAppIdInput.value.trim()
@@ -340,10 +522,12 @@ const vibePrompt = computed(() => {
     appName: vibeAppName.value,
     organizationName: currentOrgName.value,
     repository: codeSyncStatus.value?.repository ?? (vibeRepository.value || null),
+    websiteUrl: vibeWebsiteUrl.value || null,
     branch: codeSyncStatus.value?.branch ?? null,
     githubConnected: Boolean(codeSyncStatus.value?.configured),
   })
 })
+const aiLaunchUrls = computed(() => buildAiChatLaunchUrls(vibePrompt.value))
 
 const cardClass = 'd-btn d-btn-ghost h-auto min-h-32 w-full flex-col items-start justify-end gap-0 whitespace-normal rounded-xl border border-slate-200 bg-white p-5 text-left transition hover:border-primary-500/40 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-white/15 dark:bg-slate-950/90 dark:hover:border-white/30 dark:hover:bg-slate-900'
 
@@ -371,13 +555,13 @@ async function rememberMobileOnboarding(update: (current: Json) => Json): Promis
   }
 }
 
-// The magic link signs the user in on the computer, where the console resumes the onboarding.
+// The magic link signs the user in on the computer, landing directly on /onboarding/app.
 async function sendDesktopLink() {
   if (isSending.value || !email.value)
     return
   isSending.value = true
   try {
-    const { error } = await requestConsoleCaptchaFallbackEmail(email.value, 'magic_link')
+    const { error } = await requestConsoleCaptchaFallbackEmail(email.value, 'magic_link', desktopHandoffUrl.value)
     sendOnboardingEvent('onboarding_desktop_handoff_email_requested', { status: error ? 'failed' : 'sent' })
     if (error) {
       toast.error(t('onboarding-mobile-email-failed'))
@@ -387,6 +571,37 @@ async function sendDesktopLink() {
   }
   finally {
     isSending.value = false
+  }
+}
+
+async function copyDesktopLink() {
+  try {
+    await navigator.clipboard.writeText(desktopHandoffUrl.value)
+    toast.success(t('onboarding-mobile-desktop-link-copied'))
+    sendOnboardingEvent('onboarding_desktop_handoff_shared', { method: 'clipboard', outcome: 'copied' })
+  }
+  catch {
+    toast.error(t('copy-fail'))
+  }
+}
+
+async function shareDesktopLink() {
+  if (!canNativeShare.value) {
+    await copyDesktopLink()
+    return
+  }
+  try {
+    await navigator.share({
+      title: t('onboarding-mobile-desktop-share-title'),
+      text: t('onboarding-mobile-desktop-share-text'),
+      url: desktopHandoffUrl.value,
+    })
+    sendOnboardingEvent('onboarding_desktop_handoff_shared', { method: 'web_share', outcome: 'shared' })
+  }
+  catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError')
+      return
+    await copyDesktopLink()
   }
 }
 
@@ -617,7 +832,12 @@ async function createAppForMobileVibe(ownerOrgId: string, snapshot?: AppCreateSn
     need_onboarding: result.app.need_onboarding,
     onboarding: result.app.onboarding as OrganizationApp['onboarding'],
   })
-  return { appId: result.usedAppId, appName: derived.appName, repository: derived.repository ?? '' }
+  return {
+    appId: result.usedAppId,
+    appName: derived.appName,
+    repository: derived.repository ?? '',
+    websiteUrl: derived.websiteUrl ?? '',
+  }
 }
 
 async function setupWorkspaceAndApp() {
@@ -650,11 +870,13 @@ async function setupWorkspaceAndApp() {
       vibeAppId.value = created.appId
       vibeAppName.value = created.appName
       vibeRepository.value = created.repository
+      vibeWebsiteUrl.value = created.websiteUrl
       pendingAppSave.value = true
       sendOnboardingEvent('onboarding_mobile_vibe_app_created', {
         org_id: ownerOrgId,
         app_id: created.appId,
         has_github_repo_input: Boolean(created.repository),
+        has_website_url_input: Boolean(created.websiteUrl),
       })
     }
 
@@ -665,6 +887,7 @@ async function setupWorkspaceAndApp() {
       appId: vibeAppId.value,
       appName: vibeAppName.value,
       repository: vibeRepository.value || null,
+      websiteUrl: vibeWebsiteUrl.value || null,
       githubSkipped: !hasGithubRepo,
       completedAt: null,
     }))) {
@@ -743,9 +966,37 @@ async function skipGithubForNow() {
   vibeStep.value = 'mcp'
 }
 
+async function copyHostedMcpUrl() {
+  try {
+    await navigator.clipboard.writeText(hostedMcpUrl)
+    mcpUrlCopied.value = true
+    toast.success(t('mcp-connect-url-copied'))
+  }
+  catch {
+    toast.error(t('copy-fail'))
+    return
+  }
+  sendEvent({
+    channel: 'console-mcp',
+    event: 'MCP Connect URL Copied',
+    org_id: vibeOrgId.value ?? organizationStore.currentOrganization?.gid,
+  }).catch(() => {})
+}
+
+function trackAiLaunch(provider: 'chatgpt' | 'claude') {
+  sendOnboardingEvent('onboarding_mobile_vibe_ai_launched', {
+    provider,
+    org_id: vibeOrgId.value ?? '',
+    app_id: vibeAppId.value ?? '',
+    github_connected: Boolean(codeSyncStatus.value?.configured),
+    has_website_url: Boolean(vibeWebsiteUrl.value),
+  })
+}
+
 async function copyPrompt() {
   try {
     await navigator.clipboard.writeText(vibePrompt.value)
+    promptCopied.value = true
     toast.success(t('onboarding-mobile-vibe-prompt-copied'))
     sendOnboardingEvent('onboarding_mobile_vibe_prompt_copied', {
       org_id: vibeOrgId.value ?? '',
@@ -819,7 +1070,7 @@ async function openCreatedApp() {
           </button>
         </div>
 
-        <div v-else-if="screen === 'desktop_handoff'" class="onboarding-intent-card-content space-y-6" data-test="onboarding-mobile-desktop-sent">
+        <div v-else-if="screen === 'desktop_handoff'" class="onboarding-intent-card-content space-y-5" data-test="onboarding-mobile-desktop-sent">
           <div>
             <span class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary-500/10 text-primary-500 dark:bg-primary-500/25 dark:text-slate-300">
               <IconMailCheck class="h-6 w-6" aria-hidden="true" />
@@ -835,18 +1086,44 @@ async function openCreatedApp() {
             </p>
           </div>
           <div class="flex flex-col gap-3">
-            <button type="button" class="d-btn min-h-12" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-resend" @click="sendDesktopLink().then(sent => sent && toast.success(t('onboarding-mobile-email-resent')))">
-              <Spinner v-if="isSending" inline class="h-4 w-4" aria-hidden="true" />
-              {{ t('onboarding-mobile-resend') }}
+            <button
+              v-if="canNativeShare"
+              type="button"
+              class="d-btn min-h-12 w-full"
+              :class="onboardingPrimaryButtonClass"
+              data-test="onboarding-mobile-desktop-share"
+              @click="shareDesktopLink"
+            >
+              <IconSend class="h-4 w-4" aria-hidden="true" />
+              {{ t('onboarding-mobile-desktop-share-cta') }}
             </button>
-            <button type="button" class="d-btn min-h-12" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-switch-vibe" @click="choose('vibe_coded')">
-              <IconSparkles class="h-4 w-4 text-primary-500" aria-hidden="true" />
-              {{ t('onboarding-mobile-desktop-switch-vibe') }}
+            <button
+              type="button"
+              class="d-btn min-h-12 w-full"
+              :class="canNativeShare ? onboardingSecondaryButtonClass : onboardingPrimaryButtonClass"
+              data-test="onboarding-mobile-desktop-copy-link"
+              @click="copyDesktopLink"
+            >
+              <IconLink class="h-4 w-4" aria-hidden="true" />
+              {{ t('onboarding-mobile-desktop-copy-link') }}
             </button>
-            <button type="button" class="d-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 dark:text-slate-400" @click="screen = 'choice'">
-              <IconArrowLeft class="h-4 w-4" aria-hidden="true" />
-              {{ t('button-back') }}
-            </button>
+            <p class="text-xs leading-5 text-slate-500 dark:text-slate-400">
+              {{ t('onboarding-mobile-desktop-share-note') }}
+            </p>
+            <div class="flex flex-col gap-2 border-t border-slate-200 pt-3 dark:border-white/15">
+              <button type="button" class="d-btn min-h-11 w-full" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-resend" @click="sendDesktopLink().then(sent => sent && toast.success(t('onboarding-mobile-email-resent')))">
+                <Spinner v-if="isSending" inline class="h-4 w-4" aria-hidden="true" />
+                {{ t('onboarding-mobile-resend') }}
+              </button>
+              <button type="button" class="d-btn min-h-11 w-full" :class="onboardingSecondaryButtonClass" :disabled="isSending" data-test="onboarding-mobile-desktop-switch-vibe" @click="choose('vibe_coded')">
+                <IconSparkles class="h-4 w-4 text-primary-500" aria-hidden="true" />
+                {{ t('onboarding-mobile-desktop-switch-vibe') }}
+              </button>
+              <button type="button" class="d-btn d-btn-ghost d-btn-sm text-sm font-medium text-slate-500 dark:text-slate-400" @click="screen = 'choice'">
+                <IconArrowLeft class="h-4 w-4" aria-hidden="true" />
+                {{ t('button-back') }}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -880,7 +1157,16 @@ async function openCreatedApp() {
               </span>
             </label>
 
-            <div v-if="derivedApp" class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-slate-950/70 dark:text-slate-300">
+            <div v-if="derivedApp" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-slate-950/70 dark:text-slate-300">
+              <div v-if="derivedApp.websiteUrl" class="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300" data-test="onboarding-mobile-vibe-website-detected">
+                <Spinner v-if="isPreviewingWebsite" inline class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <IconGlobe v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span class="truncate">
+                  {{ isPreviewingWebsite
+                    ? t('onboarding-mobile-vibe-website-detecting')
+                    : t('onboarding-mobile-vibe-website-detected', { name: derivedApp.appName }) }}
+                </span>
+              </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="truncate">
                   {{ t('onboarding-mobile-vibe-derived-appid') }}
@@ -1034,70 +1320,148 @@ async function openCreatedApp() {
           </div>
         </div>
 
-        <!-- Step 3: Connect hosted MCP (org already exists!) and hand off tailored Cloud Terminal prompt -->
-        <div v-else class="onboarding-intent-card-content space-y-6" data-test="onboarding-mobile-vibe-coded">
+        <!-- Step 3: Compact 1-tap MCP connector + 1-tap ChatGPT/Claude launch + live activation progress -->
+        <div v-else class="onboarding-intent-card-content space-y-5" data-test="onboarding-mobile-vibe-coded">
           <div>
             <h2 class="text-2xl font-semibold text-slate-950 dark:text-white">
               {{ t('onboarding-mobile-vibe-title') }}
             </h2>
-            <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
+            <p class="mt-1.5 text-sm leading-6 text-slate-600 dark:text-slate-300">
               {{ t('onboarding-mobile-vibe-subtitle') }}
             </p>
           </div>
 
-          <div v-if="vibeAppId" class="flex flex-wrap gap-2 text-xs" data-test="onboarding-mobile-vibe-ready-summary">
-            <span class="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-700 dark:text-emerald-300">
-              <IconCheck class="h-3.5 w-3.5" aria-hidden="true" />
-              {{ vibeAppId }}
-            </span>
-            <span
-              v-if="codeSyncStatus?.configured && codeSyncStatus.repository"
-              class="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-700 dark:text-emerald-300"
-            >
-              <IconGitBranch class="h-3.5 w-3.5" aria-hidden="true" />
-              {{ codeSyncStatus.repository }}
-            </span>
-            <button
-              v-else
-              type="button"
-              class="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-medium text-amber-700 hover:underline dark:text-amber-300"
-              data-test="onboarding-mobile-vibe-connect-github-pill"
-              @click="vibeStep = 'github'"
-            >
-              <IconGitBranch class="h-3.5 w-3.5" aria-hidden="true" />
-              {{ t('onboarding-mobile-vibe-github-not-connected') }}
-            </button>
+          <div v-if="vibeAppId" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-white/10 dark:bg-slate-950/70" data-test="onboarding-mobile-vibe-live-status">
+            <div class="flex flex-wrap gap-2" data-test="onboarding-mobile-vibe-ready-summary">
+              <span class="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
+                <IconCheck class="h-3.5 w-3.5" aria-hidden="true" />
+                {{ vibeAppId }}
+              </span>
+              <span
+                v-if="codeSyncStatus?.configured && codeSyncStatus.repository"
+                class="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-300"
+              >
+                <IconGitBranch class="h-3.5 w-3.5" aria-hidden="true" />
+                {{ codeSyncStatus.repository }}
+              </span>
+              <button
+                v-else
+                type="button"
+                class="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 font-medium text-amber-700 hover:underline dark:text-amber-300"
+                data-test="onboarding-mobile-vibe-connect-github-pill"
+                @click="vibeStep = 'github'"
+              >
+                <IconGitBranch class="h-3.5 w-3.5" aria-hidden="true" />
+                {{ t('onboarding-mobile-vibe-github-not-connected') }}
+              </button>
+            </div>
+            <ul class="space-y-1.5 pt-1 text-slate-700 dark:text-slate-200">
+              <li class="flex items-center gap-2" data-test="onboarding-mobile-vibe-status-mcp">
+                <IconCheckCircle v-if="mcpConnected" class="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span v-else class="inline-block h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-primary-500" aria-hidden="true" />
+                <span>{{ mcpConnected ? t('onboarding-mobile-vibe-status-mcp-connected') : t('onboarding-mobile-vibe-status-mcp-waiting') }}</span>
+              </li>
+              <li class="flex items-center gap-2" data-test="onboarding-mobile-vibe-status-release">
+                <IconCheckCircle v-if="firstReleaseDetected" class="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span v-else class="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-slate-400 dark:border-slate-500" aria-hidden="true" />
+                <span>{{ firstReleaseDetected ? t('onboarding-mobile-vibe-status-release-ready') : t('onboarding-mobile-vibe-status-release-waiting') }}</span>
+              </li>
+            </ul>
           </div>
 
+          <button
+            v-if="vibeAppId && firstReleaseDetected"
+            type="button"
+            class="d-btn min-h-12 w-full"
+            :class="onboardingPrimaryButtonClass"
+            :disabled="isOpeningApp"
+            data-test="onboarding-mobile-vibe-open-app-detected"
+            @click="openCreatedApp"
+          >
+            <Spinner v-if="isOpeningApp" inline class="h-4 w-4" aria-hidden="true" />
+            {{ t('onboarding-mobile-vibe-open-app') }}
+            <IconArrowRight v-if="!isOpeningApp" class="h-4 w-4" aria-hidden="true" />
+          </button>
+
           <ol class="space-y-4 text-sm leading-6 text-slate-700 dark:text-slate-200">
-            <li class="space-y-3">
-              <span class="block">
+            <li class="space-y-2">
+              <div class="flex items-baseline justify-between gap-2">
                 <span class="font-semibold text-slate-950 dark:text-white">1. {{ t('onboarding-mobile-vibe-step-connector') }}</span>
-                <span class="block text-slate-600 dark:text-slate-300">{{ t('onboarding-mobile-vibe-step-connector-desc') }}</span>
-                <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">{{ t('onboarding-mobile-vibe-connector-browser-note') }}</span>
-              </span>
-              <McpConnectCard />
+                <a href="https://capgo.app/docs/ai/mcp/" target="_blank" rel="noopener noreferrer" class="shrink-0 text-xs font-medium text-primary-500 hover:underline dark:text-primary-400">
+                  {{ t('mcp-connect-setup-guide') }}
+                </a>
+              </div>
+              <button
+                type="button"
+                data-test="mcp-connect-copy-url"
+                class="d-btn flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition-colors hover:border-primary-500/40 hover:bg-primary-500/5 dark:border-slate-600 dark:bg-slate-950 dark:hover:border-primary-500/50"
+                :aria-label="t('mcp-connect-copy-url')"
+                @click="copyHostedMcpUrl"
+              >
+                <code class="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">{{ hostedMcpUrl }}</code>
+                <span class="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-primary-500 dark:text-primary-400">
+                  <IconCheck v-if="mcpUrlCopied" class="h-4 w-4" aria-hidden="true" />
+                  <IconClipboard v-else class="h-4 w-4" aria-hidden="true" />
+                  {{ mcpUrlCopied ? t('copied-to-clipboard') : t('copy') }}
+                </span>
+              </button>
+              <p class="text-xs leading-5 text-slate-500 dark:text-slate-400">
+                {{ t('onboarding-mobile-vibe-connector-browser-note') }}
+              </p>
             </li>
-            <li class="space-y-3">
+
+            <li class="space-y-2.5">
               <span class="block">
                 <span class="font-semibold text-slate-950 dark:text-white">2. {{ t('onboarding-mobile-vibe-step-ask') }}</span>
-                <span class="block text-slate-600 dark:text-slate-300">{{ t('onboarding-mobile-vibe-step-ask-desc') }}</span>
+                <span class="block text-xs leading-5 text-slate-600 dark:text-slate-300">{{ t('onboarding-mobile-vibe-step-ask-desc') }}</span>
               </span>
-              <blockquote class="rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-800 dark:border-white/15 dark:bg-slate-950 dark:text-slate-100" data-test="onboarding-mobile-vibe-prompt-text">
-                {{ vibePrompt }}
-              </blockquote>
-              <button type="button" class="d-btn min-h-12 w-full" :class="onboardingPrimaryButtonClass" data-test="onboarding-mobile-vibe-copy-prompt" @click="copyPrompt">
-                <IconClipboard class="h-4 w-4" aria-hidden="true" />
+              <div class="grid grid-cols-2 gap-2.5">
+                <a
+                  :href="aiLaunchUrls.chatgpt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="d-btn min-h-12 w-full px-3 text-sm"
+                  :class="onboardingPrimaryButtonClass"
+                  data-test="onboarding-mobile-vibe-open-chatgpt"
+                  @click="trackAiLaunch('chatgpt')"
+                >
+                  {{ t('onboarding-mobile-vibe-open-chatgpt') }}
+                  <IconExternalLink class="h-4 w-4 shrink-0" aria-hidden="true" />
+                </a>
+                <a
+                  :href="aiLaunchUrls.claude"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="d-btn min-h-12 w-full px-3 text-sm"
+                  :class="onboardingPrimaryButtonClass"
+                  data-test="onboarding-mobile-vibe-open-claude"
+                  @click="trackAiLaunch('claude')"
+                >
+                  {{ t('onboarding-mobile-vibe-open-claude') }}
+                  <IconExternalLink class="h-4 w-4 shrink-0" aria-hidden="true" />
+                </a>
+              </div>
+              <button type="button" class="d-btn min-h-11 w-full" :class="onboardingSecondaryButtonClass" data-test="onboarding-mobile-vibe-copy-prompt" @click="copyPrompt">
+                <IconCheck v-if="promptCopied" class="h-4 w-4" aria-hidden="true" />
+                <IconClipboard v-else class="h-4 w-4" aria-hidden="true" />
                 {{ t('onboarding-mobile-vibe-copy-prompt') }}
               </button>
+              <details class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-white/15 dark:bg-slate-950" data-test="onboarding-mobile-vibe-prompt-details">
+                <summary class="cursor-pointer select-none font-medium text-slate-600 dark:text-slate-300">
+                  {{ t('onboarding-mobile-vibe-view-prompt') }}
+                </summary>
+                <blockquote class="mt-2 leading-5 text-slate-800 dark:text-slate-100" data-test="onboarding-mobile-vibe-prompt-text">
+                  {{ vibePrompt }}
+                </blockquote>
+              </details>
             </li>
           </ol>
 
           <div class="flex flex-col gap-2 border-t border-slate-200 pt-4 dark:border-white/15">
             <button
-              v-if="vibeAppId"
+              v-if="vibeAppId && !firstReleaseDetected"
               type="button"
-              class="d-btn min-h-12 w-full"
+              class="d-btn min-h-11 w-full"
               :class="onboardingSecondaryButtonClass"
               :disabled="isOpeningApp"
               data-test="onboarding-mobile-vibe-open-app"
