@@ -1,10 +1,10 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { createSignedLinkToken, signedLinkSecret, verifySignedLinkToken } from '../../utils/signed_link.ts'
 import { getEnv } from '../../utils/utils.ts'
+import { getBuildForInstallLink, getBuildInstallPageMeta, getBuildOwnerOrgByJob } from '../queries.generated.ts'
 import { loadStoredBuildCredentials, requireAppPermission, withAdminPg } from './credentials.ts'
 import { pickSavedOutput, type SavedBuildOutput } from './outputs.ts'
 import { escapeXml, formatPhoneTimestamp, formatTimeRemaining, phonePageResponse, resolveAppIconUrl, servePhoneAppIcon, type PhonePageDetail } from './phone_page.ts'
@@ -127,14 +127,7 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
   if (!appId || !jobId || !JOB_ID_RE.test(jobId))
     quickError(400, 'missing_parameter', 'app_id and job_id are required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.build_native', appId)
-  const build = await withAdminPg(c, async pg => (await pg.query<ReyloRows['createInstallLink.build']>(
-    `SELECT br.platform, br.status, a.name, a.owner_org, br.build_config
-     FROM public.build_requests AS br
-     JOIN public.apps AS a ON a.app_id = br.app_id
-     WHERE br.app_id = $1 AND br.builder_job_id = $2
-     ORDER BY br.created_at DESC LIMIT 1`,
-    [appId, jobId],
-  )).rows[0])
+  const build = await withAdminPg(c, pg => getBuildForInstallLink.run(pg, { appId, jobId }))
   if (!build)
     quickError(404, 'build_not_found', 'No build with this job_id for this app.', { app_id: appId, job_id: jobId }, undefined, { alert: false })
   const platform = build.platform === 'ios' ? 'ios' : 'android'
@@ -199,25 +192,7 @@ function readIosDistribution(buildConfig: unknown): string | null {
 
 async function loadInstallPageMeta(c: Context, appId: string, jobId: string): Promise<InstallPageMeta | null> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<{
-      name: string | null
-      icon_url: string | null
-      owner_org: string | null
-      build_owner_org: string | null
-      build_mode: string | null
-      build_config: unknown
-      created_at: string | null
-      completed_at: string | null
-    }>(
-      `SELECT a.name, a.icon_url, a.owner_org, br.owner_org AS build_owner_org, br.build_mode, br.build_config, br.created_at, br.completed_at
-       FROM public.apps AS a
-       LEFT JOIN public.build_requests AS br
-         ON br.app_id = a.app_id AND br.builder_job_id = $2
-       WHERE a.app_id = $1
-       ORDER BY br.created_at DESC NULLS LAST
-       LIMIT 1`,
-      [appId, jobId],
-    )).rows[0])
+    const row = await withAdminPg(c, pg => getBuildInstallPageMeta.run(pg, { appId, jobId }))
     if (!row)
       return null
     return {
@@ -237,14 +212,7 @@ async function loadInstallPageMeta(c: Context, appId: string, jobId: string): Pr
 
 async function loadBuildOwnerOrg(c: Context, appId: string, jobId: string): Promise<string | null> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<ReyloRows['loadBuildOwnerOrg.row']>(
-      `SELECT owner_org
-       FROM public.build_requests
-       WHERE app_id = $1 AND builder_job_id = $2
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      [appId, jobId],
-    )).rows[0])
+    const row = await withAdminPg(c, pg => getBuildOwnerOrgByJob.run(pg, { appId, jobId }))
     return row?.owner_org ?? null
   }
   catch {

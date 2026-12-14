@@ -6,6 +6,7 @@ import { checkPermission } from '../../utils/rbac.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
 import { isValidAppId, isValidSemver } from '../../utils/utils.ts'
+import { getBundleForUpsert } from '../app_queries.generated.ts'
 import { checkEncryptedBundleEnforcement, getAppOrganization } from './encryption_policy.ts'
 
 export interface UpsertBundleBody {
@@ -151,11 +152,9 @@ async function prepareBundleWrite(
   const principal = apikeyPrincipal(c, apikey.key)
   let existingVersion: { id: number, deleted: boolean, session_key: string | null, key_id: string | null } | null = null
   try {
-    existingVersion = await withRlsContext(c, principal, client => queryJsonOne(
-      client,
-      'SELECT id, deleted, session_key, key_id FROM public.app_versions WHERE app_id = $1 AND name = $2',
-      [body.app_id, body.name],
-    ))
+    const row = await withRlsContext(c, principal, client =>
+      getBundleForUpsert.run(client, { appId: body.app_id, name: body.name }))
+    existingVersion = row ? { ...row, id: Number(row.id) } : null
   }
   catch (existingError) {
     throw simpleError('cannot_upsert_bundle', 'Cannot upsert bundle', { supabaseError: existingError })

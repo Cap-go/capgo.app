@@ -1,7 +1,5 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { ManifestUploadRequest, ManifestUploadResponse } from '../utils/manifest_upload.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { quickError } from '../utils/hono.ts'
@@ -17,6 +15,7 @@ import { chinaApiOriginForRequest } from '../utils/publicApiUrl.ts'
 import { onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPg } from '../utils/rbac.ts'
 import { getEnv } from '../utils/utils.ts'
+import { getManifestUploadVersion } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 // Bandwidth is unlimited on every plan, so it never blocks an upload.
@@ -56,17 +55,7 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
   const pgClient = await getPgClient(c, false)
   try {
     const pgDb = getPgExecutor(pgClient)
-    const [version] = await pgDb.execute<ReyloRows['request_manifest_upload.version']>(sql`
-      SELECT app_versions.id,
-             app_versions.app_id AS "appId",
-             app_versions.deleted,
-             app_versions.deleted_at AS "deletedAt",
-             app_versions.storage_provider AS "storageProvider",
-             app_versions.session_key AS "sessionKey"
-      FROM public.app_versions
-      WHERE app_versions.id = ${request.version_id}
-      LIMIT 1
-    `).then(result => result.rows)
+    const version = await getManifestUploadVersion.run(pgDb, { versionId: request.version_id })
 
     const apikey = c.get('capgkey') ?? null
     if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, pgDb, auth.userId, apikey)))

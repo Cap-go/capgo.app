@@ -1,5 +1,5 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
@@ -19,13 +19,25 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '../../utils/org_onboarding_intent.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, applyRlsContext, authPrincipal, queryJson, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, applyRlsContext, authPrincipal, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { trackPosthogEvent } from '../../utils/posthog.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { MAX_BUILD_TIMEOUT_SECONDS, MIN_BUILD_TIMEOUT_SECONDS, normalizeBuildTimeoutSeconds } from '../../utils/build_timeout.ts'
 import { isBundleIncompatibleAlert } from '../../utils/bundle_compatibility_recovery.ts'
 import { backgroundTask, isValidAppId } from '../../utils/utils.ts'
+import {
+  completePendingAppOnboarding,
+  findChannelIdsByAppAndName,
+  getAppByAppId,
+  getAppForUpdate,
+  getCurrentRlsSessionSettings,
+  getOrgForOnboardingCompletion,
+  mergeAppOnboardingSetup,
+  restoreRlsSessionSettings,
+  tryCompletePendingOnboarding,
+  updateAppOnboarding,
+} from '../app_queries.generated.ts'
 
 import { parseServingRegions, parseServingRegionMode } from '../../plugin_runtime/utils/servingRegions.ts'
 
@@ -69,6 +81,17 @@ function validateDeviceDataCollectionPatch(patch: unknown): Record<string, boole
 }
 
 type AppRow = Database['public']['Tables']['apps']['Row']
+
+function normalizeAppRow(row: getAppByAppId.Row): AppRow {
+  return {
+    ...row,
+    retention: Number(row.retention),
+    channel_device_count: Number(row.channel_device_count),
+    manifest_bundle_count: Number(row.manifest_bundle_count),
+    build_timeout_seconds: Number(row.build_timeout_seconds),
+    rollout_channel_count: Number(row.rollout_channel_count),
+  } as unknown as AppRow
+}
 
 async function updateAppSettings(client: PgQueryClient, appId: string, settings: AppSettings): Promise<{ data: AppRow | undefined, error: unknown }> {
   const columns = Object.entries(settings).filter(([, value]) => value !== undefined).map(([column]) => column)
@@ -137,13 +160,7 @@ async function writeOnboardingSettings(
   }
   // Settings retain caller RLS inside this same transaction. Restore the
   // internal role/context before merging backend-owned progress fields.
-  const saved = (await tx.execute<ReyloRows['persistAppOnboarding.saved']>(sql`
-    SELECT current_user AS role,
-      pg_catalog.current_setting('request.jwt.claims', true) AS claims,
-      pg_catalog.current_setting('request.jwt.claim.sub', true) AS sub,
-      pg_catalog.current_setting('request.jwt.claim.role', true) AS "claimRole",
-      pg_catalog.current_setting('request.headers', true) AS headers
-  `)).rows[0]
+  const saved = await getCurrentRlsSessionSettings.run(tx)
   const connection = tx.$client as PgQueryClient
   await applyRlsContext(connection, callerPrincipal)
   const updated = await updateAppSettings(connection, appId, settings)
@@ -153,12 +170,12 @@ async function writeOnboardingSettings(
   if (!app)
     throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
   await tx.execute(sql`SET LOCAL ROLE ${sql.identifier(saved.role)}`)
-  await tx.execute(sql`SELECT
-    pg_catalog.set_config('request.jwt.claims', ${saved.claims ?? ''}, true) AS request_jwt_claims,
-    pg_catalog.set_config('request.jwt.claim.sub', ${saved.sub ?? ''}, true) AS request_jwt_claim_sub,
-    pg_catalog.set_config('request.jwt.claim.role', ${saved.claimRole ?? ''}, true) AS request_jwt_claim_role,
-    pg_catalog.set_config('request.headers', ${saved.headers ?? ''}, true) AS request_headers
-  `)
+  await restoreRlsSessionSettings.run(tx, {
+    claims: saved.claims ?? '',
+    sub: saved.sub ?? '',
+    claimRole: saved.claimRole ?? '',
+    headers: saved.headers ?? '',
+  })
   return app
 }
 
@@ -181,60 +198,43 @@ export async function persistAppOnboarding(
       let app = await authorizeAndApplySettings(c, tx, appId, current.owner_org, apikey, settings)
       let completed = !!app && current.need_onboarding && !app.need_onboarding
       if (completePendingOnboarding) {
-        const completionResult = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-          UPDATE public.apps
-          SET need_onboarding = false
-          WHERE app_id = ${appId}
-            AND need_onboarding = true
-          RETURNING *
-        `)
-        app = completionResult.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
+        const completionRow = await completePendingAppOnboarding.run(tx, { appId })
+        app = completionRow ? normalizeAppRow(completionRow) : undefined
         completed = !!app
       }
 
       if (!patch) {
         const refreshed = app
           ? null
-          : await tx.execute<ReyloRows['persistAppOnboarding.refreshed']>(sql`
-              SELECT * FROM public.apps WHERE app_id = ${appId}
-            `)
-        app ??= refreshed?.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
+          : await getAppByAppId.run(tx, { appId })
+        app ??= refreshed ? normalizeAppRow(refreshed) : undefined
         return app ? { app, completed, historyChanges: [] } : undefined
       }
 
       const currentOnboarding = current.onboarding
 
       patch = filterAppOnboardingReportedPatch(currentOnboarding, patch)
-      const mergeResult = await tx.execute<ReyloRows['persistAppOnboarding.mergeResult']>(sql`
-        SELECT public.merge_app_onboarding_setup(
-          ${JSON.stringify(currentOnboarding)}::jsonb,
-          ${JSON.stringify(patch)}::jsonb
-        ) AS onboarding
-      `)
-      if (!mergeResult.rows[0])
+      const mergeResult = await mergeAppOnboardingSetup.run(tx, {
+        currentOnboarding: (currentOnboarding ?? null) as JsonInput | null,
+        patch: patch as unknown as JsonInput,
+      })
+      if (!mergeResult)
         throw new Error('Cannot merge app onboarding progress')
-      const annotatedOnboarding = applyAppOnboardingStepAnnotations(currentOnboarding, mergeResult.rows[0]?.onboarding, patch)
+      const annotatedOnboarding = applyAppOnboardingStepAnnotations(currentOnboarding, mergeResult.onboarding, patch)
       const onboarding = appendAppOnboardingStepHistory(currentOnboarding, annotatedOnboarding, patch)
       const historyChanges = getAppOnboardingStepHistoryChanges(currentOnboarding, onboarding, patch)
-      const result = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-        UPDATE public.apps
-        SET onboarding = ${JSON.stringify(onboarding)}::jsonb,
-            updated_at = now()
-        WHERE app_id = ${appId}
-        RETURNING *
-      `)
-      const row = result.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
-      if (!row)
+      const updatedRow = await updateAppOnboarding.run(tx, {
+        onboarding: onboarding as unknown as JsonInput,
+        appId,
+      })
+      if (!updatedRow)
         throw new Error('App disappeared during onboarding progress update')
-      const completeResult = await tx.execute<ReyloRows['persistAppOnboarding.completeResult']>(sql`
-        SELECT public.try_complete_pending_onboarding_if_setup_done(${appId}) AS completed
-      `)
-      completed ||= completeResult.rows[0]?.completed === true
-      const refreshed = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-        SELECT * FROM public.apps WHERE app_id = ${appId}
-      `)
+      const row = normalizeAppRow(updatedRow)
+      const completeResult = await tryCompletePendingOnboarding.run(tx, { appId })
+      completed ||= completeResult.completed === true
+      const refreshed = await getAppByAppId.run(tx, { appId })
       return {
-        app: (refreshed.rows[0] ?? row) as Database['public']['Tables']['apps']['Row'],
+        app: refreshed ? normalizeAppRow(refreshed) : row,
         completed,
         historyChanges,
       }
@@ -249,11 +249,8 @@ export async function persistAppOnboarding(
 async function loadOrgForOnboardingCompletion(c: Context<MiddlewareKeyVariables>, orgId: string) {
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<ReyloRows['loadOrgForOnboardingCompletion']>(
-      'SELECT management_email, name, website, onboarding FROM public.orgs WHERE id = $1',
-      [orgId],
-    )
-    return { data: rows[0] ?? null, error: null }
+    const row = await getOrgForOnboardingCompletion.run(pg, { orgId })
+    return { data: row, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -337,11 +334,9 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   let previousApp: PreviousApp | null = null
   let previousAppError: unknown = null
   try {
-    previousApp = await withRlsContext(c, previousAppPrincipal, client => queryJsonOne<PreviousApp>(
-      client,
-      'SELECT need_onboarding, owner_org, name, app_id, onboarding, device_data_collection FROM public.apps WHERE app_id = $1',
-      [appId],
-    ))
+    const row = await withRlsContext(c, previousAppPrincipal, client =>
+      getAppForUpdate.run(client, { appId }))
+    previousApp = row as PreviousApp | null
   }
   catch (error) {
     previousAppError = error
@@ -414,19 +409,15 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   if (body.icon !== undefined && body.icon !== '' && !normalizedIcon)
     throw simpleError('invalid_icon_path', 'Icon path must belong to this app organization')
   if (normalizedDefaultUploadChannel !== undefined) {
-    // .maybeSingle() errored on more than one row, so only exactly one match is valid
-    let uploadChannels: { id: number }[]
+    let uploadChannel: { id: bigint } | null = null
     try {
-      uploadChannels = await withRlsContext(c, callerPrincipal, client => queryJson<{ id: number }>(
-        client,
-        'SELECT id FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-        [appId, normalizedDefaultUploadChannel],
-      ))
+      uploadChannel = await withRlsContext(c, callerPrincipal, client =>
+        findChannelIdsByAppAndName.run(client, { appId, name: normalizedDefaultUploadChannel }))
     }
     catch (error) {
       throw quickError(500, 'cannot_load_channel', 'Cannot verify default_upload_channel', { app_id: appId, channel: normalizedDefaultUploadChannel }, error)
     }
-    if (uploadChannels.length !== 1)
+    if (!uploadChannel)
       throw quickError(400, 'channel_not_found', 'default_upload_channel must be an existing channel of this app', { app_id: appId, channel: normalizedDefaultUploadChannel })
   }
   // Validate before taking the onboarding lock so a bad payload cannot leak it.

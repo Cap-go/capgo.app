@@ -1,8 +1,7 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
+import type { PostgresClient } from 'reylo'
 import type { CreateBindingParams } from '../../private/role_bindings.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
 import { getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
@@ -11,13 +10,18 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermissionsBatchPg } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import {
+  insertApikey,
+  listAppsByUuids,
+  listOrgApikeyExpirationPolicies,
+} from '../app_queries.generated.ts'
 import { parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
 import { assertApiKeyManagerCanAssignBindings, ensureApiKeyManagementAllowed, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings } from './scope.ts'
 
 type BindingInput = ClientBindingInput
 type ApiKeyRow = Database['public']['Tables']['apikeys']['Row']
 
-type QueryExecutor = Pick<ReturnType<typeof getPgExecutor>, 'execute'>
+type QueryExecutor = PostgresClient
 
 interface CreateApiKeyRecordParams {
   userId: string
@@ -33,30 +37,23 @@ async function createApiKeyRecord(
   params: CreateApiKeyRecordParams,
 ): Promise<ApiKeyRow> {
   const plainKey = `capgo_${crypto.randomUUID()}`
-  const result = await db.execute<ApiKeyRow>(sql`INSERT INTO public.apikeys (
-      user_id,
-      key,
-      key_hash,
-      name,
-      expires_at
-    )
-    VALUES (
-      ${params.userId}::uuid,
-      CASE WHEN ${params.isHashed}::boolean THEN NULL ELSE ${plainKey}::text END,
-      CASE WHEN ${params.isHashed}::boolean THEN encode(extensions.digest(${plainKey}::text, 'sha256'), 'hex') ELSE NULL END,
-      ${params.name}::text,
-      ${params.expiresAt}::timestamptz
-    )
-    RETURNING *`)
+  const inserted = await insertApikey.run(db, {
+    userId: params.userId,
+    isHashed: params.isHashed,
+    plainKey,
+    name: params.name,
+    expiresAt: params.expiresAt ?? null,
+  })
 
-  const apiKey = result.rows[0] as ApiKeyRow | undefined
-  if (!apiKey) {
+  if (!inserted) {
     throw new Error('API key insert returned no rows')
   }
 
-  apiKey.id = Number(apiKey.id)
-  apiKey.key = plainKey
-  return apiKey
+  return {
+    ...inserted,
+    id: Number(inserted.id),
+    key: plainKey,
+  } as ApiKeyRow
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -90,12 +87,8 @@ async function assertCanManageApiKeyBindingsPg(
   const appUuids = [...new Set(appFallbackBindings.map(binding => binding.app_id as string))]
   const appIdByUuidAndOrg = new Map<string, string>()
   if (appUuids.length > 0) {
-    const apps = await pgSession.execute<ReyloRows['assertCanManageApiKeyBindingsPg.apps']>(sql`
-      SELECT id::text AS id, app_id, owner_org::text AS owner_org
-      FROM public.apps
-      WHERE id = ANY(${`{${appUuids.join(',')}}`}::uuid[])
-    `)
-    for (const app of apps.rows)
+    const apps = await listAppsByUuids.run(pgSession, { appUuids })
+    for (const app of apps)
       appIdByUuidAndOrg.set(`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id)
   }
   const appKey = (binding: BindingInput) => `${(binding.app_id as string).toLowerCase()}|${binding.org_id.toLowerCase()}`
@@ -139,13 +132,9 @@ async function assertExpirationMatchesOrgPoliciesPg(
     return
   }
 
-  const result = await db.execute<ReyloRows['assertExpirationMatchesOrgPoliciesPg']>(sql`
-    SELECT require_apikey_expiration, max_apikey_expiration_days
-    FROM public.orgs
-    WHERE id IN (${sql.join(orgIds.map(orgId => sql`${orgId}::uuid`), sql`, `)})
-  `)
+  const rows = await listOrgApikeyExpirationPolicies.run(db, { orgIds })
 
-  assertExpirationMatchesOrgPolicies(result.rows, expiresAt)
+  assertExpirationMatchesOrgPolicies(rows, expiresAt)
 }
 
 app.post('/', middlewareAuth(), async (c) => {

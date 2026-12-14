@@ -1,7 +1,7 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
+import { getDevicePluginVersion } from './queries.generated.ts'
 import { parse } from '@std/semver'
 import { getRuntimeKey } from 'hono/adapter'
 import { CacheHelper } from './cache.ts'
@@ -133,13 +133,8 @@ function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string |
 async function getChannelSelfOverridePluginVersion(c: ChannelSelfContext, principal: RlsPrincipal, appId: string, deviceId: string) {
   try {
     return await withRlsContext(c, principal, async (client) => {
-      const result = await client.query<ReyloRows['getChannelSelfOverridePluginVersion']>(
-        'SELECT plugin_version FROM public.devices WHERE app_id = $1 AND device_id = $2 LIMIT 2',
-        [appId, deviceId.toLowerCase()],
-      )
-      if (result.rows.length > 1)
-        throw new Error('Multiple devices matched')
-      return result.rows[0]?.plugin_version ?? null
+      const row = await getDevicePluginVersion.run(client, { appId, deviceId: deviceId.toLowerCase() })
+      return row?.plugin_version ?? null
     })
   }
   catch (error) {

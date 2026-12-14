@@ -1,7 +1,7 @@
-import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import type { Context } from 'hono'
+import type { SQL as DrizzleSQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql as compileDrizzleSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
@@ -9,8 +9,27 @@ import { servingRegionReaderEpoch } from '../supabase/functions/_backend/plugin_
 import { app as syncApp, buildManifestDoc, createPluginStateSourceReader, createPluginStateSourceWork, drainPluginStateSync, drainServingPolicies, inventoryPluginState } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
 import { getPgClient } from '../supabase/functions/_backend/utils/pg.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 interface Connection { id: number, inTransaction: boolean }
+interface Statement { sql: string, params: unknown[] }
+type SQL = Statement
+
+function compileSql(statement: Statement): Statement {
+  return statement
+}
+
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => part.replace(/^"|"$/g, ''))
+  }
+  return []
+}
 
 const provider = vi.hoisted(() => ({
   connect: vi.fn<(context?: unknown, route?: boolean | 'eu-replica') => Promise<Connection>>(),
@@ -28,25 +47,47 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollou
   servingRegionReaderEpoch: 'fixture-reader-epoch',
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: provider.connect,
-  getPgExecutor: (client: Connection) => ({ execute: async (query: SQL) => {
-    const statement = compileSql(query)
-    if (statement.sql.includes('FROM public.apps LEFT JOIN public.orgs'))
+function wrapClient(client: Connection) {
+  const dispatch = async (sql: string, values?: readonly unknown[]) => {
+    const statement: Statement = { sql, params: values ? [...values] : [] }
+    if (statement.sql.includes('FROM public.apps') && statement.sql.includes('LEFT JOIN public.orgs'))
       provider.select(client, statement)
     if (statement.sql.includes('FROM public.read_replica_commit_marker'))
-      return provider.marker(client, query)
+      return provider.marker(client, statement)
     if (statement.sql.includes('public.prepare_plugin_state_inventory('))
-      return provider.inventory(client, query)
-    const result = await provider.execute(client, query)
+      return provider.inventory(client, statement)
+    const result = await provider.execute(client, statement)
     if (statement.sql.includes('public.claim_plugin_state_sync(')) {
       for (const row of result.rows)
         row.result.apps?.forEach((app: { required_commit_at: string }) => { app.required_commit_at = barrier })
     }
     if (statement.sql.includes('public.claim_serving_policy_sync_source('))
       result.rows.forEach((row: { required_commit_at: string }) => { row.required_commit_at = barrier })
+    if (statement.sql.includes('claim_plugin_state_gc') && (!result?.rows || result.rows.length === 0))
+      return { rows: [{ result: null }] }
+    if (
+      (!result?.rows || result.rows.length === 0)
+      && (statement.sql.includes('ack_plugin_state_sync_progress')
+        || statement.sql.includes('ack_serving_policy_sync')
+        || statement.sql.includes('defer_serving_policy_sync')
+        || statement.sql.includes('ack_plugin_state_gc')
+        || statement.sql.includes('enqueue_plugin_state_full_sync')
+        || statement.sql.includes('commit_plugin_state_inventory'))
+    )
+      return { rows: [{ ok: null }] }
     return result
-  } }),
+  }
+  return Object.assign(client, mockPgClient(dispatch), {
+    execute: async (query: DrizzleSQL) => {
+      const compiled = compileDrizzleSql(query)
+      return dispatch(compiled.sql, compiled.params)
+    },
+  })
+}
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async (...args: unknown[]) => wrapClient(await provider.connect(...args)),
+  getPgExecutor: (client: Connection) => wrapClient(client),
   withPgTransaction: provider.transaction,
   closeClient: provider.close,
 }))
@@ -351,7 +392,7 @@ describe('plugin state queue mutation transactions', () => {
       }
       if (statement.sql.includes('FROM public.app_versions av')) {
         expect(client.inTransaction).toBe(true)
-        const name = names.find(value => statement.params.some(param => Array.isArray(param) && param.includes(value)))
+        const name = names.find(value => statement.params.some(param => parsePgTextArray(param).includes(value)))
         if (!name)
           throw new Error('expected a queued version name')
         return { rows: [{ id: name === names[0] ? 101 : 202, owner_org: 'fixture-org', name, deleted: false }] }
@@ -453,7 +494,7 @@ describe('plugin state queue mutation transactions', () => {
       expect(activeTransactions).toBe(1)
       if (statement.sql.includes('public.enqueue_plugin_state_full_sync(')) {
         operations.push('enqueue')
-        expect(statement.params).toEqual([[appId]])
+        expect(parsePgTextArray(statement.params[0])).toEqual([appId])
         return { rows: [] }
       }
       if (statement.sql.includes('public.claim_plugin_state_sync(')) {
@@ -494,13 +535,13 @@ describe('competing full backfills', () => {
         return { rows: [{ result: { status: 'ok', lease_token: 'fixture-lease', generation: '1', has_more: false,
           apps: appIds.map(app_id => ({ app_id, jobs: [{ kind: 'full', ref: '' }], attempts: 1 })),
         } }] }
-      if (statement.sql.includes('SELECT 1 AS found FROM public.apps')) {
+      if (statement.sql.includes('SELECT 1 AS found')) {
         expect(client.inTransaction).toBe(true)
         return { rows: [{ found: 1 }] }
       }
-      if (statement.sql.includes('FROM public.app_versions av')) {
+      if (statement.sql.includes('public.app_versions av')) {
         expect(client.inTransaction).toBe(true)
-        const after = typeof statement.params[1] === 'string' ? Number(statement.params[1].slice(2)) + 1 : 0
+        const after = typeof statement.params[0] === 'string' ? Number(statement.params[0].slice(2)) + 1 : 0
         const limit = Number(statement.params.at(-1))
         return { rows: Array.from({ length: limit }, (_, index) => ({
           id: after + index, owner_org: 'fixture-org', name: `v-${String(after + index).padStart(5, '0')}`, deleted: false,
@@ -553,7 +594,7 @@ describe('policy-only publication with payload sync disabled', () => {
         claims++
         return { rows: [{ token: 'fixture-policy-lease', generation: String(claims), app_id: appId, active_epoch: null, attempts: claims }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
         return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
       if (statement.sql.includes('public.ack_serving_policy_sync(')) {
         acknowledgements.push(statement.params)
@@ -597,7 +638,7 @@ describe('policy and payload failure isolation', () => {
           throw new Error('Synthetic policy epoch mismatch')
         return { rows: [{ token: 'policy-lease', generation: '1', app_id: appId, active_epoch: null }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
         return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
       if (statement.sql.includes('public.ack_serving_policy_sync('))
         throw new Error('Synthetic policy ACK failure')
@@ -651,7 +692,7 @@ describe('policy and payload queue fairness', () => {
         const generation = String(++policyClaims)
         return { rows: [{ token: `policy-lease-${generation}`, generation, app_id: `com.example.policy-backlog-${generation}`, active_epoch: null }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps')) {
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode')) {
         if (limiter === 'deadline')
           now += 1000
         return { rows: [{ serving_regions: ['EU'], serving_region_mode: 'route' }] }
@@ -671,8 +712,8 @@ describe('policy and payload queue fairness', () => {
         const match = /p_done\s*=>\s*\$(\d+)/.exec(statement.sql)
         if (!match)
           throw new Error('payload completion was not sent with ACK')
-        const done = statement.params[Number(match[1]) - 1]
-        if (Array.isArray(done) && done.includes(appId))
+        const done = parsePgTextArray(statement.params[Number(match[1]) - 1])
+        if (done.includes(appId))
           completed.push(payloadGeneration)
         return { rows: [] }
       }
@@ -723,7 +764,7 @@ describe('policy publication iteration reservations', () => {
       const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [{ token: 'fixture-policy-reservation', generation: '1', app_id: 'com.example.policy-reservation', active_epoch: servingRegionReaderEpoch }] }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
         return { rows: [{ serving_regions: ['EU'], serving_region_mode: 'route' }] }
       if (statement.sql.includes('public.ack_serving_policy_sync(')) {
         acknowledgements.push(statement.params)
@@ -770,7 +811,7 @@ describe('policy publication iteration reservations', () => {
         claimed = true
         return { rows: [{ token: 'fixture-policy-repaired', generation: '9', app_id: appId, active_epoch: null, ...claimFields }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
         return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
       if (statement.sql.includes('public.ack_serving_policy_sync(')) {
         acknowledgements.push(statement.params)
@@ -796,7 +837,7 @@ describe('policy publication iteration reservations', () => {
           throw new Error('policy no-op claim limit exceeded')
         return { rows: [{ token: `fixture-deleted-policy-${claims}`, generation: String(claims), app_id: `com.example.deleted-policy-${claims}`, active_epoch: null }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps') || statement.sql.includes('public.ack_serving_policy_sync('))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode') || statement.sql.includes('public.ack_serving_policy_sync('))
         return { rows: [] }
       throw new Error(`unexpected deleted policy query: ${statement.sql}`)
     })
@@ -814,7 +855,10 @@ describe('policy publication iteration reservations', () => {
 
 describe('EU source deferral and inventory', () => {
   function ackArguments(statement: ReturnType<typeof compileSql>) {
-    return Object.fromEntries([...statement.sql.matchAll(/(p_\w+)\s*=>\s*\$(\d+)/g)].map(match => [match[1], statement.params[Number(match[2]) - 1]]))
+    return Object.fromEntries([...statement.sql.matchAll(/(p_\w+)\s*=>\s*\$(\d+)(::text\[\])?/g)].map(match => [
+      match[1],
+      match[3] ? parsePgTextArray(statement.params[Number(match[2]) - 1]) : statement.params[Number(match[2]) - 1],
+    ]))
   }
 
   it('batches primary bookkeeping and preserves each app status without reading source rows there', async () => {
@@ -838,7 +882,7 @@ describe('EU source deferral and inventory', () => {
       }
       if (statement.sql.includes('public.plugin_state_sync_apps')) {
         expect(client.id).toBe(0)
-        bookkeeping(statement.params)
+        bookkeeping([parsePgTextArray(statement.params[0])])
         return { rows: appIds.map((app_id, index) => ({ app_id, fully_synced: index === 1, pending_full: index === 0, archived_full: false })) }
       }
       if (statement.sql.includes('FROM public.apps')) {
@@ -970,11 +1014,11 @@ describe('EU source deferral and inventory', () => {
       if (statement.sql.includes('FROM public.apps')) {
         expect(client.inTransaction).toBe(true)
         expect(provider.marker).toHaveBeenCalledWith(client, expect.anything())
-        expect(statement.params).toEqual(['com.example.a', 25, ['com.example.deleted'], 25])
+        expect([statement.params[0], statement.params[1], parsePgTextArray(statement.params[2]), statement.params[3]]).toEqual(['com.example.a', 25, ['com.example.deleted'], 25])
         return { rows: [{ app_id: 'com.example.b' }, { app_id: 'com.example.deleted' }] }
       }
       if (statement.sql.includes('commit_plugin_state_inventory')) {
-        commit(statement.params)
+        commit([...statement.params.slice(0, 4), parsePgTextArray(statement.params[4])])
         return { rows: [] }
       }
       throw new Error(`unexpected inventory query: ${statement.sql}`)

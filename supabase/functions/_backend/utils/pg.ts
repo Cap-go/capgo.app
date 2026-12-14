@@ -1,9 +1,6 @@
-import type { ReyloRows } from '../reylo.generated.ts'
-import { buildPlanValidationExpression, type PlanAction } from '../plugin_runtime/utils/plan_sql.ts'
-import type { SQL } from '../plugin_runtime/utils/pg_sql.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
+import type { PlanAction } from '../plugin_runtime/utils/plan_sql.ts'
 import { pgExecutor } from '../plugin_runtime/utils/pg_executor.ts'
-import { defaultFilter, ownerSql, platformFilter, readChannel } from '../plugin_runtime/utils/pluginStateSelects.ts'
+import { readChannel } from '../plugin_runtime/utils/pluginStateSelects.ts'
 import type { Context } from 'hono'
 import type { PoolClient } from '../plugin_runtime/utils/pg_driver.ts'
 import { getRuntimeKey } from 'hono/adapter'
@@ -20,10 +17,33 @@ import { CapgoPgQueryLogger } from './pg_query_logger.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isFreshPgClientRetryError, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
+import {
+  deleteChannelDevice,
+  getAppBlockProviderInfraRequests,
+  getAppOwner,
+  getAppVersion,
+  getAppVersionByDeleted,
+  getAppVersionsWithPlan,
+  getChannelById,
+  getChannelByName,
+  getChannelDeviceOverride,
+  getEffectiveChannelById,
+  getEffectiveChannelByName,
+  getEffectiveOverrideChannel,
+  getEffectivePublicChannel,
+  getReplicaLag,
+  getVersionManifestRows,
+  listChannelsByApp,
+  listChannelsByName,
+  listChannelsByPublic,
+  listCompatibleChannels,
+  listMainChannels,
+  selectOne as selectOneQuery,
+  upsertChannelDevice,
+} from './queries.generated.ts'
 import { resolveRolloutDecision } from './rollout.ts'
 import { shouldRequireReadReplica, shouldSkipDirectHyperdriveFallback } from './supabase_write_guard.ts'
-import type { VersionManifestRow } from './version_manifest_sql.ts'
-import { completeVersionManifest, versionManifestRowsSql } from './version_manifest_sql.ts'
+import { completeVersionManifest } from './version_manifest_sql.ts'
 
 /**
  * PG client handle. On Hyperdrive (workerd) this is a per-request `Client`;
@@ -284,7 +304,7 @@ const READ_REPLICA_ROUTES: { region: string, binding: ReadReplicaHyperdriveBindi
 
 export function selectOne(pgClient: PgClient) {
   // which doesn't work with Supabase pooler in transaction mode
-  return pgClient.query('SELECT 1')
+  return selectOneQuery.run(pgClient)
 }
 
 function fixSupabaseHost(host: string): string {
@@ -324,48 +344,13 @@ function setReplicationLagMemoryEntry(cacheKey: string, status: ReplicationLagSt
 }
 
 /**
- * Replica lag SQL: logical subscriber (pg_stat_subscription) or physical
- * standby (replay position / timestamp). Same query as
- * plugin_runtime/utils/replicaFreshness.ts, duplicated on purpose (runtime
- * isolation, see plugin_runtime/README.md): keep both in sync.
- */
-const REPLICA_LAG_QUERY = `
-  WITH upstream_lag AS (
-    SELECT CASE
-      WHEN pg_is_in_recovery() THEN
-        CASE
-          WHEN pg_last_wal_receive_lsn() IS NOT NULL
-            AND pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn()
-            AND EXISTS (SELECT 1 FROM pg_stat_wal_receiver WHERE pid IS NOT NULL AND (status IS NULL OR status = 'streaming'))
-            THEN 0::double precision
-          ELSE EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))
-        END
-      ELSE (
-        SELECT MAX(EXTRACT(EPOCH FROM (now() - last_msg_receipt_time)))
-        FROM pg_stat_subscription
-        WHERE last_msg_receipt_time IS NOT NULL
-      )
-    END AS lag_seconds
-  ),
-  primary_commit_lag AS (
-    SELECT EXTRACT(EPOCH FROM (now() - committed_at)) AS lag_seconds
-    FROM public.read_replica_commit_marker
-    WHERE id = 1
-  )
-  SELECT
-    (SELECT lag_seconds FROM upstream_lag) AS upstream_lag_seconds,
-    (SELECT lag_seconds FROM primary_commit_lag) AS primary_commit_lag_seconds
-`
-
-/**
- * Query replication lag from the REPLICA database (see REPLICA_LAG_QUERY:
- * logical subscriber and physical standbys). Uses the existing pool - no new
- * connections.
+ * Query replication lag from the REPLICA database (logical subscriber and
+ * physical standbys). Uses the existing pool - no new connections.
  */
 async function queryReplicaLag(c: Context, pool: Pool): Promise<ReplicationLagStatus> {
   try {
-    const result = await pool.query(REPLICA_LAG_QUERY)
-    const lagSeconds = replicationLagSecondsFromQueryRow(result.rows[0])
+    const row = await getReplicaLag.run(pool)
+    const lagSeconds = replicationLagSecondsFromQueryRow(row)
 
     let status: ReplicationStatus = 'unknown'
     if (lagSeconds !== null) {
@@ -792,10 +777,7 @@ export async function getEffectiveDeviceChannelNamePostgres(
 
 
   const getChannelById = async (channelId: number) => {
-    const { rows: [channel] } = await pgDb.execute<ReyloRows['api.channelOverride']>(sql`
-      SELECT c.id::float8 AS id, c.name
-      FROM public.channels c WHERE c.app_id = ${app_id} AND c.id = ${channelId} AND ${platformFilter(platform)} AND (c.public OR c.allow_device_self_set) LIMIT 1
-    `)
+    const channel = await getEffectiveChannelById.run(pgDb, { appId: app_id, channelId, platform })
     return channel?.name ? channel : null
   }
 
@@ -809,19 +791,14 @@ export async function getEffectiveDeviceChannelNamePostgres(
   }
 
   if (hasChannelDeviceOverrides) {
-    const channel = (await pgDb.execute<ReyloRows['api.channelDevice']>(sql`
-        SELECT c.id::float8 AS id, c.name FROM public.channel_devices d
-        JOIN public.channels c ON d.channel_id = c.id AND c.app_id = ${app_id}
-        WHERE d.device_id = ${device_id} AND d.app_id = ${app_id} LIMIT 1
-      `)).rows.at(0)
+    const channel = await getEffectiveOverrideChannel.run(pgDb, { deviceId: device_id, appId: app_id })
     if (channel?.name)
       return channel
   }
   const getChannelByName = async (channelName: string | null) => {
-    const { rows: [channel] } = await pgDb.execute<ReyloRows['api.channelDefault']>(sql`
-      SELECT c.id::float8 AS id, c.name
-      FROM public.channels c WHERE c.app_id = ${app_id} AND ${defaultFilter(platform, channelName)} ORDER BY c.name, c.id LIMIT 1
-    `)
+    const channel = channelName
+      ? await getEffectiveChannelByName.run(pgDb, { appId: app_id, channelName, platform })
+      : await getEffectivePublicChannel.run(pgDb, { appId: app_id, platform })
     return channel?.name ? channel : null
   }
 
@@ -863,8 +840,8 @@ export function requestManifestEntriesPostgres(
   pgDb: ReturnType<typeof getPgExecutor>,
 ) {
   cloudlog({ requestId: c.get('requestId'), message: 'rollout manifest Query:', versionId })
-  return pgDb.execute<VersionManifestRow>(versionManifestRowsSql(sql`${versionId}::bigint`))
-    .then(result => completeVersionManifest(result.rows))
+  return getVersionManifestRows.run(pgDb, { versionId })
+    .then(rows => completeVersionManifest(rows.map(row => ({ ...row, s3_path: row.s3_path ?? '' }))))
 }
 
 export function requestInfosChannelByIdPostgresRollout(
@@ -1055,8 +1032,11 @@ export async function getAppOwnerPostgres(
   try {
     if (actions.length === 0)
       return null
-    const planExpression = buildPlanValidationExpression(actions, sql`apps.owner_org`)
-    const { rows: [appOwner] } = await pgDb.execute<AppOwnerPostgresResult>(ownerSql(appId, planExpression, undefined, false))
+    const appOwner = (await getAppOwner.run(pgDb, {
+      checkMau: actions.includes('mau'),
+      checkStorage: actions.includes('storage'),
+      appId,
+    })) as AppOwnerPostgresResult | null
 
     if (!appOwner)
       return null
@@ -1097,9 +1077,7 @@ export async function getAppBlockProviderInfraRequestsPostgres(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<AppBlockProviderInfraRequestsLookup> {
   try {
-    const { rows: [app] } = await pgDb.execute<ReyloRows['api.providerBlock']>(sql`
-      SELECT block_provider_infra_requests FROM public.apps WHERE app_id = ${appId} LIMIT 1
-    `)
+    const app = await getAppBlockProviderInfraRequests.run(pgDb, { appId })
 
     if (!app)
       return { status: 'missing' }
@@ -1120,12 +1098,10 @@ export async function getAppVersionPostgres(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ id: number, owner_org: string } | null> {
   try {
-    const { rows: [appVersion] } = await pgDb.execute<ReyloRows['api.appVersion']>(sql`
-      SELECT id::float8 AS id, owner_org FROM public.app_versions
-      WHERE app_id = ${appId} AND name = ${versionName}
-        ${allowedDeleted === undefined ? sql`` : sql`AND deleted = ${allowedDeleted}`} LIMIT 1
-    `)
-    return appVersion
+    const appVersion = allowedDeleted === undefined
+      ? await getAppVersion.run(pgDb, { appId, versionName })
+      : await getAppVersionByDeleted.run(pgDb, { appId, versionName, allowedDeleted })
+    return appVersion ?? null
   }
   catch (e: unknown) {
     logPgError(c, 'getAppVersionPostgres', e)
@@ -1143,12 +1119,12 @@ export async function getAppVersionsByAppIdPg(
   try {
     if (actions.length === 0)
       return []
-    const planExpression = buildPlanValidationExpression(actions, sql`app_versions.owner_org`)
-    const { rows: versions } = await pgDb.execute<ReyloRows['api.versionPlan']>(sql`
-      SELECT id::float8 AS id, owner_org, name, (${planExpression}) AS plan_valid
-      FROM public.app_versions WHERE app_id = ${appId} AND name IN (${versionName}, 'builtin') LIMIT 2
-    `)
-    return versions
+    return await getAppVersionsWithPlan.run(pgDb, {
+      checkMau: actions.includes('mau'),
+      checkStorage: actions.includes('storage'),
+      appId,
+      versionName,
+    })
   }
   catch (e: unknown) {
     logPgError(c, 'getAppVersionsByAppIdPg', e)
@@ -1163,11 +1139,7 @@ export async function getChannelDeviceOverridePg(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ app_id: string, device_id: string, channel_id: { id: number, allow_device_self_set: boolean, name: string } } | null> {
   try {
-    const { rows: [result] } = await pgDb.execute<ReyloRows['api.channelInfo']>(sql`
-      SELECT d.app_id, d.device_id, c.id::float8 AS channel_id, c.allow_device_self_set, c.name
-      FROM public.channel_devices d LEFT JOIN public.channels c ON d.channel_id = c.id
-      WHERE d.app_id = ${appId} AND d.device_id = ${deviceId} LIMIT 1
-    `)
+    const result = await getChannelDeviceOverride.run(pgDb, { appId, deviceId })
 
     if (!result)
       return null
@@ -1195,15 +1167,15 @@ export async function getChannelDeviceOverridePg(
 async function getChannelByPg(
   c: Context,
   appId: string,
-  channelFilter: SQL,
+  filter: { name: string } | { id: number },
   pgDb: ReturnType<typeof getPgExecutor>,
   logName: string,
 ): Promise<ChannelLookupResult | null> {
   try {
-    return (await pgDb.execute<ReyloRows['api.channelLookup']>(sql`
-      SELECT id::float8 AS id, name, allow_device_self_set, public, owner_org
-      FROM public.channels WHERE app_id = ${appId} AND ${channelFilter} LIMIT 1
-    `)).rows.at(0) ?? null
+    const channel = 'name' in filter
+      ? await getChannelByName.run(pgDb, { appId, channelName: filter.name })
+      : await getChannelById.run(pgDb, { appId, channelId: filter.id })
+    return channel ?? null
   }
   catch (e: unknown) {
     logPgError(c, logName, e)
@@ -1217,7 +1189,7 @@ export async function getChannelByNamePg(
   channelName: string,
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<ChannelLookupResult | null> {
-  return getChannelByPg(c, appId, sql`name = ${channelName}`, pgDb, 'getChannelByNamePg')
+  return getChannelByPg(c, appId, { name: channelName }, pgDb, 'getChannelByNamePg')
 }
 
 export async function getChannelByIdPg(
@@ -1226,7 +1198,7 @@ export async function getChannelByIdPg(
   channelId: number,
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<ChannelLookupResult | null> {
-  return getChannelByPg(c, appId, sql`id = ${channelId}`, pgDb, 'getChannelByIdPg')
+  return getChannelByPg(c, appId, { id: channelId }, pgDb, 'getChannelByIdPg')
 }
 
 export async function getMainChannelsPg(
@@ -1235,10 +1207,7 @@ export async function getMainChannelsPg(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ name: string, ios: boolean, android: boolean, electron: boolean }[]> {
   try {
-    const { rows: channels } = await pgDb.execute<ReyloRows['api.platforms']>(sql`
-      SELECT name, ios, android, electron FROM public.channels WHERE app_id = ${appId} AND public
-    `)
-    return channels
+    return await listMainChannels.run(pgDb, { appId })
   }
   catch (e: unknown) {
     logPgError(c, 'getMainChannelsPg', e)
@@ -1253,7 +1222,7 @@ export async function deleteChannelDevicePg(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<boolean> {
   try {
-    await pgDb.execute(sql`DELETE FROM public.channel_devices WHERE app_id = ${appId} AND device_id = ${deviceId}`)
+    await deleteChannelDevice.run(pgDb, { appId, deviceId })
     return true
   }
   catch (e: unknown) {
@@ -1269,12 +1238,13 @@ export async function upsertChannelDevicePg(
 ): Promise<boolean> {
   try {
     // Only self-set overrides expire after 90 days without a refresh.
-    await pgDb.execute(sql`
-      INSERT INTO public.channel_devices (device_id, channel_id, app_id, owner_org, is_self_set)
-      VALUES (${data.device_id}, ${data.channel_id}, ${data.app_id}, ${data.owner_org}, true)
-      ON CONFLICT (device_id, app_id) DO UPDATE
-      SET channel_id = excluded.channel_id, is_self_set = true, updated_at = ${new Date()}
-    `)
+    await upsertChannelDevice.run(pgDb, {
+      deviceId: data.device_id,
+      channelId: data.channel_id,
+      appId: data.app_id,
+      ownerOrg: data.owner_org,
+      updatedAt: new Date().toISOString(),
+    })
     return true
   }
   catch (e: unknown) {
@@ -1290,14 +1260,14 @@ export async function getChannelsPg(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ id: number, name: string, ios: boolean, android: boolean, electron: boolean, public: boolean }[]> {
   try {
-    const publicFilter = 'public' in condition ? sql`AND public = ${condition.public}` : sql``
-    const filter = 'defaultChannel' in condition && condition.defaultChannel
-      ? sql`AND name = ${condition.defaultChannel}`
-      : publicFilter
-    const { rows: channels } = await pgDb.execute<ReyloRows['api.channels']>(sql`
-      SELECT id::float8 AS id, name, ios, android, electron, public FROM public.channels WHERE app_id = ${appId} ${filter}
-    `)
-    return channels
+    if ('defaultChannel' in condition && condition.defaultChannel) {
+      const channel = await listChannelsByName.run(pgDb, { appId, channelName: condition.defaultChannel })
+      return channel ? [channel] : []
+    }
+    if ('public' in condition) {
+      return await listChannelsByPublic.run(pgDb, { appId, isPublic: condition.public })
+    }
+    return await listChannelsByApp.run(pgDb, { appId })
   }
   catch (e: unknown) {
     logPgError(c, 'getChannelsPg', e)
@@ -1314,13 +1284,12 @@ export async function getCompatibleChannelsPg(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ id: number, name: string, allow_device_self_set: boolean, allow_emulator: boolean, allow_device: boolean, allow_dev: boolean, allow_prod: boolean, ios: boolean, android: boolean, electron: boolean, public: boolean }[]> {
   try {
-    const { rows: channels } = await pgDb.execute<ReyloRows['api.compatibleChannels']>(sql`
-      SELECT id::float8 AS id, name, allow_device_self_set, allow_emulator, allow_device, allow_dev, allow_prod, ios, android, electron, public
-      FROM public.channels c WHERE app_id = ${appId} AND (allow_device_self_set OR public)
-        AND ${isEmulator ? sql`allow_emulator` : sql`allow_device`}
-        AND ${isProd ? sql`allow_prod` : sql`allow_dev`} AND ${platformFilter(platform)}
-    `)
-    return channels
+    return await listCompatibleChannels.run(pgDb, {
+      appId,
+      isEmulator,
+      isProd,
+      platform,
+    })
   }
   catch (e: unknown) {
     logPgError(c, 'getCompatibleChannelsPg', e)

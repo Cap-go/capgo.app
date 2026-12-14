@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -6,9 +5,10 @@ import { z } from 'zod'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, numberLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
-import { apikeyPrincipal, queryJson, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
 import { BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
+import { checkAppExistsForBundle } from '../app_queries.generated.ts'
 
 export { BUNDLE_SUMMARY_COLUMNS }
 
@@ -38,7 +38,7 @@ async function resolveBundleAccessDeniedStatus(
   let appRow: { app_id: string } | null = null
   try {
     appRow = await withRlsContext(c, apikeyPrincipal(c, apikey.key), client =>
-      queryJsonOne<ReyloRows['json.resolveBundleAccessDeniedStatus']>(client, 'SELECT app_id FROM public.apps WHERE app_id = $1 LIMIT 2', [appId]))
+      checkAppExistsForBundle.run(client, { appId }))
   }
   catch (appLookupError) {
     quickError(500, 'cannot_get_bundle', 'Cannot get bundle', { supabaseError: appLookupError })

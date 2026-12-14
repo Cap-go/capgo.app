@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildAppOnboardingMilestoneBentoEvent, emitCommittedAppOnboardingBento } from '../supabase/functions/_backend/utils/app_onboarding_bento.ts'
 import { emitCommittedAppOnboardingHistory, emitCommittedSystemAppOnboardingHistory } from '../supabase/functions/_backend/utils/app_onboarding_posthog.ts'
 import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
-const mocks = vi.hoisted(() => ({ names: vi.fn(), send: vi.fn(), close: vi.fn(), track: vi.fn(), batch: vi.fn(), log: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), getPgExecutor: () => ({ execute: mocks.names }), closeClient: mocks.close }))
+const mocks = vi.hoisted(() => ({ names: vi.fn(), getPgExecutor: vi.fn(), send: vi.fn(), close: vi.fn(), track: vi.fn(), batch: vi.fn(), log: vi.fn() }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), getPgExecutor: mocks.getPgExecutor, closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.send }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track, trackPosthogEventBatch: mocks.batch }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: String }))
@@ -18,6 +19,7 @@ const c = { get: (key: string) => key === 'auth' ? { authType: 'jwt', userId: 'u
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.getPgExecutor.mockImplementation(() => mockPgExecutor(mocks.names))
   mocks.names.mockResolvedValue({ rows: [{ app_id: input.appId, owner_org: input.orgId, app_name: input.appName, org_name: input.orgName }] })
 })
 
@@ -87,10 +89,12 @@ describe('committed milestone hooks', () => {
       } },
     }))
     let didCommit = false
-    const tx = { execute: vi.fn().mockResolvedValue({ rows: [] }) }
-    tx.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows })
+    const txQuery = vi.fn().mockResolvedValue({ rows: [] })
+    txQuery.mockResolvedValueOnce({ rows: [{ statement_timeout: '8s', lock_timeout: '5s' }] }).mockResolvedValueOnce({ rows })
+    const tx = mockPgClient(txQuery)
+    const dbQuery = vi.fn().mockResolvedValueOnce({ rows }).mockResolvedValue({ rows: path === 'ota' ? [] : rows.map(row => ({ app_id: row.app_id, platform: 'ios', succeeded: true, failed: false })) })
     const database = {
-      execute: vi.fn().mockResolvedValueOnce({ rows }).mockResolvedValue({ rows: path === 'ota' ? [] : rows.map(row => ({ app_id: row.app_id, platform: 'ios', succeeded: true, failed: false })) }),
+      ...mockPgExecutor(dbQuery),
       transaction: async (fn: any) => { const result = await fn(tx); didCommit = true; return result },
     } as any
     mocks.names.mockImplementation(async () => {
@@ -108,11 +112,11 @@ describe('committed milestone hooks', () => {
     })
     expect(mocks.batch).toHaveBeenCalledOnce()
     // Read the actual persisted JSON on replay so no transition is fabricated.
-    const updateQuery = tx.execute.mock.calls[2][0]
-    const updates = JSON.parse(updateQuery.values.find((chunk: any) => typeof chunk === 'string' && chunk.startsWith('[{')))
+    const updateValues = txQuery.mock.calls[2][1] as unknown[]
+    const updates = JSON.parse(updateValues.find((chunk: any) => typeof chunk === 'string' && chunk.startsWith('[{')) as string)
     const replayRows = rows.map(row => ({ ...row, onboarding: updates.find((update: any) => update.app_id === row.app_id).onboarding }))
-    database.execute.mockResolvedValueOnce({ rows: replayRows })
-    tx.execute.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: replayRows })
+    dbQuery.mockResolvedValueOnce({ rows: replayRows })
+    txQuery.mockResolvedValueOnce({ rows: [{ statement_timeout: '8s', lock_timeout: '5s' }] }).mockResolvedValueOnce({ rows: replayRows })
     expect(await refreshAppOnboardingTodoBatch(c, database, body, options)).toMatchObject({ steps: 0 })
     expect(mocks.names).toHaveBeenCalledOnce()
     expect(mocks.send).toHaveBeenCalledTimes(25)

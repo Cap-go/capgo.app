@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   createStripeCustomerMock,
@@ -27,7 +28,7 @@ const {
   resolveSignupAttributionForUserMock: vi.fn(async () => ({})),
   resolveSignupAttributionForOrgMock: vi.fn(async () => ({})),
   orgSignupPluginUpdateMock: vi.fn(),
-  pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: unknown[], rowCount?: number }> => ({ rows: [] })),
+  pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: Record<string, unknown>[], rowCount?: number }> => ({ rows: [] })),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/stripe_org.ts', () => ({
@@ -42,7 +43,7 @@ vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: pgQueryMock })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQueryMock(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 
@@ -111,14 +112,14 @@ function mockOrgReload(customerId: string | null, activated = false) {
   }))
   pgQueryMock.mockImplementation(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('trial_activation_receipts'))
-      return { rows: activated ? [{}] : [] }
-    if (sql.includes('FROM public.orgs WHERE id = $1'))
-      return { rows: [{ row: createOrg(customerId) }] }
-    if (sql.startsWith('UPDATE public.orgs SET signup_plugin')) {
+      return { rows: activated ? [{ found: 1 }] : [] }
+    if (sql.includes('FROM public.orgs') && sql.includes('WHERE id = $1'))
+      return { rows: [createOrg(customerId)] }
+    if (sql.startsWith('UPDATE public.orgs') && sql.includes('signup_plugin')) {
       orgSignupPluginUpdateMock({ signup_plugin: params[0] })
       return { rows: [], rowCount: 1 }
     }
-    if (sql.includes('FROM public.users WHERE id = $1'))
+    if (sql.includes('FROM public.users') && sql.includes('WHERE id = $1'))
       return { rows: [{ email: 'owner@example.com' }] }
     throw new Error(`unexpected query ${sql}`)
   })

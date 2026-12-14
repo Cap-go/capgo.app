@@ -5,10 +5,10 @@ import { z } from 'zod'
 import { getBodyOrQuery, honoFactory, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
-import { queryJsonOne } from '../../utils/pg_rls.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { emailPreferencesPatchSchema, USER_SETTINGS_EMAIL_PREFERENCE_KEYS } from '../../utils/settings_email_preferences.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
+import { getUserProfileById } from '../queries.generated.ts'
 
 /**
  * Account settings of the caller (Settings > Account).
@@ -47,7 +47,7 @@ async function loadProfile(c: Context<MiddlewareKeyVariables>, userId: string) {
   let data: ProfileRow | null = null
   let error: unknown = null
   try {
-    data = await queryJsonOne<ProfileRow>(pgPool, `SELECT ${PROFILE_COLUMNS} FROM public.users WHERE id = $1`, [userId])
+    data = (await getUserProfileById.run(pgPool, { userId })) as ProfileRow | null
   }
   catch (lookupError) {
     error = lookupError

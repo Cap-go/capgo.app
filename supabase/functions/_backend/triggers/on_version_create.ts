@@ -11,6 +11,7 @@ import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { shouldSkipVersionNotifications } from '../utils/version_notifications.ts'
+import { updateAppLastVersion } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -33,7 +34,7 @@ app.post('/', middlewareAPISecret, triggerValidator('app_versions', 'INSERT'), a
   let pg: PgClient | undefined
   try {
     pg = await getPgClient(c)
-    await pg.query('UPDATE public.apps SET last_version = $1 WHERE app_id = $2 AND owner_org = $3', [record.name, record.app_id, record.owner_org])
+    await updateAppLastVersion.run(pg, { lastVersion: record.name, appId: record.app_id, ownerOrg: record.owner_org })
   }
   catch (errorUpdate) {
     cloudlog({ requestId: c.get('requestId'), message: 'errorUpdate', errorUpdate })

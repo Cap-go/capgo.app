@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import rawConfig from '../supabase/functions/_backend/utils/ab_tests.json'
 import { PROSPECTIVE_COHORT_FIXTURE } from './helpers/ab-test-prospective-cohort.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   backgroundTaskMock,
@@ -18,10 +19,10 @@ const {
 } = vi.hoisted(() => {
   const pgQueryMock = vi.fn<(
     query: string,
-    params?: unknown[],
+    params?: readonly unknown[],
   ) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [] }))
   const pgReleaseMock = vi.fn<(destroy?: Error | boolean) => void>(() => undefined)
-  const pgConnectMock = vi.fn(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
+  const pgConnectMock = vi.fn<() => Promise<unknown>>(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
   const pgExecuteMock = vi.fn<(query: unknown) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [] }))
   const pgTransactionMock = vi.fn(async (callback: (tx: { execute: typeof pgExecuteMock }) => Promise<unknown>) => {
     return await callback({ execute: pgExecuteMock })
@@ -160,9 +161,13 @@ function persistedAssignments(branches: { channel?: 'A' | 'B' | null, developmen
   }
 }
 
+function makeMockTx() {
+  return mockPgClient(async (text, values) => await pgExecuteMock({ text, values: values ? [...values] : [] }))
+}
+
 function queueBentoSnapshot(user: Record<string, unknown>, writesState = false) {
   pgExecuteMock
-    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ lock_timeout: '2s' }] })
     .mockResolvedValueOnce({ rows: [user] })
   if (writesState)
     pgExecuteMock.mockResolvedValueOnce({ rows: [] })
@@ -173,10 +178,10 @@ describe('new-user A/B test assignment', () => {
     const module = await loadABTestsModule()
     module.AB_TESTS_CONFIG.new_emails = testConfig().new_emails
     vi.resetAllMocks()
-    pgConnectMock.mockImplementation(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
+    pgConnectMock.mockImplementation(async () => ({ ...mockPgClient(pgQueryMock), release: pgReleaseMock }))
     getPgClientMock.mockImplementation(() => ({ connect: pgConnectMock }))
     getPgExecutorMock.mockImplementation(() => ({ transaction: pgTransactionMock }))
-    pgTransactionMock.mockImplementation(async callback => await callback({ execute: pgExecuteMock }))
+    pgTransactionMock.mockImplementation(async callback => await callback(makeMockTx() as never))
     pgExecuteMock.mockResolvedValue({ rows: [] })
     closeClientMock.mockResolvedValue(undefined)
     backgroundTaskMock.mockImplementation(async (_c, task) => await task)
@@ -775,7 +780,7 @@ describe('new-user A/B test assignment', () => {
       transactionNumber += 1
       const transactionName = ['assignment', 'snapshot', 'verification'][transactionNumber - 1]
       events.push(`${transactionName}-started`)
-      const result = await callback({ execute: pgExecuteMock })
+      const result = await callback(makeMockTx() as never)
       events.push(`${transactionName}-committed`)
       return result
     })
@@ -1226,7 +1231,9 @@ describe('new-user A/B test assignment', () => {
     const { getOrCreateUserABTests } = await loadABTestsModule()
     const abtests = { ...persistedAssignments({ channel: null }), todo_list_v4_double_intent: intentAssignment() }
     const context = { get: vi.fn(() => 'request-id') } as never
-    pgExecuteMock.mockResolvedValueOnce({ rows: [{ abtests, intent, created_via_invite: false }] })
+    pgExecuteMock
+      .mockResolvedValueOnce({ rows: [{ abtests, intent, created_via_invite: false }] })
+      .mockResolvedValueOnce({ rows: [{ reconcile_double_intent_app_onboarding: 0 }] })
 
     expect(await getOrCreateUserABTests(context, USER_ID)).toEqual(abtests)
     expect(pgExecuteMock).toHaveBeenCalledTimes(2)
@@ -1258,9 +1265,10 @@ describe('prospective email cohort persistence', () => {
     module.AB_TESTS_CONFIG.new_emails_v2 = module.validateABTestsConfig({ ...rawConfig, ...PROSPECTIVE_COHORT_FIXTURE }).new_emails_v2
     delete module.AB_TESTS_CONFIG.new_emails
     vi.resetAllMocks()
+    pgConnectMock.mockImplementation(async () => ({ ...mockPgClient(pgQueryMock), release: pgReleaseMock }))
     getPgClientMock.mockImplementation(() => ({ connect: pgConnectMock }))
     getPgExecutorMock.mockImplementation(() => ({ transaction: pgTransactionMock }))
-    pgTransactionMock.mockImplementation(async callback => await callback({ execute: pgExecuteMock }))
+    pgTransactionMock.mockImplementation(async callback => await callback(makeMockTx() as never))
     pgExecuteMock.mockResolvedValue({ rows: [] })
     closeClientMock.mockResolvedValue(undefined)
     backgroundTaskMock.mockImplementation(async (_c, task) => await task)
@@ -1428,7 +1436,7 @@ describe('prospective email cohort persistence', () => {
       lock = new Promise(resolve => unlock = resolve)
       await previous
       try {
-        return await callback({ execute: pgExecuteMock })
+        return await callback(makeMockTx() as never)
       }
       finally { unlock() }
     })

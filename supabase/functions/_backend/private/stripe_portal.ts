@@ -1,14 +1,14 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PortalFlow } from '../utils/stripe.ts'
 import { Hono } from 'hono/tiny'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { createPortal } from '../utils/stripe.ts'
 import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
+import { getOrgCustomerId } from './queries.generated.ts'
 
 interface PortalData {
   callbackUrl: string
@@ -43,11 +43,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated context - RLS will enforce access based on JWT
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<ReyloRows['json.private_stripe_portal']>(
-      client,
-      'SELECT customer_id FROM public.orgs WHERE id = $1',
-      [body.orgId],
-    ))
+    org = await withRlsContext(c, authPrincipal(c), client => getOrgCustomerId.run(client, { orgId: body.orgId }))
   }
   catch {}
   if (!org)

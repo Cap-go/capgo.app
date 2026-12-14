@@ -1,9 +1,7 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import type { BentoTrackingPayload } from '../utils/tracking.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { buildAppCreatedTrackingIdentity, buildAppCreatorEventDetails } from '../utils/app_creator.ts'
 import { createIfNotExistStoreInfo } from '../utils/cloudflare.ts'
@@ -15,6 +13,7 @@ import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '.
 import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
+import { findAppOwnerOrg, getOrgOnboardingById } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -27,8 +26,8 @@ interface OrgRow {
 async function getOrg(c: Context<MiddlewareKeyVariables>, orgId: string): Promise<{ data: OrgRow | null, error: unknown }> {
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<OrgRow>('SELECT name, website, onboarding FROM public.orgs WHERE id = $1', [orgId])
-    return { data: rows[0] ?? null, error: null }
+    const row = await getOrgOnboardingById.run(pg, { orgId })
+    return { data: row as OrgRow | null, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -55,14 +54,9 @@ app.post('/', middlewareAPISecret, triggerValidator('apps', 'INSERT'), async (c)
   let appExists = false
   let ownerOrg: string | undefined
   try {
-    const rows = await pgDb.execute<ReyloRows['on_app_create.rows']>(sql`
-      SELECT apps.owner_org
-      FROM public.apps
-      WHERE (apps.id = ${record.id} OR apps.app_id = ${record.app_id})
-      LIMIT 1
-    `).then(result => result.rows)
-    appExists = rows.length > 0
-    ownerOrg = rows[0]?.owner_org ?? undefined
+    const row = await findAppOwnerOrg.run(pgDb, { id: record.id, appId: record.app_id })
+    appExists = row !== null
+    ownerOrg = row?.owner_org ?? undefined
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'Error fetching app owner_org', error, appId: record.id, app_id: record.app_id })

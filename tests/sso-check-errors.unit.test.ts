@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   backgroundTaskMock,
@@ -104,9 +105,9 @@ checkEnforcementApp.onError(onError('api'))
 checkDomainApp.onError(onError('api'))
 
 function mockQueryRows(rows: Record<string, unknown>[]) {
-  return async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({
-    query: vi.fn(async () => ({ rows: rows.map(row => ({ row })) })),
-  })
+  return async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(
+    mockPgClient(vi.fn(async () => ({ rows }))),
+  )
 }
 
 function postCheckEnforcement() {
@@ -247,13 +248,11 @@ describe('SSO check endpoints error handling and transient pg retries', () => {
     const nonTransientError = Object.assign(new Error('permission denied for function check_domain_sso'), { code: '42501' })
 
     withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => {
-      return run({
-        query: vi.fn(async (sqlText: string) => {
-          if (sqlText.includes('check_domain_sso'))
-            throw nonTransientError
-          throw transientError
-        }),
-      })
+      return run(mockPgClient(vi.fn(async (sqlText: string) => {
+        if (sqlText.includes('check_domain_sso'))
+          throw nonTransientError
+        throw transientError
+      })))
     })
 
     const response = await postCheckDomain()

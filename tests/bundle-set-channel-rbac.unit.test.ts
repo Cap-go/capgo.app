@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionPgMock = vi.fn()
 const closeClientMock = vi.fn()
@@ -8,7 +9,10 @@ const queryMock = vi.fn()
 const releaseMock = vi.fn()
 const connectMock = vi.fn()
 const pgClientMock = { connect: connectMock }
-const transactionClientMock = { query: queryMock, release: releaseMock }
+const transactionClientMock = Object.assign(
+  mockPgClient((text, values) => values === undefined ? queryMock(text) : queryMock(text, values)),
+  { release: releaseMock },
+)
 const transactionPgExecutorMock = {}
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
@@ -54,8 +58,17 @@ describe('bundle set channel RBAC guard', () => {
       if (text.includes('FROM public.app_versions')) {
         return { rowCount: 1, rows: [{ name: '1.0.0' }] }
       }
+      if (text.includes('pg_advisory_xact_lock')) {
+        return { rowCount: 1, rows: [{ pg_advisory_xact_lock: '' }] }
+      }
+      if (text.includes('set_config')) {
+        return { rowCount: 1, rows: [{ set_config: '' }] }
+      }
+      if (text.includes('UPDATE public.channels')) {
+        return { rowCount: 1, rows: [{ id: 42 }] }
+      }
       return {
-        rowCount: text.includes('UPDATE public.channels') ? 1 : undefined,
+        rowCount: undefined,
         rows: [],
       }
     })

@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-04T01:52:39.061Z",
-  "gitHead": "2ed9e3db52a24bc41a753155b6f6bbe79f6b17d4",
-  "note": "Committed CF plugin worker size budget (wrangler dry-run --minify, env=local). Update with: bun run check:plugin-worker-size -- --update-baseline",
-  "uploadBytes": 573000,
-  "gzipBytes": 174264
+  "generatedAt": "2026-12-14T15:20:02.238Z",
+  "gitHead": "9b2cb7b936610bd8e68ce3bd520dae491c1403e9",
+  "note": "Committed CF plugin worker size budget (minified build, mode alpha). Update with: bun run check:plugin-worker-size -- --update-baseline",
+  "uploadBytes": 647413,
+  "gzipBytes": 207383
 }

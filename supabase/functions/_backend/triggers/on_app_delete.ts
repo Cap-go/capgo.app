@@ -1,5 +1,5 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import type { Database } from '../utils/supabase.types.ts'
@@ -11,6 +11,11 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { s3 } from '../utils/s3.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { finalizeDeletedAppStorageHourly } from './cron_stat_app.ts'
+import {
+  beginAppStorageCleanupPass,
+  finishAppStorageCleanupPass,
+  recordAppDeletionOnce,
+} from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -69,11 +74,14 @@ async function beginStoragePass(c: Context<MiddlewareKeyVariables>, record: AppR
   try {
     // A claim (it writes): a bare SELECT can be answered from Hyperdrive's
     // query cache without running it, so it runs in a transaction.
-    const result = await withPgTransaction(pg, tx => tx.query<ReyloRows['beginStoragePass']>(
-      'SELECT public.begin_app_storage_cleanup_pass($1::text, $2::uuid, $3::integer, $4::integer, $5::jsonb) AS claim',
-      [record.app_id, record.owner_org, pass, STORAGE_CLEANUP_LEASE_SECONDS, JSON.stringify(record)],
-    ))
-    const claim = result.rows[0]?.claim
+    const result = await withPgTransaction(pg, tx => beginAppStorageCleanupPass.run(tx, {
+      appId: record.app_id,
+      ownerOrg: record.owner_org!,
+      pass,
+      leaseSeconds: STORAGE_CLEANUP_LEASE_SECONDS,
+      record: record as unknown as JsonInput,
+    }))
+    const claim = result.claim
     if (claim !== 'claimed' && claim !== 'recreated' && claim !== 'superseded' && claim !== 'running')
       throw new Error(`Unexpected storage cleanup claim: ${String(claim)}`)
     return claim
@@ -89,11 +97,15 @@ async function beginStoragePass(c: Context<MiddlewareKeyVariables>, record: AppR
  */
 async function finishStoragePass(pg: PgClient, record: AppRow, pass: number, done: boolean): Promise<boolean> {
   // Writes (clears state or queues the next pass): run in a transaction, see beginStoragePass.
-  const result = await withPgTransaction(pg, tx => tx.query<ReyloRows['finishStoragePass']>(
-    'SELECT public.finish_app_storage_cleanup_pass($1::text, $2::uuid, $3::integer, $4::boolean, $5::integer, $6::integer) AS msg_id',
-    [record.app_id, record.owner_org, pass, done, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS],
-  ))
-  return result.rows[0]?.msg_id != null
+  const result = await withPgTransaction(pg, tx => finishAppStorageCleanupPass.run(tx, {
+    appId: record.app_id,
+    ownerOrg: record.owner_org!,
+    pass,
+    done,
+    requeueDelaySeconds: STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS,
+    leaseSeconds: STORAGE_CLEANUP_LEASE_SECONDS,
+  }))
+  return result.msg_id != null
 }
 
 /**
@@ -219,10 +231,12 @@ app.post('/', middlewareAPISecret, triggerValidator('apps', 'DELETE'), async (c)
       pg = await getPgClient(c)
       // In a transaction: Hyperdrive can answer a bare SELECT of a writing
       // function from its query cache without running it.
-      await withPgTransaction(pg, tx => tx.query<ReyloRows['triggers_on_app_delete']>(
-        'SELECT public.record_app_deletion_once($1::text, $2::uuid, $3::timestamptz, $4::jsonb)',
-        [record.app_id, record.owner_org, record.created_at, JSON.stringify(record.transfer_history ?? [])],
-      ))
+      await withPgTransaction(pg, tx => recordAppDeletionOnce.run(tx, {
+        appId: record.app_id,
+        ownerOrg: record.owner_org ?? null,
+        createdAt: record.created_at ?? null,
+        transferHistory: (record.transfer_history ?? []) as JsonInput,
+      }))
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'error inserting deleted_apps', error, app_id: record.app_id })

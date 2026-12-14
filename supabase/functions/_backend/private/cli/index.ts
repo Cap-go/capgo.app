@@ -8,11 +8,29 @@ import { z } from 'zod'
 import { versionedRoute } from '../../utils/api_version.ts'
 import { parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareKey } from '../../utils/hono_middleware.ts'
-import { apikeyPrincipal, queryJson, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionsBatch } from '../../utils/rbac.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { MAX_MANIFEST_ENTRIES } from '../../utils/manifest_limits.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import {
+  checkOrgMembers2faEnabled,
+  checkOrgMembersPasswordPolicy,
+  findAppOwnerOrgByAppId,
+  getCliPlanStatusForApp,
+  getCliPlanStatusForOrgAll,
+  getCliPlanStatusForOrgUpload,
+  getCliPreflightIdentity,
+  getHas2faEnabled,
+  getLatestCliBundle,
+  getOrgCliWarnings,
+  getRequestActorEmail,
+  getRequestActorUserId,
+  listCliChannelsPage,
+  listCliManifestPage,
+  listCliOrganizations,
+  setCliBundlesDeleted,
+} from '../queries.generated.ts'
 import { uploadCliAppIcon } from './storage_icon.ts'
 
 /**
@@ -82,14 +100,6 @@ const setBundlesDeletedBodySchema = z.object({
   deleted: z.boolean(),
 })
 
-// Same columns + embeds the CLI used to read directly through PostgREST
-// (`*, version_info:app_versions!channels_version_fkey(id, name, deleted), rollout_version_info:...`).
-// Reads run with the caller API key so RLS (preview keys, channel-scoped keys) stays identical,
-// embedded versions included.
-export const CLI_CHANNEL_SELECT = `ch.*,
-  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.version) v) AS version_info,
-  (SELECT pg_catalog.to_json(v) FROM (SELECT av.id, av.name, av.deleted FROM public.app_versions av WHERE av.id = ch.rollout_version) v) AS rollout_version_info`
-
 type CliContext = Context<MiddlewareKeyVariables>
 type CallerClient = PgQueryClient
 
@@ -106,11 +116,6 @@ async function settle<T>(query: Promise<T>): Promise<{ data: T, error: null } | 
   catch (error) {
     return { data: null, error }
   }
-}
-
-/** `.rpc()` of a scalar function: `call` is a schema-qualified call with named arguments. */
-function rpc<T>(client: CallerClient, call: string, values: unknown[] = []) {
-  return settle(queryJsonOne<{ value: T }>(client, `SELECT ${call} AS value`, values).then(row => row?.value ?? null))
 }
 
 /** Validate selected query params; empty strings count as missing. */
@@ -141,8 +146,8 @@ function unwrap<T>(result: { data: T, error: unknown }, code: string, message: s
 
 /** The API key's user id, or null when the key does not resolve to a user. */
 async function actorUserId(supabase: CallerClient): Promise<string | null> {
-  const userId = unwrap(await rpc<string>(supabase, 'public.request_actor_user_id()'), 'cannot_resolve_identity', 'Cannot resolve CLI identity')
-  return userId || null
+  const row = unwrap(await settle(getRequestActorUserId.run(supabase, {})), 'cannot_resolve_identity', 'Cannot resolve CLI identity')
+  return row?.value || null
 }
 
 function invalidApikey() {
@@ -174,51 +179,6 @@ function assertValidAppId(appId: string | undefined) {
     throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
 }
 
-interface PlanStatusRow {
-  app_allowed: boolean | null
-  org_allowed: boolean | null
-  is_paying: boolean | null
-  trial_days: number | null
-  has_credits: boolean | null
-}
-
-/**
- * Metered plan gate and unpaid-trial lookup in one statement. The CASE guards keep the
- * evaluation of the former sequential RPCs: the org-wide check runs only when the
- * app-scoped one did not allow, and the trial/paying/credits RPCs only when allowed.
- * `OFFSET 0` keeps each level from being flattened, so every RPC runs at most once.
- */
-export function planStatusSql(plan: 'all' | 'upload', appId?: string): string {
-  const appCheck = appId
-    ? 'public.is_allowed_action_org_action(orgid => p.org_id, actions => p.actions, appid => p.app_id)'
-    : 'NULL::boolean'
-  const orgCheck = plan === 'all' && !appId
-    ? 'public.is_allowed_action_org(orgid => a.org_id)'
-    : 'public.is_allowed_action_org_action(orgid => a.org_id, actions => a.actions)'
-  const credits = appId
-    ? 'public.has_usage_credits_org(orgid => s.org_id, appid => s.app_id)'
-    : 'public.has_usage_credits_org(orgid => s.org_id)'
-  return `SELECT s.app_allowed, s.org_allowed,
-  CASE WHEN s.allowed THEN public.is_paying_org(orgid => s.org_id) END AS is_paying,
-  CASE WHEN s.allowed THEN public.is_trial_org(orgid => s.org_id) END AS trial_days,
-  CASE WHEN s.allowed THEN ${credits} END AS has_credits
-FROM (
-  SELECT o.org_id, o.app_id, o.app_allowed, o.org_allowed,
-    (o.app_allowed IS TRUE OR (o.app_id IS NULL AND o.org_allowed IS TRUE)) AS allowed
-  FROM (
-    SELECT a.org_id, a.app_id, a.app_allowed,
-      CASE WHEN a.app_allowed IS TRUE THEN NULL ELSE ${orgCheck} END AS org_allowed
-    FROM (
-      SELECT p.org_id, p.actions, p.app_id, ${appCheck} AS app_allowed
-      FROM (SELECT $1::uuid AS org_id, $2::public.action_type[] AS actions, $3::character varying AS app_id) p
-      OFFSET 0
-    ) a
-    OFFSET 0
-  ) o
-  OFFSET 0
-) s`
-}
-
 interface PlanCheck {
   status: CliPlanStatus
   /** Days left in an unpaid trial (no paid plan, no usage credits), else null. */
@@ -232,7 +192,13 @@ interface PlanCheck {
 async function meteredPlanCheck(supabase: CallerClient, orgId: string, plan: 'all' | 'upload', appId?: string): Promise<PlanCheck> {
   const actions: CliPlanAction[] = plan === 'upload' ? ['storage'] : ALL_PLAN_ACTIONS
   const row = unwrap(
-    await settle(queryJsonOne<PlanStatusRow>(supabase, planStatusSql(plan, appId), [orgId, actions, appId ?? null])),
+    await settle(
+      appId
+        ? getCliPlanStatusForApp.run(supabase, { orgId, actions, appId })
+        : plan === 'all'
+          ? getCliPlanStatusForOrgAll.run(supabase, { orgId })
+          : getCliPlanStatusForOrgUpload.run(supabase, { orgId, actions }),
+    ),
     'cannot_check_billing',
     'Cannot check org plan status',
   )
@@ -257,54 +223,38 @@ interface PreflightIdentityRow {
   app: { app_id: string, owner_org: string } | null
 }
 
-/**
- * Actor, org 2FA policy and app row in one round trip. The CASE guards keep the
- * previous order: no 2FA lookup without an actor, and no app read without an actor
- * or when 2FA rejects (a key blocked by org policy learns nothing else about the app).
- */
-const PREFLIGHT_IDENTITY_SQL = `SELECT r.user_id, r.rejected_2fa,
-  CASE WHEN r.user_id IS NOT NULL AND r.rejected_2fa IS NOT TRUE AND r.app_id IS NOT NULL THEN
-    (SELECT pg_catalog.to_json(v) FROM (SELECT ap.app_id, ap.owner_org FROM public.apps ap WHERE ap.app_id = r.app_id) v)
-  END AS app
-FROM (
-  SELECT a.user_id, a.app_id,
-    CASE
-      WHEN a.user_id IS NULL OR NOT a.check_2fa THEN false
-      WHEN a.app_id IS NOT NULL THEN public.reject_access_due_to_2fa_for_app(app_id => a.app_id)
-      WHEN a.org_id IS NOT NULL THEN public.reject_access_due_to_2fa_for_org(org_id => a.org_id)
-      ELSE false
-    END AS rejected_2fa
-  FROM (
-    SELECT public.request_actor_user_id() AS user_id, $1::character varying AS app_id, $2::uuid AS org_id, $3::boolean AS check_2fa
-    OFFSET 0
-  ) a
-  OFFSET 0
-) r`
-
 async function preflightIdentity(supabase: CallerClient, body: CliPreflightBody): Promise<PreflightIdentityRow> {
   const row = unwrap(
-    await settle(queryJsonOne<PreflightIdentityRow>(supabase, PREFLIGHT_IDENTITY_SQL, [body.app_id ?? null, body.org_id ?? null, body.check_2fa !== false])),
+    await settle(getCliPreflightIdentity.run(supabase, {
+      appId: body.app_id ?? null,
+      orgId: body.org_id ?? null,
+      check2fa: body.check_2fa !== false,
+    })),
     'cannot_resolve_identity',
     'Cannot resolve CLI identity',
   )
   return {
     user_id: row?.user_id || null,
     rejected_2fa: row?.rejected_2fa === true,
-    app: row?.app ?? null,
+    app: (row?.app as { app_id: string, owner_org: string } | null) ?? null,
   }
 }
 
 async function visibleApp(supabase: CallerClient, appId: string) {
-  return unwrap(await settle(queryJsonOne<{ app_id: string, owner_org: string }>(
-    supabase,
-    'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1',
-    [appId],
-  )), 'cannot_get_app', 'Cannot get app')
+  return unwrap(
+    await settle(findAppOwnerOrgByAppId.run(supabase, { appId })),
+    'cannot_get_app',
+    'Cannot get app',
+  )
 }
 
 async function cliWarnings(supabase: CallerClient, orgId: string, cliVersion: string): Promise<unknown[]> {
-  const data = unwrap(await rpc<unknown[]>(supabase, 'public.get_organization_cli_warnings(orgid => $1, cli_version => $2)', [orgId, cliVersion]), 'cannot_get_cli_warnings', 'Cannot get CLI warnings')
-  return Array.isArray(data) ? data : []
+  const row = unwrap(
+    await settle(getOrgCliWarnings.run(supabase, { orgId, cliVersion })),
+    'cannot_get_cli_warnings',
+    'Cannot get CLI warnings',
+  )
+  return Array.isArray(row?.value) ? row.value : []
 }
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -320,11 +270,11 @@ app.get('/identity', middlewareKey(), versionedRoute<CliContext>({
         return invalidApikey()
 
       const [emailResult, has2faResult] = await Promise.all([
-        rpc<string>(supabase, 'public.request_actor_email_adress()'),
-        rpc<boolean>(supabase, 'public.has_2fa_enabled()'),
+        settle(getRequestActorEmail.run(supabase, {})),
+        settle(getHas2faEnabled.run(supabase, {})),
       ])
-      const email = unwrap(emailResult, 'cannot_resolve_identity_email', 'Cannot resolve CLI identity email')
-      const has2fa = unwrap(has2faResult, 'cannot_resolve_identity_2fa', 'Cannot resolve CLI identity 2FA status')
+      const email = unwrap(emailResult, 'cannot_resolve_identity_email', 'Cannot resolve CLI identity email')?.value ?? null
+      const has2fa = unwrap(has2faResult, 'cannot_resolve_identity_2fa', 'Cannot resolve CLI identity 2FA status')?.value ?? null
       return { userId, email, has2fa }
     })
 
@@ -340,13 +290,18 @@ app.get('/identity', middlewareKey(), versionedRoute<CliContext>({
 app.get('/organizations', middlewareKey(), versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { permission } = parseQuery(c, organizationsQuerySchema, ['permission'])
-    type Organization = Database['public']['Functions']['get_orgs_v7']['Returns'][number]
     const organizations = await withCaller(c, async (supabase) => {
       if (!(await actorUserId(supabase)))
         return invalidApikey()
 
       // PostgREST capped RPC results at max_rows (1000).
-      return unwrap(await settle(queryJson<Organization>(supabase, 'SELECT * FROM public.get_orgs_v7() LIMIT 1000')), 'cannot_list_organizations', 'Cannot list organizations') ?? []
+      const rows = unwrap(await settle(listCliOrganizations.run(supabase, {})), 'cannot_list_organizations', 'Cannot list organizations') ?? []
+      return rows.map(row => ({
+        ...row,
+        app_count: row.app_count === null ? null : Number(row.app_count),
+        credit_available: row.credit_available === null ? null : Number(row.credit_available),
+        credit_total: row.credit_total === null ? null : Number(row.credit_total),
+      }))
     })
     if (!permission)
       return c.json(organizations as unknown)
@@ -355,7 +310,7 @@ app.get('/organizations', middlewareKey(), versionedRoute<CliContext>({
     // One pooled client and one batched statement for every org.
     const allowed = await checkPermissionsBatch(c, organizations.map(org => ({
       permission: permission as Permission,
-      scope: { orgId: org.gid },
+      scope: { orgId: org.gid ?? '' },
     })))
     const rows = organizations.map((org, idx) => ({ ...org, allowed: allowed[idx] }))
     return c.json(rows)
@@ -489,7 +444,7 @@ app.post('/preflight', middlewareKey(), versionedRoute<CliContext>({
 app.get('/members/2fa-status', middlewareKey(), versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { org_id: orgId } = parseQuery(c, orgIdQuerySchema, ['org_id'])
-    const data = unwrap(await withCaller(c, client => settle(queryJson(client, 'SELECT * FROM public.check_org_members_2fa_enabled(org_id => $1) LIMIT 1000', [orgId]))), 'cannot_check_members_2fa', 'Cannot check org members 2FA status')
+    const data = unwrap(await withCaller(c, client => settle(checkOrgMembers2faEnabled.run(client, { orgId }))), 'cannot_check_members_2fa', 'Cannot check org members 2FA status')
     return c.json(data ?? [])
   },
 }))
@@ -497,7 +452,7 @@ app.get('/members/2fa-status', middlewareKey(), versionedRoute<CliContext>({
 app.get('/members/password-policy', middlewareKey(), versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { org_id: orgId } = parseQuery(c, orgIdQuerySchema, ['org_id'])
-    const data = unwrap(await withCaller(c, client => settle(queryJson(client, 'SELECT * FROM public.check_org_members_password_policy(org_id => $1) LIMIT 1000', [orgId]))), 'cannot_check_members_password_policy', 'Cannot check org members password policy')
+    const data = unwrap(await withCaller(c, client => settle(checkOrgMembersPasswordPolicy.run(client, { orgId }))), 'cannot_check_members_password_policy', 'Cannot check org members password policy')
     return c.json(data ?? [])
   },
 }))
@@ -521,27 +476,26 @@ app.get('/apps/visible', middlewareKey(), versionedRoute<CliContext>({
 app.get('/channels', middlewareKey(), versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { app_id: appId, name, linked_version_id: linkedVersionId } = parseQuery(c, channelsQuerySchema, ['app_id', 'name', 'linked_version_id'])
-    const filters = ['ch.app_id = $1']
-    const values: unknown[] = [appId]
-    if (name) {
-      values.push(name)
-      filters.push(`ch.name = $${values.length}`)
-    }
-    if (linkedVersionId) {
-      values.push(linkedVersionId)
-      filters.push(`(ch.version = $${values.length} OR ch.rollout_version = $${values.length})`)
-    }
     const rows = await withCaller(c, async (supabase) => {
       const rows: unknown[] = []
       // Page like the PostgREST version (1000 rows per response) so callers never see a truncated list.
       // One probe page past the cap: fail loudly instead of returning a silently truncated list.
       for (let page = 0; page <= CHANNELS_MAX_PAGES; page++) {
         const from = page * CHANNELS_PAGE_SIZE
-        const data = unwrap(await settle(queryJson(
-          supabase,
-          `SELECT ${CLI_CHANNEL_SELECT} FROM public.channels ch WHERE ${filters.join(' AND ')} ORDER BY ch.name, ch.id LIMIT ${CHANNELS_PAGE_SIZE} OFFSET ${from}`,
-          values,
-        )), 'cannot_get_channels', 'Cannot get channels') ?? []
+        const rawData = unwrap(await settle(listCliChannelsPage.run(supabase, {
+          appId,
+          name: name ?? null,
+          linkedVersionId: linkedVersionId ?? null,
+          limit: CHANNELS_PAGE_SIZE,
+          offset: from,
+        })), 'cannot_get_channels', 'Cannot get channels') ?? []
+        const data = rawData.map(row => ({
+          ...row,
+          id: Number(row.id),
+          version: row.version === null ? null : Number(row.version),
+          rollout_version: row.rollout_version === null ? null : Number(row.rollout_version),
+          auto_pause_confidence: Number(row.auto_pause_confidence),
+        }))
         if (page === CHANNELS_MAX_PAGES) {
           if (data.length > 0)
             throw simpleError('too_many_channels', 'Too many channels to list', { app_id: appId, limit: CHANNELS_MAX_PAGES * CHANNELS_PAGE_SIZE })
@@ -562,13 +516,9 @@ app.get('/bundles/latest', middlewareKey(), versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { app_id: appId } = parseQuery(c, appIdQuerySchema, ['app_id'])
     // Includes deleted bundles: callers use this for version name occupancy.
-    const data = unwrap(await withCaller(c, client => settle(queryJsonOne(
-      client,
-      'SELECT id, name, deleted, created_at FROM public.app_versions WHERE app_id = $1 ORDER BY created_at DESC LIMIT 1',
-      [appId],
-    ))), 'cannot_get_bundle', 'Cannot get latest bundle')
+    const data = unwrap(await withCaller(c, client => settle(getLatestCliBundle.run(client, { appId }))), 'cannot_get_bundle', 'Cannot get latest bundle')
 
-    return c.json(data ?? null)
+    return c.json(data ? { ...data, id: Number(data.id) } : null)
   },
 }))
 
@@ -577,11 +527,12 @@ app.post('/bundles/deleted', middlewareKey(), versionedRoute<CliContext>({
     const body = await parseJson(c, setBundlesDeletedBodySchema)
     // Soft-delete / restore without the channel-link guard of DELETE /bundle:
     // channel cleanup soft-deletes linked bundles before the channel is removed.
-    const data = unwrap(await withCaller(c, client => settle(queryJson<{ name: string }>(
-      client,
-      'UPDATE public.app_versions SET deleted = $1 WHERE app_id = $2 AND deleted = $3 AND name = ANY($4::text[]) RETURNING name',
-      [body.deleted, body.app_id, !body.deleted, body.names],
-    ))), 'cannot_update_bundle', 'Cannot update bundle deleted state')
+    const data = unwrap(await withCaller(c, client => settle(setCliBundlesDeleted.run(client, {
+      deleted: body.deleted,
+      appId: body.app_id,
+      previousDeleted: !body.deleted,
+      names: body.names,
+    }))), 'cannot_update_bundle', 'Cannot update bundle deleted state')
 
     return c.json({ updated: (data ?? []).map(row => row.name) })
   },
@@ -596,11 +547,11 @@ app.get('/manifest', middlewareKey(), versionedRoute<CliContext>({
       // PostgREST capped responses) so large bundles are never silently truncated.
       for (let page = 0; page < MANIFEST_MAX_PAGES; page++) {
         const from = page * MANIFEST_PAGE_SIZE
-        const data = unwrap(await settle(queryJson<{ file_name: string | null, file_hash: string | null }>(
-          supabase,
-          `SELECT file_name, file_hash FROM public.version_manifest WHERE app_version_id = $1 ORDER BY id LIMIT ${MANIFEST_PAGE_SIZE} OFFSET ${from}`,
-          [appVersionId],
-        )), 'cannot_get_manifest', 'Cannot get manifest') ?? []
+        const data = unwrap(await settle(listCliManifestPage.run(supabase, {
+          appVersionId,
+          limit: MANIFEST_PAGE_SIZE,
+          offset: from,
+        })), 'cannot_get_manifest', 'Cannot get manifest') ?? []
         rows.push(...data)
         if (data.length < MANIFEST_PAGE_SIZE)
           return rows

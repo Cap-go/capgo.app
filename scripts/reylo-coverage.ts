@@ -116,7 +116,6 @@ export async function coverageCases(queueNames: string[]) {
   const { PUBLIC_SELECT_SQL } = await import('../supabase/functions/_backend/public/apikey/put.ts')
   const { PROFILE_COLUMNS, UPDATABLE_COLUMNS } = await import('../supabase/functions/_backend/public/user/index.ts')
   const { APIKEY_DELETE_TABLES, ADMIN_DELETE_TABLES } = await import('../supabase/functions/_backend/public/app/delete.ts')
-  const { CLI_CHANNEL_SELECT } = await import('../supabase/functions/_backend/private/cli/index.ts')
   const { UPDATABLE_PROVIDER_COLUMNS } = await import('../supabase/functions/_backend/private/sso/providers.ts')
   const { CHANNEL_PATCH_COLUMNS } = await import('../supabase/functions/_backend/triggers/cron_rollout_auto_pause.ts')
   const { STRIPE_INFO_SYNC_COLUMNS } = await import('../supabase/functions/_backend/utils/stripe.ts')
@@ -143,24 +142,10 @@ export async function coverageCases(queueNames: string[]) {
     ...VERSION_COMPARE_OPS.map(op => buildDevicesSqlWhere({ ...app, version_name_compare: { op, value: '1.2' }, os_version_compare: { op, value: '15' } }, false).where),
   ]
   const byFile: Record<string, Parts[]> = {
-    'files/preview.ts': [{ columns: ['id, name, checksum, session_key, manifest_count, r2_path, external_url', 'id, session_key, manifest_count'] }],
-    'private/accept_invitation.ts': [false, true].map((invite) => {
-      const fields = ['id', 'email', 'first_name', 'last_name', 'country', 'enable_notifications', 'opt_for_newsletters']
-      if (invite)
-        fields.push('created_via_invite')
-      return { "columns.join(', ')": fields.join(', '), "columns.map((_, i) => `$${i + 1}`).join(', ')": fields.map((_, i) => '$' + (i + 1)).join(', ') }
-    }),
     'private/cli/index.ts': [{
       call: ['public.request_actor_user_id()', 'public.get_organization_cli_warnings(orgid => $1, cli_version => $2)', 'public.request_actor_email_adress()', 'public.has_2fa_enabled()'],
-      CLI_CHANNEL_SELECT,
-      "filters.join(' AND ')": combinations(['ch.name = $2', '(ch.version = $3 OR ch.rollout_version = $3)']).map(filters => ['ch.app_id = $1', ...filters].join(' AND ')),
-      CHANNELS_PAGE_SIZE: '1000',
       MANIFEST_PAGE_SIZE: '1000',
       from: ['0', '1000'],
-    }],
-    'private/credits.ts': [{
-      columns: 'id, grant_id, balance_after',
-      "paymentIntentId ? ' OR source_ref->>\\'paymentIntentId\\' = $4' : ''": ['', " OR source_ref->>'paymentIntentId' = $4"],
     }],
     'private/sso/providers.ts': [{ setClause: assignments([...UPDATABLE_PROVIDER_COLUMNS], 2) }],
     'public/apikey/put.ts': [{ PUBLIC_SELECT_SQL, setSql: assignments(['name', 'expires_at'], 3) }],
@@ -206,10 +191,6 @@ export async function coverageCases(queueNames: string[]) {
 
 export async function builderStatements() {
   const { dailyMauSql, dailyVersionSql } = await import('../supabase/functions/_backend/triggers/cron_stat_app.ts')
-  const bundle = await import('../supabase/functions/_backend/private/bundle_install_stats.ts')
-  const delivery = await import('../supabase/functions/_backend/private/update_delivery_stats.ts')
-  const native = await import('../supabase/functions/_backend/private/native_observe_stats.ts')
-  const { planStatusSql } = await import('../supabase/functions/_backend/private/cli/index.ts')
   const { rlsContextSql } = await import('../supabase/functions/_backend/utils/pg_rls.ts')
   const { buildInsertSql, buildUpsertSql } = await import('../supabase/functions/_backend/utils/supabase.ts')
   const { consoleRoleSetupSql } = await import('../supabase/functions/_backend/private/console_query_run.ts')
@@ -230,17 +211,6 @@ export async function builderStatements() {
         throw new Error('No Stripe assignment for ' + column)
       return [...new Set([statement.text, patch.text])]
     }),
-    'private/bundle_install_stats.ts': [true, false].flatMap(filter => [bundle.buildSuccessRateQuery(filter), bundle.buildInstallTimingQuery(filter)]),
-    'private/update_delivery_stats.ts': [delivery.buildStatsQuery('app'), delivery.buildStatsQuery('org')],
-    'private/native_observe_stats.ts': [
-      native.dailyStatsQuery,
-      native.actionStatsQuery,
-      native.overviewStatsQuery,
-      native.buildVersionStatsQuery('version'),
-      native.buildVersionStatsQuery('version_platform'),
-      native.buildVersionStatsQuery('version_platform_channel'),
-    ],
-    'private/cli/index.ts': [undefined, 'com.example.test'].flatMap(id => [planStatusSql('all', id), planStatusSql('upload', id)]),
     'private/console_query_run.ts': [
       consoleRoleSetupSql({ role: 'authenticated', claims: { sub: fixture } }),
       consoleRoleSetupSql({ role: 'anon' }),

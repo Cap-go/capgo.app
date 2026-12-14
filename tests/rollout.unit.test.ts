@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import * as pluginRuntimeRollout from '../supabase/functions/_backend/plugin_runtime/utils/rollout.ts'
 import { __rolloutAutoPauseTestUtils__ } from '../supabase/functions/_backend/triggers/cron_rollout_auto_pause.ts'
 import { evaluateAutoPausePolicy, getRolloutBucketBps, resolveRolloutDecision, stableHash32 } from '../supabase/functions/_backend/utils/rollout.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const baseDecision = {
   appId: 'com.test.rollout',
@@ -241,17 +242,20 @@ describe('rollout auto-pause policy', () => {
 describe('rollout auto-pause channel loading', () => {
   it.concurrent('loads a bounded batch, oldest-checked channels first', async () => {
     const queries: Array<{ text: string, values: unknown[] }> = []
-    const pg = {
-      query: async (text: string, values: unknown[] = []) => {
-        queries.push({ text, values })
-        return { rows: [{ row: { id: 1 } }, { row: { id: 2 } }] }
-      },
-    }
+    const pg = mockPgClient(async (text: string, values?: readonly unknown[]) => {
+      queries.push({ text, values: values ? [...values] : [] })
+      return {
+        rows: [
+          { id: 1, name: 'prod', app_id: 'app.1', owner_org: '00000000-0000-4000-8000-000000000001', rollout_version: 10, rollout_version_info: { name: '1.0.0' }, auto_pause_enabled: true, auto_pause_action: 'pause', auto_pause_confidence: 0.95, auto_pause_cooldown_minutes: 60, auto_pause_failure_rate_bps: 500, auto_pause_last_triggered_at: null, auto_pause_min_attempts: 10, auto_pause_min_failures: 5, auto_pause_window_minutes: 60, rollout_paused_at: null },
+          { id: 2, name: 'beta', app_id: 'app.2', owner_org: '00000000-0000-4000-8000-000000000001', rollout_version: 20, rollout_version_info: { name: '2.0.0' }, auto_pause_enabled: true, auto_pause_action: 'pause', auto_pause_confidence: 0.95, auto_pause_cooldown_minutes: 60, auto_pause_failure_rate_bps: 500, auto_pause_last_triggered_at: null, auto_pause_min_attempts: 10, auto_pause_min_failures: 5, auto_pause_window_minutes: 60, rollout_paused_at: null },
+        ],
+      }
+    })
 
-    const result = await __rolloutAutoPauseTestUtils__.loadAutoPauseChannels(pg)
+    const result = await __rolloutAutoPauseTestUtils__.loadAutoPauseChannels(pg as any)
 
     expect(result.error).toBeNull()
-    expect(result.data).toEqual([{ id: 1 }, { id: 2 }])
+    expect(result.data?.map(row => row.id)).toEqual([1, 2])
     expect(queries).toHaveLength(1)
     expect(queries[0]!.text).toContain('ch.rollout_percentage_bps > 0')
     expect(queries[0]!.text).toContain('ORDER BY GREATEST(ch.auto_pause_last_checked_at, attempt.failed_at) ASC NULLS FIRST, ch.id ASC')

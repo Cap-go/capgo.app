@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { z } from 'zod'
@@ -6,6 +5,7 @@ import { getErrorCode } from '../../utils/errors.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
+import { deleteWebhookByIdAndOrg } from '../queries.generated.ts'
 import { checkWebhookPermissionV2 } from './index.ts'
 
 const bodySchema = z.object({
@@ -25,13 +25,12 @@ export async function deleteWebhook(c: Context<MiddlewareKeyVariables>, bodyRaw:
   const pg = await getPgClient(c)
   try {
     // Atomic scoped delete: avoids stale Hyperdrive SELECT reads and cross-org races.
-    let deleted: { id: string } | undefined
+    let deleted: { id: string } | null
     try {
-      const result = await pg.query<ReyloRows['deleteWebhook']>(
-        'DELETE FROM public.webhooks WHERE id = $1 AND org_id = $2 RETURNING id',
-        [body.webhookId, body.orgId],
-      )
-      deleted = result.rows[0]
+      deleted = await deleteWebhookByIdAndOrg.run(pg, {
+        webhookId: body.webhookId,
+        orgId: body.orgId,
+      })
     }
     catch (error) {
       if (getErrorCode(error) === '22P02') {

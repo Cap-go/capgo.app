@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../supabase/functions/_backend/public/app/index.ts'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   auth: null as AuthInfo | null,
@@ -30,7 +30,9 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (origin
 })
 
 const appId = 'com.test.builder.activation'
-const tx = { execute: mocks.execute }
+const FIXTURE_ORG_ID = '00000000-0000-4000-8000-000000000001'
+const PREVIOUS_ORG_ID = '00000000-0000-4000-8000-000000000002'
+const tx = mockPgExecutor((sql, params) => mocks.execute(sql, params))
 const pool = {}
 
 let row: { app_id: string, owner_org: string, onboarding: any, need_onboarding: boolean } | null
@@ -42,7 +44,7 @@ const requestAccess = () => app.request(`http://local/${appId}/onboarding/builde
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.auth = { userId: 'fixture-user', authType: 'jwt', jwt: null, apikey: null } as AuthInfo
-  row = { app_id: appId, owner_org: 'fixture-org', need_onboarding: true, onboarding: { setup: { todo_list_version: 3, steps: { add_code: { status: 'done', annotation: 'concurrent progress' } } } } }
+  row = { app_id: appId, owner_org: FIXTURE_ORG_ID, need_onboarding: true, onboarding: { setup: { todo_list_version: 3, steps: { add_code: { status: 'done', annotation: 'concurrent progress' } } } } }
   writes = []
   order = []
   mocks.permission.mockResolvedValue(true)
@@ -59,18 +61,19 @@ beforeEach(() => {
     order.push('commit')
     return result
   })
-  mocks.execute.mockImplementation(async (statement) => {
-    const query = compileSql(statement)
-    if (query.sql.includes('lock_rbac_orgs'))
+  mocks.execute.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes('lock_rbac_orgs')) {
       order.push('org-lock')
-    if (query.sql.includes('FOR UPDATE'))
+      return { rows: [{ lock_rbac_orgs: '' }] }
+    }
+    if (sql.includes('FOR UPDATE'))
       order.push('lock')
-    if (query.sql.includes('UPDATE public.apps')) {
-      writes.push(query)
+    if (sql.includes('UPDATE public.apps')) {
+      writes.push({ sql, params: [...params] })
       order.push('write')
       return { rows: [] }
     }
-    return { rows: row && query.sql.includes('FROM public.apps') ? [row] : [] }
+    return { rows: row && sql.includes('FROM public.apps') ? [row] : [] }
   })
 })
 
@@ -150,14 +153,13 @@ describe.each(['builder', 'ota'])('%s activation endpoint', (path) => {
   it.each([false, true])('retries app transfers and rejects an unstable scope (repeated=%s)', async (repeated) => {
     const execute = mocks.execute.getMockImplementation()!
     let scopeReads = 0
-    mocks.execute.mockImplementation((statement) => {
-      const query = compileSql(statement)
-      if (query.sql.includes('SELECT owner_org FROM public.apps')) {
+    mocks.execute.mockImplementation((sql: string, params: readonly unknown[] = []) => {
+      if (/SELECT owner_org\s+FROM public\.apps/.test(sql) && !sql.includes('FOR UPDATE')) {
         scopeReads++
         if (repeated || scopeReads === 1)
-          return { rows: [{ owner_org: 'previous-org' }] }
+          return { rows: [{ owner_org: PREVIOUS_ORG_ID }] }
       }
-      return execute(statement)
+      return execute(sql, params)
     })
     const response = await request()
     expect(response.status).toBe(repeated ? 409 : 200)

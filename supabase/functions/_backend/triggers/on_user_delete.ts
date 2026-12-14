@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -10,8 +9,16 @@ import { BRES, middlewareAPISecret, quickError, triggerValidator } from '../util
 import { removeImageFolder } from '../utils/image_storage.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJson } from '../utils/pg_rls.ts'
 import { cancelSubscription } from '../utils/stripe.ts'
+import {
+  listDirectRbacSuperAdminBindings,
+  listGroupMembersByGroupIds,
+  listGroupRbacSuperAdminBindings,
+  listOrgRbacGroupAdmins,
+  listOrgRbacUserAdmins,
+  listOrgsForUserDeleteCleanup,
+  listUserGroupIds,
+} from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -52,14 +59,7 @@ async function fetchDirectRbacBindings(
   userId: string,
 ) {
   try {
-    return await queryJson<ReyloRows['json.fetchDirectRbacBindings']>(
-      pg,
-      `SELECT rb.org_id, rb.expires_at
-      FROM public.role_bindings rb
-      JOIN public.roles r ON r.id = rb.role_id
-      WHERE rb.principal_type = 'user' AND rb.principal_id = $1 AND rb.scope_type = 'org' AND r.name = ANY($2)`,
-      [userId, SUPER_ADMIN_ROLES],
-    )
+    return await listDirectRbacSuperAdminBindings.run(pg, { userId, roleNames: SUPER_ADMIN_ROLES })
   }
   catch (error) {
     logFailure(c, 'direct RBAC super admin lookup failed', error)
@@ -73,7 +73,7 @@ async function fetchUserGroupIds(
   userId: string,
 ) {
   try {
-    const { rows } = await pg.query<ReyloRows['fetchUserGroupIds']>('SELECT group_id FROM public.group_members WHERE user_id = $1', [userId])
+    const rows = await listUserGroupIds.run(pg, { userId })
     return rows
       .map(group => group.group_id)
       .filter((groupId): groupId is string => Boolean(groupId))
@@ -93,14 +93,7 @@ async function fetchGroupRbacBindings(
     return [] as RbacBinding[]
 
   try {
-    return await queryJson<ReyloRows['json.fetchGroupRbacBindings']>(
-      pg,
-      `SELECT rb.org_id, rb.principal_id, rb.expires_at
-      FROM public.role_bindings rb
-      JOIN public.roles r ON r.id = rb.role_id
-      WHERE rb.principal_type = 'group' AND rb.scope_type = 'org' AND rb.principal_id = ANY($1::uuid[]) AND r.name = ANY($2)`,
-      [groupIds, SUPER_ADMIN_ROLES],
-    )
+    return await listGroupRbacSuperAdminBindings.run(pg, { groupIds, roleNames: SUPER_ADMIN_ROLES })
   }
   catch (error) {
     logFailure(c, 'group RBAC super admin lookup failed', error)
@@ -140,14 +133,7 @@ async function fetchRbacUserAdmins(
   orgIds: string[],
 ) {
   try {
-    return await queryJson<ReyloRows['json.fetchRbacUserAdmins']>(
-      pg,
-      `SELECT rb.org_id, rb.principal_id, rb.expires_at
-      FROM public.role_bindings rb
-      JOIN public.roles r ON r.id = rb.role_id
-      WHERE rb.principal_type = 'user' AND rb.scope_type = 'org' AND rb.org_id = ANY($1::uuid[]) AND r.name = ANY($2)`,
-      [orgIds, SUPER_ADMIN_ROLES],
-    )
+    return await listOrgRbacUserAdmins.run(pg, { orgIds, roleNames: SUPER_ADMIN_ROLES })
   }
   catch (error) {
     logFailure(c, 'RBAC user admin count failed', error)
@@ -161,14 +147,7 @@ async function fetchRbacGroupAdmins(
   orgIds: string[],
 ) {
   try {
-    return await queryJson<ReyloRows['json.fetchRbacGroupAdmins']>(
-      pg,
-      `SELECT rb.org_id, rb.principal_id, rb.expires_at
-      FROM public.role_bindings rb
-      JOIN public.roles r ON r.id = rb.role_id
-      WHERE rb.principal_type = 'group' AND rb.scope_type = 'org' AND rb.org_id = ANY($1::uuid[]) AND r.name = ANY($2)`,
-      [orgIds, SUPER_ADMIN_ROLES],
-    )
+    return await listOrgRbacGroupAdmins.run(pg, { orgIds, roleNames: SUPER_ADMIN_ROLES })
   }
   catch (error) {
     logFailure(c, 'RBAC group admin count failed', error)
@@ -185,8 +164,7 @@ async function fetchGroupMembers(
     return [] as GroupMember[]
 
   try {
-    const { rows } = await pg.query<ReyloRows['fetchGroupMembers']>('SELECT group_id, user_id FROM public.group_members WHERE group_id = ANY($1::uuid[])', [groupIds])
-    return rows
+    return await listGroupMembersByGroupIds.run(pg, { groupIds })
   }
   catch (error) {
     logFailure(c, 'RBAC group members count failed', error)
@@ -405,10 +383,7 @@ async function cleanupDeletedUserResourcesWithClient(c: Context, pg: PgClient, r
 
   let orgs: Array<{ id: string, customer_id: string | null, management_email: string | null }>
   try {
-    orgs = (await pg.query<ReyloRows['cleanupDeletedUserResourcesWithClient']>(
-      'SELECT id, customer_id, management_email FROM public.orgs WHERE id = ANY($1::uuid[])',
-      [singleSuperAdminOrgs],
-    )).rows
+    orgs = await listOrgsForUserDeleteCleanup.run(pg, { orgIds: singleSuperAdminOrgs })
   }
   catch (orgLookupError) {
     logFailure(c, 'organization cleanup lookup failed', orgLookupError)

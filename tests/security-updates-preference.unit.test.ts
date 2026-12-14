@@ -1,5 +1,6 @@
 import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledBackend, orgEmailNotificationTestUtils as backendOrgEmailTestUtils } from '../supabase/functions/_backend/utils/org_email_notifications.ts'
 import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledPlugin, orgEmailNotificationTestUtils as pluginOrgEmailTestUtils } from '../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts'
 
@@ -49,12 +50,16 @@ function createContext() {
 function createPgStub(
   adminUsers: { id: string, email: string, email_preferences?: Record<string, boolean> }[],
 ) {
+  const runSql = async (sqlText: string) => {
+    const table = /FROM public\.(\w+)/i.exec(sqlText)?.[1]
+    if (!table)
+      throw new Error('Unexpected query')
+    return { rows: getRowsForTable(adminUsers, table) }
+  }
   return {
+    ...mockPgClient(runSql),
     async execute(query: SQL) {
-      const table = /FROM public\.(\w+)/i.exec(compileSql(query).sql)?.[1]
-      if (!table)
-        throw new Error('Unexpected query')
-      return { rows: getRowsForTable(adminUsers, table) }
+      return runSql(compileSql(query).sql)
     },
   } as any
 }

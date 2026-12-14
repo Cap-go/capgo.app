@@ -4,6 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
 import { app as eeApp } from '../supabase/functions/_backend/triggers/stripe_event.ts'
 import { app as usApp } from '../supabase/functions/_backend/triggers/stripe_event_us.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => part.replace(/^"|"$/g, ''))
+  }
+  return []
+}
 
 const mocks = vi.hoisted(() => ({
   table: vi.fn(),
@@ -38,13 +51,16 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal =
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
   closeClient: () => undefined,
-  getPgClient: async () => ({ query: mocks.query, connect: async () => ({ query: mocks.query, release: vi.fn() }) }),
+  getPgClient: async () => {
+    const client = mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : []))
+    return Object.assign(client, { connect: async () => Object.assign(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])), { release: vi.fn() }) })
+  },
 }))
 // pg.ts is part of an import cycle, so modules loaded while it initializes keep the real
 // getPgClient; route RLS-context queries to the same fake explicitly.
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run({ query: mocks.query }, null),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])), null),
 }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
@@ -59,11 +75,49 @@ vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', async
 const stripe = new Stripe('sk_test_synthetic')
 const org = {
   id: '11111111-1111-4111-8111-111111111111',
-  name: 'Synthetic organization',
-  created_by: '22222222-2222-4222-8222-222222222222',
   management_email: 'billing@example.com',
+  created_by: '22222222-2222-4222-8222-222222222222',
+  name: 'Synthetic organization',
   customer_id: 'cus_synthetic_trial',
-  has_usage_credits: true,
+  signup_plugin: null,
+}
+
+function fullStripeInfoRow(overrides: Record<string, unknown> = {}) {
+  return {
+    created_at: '2025-01-01T00:00:00.000Z',
+    updated_at: '2025-01-01T00:00:00.000Z',
+    subscription_id: null,
+    customer_id: org.customer_id,
+    status: null,
+    product_id: '',
+    trial_at: '2025-01-01T00:00:00.000Z',
+    price_id: null,
+    is_good_plan: null,
+    plan_usage: null,
+    subscription_anchor_start: '2025-01-01T00:00:00.000Z',
+    subscription_anchor_end: '2025-02-01T00:00:00.000Z',
+    canceled_at: null,
+    mau_exceeded: null,
+    storage_exceeded: null,
+    bandwidth_exceeded: null,
+    id: 1,
+    plan_calculated_at: null,
+    build_time_exceeded: null,
+    upgraded_at: null,
+    paid_at: null,
+    customer_country: null,
+    last_stripe_event_at: null,
+    past_due_at: null,
+    churn_reason: null,
+    is_above_plan: null,
+    extra_mau: 0,
+    billing_account: 'ee',
+    billing_address: null,
+    billing_currency: null,
+    terminal_time_exceeded: null,
+    dunning_emails: [],
+    ...overrides,
+  }
 }
 
 function environment(): Record<string, string> {
@@ -130,29 +184,60 @@ function database(
       rows = [{ id: org.id }]
     }
     else if (table === 'orgs') {
-      rows = linked ? [org] : []
+      if (text.includes('has_usage_credits'))
+        rows = linked ? [{ has_usage_credits: true }] : []
+      else
+        rows = linked ? [org] : []
     }
     else if (table === 'stripe_info' && text.includes('SELECT billing_account')) {
       rows = [{ billing_account: storedAccount }]
     }
     else if (table === 'stripe_info' && text.includes('SELECT *')) {
-      rows = [{
+      const merged = fullStripeInfoRow({
         customer_id: org.customer_id,
         billing_account: storedAccount,
-        ...payment,
-        ...(payment?.cached_dunning_emails !== undefined ? { dunning_emails: payment.cached_dunning_emails } : {}),
-        ...(payment?.cached_status !== undefined ? { status: payment.cached_status } : {}),
-        ...(payment?.cached_past_due_at !== undefined ? { past_due_at: payment.cached_past_due_at } : {}),
-        ...(payment?.cached_subscription_id !== undefined ? { subscription_id: payment.cached_subscription_id } : {}),
-        ...(payment?.cached_extra_mau !== undefined ? { extra_mau: payment.cached_extra_mau } : {}),
-      }]
+        subscription_id: payment?.cached_subscription_id ?? payment?.subscription_id ?? null,
+        status: payment?.cached_status ?? payment?.status ?? null,
+        paid_at: payment?.paid_at ?? null,
+        past_due_at: payment?.cached_past_due_at !== undefined ? payment.cached_past_due_at : (payment?.past_due_at ?? null),
+        last_stripe_event_at: payment?.last_stripe_event_at ?? null,
+        dunning_emails: payment?.cached_dunning_emails !== undefined ? payment.cached_dunning_emails : (payment?.dunning_emails ?? []),
+        product_id: payment?.product_id ?? '',
+        price_id: payment?.price_id ?? null,
+        extra_mau: payment?.cached_extra_mau !== undefined ? payment.cached_extra_mau : (payment?.extra_mau ?? 0),
+      })
+      rows = [merged]
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
-      rows = payment ? [{ ...payment }] : []
+      if (payment) {
+        if (text.includes('subscription_anchor_end')) {
+          rows = [{
+            last_stripe_event_at: payment.last_stripe_event_at ?? null,
+            past_due_at: payment.past_due_at ?? null,
+            status: payment.status ?? null,
+            paid_at: payment.paid_at ?? null,
+            subscription_anchor_end: '2025-02-01T00:00:00.000Z',
+            subscription_id: payment.subscription_id ?? null,
+          }]
+        }
+        else {
+          rows = [{
+            last_stripe_event_at: payment.last_stripe_event_at ?? null,
+            past_due_at: payment.past_due_at ?? null,
+            status: payment.status ?? null,
+            subscription_id: payment.subscription_id ?? null,
+            price_id: payment.price_id ?? null,
+            paid_at: payment.paid_at ?? null,
+          }]
+        }
+      }
+      else {
+        rows = []
+      }
     }
     else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
-      const subscriptionId = String(values[1])
-      const eventOccurredAtIso = String(values[2])
+      const eventOccurredAtIso = String(values[0])
+      const subscriptionId = String(values[2])
       const eventOccurredAtMs = new Date(eventOccurredAtIso).getTime()
       const needsRecoveryValidation = Boolean(values[3])
       const pastDueMs = payment.past_due_at ? new Date(payment.past_due_at).getTime() : null
@@ -181,8 +266,8 @@ function database(
       rows = (payment.dunning_emails?.length ?? 0) > 0 ? [{ dunning_emails: [...payment.dunning_emails!] }] : []
     }
     else if (table === 'stripe_info' && text.includes('SET dunning_emails =') && payment) {
-      const next = Array.isArray(values[1]) ? (values[1] as string[]) : []
-      if (text.includes('NOT (e = ANY($2::text[]))')) {
+      const next = parsePgTextArray(values[0])
+      if (text.includes('NOT (e = ANY($1::text[]))')) {
         const removed = new Set(next)
         payment.dunning_emails = (payment.dunning_emails ?? []).filter(email => !removed.has(email))
       }
@@ -192,7 +277,7 @@ function database(
     }
     else if (table === 'stripe_info' && text.includes("SET status = 'succeeded'") && payment) {
       payment.status = 'succeeded'
-      payment.paid_at ??= String(values[1])
+      payment.paid_at ??= String(values[0])
       if (text.includes('past_due_at = NULL'))
         payment.past_due_at = null
     }
@@ -202,7 +287,7 @@ function database(
       if (processedEvents.has(eventId))
         return { rows: [], rowCount: 0 }
       processedEvents.set(eventId, customerId)
-      return { rows: [], rowCount: 1 }
+      return { rows: [{ ok: 1 }], rowCount: 1 }
     }
     else if (table === 'processed_stripe_events' && text.includes('RETURNING event_id')) {
       const eventId = String(values[0])
@@ -311,7 +396,8 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
   })
 
   it.each([true, false])('checks the durable trial route after org deletion (matching account %s)', async (matches) => {
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const attemptId = '33333333-3333-4333-8333-333333333333'
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: attemptId }
     const cancel = vi.fn(async () => ({}))
     Object.assign(mocks.getStripe.getMockImplementation()!(), {
       subscriptionSchedules: { list: async () => ({ data: [{ id: 'late', status: 'not_started', metadata }] }), cancel },
@@ -322,11 +408,11 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     } }] })
     const stored = matches ? account : account === 'us' ? 'ee' : 'us'
     mocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes('billing_account = $3')) {
-        expect(params).toEqual(['lost', org.customer_id, account])
-        return { rows: params[2] === stored ? [{}] : [] }
+      if (sql.includes('$3::text AS billing_account')) {
+        expect(params).toEqual([attemptId, org.customer_id, account])
+        return { rows: params[2] === stored ? [{ found: 1 }] : [] }
       }
-      return { rows: sql.includes('UPDATE public.trial_activation_receipts') ? [{}] : [] }
+      return { rows: sql.includes('UPDATE public.trial_activation_receipts') ? [{ found: 1 }] : [] }
     })
     const response = await deliver(account, chargeEvent())
     expect(response.status).toBe(matches ? 200 : 500)
@@ -337,8 +423,9 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
   })
 
   it.each([false, true])('checks trial commitment before charge failure recovery (committed %s)', async (committed) => {
+    const attemptId = '33333333-3333-4333-8333-333333333333'
     const cards = vi.fn(async () => ({ data: [] }))
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: attemptId }
     const schedules = vi.fn(async () => ({ data: [{ id: 'sched_trial', status: 'canceled', metadata, subscription: 'sub_trial' }] }))
     Object.assign(mocks.getStripe.getMockImplementation()!(), {
       paymentMethods: { list: cards },
@@ -348,11 +435,11 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     })
     const query = mocks.query.getMockImplementation()!
     mocks.query.mockImplementation(async (sql: string, params: unknown[]) => sql.includes('trial_activation_receipts')
-      ? { rows: committed !== sql.includes('NOT committed') ? [{}] : [] }
+      ? { rows: committed !== /NOT (?:t\.)?committed/.test(sql) ? [{ found: 1 }] : [] }
       : query(sql, params))
     mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: {
       id: 'in_trial', customer: org.customer_id, billing_reason: 'subscription_create', status: 'open',
-      parent: { subscription_details: { subscription: 'sub_trial', metadata: { capgo_trial_plan: 'true', trial_activation_id: 'lost' } } },
+      parent: { subscription_details: { subscription: 'sub_trial', metadata: { capgo_trial_plan: 'true', trial_activation_id: attemptId } } },
     } }] })
     const response = await deliver(account, chargeEvent())
     expect(response.status).toBe(200)
@@ -512,7 +599,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     database(account, true, account, payment)
     const baseImpl = mocks.query.getMockImplementation()!
     mocks.query.mockImplementation(async (text: string, values?: unknown[]) => {
-      if (text.includes('NOT (e = ANY($2::text[]))'))
+      if (text.includes('NOT (e = ANY($1::text[]))'))
         throw new Error('temporary db error during cleanup')
       return baseImpl(text, values)
     })
@@ -833,7 +920,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     }
 
     expect((await deliver(account, event)).status).toBe(200)
-    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SELECT price_id, product_id FROM public.stripe_info'))).toBe(true)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SELECT price_id, product_id') && sql.includes('FROM public.stripe_info'))).toBe(true)
     expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SET past_due_at = CASE'))).toBe(false)
     expect(payment.past_due_at).toBe('2025-10-01T00:00:00.000Z')
     expect(payment.dunning_emails).toEqual(['still-dunning-plan-b@example.com'])

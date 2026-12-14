@@ -1,12 +1,11 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AppOnboardingState } from './appOnboarding.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { emitCommittedAppOnboardingHistory } from './app_onboarding_posthog.ts'
 import { hasSupportedOtaTodoList, parseAppOnboarding, pickAppOnboardingSource } from './appOnboarding.ts'
 import { tryCompletePendingAppOnboarding } from './appOnboardingCompletion.ts'
 import { persistAuthorizedOnboardingMutation } from './appOnboardingMutation.ts'
+import { listAppOnboardingLoginCandidates } from './billing_queries.generated.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 
@@ -48,14 +47,9 @@ export async function markAppOnboardingLogin(
     // Discover candidates without holding locks, then mutate each app in its own
     // bounded transaction. A single multi-row FOR UPDATE previously kept the
     // Hyperdrive connection idle in transaction for 6-11s across permission work.
-    const candidates = await getPgExecutor(pool, { logger: false }).execute<ReyloRows['markAppOnboardingLogin.candidates']>(sql`
-      SELECT app_id, onboarding
-      FROM public.apps
-      WHERE onboarding ->> 'created_by_user_id' = ${auth.userId}
-        AND onboarding #>> '{setup,todo_list_version}' IN ('2', '3', '4')
-        AND (onboarding #>> '{setup,todo_list_version}' <> '4'
-          OR onboarding #>> '{setup,ota_todo_list_version}' = '1')
-    `)
+    const candidates = await listAppOnboardingLoginCandidates.run(getPgExecutor(pool, { logger: false }), {
+      userId: auth.userId,
+    })
     const buildPatch = ({ current, at }: { current: AppOnboardingState, at: string }) => {
       // A v4 Builder-only app has no OTA login milestone to update.
       if (current.todo_list_version === 4 && !hasSupportedOtaTodoList(current))
@@ -69,7 +63,7 @@ export async function markAppOnboardingLogin(
     // Every CLI command and MCP tool call lands here. Skip apps that are
     // already up to date before taking any lock or running permission checks.
     const at = new Date().toISOString()
-    const pending = candidates.rows.filter(app => buildPatch({ current: parseAppOnboarding(app.onboarding), at }))
+    const pending = candidates.filter(app => buildPatch({ current: parseAppOnboarding(app.onboarding), at }))
     for (const app of pending) {
       const changed = await persistAuthorizedOnboardingMutation(c, app.app_id, {
         requestedSteps: ['ota.login_cli_mcp'],

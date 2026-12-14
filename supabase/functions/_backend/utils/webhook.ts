@@ -1,15 +1,37 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { PgClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
-import { queryJson } from './pg_rls.ts'
 import { getPublicHostnameValidationError, getPublicUrlSyntaxValidationError } from './publicUrl.ts'
+import {
+  disableWebhook as disableWebhookQuery,
+  findConsoleWebhooksForEvent,
+  getWebhookDeliveryAttemptCount,
+  getWebhookDeliveryById,
+  getWebhookWithOrgEmail,
+  insertWebhookDeliveriesBatch,
+  insertWebhookDelivery,
+  markWebhookDeliveryFailed,
+  queueWebhookDeliveriesBatch,
+  queueWebhookDelivery as queueWebhookDeliveryQuery,
+  queueWebhookDeliveryWithDelay as queueWebhookDeliveryWithDelayQuery,
+  scheduleWebhookDeliveryRetry,
+  updateWebhookDeliveryAttemptCount,
+  updateWebhookDeliveryResult,
+} from './queries.generated.ts'
 import { getEnv } from './utils.ts'
 
 type WebhookRow = Database['public']['Tables']['webhooks']['Row']
 type WebhookDeliveryRow = Database['public']['Tables']['webhook_deliveries']['Row']
+
+function mapWebhookDeliveryRow(row: insertWebhookDelivery.Row | getWebhookDeliveryById.Row): WebhookDeliveryRow {
+  return {
+    ...row,
+    audit_log_id: row.audit_log_id !== null ? Number(row.audit_log_id) : null,
+  } as WebhookDeliveryRow
+}
 
 async function withAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Promise<T> {
   const pg = await getPgClient(c)
@@ -22,9 +44,9 @@ async function withAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Pr
 }
 
 // Runs an UPDATE whose failure the callers only log.
-async function updateOrLog(c: Context, message: string, text: string, values: unknown[]): Promise<boolean> {
+async function updateOrLog(c: Context, message: string, run: (pg: PgClient) => Promise<unknown>): Promise<boolean> {
   try {
-    await withAdminPg(c, pg => pg.query(text, values))
+    await withAdminPg(c, run)
     return true
   }
   catch (error) {
@@ -231,15 +253,7 @@ export async function findWebhooksForEvent(
   tableName: string,
 ) {
   try {
-    return await withAdminPg(c, pg => queryJson<WebhookRow>(
-      pg,
-      `SELECT * FROM public.webhooks
-       WHERE org_id = $1
-         AND enabled = true
-         AND COALESCE(source, 'console') = 'console'
-         AND events @> ARRAY[$2]::text[]`,
-      [orgId, tableName],
-    ))
+    return (await withAdminPg(c, pg => findConsoleWebhooksForEvent.run(pg, { orgId, tableName }))) as WebhookRow[]
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error finding webhooks', error: serializeError(error) })
@@ -262,14 +276,15 @@ export async function createDeliveryRecord(
   const requestPayload = buildWebhookDeliveryPayload(payload, deliveryVersion)
 
   try {
-    const [delivery] = await withAdminPg(c, pg => queryJson<WebhookDeliveryRow>(
-      pg,
-      `INSERT INTO public.webhook_deliveries (webhook_id, org_id, audit_log_id, event_type, request_payload, delivery_version, status)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, 'pending')
-       RETURNING *`,
-      [webhookId, orgId, auditLogId, eventType, JSON.stringify(requestPayload), deliveryVersion],
-    ))
-    return delivery ?? null
+    const delivery = await withAdminPg(c, pg => insertWebhookDelivery.run(pg, {
+      webhookId,
+      orgId,
+      auditLogId,
+      eventType,
+      requestPayload: requestPayload as unknown as JsonInput,
+      deliveryVersion,
+    }))
+    return delivery ? mapWebhookDeliveryRow(delivery) : null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error creating delivery record', error: serializeError(error) })
@@ -612,8 +627,14 @@ export async function updateDeliveryResult(
   await updateOrLog(
     c,
     'Error updating delivery result',
-    'UPDATE public.webhook_deliveries SET status = $2, response_status = $3, response_body = $4, completed_at = $5, duration_ms = $6 WHERE id = $1',
-    [deliveryId, success ? 'success' : 'failed', responseStatus, responseBody, new Date().toISOString(), duration],
+    pg => updateWebhookDeliveryResult.run(pg, {
+      deliveryId,
+      status: success ? 'success' : 'failed',
+      responseStatus,
+      responseBody,
+      completedAt: new Date().toISOString(),
+      durationMs: duration,
+    }),
   )
 }
 
@@ -628,7 +649,7 @@ export async function incrementAttemptCount(
     let attemptCount: number | undefined
     let error: unknown = null
     try {
-      attemptCount = (await pg.query<ReyloRows['incrementAttemptCount']>('SELECT attempt_count FROM public.webhook_deliveries WHERE id = $1', [deliveryId])).rows[0]?.attempt_count
+      attemptCount = (await getWebhookDeliveryAttemptCount.run(pg, { deliveryId }))?.attempt_count
     }
     catch (lookupError) {
       error = lookupError
@@ -640,7 +661,7 @@ export async function incrementAttemptCount(
 
     const newCount = attemptCount + 1
     // As before, a failed write is not reported: the caller proceeds with the new count.
-    await pg.query('UPDATE public.webhook_deliveries SET attempt_count = $2 WHERE id = $1', [deliveryId, newCount]).catch(() => {})
+    await updateWebhookDeliveryAttemptCount.run(pg, { deliveryId, attemptCount: newCount }).catch(() => {})
     return newCount
   }).catch((error: unknown) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting attempt count', error: serializeError(error) })
@@ -664,8 +685,7 @@ export async function scheduleRetry(
   await updateOrLog(
     c,
     'Error scheduling retry',
-    'UPDATE public.webhook_deliveries SET next_retry_at = $2, status = \'pending\' WHERE id = $1',
-    [deliveryId, nextRetryAt],
+    pg => scheduleWebhookDeliveryRetry.run(pg, { deliveryId, nextRetryAt }),
   )
 
   cloudlog({
@@ -688,7 +708,7 @@ export async function disableWebhook(
   c: Context,
   webhookId: string,
 ): Promise<void> {
-  if (!await updateOrLog(c, 'Error disabling webhook', 'UPDATE public.webhooks SET enabled = false WHERE id = $1', [webhookId]))
+  if (!await updateOrLog(c, 'Error disabling webhook', pg => disableWebhookQuery.run(pg, { webhookId })))
     return
 
   cloudlog({
@@ -708,8 +728,7 @@ export async function markDeliveryFailed(
   await updateOrLog(
     c,
     'Error marking delivery failed',
-    'UPDATE public.webhook_deliveries SET status = \'failed\', next_retry_at = NULL WHERE id = $1',
-    [deliveryId],
+    pg => markWebhookDeliveryFailed.run(pg, { deliveryId }),
   )
 }
 
@@ -721,17 +740,10 @@ export async function getWebhookById(
   webhookId: string,
 ) {
   try {
-    const rows = await withAdminPg(c, pg => queryJson<WebhookRow & { orgs: { management_email: string } }>(
-      pg,
-      `SELECT w.*, pg_catalog.json_build_object('management_email', o.management_email) AS orgs
-       FROM public.webhooks AS w
-       INNER JOIN public.orgs AS o ON o.id = w.org_id
-       WHERE w.id = $1`,
-      [webhookId],
-    ))
-    if (rows.length !== 1)
+    const row = await withAdminPg(c, pg => getWebhookWithOrgEmail.run(pg, { webhookId }))
+    if (!row)
       throw Object.assign(new Error('JSON object requested, multiple (or no) rows returned'), { code: 'PGRST116' })
-    return rows[0]
+    return row as unknown as WebhookRow & { orgs: { management_email: string } }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting webhook', error: serializeError(error) })
@@ -747,10 +759,10 @@ export async function getDeliveryById(
   deliveryId: string,
 ) {
   try {
-    const rows = await withAdminPg(c, pg => queryJson<WebhookDeliveryRow>(pg, 'SELECT * FROM public.webhook_deliveries WHERE id = $1', [deliveryId]))
-    if (rows.length !== 1)
+    const row = await withAdminPg(c, pg => getWebhookDeliveryById.run(pg, { deliveryId }))
+    if (!row)
       throw Object.assign(new Error('JSON object requested, multiple (or no) rows returned'), { code: 'PGRST116' })
-    return rows[0]
+    return mapWebhookDeliveryRow(row)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error getting delivery', error: serializeError(error) })
@@ -807,10 +819,10 @@ export async function queueWebhookDelivery(
   try {
     // In a transaction: Hyperdrive may answer a bare SELECT pgmq.send() from its
     // query cache, and the message would never be queued.
-    await withPgTransaction(db, tx => tx.query<ReyloRows['queueWebhookDelivery']>(
-      'SELECT pgmq.send($1, $2::jsonb)',
-      ['webhook_delivery', JSON.stringify(message)],
-    ))
+    await withPgTransaction(db, tx => queueWebhookDeliveryQuery.run(tx, {
+      queueName: 'webhook_delivery',
+      message: message as unknown as JsonInput,
+    }))
     cloudlog({
       requestId: c.get('requestId'),
       message: 'Queued webhook delivery',
@@ -856,17 +868,13 @@ export async function createAndQueueWebhookDeliveries(
     // Insert and send_batch commit together: a failed send rolls the rows back instead of
     // leaving every target in the batch pending with no queue message.
     const deliveries = await withPgTransaction(pg, async (client) => {
-      const inserted = await queryJson<{ id: string, webhook_id: string }>(
-        client,
-        `INSERT INTO public.webhook_deliveries (webhook_id, org_id, audit_log_id, event_type, request_payload, delivery_version, status)
-         SELECT target.webhook_id, target.org_id, NULL, $3, $4::jsonb, $5, 'pending'
-         FROM unnest($1::uuid[], $2::uuid[]) AS target(webhook_id, org_id)
-         -- Skip subscriptions deleted since dispatch read them, so one deletion cannot fail
-         -- the foreign key for the whole batch.
-         JOIN public.webhooks AS webhook ON webhook.id = target.webhook_id
-         RETURNING id, webhook_id`,
-        [targets.map(target => target.webhookId), targets.map(target => target.orgId), eventType, JSON.stringify(requestPayload), deliveryVersion],
-      )
+      const inserted = await insertWebhookDeliveriesBatch.run(client, {
+        eventType,
+        requestPayload: requestPayload as unknown as JsonInput,
+        deliveryVersion,
+        webhookIds: targets.map(target => target.webhookId),
+        orgIds: targets.map(target => target.orgId),
+      })
       if (inserted.length === 0)
         return inserted
       const messages = inserted.map(delivery => ({
@@ -879,10 +887,10 @@ export async function createAndQueueWebhookDeliveries(
           payload,
         },
       }))
-      await client.query(
-        'SELECT pgmq.send_batch($1::text, ARRAY(SELECT jsonb_array_elements($2::jsonb)))',
-        ['webhook_delivery', JSON.stringify(messages)],
-      )
+      await queueWebhookDeliveriesBatch.run(client, {
+        queueName: 'webhook_delivery',
+        messages: messages as unknown as JsonInput,
+      })
       return inserted
     })
     if (deliveries.length > 0)
@@ -925,10 +933,11 @@ export async function queueWebhookDeliveryWithDelay(
   try {
     // pgmq.send with delay parameter, in a transaction so Hyperdrive never
     // answers it from its query cache without queuing the message.
-    await withPgTransaction(db, tx => tx.query<ReyloRows['queueWebhookDeliveryWithDelay']>(
-      'SELECT pgmq.send($1::text, $2::jsonb, $3::integer)',
-      ['webhook_delivery', JSON.stringify(message), delaySeconds],
-    ))
+    await withPgTransaction(db, tx => queueWebhookDeliveryWithDelayQuery.run(tx, {
+      queueName: 'webhook_delivery',
+      message: message as unknown as JsonInput,
+      delaySeconds,
+    }))
     cloudlog({
       requestId: c.get('requestId'),
       message: 'Queued webhook delivery with delay',
@@ -941,10 +950,10 @@ export async function queueWebhookDeliveryWithDelay(
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error queuing webhook delivery with delay, falling back to immediate', error: serializeError(error) })
     // Fallback to regular queue without delay
     try {
-      await withPgTransaction(db, tx => tx.query<ReyloRows['queueWebhookDeliveryWithDelay.2']>(
-        'SELECT pgmq.send($1, $2::jsonb)',
-        ['webhook_delivery', JSON.stringify(message)],
-      ))
+      await withPgTransaction(db, tx => queueWebhookDeliveryQuery.run(tx, {
+        queueName: 'webhook_delivery',
+        message: message as unknown as JsonInput,
+      }))
     }
     catch (fallbackError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error in fallback queue', error: serializeError(fallbackError) })

@@ -1,7 +1,5 @@
-import type { ReyloRows } from '../../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../../utils/hono.ts'
-import { sql } from '../../../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { getCallerMaxPriorityRank, isLastSuperAdminDemotionError, lockRbacOrgs, updateRoleBindingRole } from '../../../private/role_bindings.ts'
@@ -10,6 +8,12 @@ import { cloudlog } from '../../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
+import {
+  findUserIdByEmail,
+  getOrgCreatedBy,
+  getOrgRoleByName,
+  getUserOrgRoleBinding,
+} from '../../queries.generated.ts'
 import { inviteTypeSchema, normalizeInviteRole } from './post.ts'
 
 const updateRoleBodySchema = z.object({
@@ -49,23 +53,14 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     const pgSession = getPgExecutor(pgClient)
 
     // single(): a missing or ambiguous email is not found.
-    const targetUsers = await pgSession.execute<ReyloRows['updateMemberRole.targetUsers']>(sql`
-      SELECT users.id
-      FROM public.users
-      WHERE users.email = ${body.email}
-      LIMIT 2
-    `).then(result => result.rows)
+    const targetUsers = await findUserIdByEmail.run(pgSession, { email: body.email })
     if (targetUsers.length !== 1)
       throw quickError(404, 'user_not_found', 'User not found')
     targetUserId = targetUsers[0].id
     if (targetUserId === auth.userId)
       throw simpleError('cannot_change_own_role', 'You cannot change your own role')
 
-    const [org] = await pgSession.execute<ReyloRows['updateMemberRole.org']>(sql`
-      SELECT orgs.created_by
-      FROM public.orgs
-      WHERE orgs.id = ${body.orgId}
-    `).then(result => result.rows)
+    const org = await getOrgCreatedBy.run(pgSession, { orgId: body.orgId })
     if (!org)
       throw quickError(404, 'organization_not_found', 'Organization not found', { orgId: body.orgId })
     if (org.created_by === targetUserId)
@@ -84,21 +79,11 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
       if (!(await checkPermissionPg(c, 'org.update_user_roles', { orgId: body.orgId }, txPgSession, auth.userId, apikeyString)))
         throw simpleError('cannot_access_organization', 'You can\'t access this organization', { orgId: body.orgId })
 
-      const [role] = await txPgSession.execute<ReyloRows['updateMemberRole.role']>(sql`
-        SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
-        FROM public.roles
-        WHERE (roles.name = ${roleName} AND roles.scope_type = 'org')
-        LIMIT 1
-      `).then(result => result.rows)
+      const role = await getOrgRoleByName.run(tx, { roleName })
       if (!role || !role.is_assignable)
         throw simpleError('invalid_role', 'Role is not assignable', { role: roleName })
 
-      const [binding] = await txPgSession.execute<ReyloRows['updateMemberRole.binding']>(sql`
-        SELECT id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id
-        FROM public.role_bindings
-        WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${targetUserId} AND role_bindings.scope_type = 'org' AND role_bindings.org_id = ${body.orgId} AND role_bindings.app_id IS NULL AND role_bindings.channel_id IS NULL)
-        LIMIT 1
-      `).then(result => result.rows)
+      const binding = await getUserOrgRoleBinding.run(tx, { targetUserId, orgId: body.orgId })
       if (!binding)
         throw quickError(404, 'organization_member_not_found', 'User is not a member of this organization', { orgId: body.orgId })
 

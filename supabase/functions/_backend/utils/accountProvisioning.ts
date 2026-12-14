@@ -1,7 +1,8 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { PgClient } from './pg.ts'
 import { buildInitialSignupABTestOnboarding } from './ab_tests.ts'
+import { checkEmailNotDeleted, deleteUserProfile as deleteUserProfileQuery, upsertUserProfile } from './billing_queries.generated.ts'
 import { closeClient, getPgClient } from './pg.ts'
 import { getRequestCountry } from './request_country.ts'
 import { getEnv } from './utils.ts'
@@ -34,8 +35,8 @@ export async function hashEmailSha256(email: string) {
 export async function checkRegistrationEmail(c: Context, email: string) {
   const emailHash = await hashEmailSha256(email)
   return adminQuery(c, async (pg) => {
-    const result = await pg.query<ReyloRows['checkRegistrationEmail']>('SELECT public.is_not_deleted(email_check => $1::varchar) AS not_deleted', [emailHash])
-    return result.rows[0]?.not_deleted ?? null
+    const row = await checkEmailNotDeleted.run(pg, { emailHash })
+    return row.not_deleted ?? null
   })
 }
 
@@ -72,26 +73,24 @@ export interface ProfileInput {
 // Insert the real profile so on_user_create runs exactly once.
 export function provisionUserProfile(c: Context, profile: ProfileInput) {
   return adminQuery(c, async (pg) => {
-    const onboarding = JSON.stringify(buildInitialSignupABTestOnboarding({
+    const onboarding = buildInitialSignupABTestOnboarding({
       id: profile.id,
       email: profile.email,
-    }))
-    await pg.query(
-      `INSERT INTO public.users (id, email, first_name, last_name, enable_notifications, opt_for_newsletters, country, onboarding)
-       VALUES ($1, $2, $3, $4, true, $5, $6, $7::jsonb)
-       ON CONFLICT (id) DO UPDATE SET
-         email = EXCLUDED.email,
-         first_name = EXCLUDED.first_name,
-         last_name = EXCLUDED.last_name,
-         enable_notifications = EXCLUDED.enable_notifications,
-         opt_for_newsletters = EXCLUDED.opt_for_newsletters`,
-      [profile.id, profile.email, profile.first_name, profile.last_name, profile.opt_for_newsletters ?? false, getRequestCountry(c), onboarding],
-    )
+    })
+    await upsertUserProfile.run(pg, {
+      id: profile.id,
+      email: profile.email,
+      firstName: profile.first_name,
+      lastName: profile.last_name,
+      optForNewsletters: profile.opt_for_newsletters ?? false,
+      country: getRequestCountry(c) ?? null,
+      onboarding: onboarding as unknown as JsonInput,
+    })
   })
 }
 
 export function deleteUserProfile(c: Context, userId: string) {
   return adminQuery(c, async (pg) => {
-    await pg.query('DELETE FROM public.users WHERE id = $1', [userId])
+    await deleteUserProfileQuery.run(pg, { userId })
   })
 }

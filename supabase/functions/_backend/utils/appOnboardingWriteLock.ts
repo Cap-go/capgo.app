@@ -1,6 +1,6 @@
-import type { ReyloRows } from '../reylo.generated.ts'
+import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
 import type { getPgExecutor } from './pg.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
+import { getAppOwnerOrg, lockAppOnboardingForUpdate, lockRbacOrgs } from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0]
@@ -29,18 +29,14 @@ export async function retryAppOnboardingWrite<T>(
 // Match membership/role revocation's org -> app lock order. Both reads are
 // exact app_id primary-key lookups; the org advisory lock lasts until commit.
 export async function lockAppOnboardingForWrite(
-  tx: Pick<ReturnType<typeof getPgExecutor>, 'execute'>,
+  tx: PgExecutor | PgTransaction,
   appId: string,
 ) {
-  const scope = (await tx.execute<ReyloRows['lockAppOnboardingForWrite.scope']>(sql`
-    SELECT owner_org FROM public.apps WHERE app_id = ${appId}
-  `)).rows[0]
+  const scope = await getAppOwnerOrg.run(tx, { appId })
   if (!scope)
     return null
-  await tx.execute<ReyloRows['lockAppOnboardingForWrite']>(sql`SELECT public.lock_rbac_orgs(${scope.owner_org}::uuid)`)
-  const current = (await tx.execute<ReyloRows['lockAppOnboardingForWrite.current']>(sql`
-    SELECT onboarding, owner_org, need_onboarding FROM public.apps WHERE app_id = ${appId} FOR UPDATE
-  `)).rows[0]
+  await lockRbacOrgs.run(tx, { orgId: scope.owner_org })
+  const current = await lockAppOnboardingForUpdate.run(tx, { appId })
   // A concurrent organization transfer must be retried under its new lock.
   if (current && current.owner_org !== scope.owner_org)
     throw new AppOnboardingScopeChanged()

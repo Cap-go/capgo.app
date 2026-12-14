@@ -1,7 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { checkConsoleRpcs, checkGeneratedTypes, extractQueries, pgType, renderRows, uniqueSlots } from '../scripts/reylo.ts'
+import { checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, QUERY_MODULES, uniqueSlots } from '../scripts/reylo.ts'
 
-describe('Reylo inline PostgreSQL analysis', () => {
+describe('Reylo query verification', () => {
+  it('verifies every .sql file belongs to a registered native Reylo module', () => {
+    expect(() => checkSqlModuleCoverage([
+      'supabase/functions/_backend/files/queries/find_ready_bundle_by_path.sql',
+      'cloudflare_workers/api/queries/select_org_invitation.sql',
+    ], QUERY_MODULES)).not.toThrow()
+    expect(() => checkSqlModuleCoverage([
+      'supabase/functions/_backend/orphan/unregistered.sql',
+    ], QUERY_MODULES)).toThrow('supabase/functions/_backend/orphan/unregistered.sql')
+  })
+
+  it('shows the first changed line when a generated module drifts', () => {
+    const moduleText = "export const findApp = reylo.definePostgresQuery({\n  cardinality: 'maybeOne',\n})\n"
+    expect(() => checkGeneratedModule('queries.generated.ts', moduleText, moduleText)).not.toThrow()
+    expect(() => checkGeneratedModule('queries.generated.ts', moduleText, moduleText.replace('maybeOne', 'one')))
+      .toThrow(/queries\.generated\.ts:2 .*out of date\nCommitted: .*maybeOne.*\nGenerated: .*one/)
+    expect(() => checkGeneratedModule('queries.generated.ts', moduleText, moduleText.trimEnd())).toThrow('<end of file>')
+  })
+
   it('refuses mutation of SQL fragments through local aliases', () => {
     for (const mutation of ['col.append', 'alias.append', 'alias["append"]']) {
       const source = 'const col = sql`id`; const alias = col; ' + mutation + '(sql`, name`); db.execute(sql`SELECT ${col} FROM apps`)'
@@ -11,18 +29,19 @@ describe('Reylo inline PostgreSQL analysis', () => {
   })
 
   it('inlines empty fragments and keeps unsupported SQL helpers dynamic', () => {
-    const source = 'const part = sql.empty(); db.execute<ReyloRows["row"]>(sql`SELECT ${part} id FROM apps`)'
+    const source = 'const part = sql.empty(); db.execute(sql`SELECT ${part} id FROM apps`)'
     expect(extractQueries('test.ts', source).queries[0].sql).toBe('SELECT  id FROM apps')
-    for (const fragment of ['sql.fromList(parts)', 'sql.empty().append(part)', 'sql`id`.mapWith(Number)'])
-      expect(() => extractQueries('test.ts', source.replace('sql.empty()', fragment))).toThrow('Cannot infer')
+    expect(() => extractQueries('test.ts', source.replace('sql.empty()', 'sql.empty().append(part)'))).toThrow('mutated SQL fragment')
+    for (const fragment of ['sql.fromList(parts)', 'sql`id`.mapWith(Number)'])
+      expect(extractQueries('test.ts', source.replace('sql.empty()', fragment))).toEqual({ queries: [], dynamic: ['test.ts:1'] })
   })
 
-  it('expands local conditional fragments and rejects mixed bind and fragment choices', () => {
-    const query = 'db.execute<ReyloRows["row"]>(sql`SELECT ${projection} FROM apps`)'
+  it('expands local conditional fragments and keeps mixed bind and fragment choices dynamic', () => {
+    const query = 'db.execute(sql`SELECT ${projection} FROM apps`)'
     const source = 'const col = flag ? sql`name` : sql`id`; const projection = (col); ' + query
     expect(extractQueries('test.ts', source).queries.map(q => q.sql)).toEqual(['SELECT name FROM apps', 'SELECT id FROM apps'])
     for (const other of ['runtime', '"id"', 'getColumn()'])
-      expect(() => extractQueries('test.ts', source.replace('sql`id`', other))).toThrow('Cannot infer')
+      expect(extractQueries('test.ts', source.replace('sql`id`', other))).toEqual({ queries: [], dynamic: ['test.ts:1'] })
   })
 
   it('requires every allowlisted RPC in the catalog even when other names have overloads', () => {
@@ -38,15 +57,13 @@ describe('Reylo inline PostgreSQL analysis', () => {
     for (const block of ['switch (kind) { default: const table = runtimeName()', '{ const table = runtimeName()', '{ let table = "apps"', 'for (const table of names) {', 'try {} catch (table) {']) {
       const source = outer + block + '; ' + query + ' } }'
       expect(extractQueries('test.ts', source)).toEqual({ queries: [], dynamic: ['test.ts:1'] })
-      expect(() => extractQueries('test.ts', source.replace('query(', "query<ReyloRows['app']>("))).toThrow('Cannot infer')
     }
   })
 
-  it('rejects partial conditional projections instead of checking just the known branch', () => {
+  it('keeps partial conditional projections dynamic instead of checking just the known branch', () => {
     for (const choice of ['flag ? "id" : runtime', 'flag ? runtime : "id"']) {
       const query = 'db.query(`SELECT ${' + choice + '} FROM apps`)'
       expect(extractQueries('test.ts', query)).toEqual({ queries: [], dynamic: ['test.ts:1'] })
-      expect(() => extractQueries('test.ts', query.replace('query(', "query<ReyloRows['app']>("))).toThrow('Cannot infer')
     }
   })
 
@@ -59,19 +76,6 @@ describe('Reylo inline PostgreSQL analysis', () => {
     const { queries, dynamic } = extractQueries('test.ts', source)
     expect(dynamic).toEqual(['test.ts:2'])
     expect(queries.map(q => q.sql)).toEqual(['SELECT name FROM apps'])
-    expect(() => extractQueries('test.ts', source.replace('db.query(', "db.query<ReyloRows['app']>("))).toThrow('Cannot infer')
-  })
-
-  it('uses the underlying driver type for literal results', () => {
-    const literal = (kind: string, value: string, label?: string, json = false) => pgType({
-      name: 'example', type: { kind: 'enum', type: { kind, label }, values: [{ value }] },
-    }, json)
-    expect(literal('integer', '1')).toBe('1')
-    expect(literal('boolean', 'true')).toBe('true')
-    expect(literal('boolean', 'false')).toBe('false')
-    expect(literal('text', 'true')).toBe('"true"')
-    expect(literal('integer', '1', 'int8')).toBe('"1"')
-    expect(literal('integer', '1', 'int8', true)).toBe('1')
   })
 
   it('distinguishes SQL identifiers, local fragments and ordinary parameters', () => {
@@ -85,43 +89,6 @@ describe('Reylo inline PostgreSQL analysis', () => {
     ].join('\n'))
     expect(queries.map(q => q.sql)).toEqual(['SELECT "id", lower(name), "some""field", $1 FROM apps'])
     expect(dynamic).toEqual(['test.ts:5'])
-  })
-
-  it('shares repeated enum types without depending on analysis order or losing nullability', () => {
-    const status = '"pending" | "active" | "disabled"'
-    const rows = new Map<string, Record<string, string>>([
-      ['second', { status }],
-      ['first', { status, other: status + ' | null' }],
-    ])
-    const output = renderRows(rows)
-    expect(output).toBe(renderRows(new Map([...rows].reverse())))
-    expect(output).toContain('type ReyloFirstStatus = ' + status)
-    expect(output.match(/"status": ReyloFirstStatus/g)).toHaveLength(2)
-    expect(output).toContain('"other": ' + status + ' | null')
-  })
-
-  it('shows the first changed row and column when generated types drift', () => {
-    const row = "  'example': {\n    id: string\n  }\n"
-    expect(() => checkGeneratedTypes(row, row)).not.toThrow()
-    expect(() => checkGeneratedTypes(row, row.replace('string', 'number')))
-      .toThrow(/generated.ts:2 .*'example'.*\nCommitted: +id: string\nGenerated: +id: number/)
-    expect(() => checkGeneratedTypes(row, row.trimEnd())).toThrow('<end of file>')
-  })
-
-  it('associates pg and PgExecutor queries with their result types', () => {
-    const { queries } = extractQueries('example.ts', [
-      "pg.query<ReyloRows['byId']>('SELECT id FROM apps WHERE id = $1 OR owner = $1', [id])",
-      "db.execute<ReyloRows['byOrg']>(sql`SELECT id FROM apps WHERE org = ${org} AND id = ${id}`)",
-    ].join('\n'))
-    expect(queries).toEqual([
-      { json: false, location: 'example.ts:1', key: 'byId', sql: 'SELECT id FROM apps WHERE id = $1 OR owner = $2' },
-      { json: false, location: 'example.ts:2', key: 'byOrg', sql: 'SELECT id FROM apps WHERE org = $1 AND id = $2' },
-    ])
-  })
-
-  it('includes recursive CTEs with declared columns and JSON wrapper rows', () => {
-    const { queries } = extractQueries('example.ts', "queryJsonOne<ReyloRows['tree']>(pg, 'WITH RECURSIVE tree(id) AS (SELECT 1) SELECT id FROM tree')")
-    expect(queries).toMatchObject([{ json: true, key: 'tree' }])
   })
 
   it('preserves quoted dollars and comments when expanding repeated bindings', () => {

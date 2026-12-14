@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { CreateBindingParams } from '../../private/role_bindings.ts'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
@@ -6,7 +5,6 @@ import type { PgClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
 import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
@@ -16,6 +14,13 @@ import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../.
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
 import { validateExpirationAgainstOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import {
+  deleteApikeyRoleBindings,
+  getOwnedApikeyPublic,
+  regenerateHashedApikeyForUser,
+  regeneratePlainApikey,
+  updateOwnedApikeyFields,
+} from '../app_queries.generated.ts'
 import { apiKeyBindingsAllowOrgCreate, assertApiKeyCanKeepOrgCreateGrant, parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
 import { apiKeyManagerPrincipal, assertApiKeyManagerCanAssignBindings, assertApiKeyManagerCanRotateTarget, ensureApiKeyCanManageTargetOrgIds, ensureApiKeyManagementAllowed, getApiKeyBindingOrgIds, isValidApiKeyIdFormat, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings, selectOwnedApiKeyByIdentifier } from './scope.ts'
 
@@ -120,23 +125,20 @@ async function replaceApiKeyBindings(
 
       await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
       if (updateData && Object.keys(updateData).length > 0) {
-        const result = await tx.execute<ReyloRows['replaceApiKeyBindings.result']>(sql`
-          UPDATE public.apikeys
-          SET name = COALESCE(${updateData.name ?? null}, name),
-              expires_at = CASE WHEN ${updateData.expires_at !== undefined}::boolean THEN ${updateData.expires_at ?? null}::timestamptz ELSE expires_at END
-          WHERE apikeys.id = ${apikey.id} AND apikeys.user_id = ${auth.userId}::uuid
-          RETURNING apikeys.id
-        `).then(result => result.rows)
+        const updated = await updateOwnedApikeyFields.run(tx, {
+          name: updateData.name ?? null,
+          updateExpiresAt: updateData.expires_at !== undefined,
+          expiresAt: updateData.expires_at ?? null,
+          apikeyId: apikey.id,
+          userId: auth.userId,
+        })
 
-        if (result.length === 0) {
+        if (!updated) {
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
         }
       }
 
-      await tx.execute(sql`
-        DELETE FROM public.role_bindings
-        WHERE role_bindings.principal_type = public.rbac_principal_apikey() AND role_bindings.principal_id = ${apikey.rbac_id}::uuid
-      `)
+      await deleteApikeyRoleBindings.run(tx, { apikeyRbacId: apikey.rbac_id })
 
       // Resolve every role once for the whole binding set.
       const batchCache = createRoleBindingBatchCache()
@@ -238,15 +240,15 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
 
       await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { pgSession: txPgSession, userId: auth.userId })
       if (updateData && Object.keys(updateData).length > 0) {
-        const result = await tx.execute<ReyloRows['replaceApiKeyGlobalPermissionsForExistingBindings.result']>(sql`
-          UPDATE public.apikeys
-          SET name = COALESCE(${updateData.name ?? null}, name),
-              expires_at = CASE WHEN ${updateData.expires_at !== undefined}::boolean THEN ${updateData.expires_at ?? null}::timestamptz ELSE expires_at END
-          WHERE apikeys.id = ${apikey.id} AND apikeys.user_id = ${auth.userId}::uuid
-          RETURNING apikeys.id
-        `).then(result => result.rows)
+        const updated = await updateOwnedApikeyFields.run(tx, {
+          name: updateData.name ?? null,
+          updateExpiresAt: updateData.expires_at !== undefined,
+          expiresAt: updateData.expires_at ?? null,
+          apikeyId: apikey.id,
+          userId: auth.userId,
+        })
 
-        if (result.length === 0) {
+        if (!updated) {
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
         }
       }
@@ -285,12 +287,9 @@ export const PUBLIC_SELECT_SQL = APIKEY_PUBLIC_COLUMNS.split(', ').map(column =>
 
 async function selectPublicApiKey(c: Context<MiddlewareKeyVariables>, principal: RlsPrincipal, apikeyId: number, userId: string): Promise<{ data: ApiKeyPublicSelectRow | null, error: unknown }> {
   try {
-    const data = await withRlsContext(c, principal, client => queryJsonOne<ApiKeyPublicSelectRow>(
-      client,
-      `SELECT ${PUBLIC_SELECT_SQL} FROM public.apikeys WHERE id = $1 AND user_id = $2::uuid`,
-      [apikeyId, userId],
-    ))
-    return { data, error: null }
+    const row = await withRlsContext(c, principal, client =>
+      getOwnedApikeyPublic.run(client, { apikeyId, userId }))
+    return { data: row ? { ...row, id: Number(row.id) } : null, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -330,11 +329,12 @@ function updateOwnedApiKey<T>(
 function regenerateHashedApiKey(c: Context<MiddlewareKeyVariables>, apikeyId: number, userId: string) {
   // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
   // from its query cache without running it, returning an earlier key.
-  return runServiceQuery<ApiKeyRow>(c, pgClient => withPgTransaction(pgClient, tx => queryJsonOne<ApiKeyRow>(
-    tx,
-    'SELECT r.* FROM public.regenerate_hashed_apikey_for_user(p_apikey_id => $1, p_user_id => $2::uuid) AS r',
-    [apikeyId, userId],
-  )))
+  return runServiceQuery<ApiKeyRow>(c, pgClient => withPgTransaction(pgClient, async (tx) => {
+    const row = await regenerateHashedApikeyForUser.run(tx, { apikeyId, userId })
+    if (row.id === null)
+      return null
+    return { ...row, id: Number(row.id) } as ApiKeyRow
+  }))
 }
 
 async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
@@ -483,11 +483,10 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
 
     // Under PostgREST a placeholder key made `apikeys_force_server_key()` generate the new
     // key, but that trigger skips the postgres session user, so generate it the same way here.
-    const { data: updatedData, error: updateError } = await runServiceQuery<ApiKeyRow>(c, pgClient => queryJsonOne<ApiKeyRow>(
-      pgClient,
-      "UPDATE public.apikeys SET key = 'capgo_' || pg_catalog.gen_random_uuid()::text, key_hash = NULL WHERE id = $1 AND user_id = $2::uuid RETURNING *",
-      [existingApikey.id, auth.userId],
-    ))
+    const { data: updatedData, error: updateError } = await runServiceQuery<ApiKeyRow>(c, async (pgClient) => {
+      const row = await regeneratePlainApikey.run(pgClient, { apikeyId: existingApikey.id, userId: auth.userId })
+      return row ? ({ ...row, id: Number(row.id) } as ApiKeyRow) : null
+    })
 
     if (updateError || !updatedData) {
       throw quickError(500, 'failed_to_update_apikey', 'Failed to regenerate API key', { requestId, supabaseError: updateError })

@@ -3,6 +3,7 @@ import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runt
 import { Context } from 'hono'
 import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   getPgExecutor: vi.fn(),
@@ -58,6 +59,7 @@ beforeEach(async () => {
   vi.resetAllMocks()
   mocks.getPgClient.mockResolvedValue(connection)
   mocks.getPgExecutor.mockReturnValue({
+    ...mockPgClient((sql, params) => database.query(sql, params as unknown[]) as Promise<{ rows: Record<string, unknown>[] }>),
     execute(statement: SQL) {
       const { sql, params } = compileSql(statement)
       return database.query(sql, params)

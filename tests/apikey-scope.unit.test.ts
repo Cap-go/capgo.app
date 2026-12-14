@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { checkPermissionMock, checkPermissionPgMock } = vi.hoisted(() => ({
   checkPermissionMock: vi.fn(),
@@ -80,11 +81,9 @@ describe('api key manager rotate guard', () => {
 
   it('rejects rotating a target key that already has org_super_admin', async () => {
     checkPermissionMock.mockResolvedValue(false)
-    getPgClientMock.mockReturnValue({
-      query: vi.fn().mockResolvedValue({
-        rows: [{ role_name: 'org_super_admin', org_id: ORG_ID }],
-      }),
-    })
+    getPgClientMock.mockReturnValue(mockPgClient(vi.fn().mockResolvedValue({
+      rows: [{ role_name: 'org_super_admin', org_id: ORG_ID }],
+    })))
 
     await expect(assertApiKeyManagerCanRotateTarget(context, auth, '00000000-0000-4000-8000-000000000333')).rejects.toMatchObject({
       status: 403,
@@ -94,11 +93,9 @@ describe('api key manager rotate guard', () => {
 
   it('allows rotating a target key when the caller can manage user roles', async () => {
     checkPermissionMock.mockResolvedValue(true)
-    getPgClientMock.mockReturnValue({
-      query: vi.fn().mockResolvedValue({
-        rows: [{ role_name: 'org_super_admin', org_id: ORG_ID }],
-      }),
-    })
+    getPgClientMock.mockReturnValue(mockPgClient(vi.fn().mockResolvedValue({
+      rows: [{ role_name: 'org_super_admin', org_id: ORG_ID }],
+    })))
 
     await expect(assertApiKeyManagerCanRotateTarget(context, auth, '00000000-0000-4000-8000-000000000333')).resolves.toBeUndefined()
   })

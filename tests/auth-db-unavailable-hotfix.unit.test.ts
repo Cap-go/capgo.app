@@ -5,6 +5,7 @@ import { CapgoPgQueryLogger } from '../supabase/functions/_backend/utils/pg_quer
 import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
 import { withAuthPgRetry } from '../supabase/functions/_backend/utils/pg_auth_retry.ts'
 import { getUserIdFromApikey } from '../supabase/functions/_backend/utils/pg_files.ts'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const {
   executeMock,
@@ -15,12 +16,12 @@ const {
 } = vi.hoisted(() => ({
   executeMock: vi.fn(),
   getPgClientMock: vi.fn(() => ({})),
-  getPgExecutorMock: vi.fn(() => ({ execute: vi.fn() })),
+  getPgExecutorMock: vi.fn<(...args: unknown[]) => unknown>(() => ({ execute: vi.fn() })),
   recordFailedAuthMock: vi.fn(async () => undefined),
   cloudlogMock: vi.fn(),
 }))
 
-getPgExecutorMock.mockImplementation(() => ({ execute: executeMock }))
+getPgExecutorMock.mockImplementation(() => mockPgExecutor(executeMock))
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),

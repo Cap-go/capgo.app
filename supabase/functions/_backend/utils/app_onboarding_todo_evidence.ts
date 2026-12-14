@@ -1,8 +1,11 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-import type { getPgExecutor } from './pg.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
+import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
 import { getAppOnboardingStepIds, hasSupportedOtaTodoList, parseAppOnboarding } from './appOnboarding.ts'
+import {
+  listBundleTodoEvidence,
+  listChannelTodoEvidence,
+  listTodoEvidenceCandidates,
+} from './billing_queries.generated.ts'
 import { escapeSqlString, formatDateCF, runQueryToCFA } from './cloudflare.ts'
 
 const MAX_ANALYTICS_QUERY_BYTES = 8 * 1024
@@ -31,7 +34,7 @@ export interface TodoEvidenceResult {
   errors: Array<{ source: 'device' | 'update', appIds: string[], message: string }>
 }
 
-type EvidenceDatabase = Pick<ReturnType<typeof getPgExecutor>, 'execute'>
+type EvidenceDatabase = PgExecutor | PgTransaction
 interface AnalyticsRow extends Record<string, unknown> {
   app_id?: unknown
   last_event_at?: unknown
@@ -65,15 +68,10 @@ export function getTodoEvidenceNeeds(onboarding: unknown): TodoEvidenceNeeds {
 export async function loadTodoEvidenceCandidates(database: EvidenceDatabase, appIds: string[]): Promise<TodoEvidenceCandidate[]> {
   if (appIds.length === 0)
     return []
-  const { rows } = await database.execute<ReyloRows['loadTodoEvidenceCandidates']>(sql`
-    SELECT app_id, created_at, onboarding, owner_org
-    FROM public.apps
-    WHERE app_id = ANY(${appIds}::varchar[])
-    ORDER BY app_id
-  `)
+  const rows = await listTodoEvidenceCandidates.run(database, { appIds })
   return rows.map(row => ({
     appId: row.app_id,
-    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at ?? '',
+    createdAt: row.created_at ?? '',
     onboarding: row.onboarding,
     ownerOrg: row.owner_org,
   }))
@@ -118,15 +116,9 @@ GROUP BY index1 LIMIT ${candidates.length}`
 async function collectChannelEvidence(database: EvidenceDatabase, candidates: TodoEvidenceCandidate[], result: TodoEvidenceResult) {
   if (!candidates.length)
     return
-  const { rows } = await database.execute<ReyloRows['collectChannelEvidence']>(sql`
-    SELECT DISTINCT ch.app_id FROM public.channels ch
-    LEFT JOIN public.orgs o ON o.id = ch.owner_org
-    WHERE ch.app_id = ANY(${candidates.map(candidate => candidate.appId)}::varchar[])
-      -- Default channels exist from app creation: only one serving a bundle counts.
-      -- Apps created before their org got the flag have no preset channel.
-      AND (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL
-        OR NOT EXISTS (SELECT 1 FROM public.channels d WHERE d.app_id = ch.app_id AND d.name = 'production'))
-  `)
+  const rows = await listChannelTodoEvidence.run(database, {
+    appIds: candidates.map(candidate => candidate.appId),
+  })
   for (const row of rows)
     result.channel.add(row.app_id)
 }
@@ -134,22 +126,9 @@ async function collectChannelEvidence(database: EvidenceDatabase, candidates: To
 async function collectBundleEvidence(database: EvidenceDatabase, candidates: TodoEvidenceCandidate[], result: TodoEvidenceResult) {
   if (!candidates.length)
     return
-  const { rows } = await database.execute<ReyloRows['collectBundleEvidence']>(sql`
-    SELECT pending.app_id
-    FROM pg_catalog.unnest(${candidates.map(candidate => candidate.appId)}::varchar[]) AS pending(app_id)
-    WHERE EXISTS (
-      SELECT 1 FROM public.app_versions v
-      WHERE v.app_id = pending.app_id
-        AND v.deleted IS FALSE
-        AND v.name NOT IN ('builtin', 'unknown')
-        AND v.storage_provider <> 'revert_to_builtin'
-        AND (
-          v.manifest_count > 0 OR COALESCE(v.external_url, '') <> '' OR EXISTS (
-            SELECT 1 FROM public.app_versions_meta vm WHERE vm.id = v.id AND vm.size > 0
-          )
-        )
-    )
-  `)
+  const rows = await listBundleTodoEvidence.run(database, {
+    appIds: candidates.map(candidate => candidate.appId),
+  })
   for (const row of rows)
     if (row.app_id != null)
       result.bundle.add(row.app_id)

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
 import { quickError } from '../plugin_runtime/utils/hono.ts'
@@ -6,6 +5,7 @@ import { requestServingPolicy } from '../plugin_runtime/utils/servingPolicyAdmis
 import { servingRegionReaderEpoch } from '../plugin_runtime/utils/servingRegionRollout.js'
 import { closeClient, getDatabaseURL, getPgClient } from '../plugin_runtime/utils/pg.ts'
 import { cloudlog } from '../utils/logging.ts'
+import { findDeletedAttachmentVersion } from './queries.generated.ts'
 
 // The serving grant (servingGrant.ts SERVING_GRANT_QUERY_PARAM) is verified at
 // ingress and must not split the byte caches.
@@ -241,23 +241,14 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await raceWithDeadline(deadlineMs, clientPromise)
-    const result = await raceWithDeadline(deadlineMs, (async () => {
+    const deletedRow = await raceWithDeadline(deadlineMs, (async () => {
       try {
         // Inside try: if the batch fails after BEGIN ran, the catch still rolls it back.
         // Replica reads remain cacheable. Do not put them inside a transaction
         // to bypass Hyperdrive's query cache. Disabled releases keep the legacy path.
         if (!useReplica)
           await pgClient!.query(DELETED_LOOKUP_BEGIN)
-        const queryResult = await pgClient!.query<ReyloRows['lookupAttachmentVersionDeleted.queryResult']>(
-          `
-          SELECT deleted, deleted_at
-          FROM public.app_versions
-          WHERE r2_path = $1
-            AND (COALESCE(deleted, false) = true OR deleted_at IS NOT NULL)
-          LIMIT 1
-        `,
-          [fileId],
-        )
+        const queryResult = await findDeletedAttachmentVersion.run(pgClient!, { r2Path: fileId })
         if (!useReplica)
           await pgClient!.query('COMMIT')
         return queryResult
@@ -268,7 +259,7 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
         throw error
       }
     })())
-    return result.rows.length > 0
+    return deletedRow !== null
   }
   catch (error) {
     if (!pgClient)

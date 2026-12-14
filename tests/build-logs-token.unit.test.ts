@@ -3,6 +3,7 @@ import { decodeJwt, jwtVerify } from 'jose'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getBuildLogsToken } from '../supabase/functions/_backend/public/build/logs_token.ts'
 import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const JWT_SECRET = 'example-jwt-secret'
 const USER_ID = '6f0d1a2e-59ed-4769-b9d7-4d9615b28fe5'
@@ -10,7 +11,9 @@ const mocks = vi.hoisted(() => ({ query: vi.fn(), permission: vi.fn(), env: {} a
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: () => ({ kind: 'jwt', userId: USER_ID }),
-  withRlsContext: async (_c: unknown, _principal: unknown, fn: (client: unknown) => unknown) => fn({}),
+  withRlsContext: async (_c: unknown, _principal: unknown, fn: (client: unknown) => unknown) => fn(mockPgClient(async (sql, params) => ({
+    rows: (await mocks.query(sql, params)) ?? [],
+  }))),
   queryJson: (...args: unknown[]) => mocks.query(...args),
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: (...args: unknown[]) => mocks.permission(...args) }))
@@ -44,7 +47,7 @@ describe('GET /build/logs_token/:jobId', () => {
     expect(payload).toMatchObject({ job_id: 'job_abc', app_id: 'com.example.app', role: 'read' })
     expect(payload.exp! - payload.iat!).toBe(60 * 60)
     expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), 'app.read_logs', { appId: 'com.example.app' })
-    expect(mocks.query).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('builder_job_id = $1'), ['job_abc'])
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('builder_job_id = $1'), ['job_abc'])
   })
 
   it('rejects callers without app.read_logs', async () => {

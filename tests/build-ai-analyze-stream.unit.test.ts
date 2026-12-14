@@ -1,6 +1,7 @@
 // tests/build-ai-analyze-stream.test.ts
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { aiAnalyzeStreamBuild } from '../supabase/functions/_backend/public/build/ai_analyze_stream'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockRlsQuery, mockAdminQuery, mockCheckPermission, mockGetEnv, mockSendEventToTracking } = vi.hoisted(() => ({
   mockRlsQuery: vi.fn(),
@@ -14,11 +15,11 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mockRlsQuery }),
+    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mockRlsQuery)),
   }
 })
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({ query: mockAdminQuery }),
+  getPgClient: async () => mockPgClient(mockAdminQuery),
   closeClient: () => {},
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mockCheckPermission }))
@@ -53,12 +54,12 @@ interface MockDbOpts {
 // Claim: SET ai_analyzed = true ... AND ai_analyzed = false. Refund: SET ai_analyzed = false.
 function mockDb(opts: MockDbOpts = {}) {
   const row = opts.row === undefined ? { app_id: appId, status: 'failed', owner_org: orgId } : opts.row
-  mockRlsQuery.mockResolvedValue({ rows: row ? [{ row }] : [] })
+  mockRlsQuery.mockResolvedValue({ rows: row ? [row] : [] })
 
   const claimRows = opts.claimRows ?? [{ builder_job_id: jobId }]
   const updateCalls: Array<Record<string, unknown>> = []
-  const adminUpdate = mockAdminQuery.mockImplementation(async (text: string, params: unknown[]) => {
-    const value = params[2] as boolean
+  const adminUpdate = mockAdminQuery.mockImplementation(async (text: string) => {
+    const value = text.includes('SET ai_analyzed = true')
     updateCalls.push({ ai_analyzed: value })
     if (value)
       expect(text).toContain('AND ai_analyzed = false')
@@ -108,9 +109,9 @@ describe('aiAnalyzeStreamBuild', () => {
     const order: string[] = []
     adminUpdate.mockImplementationOnce(async (text: string, params: unknown[]) => {
       order.push('claim')
-      expect(text).toContain('SET ai_analyzed = $3')
+      expect(text).toContain('SET ai_analyzed = true')
       expect(text).toContain('AND ai_analyzed = false')
-      expect(params).toEqual([jobId, appId, true])
+      expect(params).toEqual([jobId, appId])
       return { rows: [{ builder_job_id: jobId }], rowCount: 1 }
     })
     ;(globalThis.fetch as any).mockImplementation(() => {

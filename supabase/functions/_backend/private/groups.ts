@@ -1,14 +1,27 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { AuthInfo } from '../utils/hono.ts'
 import { sValidator } from '@hono/standard-validator'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
+import {
+  checkPrincipalCanManageGroupRank,
+  deleteGroupById,
+  deleteGroupMember,
+  deleteGroupRoleBindings,
+  findActiveUserOrgRoleBinding,
+  findGroupMemberUserId,
+  getGroupById,
+  getGroupOrgId,
+  insertGroup,
+  insertGroupMember,
+  listGroupMembersWithEmail,
+  listGroupsByOrg,
+  updateGroup,
+} from './auth_queries.generated.ts'
 import {
   addGroupMemberBodyHook,
   addGroupMemberBodySchema,
@@ -63,15 +76,13 @@ async function canManageGroupRank(
   if (!principal)
     return false
 
-  const result = await pgSession.execute<ReyloRows['canManageGroupRank']>(sql`
-    SELECT public.principal_can_manage_group_rank(
-      ${principal.principalType}::text,
-      ${principal.principalId}::uuid,
-      ${groupId}::uuid
-    ) AS allowed
-  `)
+  const result = await checkPrincipalCanManageGroupRank.run(pgSession, {
+    principalType: principal.principalType,
+    principalId: principal.principalId,
+    groupId,
+  })
 
-  return result.rows[0]?.allowed === true
+  return result.allowed === true
 }
 
 async function canManageGroupRoles(
@@ -94,18 +105,13 @@ async function canManageGroupRoles(
   )
 }
 
-type GroupRecord = ReyloRows['groups.group2']
+type GroupRecord = getGroupById.Row
 
 async function loadGroupLockOrgId(
   pgSession: PgSession,
   groupId: string,
 ): Promise<string | null> {
-  const [group] = await pgSession.execute<ReyloRows['loadGroupLockOrgId.group']>(sql`
-    SELECT groups.org_id AS "orgId"
-    FROM public.groups
-    WHERE groups.id = ${groupId}
-    LIMIT 1
-  `).then(result => result.rows)
+  const group = await getGroupOrgId.run(pgSession, { groupId })
 
   return group?.orgId ?? null
 }
@@ -122,12 +128,7 @@ async function withLockedGroup<T>(
   return await pgSession.transaction(async (tx) => {
     const txPgSession = tx as unknown as PgSession
     await lockRbacOrgs(txPgSession, [lockOrgId])
-    const [group] = await txPgSession.execute<ReyloRows['withLockedGroup.group']>(sql`
-      SELECT id, org_id, name, description, is_system, created_by, created_at
-      FROM public.groups
-      WHERE groups.id = ${groupId}
-      LIMIT 1
-    `).then(result => result.rows)
+    const group = await getGroupById.run(txPgSession, { groupId })
     if (!group)
       return null
     return await operation(txPgSession, group)
@@ -171,16 +172,7 @@ app.get('/:org_id', sValidator('param', orgIdParamSchema, invalidOrgIdHook), asy
     const pgSession = getPgExecutor(pgClient)
 
     // Fetch groups
-    const groups = await pgSession.execute<ReyloRows['groups.groups']>(sql`
-      SELECT groups.id,
-             groups.name,
-             groups.description,
-             groups.is_system,
-             groups.created_at
-      FROM public.groups
-      WHERE groups.org_id = ${orgId}
-      ORDER BY groups.name
-    `).then(result => result.rows)
+    const groups = await listGroupsByOrg.run(pgSession, { orgId })
 
     return c.json(groups)
   }
@@ -229,11 +221,12 @@ app.post(
       const pgSession = getPgExecutor(pgClient)
 
       // Create the group
-      const [group] = await pgSession.execute<ReyloRows['groups.group']>(sql`
-        INSERT INTO public.groups (org_id, name, description, created_by, is_system)
-        VALUES (${orgId}, ${name}, ${description || null}, ${userId}, false)
-        RETURNING id, org_id, name, description, is_system, created_by, created_at
-      `).then(result => result.rows)
+      const group = await insertGroup.run(pgSession, {
+        orgId,
+        name,
+        description: description || null,
+        createdBy: userId,
+      })
 
       return c.json(group)
     }
@@ -290,12 +283,11 @@ app.put(
         }
 
         const { name, description } = bodyResult.data
-        const [updated] = await txPgSession.execute<ReyloRows['groups.updated']>(sql`
-          UPDATE public.groups
-          SET name = ${name || group.name}, description = ${description !== undefined ? description : group.description}
-          WHERE groups.id = ${groupId}
-          RETURNING id, org_id, name, description, is_system, created_by, created_at
-        `).then(result => result.rows)
+        const updated = await updateGroup.run(txPgSession, {
+          name: name || group.name,
+          description: description !== undefined ? description : group.description,
+          groupId,
+        })
 
         return { ok: true as const, data: updated }
       })
@@ -353,15 +345,9 @@ app.delete('/:group_id', sValidator('param', groupIdParamSchema, invalidGroupIdH
         return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
       }
 
-      await txPgSession.execute(sql`
-        DELETE FROM public.role_bindings
-        WHERE (role_bindings.principal_type = 'group' AND role_bindings.principal_id = ${groupId})
-      `)
+      await deleteGroupRoleBindings.run(txPgSession, { groupId })
 
-      await txPgSession.execute(sql`
-        DELETE FROM public.groups
-        WHERE groups.id = ${groupId}
-      `)
+      await deleteGroupById.run(txPgSession, { groupId })
 
       return { ok: true as const }
     })
@@ -409,24 +395,13 @@ app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGro
     const pgSession = getPgExecutor(pgClient)
 
     // Fetch the group and verify access
-    const [group] = await pgSession.execute<ReyloRows['groups.group2']>(sql`
-      SELECT id, org_id, name, description, is_system, created_by, created_at
-      FROM public.groups
-      WHERE groups.id = ${groupId}
-      LIMIT 1
-    `).then(result => result.rows)
+    const group = await getGroupById.run(pgSession, { groupId })
 
     if (!group) {
       return c.json({ error: 'Group not found' }, 404)
     }
     const isDirectMember = auth.authType === 'jwt'
-      && await pgSession.execute<ReyloRows['groups.isDirectMember']>(sql`
-        SELECT group_members.user_id AS "userId"
-        FROM public.group_members
-        WHERE (group_members.group_id = ${groupId} AND group_members.user_id = ${auth.userId})
-        LIMIT 1
-      `).then(result => result.rows)
-        .then(rows => rows.length > 0)
+      && (await findGroupMemberUserId.run(pgSession, { groupId, userId: auth.userId })) !== null
 
     if (!isDirectMember) {
       const canManageGroup = await checkPermission(c, 'org.update_user_roles', { orgId: group.org_id })
@@ -436,15 +411,7 @@ app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGro
     }
 
     // Fetch members with details
-    const members = await pgSession.execute<ReyloRows['groups.members']>(sql`
-      SELECT group_members.user_id,
-             users.email,
-             group_members.added_at
-      FROM public.group_members
-      INNER JOIN public.users ON group_members.user_id = users.id
-      WHERE group_members.group_id = ${groupId}
-      ORDER BY users.email
-    `).then(result => result.rows)
+    const members = await listGroupMembersWithEmail.run(pgSession, { groupId })
 
     return c.json(members)
   }
@@ -496,14 +463,12 @@ app.post(
         }
 
         targetUserId = bodyResult.data.user_id
-        const targetRbacAccess = await txPgSession.execute<ReyloRows['groups.targetRbacAccess']>(sql`
-          SELECT role_bindings.id
-          FROM public.role_bindings
-          WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${targetUserId} AND role_bindings.org_id = ${group.org_id} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
-          LIMIT 1
-        `).then(result => result.rows)
+        const targetRbacAccess = await findActiveUserOrgRoleBinding.run(txPgSession, {
+          userId: targetUserId,
+          orgId: group.org_id,
+        })
 
-        if (!targetRbacAccess.length) {
+        if (!targetRbacAccess) {
           return { ok: false as const, response: c.json({ error: 'User is not a member of this org' }, 400) }
         }
 
@@ -511,12 +476,11 @@ app.post(
           return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
         }
 
-        const [member] = await txPgSession.execute<ReyloRows['groups.member']>(sql`
-          INSERT INTO public.group_members (group_id, user_id, added_by)
-          VALUES (${groupId}, ${targetUserId}, ${userId})
-          ON CONFLICT DO NOTHING
-          RETURNING group_id, user_id, added_by, added_at
-        `).then(result => result.rows)
+        const member = await insertGroupMember.run(txPgSession, {
+          groupId,
+          userId: targetUserId,
+          addedBy: userId,
+        })
 
         return { ok: true as const, data: member || { message: 'User already in group' } }
       })
@@ -571,10 +535,10 @@ app.delete('/:group_id/members/:user_id', sValidator('param', groupMemberParamSc
         return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
       }
 
-      await txPgSession.execute(sql`
-        DELETE FROM public.group_members
-        WHERE (group_members.group_id = ${groupId} AND group_members.user_id = ${targetUserId})
-      `)
+      await deleteGroupMember.run(txPgSession, {
+        groupId,
+        userId: targetUserId,
+      })
 
       return { ok: true as const }
     })

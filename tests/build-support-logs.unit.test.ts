@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const { checkPermissionMock, pgQueryMock, pgExecuteMock } = vi.hoisted(() => ({
   checkPermissionMock: vi.fn(),
@@ -11,8 +12,8 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(() => ({ id: 'pg-client', query: pgQueryMock })),
-  getPgExecutor: vi.fn(() => ({ execute: pgExecuteMock })),
+  getPgClient: vi.fn(() => ({ id: 'pg-client', ...mockPgClient(pgQueryMock) })),
+  getPgExecutor: vi.fn(() => mockPgExecutor(pgExecuteMock)),
   closeClient: vi.fn(),
 }))
 
@@ -22,7 +23,8 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 const { hasSupportLogUploadPermission, uploadSupportLogs } = await import('../supabase/functions/_backend/public/build/support_logs.ts')
 
-const apikey = { user_id: 'user-1' } as any
+const USER_ID = '00000000-0000-4000-8000-000000000001'
+const apikey = { user_id: USER_ID } as any
 
 function createContext() {
   return {
@@ -89,14 +91,16 @@ describe('uploadSupportLogs metadata forwarding', () => {
     expect(res.status).toBe(200)
     const lookups = buildRequestLookups()
     expect(lookups).toHaveLength(1)
-    expect(lookups[0][0]).toContain('builder_job_id = $1 AND requested_by = $2 AND ($3::text IS NULL OR app_id = $3)')
-    expect(lookups[0][1]).toEqual(['job-1', 'user-1', 'com.test.app'])
+    expect(lookups[0][0]).toContain('builder_job_id = $2')
+    expect(lookups[0][0]).toContain('requested_by = $3')
+    expect(lookups[0][0]).toContain('input.app_id IS NULL OR public.build_requests.app_id = input.app_id')
+    expect(lookups[0][1]).toEqual(['com.test.app', 'job-1', USER_ID])
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(JSON.parse(init.body as string)).toMatchObject({
       appId: 'com.test.app',
       jobId: 'job-1',
-      userId: 'user-1',
+      userId: USER_ID,
       email: 'dev@capgo.app',
       platform: 'ios',
     })
@@ -157,35 +161,35 @@ describe('support logs RBAC upload gate', () => {
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.test.app')).resolves.toBe(true)
 
     expect(checkPermissionMock).toHaveBeenCalledWith(expect.anything(), 'app.build_native', { appId: 'com.test.app' })
-    expect(pgExecuteMock).not.toHaveBeenCalled()
+    expect(pgQueryMock).not.toHaveBeenCalled()
   })
 
   it('denies read-only keys for registered apps', async () => {
     checkPermissionMock.mockResolvedValueOnce(false)
-    pgExecuteMock.mockResolvedValueOnce({ rows: [{ exists: true }] })
+    pgQueryMock.mockResolvedValueOnce({ rows: [{ exists: true }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.test.app')).resolves.toBe(false)
 
-    expect(pgExecuteMock).toHaveBeenCalledTimes(1)
+    expect(pgQueryMock).toHaveBeenCalledTimes(1)
   })
 
   it('uses current org write capability only when the app is not registered yet', async () => {
     checkPermissionMock.mockResolvedValueOnce(false)
-    pgExecuteMock
+    pgQueryMock
       .mockResolvedValueOnce({ rows: [{ exists: false }] })
       .mockResolvedValueOnce({ rows: [{ allowed: true }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.new.app')).resolves.toBe(true)
 
-    expect(pgExecuteMock).toHaveBeenCalledTimes(2)
+    expect(pgQueryMock).toHaveBeenCalledTimes(2)
   })
 
   it('denies app-less uploads without a current write-capable org binding', async () => {
-    pgExecuteMock.mockResolvedValueOnce({ rows: [{ allowed: false }] })
+    pgQueryMock.mockResolvedValueOnce({ rows: [{ allowed: false }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any)).resolves.toBe(false)
 
     expect(checkPermissionMock).not.toHaveBeenCalled()
-    expect(pgExecuteMock).toHaveBeenCalledTimes(1)
+    expect(pgQueryMock).toHaveBeenCalledTimes(1)
   })
 })

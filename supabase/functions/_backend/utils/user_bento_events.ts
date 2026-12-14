@@ -1,5 +1,11 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import { isBentoConfigured, trackBentoEvents, updateBentoFields } from './bento.ts'
+import {
+  getUserBentoEventsState,
+  lockUserBentoEventsState,
+  patchUserBentoEvents,
+} from './billing_queries.generated.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from './pg.ts'
 import { backgroundTask } from './utils.ts'
@@ -84,31 +90,6 @@ export const MAX_USER_BENTO_DETAILS = 5
 
 const USER_BENTO_TIMEOUT_MS = 5_000
 const ONBOARDING_FOLLOWUP_DELAY_MS = 15 * 60 * 1_000
-const FAST_STATE_SQL = `
-  SELECT email, onboarding
-  FROM public.users
-  WHERE id = $1::uuid
-`
-const LOCK_USER_SQL = `
-  SELECT email, onboarding
-  FROM public.users
-  WHERE id = $1::uuid
-  FOR UPDATE
-`
-const PATCH_BENTO_EVENTS_SQL = `
-  UPDATE public.users
-  SET onboarding = jsonb_set(
-    onboarding,
-    '{bento_events}',
-    CASE
-      WHEN jsonb_typeof(onboarding -> 'bento_events') = 'object'
-        THEN onboarding -> 'bento_events'
-      ELSE '{}'::jsonb
-    END || $2::jsonb,
-    true
-  )
-  WHERE id = $1::uuid
-`
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -402,8 +383,7 @@ async function persistUserBentoObservation(
     try {
       await beginWriteTransaction(client)
       transactionOpen = true
-      const result = await client.query<{ onboarding: unknown }>(LOCK_USER_SQL, [userId])
-      const lockedUser = result.rows[0]
+      const lockedUser = await lockUserBentoEventsState.run(client, { userId })
       if (!lockedUser) {
         await client.query('COMMIT')
         transactionOpen = false
@@ -419,10 +399,10 @@ async function persistUserBentoObservation(
 
       const nextEvents = appendUserBentoObservation(storedEvents, observation)
       const changedEvent = nextEvents[observation.bentoEvent]
-      await client.query(PATCH_BENTO_EVENTS_SQL, [
+      await patchUserBentoEvents.run(client, {
         userId,
-        JSON.stringify({ [observation.bentoEvent]: changedEvent }),
-      ])
+        eventsPatch: { [observation.bentoEvent]: changedEvent } as unknown as JsonInput,
+      })
       await client.query('COMMIT')
       transactionOpen = false
       return getPendingUserBentoEvents(nextEvents).length > 0
@@ -482,8 +462,7 @@ export async function deliverPendingUserBentoEvents(
     try {
       await beginWriteTransaction(client)
       transactionOpen = true
-      const result = await client.query<{ email: string, onboarding: unknown }>(LOCK_USER_SQL, [userId])
-      const lockedUser = result.rows[0]
+      const lockedUser = await lockUserBentoEventsState.run(client, { userId })
       if (!lockedUser) {
         await client.query('COMMIT')
         transactionOpen = false
@@ -522,7 +501,10 @@ export async function deliverPendingUserBentoEvents(
         item.event,
         { ...item.state, sent_at: sentAt },
       ]))
-      await client.query(PATCH_BENTO_EVENTS_SQL, [userId, JSON.stringify(sentPatch)])
+      await patchUserBentoEvents.run(client, {
+        userId,
+        eventsPatch: sentPatch as unknown as JsonInput,
+      })
       await client.query('COMMIT')
       transactionOpen = false
       return true
@@ -597,9 +579,9 @@ export async function recordUserBentoEvent(
     let fastState: StoredUserBentoEvents
     try {
       fastPool = await getPgClient(c)
-      const result = await fastPool.query<{ email: string, onboarding: unknown }>(FAST_STATE_SQL, [input.userId])
-      fastEmail = result.rows[0]?.email
-      fastState = parseUserBentoEvents(result.rows[0]?.onboarding)
+      const fastRow = await getUserBentoEventsState.run(fastPool, { userId: input.userId })
+      fastEmail = fastRow?.email
+      fastState = parseUserBentoEvents(fastRow?.onboarding)
     }
     finally {
       if (fastPool)

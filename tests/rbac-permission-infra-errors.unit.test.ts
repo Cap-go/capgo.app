@@ -1,5 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const executeMock = vi.fn()
 let pgClientSerial = 0
@@ -8,9 +9,7 @@ const pgPgClientsSeen: { clientId: number }[] = []
 const getPgExecutorMock = vi.fn((pgClient?: { clientId: number }) => {
   if (pgClient)
     pgPgClientsSeen.push(pgClient)
-  return {
-    execute: executeMock,
-  }
+  return mockPgExecutor(executeMock)
 })
 const closeClientMock = vi.fn()
 
@@ -69,6 +68,7 @@ function runFreshRetry(permission: Parameters<typeof checkPermissionPg>[1], scop
 describe('rbac permission infra errors', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    executeMock.mockReset()
     pgClientSerial = 0
     pgPgClientsSeen.length = 0
     getPgClientMock.mockImplementation(() => ({ clientId: ++pgClientSerial }))
@@ -158,7 +158,7 @@ describe('rbac permission infra errors', () => {
     })
     executeMock.mockRejectedValueOnce(invalidUuidError)
 
-    await expect(runFreshRetry('org.read', { orgId: 'bad' })).resolves.toBe(false)
+    await expect(runFreshRetry('org.read', { orgId: '00000000-0000-4000-8000-000000000099' })).resolves.toBe(false)
 
     expect(getPgClientMock).toHaveBeenCalledTimes(1)
     expect(waitAuthPgRetryJitterMock).not.toHaveBeenCalled()
@@ -170,6 +170,7 @@ describe('rbac permission infra errors', () => {
     })
     executeMock.mockRejectedValueOnce(invalidUuidError)
 
+    await expect(runPg('org.read', { orgId: '00000000-0000-4000-8000-000000000099' })).resolves.toBe(false)
     await expect(runPg('org.read', { orgId: 'non-user-org-id' })).resolves.toBe(false)
   })
 
@@ -182,7 +183,7 @@ describe('rbac permission infra errors', () => {
     })
     executeMock.mockRejectedValueOnce(drizzleWrapped)
 
-    await expect(checkPermission(makeContext(), 'org.invite_user', { orgId: '046a36ac-e03c-4590-9257-bd6c9dba9ee8-missing' }))
+    await expect(checkPermission(makeContext(), 'org.invite_user', { orgId: '046a36ac-e03c-4590-9257-bd6c9dba9ee8' }))
       .resolves
       .toBe(false)
   })

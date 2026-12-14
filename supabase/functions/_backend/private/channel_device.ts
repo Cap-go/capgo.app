@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
@@ -10,9 +9,15 @@ import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { isTransientDatabaseError, readPgErrorCode } from '../utils/pg_errors.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { isValidAppId } from '../utils/utils.ts'
+import {
+  deleteChannelDeviceOverride as deleteChannelDeviceOverrideQuery,
+  getChannelDeviceOverride,
+  getWritableChannel as getWritableChannelQuery,
+  upsertChannelDeviceOverride,
+} from './queries.generated.ts'
 
 const setBodySchema = z.object({
   app_id: z.string(),
@@ -79,11 +84,11 @@ async function getWritableChannel(c: Context<MiddlewareKeyVariables>, body: SetC
   let channel: ChannelRow | null = null
   let error: unknown = null
   try {
-    channel = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ReyloRows['json.getWritableChannel']>(
-      client,
-      'SELECT id, app_id, owner_org, public FROM public.channels WHERE app_id = $1 AND id = $2',
-      [body.app_id, body.channel_id],
-    ))
+    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => getWritableChannelQuery.run(client, {
+      appId: body.app_id,
+      channelId: body.channel_id,
+    }))
+    channel = row ? { ...row, id: Number(row.id) } : null
   }
   catch (channelError) {
     error = channelError
@@ -108,11 +113,11 @@ async function getExistingChannelDeviceOverride(c: Context<MiddlewareKeyVariable
   assertValidAppId(body.app_id)
 
   try {
-    return await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ReyloRows['json.getExistingChannelDeviceOverride']>(
-      client,
-      'SELECT app_id, channel_id, owner_org FROM public.channel_devices WHERE device_id = $1 AND app_id = $2',
-      [body.device_id.toLowerCase(), body.app_id],
-    ))
+    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => getChannelDeviceOverride.run(client, {
+      deviceId: body.device_id.toLowerCase(),
+      appId: body.app_id,
+    }))
+    return row ? { ...row, channel_id: Number(row.channel_id) } : null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error loading channel override', error })
@@ -134,17 +139,13 @@ export async function setChannelDeviceOverride(c: Context<MiddlewareKeyVariables
   }
 
   try {
-    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => client.query(
-      `INSERT INTO public.channel_devices (app_id, channel_id, device_id, owner_org, is_self_set)
-      VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (app_id, device_id) DO UPDATE SET
-        app_id = EXCLUDED.app_id,
-        channel_id = EXCLUDED.channel_id,
-        device_id = EXCLUDED.device_id,
-        owner_org = EXCLUDED.owner_org,
-        is_self_set = EXCLUDED.is_self_set`,
-      [override.app_id, override.channel_id, override.device_id, override.owner_org, override.is_self_set],
-    ))
+    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => upsertChannelDeviceOverride.run(client, {
+      appId: override.app_id,
+      channelId: override.channel_id,
+      deviceId: override.device_id,
+      ownerOrg: override.owner_org,
+      isSelfSet: override.is_self_set,
+    }))
   }
   catch (error) {
     if (readPgErrorCode(error) === '23503')
@@ -168,10 +169,10 @@ export async function deleteChannelDeviceOverride(c: Context<MiddlewareKeyVariab
     await requireManageDevices(c, body.app_id)
 
   try {
-    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => client.query(
-      'DELETE FROM public.channel_devices WHERE device_id = $1 AND app_id = $2',
-      [body.device_id.toLowerCase(), body.app_id],
-    ))
+    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => deleteChannelDeviceOverrideQuery.run(client, {
+      deviceId: body.device_id.toLowerCase(),
+      appId: body.app_id,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error deleting channel override', error })

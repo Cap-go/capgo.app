@@ -1,11 +1,10 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import { sValidator } from '@hono/standard-validator'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { version } from '../utils/version.ts'
+import { listAssignableRoles, listAssignableRolesByScope } from './auth_queries.generated.ts'
 import { invalidScopeTypeHook, roleScopeParamSchema } from './rbac_validation.ts'
 
 export const app = createHono('', version)
@@ -26,17 +25,7 @@ app.get('/', async (c) => {
     const pgSession = getPgExecutor(pgClient)
 
     // Récupérer tous les rôles assignables
-    const roles = await pgSession.execute<ReyloRows['roles.roles']>(sql`
-      SELECT roles.id,
-             roles.name,
-             roles.scope_type,
-             roles.description,
-             roles.priority_rank,
-             roles.is_assignable
-      FROM public.roles
-      WHERE roles.is_assignable = true
-      ORDER BY roles.priority_rank
-    `).then(result => result.rows)
+    const roles = await listAssignableRoles.run(pgSession)
 
     return c.json(roles)
   }
@@ -65,17 +54,7 @@ app.get('/:scope_type', sValidator('param', roleScopeParamSchema, invalidScopeTy
     const pgSession = getPgExecutor(pgClient)
 
     // Récupérer les rôles pour ce scope
-    const roles = await pgSession.execute<ReyloRows['roles.roles2']>(sql`
-      SELECT roles.id,
-             roles.name,
-             roles.scope_type,
-             roles.description,
-             roles.priority_rank,
-             roles.is_assignable
-      FROM public.roles
-      WHERE (roles.scope_type = ${scopeType} AND roles.is_assignable = true)
-      ORDER BY roles.priority_rank
-    `).then(result => result.rows)
+    const roles = await listAssignableRolesByScope.run(pgSession, { scopeType })
 
     return c.json(roles)
   }

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
@@ -7,9 +6,10 @@ import { listStorageObjects, removeStorageObjects } from '../../utils/bundle_sto
 import { BRES, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJsonOne, withRlsTransaction } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { deleteAppByAppId, getAppOwnerOrg } from '../app_queries.generated.ts'
 import { expireSimulatorSessions } from '../build/concurrency.ts'
 
 const STORAGE_LIST_PAGE_SIZE = 100
@@ -98,11 +98,9 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // The app's org, read before any row is deleted: simulator sessions of a device that
     // stopped by itself are settled for this org below, before the apps row goes away.
-    const app = await withRlsTransaction(pg, apikeyRls, client => queryJsonOne<ReyloRows['json.deleteAppData.app']>(
-      client,
-      'SELECT owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )).catch((error) => {
+    const app = await withRlsTransaction(pg, apikeyRls, client =>
+      getAppOwnerOrg.run(client, { appId }),
+    ).catch((error) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'error settling simulator sessions', error, app_id: appId })
       return null
     })
@@ -137,7 +135,7 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // Finally delete the app - needs admin because no DELETE policy for anon role
     try {
-      await pg.query('DELETE FROM public.apps WHERE app_id = $1', [appId])
+      await deleteAppByAppId.run(pg, { appId })
     }
     catch (dbError) {
       throw simpleError('cannot_delete_app', 'Cannot delete app', { supabaseError: dbError })

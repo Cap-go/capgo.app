@@ -2,6 +2,7 @@ import type Stripe from 'stripe'
 import type { StripeData } from '../supabase/functions/_backend/utils/stripe.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const CUSTOMER_ID = 'cus_created_or_updated_fallback'
 const ORG_ID = '00000000-0000-4000-8000-00000000b001'
@@ -93,10 +94,11 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', async (importOrigina
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
   const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
-  const checkoutPgClient = vi.fn(async () => ({ query: pgClientQuery }))
+  const makeClient = () => mockPgClient((sql, params) => pgClientQuery(sql, params ? [...params] : []))
+  const checkoutPgClient = vi.fn(async () => makeClient())
   return {
     ...mod,
-    getPgClient: vi.fn(async () => ({ query: pgClientQuery })),
+    getPgClient: vi.fn(async () => makeClient()),
     closeClient: vi.fn(),
     checkoutPgClient,
     beginWriteTransaction: vi.fn(async () => {}),
@@ -169,28 +171,30 @@ function setupPgMock(options?: { processedStripeEventInserts?: number, touchThro
   let statsTouchCalls = 0
   pgClientQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
     const normalized = sql.replace(/\s+/g, ' ').trim()
-    if (sql.includes('pg_catalog.to_json')) {
+    if (normalized.includes('FROM public.plans')) {
       const plans = sql.includes('name = ANY') ? REVENUE_PLANS : [TEAM_PLAN, MAKER_PLAN]
-      return { rows: plans.map(row => ({ row })) }
+      return { rows: sql.includes('pg_catalog.to_json') ? plans.map(row => ({ row })) : plans }
     }
     if (normalized.includes('SELECT last_stripe_event_at'))
       return { rows: [{ last_stripe_event_at: null, past_due_at: null, status: 'succeeded', paid_at: null }], rowCount: 1 }
-    if (normalized.includes('INSERT INTO public.processed_stripe_events'))
-      return { rowCount: options?.processedStripeEventInserts ?? 0 }
+    if (normalized.includes('INSERT INTO public.processed_stripe_events')) {
+      const inserted = options?.processedStripeEventInserts ?? 0
+      return { rows: inserted > 0 ? [{ ok: 1 }] : [], rowCount: inserted }
+    }
     if (normalized.includes('UPDATE public.stripe_info'))
-      return { rowCount: 1 }
+      return { rows: [], rowCount: 1 }
     if (normalized.includes('queue_cron_stat_org_for_org')) {
       queueCalls.push(params ?? [])
-      return { rowCount: 1 }
+      return { rows: [{ ok: null }], rowCount: 1 }
     }
     if (normalized.includes('org_stats_refresh_state')) {
       statsTouchCalls++
       if (options?.touchThrows && statsTouchCalls === 1)
         throw new Error('touch failed')
-      return { rowCount: 1 }
+      return { rows: [], rowCount: 1 }
     }
     if (normalized === 'ROLLBACK' || normalized === 'COMMIT' || normalized === 'BEGIN')
-      return { rowCount: 0 }
+      return { rows: [], rowCount: 0 }
     return { rows: [], rowCount: 0 }
   })
 }
@@ -265,20 +269,20 @@ describe('createdOrUpdated plan refresh fallback', () => {
     pgClientQuery.mockImplementation(async (sql: string, _params?: unknown[]) => {
       sqlCalls.push(sql)
       const normalized = sql.replace(/\s+/g, ' ').trim()
-      if (sql.includes('pg_catalog.to_json')) {
+      if (normalized.includes('FROM public.plans')) {
         const plans = sql.includes('name = ANY') ? REVENUE_PLANS : [TEAM_PLAN, MAKER_PLAN]
-        return { rows: plans.map(row => ({ row })) }
+        return { rows: sql.includes('pg_catalog.to_json') ? plans.map(row => ({ row })) : plans }
       }
       if (normalized.includes('SELECT last_stripe_event_at'))
         return { rows: [{ last_stripe_event_at: null, past_due_at: null, status: 'succeeded', paid_at: null }], rowCount: 1 }
       if (normalized.includes('INSERT INTO public.processed_stripe_events'))
-        return { rowCount: 0 }
+        return { rows: [], rowCount: 0 }
       if (normalized.includes('queue_cron_stat_org_for_org'))
         throw new Error('queue failed')
       if (normalized.includes('org_stats_refresh_state'))
-        return { rowCount: 1 }
+        return { rows: [], rowCount: 1 }
       if (normalized === 'ROLLBACK' || normalized === 'COMMIT' || normalized === 'BEGIN')
-        return { rowCount: 0 }
+        return { rows: [], rowCount: 0 }
       return { rows: [], rowCount: 0 }
     })
 

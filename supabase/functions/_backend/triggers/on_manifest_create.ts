@@ -7,11 +7,10 @@ import { BRES, middlewareAPISecret, quickError, simpleError, triggerValidator } 
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
-import { queryJsonOne } from '../utils/pg_rls.ts'
 import { isRetryablePostgrestResult, retryWithBackoff } from '../utils/retry.ts'
 import * as manifestSizeBudget from '../utils/manifest_size_lookup_budget.ts'
 import { isManifestStorageObjectDefinitelyMissing, s3 } from '../utils/s3.ts'
-import { deltaFileS3PathSql, deltaSessionJoinSql } from '../utils/version_manifest_sql.ts'
+import { getDeltaFileSizeAndPath, updateDeltaFileSize as updateDeltaFileSizeQuery } from './queries.generated.ts'
 
 const SIZE_RETRY_ATTEMPTS = 4
 const SIZE_RETRY_DELAY_MS = 500
@@ -154,14 +153,8 @@ export async function updateDeltaFileSize(c: Context, record: DeltaFileRecord, q
   try {
     let current: { file_size: number, s3_path: string } | null
     try {
-      current = await queryJsonOne<{ file_size: number, s3_path: string }>(
-        pg,
-        `SELECT delta_file.file_size, ${deltaFileS3PathSql('delta_file', 'delta_session')} AS s3_path
-         FROM public.delta_files AS delta_file
-         ${deltaSessionJoinSql('delta_file', 'delta_session')}
-         WHERE delta_file.id = $1`,
-        [record.id],
-      )
+      const row = await getDeltaFileSizeAndPath.run(pg, { id: record.id })
+      current = row ? { file_size: Number(row.file_size), s3_path: row.s3_path ?? '' } : null
     }
     catch (currentError) {
       throw simpleError('delta_file_read_failed', 'Failed to read delta file', { id: record.id }, currentError)
@@ -197,7 +190,7 @@ export async function updateDeltaFileSize(c: Context, record: DeltaFileRecord, q
     }
 
     await runManifestUpdateWithRetry(c, async () => {
-      await pg.query('UPDATE public.delta_files SET file_size = $1 WHERE id = $2 AND file_size = 0', [size, record.id])
+      await updateDeltaFileSizeQuery.run(pg, { fileSize: size, id: record.id })
       return { error: null }
     })
     cloudlog({ requestId: c.get('requestId'), message: 'delta file file_size updated', id: record.id, s3_path: s3Path, size, attempts, queue })

@@ -5,6 +5,11 @@ import type { PgClient, PgQueryClient } from './pg.ts'
 import { simpleError } from './hono.ts'
 import { closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
+import {
+  applyRlsContextWithoutRole,
+  applyRlsContextWithRole,
+  setRequestApikeyHeader as setRequestApikeyHeaderQuery,
+} from './queries.generated.ts'
 
 /**
  * Who a direct Postgres statement runs as, mirroring the PostgREST roles it replaces:
@@ -75,17 +80,23 @@ interface QueryClient {
  */
 export async function applyRlsContext(client: QueryClient, principal: RlsPrincipal): Promise<void> {
   const settings = rlsContextSettings(principal)
-  await client.query(
-    `SELECT
-      pg_catalog.set_config('request.jwt.claims', $1, true) AS claims,
-      pg_catalog.set_config('request.jwt.claim.sub', $2, true) AS sub,
-      pg_catalog.set_config('request.jwt.claim.role', $3, true) AS claim_role,
-      pg_catalog.set_config('request.headers', $4, true) AS headers${settings.role ? `,
-      pg_catalog.set_config('role', $5, true) AS role` : ''}`,
-    settings.role
-      ? [settings.claims, settings.sub, settings.claimRole, settings.headers, settings.role]
-      : [settings.claims, settings.sub, settings.claimRole, settings.headers],
-  )
+  if (settings.role) {
+    await applyRlsContextWithRole.run(client as PgQueryClient, {
+      claims: settings.claims,
+      sub: settings.sub,
+      claimRole: settings.claimRole,
+      headers: settings.headers,
+      role: settings.role,
+    })
+  }
+  else {
+    await applyRlsContextWithoutRole.run(client as PgQueryClient, {
+      claims: settings.claims,
+      sub: settings.sub,
+      claimRole: settings.claimRole,
+      headers: settings.headers,
+    })
+  }
 }
 
 /**
@@ -94,10 +105,9 @@ export async function applyRlsContext(client: QueryClient, principal: RlsPrincip
  * checked permissions and must still call functions revoked from anon. Must run inside BEGIN/COMMIT.
  */
 export async function setRequestApikeyHeader(client: QueryClient, apikey: string): Promise<void> {
-  await client.query(
-    'SELECT pg_catalog.set_config(\'request.headers\', $1, true)',
-    [JSON.stringify({ capgkey: apikey })],
-  )
+  await setRequestApikeyHeaderQuery.run(client as PgQueryClient, {
+    headers: JSON.stringify({ capgkey: apikey }),
+  })
 }
 
 /**

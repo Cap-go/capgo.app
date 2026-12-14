@@ -5,9 +5,8 @@
  * channel.read_history (for example app_preview) is denied on every channel
  * that has no channel-level grant.
  */
-import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }))
 
@@ -18,7 +17,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(async () => undefined),
-  getPgExecutor: vi.fn(() => ({ execute: executeMock })),
+  getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
   getPgClient: vi.fn(async () => ({})),
 }))
 
@@ -32,7 +31,10 @@ function context(auth: unknown) {
 }
 
 function executedQuery() {
-  return compileSql(executeMock.mock.calls[0][0] as SQL)
+  return {
+    sql: executeMock.mock.calls[0][0] as string,
+    params: (executeMock.mock.calls[0][1] as unknown[] | undefined) ?? [],
+  }
 }
 
 function normalized(text: string) {
@@ -52,12 +54,12 @@ describe('getDeniedChannelIdsForPermission', () => {
     const { sql, params } = executedQuery()
     const text = normalized(sql)
     // App-level evaluation (no channel) so a role without the permission denies all channels.
-    expect(text).toMatch(/public\.rbac_check_permission_direct\( \$\d+, \$\d+::uuid, a\.owner_org, a\.app_id, NULL::bigint, \$\d+ \) AS allowed/)
+    expect(text).toMatch(/public\.rbac_check_permission_direct\( input\.permission_key, input\.user_id, a\.owner_org, a\.app_id, NULL::bigint, input\.apikey \) AS allowed/)
     // Candidates are all channels of the app, not only channels with an override row.
     expect(text).toContain('INNER JOIN public.channels ch ON ch.app_id = app_level.app_id')
     expect(text).not.toMatch(/FROM public\.channel_permission_overrides o INNER JOIN public\.channels/)
     // Channels with an override or a channel-scoped binding are evaluated individually.
-    expect(text).toMatch(/THEN NOT public\.rbac_check_permission_direct\( \$\d+, \$\d+::uuid, ch\.owner_org, ch\.app_id, ch\.id, \$\d+ \) ELSE NOT app_level\.allowed END/)
+    expect(text).toMatch(/THEN NOT public\.rbac_check_permission_direct\( input\.permission_key, input\.user_id, ch\.owner_org, ch\.app_id, ch\.id, input\.apikey \) ELSE NOT app_level\.allowed END/)
     expect(text).toContain('rb.scope_type = public.rbac_scope_channel()')
     expect(params).toEqual(expect.arrayContaining(['channel.read_history', USER_ID, APP_ID]))
   })

@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const {
   backgroundTaskMock,
@@ -130,9 +131,9 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
       rows: [{ app_id: 'com.example.legacy', plugin_version: '5.9.5' }],
     })
     getPgExecutorMock
-      .mockReturnValueOnce({ execute: execute1 })
-      .mockReturnValueOnce({ execute: execute2 })
-      .mockReturnValueOnce({ execute: execute3 })
+      .mockReturnValueOnce(mockPgExecutor(execute1))
+      .mockReturnValueOnce(mockPgExecutor(execute2))
+      .mockReturnValueOnce(mockPgExecutor(execute3))
 
     const response = await postLegacyChannelSelf()
 
@@ -171,9 +172,9 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
       rows: [{ app_id: 'com.example.legacy', plugin_version: '6.10.0' }],
     })
     getPgExecutorMock
-      .mockReturnValueOnce({ execute: execute1 })
-      .mockReturnValueOnce({ execute: execute2 })
-      .mockReturnValueOnce({ execute: execute3 })
+      .mockReturnValueOnce(mockPgExecutor(execute1))
+      .mockReturnValueOnce(mockPgExecutor(execute2))
+      .mockReturnValueOnce(mockPgExecutor(execute3))
 
     const response = await postLegacyChannelSelf()
 
@@ -202,8 +203,8 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
       .mockResolvedValueOnce(pg2)
 
     getPgExecutorMock
-      .mockReturnValueOnce({ execute: vi.fn().mockRejectedValueOnce(transientError) })
-      .mockReturnValueOnce({ execute: vi.fn().mockRejectedValueOnce(transientError) })
+      .mockReturnValueOnce(mockPgExecutor(vi.fn().mockRejectedValueOnce(transientError)))
+      .mockReturnValueOnce(mockPgExecutor(vi.fn().mockRejectedValueOnce(transientError)))
 
     const response = await postLegacyChannelSelf()
 
@@ -222,11 +223,11 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
   it('preserves quiet 503 HTTPException from checkPermissionsBatch without converting it into an alert', async () => {
     const { quickError } = await import('../supabase/functions/_backend/utils/hono.ts')
     getPgClientMock.mockResolvedValueOnce({ id: 'pg-1' })
-    getPgExecutorMock.mockReturnValueOnce({
-      execute: vi.fn().mockResolvedValueOnce({
+    getPgExecutorMock.mockReturnValueOnce(mockPgExecutor(
+      vi.fn().mockResolvedValueOnce({
         rows: [{ app_id: 'com.example.legacy', name: 'Legacy App', channel_id: 1, channel_name: 'production' }],
       }),
-    })
+    ))
     checkPermissionsBatchMock.mockImplementationOnce(() => {
       quickError(
         503,
@@ -255,9 +256,9 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
   it('alerts with preserved cause on non-transient database errors without retrying', async () => {
     const sqlError = Object.assign(new Error('permission denied for table devices'), { code: '42501' })
     getPgClientMock.mockResolvedValueOnce({ id: 'pg-1' })
-    getPgExecutorMock.mockReturnValueOnce({
-      execute: vi.fn().mockRejectedValueOnce(sqlError),
-    })
+    getPgExecutorMock.mockReturnValueOnce(mockPgExecutor(
+      vi.fn().mockRejectedValueOnce(sqlError),
+    ))
 
     const response = await postLegacyChannelSelf()
 
@@ -286,16 +287,16 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
       .mockResolvedValueOnce(pg2)
 
     getPgExecutorMock
-      .mockReturnValueOnce({
-        execute: vi.fn().mockResolvedValueOnce({
+      .mockReturnValueOnce(mockPgExecutor(
+        vi.fn().mockResolvedValueOnce({
           rows: [{ app_id: 'com.example.legacy', name: 'Legacy App', channel_id: 1, channel_name: 'production' }],
         }),
-      })
-      .mockReturnValueOnce({
-        execute: vi.fn().mockResolvedValueOnce({
+      ))
+      .mockReturnValueOnce(mockPgExecutor(
+        vi.fn().mockResolvedValueOnce({
           rows: [{ app_id: 'com.example.legacy', plugin_version: '5.9.5' }],
         }),
-      })
+      ))
 
     const response = await postLegacyChannelSelf()
 
@@ -316,9 +317,9 @@ describe('POST /private/legacy_channel_self error handling and retries', () => {
 
   it('short-circuits when an org has no self-set channels', async () => {
     getPgClientMock.mockResolvedValueOnce({ id: 'pg-1' })
-    getPgExecutorMock.mockReturnValueOnce({
-      execute: vi.fn().mockResolvedValueOnce({ rows: [] }),
-    })
+    getPgExecutorMock.mockReturnValueOnce(mockPgExecutor(
+      vi.fn().mockResolvedValueOnce({ rows: [] }),
+    ))
 
     const response = await postLegacyChannelSelf()
 

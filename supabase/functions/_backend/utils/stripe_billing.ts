@@ -1,11 +1,15 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PriceTier } from './country_price_tier.ts'
+import type { PgClient, PgQueryClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
+import {
+  findPlanByProductId as findPlanByProductIdQuery,
+  getBillingAccountForCustomer as getBillingAccountForCustomerQuery,
+} from './billing_queries.generated.ts'
 import { isPriceTier } from './country_price_tier.ts'
 import { isUsBillingCountry } from './us_billing_countries.ts'
 import { cloudlogErr } from './logging.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { getRequestCountry } from './request_country.ts'
 import { getEnv } from './utils.ts'
 
@@ -114,11 +118,8 @@ function requireUsPlanField(value: string | null | undefined, field: string): st
 export async function getBillingAccountForCustomer(c: Context, customerId: string): Promise<BillingAccount> {
   try {
     const billingAccount = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<ReyloRows['getBillingAccountForCustomer']>(
-        'SELECT billing_account FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-        [customerId],
-      )
-      return singleRowOrNull(result.rows)?.billing_account
+      const row = await getBillingAccountForCustomerQuery.run(client, { customerId })
+      return row?.billing_account
     })
     return normalizeBillingAccount(billingAccount)
   }
@@ -217,11 +218,28 @@ export function planProductIdOrFilter(productId: string): string {
 
 type PlanRow = Database['public']['Tables']['plans']['Row']
 
+function toPlanRow(row: findPlanByProductIdQuery.Row): PlanRow {
+  return {
+    ...row,
+    price_m: Number(row.price_m),
+    price_y: Number(row.price_y),
+    storage: Number(row.storage),
+    bandwidth: Number(row.bandwidth),
+    mau: Number(row.mau),
+    build_time_unit: Number(row.build_time_unit),
+    observe_events: Number(row.observe_events),
+    terminal_time_unit: Number(row.terminal_time_unit),
+    alt_price_m_ids: row.alt_price_m_ids.filter((id): id is string => id !== null),
+    alt_price_y_ids: row.alt_price_y_ids.filter((id): id is string => id !== null),
+  } as unknown as PlanRow
+}
+
 /** The plan whose EE or US product is `productId` (`.or(planProductIdOrFilter(id)).maybeSingle()`), as PostgREST JSON. */
-export async function queryPlanByProductId(client: Parameters<typeof queryJson>[0], productId: string): Promise<PlanRow | null> {
+export async function queryPlanByProductId(client: PgClient | PgQueryClient, productId: string): Promise<PlanRow | null> {
   planProductIdOrFilter(productId)
-  const rows = await queryJson<PlanRow>(client, 'SELECT * FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 2', [productId])
-  return singleRowOrNull(rows)
+  const rows = await findPlanByProductIdQuery.run(client, { productId })
+  const row = singleRowOrNull(rows)
+  return row ? toPlanRow(row) : null
 }
 
 export async function findPlanByProductId(c: Context, productId: string): Promise<{ data: PlanRow | null, error: unknown }> {

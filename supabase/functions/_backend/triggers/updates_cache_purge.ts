@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 // Purges the plugin edge cache (/updates, /stats, /channel_self) in every
 // Cloudflare data center (zone purge-by-tag, one Cloudflare call per zone per
 // batch of up to 100 tags). Each queued row names an app and a scope: 'app'
@@ -33,6 +32,11 @@ import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { PREWARM_AFTER_PURGE_DELAY_MS, pluginStatePrewarmTargets, schedulePluginStatePrewarm } from '../utils/pluginStatePrewarm.ts'
 import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
+import {
+  ackUpdatesCachePurge,
+  claimUpdatesCachePurge,
+  notifyUpdatesEdgeCachePurge,
+} from './queries.generated.ts'
 
 export { getPurgeToken, isPluginZone, parseCsv, resetPurgeZoneCache, resolvePurgeZoneIds } from '../utils/cloudflare_purge_zones.ts'
 
@@ -225,11 +229,6 @@ export async function drainUpdatesCachePurge(
   return { purgedApps, purgedAppIds }
 }
 
-const PURGE_RPC_SQL = {
-  claim_updates_cache_purge: 'SELECT public.claim_updates_cache_purge(p_limit => $1::integer) AS result',
-  ack_updates_cache_purge: 'SELECT public.ack_updates_cache_purge(p_lease_token => $1::uuid, p_success => $2::boolean, p_retry_after_seconds => $3::integer) AS result',
-} as const
-
 /** Records a pending app-scope purge and wakes the shared drain (service_role SQL). */
 export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' | 'plugin_state_snippet' | 'files' = 'app') {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
@@ -237,10 +236,10 @@ export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, sc
     pg = await getPgClient(c)
     const client = pg
     // Writes a pending purge: a cached bare SELECT would silently drop it.
-    await withPgTransaction(client, tx => tx.query<ReyloRows['enqueueUpdatesEdgeCachePurge']>(
-      'SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)',
-      [[appId], scope],
-    ))
+    await withPgTransaction(client, tx => notifyUpdatesEdgeCachePurge.run(tx, {
+      appIds: [appId],
+      scope,
+    }))
     return true
   }
   catch (error) {
@@ -260,17 +259,21 @@ export async function nudgeUpdatesCachePurgeDrain(c: Context) {
     pg = await getPgClient(c)
     const client = pg
     return await drainUpdatesCachePurge(c, async (fn, args) => {
-      const values = fn === 'claim_updates_cache_purge'
-        ? [args.p_limit]
-        : [args.p_lease_token, args.p_success, args.p_retry_after_seconds]
       try {
         // Claims and acks write (leases, throttle, requeues). A bare SELECT of
         // a custom function can be answered from Hyperdrive's query cache
         // without running it: many drains then replayed one cached claim and
         // purged the same apps, and failed acks never reached the database.
         // A transaction always reaches the database.
-        const result = await withPgTransaction(client, tx => tx.query<{ result: unknown }>(PURGE_RPC_SQL[fn], values))
-        return { data: result.rows[0]?.result ?? null, error: null }
+        const row = await withPgTransaction(client, tx =>
+          fn === 'claim_updates_cache_purge'
+            ? claimUpdatesCachePurge.run(tx, { limit: Number(args.p_limit) })
+            : ackUpdatesCachePurge.run(tx, {
+                leaseToken: String(args.p_lease_token),
+                success: Boolean(args.p_success),
+                retryAfterSeconds: Number(args.p_retry_after_seconds),
+              }))
+        return { data: row.result ?? null, error: null }
       }
       catch (error) {
         return { data: null, error }

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Dayjs } from 'dayjs'
 import type { Context } from 'hono'
 import type { UpdateDeliveryTimingEventCF } from '../utils/cloudflare.ts'
@@ -14,6 +13,11 @@ import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { getRollingStatsPeriod } from '../utils/statsPeriod.ts'
+import {
+  getUpdateDeliveryStatsByApp,
+  getUpdateDeliveryStatsByOrg,
+  listOrgAppIds as listOrgAppIdsQuery,
+} from './queries.generated.ts'
 
 dayjs.extend(utc)
 
@@ -66,126 +70,6 @@ const startActions = ['download_0', 'download_zip_start', 'download_manifest_sta
 const timingActions = [...endActions, ...startActions] as const
 const endActionSet = new Set<string>(endActions)
 const startActionSet = new Set<string>(startActions)
-
-const durationExpression = String.raw`CASE
-  WHEN s.metadata ? 'duration_ms'
-    AND s.metadata ->> 'duration_ms' ~ '^[0-9]+(\.[0-9]+)?$'
-    AND char_length(s.metadata ->> 'duration_ms') <= 15
-    THEN (s.metadata ->> 'duration_ms')::double precision
-  WHEN s.metadata ? 'duration'
-    AND s.metadata ->> 'duration' ~ '^[0-9]+(\.[0-9]+)?$'
-    AND char_length(s.metadata ->> 'duration') <= 15
-    THEN (s.metadata ->> 'duration')::double precision
-  ELSE NULL
-END`
-
-function buildScopedDeliveriesCte(scope: UpdateDeliveryScope) {
-  const appFilter = scope === 'app'
-    ? 'AND s.app_id = $1'
-    : 'AND s.app_id IN (SELECT apps.app_id FROM public.apps WHERE apps.owner_org = $1)'
-
-  return `WITH scoped AS (
-  SELECT
-    s.app_id,
-    s.device_id,
-    COALESCE(NULLIF(s.version_name, ''), 'unknown') AS version_name,
-    s.action,
-    s.created_at,
-    ${durationExpression} AS meta_duration_ms
-  FROM public.stats s
-  WHERE s.created_at >= ($2::timestamptz - INTERVAL '2 hours')
-    AND s.created_at < $3::timestamptz
-    AND s.action = ANY($4::public.stats_action[])
-    ${appFilter}
-),
-ends AS (
-  SELECT *
-  FROM scoped
-  WHERE action = ANY($5::public.stats_action[])
-    AND created_at >= $2::timestamptz
-),
-starts AS (
-  SELECT *
-  FROM scoped
-  WHERE action = ANY($6::public.stats_action[])
-),
-deliveries AS (
-  SELECT
-    to_char(date_trunc('day', e.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-    e.app_id,
-    e.device_id,
-    COALESCE(
-      e.meta_duration_ms,
-      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-    ) AS duration_ms
-  FROM ends e
-  LEFT JOIN LATERAL (
-    SELECT s.created_at
-    FROM starts s
-    WHERE s.app_id = e.app_id
-      AND s.device_id = e.device_id
-      AND s.version_name = e.version_name
-      AND s.created_at <= e.created_at
-      AND s.created_at > e.created_at - INTERVAL '2 hours'
-    ORDER BY s.created_at DESC
-    LIMIT 1
-  ) AS start_event ON TRUE
-  WHERE COALESCE(
-    e.meta_duration_ms,
-    EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-  ) IS NOT NULL
-    AND COALESCE(
-      e.meta_duration_ms,
-      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-    ) >= 0
-    AND COALESCE(
-      e.meta_duration_ms,
-      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000
-    ) <= 7200000
-)`
-}
-
-export function buildStatsQuery(scope: UpdateDeliveryScope) {
-  // One deliveries CTE shared by daily + overview so org/app avoid a second full scan.
-  return `${buildScopedDeliveriesCte(scope)},
-daily AS (
-  SELECT
-    day,
-    count(*)::integer AS samples,
-    percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,
-    percentile_cont(0.75) WITHIN GROUP (ORDER BY duration_ms) AS p75_ms,
-    percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,
-    percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99_ms
-  FROM deliveries
-  GROUP BY day
-),
-overview AS (
-  SELECT
-    count(*)::integer AS samples,
-    count(DISTINCT (app_id, device_id))::integer AS devices,
-    percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,
-    percentile_cont(0.75) WITHIN GROUP (ORDER BY duration_ms) AS p75_ms,
-    percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,
-    percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99_ms
-  FROM deliveries
-)
-SELECT
-  COALESCE(
-    (SELECT json_agg(row_to_json(d) ORDER BY d.day) FROM daily d),
-    '[]'::json
-  ) AS daily,
-  COALESCE(
-    (SELECT row_to_json(o) FROM overview o),
-    json_build_object(
-      'samples', 0,
-      'devices', 0,
-      'p50_ms', null,
-      'p75_ms', null,
-      'p95_ms', null,
-      'p99_ms', null
-    )
-  ) AS overview`
-}
 
 function normalizePeriodDays(days: number | undefined = 7): UpdateDeliveryPeriodDays | null {
   if (!Number.isInteger(days) || days < 1 || days > maxPeriodDays)
@@ -442,7 +326,7 @@ async function listOrgAppIds(c: Context<MiddlewareKeyVariables>, orgId: string):
   let rows: { app_id: string | null }[]
   const pg = await getPgClient(c)
   try {
-    rows = (await pg.query<ReyloRows['listOrgAppIds']>('SELECT app_id FROM public.apps WHERE owner_org = $1', [orgId])).rows
+    rows = await listOrgAppIdsQuery.run(pg, { orgId })
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'list_org_app_ids_error', error })
@@ -472,21 +356,22 @@ async function readUpdateDeliveryStatsSB(
   const db = await getPgClient(c, true)
 
   try {
-    const query = buildStatsQuery(scope)
-    const params = [scopeId, start.toISOString(), endExclusive.toISOString(), [...timingActions], [...endActions], [...startActions]]
-
-    const result = await db.query<{
-      daily: UpdateDeliveryDailyRow[] | string
-      overview: UpdateDeliveryOverviewRow | string
-    }>(query, params)
-
-    const row = result.rows[0]
+    const commonParams = {
+      startAt: start.toISOString(),
+      endExclusive: endExclusive.toISOString(),
+      timingActions: [...timingActions],
+      endActions: [...endActions],
+      startActions: [...startActions],
+    }
+    const row = scope === 'app'
+      ? await getUpdateDeliveryStatsByApp.run(db, { ...commonParams, appId: scopeId ?? '' })
+      : await getUpdateDeliveryStatsByOrg.run(db, { ...commonParams, orgId: scopeId ?? '' })
     const dailyRows = typeof row?.daily === 'string'
       ? JSON.parse(row.daily) as UpdateDeliveryDailyRow[]
-      : (row?.daily ?? [])
+      : ((row?.daily as unknown as UpdateDeliveryDailyRow[]) ?? [])
     const overviewRow = typeof row?.overview === 'string'
       ? JSON.parse(row.overview) as UpdateDeliveryOverviewRow
-      : row?.overview
+      : (row?.overview as unknown as UpdateDeliveryOverviewRow | undefined)
 
     return buildUpdateDeliveryResponse({
       labels,

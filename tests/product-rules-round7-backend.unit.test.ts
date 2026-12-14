@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkWebhookPermissionV2: vi.fn(async () => undefined),
@@ -19,7 +20,7 @@ vi.mock('../supabase/functions/_backend/public/webhooks/index.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: mocks.pgQuery })),
+  getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
   closeClient: mocks.closeClient,
   checkoutPgClient: mocks.checkoutPgClient,
   releasePgClient: mocks.releasePgClient,
@@ -57,6 +58,8 @@ const { updateMemberRole } = await import('../supabase/functions/_backend/public
 const ORG_UUID = '00000000-0000-4000-8000-000000000101'
 const USER_UUID = '00000000-0000-4000-8000-000000000202'
 const TARGET_UUID = '00000000-0000-4000-8000-000000000303'
+const WH_UUID = '00000000-0000-4000-8000-000000000404'
+const WH_MISSING_UUID = '00000000-0000-4000-8000-000000000405'
 
 function makeContext(authOverrides: Record<string, unknown> = {}) {
   return {
@@ -83,7 +86,7 @@ describe('product rules round 7 backend guards', () => {
     const auth = { userId: USER_UUID, authType: 'jwt', apikey: null, jwt: 'token' } as any
 
     it('rejects empty or whitespace-only orgId and webhookId', async () => {
-      await expect(deleteWebhook(makeContext() as any, { orgId: '   ', webhookId: 'wh-1' }, auth))
+      await expect(deleteWebhook(makeContext() as any, { orgId: '   ', webhookId: WH_UUID }, auth))
         .rejects.toMatchObject({ status: 400, cause: { error: 'invalid_body' } })
       await expect(deleteWebhook(makeContext() as any, { orgId: ORG_UUID, webhookId: '   ' }, auth))
         .rejects.toMatchObject({ status: 400, cause: { error: 'invalid_body' } })
@@ -91,31 +94,31 @@ describe('product rules round 7 backend guards', () => {
     })
 
     it('trims identifiers, checks RBAC first, and performs atomic scoped DELETE RETURNING id', async () => {
-      mocks.pgQuery.mockResolvedValueOnce({ rows: [{ id: 'wh-1' }] })
+      mocks.pgQuery.mockResolvedValueOnce({ rows: [{ id: WH_UUID }] })
       const res = await deleteWebhook(makeContext() as any, {
         orgId: `  ${ORG_UUID}  `,
-        webhookId: '  wh-1  ',
+        webhookId: `  ${WH_UUID}  `,
       }, auth)
 
       expect(res.status).toBe(200)
       expect(mocks.checkWebhookPermissionV2).toHaveBeenCalledWith(expect.anything(), ORG_UUID, auth)
       expect(mocks.pgQuery).toHaveBeenCalledTimes(1)
       expect(mocks.pgQuery).toHaveBeenCalledWith(
-        'DELETE FROM public.webhooks WHERE id = $1 AND org_id = $2 RETURNING id',
-        ['wh-1', ORG_UUID],
+        expect.stringMatching(/DELETE FROM public\.webhooks\s+WHERE id = \$1 AND org_id = \$2\s+RETURNING id/),
+        [WH_UUID, ORG_UUID],
       )
-      await expect(res.json()).resolves.toEqual({ status: 'Webhook deleted', webhookId: 'wh-1' })
+      await expect(res.json()).resolves.toEqual({ status: 'Webhook deleted', webhookId: WH_UUID })
     })
 
     it('returns 400 webhook_not_found when atomic delete matches no row', async () => {
       mocks.pgQuery.mockResolvedValueOnce({ rows: [] })
-      await expect(deleteWebhook(makeContext() as any, { orgId: ORG_UUID, webhookId: 'wh-missing' }, auth))
+      await expect(deleteWebhook(makeContext() as any, { orgId: ORG_UUID, webhookId: WH_MISSING_UUID }, auth))
         .rejects.toMatchObject({ status: 400, cause: { error: 'webhook_not_found' } })
     })
 
     it('propagates transient Postgres errors as 500 instead of masking as webhook_not_found', async () => {
       mocks.pgQuery.mockRejectedValueOnce(new Error('connection terminated unexpectedly'))
-      await expect(deleteWebhook(makeContext() as any, { orgId: ORG_UUID, webhookId: 'wh-1' }, auth))
+      await expect(deleteWebhook(makeContext() as any, { orgId: ORG_UUID, webhookId: WH_UUID }, auth))
         .rejects.toMatchObject({ status: 500, cause: { error: 'cannot_delete_webhook' } })
     })
   })
@@ -133,13 +136,12 @@ describe('product rules round 7 backend guards', () => {
       await expect(getWebhooks(makeContext() as any, { orgId: ORG_UUID, page: 1.5 }, auth))
         .rejects.toMatchObject({ status: 400, cause: { error: 'invalid_body' } })
 
-      mocks.queryJson.mockResolvedValueOnce([])
+      mocks.pgQuery.mockResolvedValueOnce({ rows: [] })
       const res = await getWebhooks(makeContext() as any, { orgId: `  ${ORG_UUID}  `, page: '2' }, auth)
       expect(res.status).toBe(200)
       expect(mocks.checkWebhookPermissionV2).toHaveBeenCalledWith(expect.anything(), ORG_UUID, auth)
-      expect(mocks.queryJson).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.stringContaining('FROM public.webhooks WHERE org_id = $1'),
+      expect(mocks.pgQuery).toHaveBeenCalledWith(
+        expect.stringMatching(/FROM public\.webhooks\s+WHERE org_id = \$1/),
         [ORG_UUID, expect.any(Number), expect.any(Number)],
       )
     })
@@ -187,9 +189,9 @@ describe('product rules round 7 backend guards', () => {
 
   describe('organization members PUT', () => {
     it('propagates transient Postgres errors on user lookup as 500 instead of 404 user_not_found', async () => {
-      mocks.getPgExecutor.mockReturnValue({
-        execute: vi.fn().mockRejectedValue(new Error('pg unavailable')),
-      })
+      mocks.getPgExecutor.mockReturnValue(mockPgExecutor(
+        vi.fn().mockRejectedValue(new Error('pg unavailable')),
+      ))
 
       await expect(updateMemberRole(makeContext() as any, {
         orgId: ORG_UUID,
@@ -199,9 +201,9 @@ describe('product rules round 7 backend guards', () => {
     })
 
     it('propagates transient Postgres errors on org lookup as 500 instead of 404 organization_not_found', async () => {
-      mocks.getPgExecutor.mockReturnValue({
-        execute: vi.fn().mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] }).mockRejectedValueOnce(new Error('org query timeout')),
-      })
+      mocks.getPgExecutor.mockReturnValue(mockPgExecutor(
+        vi.fn().mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] }).mockRejectedValueOnce(new Error('org query timeout')),
+      ))
 
       await expect(updateMemberRole(makeContext() as any, {
         orgId: ORG_UUID,
@@ -211,9 +213,9 @@ describe('product rules round 7 backend guards', () => {
     })
 
     it('still returns 404 organization_not_found when org query succeeds with zero rows', async () => {
-      mocks.getPgExecutor.mockReturnValue({
-        execute: vi.fn().mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] }).mockResolvedValueOnce({ rows: [] }),
-      })
+      mocks.getPgExecutor.mockReturnValue(mockPgExecutor(
+        vi.fn().mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] }).mockResolvedValueOnce({ rows: [] }),
+      ))
 
       await expect(updateMemberRole(makeContext() as any, {
         orgId: ORG_UUID,

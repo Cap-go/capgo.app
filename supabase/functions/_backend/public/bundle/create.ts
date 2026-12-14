@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -7,6 +6,7 @@ import { checkPermission } from '../../utils/rbac.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { isValidAppId, isValidSemver } from '../../utils/utils.ts'
+import { findActiveBundleIdsByName } from '../app_queries.generated.ts'
 import { checkEncryptedBundleEnforcement, getAppOrganization } from './encryption_policy.ts'
 import { writeAppVersionRow } from './upsert.ts'
 
@@ -139,8 +139,8 @@ async function checkVersionExists(c: Context, appId: string, apikey: Database['p
   let existingVersion = false
   try {
     existingVersion = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (client) => {
-      const result = await client.query<ReyloRows['checkVersionExists']>('SELECT id FROM public.app_versions WHERE app_id = $1 AND name = $2 AND deleted = false', [appId, version])
-      return result.rows.length === 1
+      const row = await findActiveBundleIdsByName.run(client, { appId, version })
+      return row !== null
     })
   }
   catch (error) {

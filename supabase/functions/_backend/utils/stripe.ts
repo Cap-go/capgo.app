@@ -1,5 +1,12 @@
-import type { ReyloRows } from '../reylo.generated.ts'
+import type { PgQueryClient } from './pg.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
+import {
+  getPlanPriceIdsByProduct,
+  getStripeInfoForSync,
+  listDefaultCreditStepsByType,
+  lookupActiveSubscriptionId as lookupActiveSubscriptionIdQuery,
+  updateStripeInfoCustomerCountry,
+} from './billing_queries.generated.ts'
 import type { Context } from 'hono'
 import type { BillingAccount } from './stripe_billing.ts'
 import type { Database } from './supabase.types.ts'
@@ -10,7 +17,7 @@ import { getCreditQuote } from './credit_currency.ts'
 import { FULL_PRICE_TIER, priceTierForCountries } from './country_price_tier.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { getCustomerBilling, getPriceTier, isRegionalCurrency } from './regional_price.ts'
 import { normalizeCountryCode } from './request_country.ts'
 import {
@@ -25,7 +32,6 @@ import {
   isStripeConfiguredForAccount,
   planProductIdOrFilter,
   resolveCheckoutPlanProductId,
-  singleRowOrNull,
   TRIAL_PLAN_SCHEDULE_METADATA_KEY,
 } from './stripe_billing.ts'
 import { isAllowedConsoleWebOrigin } from './console_web_origins.ts'
@@ -691,13 +697,9 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
       }
     }
 
-    let currentStripeInfo: { status: string | null, past_due_at: string | null, subscription_id: string | null, subscription_anchor_end: string | null } | null
+    let currentStripeInfo: getStripeInfoForSync.Row | null
     try {
-      currentStripeInfo = await withRlsContext(c, servicePrincipal, async client => singleRowOrNull(await queryJson<{ status: string | null, past_due_at: string | null, subscription_id: string | null, subscription_anchor_end: string | null }>(
-        client,
-        'SELECT status, past_due_at, subscription_id, subscription_anchor_end FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-        [customerId],
-      )))
+      currentStripeInfo = await withRlsContext(c, servicePrincipal, client => getStripeInfoForSync.run(client, { customerId }))
     }
     catch (currentStripeInfoError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'syncSubscriptionData current stripe_info', error: currentStripeInfoError })
@@ -781,7 +783,7 @@ export const STRIPE_INFO_SYNC_COLUMNS = new Set([
 ])
 
 // Column names come from the fixed set above; values are always bound.
-async function updateStripeInfoByCustomer(client: Parameters<typeof queryJson>[0], customerId: string, updateData: Record<string, unknown>) {
+async function updateStripeInfoByCustomer(client: PgQueryClient, customerId: string, updateData: Record<string, unknown>) {
   const columns = Object.keys(updateData).filter(column => STRIPE_INFO_SYNC_COLUMNS.has(column))
   if (!columns.length)
     return
@@ -794,15 +796,9 @@ export type PortalFlow = 'cancel_subscription'
 // known is false on a stripe_info read error: the subscription may exist, so callers must not
 // treat null as "no subscription" for destructive work (e.g. spare-card detach).
 export async function lookupActiveSubscriptionId(c: Context, customerId: string) {
-  let data: { subscription_id: string | null, status: string | null } | null
+  let data: lookupActiveSubscriptionIdQuery.Row | null
   try {
-    data = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<ReyloRows['lookupActiveSubscriptionId']>(
-        'SELECT subscription_id, status FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-        [customerId],
-      )
-      return singleRowOrNull(result.rows)
-    })
+    data = await withRlsContext(c, servicePrincipal, client => lookupActiveSubscriptionIdQuery.run(client, { customerId }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getActiveSubscriptionId', error })
@@ -937,8 +933,8 @@ export async function syncStripeCustomerCountry(c: Context, customerId: string |
   let updatedRows: number | null = null
   try {
     updatedRows = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query('UPDATE public.stripe_info SET customer_country = $2 WHERE customer_id = $1', [customerId, customerCountry])
-      return result.rowCount ?? 0
+      const row = await updateStripeInfoCustomerCountry.run(client, { customerId, customerCountry })
+      return row ? 1 : 0
     })
   }
   catch (error) {
@@ -1140,11 +1136,7 @@ export async function getLatestOpenSubscriptionInvoice(c: Context, customerId: s
 async function getStoredPlanPriceId(c: Context, planId: string, recurrence: string, billingAccount: BillingAccount, tier: PriceTier): Promise<string | null> {
   try {
     planProductIdOrFilter(planId)
-    const plans = await withRlsContext(c, servicePrincipal, client => queryJson<Pick<Database['public']['Tables']['plans']['Row'], 'price_m_id' | 'price_y_id' | 'price_m_id_us' | 'price_y_id_us' | 'stripe_id' | 'stripe_id_us' | 'regional_price_ids'>>(
-      client,
-      'SELECT price_m_id, price_y_id, price_m_id_us, price_y_id_us, stripe_id, stripe_id_us, regional_price_ids FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 2',
-      [planId],
-    ))
+    const plans = await withRlsContext(c, servicePrincipal, client => getPlanPriceIdsByProduct.run(client, { productId: planId }))
     // `.single()`: anything but exactly one plan is an error.
     const data = plans.length === 1 ? plans[0] : null
     if (!data) {
@@ -1346,11 +1338,12 @@ async function getExtraMauPriceId(c: Context, includedMau: number, interval: 'mo
   let steps: { step_min: number, step_max: number, price_per_unit: number }[] | null = null
   let error: unknown = null
   try {
-    steps = await withRlsContext(c, servicePrincipal, client => queryJson<{ step_min: number, step_max: number, price_per_unit: number }>(
-      client,
-      'SELECT step_min, step_max, price_per_unit FROM public.capgo_credits_steps WHERE type = $1 AND org_id IS NULL',
-      ['mau'],
-    ))
+    const rawSteps = await withRlsContext(c, servicePrincipal, client => listDefaultCreditStepsByType.run(client, { stepType: 'mau' }))
+    steps = rawSteps.map(step => ({
+      step_min: Number(step.step_min),
+      step_max: Number(step.step_max),
+      price_per_unit: Number(step.price_per_unit),
+    }))
   }
   catch (stepsError) {
     error = stepsError

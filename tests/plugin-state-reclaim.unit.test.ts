@@ -1,12 +1,29 @@
-import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import type { PluginStateAppDoc, PluginStateChannelRow } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import { pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { createPluginStateSyncStore, drainPluginStateSync } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+
+type SQL = Statement
+
+function compileSql(statement: Statement): Statement {
+  return statement
+}
+
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => part.replace(/^"|"$/g, ''))
+  }
+  return []
+}
 
 const provider = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -17,21 +34,37 @@ const provider = vi.hoisted(() => ({
   channelListIds: vi.fn(),
 }))
 
-// The SQL and KV services are external boundaries. The real drain, app
-// dispatch, per-invocation key deduplication and ACK construction all run.
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({}),
-  getPgExecutor: () => ({ execute: async (query: SQL) => {
-    const statement = compileSql(query)
+function createMockPg() {
+  return mockPgClient(async (sql: string, values?: readonly unknown[]) => {
+    const statement: Statement = { sql, params: values ? [...values] : [] }
     if (statement.sql.includes('FROM public.read_replica_commit_marker'))
       return { rows: [{ ready: true }] }
     if (statement.sql.includes('prepare_plugin_state_inventory'))
       return { rows: [{ page: null }] }
-    const result = await provider.execute(query)
+    const result = await provider.execute(statement)
     if (statement.sql.includes('claim_plugin_state_sync('))
       result.rows.forEach((row: { result: { apps?: { required_commit_at: string }[] } }) => row.result.apps?.forEach(app => { app.required_commit_at = '2026-11-18 12:00:00+00' }))
+    if (statement.sql.includes('claim_plugin_state_gc') && (!result?.rows || result.rows.length === 0))
+      return { rows: [{ result: null }] }
+    if (
+      (!result?.rows || result.rows.length === 0)
+      && (statement.sql.includes('ack_plugin_state_sync_progress')
+        || statement.sql.includes('ack_serving_policy_sync')
+        || statement.sql.includes('defer_serving_policy_sync')
+        || statement.sql.includes('ack_plugin_state_gc')
+        || statement.sql.includes('enqueue_plugin_state_full_sync')
+        || statement.sql.includes('commit_plugin_state_inventory'))
+    )
+      return { rows: [{ ok: null }] }
     return result
-  } }),
+  })
+}
+
+// The SQL and KV services are external boundaries. The real drain, app
+// dispatch, per-invocation key deduplication and ACK construction all run.
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async () => createMockPg(),
+  getPgExecutor: () => createMockPg(),
   closeClient: provider.close,
   withPgTransaction: async <T>(client: unknown, run: (client: unknown) => Promise<T>) => run(client),
 }))
@@ -59,10 +92,11 @@ interface Statement {
 }
 
 function argument(statement: Statement, name: string) {
-  const match = new RegExp(`${name}\\s*=>\\s*\\$(\\d+)`).exec(statement.sql)
+  const match = new RegExp(`${name}\\s*=>\\s*\\$(\\d+)(::text\\[\\])?`).exec(statement.sql)
   if (!match)
     throw new Error(`SQL argument ${name} was not sent to the provider`)
-  return statement.params[Number(match[1]) - 1]
+  const raw = statement.params[Number(match[1]) - 1]
+  return match[2] ? parsePgTextArray(raw) : raw
 }
 
 describe('plugin state same-app reclaim', () => {

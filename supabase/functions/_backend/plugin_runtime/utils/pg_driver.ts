@@ -199,7 +199,18 @@ export function isQueryFailure(error: object) {
   return queryFailures.has(error)
 }
 
+const DRIZZLE_CONNECTION = Symbol.for('@drizzle/postgres:Connection')
+const DRIZZLE_POOL = Symbol.for('@drizzle/postgres:Pool')
+
+export interface PgQueryOptions {
+  mode?: 'object' | 'array' | 'buffer'
+  debug?: boolean
+  signal?: AbortSignal
+}
+
 export class Client extends EventEmitter {
+  readonly [DRIZZLE_CONNECTION] = true
+  readonly isPooled: boolean = false
   protected connection?: Connection
   private readonly config: ClientConfig
   private pending = 0
@@ -240,7 +251,7 @@ export class Client extends EventEmitter {
     return this.connection?.txStatus ?? null
   }
 
-  async query<R = any>(text: string, values: readonly unknown[] = []): Promise<QueryResult<R>> {
+  async query<R = any>(text: string, values: readonly unknown[] = [], options?: PgQueryOptions): Promise<QueryResult<R>> {
     const connection = this.connection
     if (!connection || this.ended) {
       const error = new Error('PostgreSQL connection is not active')
@@ -249,7 +260,7 @@ export class Client extends EventEmitter {
     }
     this.pending++
     try {
-      if (!values.length && (text.startsWith('BEGIN ') || text.startsWith(consoleSetupPrefix)) && text.includes(';')) {
+      if (!options && !values.length && (text.startsWith('BEGIN ') || text.startsWith(consoleSetupPrefix)) && text.includes(';')) {
         const results = await Promise.allSettled(setupStatements(text).map(sql => connection.query(sql, [], { mode: 'object' })))
         for (const result of results) {
           if (result.status === 'rejected')
@@ -257,7 +268,14 @@ export class Client extends EventEmitter {
         }
         return (results.at(-1) as PromiseFulfilledResult<QueryResult<R>>).value
       }
-      return await connection.query(text, values, { mode: 'object' }) as QueryResult<R>
+      const queryOptions = options
+        ? {
+            mode: options.mode ?? 'object',
+            ...(options.debug ? { debug: true } : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+          }
+        : { mode: 'object' as const }
+      return await connection.query(text, values, queryOptions as never) as QueryResult<R>
     }
     catch (error) {
       recordQueryFailure(error)
@@ -278,6 +296,8 @@ export class Client extends EventEmitter {
 }
 
 export class PoolClient extends Client {
+  override readonly isPooled = true
+
   release(error?: Error | boolean) {
     if (!this.connection)
       return
@@ -294,6 +314,7 @@ interface PoolOptions extends ClientConfig {
 }
 
 export class Pool extends EventEmitter {
+  readonly [DRIZZLE_POOL] = true
   private readonly pool: ReturnType<typeof createPool>
   private readonly expiry = new WeakMap<Connection, number>()
   private readonly lifetime: number
@@ -331,10 +352,10 @@ export class Pool extends EventEmitter {
     return client
   }
 
-  async query<R = any>(text: string, values?: readonly unknown[]) {
+  async query<R = any>(text: string, values?: readonly unknown[], options?: PgQueryOptions) {
     const client = await this.connect()
     try {
-      return await client.query<R>(text, values)
+      return await client.query<R>(text, values, options)
     }
     finally {
       client.release()

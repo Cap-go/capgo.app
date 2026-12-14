@@ -1,7 +1,6 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { isBentoConfigured, syncBentoSubscriberTags } from './bento.ts'
+import { getUserEmailById } from './billing_queries.generated.ts'
 import { cloudlog } from './logging.ts'
 import { getOrgAdminMemberEmailsForTags } from './org_email_notifications.ts'
 import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
@@ -79,14 +78,8 @@ async function lookupUserEmail(
   userId: string,
 ): Promise<string | null> {
   try {
-    const users = await pgSession.execute<ReyloRows['lookupUserEmail.users']>(sql`
-      SELECT users.email
-      FROM public.users
-      WHERE users.id = ${userId}
-      LIMIT 1
-    `).then(result => result.rows)
-
-    return users[0]?.email ?? null
+    const user = await getUserEmailById.run(pgSession, { userId })
+    return user?.email ?? null
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'lookupUserEmail failed', userId, error })

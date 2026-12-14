@@ -1,5 +1,5 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { getOrCreateUserABTests } from '../../utils/ab_tests.ts'
@@ -12,6 +12,7 @@ import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { backgroundTask, canRunInBackground, isValidAppId } from '../../utils/utils.ts'
+import { createAppWithCreatorBinding, getUserEmailById } from '../app_queries.generated.ts'
 import { autoSaveStoreListings } from './store_listing_lookup.ts'
 
 export interface CreateApp {
@@ -81,8 +82,8 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
     pgClient = await getPgClient(c)
     const storedCreator = auth.claims?.email
       ? undefined
-      : await pgClient.query<ReyloRows['post.storedCreator']>('SELECT email FROM public.users WHERE id = $1 LIMIT 1', [auth.userId])
-    const creatorEmail = resolveAppCreatorEmail(auth.claims?.email, storedCreator?.rows[0]?.email)
+      : await getUserEmailById.run(pgClient, { userId: auth.userId })
+    const creatorEmail = resolveAppCreatorEmail(auth.claims?.email, storedCreator?.email)
     if (!creatorEmail)
       throw new Error(`Cannot resolve email for app creator ${auth.userId}`)
 
@@ -103,54 +104,34 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
         source: isAppOnboardingSource(body.onboarding?.source) ? body.onboarding.source : 'manual',
       }),
     }
-    const result = await pgClient.query(
-      // The creator becomes app_admin of the new app when their org role does
-      // not already let them administer every app (e.g. org_member, which can
-      // create apps). Same statement, so the app never exists without it.
-      `WITH new_app AS (
-       INSERT INTO public.apps (
-         owner_org,
-         app_id,
-         icon_url,
-         name,
-         retention,
-         default_upload_channel,
-         need_onboarding,
-         created_from_onboarding,
-         existing_app,
-         ios_store_url,
-         android_store_url,
-         onboarding
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
-       RETURNING *
-       ),
-       creator_binding AS (
-         INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
-         SELECT public.rbac_principal_user(), $13::uuid, r.id, public.rbac_scope_app(), new_app.owner_org, new_app.id, $13::uuid, 'App creator', true
-         FROM new_app
-         JOIN public.roles r ON r.name = public.rbac_role_app_admin() AND r.scope_type = public.rbac_scope_app()
-         WHERE NOT public.rbac_check_permission_direct(public.rbac_perm_app_update_settings(), $13::uuid, new_app.owner_org, new_app.app_id, NULL::bigint, NULL::text)
-         ON CONFLICT DO NOTHING
-       )
-       SELECT * FROM new_app`,
-      [
-        dataInsert.owner_org,
-        dataInsert.app_id,
-        dataInsert.icon_url,
-        dataInsert.name,
-        dataInsert.retention,
-        dataInsert.default_upload_channel,
-        dataInsert.need_onboarding,
-        dataInsert.created_from_onboarding,
-        dataInsert.existing_app,
-        dataInsert.ios_store_url,
-        dataInsert.android_store_url,
-        JSON.stringify(dataInsert.onboarding),
-        auth.userId,
-      ],
-    )
-    data = result.rows[0]
+    // The creator becomes app_admin of the new app when their org role does
+    // not already let them administer every app (e.g. org_member, which can
+    // create apps). Same statement, so the app never exists without it.
+    const createdRow = await createAppWithCreatorBinding.run(pgClient, {
+      creatorUserId: auth.userId,
+      ownerOrg: dataInsert.owner_org,
+      appId: dataInsert.app_id,
+      iconUrl: dataInsert.icon_url,
+      name: dataInsert.name,
+      retention: dataInsert.retention,
+      defaultUploadChannel: dataInsert.default_upload_channel,
+      needOnboarding: dataInsert.need_onboarding,
+      createdFromOnboarding: dataInsert.created_from_onboarding,
+      existingApp: dataInsert.existing_app,
+      iosStoreUrl: dataInsert.ios_store_url,
+      androidStoreUrl: dataInsert.android_store_url,
+      onboarding: dataInsert.onboarding as unknown as JsonInput,
+    })
+    data = createdRow
+      ? {
+          ...createdRow,
+          retention: Number(createdRow.retention),
+          channel_device_count: Number(createdRow.channel_device_count),
+          manifest_bundle_count: Number(createdRow.manifest_bundle_count),
+          build_timeout_seconds: Number(createdRow.build_timeout_seconds),
+          rollout_channel_count: Number(createdRow.rollout_channel_count),
+        } as unknown as Database['public']['Tables']['apps']['Row']
+      : undefined
   }
   catch (error) {
     const pgError = error as { code?: string, constraint?: string, detail?: string, message?: string }

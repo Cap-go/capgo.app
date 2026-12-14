@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -11,11 +10,21 @@ import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../uti
 import { cloudlog } from '../utils/logging.ts'
 import { deleteVersionManifestBatch } from '../utils/manifest_cleanup.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
-import { queryJsonOne } from '../utils/pg_rls.ts'
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { s3 } from '../utils/s3.ts'
 import { createStatsMeta } from '../utils/stats.ts'
 import { backgroundTask } from '../utils/utils.ts'
+import {
+  closeVersionStorageLifetime as closeVersionStorageLifetimeQuery,
+  getAppOwnerOrgByAppId,
+  getAppVersionManifestById,
+  getAppVersionMetaSizeById,
+  notifyUpdatesEdgeCachePurge,
+  unlinkChannelsRolloutVersionForApp,
+  unlinkChannelsVersionForApp,
+  upsertAppVersionsMetaPreservePositive,
+  zeroAppVersionMetaSizeById,
+} from './queries.generated.ts'
 
 function schedulePurgeUpdatesCache(c: Context, appId: string | null | undefined) {
   if (!appId)
@@ -44,8 +53,8 @@ async function resolveOwnerOrg(c: Context, pg: PgClient, record: Database['publi
     return null
 
   try {
-    const { rows } = await pg.query<ReyloRows['resolveOwnerOrg']>('SELECT owner_org FROM public.apps WHERE app_id = $1', [record.app_id])
-    return rows[0]?.owner_org ?? null
+    const row = await getAppOwnerOrgByAppId.run(pg, { appId: record.app_id })
+    return row?.owner_org ?? null
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'error resolveOwnerOrg', error, app_id: record.app_id })
@@ -54,20 +63,13 @@ async function resolveOwnerOrg(c: Context, pg: PgClient, record: Database['publi
 }
 
 function upsertVersionMeta(pg: PgClient, record: Database['public']['Tables']['app_versions']['Row'], ownerOrg: string, size: number) {
-  return pg.query(
-    `INSERT INTO public.app_versions_meta (id, app_id, owner_org, size, checksum)
-    VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT (id) DO UPDATE SET
-      app_id = EXCLUDED.app_id,
-      owner_org = EXCLUDED.owner_org,
-      size = CASE
-        WHEN EXCLUDED.size > 0 THEN EXCLUDED.size
-        WHEN public.app_versions_meta.size > 0 THEN public.app_versions_meta.size
-        ELSE EXCLUDED.size
-      END,
-      checksum = COALESCE(NULLIF(EXCLUDED.checksum, ''), public.app_versions_meta.checksum)`,
-    [record.id, record.app_id, ownerOrg, size, record.checksum ?? ''],
-  )
+  return upsertAppVersionsMetaPreservePositive.run(pg, {
+    id: record.id,
+    appId: record.app_id,
+    ownerOrg,
+    size,
+    checksum: record.checksum ?? '',
+  })
 }
 
 function isBundleObjectDefinitelyMissing(diagnostics: StorageSizeDiagnostics): boolean {
@@ -124,10 +126,11 @@ async function unlinkChannelsFromDeletedVersion(
     return
 
   try {
-    await pg.query(
-      'UPDATE public.channels SET version = NULL, updated_at = $1 WHERE app_id = $2 AND version = $3',
-      [new Date().toISOString(), record.app_id, record.id],
-    )
+    await unlinkChannelsVersionForApp.run(pg, {
+      updatedAt: new Date().toISOString(),
+      appId: record.app_id,
+      versionId: record.id,
+    })
   }
   catch (error) {
     cloudlog({
@@ -141,10 +144,11 @@ async function unlinkChannelsFromDeletedVersion(
   }
 
   try {
-    await pg.query(
-      'UPDATE public.channels SET rollout_version = NULL, updated_at = $1 WHERE app_id = $2 AND rollout_version = $3',
-      [new Date().toISOString(), record.app_id, record.id],
-    )
+    await unlinkChannelsRolloutVersionForApp.run(pg, {
+      updatedAt: new Date().toISOString(),
+      appId: record.app_id,
+      versionId: record.id,
+    })
   }
   catch (rolloutError) {
     cloudlog({
@@ -278,7 +282,7 @@ async function ensureVersionManifest(
   let data: ManifestRow | null
   const pg = await getPgClient(c)
   try {
-    data = await queryJsonOne<ManifestRow>(pg, 'SELECT manifest FROM public.app_versions WHERE id = $1', [record.id])
+    data = await getAppVersionManifestById.run(pg, { versionId: record.id }) as ManifestRow | null
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'error reload app_versions.manifest', error, id: record.id })
@@ -387,33 +391,11 @@ function storageRemovalTime(c: Context): string | null {
  */
 async function closeVersionStorageLifetime(c: Context, pg: PgClient, record: Database['public']['Tables']['app_versions']['Row']) {
   try {
-    await pg.query(
-      `INSERT INTO public.version_meta (timestamp, app_id, version_id, size, lifetime)
-       SELECT
-         GREATEST(added.timestamp, pg_catalog.timezone('UTC', LEAST(COALESCE($3::timestamptz, pg_catalog.now()), pg_catalog.now()))),
-         added.app_id, added.version_id, -added.size, added.lifetime
-       FROM public.version_meta added
-       WHERE added.app_id = $1
-         AND added.version_id = $2
-         AND added.size > 0
-         AND NOT EXISTS (
-           SELECT 1 FROM public.version_meta removed
-           WHERE removed.app_id = added.app_id
-             AND removed.version_id = added.version_id
-             AND removed.lifetime = added.lifetime
-             AND removed.size < 0
-         )
-         -- A restored lifetime started after this job's deletion belongs to a later deletion.
-         AND (added.lifetime = 0 OR $3::timestamptz IS NULL OR added.timestamp <= pg_catalog.timezone('UTC', $3::timestamptz))
-         -- A bundle restored before this job ran is stored again: its new lifetime stays open.
-         AND NOT EXISTS (
-           SELECT 1 FROM public.app_versions live
-           WHERE live.id = added.version_id
-             AND NOT live.deleted
-         )
-       ON CONFLICT DO NOTHING`,
-      [record.app_id, record.id, storageRemovalTime(c)],
-    )
+    await closeVersionStorageLifetimeQuery.run(pg, {
+      appId: record.app_id,
+      versionId: record.id,
+      removedAt: storageRemovalTime(c),
+    })
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'error closing bundle storage lifetime', error, id: record.id })
@@ -443,14 +425,15 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
   // the business write. It writes, so it runs in a transaction: a bare SELECT
   // can be answered from Hyperdrive's query cache without running it.
   if (record.app_id)
-    await withPgTransaction(pg, tx => tx.query<ReyloRows['deleteVersionDatabaseState']>('SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)', [[record.app_id], 'files']))
+    await withPgTransaction(pg, tx => notifyUpdatesEdgeCachePurge.run(tx, { appIds: [record.app_id], scope: 'files' }))
 
   // Release only manifest database references before ACK; delta objects stay in R2.
   await deleteManifest(c, record, pg)
 
   let data: { size: number } | null
   try {
-    data = await queryJsonOne<{ size: number }>(pg, 'SELECT size FROM public.app_versions_meta WHERE id = $1', [record.id])
+    const row = await getAppVersionMetaSizeById.run(pg, { versionId: record.id })
+    data = row ? { size: Number(row.size) } : null
   }
   catch (error) {
     // Storage is billed from version_meta: acknowledging the deletion without its removal event
@@ -476,7 +459,7 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
     }
 
     try {
-      await pg.query('UPDATE public.app_versions_meta SET size = 0 WHERE id = $1', [record.id])
+      await zeroAppVersionMetaSizeById.run(pg, { versionId: record.id })
     }
     catch (errorUpdate) {
       cloudlog({ requestId: c.get('requestId'), message: 'error', error: errorUpdate })

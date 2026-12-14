@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 vi.stubGlobal('EdgeRuntime', {})
 
@@ -101,9 +102,7 @@ describe('request_manifest_upload', () => {
       storageProvider: 'r2-direct',
       sessionKey: null,
     }]
-    mocks.getPgExecutor.mockReturnValue({
-      execute: async () => ({ rows: mocks.versionRows }),
-    })
+    mocks.getPgExecutor.mockReturnValue(mockPgExecutor(async () => ({ rows: mocks.versionRows })))
     mocks.checkPermissionPg.mockResolvedValue(true)
     mocks.getAppPlanStatePg.mockResolvedValue({
       kind: 'ok',

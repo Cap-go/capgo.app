@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import {
   deleteChannelSelfOverride,
   getChannelSelfOverride,
@@ -116,7 +117,7 @@ describe('channelSelfStore negative cache and plugin-version gating', () => {
   })
 
   it('skips CHANNEL_SELF_STORE KV in getEffectiveDeviceChannelNamePostgres for modern plugins (>= x.34.0)', async () => {
-    const fakePgSession = { execute: async () => ({ rows: [{ id: 1, name: 'production' }] }) } as any
+    const fakePgSession = mockPgClient(async () => ({ rows: [{ id: 1, name: 'production' }] })) as any
 
     const app = new Hono()
     app.get('/', async (c) => {

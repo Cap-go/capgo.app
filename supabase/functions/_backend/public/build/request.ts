@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { BuildPlatform } from '../../utils/build_credentials_validation.ts'
 import type { Database, Json } from '../../utils/supabase.types.ts'
@@ -9,11 +8,12 @@ import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
+import { checkOrgBuildTimeActionAllowed, getAppOwnerOrgForBuild, insertBuildRequest } from '../queries.generated.ts'
 import { assertNativeBuildConcurrencyAvailable, getPlansUpgradeUrl } from './concurrency.ts'
 import { loadStoredBuildCredentials } from './credentials.ts'
 import { resolveOrgNativeBuildQueuePriority } from './queue_priority.ts'
@@ -337,11 +337,7 @@ export async function getBuildOwnerOrg(c: Context, principal: RlsPrincipal, appI
   let app: { owner_org: string } | null = null
   let appError: unknown = null
   try {
-    const rows = await withRlsContext(c, principal, async client => (await client.query<ReyloRows['getBuildOwnerOrg']>(
-      'SELECT owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )).rows)
-    app = rows[0] ?? null
+    app = await withRlsContext(c, principal, client => getAppOwnerOrgForBuild.run(client, { appId }))
   }
   catch (error) {
     appError = error
@@ -360,10 +356,11 @@ export async function ensureBuildTimePlanAllowed(c: Context, principal: RlsPrinc
   let buildTimeAllowed: boolean | null = null
   let buildTimePlanError: unknown = null
   try {
-    buildTimeAllowed = await withRlsContext(c, principal, async client => (await client.query<ReyloRows['ensureBuildTimePlanAllowed']>(
-      `SELECT public.is_allowed_action_org_action(orgid => $1, actions => $2::public.action_type[], appid => $3) AS allowed`,
-      [orgId, ['build_time'], appId],
-    )).rows[0]?.allowed ?? null)
+    buildTimeAllowed = await withRlsContext(c, principal, async client => (await checkOrgBuildTimeActionAllowed.run(client, {
+      orgId,
+      actions: ['build_time'],
+      appId,
+    })).allowed ?? null)
   }
   catch (error) {
     buildTimePlanError = error
@@ -638,36 +635,27 @@ async function persistBuildRequest(c: Context, input: {
     queue_priority,
   } = input
 
-  let buildRequestRow: Database['public']['Tables']['build_requests']['Row'] | null = null
+  let buildRequestRow: { id: string, status: string } | null = null
   let insertError: unknown = null
   let pg: PgClient | null = null
   try {
     pg = await getPgClient(c)
-    const rows = await queryJson<Database['public']['Tables']['build_requests']['Row']>(
-      pg,
-      `INSERT INTO public.build_requests (
-        app_id, owner_org, requested_by, platform, build_mode, build_config, ios_dependency_manager,
-        status, builder_job_id, upload_session_key, upload_path, upload_url, upload_expires_at, uses_stored_credentials, queue_priority
-      ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'pending', $8, $9, $10, $11, $12, $13, $14)
-      RETURNING *`,
-      [
-        app_id,
-        org_id,
-        requested_by,
-        platform,
-        build_mode,
-        build_config === null ? null : JSON.stringify(build_config),
-        ios_dependency_manager,
-        builder_job_id,
-        upload_session_key,
-        upload_path,
-        upload_url,
-        upload_expires_at.toISOString(),
-        uses_stored_credentials,
-        queue_priority,
-      ],
-    )
-    buildRequestRow = rows[0] ?? null
+    buildRequestRow = await insertBuildRequest.run(pg, {
+      appId: app_id,
+      ownerOrg: org_id,
+      requestedBy: requested_by,
+      platform,
+      buildMode: build_mode,
+      buildConfig: build_config ?? null,
+      iosDependencyManager: ios_dependency_manager ?? null,
+      builderJobId: builder_job_id,
+      uploadSessionKey: upload_session_key,
+      uploadPath: upload_path,
+      uploadUrl: upload_url,
+      uploadExpiresAt: upload_expires_at.toISOString(),
+      usesStoredCredentials: uses_stored_credentials,
+      queuePriority: queue_priority,
+    })
   }
   catch (error) {
     insertError = error

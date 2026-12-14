@@ -1,12 +1,19 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { ABTestAssignment, AssignmentAudienceUser } from './ab_test_allocation.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { Database } from './supabase.types.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { createABTestAssignments as allocateABTests, isABTestBranch, isProspectiveUser, isRecord, resolveABTestAssignments, validateABTestsConfig } from './ab_test_allocation.ts'
 import rawABTestsConfig from './ab_tests.json' with { type: 'json' }
 import { syncBentoSubscriberTags } from './bento.ts'
+import {
+  getUserAbTestAssignment,
+  lockUserAbTestAssignment,
+  reconcileDoubleIntentAppOnboarding,
+  setAbTestLockTimeout,
+  updateUserAbtests,
+  updateUserAbtestsBentoSync,
+} from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
 import { cloudlogErr } from './logging.ts'
 import { checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from './pg.ts'
@@ -118,19 +125,8 @@ async function readAssignmentUser(
   try {
     const pgClient = await checkoutPgClient(pgPool)
     try {
-      const result = await pgClient.query<ReyloRows['readAssignmentUser']>(
-        `SELECT id, created_at, created_via_invite,
-                email,
-                onboarding->'abtests_bento_sync' AS abtests_bento_sync,
-                onboarding->'abtests_enrolled' AS abtests_enrolled,
-                onboarding->>'intent' AS intent,
-                onboarding->'abtests' AS abtests
-         FROM public.users
-         WHERE id = $1::uuid
-         LIMIT 1`,
-        [userId],
-      )
-      return result.rows[0]
+      const row = await getUserAbTestAssignment.run(pgClient, { userId })
+      return row ?? undefined
     }
     finally {
       releasePgClient(pgPool, pgClient, true)
@@ -213,19 +209,8 @@ async function reconcileBentoSyncState(
   expectedTagUpdate?: ReturnType<typeof buildBentoTagUpdate>,
 ) {
   return await pgSession.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
-    const currentUserResult = await tx.execute<ReyloRows['reconcileBentoSyncState.currentUserResult']>(sql`
-      SELECT id, created_at, created_via_invite,
-             onboarding->'abtests_bento_sync' AS abtests_bento_sync,
-                onboarding->'abtests_enrolled' AS abtests_enrolled,
-             email,
-             onboarding->>'intent' AS intent,
-             onboarding->'abtests' AS abtests
-      FROM public.users
-      WHERE id = ${userId}::uuid
-      FOR UPDATE
-    `)
-    const user = currentUserResult.rows[0]
+    await setAbTestLockTimeout.run(tx)
+    const user = await lockUserAbTestAssignment.run(tx, { userId })
     if (!user)
       return undefined
 
@@ -247,15 +232,10 @@ async function reconcileBentoSyncState(
       pending: !complete,
     }
     if (!sameBentoSyncState(state, storedState)) {
-      await tx.execute(sql`
-        UPDATE public.users
-        SET onboarding = COALESCE(onboarding, '{}'::jsonb)
-          || pg_catalog.jsonb_build_object(
-            'abtests_bento_sync',
-            ${JSON.stringify(state)}::jsonb
-          )
-        WHERE id = ${userId}::uuid
-      `)
+      await updateUserAbtestsBentoSync.run(tx, {
+        state: state as unknown as JsonInput,
+        userId,
+      })
     }
     return { complete, state, user }
   })
@@ -376,18 +356,7 @@ async function reconcileUserABTests(
   try {
     const pgSession = getPgExecutor(pgPool)
     result = await pgSession.transaction(async (tx) => {
-      const lockedUserResult = await tx.execute<ReyloRows['reconcileUserABTests.lockedUserResult']>(sql`
-        SELECT id, created_at, created_via_invite,
-               onboarding->'abtests_bento_sync' AS abtests_bento_sync,
-                onboarding->'abtests_enrolled' AS abtests_enrolled,
-               email,
-               onboarding->>'intent' AS intent,
-               onboarding->'abtests' AS abtests
-        FROM public.users
-        WHERE id = ${userId}::uuid
-        FOR UPDATE
-      `)
-      const user = lockedUserResult.rows[0]
+      const user = await lockUserAbTestAssignment.run(tx, { userId })
       if (!user)
         quickError(404, 'user_not_found', 'User not found')
 
@@ -398,7 +367,7 @@ async function reconcileUserABTests(
       const reconcileDoubleIntentApps = async (assignments: Record<string, ABTestAssignment>) => {
         if (user.created_via_invite === false && (user.intent === 'both' || user.intent === 'exploring')
           && assignments.todo_list_v4_double_intent?.branch === 'A') {
-          await tx.execute<ReyloRows['reconcileUserABTests.reconcileDoubleIntentApps']>(sql`SELECT public.reconcile_double_intent_app_onboarding(${userId}::uuid)`)
+          await reconcileDoubleIntentAppOnboarding.run(tx, { userId })
         }
       }
       const enrollmentChanged = signup && JSON.stringify(enrolled) !== JSON.stringify(user.abtests_enrolled ?? [])
@@ -422,21 +391,12 @@ async function reconcileUserABTests(
         ...(email ? { email } : {}),
         pending: existing.changed || needsBentoSync(user, bentoSyncState),
       }
-      const updateResult = await tx.execute<ReyloRows['reconcileUserABTests.updateResult']>(sql`
-        UPDATE public.users
-        SET onboarding = COALESCE(onboarding, '{}'::jsonb)
-          || pg_catalog.jsonb_build_object(
-            'abtests',
-            ${JSON.stringify(nextAssignments)}::jsonb,
-            'abtests_enrolled',
-            ${JSON.stringify(enrolled ?? [])}::jsonb,
-            'abtests_bento_sync',
-            ${JSON.stringify(nextBentoSyncState)}::jsonb
-          )
-        WHERE id = ${userId}::uuid
-        RETURNING onboarding->'abtests' AS abtests
-      `)
-      const updated = updateResult.rows[0]
+      const updated = await updateUserAbtests.run(tx, {
+        abtests: nextAssignments as unknown as JsonInput,
+        abtestsEnrolled: (enrolled ?? []) as unknown as JsonInput,
+        abtestsBentoSync: nextBentoSyncState as unknown as JsonInput,
+        userId,
+      })
       const assignments = updated?.abtests === undefined
         ? quickError(500, 'ab_test_assignment_failed', 'A/B test assignment failed')
         : resolveABTestAssignments({ ...user, id: userId, abtests_enrolled: enrolled }, updated.abtests, AB_TESTS_CONFIG, undefined, undefined, false).assignments

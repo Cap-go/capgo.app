@@ -2,12 +2,29 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
-import { apikeyPrincipal, queryJson, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
+import {
+  getAppByAppId,
+  listAccessibleOrgs,
+  listAppsByOrgs,
+  listAppsPaginated,
+} from '../app_queries.generated.ts'
 
 type AppRow = Database['public']['Tables']['apps']['Row']
+
+function normalizeAppRow(row: getAppByAppId.Row): AppRow {
+  return {
+    ...row,
+    retention: Number(row.retention),
+    channel_device_count: Number(row.channel_device_count),
+    manifest_bundle_count: Number(row.manifest_bundle_count),
+    build_timeout_seconds: Number(row.build_timeout_seconds),
+    rollout_channel_count: Number(row.rollout_channel_count),
+  } as unknown as AppRow
+}
 
 export async function get(c: Context<MiddlewareKeyVariables>, appId: string, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
   if (!appId) {
@@ -24,11 +41,9 @@ export async function get(c: Context<MiddlewareKeyVariables>, appId: string, api
   let data: AppRow | null = null
   let dbError: unknown = null
   try {
-    data = await withRlsContext(c, apikeyPrincipal(c, apikey.key), client => queryJsonOne<AppRow>(
-      client,
-      'SELECT * FROM public.apps WHERE app_id = $1',
-      [appId],
-    ))
+    const row = await withRlsContext(c, apikeyPrincipal(c, apikey.key), client =>
+      getAppByAppId.run(client, { appId }))
+    data = row ? normalizeAppRow(row) : null
   }
   catch (error) {
     dbError = error
@@ -67,9 +82,10 @@ export async function getAll(c: Context, apikey: Database['public']['Tables']['a
     if (!orgId) {
       // Get list of orgs this key can read via RPC (avoids direct org_users select).
       try {
-        const { rows: userOrgs } = await client.query<{ gid: string }>('SELECT gid FROM public.get_orgs_v6()')
-        if (userOrgs.length > 0)
-          orgIds = userOrgs.map(org => org.gid)
+        const userOrgs = await listAccessibleOrgs.run(client)
+        const accessibleOrgIds = userOrgs.map(org => org.gid).filter((gid): gid is string => gid !== null)
+        if (accessibleOrgIds.length > 0)
+          orgIds = accessibleOrgIds
       }
       catch (orgsError) {
         throw simpleError('cannot_get_user_organizations', 'Cannot get user organizations', { supabaseError: orgsError })
@@ -78,13 +94,10 @@ export async function getAll(c: Context, apikey: Database['public']['Tables']['a
 
     // Apply pagination after filtering; LEAST keeps the PostgREST max_rows cap.
     try {
-      return await queryJson<AppRow>(
-        client,
-        `SELECT * FROM public.apps
-         WHERE ($1::uuid[] IS NULL OR owner_org = ANY($1::uuid[]))
-         LIMIT LEAST($2::bigint, 1000) OFFSET $3::bigint`,
-        [orgIds, itemsPerPage, offset],
-      )
+      const rows = orgIds !== null
+        ? await listAppsByOrgs.run(client, { orgIds, limit: itemsPerPage, offset })
+        : await listAppsPaginated.run(client, { limit: itemsPerPage, offset })
+      return rows.map(normalizeAppRow)
     }
     catch (dbError) {
       throw simpleError('cannot_get_apps', 'Cannot get apps', { supabaseError: dbError })

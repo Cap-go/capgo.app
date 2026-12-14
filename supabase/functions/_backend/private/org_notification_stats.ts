@@ -1,5 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { z } from 'zod'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
@@ -10,6 +8,7 @@ import {
 import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
+import { getOrgNotificationOverview } from './queries.generated.ts'
 
 interface OrgNotificationStatsBody {
   org_id?: string
@@ -24,20 +23,7 @@ async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0],
   try {
     pgClient = await getPgClient(c, true)
     const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['readOrgNotificationOverview']>(sql`
-      SELECT
-        (SELECT COUNT(*)::int FROM public.notification_campaigns WHERE owner_org = ${orgId}) AS campaigns,
-        (SELECT COUNT(*)::int FROM public.notification_provider_configs WHERE owner_org = ${orgId} AND status = 'configured') AS configured_providers,
-        COALESCE(
-          (
-            SELECT array_agg(app_id ORDER BY app_id)
-            FROM public.apps
-            WHERE owner_org = ${orgId}
-          ),
-          '{}'::text[]
-        ) AS app_ids
-    `)
-    const row = result.rows[0] ?? {}
+    const row = await getOrgNotificationOverview.run(pgDb, { orgId })
     const appIds = Array.isArray(row.app_ids) ? row.app_ids.filter((id): id is string => !!id) : []
     return {
       apps: appIds.length,

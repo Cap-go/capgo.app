@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEventBatch: vi.fn(async () => true) }))
 vi.mock('../supabase/functions/_backend/utils/app_onboarding_bento.ts', () => ({ emitCommittedAppOnboardingBento: vi.fn(async () => undefined) }))
@@ -13,18 +13,20 @@ const context = { get: () => undefined } as unknown as Context<MiddlewareKeyVari
 function database(apps: Array<{ app_id: string, onboarding: unknown }>) {
   const statements: string[] = []
   const params: unknown[][] = []
-  const execute = vi.fn(async (statement) => {
-    const query = compileSql(statement)
-    statements.push(query.sql)
-    params.push(query.params)
-    if (query.sql.includes('FROM public.apps'))
-      return { rows: apps.map(app => ({ ...app, created_at: '2026-10-01T00:00:00.000Z', owner_org: 'fixture-org' })) }
-    if (query.sql.includes('FROM public.build_requests'))
+  const queryFn = vi.fn(async (sql: string, values?: readonly unknown[]) => {
+    statements.push(sql)
+    params.push(values ? [...values] : [])
+    if (sql.includes('set_config'))
+      return { rows: [{ set_config: 'ok' }] }
+    if (sql.includes('FROM public.apps'))
+      return { rows: apps.map(app => ({ ...app, created_at: '2026-10-01T00:00:00.000Z', owner_org: '00000000-0000-4000-8000-000000000001' })) }
+    if (sql.includes('FROM public.build_requests'))
       return { rows: apps.map(app => ({ app_id: app.app_id, platform: 'ios', succeeded: true, failed: false })) }
     return { rows: [] }
   })
-  const transaction = vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback({ execute }))
-  return { db: { execute, transaction } as never, transaction, statements, params }
+  const exec = mockPgExecutor(queryFn)
+  const transaction = vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(exec))
+  return { db: { ...exec, transaction } as never, transaction, statements, params }
 }
 
 describe('onboarding todo refresh locking', () => {
@@ -56,6 +58,6 @@ describe('onboarding todo refresh locking', () => {
     expect(transaction).toHaveBeenCalledOnce()
     const lock = statements.findIndex(sql => sql.includes('FOR UPDATE'))
     expect(lock).toBeGreaterThan(-1)
-    expect(params[lock]).toEqual([['com.test.pending']])
+    expect(params[lock]).toEqual(['{"com.test.pending"}'])
   })
 })

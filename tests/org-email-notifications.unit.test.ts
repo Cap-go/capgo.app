@@ -1,5 +1,10 @@
-import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000123'
+const TEST_ORG_ID = '00000000-0000-4000-8000-000000000124'
+const ADMIN_1_ID = '00000000-0000-4000-8000-000000000201'
+const ADMIN_2_ID = '00000000-0000-4000-8000-000000000202'
 
 const {
   claimNotifOrgOnceMock,
@@ -125,15 +130,15 @@ function createPgStub(options?: {
     return []
   }
 
-  return {
-    kind,
-    async execute(query: SQL) {
-      const table = /FROM public\.(\w+)/i.exec(compileSql(query).sql)?.[1]
+  return Object.assign(
+    mockPgExecutor(async (sql: string) => {
+      const table = /FROM public\.(\w+)/i.exec(sql)?.[1]
       if (!table)
-        throw new Error('Unexpected query')
+        throw new Error(`Unexpected query: ${sql}`)
       return { rows: getRowsForTable(table) }
-    },
-  } as any
+    }),
+    { kind },
+  ) as any
 }
 
 function sendOnboardingOnce(client: unknown) {
@@ -141,9 +146,9 @@ function sendOnboardingOnce(client: unknown) {
     createContext(),
     'user:need_onboarding',
     'onboarding',
-    { org_id: 'org-123' },
-    'org-123',
-    'org-123',
+    { org_id: ORG_ID },
+    ORG_ID,
+    ORG_ID,
     client as any,
   )
 }
@@ -153,8 +158,8 @@ function sendRetentionOnceWithResult(client: unknown) {
     createContext(),
     'org:apps_will_be_deleted',
     'onboarding',
-    { org_id: 'org-123' },
-    'org-123',
+    { org_id: ORG_ID },
+    ORG_ID,
     'retention:app_deletion_warning:2026-01-01T00:00:00Z',
     client as any,
     'admins',
@@ -168,7 +173,7 @@ function sendDowngradeOnceWithResult(client: unknown) {
     'device:downgrade_blocked',
     'device_error',
     { app_id: 'com.test.app' },
-    'org-123',
+    ORG_ID,
     'com.test.app',
     client as any,
   )
@@ -210,36 +215,36 @@ describe('sendNotifToOrgMembersOnce', () => {
     hasNotifOrgClaimMock.mockResolvedValue(false)
     getPgClientMock.mockReturnValue({ id: 'owned-pg-client' } as any)
     getPgExecutorMock.mockReturnValue(createPgStub({
-      adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
+      adminUsers: [{ id: ADMIN_1_ID, email: 'admin@example.com' }],
       kind: 'write-client',
     }))
   })
 
   it('closes its owned primary reader when recipient lookup returns no organization', async () => {
     getPgExecutorMock.mockReturnValue(createPgStub({ failTables: ['orgs'] }))
-    await expect(sendEmailToOrgMembers(createContext(), 'user:need_onboarding', 'onboarding', {}, 'test-org')).resolves.toBe(0)
+    await expect(sendEmailToOrgMembers(createContext(), 'user:need_onboarding', 'onboarding', {}, TEST_ORG_ID)).resolves.toBe(0)
     expect(closeClientMock).toHaveBeenCalledWith(expect.anything(), { id: 'owned-pg-client' })
   })
 
   it('leaves an injected notification reader owned by its caller', async () => {
-    await sendEmailToOrgMembers(createContext(), 'user:need_onboarding', 'onboarding', {}, 'test-org', createPgStub({ failTables: ['orgs'] }))
+    await sendEmailToOrgMembers(createContext(), 'user:need_onboarding', 'onboarding', {}, TEST_ORG_ID, createPgStub({ failTables: ['orgs'] }))
     expect(getPgClientMock).not.toHaveBeenCalled()
     expect(closeClientMock).not.toHaveBeenCalled()
   })
 
   it.each(['orgs', 'role_bindings', 'users'])('strict report preparation rejects a failed %s lookup before any send', async (table) => {
     getPgExecutorMock.mockReturnValue(createPgStub({
-      adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
+      adminUsers: [{ id: ADMIN_1_ID, email: 'admin@example.com' }],
       failTables: [table],
     }))
-    await expect(prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', 'test-org', undefined, { requireCompleteRecipients: true })).rejects.toThrow('Email recipient resolution failed')
+    await expect(prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', TEST_ORG_ID, undefined, { requireCompleteRecipients: true })).rejects.toThrow('Email recipient resolution failed')
     expect(trackBentoEventMock).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledOnce()
   })
 
   it('propagates a connection failure before preparing a delivery', async () => {
     getPgClientMock.mockRejectedValueOnce(new Error('connection unavailable'))
-    await expect(prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', 'test-org', undefined, { requireCompleteRecipients: true })).rejects.toThrow('connection unavailable')
+    await expect(prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', TEST_ORG_ID, undefined, { requireCompleteRecipients: true })).rejects.toThrow('connection unavailable')
     expect(trackBentoEventMock).not.toHaveBeenCalled()
   })
 
@@ -247,11 +252,11 @@ describe('sendNotifToOrgMembersOnce', () => {
     getPgExecutorMock.mockReturnValue(createPgStub({
       managementEmail: '',
       adminUsers: [
-        { id: 'admin-1', email: 'enabled@example.com', email_preferences: { deploy_stats_24h: true } },
-        { id: 'admin-2', email: 'disabled@example.com', email_preferences: { deploy_stats_24h: false } },
+        { id: ADMIN_1_ID, email: 'enabled@example.com', email_preferences: { deploy_stats_24h: true } },
+        { id: ADMIN_2_ID, email: 'disabled@example.com', email_preferences: { deploy_stats_24h: false } },
       ],
     }))
-    const delivery = await prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', 'test-org', undefined, { requireCompleteRecipients: true })
+    const delivery = await prepareEmailToOrgMembers(createContext(), 'bundle:install_stats_24h', 'deploy_stats_24h', TEST_ORG_ID, undefined, { requireCompleteRecipients: true })
     expect(trackBentoEventMock).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledOnce()
     expect(delivery?.send({ install_count_24h: '10' })).toBe(1)
@@ -268,8 +273,8 @@ describe('sendNotifToOrgMembersOnce', () => {
       expect.anything(),
       expect.objectContaining({ kind: 'write-client' }),
       'user:need_onboarding',
-      'org-123',
-      'org-123',
+      ORG_ID,
+      ORG_ID,
     )
     expect(sendNotifOrgOnceMock).not.toHaveBeenCalled()
     expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
@@ -320,8 +325,8 @@ describe('sendNotifToOrgMembersOnce', () => {
     expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
     expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
       message: 'sendNotifToOrgMembersOnce: org claim lookup failed',
-      orgId: 'org-123',
-      uniqId: 'org-123',
+      orgId: ORG_ID,
+      uniqId: ORG_ID,
     }))
   })
 
@@ -338,8 +343,8 @@ describe('sendNotifToOrgMembersOnce', () => {
     expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
       expect.anything(),
       'user:need_onboarding',
-      'org-123',
-      'org-123',
+      ORG_ID,
+      ORG_ID,
       expect.anything(),
     )
     expect(hasNotifOrgClaimMock).toHaveBeenNthCalledWith(
@@ -347,7 +352,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       expect.anything(),
       expect.objectContaining({ kind: 'write-client' }),
       'user:need_onboarding',
-      'org-123',
+      ORG_ID,
       expect.any(String),
     )
   })
@@ -365,8 +370,8 @@ describe('sendNotifToOrgMembersOnce', () => {
     expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
       expect.anything(),
       'user:need_onboarding',
-      'org-123',
-      'org-123',
+      ORG_ID,
+      ORG_ID,
       expect.anything(),
     )
   })
@@ -380,7 +385,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       .mockResolvedValueOnce(false)
 
     const sent = await sendOnboardingOnce(createPgStub({
-      adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
+      adminUsers: [{ id: ADMIN_1_ID, email: 'admin@example.com' }],
     }))
 
     expect(sent).toBe(false)
@@ -404,7 +409,7 @@ describe('sendNotifToOrgMembersOnce', () => {
 
   it('reads one-time recipients from the primary client before finalizing the org claim', async () => {
     const primaryClient = createPgStub({
-      adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
+      adminUsers: [{ id: ADMIN_1_ID, email: 'admin@example.com' }],
       managementEmail: '',
       kind: 'write-client',
     })
@@ -419,8 +424,8 @@ describe('sendNotifToOrgMembersOnce', () => {
     expect(sendNotifOrgOnceMock).toHaveBeenCalledWith(
       expect.anything(),
       'user:need_onboarding',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       expect.any(String),
       'admin@example.com',
       expect.anything(),
@@ -430,15 +435,15 @@ describe('sendNotifToOrgMembersOnce', () => {
     expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
       expect.anything(),
       'user:need_onboarding',
-      'org-123',
-      'org-123',
+      ORG_ID,
+      ORG_ID,
       primaryClient,
     )
   })
 
   it('fails closed when recipient discovery is incomplete on the one-time path', async () => {
     const primaryClient = createPgStub({
-      adminUsers: [{ id: 'admin-1', email: 'admin@example.com' }],
+      adminUsers: [{ id: ADMIN_1_ID, email: 'admin@example.com' }],
       failTables: ['role_bindings'],
       kind: 'write-client',
     })
@@ -451,7 +456,7 @@ describe('sendNotifToOrgMembersOnce', () => {
     expect(claimNotifOrgOnceMock).not.toHaveBeenCalled()
     expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
       message: 'sendNotifToOrgMembersOnce: recipient resolution failed',
-      orgId: 'org-123',
+      orgId: ORG_ID,
     }))
   })
 
@@ -468,7 +473,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
         expect.anything(),
         'org:apps_will_be_deleted',
-        'org-123',
+        ORG_ID,
         'retention:app_deletion_warning:2026-01-01T00:00:00Z',
         expect.anything(),
       )
@@ -500,7 +505,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
         expect.anything(),
         'org:apps_will_be_deleted',
-        'org-123',
+        ORG_ID,
         'retention:app_deletion_warning:2026-01-01T00:00:00Z',
         expect.anything(),
       )
@@ -526,7 +531,7 @@ describe('sendNotifToOrgMembersOnce', () => {
       expect(claimNotifOrgOnceMock).toHaveBeenCalledWith(
         expect.anything(),
         'org:apps_will_be_deleted',
-        'org-123',
+        ORG_ID,
         'retention:app_deletion_warning:2026-01-01T00:00:00Z:no_recipients',
         expect.anything(),
       )

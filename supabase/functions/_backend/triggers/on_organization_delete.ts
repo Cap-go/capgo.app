@@ -7,6 +7,7 @@ import { removeImageFolder } from '../utils/image_storage.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { cancelSubscription } from '../utils/stripe.ts'
+import { deleteStripeInfoByCustomerId } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -38,7 +39,7 @@ app.post('/', middlewareAPISecret, triggerValidator('orgs', 'DELETE'), async (c)
     pg = await getPgClient(c)
     if (record.customer_id && !keepStripeInfo) {
       try {
-        await pg.query('DELETE FROM public.stripe_info WHERE customer_id = $1', [record.customer_id])
+        await deleteStripeInfoByCustomerId.run(pg, { customerId: record.customer_id })
         cloudlog({ requestId: c.get('requestId'), message: 'deleted stripe_info during org delete', customer_id: record.customer_id })
       }
       catch (stripeInfoDeleteError) {
@@ -48,7 +49,7 @@ app.post('/', middlewareAPISecret, triggerValidator('orgs', 'DELETE'), async (c)
 
     const pendingCustomerId = `pending_${record.id}`
     try {
-      await pg.query('DELETE FROM public.stripe_info WHERE customer_id = $1', [pendingCustomerId])
+      await deleteStripeInfoByCustomerId.run(pg, { customerId: pendingCustomerId })
     }
     catch (pendingStripeInfoDeleteError) {
       cloudlog({ requestId: c.get('requestId'), message: 'failed to delete pending stripe_info during org delete', error: pendingStripeInfoDeleteError, customer_id: pendingCustomerId })

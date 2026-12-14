@@ -1,5 +1,6 @@
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 /**
  * Regression for build_credentials_not_found right after `build credentials push`
@@ -37,22 +38,25 @@ function inner(sql: string) {
   return match ? { text: match[1]!, wrapped: true } : { text: sql, wrapped: false }
 }
 
-function execute(sql: string, params: unknown[] = []): unknown[] {
+function execute(sql: string, params: readonly unknown[] = []): Record<string, unknown>[] {
   const { text } = inner(sql)
   if (text.includes('FROM public.apps'))
-    return [{ owner_org: 'org-1' }]
-  if (text.startsWith('INSERT INTO public.audit_logs')) {
+    return [{ owner_org: '00000000-0000-4000-8000-000000000099' }]
+  if (text.includes('INSERT INTO public.audit_logs')) {
     db.audit.push({ operation: params[2] as string })
     return []
   }
-  if (text.startsWith('SELECT') && text.includes('FROM public.app_build_credentials')) {
+  if (text.includes('FROM public.app_build_credentials') && !text.startsWith('UPDATE') && !text.startsWith('INSERT')) {
+    const isList = text.includes('target_platform')
+    const appId = isList ? params[1] : params[0]
+    const platform = isList ? params[0] : params[1]
     return db.rows
-      .filter(r => r.app_id === params[0] && (params[1] === null || r.platform === params[1]))
+      .filter(r => r.app_id === appId && (platform === null || r.platform === platform))
       .map(r => ({ ...r }))
   }
   if (text.startsWith('UPDATE public.app_build_credentials')) {
-    // Compare-and-swap on the stored ciphertext (WHERE app_id = $1 AND platform = $3 AND ciphertext = $10).
-    const [appId, ownerOrg, platform, ciphertext, keyVersion, summary, createdBy, updatedBy, updatedAt, expectedCiphertext] = params as string[]
+    // Compare-and-swap on the stored ciphertext (WHERE app_id = $8 AND platform = $9 AND ciphertext = $10).
+    const [ownerOrg, ciphertext, keyVersion, summary, createdBy, updatedBy, updatedAt, appId, platform, expectedCiphertext] = params as string[]
     const existing = db.rows.find(r => r.app_id === appId && r.platform === platform && r.ciphertext === expectedCiphertext)
     if (!existing)
       return []
@@ -75,7 +79,7 @@ function execute(sql: string, params: unknown[] = []): unknown[] {
       return [{ id: existing.id, updated_at: existing.updated_at, inserted: false }]
     }
     const row: Row = {
-      id: `row-${++db.seq}`,
+      id: `00000000-0000-4000-8000-${String(++db.seq).padStart(12, '0')}`,
       app_id: appId!,
       owner_org: ownerOrg!,
       platform: platform!,
@@ -94,23 +98,24 @@ function execute(sql: string, params: unknown[] = []): unknown[] {
 }
 
 function fakeClient(inTransaction: boolean) {
-  return {
-    query: async (sql: string, params: unknown[] = []) => {
-      const { text, wrapped } = inner(sql)
-      const cacheable = !inTransaction && text.trimStart().startsWith('SELECT')
-      const key = `${sql}\u0000${JSON.stringify(params)}`
-      let rows: unknown[]
-      if (cacheable && db.cache.has(key)) {
-        rows = db.cache.get(key) as unknown[]
-      }
-      else {
-        rows = execute(sql, params)
-        if (cacheable)
-          db.cache.set(key, rows)
-      }
-      return { rows: wrapped ? rows.map(row => ({ row })) : rows }
-    },
-  }
+  return mockPgClient(async (sql: string, params: readonly unknown[] = []) => {
+    const { text, wrapped } = inner(sql)
+    const trimmed = text.trimStart()
+    const isReadOnlySelect = trimmed.startsWith('SELECT')
+      || (trimmed.startsWith('WITH') && !trimmed.includes('INSERT INTO') && !trimmed.includes('UPDATE ') && !trimmed.includes('DELETE '))
+    const cacheable = !inTransaction && isReadOnlySelect
+    const key = `${sql}\u0000${JSON.stringify(params)}`
+    let rows: Record<string, unknown>[]
+    if (cacheable && db.cache.has(key)) {
+      rows = db.cache.get(key) as Record<string, unknown>[]
+    }
+    else {
+      rows = execute(sql, params)
+      if (cacheable)
+        db.cache.set(key, rows)
+    }
+    return { rows: wrapped ? rows.map(row => ({ row })) : rows }
+  })
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({

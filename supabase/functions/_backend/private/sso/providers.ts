@@ -1,5 +1,5 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { Json } from 'reylo'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import type { SsoRoleMapping } from './role-mapping.ts'
@@ -8,13 +8,42 @@ import { z } from 'zod'
 import { BRES, createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_jwt.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
-import { authPrincipal, queryJson, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { closeClient, getPgClient, getPgExecutor, withPgTransaction } from '../../utils/pg.ts'
+import { authPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { requireEnterprisePlan } from '../../utils/plan-gating.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { createSSOProvider, deleteSSOProvider, ManagementAPIError, restoreSSOProvider, snapshotSSOProvider, updateSSOProvider } from '../../utils/supabase-management.ts'
 import { version } from '../../utils/version.ts'
+import {
+  deleteSsoProviderById,
+  deleteSsoProviderOrgLink,
+  findOwnedAppUuidByAppId,
+  getOrgSuperAdminPriorityRank,
+  getSsoProviderForDelete,
+  getSsoProviderForLink,
+  getSsoProviderForPatch,
+  insertSsoProvider,
+  insertSsoProviderOrgLink,
+  listActiveOrgSsoRoleMappings,
+  listLinkedSsoProvidersForOrg,
+  listLinkedSsoRoleMappings,
+  listOrgAppIdsInSet,
+  listOrgGroupIdsInSet,
+  listOrgSsoProviders,
+  listOrgUsersByAuthProviders,
+  listSharedSsoProviderLinks,
+  lockSsoProviderCheckUpdatedAt,
+  lockSsoProviderForLinkUpdate,
+  lockSsoProviderOrgLink,
+  lockSsoProviderUpdatedAt,
+  revokeUnmappedSsoAppBindings,
+  revokeUnmappedSsoGroupMembers,
+  setDomainUsersSsoOnly,
+  setSsoProviderExternalId,
+  touchSsoProviderUpdatedAt,
+  updateSsoProviderOrgLinkRoleMapping,
+} from '../auth_queries.generated.ts'
 import { getCallerMaxPriorityRank } from '../role_bindings.ts'
 import { PUBLIC_EMAIL_DOMAINS } from './prelink-shared.ts'
 import { mappedAttributes, parseStoredRoleMapping, roleMappingSchema, ssoAttributeClaimKey } from './role-mapping.ts'
@@ -122,9 +151,9 @@ async function requireMappingTargetsInOrg(c: Context<MiddlewareKeyVariables>, or
   const pgPool = await getPgClient(c)
   try {
     if (groupIds.length)
-      groupCount = (await pgPool.query<ReyloRows['requireMappingTargetsInOrg']>('select id from public.groups where org_id = $1 and id = any($2::uuid[])', [orgId, groupIds])).rows.length
+      groupCount = (await listOrgGroupIdsInSet.run(pgPool, { orgId, groupIds })).length
     if (appIds.length)
-      appCount = (await pgPool.query<ReyloRows['requireMappingTargetsInOrg.2']>('select id from public.apps where owner_org = $1 and id = any($2::uuid[])', [orgId, appIds])).rows.length
+      appCount = (await listOrgAppIdsInSet.run(pgPool, { orgId, appIds })).length
   }
   catch {
     quickError(500, 'role_mapping_lookup_failed', 'Failed to validate role mapping targets')
@@ -158,10 +187,8 @@ async function isOrgSuperAdmin(c: Context<MiddlewareKeyVariables>, orgId: string
     const callerRank = auth.authType === 'apikey'
       ? await getCallerMaxPriorityRank(pgSession, 'apikey', auth.apikey!.rbac_id!, orgId)
       : await getCallerMaxPriorityRank(pgSession, 'jwt', auth.userId, orgId)
-    const { rows } = await pgPool.query<ReyloRows['isOrgSuperAdmin']>(
-      'select priority_rank from public.roles where name = public.rbac_role_org_super_admin() and scope_type = public.rbac_scope_org()',
-    )
-    const superAdminRank = rows[0]?.priority_rank
+    const superAdminRow = await getOrgSuperAdminPriorityRank.run(pgPool)
+    const superAdminRank = superAdminRow?.priority_rank
     return superAdminRank !== undefined && callerRank >= superAdminRank
   }
   finally {
@@ -175,35 +202,10 @@ async function isOrgSuperAdmin(c: Context<MiddlewareKeyVariables>, orgId: string
 // is the user itself), for users of the provider's domain only.
 async function revokeUnmappedSsoAccess(client: PgQueryClient, orgId: string, domain: string, appIds: string[], groupIds: string[]) {
   if (appIds.length > 0) {
-    await client.query(
-      `
-        delete from public.role_bindings rb
-        using auth_cf.users u
-        where u.id = rb.principal_id
-          and rb.principal_type = public.rbac_principal_user()
-          and rb.scope_type = public.rbac_scope_app()
-          and rb.org_id = $1
-          and rb.app_id = any($2::uuid[])
-          and rb.reason = 'SSO role mapping'
-          and lower(split_part(u.email, '@', 2)) = lower($3)
-      `,
-      [orgId, appIds, domain],
-    )
+    await revokeUnmappedSsoAppBindings.run(client, { orgId, appIds, domain })
   }
   if (groupIds.length > 0) {
-    await client.query(
-      `
-        delete from public.group_members gm
-        using auth_cf.users u, public.groups g
-        where u.id = gm.user_id
-          and g.id = gm.group_id
-          and g.org_id = $1
-          and gm.group_id = any($2::uuid[])
-          and gm.added_by = gm.user_id
-          and lower(split_part(u.email, '@', 2)) = lower($3)
-      `,
-      [orgId, groupIds, domain],
-    )
+    await revokeUnmappedSsoGroupMembers.run(client, { orgId, groupIds, domain })
   }
 }
 
@@ -219,10 +221,7 @@ function buildAuthAttributeMapping(attributeMapping: Record<string, string>, rol
 }
 
 async function loadLinkedRoleMappings(client: PgQueryClient | Awaited<ReturnType<typeof getPgClient>>, providerId: string, excludedOrgId: string | null = null): Promise<(SsoRoleMapping | null)[]> {
-  const { rows } = await client.query<ReyloRows['loadLinkedRoleMappings']>(
-    'select role_mapping from public.sso_provider_org_links where sso_provider_id = $1 and role_mapping is not null and org_id is distinct from $2',
-    [providerId, excludedOrgId],
-  )
+  const rows = await listLinkedSsoRoleMappings.run(client, { providerId, excludedOrgId })
   return rows.map(row => parseStoredRoleMapping(row.role_mapping))
 }
 
@@ -277,11 +276,10 @@ async function applyProviderUpdate(
       // this transaction sits idle holding the row lock: stay above that worst
       // case so the session is not killed mid-update.
       await client.query('SET LOCAL idle_in_transaction_session_timeout = 30000')
-      const locked = await client.query<ReyloRows['applyProviderUpdate.locked']>(
-        'select updated_at = $2::timestamptz as unchanged, updated_at::text as updated_at from public.sso_providers where id = $1 for update',
-        [id, expectedUpdatedAt],
-      )
-      const current = locked.rows[0]
+      const current = await lockSsoProviderCheckUpdatedAt.run(client, {
+        id,
+        expectedUpdatedAt,
+      })
       if (!current)
         return undefined
       // Everything was validated against the row read before the lock: any
@@ -293,7 +291,7 @@ async function applyProviderUpdate(
       const authChange = updateAuth ? await updateAuth() : null
       restoreAuth = authChange?.restore ?? null
       if (authChange?.providerId)
-        await client.query('update public.sso_providers set provider_id = $2 where id = $1', [id, authChange.providerId])
+        await setSsoProviderExternalId.run(client, { id, externalProviderId: authChange.providerId })
       const result = await client.query(
         `update public.sso_providers set ${setClause} where id = $1 returning *`,
         [id, ...values],
@@ -330,11 +328,8 @@ async function restoreAuthIfRolledBack(
 ) {
   try {
     await withPgTransaction(pgPool, async (client) => {
-      const { rows } = await client.query<ReyloRows['restoreAuthIfRolledBack']>(
-        'select updated_at::text as updated_at from public.sso_providers where id = $1 for update',
-        [id],
-      )
-      if (rows[0]?.updated_at !== lockedUpdatedAt) {
+      const locked = await lockSsoProviderUpdatedAt.run(client, { id })
+      if (locked?.updated_at !== lockedUpdatedAt) {
         cloudlogErr({ requestId: c.get('requestId'), message: 'SSO provider update outcome unclear or committed; Supabase Auth not restored', providerId: id })
         return
       }
@@ -347,15 +342,7 @@ async function restoreAuthIfRolledBack(
 }
 
 async function setDomainSsoOnly(client: PgQueryClient, domain: string, isSsoOnly: boolean) {
-  await client.query(
-    `
-      update auth_cf.users
-      set is_sso_user = $1
-      where email is not null
-        and lower(split_part(email, '@', 2)) = lower($2)
-    `,
-    [isSsoOnly, domain],
-  )
+  await setDomainUsersSsoOnly.run(client, { isSsoOnly, domain })
 }
 
 async function withPgPool<T>(c: Context<MiddlewareKeyVariables>, run: (pool: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
@@ -375,13 +362,7 @@ interface ProviderForLink {
 }
 
 async function getProviderForLink(c: Context<MiddlewareKeyVariables>, id: string): Promise<ProviderForLink> {
-  const provider = await withPgPool(c, async (pool) => {
-    const { rows } = await pool.query<ReyloRows['getProviderForLink.provider']>(
-      'select id, org_id, domain from public.sso_providers where id = $1',
-      [id],
-    )
-    return rows[0]
-  })
+  const provider = await withPgPool(c, pool => getSsoProviderForLink.run(pool, { id }))
   if (!provider)
     quickError(404, 'provider_not_found', 'SSO provider not found')
   return provider!
@@ -434,17 +415,18 @@ app.post('/', async (c) => {
   // Nothing is registered in Supabase Auth yet: the SAML provider is only
   // created on activation, once DNS ownership is proven, so a pending or
   // unverified domain can never be used to sign in.
-  let data: Record<string, unknown> | null = null
+  let data: insertSsoProvider.Row | null = null
   let error: { code?: string } | null = null
   const pgPool = await getPgClient(c)
   try {
-    data = await queryJsonOne<ReyloRows['json.sso_providers']>(
-      pgPool,
-      `insert into public.sso_providers (org_id, domain, status, dns_verification_token, metadata_url, metadata_xml, attribute_mapping)
-      values ($1, $2, 'pending_verification', $3, $4, $5, $6::jsonb)
-      returning *`,
-      [body.org_id, domain, generateDnsVerificationToken(), body.metadata_url ?? null, body.metadata_xml ?? null, attributeMapping == null ? null : JSON.stringify(attributeMapping)],
-    )
+    data = await insertSsoProvider.run(pgPool, {
+      orgId: body.org_id,
+      domain,
+      dnsVerificationToken: generateDnsVerificationToken(),
+      metadataUrl: body.metadata_url ?? null,
+      metadataXml: body.metadata_xml ?? null,
+      attributeMapping: attributeMapping ?? null,
+    })
   }
   catch (insertError) {
     error = insertError as { code?: string }
@@ -476,14 +458,11 @@ app.get('/:orgId', async (c) => {
 
   await requireManageSsoPermission(c, orgId)
 
-  let data: Record<string, unknown>[] = []
+  let data: listOrgSsoProviders.Row[] = []
   try {
     // PostgREST capped this read at max_rows (1000).
-    data = await withRlsContext(c, authPrincipal(c, auth), client => queryJson<ReyloRows['json.sso_providers.2']>(
-      client,
-      'select * from public.sso_providers where org_id = $1 order by created_at desc limit 1000',
-      [orgId],
-    ))
+    data = await withRlsContext(c, authPrincipal(c, auth), client =>
+      listOrgSsoProviders.run(client, { orgId }))
   }
   catch (error) {
     quickError(500, 'providers_list_failed', 'Failed to list SSO providers', { error })
@@ -519,13 +498,10 @@ app.patch('/:id', async (c) => {
   const body = validation.data
   const attributeMapping = parseAttributeMapping(body.attribute_mapping)
 
-  let provider: any = null
+  let provider: getSsoProviderForPatch.Row | null = null
   try {
-    provider = await withRlsContext(c, authPrincipal(c, auth), client => queryJsonOne(
-      client,
-      'select id, org_id, domain, status, enforce_sso, provider_id, updated_at, metadata_url, metadata_xml, attribute_mapping, role_mapping from public.sso_providers where id = $1',
-      [id],
-    ))
+    provider = await withRlsContext(c, authPrincipal(c, auth), client =>
+      getSsoProviderForPatch.run(client, { id }))
   }
   catch {}
 
@@ -696,13 +672,10 @@ app.delete('/:id', async (c) => {
     throw simpleError('invalid_provider_id', 'Invalid provider id')
   }
 
-  let provider: any = null
+  let provider: getSsoProviderForDelete.Row | null = null
   try {
-    provider = await withRlsContext(c, authPrincipal(c, auth), client => queryJsonOne(
-      client,
-      'select id, org_id, provider_id, domain, status, enforce_sso from public.sso_providers where id = $1',
-      [id],
-    ))
+    provider = await withRlsContext(c, authPrincipal(c, auth), client =>
+      getSsoProviderForDelete.run(client, { id }))
   }
   catch {}
 
@@ -730,7 +703,7 @@ app.delete('/:id', async (c) => {
   const pgPool = await getPgClient(c)
   try {
     await withPgTransaction(pgPool, async (client) => {
-      await client.query('delete from public.sso_providers where id = $1', [id])
+      await deleteSsoProviderById.run(client, { id })
       // Give password login back to users that were locked to this provider.
       if (wasSsoEnforced)
         await setDomainSsoOnly(client, provider.domain, false)
@@ -760,30 +733,10 @@ app.get('/:orgId/links', async (c) => {
 
   const result = await withPgPool(c, async (pool) => {
     const [shared, linked] = await Promise.all([
-      pool.query<ReyloRows['sso_providers']>(
-        `
-          select l.sso_provider_id as provider_id, l.org_id, o.name as org_name, l.role_mapping is not null as has_role_mapping, l.created_at
-          from public.sso_provider_org_links l
-          join public.sso_providers p on p.id = l.sso_provider_id
-          join public.orgs o on o.id = l.org_id
-          where p.org_id = $1
-          order by o.name
-        `,
-        [orgId],
-      ),
-      pool.query<ReyloRows['sso_providers.2']>(
-        `
-          select p.id as provider_id, p.domain, p.status, p.org_id as owner_org_id, o.name as owner_org_name, l.role_mapping, l.created_at
-          from public.sso_provider_org_links l
-          join public.sso_providers p on p.id = l.sso_provider_id
-          join public.orgs o on o.id = p.org_id
-          where l.org_id = $1
-          order by p.domain
-        `,
-        [orgId],
-      ),
+      listSharedSsoProviderLinks.run(pool, { orgId }),
+      listLinkedSsoProvidersForOrg.run(pool, { orgId }),
     ])
-    return { shared: shared.rows, linked: linked.rows }
+    return { shared, linked }
   })
   return c.json(result)
 })
@@ -803,26 +756,14 @@ app.get('/:orgId/managed', async (c) => {
     let scopedAppUuid: string | null = null
     if (!await checkPermission(c, 'org.read_members', { orgId })) {
       const ownedApp = appId
-        ? await pool.query<ReyloRows['sso_providers.ownedApp']>('select id from public.apps where app_id = $1 and owner_org = $2', [appId, orgId])
+        ? await findOwnedAppUuidByAppId.run(pool, { appId, orgId })
         : null
-      if (!ownedApp?.rowCount || !await checkPermission(c, 'app.update_user_roles', { appId }))
+      if (!ownedApp?.id || !await checkPermission(c, 'app.update_user_roles', { appId }))
         quickError(403, 'not_authorized', 'Not authorized')
-      scopedAppUuid = ownedApp!.rows[0].id
+      scopedAppUuid = ownedApp!.id
     }
 
-    const { rows } = await pool.query<ReyloRows['sso_providers.3']>(
-      `
-        select p.provider_id, p.role_mapping
-        from public.sso_providers p
-        where p.org_id = $1 and p.status = 'active' and p.provider_id is not null and p.role_mapping is not null
-        union all
-        select p.provider_id, l.role_mapping
-        from public.sso_provider_org_links l
-        join public.sso_providers p on p.id = l.sso_provider_id
-        where l.org_id = $1 and p.status = 'active' and p.provider_id is not null and l.role_mapping is not null
-      `,
-      [orgId],
-    )
+    const rows = await listActiveOrgSsoRoleMappings.run(pool, { orgId })
     // A login only applies the mapping of the provider that authenticated it,
     // so targets are kept per provider, then per user.
     const targetsByProvider = new Map<string, ReturnType<typeof mappingTargets>>()
@@ -835,16 +776,11 @@ app.get('/:orgId/managed', async (c) => {
     if (targetsByProvider.size === 0)
       return { users }
 
-    const identities = await pool.query<ReyloRows['sso_providers.identities']>(
-      `
-        select distinct ou.user_id, i.provider
-        from public.org_users ou
-        join auth_cf.identities i on i.user_id = ou.user_id
-        where ou.org_id = $1 and i.provider = any($2::text[])
-      `,
-      [orgId, [...targetsByProvider.keys()]],
-    )
-    for (const { user_id, provider } of identities.rows) {
+    const identities = await listOrgUsersByAuthProviders.run(pool, {
+      orgId,
+      providers: [...targetsByProvider.keys()],
+    })
+    for (const { user_id, provider } of identities) {
       const targets = targetsByProvider.get(provider)!
       if (scopedAppUuid) {
         if (targets.appIds.has(scopedAppUuid))
@@ -877,17 +813,11 @@ app.post('/:id/links', async (c) => {
 
   const auth = c.get('auth')!
   try {
-    const link = await withPgPool(c, async (pool) => {
-      const { rows } = await pool.query<ReyloRows['sso_providers.link']>(
-        `
-          insert into public.sso_provider_org_links (sso_provider_id, org_id, linked_by)
-          values ($1, $2, $3)
-          returning sso_provider_id as provider_id, org_id, role_mapping, created_at
-        `,
-        [id, targetOrgId, auth.authType === 'jwt' ? auth.userId : null],
-      )
-      return rows[0]
-    })
+    const link = await withPgPool(c, pool => insertSsoProviderOrgLink.run(pool, {
+      providerId: id,
+      orgId: targetOrgId,
+      linkedBy: auth.authType === 'jwt' ? auth.userId : null,
+    }))
     return c.json(link)
   }
   catch (error) {
@@ -921,25 +851,19 @@ app.put('/:id/links/:orgId', async (c) => {
       await client.query('SET LOCAL idle_in_transaction_session_timeout = 30000')
       // Same lock as a provider PATCH: the Auth attribute mapping is the union
       // of every org's mapping, so writes to it are serialized per provider.
-      const locked = await client.query<ReyloRows['sso_providers.locked'] & { attribute_mapping: Record<string, string> | null }>(
-        'select provider_id, attribute_mapping, role_mapping from public.sso_providers where id = $1 for update',
-        [id],
-      )
-      const current = locked.rows[0]
+      const current = await lockSsoProviderForLinkUpdate.run(client, { providerId: id })
       if (!current)
         quickError(404, 'provider_not_found', 'SSO provider not found')
-      const existing = await client.query<{ role_mapping: unknown }>(
-        'select role_mapping from public.sso_provider_org_links where sso_provider_id = $1 and org_id = $2 for update',
-        [id, orgId],
-      )
-      if (!existing.rows[0])
+      const existing = await lockSsoProviderOrgLink.run(client, { providerId: id, orgId })
+      if (!existing)
         quickError(404, 'link_not_found', 'The SSO provider is not shared with this organization')
 
       if (current!.provider_id) {
         const otherMappings = await loadLinkedRoleMappings(client, id, orgId)
         const allMappings = [parseStoredRoleMapping(current!.role_mapping), ...otherMappings]
-        const before = buildAuthAttributeMapping(current!.attribute_mapping ?? {}, [...allMappings, parseStoredRoleMapping(existing.rows[0]!.role_mapping)])
-        const after = buildAuthAttributeMapping(current!.attribute_mapping ?? {}, [...allMappings, roleMapping])
+        const attributeMapping = (current!.attribute_mapping as Record<string, string> | null) ?? {}
+        const before = buildAuthAttributeMapping(attributeMapping, [...allMappings, parseStoredRoleMapping(existing!.role_mapping)])
+        const after = buildAuthAttributeMapping(attributeMapping, [...allMappings, roleMapping])
         // Auth only ever gains claims here, so nothing has to be restored if
         // the write below fails: an unused claim is harmless. Attributes only
         // the previous mapping used are left in place for the same reason.
@@ -955,24 +879,20 @@ app.put('/:id/links/:orgId', async (c) => {
         }
       }
 
-      const { rows } = await client.query<ReyloRows['sso_providers.link.2']>(
-        `
-          update public.sso_provider_org_links
-          set role_mapping = $3, updated_at = now()
-          where sso_provider_id = $1 and org_id = $2
-          returning sso_provider_id as provider_id, org_id, role_mapping, created_at
-        `,
-        [id, orgId, roleMapping === null ? null : JSON.stringify(roleMapping)],
-      )
+      const updatedLink = await updateSsoProviderOrgLinkRoleMapping.run(client, {
+        providerId: id,
+        orgId,
+        roleMapping: roleMapping as unknown as Record<string, Json> | null,
+      })
       // Invalidates provider PATCHes computed from the previous mappings.
-      await client.query('update public.sso_providers set updated_at = now() where id = $1', [id])
+      await touchSsoProviderUpdatedAt.run(client, { providerId: id })
 
-      const previous = mappingTargets(parseStoredRoleMapping(existing.rows[0]!.role_mapping))
+      const previous = mappingTargets(parseStoredRoleMapping(existing!.role_mapping))
       const next = mappingTargets(roleMapping)
       const appIds = [...previous.appIds].filter(appId => !next.appIds.has(appId))
       const groupIds = [...previous.groupIds].filter(groupId => !next.groupIds.has(groupId))
       await revokeUnmappedSsoAccess(client, orgId, provider.domain, appIds, groupIds)
-      return rows[0]
+      return updatedLink
     })
     return c.json(link)
   }
@@ -999,11 +919,11 @@ app.delete('/:id/links/:orgId', async (c) => {
     quickError(403, 'link_requires_super_admin', 'Only super admins of either organization can stop sharing an SSO provider')
 
   const deleted = await withPgPool(c, pool => withPgTransaction(pool, async (client) => {
-    const result = await client.query('delete from public.sso_provider_org_links where sso_provider_id = $1 and org_id = $2', [id, orgId])
+    const result = await deleteSsoProviderOrgLink.run(client, { providerId: id, orgId })
     // Like a mapping save: invalidates provider PATCHes computed with this link.
-    if ((result.rowCount ?? 0) > 0)
-      await client.query('update public.sso_providers set updated_at = now() where id = $1', [id])
-    return result.rowCount ?? 0
+    if (result)
+      await touchSsoProviderUpdatedAt.run(client, { providerId: id })
+    return result ? 1 : 0
   }))
   if (deleted === 0)
     quickError(404, 'link_not_found', 'The SSO provider is not shared with this organization')

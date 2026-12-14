@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import { getAppStatus, setAppStatus } from '../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts'
 import { getDatabaseURL, getPgClient, getReadReplicaBinding, missingAppReadSource, queryAppOwnerPostgres, recordMissingAppRead } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { markPluginStateCohort, readsUseEUReplica } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
@@ -155,17 +156,29 @@ describe('unknown app status cache', () => {
 
   it('records a missing app read by the owner query, not a found one', async () => {
     /** pg executor answering `rows`. */
-    const pgAnswering = (rows: unknown[]) => {
-      const chain: any = { execute: async () => ({ rows }) }
-      return chain
-    }
+    const pgAnswering = (rows: Record<string, unknown>[]) => mockPgClient(async () => ({ rows })) as any
     const c = readFrom('HYPERDRIVE_CAPGO_READ_SA')
     expect(await queryAppOwnerPostgres(c, 'com.unknown.app', pgAnswering([]), ['mau'])).toBeNull()
     expect(missingAppReadSource(c, 'com.unknown.app')).toBe('HYPERDRIVE_CAPGO_READ_SA')
     expect(missingAppReadSource(readFrom('HYPERDRIVE_CAPGO_READ_SA'), 'com.unknown.app')).toBeNull()
 
     const found = readFrom('HYPERDRIVE_CAPGO_READ_SA')
-    await queryAppOwnerPostgres(found, 'com.known.app', pgAnswering([{ owner_org: 'org-1', plan_valid: true, orgs: { id: 'org-1' } }]), ['mau'])
+    await queryAppOwnerPostgres(found, 'com.known.app', pgAnswering([{
+      owner_org: 'org-1',
+      channel_device_count: 0,
+      manifest_bundle_count: 0,
+      rollout_channel_count: 0,
+      rollout_paused_version_names: [],
+      expose_metadata: false,
+      allow_device_custom_id: false,
+      block_provider_infra_requests: false,
+      device_data_collection: {},
+      orgs: { created_by: 'u-1', id: 'org-1', management_email: 'org@example.com' },
+      serving_regions: ['EU'],
+      serving_region_mode: 'route',
+      plan_valid: true,
+      plan_trial_at: null,
+    }]), ['mau'])
     expect(missingAppReadSource(found, 'com.known.app')).toBeNull()
   })
 
@@ -181,7 +194,7 @@ describe('unknown app status cache', () => {
     const euClient = await getPgClient(clientContext, true)
     try {
       setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 900 })
-      const missing: any = { $client: euClient, execute: async () => ({ rows: [] }) }
+      const missing: any = { $client: euClient, ...mockPgClient(async () => ({ rows: [] })) }
       await queryAppOwnerPostgres(c, 'com.new.app', missing, ['mau'])
       expect(missingAppReadSource(c, 'com.new.app')).toBe('HYPERDRIVE_CAPGO_READ_EU')
       // A lag figure cleared after the read does not vouch for the answer read while behind.

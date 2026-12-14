@@ -1,6 +1,4 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
@@ -9,6 +7,7 @@ import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { createStatsDevices } from '../utils/stats.ts'
+import { findAppOwnerOrgByAppId } from './queries.generated.ts'
 
 const bodySchema = z.object({
   device_id: z.uuid(),
@@ -47,13 +46,8 @@ app.post('/', middlewareAuth(), async (c) => {
   try {
     pgClient = await getPgClient(c)
     const pgDb = getPgExecutor(pgClient)
-    const appResult = await pgDb.execute<ReyloRows['create_device.appResult']>(sql`
-      SELECT apps.owner_org AS "ownerOrg"
-      FROM public.apps
-      WHERE apps.app_id = ${safeBody.app_id}
-      LIMIT 1
-    `).then(result => result.rows)
-    appOwnerOrg = appResult[0]?.ownerOrg ?? null
+    const appRow = await findAppOwnerOrgByAppId.run(pgDb, { appId: safeBody.app_id })
+    appOwnerOrg = appRow?.owner_org ?? null
   }
   catch (error) {
     throw simpleError('internal_db_error', 'Cannot get app', { error, appId: safeBody.app_id })

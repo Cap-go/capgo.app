@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { streamBuildLogs } from '../supabase/functions/_backend/public/build/logs.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockRlsQuery, mockCheckPermission, mockGetEnv } = vi.hoisted(() => ({
   mockRlsQuery: vi.fn(),
@@ -11,7 +12,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mockRlsQuery }),
+    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mockRlsQuery)),
   }
 })
 
@@ -59,7 +60,7 @@ describe('build log disconnect authorization', () => {
 
     mockRlsQuery.mockImplementation(async (text: string) => {
       expect(text).toContain('FROM public.build_requests')
-      return { rows: [{ row: { app_id: appId } }] }
+      return { rows: [{ app_id: appId }] }
     })
 
     mockGetEnv.mockImplementation((_, key: string) => {

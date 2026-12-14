@@ -1,10 +1,15 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AscApp, AscClient, AscFetch } from './apple_connect.ts'
 import type { AuditActor } from './credentials.ts'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { getEnv } from '../../utils/utils.ts'
+import {
+  listBuildIosDevicesForSigning,
+  listBuildIosDeviceStatuses,
+  markBuildIosDeviceFailedById,
+  markBuildIosDeviceRegisteredById,
+} from '../queries.generated.ts'
 import {
   ascClient,
   ascToken,
@@ -82,10 +87,7 @@ export function storedAscKey(credentials: Record<string, string> | null): { keyI
 }
 
 async function loadDevices(c: Context, appId: string): Promise<DeviceRow[]> {
-  return withAdminPg(c, async pg => (await pg.query<ReyloRows['loadDevices']>(
-    'SELECT id, udid, name, status, apple_device_id FROM public.build_ios_devices WHERE app_id = $1 ORDER BY created_at',
-    [appId],
-  )).rows)
+  return withAdminPg(c, pg => listBuildIosDevicesForSigning.run(pg, { appId }))
 }
 
 function signingCredentialsSetupUrl(c: Context, appId: string): string {
@@ -143,19 +145,19 @@ export async function registerEnrolledDevices(c: Context, asc: AscClient, appId:
           await enableDevice(asc, teamMatch.id)
         row.status = 'registered'
         row.apple_device_id = teamMatch.id
-        await withAdminPg(c, pg => pg.query(
-          'UPDATE public.build_ios_devices SET status = \'registered\', apple_device_id = $2, last_error = NULL, updated_at = now() WHERE id = $1',
-          [row.id, teamMatch.id],
-        ))
+        await withAdminPg(c, pg => markBuildIosDeviceRegisteredById.run(pg, {
+          id: row.id,
+          appleDeviceId: teamMatch.id,
+        }))
       }
       catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         row.status = 'failed'
         failed.push({ udid: row.udid, name: row.name, error: message })
-        await withAdminPg(c, pg => pg.query(
-          'UPDATE public.build_ios_devices SET status = \'failed\', last_error = $2, updated_at = now() WHERE id = $1',
-          [row.id, message.slice(0, 500)],
-        ))
+        await withAdminPg(c, pg => markBuildIosDeviceFailedById.run(pg, {
+          id: row.id,
+          lastError: message.slice(0, 500),
+        }))
       }
       continue
     }
@@ -167,19 +169,19 @@ export async function registerEnrolledDevices(c: Context, asc: AscClient, appId:
       const device = await registerDevice(asc, row.udid, row.name)
       row.status = 'registered'
       row.apple_device_id = device.id
-      await withAdminPg(c, pg => pg.query(
-        'UPDATE public.build_ios_devices SET status = \'registered\', apple_device_id = $2, last_error = NULL, updated_at = now() WHERE id = $1',
-        [row.id, device.id],
-      ))
+      await withAdminPg(c, pg => markBuildIosDeviceRegisteredById.run(pg, {
+        id: row.id,
+        appleDeviceId: device.id,
+      }))
     }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       row.status = 'failed'
       failed.push({ udid: row.udid, name: row.name, error: message })
-      await withAdminPg(c, pg => pg.query(
-        'UPDATE public.build_ios_devices SET status = \'failed\', last_error = $2, updated_at = now() WHERE id = $1',
-        [row.id, message.slice(0, 500)],
-      ))
+      await withAdminPg(c, pg => markBuildIosDeviceFailedById.run(pg, {
+        id: row.id,
+        lastError: message.slice(0, 500),
+      }))
     }
   }
   return { registered: rows.filter(row => row.status === 'registered' && row.apple_device_id), failed }
@@ -425,10 +427,7 @@ export async function setupIosSigning(c: Context, input: {
           actor,
           verifyInTx: distribution === 'ad_hoc'
             ? async (client) => {
-                const currentRows = (await client.query<ReyloRows['setupIosSigning.currentRows']>(
-                  'SELECT status, apple_device_id FROM public.build_ios_devices WHERE app_id = $1',
-                  [appId],
-                )).rows
+                const currentRows = await listBuildIosDeviceStatuses.run(client, { appId })
                 const included = new Set(deviceIds)
                 // Only treat pending rows or newly registered rows as new devices; failed rows that
                 // retain an older team's apple_device_id must not block saving the remaining devices' profile.

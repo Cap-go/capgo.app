@@ -1,5 +1,7 @@
-import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000123'
 
 const {
   closeClientMock,
@@ -46,39 +48,37 @@ function createContext() {
 function createWriteClient(options?: { deleteError?: Error }) {
   const deleteMock = vi.fn()
   const whereMock = vi.fn()
-  const insertMock = vi.fn().mockResolvedValue([{}])
+  const insertMock = vi.fn().mockResolvedValue([{ ok: 1 }])
   const updateMock = vi.fn()
   const updateSetMock = vi.fn()
-  const client = {
-    async execute(statement: SQL) {
-      const { sql, params } = compileSql(statement)
-      if (sql.includes('INSERT INTO public.notifications')) {
-        expect(sql).toContain('ON CONFLICT (owner_org, event, uniq_id) DO NOTHING')
-        return { rows: await insertMock(params) }
-      }
-      if (sql.includes('DELETE FROM public.notifications')) {
-        deleteMock()
-        expect(sql).toContain('notifications.owner_org = $3')
-        whereMock(params)
-        if (options?.deleteError)
-          throw options.deleteError
-        return { rows: [] }
-      }
-      if (!sql.includes('UPDATE public.notifications'))
-        throw new Error('Unexpected query')
-      updateMock()
-      updateSetMock(params.slice(0, 2))
-      return { rows: [{}] }
-    },
-  } as any
+  const client = mockPgExecutor(async (sql: string, params?: readonly unknown[]) => {
+    const paramList = params ? [...params] : []
+    if (sql.includes('INSERT INTO public.notifications')) {
+      expect(sql).toContain('ON CONFLICT (owner_org, event, uniq_id) DO NOTHING')
+      return { rows: await insertMock(paramList) }
+    }
+    if (sql.includes('DELETE FROM public.notifications')) {
+      deleteMock()
+      expect(sql).toContain('owner_org = $3')
+      whereMock(paramList)
+      if (options?.deleteError)
+        throw options.deleteError
+      return { rows: [] }
+    }
+    if (!sql.includes('UPDATE public.notifications'))
+      throw new Error(`Unexpected query: ${sql}`)
+    updateMock()
+    updateSetMock(paramList.slice(0, 2))
+    return { rows: [{ ok: 1 }] }
+  }) as any
   return { client, insertMock, deleteMock, whereMock, deleteWhereMock: whereMock, updateMock, updateSetMock }
 }
 
 function createReadClient(notification: { last_send_at: Date, total_send: number } | null) {
   return {
-    client: {
-      execute: async () => ({ rows: notification ? [{ ...notification, last_send_at_exact: notification.last_send_at.toISOString() }] : [] }),
-    } as any,
+    client: mockPgExecutor(async () => ({
+      rows: notification ? [{ ...notification, last_send_at_exact: notification.last_send_at.toISOString() }] : [],
+    })) as any,
   }
 }
 
@@ -97,8 +97,8 @@ describe.sequential('sendNotifOrgOnce', () => {
     const sent = await sendNotifOrgOnce(
       createContext(),
       'user:need_onboarding',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:recipient',
       'billing@example.com',
       {} as any,
@@ -123,8 +123,8 @@ describe.sequential('sendNotifOrgOnce', () => {
     const send = (options?: { recordDelivery?: boolean }) => sendNotifOrgOnce(
       createContext(),
       'org:apps_will_be_deleted',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'retention:app_deletion_warning:2026-01-01T00:00:00Z:recipient',
       'billing@example.com',
       {} as any,
@@ -152,15 +152,15 @@ describe.sequential('sendNotifOrgOnce', () => {
     trackBentoEventMock.mockResolvedValue(true)
     const { client, deleteMock, insertMock } = createWriteClient()
     insertMock
-      .mockResolvedValueOnce([{}])
+      .mockResolvedValueOnce([{ ok: 1 }])
       .mockRejectedValueOnce(new Error('marker write failed'))
 
     const { sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
     const sent = await sendNotifOrgOnce(
       createContext(),
       'org:apps_will_be_deleted',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'retention:app_deletion_warning:2026-01-01T00:00:00Z:recipient',
       'billing@example.com',
       {} as any,
@@ -182,8 +182,8 @@ describe.sequential('sendNotifOrgOnce', () => {
     const sent = await sendNotifOrgOnce(
       createContext(),
       'user:need_onboarding',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:recipient',
       'billing@example.com',
       {} as any,
@@ -219,8 +219,8 @@ describe.sequential('sendNotifOrg', () => {
     const sent = await sendNotifOrg(
       createContext(),
       'org:missing_payment',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:billing',
       '0 0 * * *',
       'billing@example.com',
@@ -250,8 +250,8 @@ describe.sequential('sendNotifOrg', () => {
     const sent = await sendNotifOrg(
       createContext(),
       'org:missing_payment',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:billing',
       '0 0 * * *',
       'billing@example.com',

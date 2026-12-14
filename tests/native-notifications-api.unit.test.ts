@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   decryptProviderSecretWithSecretKey,
 } from '../supabase/functions/_backend/utils/nativeNotifications.ts'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const textEncoder = new TextEncoder()
 
@@ -91,9 +92,9 @@ describe('native notifications API', () => {
     vi.resetModules()
     checkPermissionMock.mockResolvedValue(true)
     closeClientMock.mockResolvedValue(undefined)
-    getPgClientMock.mockReturnValue({ id: 'pg-client' })
+    getPgClientMock.mockReturnValue(mockPgClient(executeMock))
     executeMock.mockReset()
-    getPgExecutorMock.mockReturnValue({ execute: executeMock })
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(executeMock))
   })
 
   afterEach(() => {

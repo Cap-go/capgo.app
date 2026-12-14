@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { z } from 'zod'
@@ -9,6 +8,15 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
+import {
+  approveAgentIdentityRegistration,
+  denyAgentIdentityRegistration,
+  findAgentIdentityRegistration,
+  findAgentIdentityRegistrationForUpdate,
+  getAuthUserEmailById,
+  incrementAgentIdentityCodeAttempts,
+  markAgentIdentityCodeVerified,
+} from './auth_queries.generated.ts'
 import { requireDelegatableApiKey, requireUserSession } from './mcp_oauth.ts'
 
 /**
@@ -28,17 +36,7 @@ const denySchema = z.object({ claim_attempt_token: attemptTokenSchema })
 
 const EXPIRED_MESSAGE = 'This agent request expired or was already used. Ask the agent to start again.'
 
-interface RegistrationRow {
-  id: string
-  login_hint: string
-  status: string
-  public_key: string
-  user_code_hash: string | null
-  user_code_attempts: number
-  code_verified_by: string | null
-  usable: boolean
-  expires_at: Date
-}
+type RegistrationRow = findAgentIdentityRegistration.Row
 
 type Pg = Awaited<ReturnType<typeof getPgClient>>
 
@@ -53,18 +51,15 @@ async function withPg<T>(c: Context<MiddlewareKeyVariables>, fn: (pg: Pg) => Pro
 }
 
 async function findRegistration(pg: Pick<Pg, 'query'>, claimAttemptToken: string, lock = false): Promise<RegistrationRow | null> {
-  const { rows } = await pg.query<RegistrationRow>(
-    `SELECT id, login_hint, status, public_key, user_code_hash, user_code_attempts, code_verified_by, expires_at,
-       (status = 'pending' AND expires_at > now() AND user_code_expires_at > now()) AS usable
-     FROM public.agent_identity_registrations WHERE claim_attempt_token_hash = $1${lock ? ' FOR UPDATE' : ''}`,
-    [await sha256Hex(claimAttemptToken)],
-  )
-  return rows[0] ?? null
+  const claimAttemptTokenHash = await sha256Hex(claimAttemptToken)
+  return lock
+    ? findAgentIdentityRegistrationForUpdate.run(pg, { claimAttemptTokenHash })
+    : findAgentIdentityRegistration.run(pg, { claimAttemptTokenHash })
 }
 
 async function getUserEmail(pg: Pick<Pg, 'query'>, userId: string): Promise<string> {
-  const { rows } = await pg.query<ReyloRows['getUserEmail']>('SELECT email FROM auth_cf.users WHERE id = $1', [userId])
-  return (rows[0]?.email ?? '').trim().toLowerCase()
+  const row = await getAuthUserEmailById.run(pg, { userId })
+  return (row?.email ?? '').trim().toLowerCase()
 }
 
 app.get('/', middlewareAuth(), async (c) => {
@@ -103,10 +98,10 @@ app.post('/verify', middlewareAuth(), async (c) => {
     if (registration.login_hint !== await getUserEmail(tx, auth.userId))
       return 'wrong_account' as const
     if (!registration.user_code_hash || !timingSafeEqual(registration.user_code_hash, codeHash)) {
-      await tx.query('UPDATE public.agent_identity_registrations SET user_code_attempts = user_code_attempts + 1 WHERE id = $1', [registration.id])
+      await incrementAgentIdentityCodeAttempts.run(tx, { registrationId: registration.id })
       return 'wrong_code' as const
     }
-    await tx.query('UPDATE public.agent_identity_registrations SET code_verified_by = $2 WHERE id = $1', [registration.id, auth.userId])
+    await markAgentIdentityCodeVerified.run(tx, { registrationId: registration.id, userId: auth.userId })
     return 'verified' as const
   }))
 
@@ -132,13 +127,12 @@ app.post('/approve', middlewareAuth(), async (c) => {
     if (!registration?.usable || registration.code_verified_by !== auth.userId)
       return null
     const sealed = await sealToClaimKey(registration.public_key, parsed.data.apikey)
-    await tx.query(
-      `UPDATE public.agent_identity_registrations
-       SET status = 'approved', approved_at = now(), user_id = $2, apikey_id = $3, encrypted_token = $4,
-           claim_attempt_token_hash = NULL, user_code_hash = NULL
-       WHERE id = $1`,
-      [registration.id, auth.userId, apikey.id, sealed],
-    )
+    await approveAgentIdentityRegistration.run(tx, {
+      registrationId: registration.id,
+      userId: auth.userId,
+      apikeyId: apikey.id,
+      encryptedToken: sealed,
+    })
     return registration.id
   }))
   if (!approved)
@@ -161,12 +155,7 @@ app.post('/deny', middlewareAuth(), async (c) => {
     // Only the named account can deny, so a stranger holding the link cannot cancel someone else's request.
     if (registration.login_hint !== await getUserEmail(tx, auth.userId))
       return 'wrong_account' as const
-    await tx.query(
-      `UPDATE public.agent_identity_registrations
-       SET status = 'denied', claim_attempt_token_hash = NULL, user_code_hash = NULL
-       WHERE id = $1`,
-      [registration.id],
-    )
+    await denyAgentIdentityRegistration.run(tx, { registrationId: registration.id })
     return 'denied' as const
   }))
   if (result === 'expired')

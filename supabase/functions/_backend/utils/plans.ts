@@ -1,9 +1,22 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { SubscriptionSyncOutcome } from './stripe.ts'
 import type { PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
+import {
+  applyUsageOverage,
+  findBestPlan as findBestPlanQuery,
+  getCycleInfoOrg,
+  getOrgIsGoodPlan,
+  getOrgTerminalTimeUnit as getOrgTerminalTimeUnitQuery,
+  getOrgWithCustomerInfo as getOrgWithCustomerInfoQuery,
+  getPlanByName,
+  queueCronStatOrgForOrg,
+  updateStripeInfoExceededFlags,
+  updateStripeInfoFinalIsGoodPlan,
+  updateStripeInfoPlanStatus,
+  updateStripeInfoPlanStatusWithFlags,
+  updateStripeInfoTerminalTimeExceeded,
+} from './billing_queries.generated.ts'
 import { checkExpiringPaymentMethodForOrg } from './card_expiry_dunning.ts'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
 import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
@@ -11,7 +24,7 @@ import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { sendNotifToOrgMembers, sendNotifToOrgMembersOnce } from './org_email_notifications.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from './org_onboarding_intent.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { syncSubscriptionData } from './stripe.ts'
 import {
   getCurrentPlanNameOrg,
@@ -252,16 +265,30 @@ function terminalTimeIncluded(
   return planSeconds
 }
 
+function toPlanRow(row: getPlanByName.Row): Database['public']['Tables']['plans']['Row'] {
+  return {
+    ...row,
+    price_m: Number(row.price_m),
+    price_y: Number(row.price_y),
+    storage: Number(row.storage),
+    bandwidth: Number(row.bandwidth),
+    mau: Number(row.mau),
+    build_time_unit: Number(row.build_time_unit),
+    observe_events: Number(row.observe_events),
+    terminal_time_unit: Number(row.terminal_time_unit),
+    alt_price_m_ids: row.alt_price_m_ids.filter((id): id is string => id !== null),
+    alt_price_y_ids: row.alt_price_y_ids.filter((id): id is string => id !== null),
+  } as unknown as Database['public']['Tables']['plans']['Row']
+}
+
 /** Terminal seconds billed to the org in the cycle (ended sessions; see get_org_terminal_time_unit). */
 async function getOrgTerminalTimeUnit(c: Context, orgId: string, cycle: BillingCycleRange, pgDb: PgSession): Promise<number> {
-  const rows = await executeJson<{ seconds: string | number | null }>(pgDb, sql`
-    SELECT public.get_org_terminal_time_unit(
-      ${orgId}::uuid,
-      ${cycle.subscription_anchor_start}::timestamptz,
-      ${cycle.subscription_anchor_end}::timestamptz
-    ) AS seconds
-  `)
-  const seconds = Number(rows[0]?.seconds ?? 0)
+  const row = await getOrgTerminalTimeUnitQuery.run(pgDb, {
+    orgId,
+    cycleStart: cycle.subscription_anchor_start,
+    cycleEnd: cycle.subscription_anchor_end,
+  })
+  const seconds = Number(row.seconds ?? 0)
   if (!Number.isFinite(seconds)) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getOrgTerminalTimeUnit invalid result', orgId })
     return 0
@@ -271,9 +298,9 @@ async function getOrgTerminalTimeUnit(c: Context, orgId: string, cycle: BillingC
 
 async function loadPlanByName(c: Context, planName: string | null | undefined, pgDb: PgSession): Promise<Database['public']['Tables']['plans']['Row'] | null> {
   try {
-    const plans = await executeJson<Database['public']['Tables']['plans']['Row']>(pgDb, sql`SELECT * FROM public.plans WHERE name = ${planName} LIMIT 2`)
+    const plans = await getPlanByName.run(pgDb, { planName: planName ?? null })
     if (plans.length === 1)
-      return plans[0]
+      return toPlanRow(plans[0])
     cloudlogErr({ requestId: c.get('requestId'), message: 'currentPlanError', error: SINGLE_ROW_ERROR })
   }
   catch (currentPlanError) {
@@ -325,15 +352,9 @@ type PgSession = ReturnType<typeof getPgExecutor>
 
 const SINGLE_ROW_ERROR = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
 
-/** Rows of `query` serialized like PostgREST (`to_json`): timestamps as ISO strings, bigint/numeric as numbers. */
-async function executeJson<T>(pgDb: Pick<PgSession, 'execute'>, query: ReturnType<typeof sql>): Promise<T[]> {
-  const result = await pgDb.execute<{ row: T }>(sql`WITH q AS (${query}) SELECT pg_catalog.to_json(q.*) AS row FROM q`)
-  return result.rows.map(r => r.row)
-}
-
 async function getBillingCycleRange(c: Context, orgId: string, pgDb: PgSession): Promise<BillingCycleRange | null> {
   try {
-    const rows = await executeJson<BillingCycleRange>(pgDb, sql`SELECT * FROM public.get_cycle_info_org(orgid => ${orgId}::uuid)`)
+    const rows = await getCycleInfoOrg.run(pgDb, { orgId })
     if (rows.length !== 1) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'getBillingCycleRange error', orgId, error: SINGLE_ROW_ERROR })
       return null
@@ -348,7 +369,10 @@ async function getBillingCycleRange(c: Context, orgId: string, pgDb: PgSession):
       })
       return null
     }
-    return data as BillingCycleRange
+    return {
+      subscription_anchor_start: data.subscription_anchor_start,
+      subscription_anchor_end: data.subscription_anchor_end,
+    }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getBillingCycleRange error', orgId, error })
@@ -382,23 +406,15 @@ async function applyCreditsForMetric(
   try {
     // In a transaction: Hyperdrive can answer a bare SELECT of this writing
     // function from its query cache without running it.
-    const rows = await pgDb.transaction(tx => executeJson<{
-      overage_amount: number | null
-      credits_required: number | null
-      credits_applied: number | null
-      credits_remaining: number | null
-      overage_covered: number | null
-      overage_unpaid: number | null
-      credit_step_id: number | null
-    }>(tx, sql`SELECT * FROM public.apply_usage_overage(
-      p_org_id => ${orgId}::uuid,
-      p_metric => ${metric}::public.credit_metric_type,
-      p_overage_amount => ${overageAmount}::numeric,
-      p_billing_cycle_start => ${billingCycle.subscription_anchor_start}::timestamptz,
-      p_billing_cycle_end => ${billingCycle.subscription_anchor_end}::timestamptz,
-      p_details => ${JSON.stringify({ usage, limit: limit ?? 0 })}::jsonb,
-      p_included_amount => ${Math.max(Number(limit ?? 0), 0)}::numeric
-    )`))
+    const rows = await pgDb.transaction(tx => applyUsageOverage.run(tx, {
+      orgId,
+      metric,
+      overageAmount: String(overageAmount),
+      billingCycleStart: billingCycle.subscription_anchor_start,
+      billingCycleEnd: billingCycle.subscription_anchor_end,
+      details: { usage, limit: limit ?? 0 },
+      includedAmount: String(Math.max(Number(limit ?? 0), 0)),
+    }))
     // Tiers follow total usage: p_included_amount prices the overage above the plan limit.
     const data = rows.length === 1 ? rows[0] : null
 
@@ -422,7 +438,7 @@ async function applyCreditsForMetric(
       credits_remaining: Number(data?.credits_remaining ?? 0),
       overage_covered: Number(data?.overage_covered ?? 0),
       overage_unpaid: Number(data?.overage_unpaid ?? overageAmount),
-      credit_step_id: data?.credit_step_id ?? null,
+      credit_step_id: data?.credit_step_id == null ? null : Number(data.credit_step_id),
     }
   }
   catch (error) {
@@ -467,11 +483,13 @@ export async function findBestPlan(c: Context, stats: FindBestPlanArgs): Promise
   let data: string | null
   try {
     data = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<ReyloRows['findBestPlan']>(
-        'SELECT public.find_best_plan_v3(mau => $1::bigint, bandwidth => $2::double precision, storage => $3::double precision, build_time_unit => $4::bigint) AS plan',
-        [stats.mau ?? 0, 0, stats.storage, buildTimeSeconds ?? 0],
-      )
-      return result.rows[0]?.plan ?? null
+      const row = await findBestPlanQuery.run(client, {
+        mau: stats.mau ?? 0,
+        bandwidth: 0,
+        storage: stats.storage,
+        buildTimeUnit: buildTimeSeconds ?? 0,
+      })
+      return row.plan ?? null
     })
   }
   catch (error) {
@@ -659,28 +677,17 @@ async function userIsAtPlanUsage(c: Context, org: Pick<OrgWithCustomerInfo, 'str
 export async function getOrgWithCustomerInfo(c: Context, orgId: string) {
   let org: OrgWithCustomerInfo & { name: string, website: string | null, onboarding: Database['public']['Tables']['orgs']['Row']['onboarding'] } | null
   try {
-    const rows = await withRlsContext(c, servicePrincipal, client => queryJson<NonNullable<typeof org>>(client, `
-      SELECT o.customer_id, o.has_usage_credits, o.name, o.website, o.onboarding,
-        (
-          SELECT pg_catalog.json_build_object(
-            'status', si.status,
-            'subscription_id', si.subscription_id,
-            'subscription_anchor_start', si.subscription_anchor_start,
-            'subscription_anchor_end', si.subscription_anchor_end,
-            'trial_at', si.trial_at,
-            'created_at', si.created_at,
-            'product_id', si.product_id,
-            'price_id', si.price_id
-          )
-          FROM public.stripe_info AS si
-          WHERE si.customer_id = o.customer_id
-        ) AS stripe_info
-      FROM public.orgs AS o
-      WHERE o.id = $1
-      LIMIT 2`, [orgId]))
-    if (rows.length > 1)
-      throw SINGLE_ROW_ERROR
-    org = rows[0] ?? null
+    const row = await withRlsContext(c, servicePrincipal, client => getOrgWithCustomerInfoQuery.run(client, { orgId }))
+    org = row
+      ? {
+          customer_id: row.customer_id,
+          has_usage_credits: row.has_usage_credits,
+          name: row.name,
+          website: row.website,
+          onboarding: row.onboarding as Database['public']['Tables']['orgs']['Row']['onboarding'],
+          stripe_info: row.stripe_info as StripeInfoForPlanCheck | null,
+        }
+      : null
   }
   catch (userError) {
     return quickError(500, 'cannot_get_org', 'Cannot get org', { orgId, userError })
@@ -772,17 +779,14 @@ async function updateExceededFlags(customerId: string | null, flags: PlanExceede
   if (!customerId)
     return
 
-  await pgDb.execute(sql`
-    UPDATE public.stripe_info
-    SET mau_exceeded = ${flags.mau_exceeded},
-        storage_exceeded = ${flags.storage_exceeded},
-        bandwidth_exceeded = ${flags.bandwidth_exceeded},
-        build_time_exceeded = ${flags.build_time_exceeded},
-        terminal_time_exceeded = COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded)
-    WHERE customer_id = ${customerId}
-      AND ROW(mau_exceeded, storage_exceeded, bandwidth_exceeded, build_time_exceeded, terminal_time_exceeded)
-        IS DISTINCT FROM ROW(${flags.mau_exceeded}, ${flags.storage_exceeded}, ${flags.bandwidth_exceeded}, ${flags.build_time_exceeded}, COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded))
-  `)
+  await updateStripeInfoExceededFlags.run(pgDb, {
+    customerId,
+    mauExceeded: flags.mau_exceeded,
+    storageExceeded: flags.storage_exceeded,
+    bandwidthExceeded: flags.bandwidth_exceeded,
+    buildTimeExceeded: flags.build_time_exceeded,
+    terminalTimeExceeded: flags.terminal_time_exceeded ?? null,
+  })
 }
 
 export type PlanBillingGuard = {
@@ -805,42 +809,34 @@ export async function updatePlanStatus(
   const normalizedUsage = normalizePlanUsage(percentUsage)
   const planUsage = Math.round(normalizedUsage.total_percent)
   if (!result.exceededFlags) {
-    await pgDb.execute(sql`
-      UPDATE public.stripe_info
-      SET is_above_plan = ${isAbovePlan},
-          is_good_plan = ${result.finalIsGoodPlan},
-          plan_usage = ${planUsage},
-          terminal_time_exceeded = COALESCE(${result.standaloneTerminalExceeded ?? null}::boolean, terminal_time_exceeded)
-      WHERE customer_id = ${org.customer_id}
-        ${billingGuard
-        ? sql`AND product_id IS NOT DISTINCT FROM ${billingGuard.productId ?? null}
-             AND price_id IS NOT DISTINCT FROM ${billingGuard.priceId ?? null}`
-        : sql``}
-        AND ROW(is_above_plan, is_good_plan, plan_usage, terminal_time_exceeded)
-          IS DISTINCT FROM ROW(${isAbovePlan}, ${result.finalIsGoodPlan}, ${planUsage}, COALESCE(${result.standaloneTerminalExceeded ?? null}::boolean, terminal_time_exceeded))
-    `)
+    await updateStripeInfoPlanStatus.run(pgDb, {
+      customerId: org.customer_id,
+      isAbovePlan,
+      isGoodPlan: result.finalIsGoodPlan,
+      planUsage,
+      terminalTimeExceeded: result.standaloneTerminalExceeded ?? null,
+      checkBillingGuard: Boolean(billingGuard),
+      guardProductId: billingGuard?.productId ?? null,
+      guardPriceId: billingGuard?.priceId ?? null,
+    })
     return
   }
 
   const flags = result.exceededFlags
-  await pgDb.execute(sql`
-    UPDATE public.stripe_info
-    SET is_above_plan = ${isAbovePlan},
-        is_good_plan = ${result.finalIsGoodPlan},
-        plan_usage = ${planUsage},
-        mau_exceeded = ${flags.mau_exceeded},
-        storage_exceeded = ${flags.storage_exceeded},
-        bandwidth_exceeded = ${flags.bandwidth_exceeded},
-        build_time_exceeded = ${flags.build_time_exceeded},
-        terminal_time_exceeded = COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded)
-    WHERE customer_id = ${org.customer_id}
-      ${billingGuard
-      ? sql`AND product_id IS NOT DISTINCT FROM ${billingGuard.productId ?? null}
-           AND price_id IS NOT DISTINCT FROM ${billingGuard.priceId ?? null}`
-      : sql``}
-      AND ROW(is_above_plan, is_good_plan, plan_usage, mau_exceeded, storage_exceeded, bandwidth_exceeded, build_time_exceeded, terminal_time_exceeded)
-        IS DISTINCT FROM ROW(${isAbovePlan}, ${result.finalIsGoodPlan}, ${planUsage}, ${flags.mau_exceeded}, ${flags.storage_exceeded}, ${flags.bandwidth_exceeded}, ${flags.build_time_exceeded}, COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded))
-  `)
+  await updateStripeInfoPlanStatusWithFlags.run(pgDb, {
+    customerId: org.customer_id,
+    isAbovePlan,
+    isGoodPlan: result.finalIsGoodPlan,
+    planUsage,
+    mauExceeded: flags.mau_exceeded,
+    storageExceeded: flags.storage_exceeded,
+    bandwidthExceeded: flags.bandwidth_exceeded,
+    buildTimeExceeded: flags.build_time_exceeded,
+    terminalTimeExceeded: flags.terminal_time_exceeded ?? null,
+    checkBillingGuard: Boolean(billingGuard),
+    guardProductId: billingGuard?.productId ?? null,
+    guardPriceId: billingGuard?.priceId ?? null,
+  })
 }
 
 // New function for cron_stat_org - handles is_good_plan + plan % + exceeded flags
@@ -899,12 +895,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, pgDb: Retur
 
 async function queueCronStatOrgForCreditGrant(c: Context, orgId: string): Promise<void> {
   try {
-    await withRlsContext(c, servicePrincipal, client => client.query<ReyloRows['queueCronStatOrgForCreditGrant']>(
-      `SELECT public.queue_cron_stat_org_for_org(o.id, o.customer_id)
-       FROM public.orgs AS o
-       WHERE o.id = $1::uuid AND o.customer_id IS NOT NULL`,
-      [orgId],
-    ))
+    await withRlsContext(c, servicePrincipal, client => queueCronStatOrgForOrg.run(client, { orgId }))
   }
   catch (queueError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'queue cron_stat_org after credit grant failed', orgId, error: queueError })
@@ -926,13 +917,8 @@ export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: strin
     finally {
       closeClient(c, pgClient)
     }
-    const rows = await withRlsContext(c, servicePrincipal, client => queryJson<{ is_good_plan: boolean | null }>(client, `
-      SELECT si.is_good_plan
-      FROM public.orgs AS o
-      JOIN public.stripe_info AS si ON si.customer_id = o.customer_id
-      WHERE o.id = $1::uuid
-      LIMIT 1`, [orgId]))
-    stillBlocked = rows[0]?.is_good_plan !== true
+    const row = await withRlsContext(c, servicePrincipal, client => getOrgIsGoodPlan.run(client, { orgId }))
+    stillBlocked = row?.is_good_plan !== true
     cloudlog({ requestId: c.get('requestId'), message: 'plan status refreshed after credit grant', orgId, stillBlocked })
   }
   catch (error) {
@@ -961,10 +947,10 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, pgDb:
   if (result.exceededFlags)
     await updateExceededFlags(org.customer_id, result.exceededFlags, pgDb)
   else if (result.standaloneTerminalExceeded != null && org.customer_id) {
-    await pgDb.execute(sql`
-      UPDATE public.stripe_info SET terminal_time_exceeded = ${result.standaloneTerminalExceeded}
-      WHERE customer_id = ${org.customer_id} AND terminal_time_exceeded IS DISTINCT FROM ${result.standaloneTerminalExceeded}
-    `)
+    await updateStripeInfoTerminalTimeExceeded.run(pgDb, {
+      customerId: org.customer_id,
+      terminalTimeExceeded: result.standaloneTerminalExceeded,
+    })
   }
   // Persist the credit-adjusted eligibility too, so can_use_more does not lag until the next stats run.
   await updateFinalIsGoodPlan(org, result.finalIsGoodPlan, pgDb)
@@ -993,12 +979,10 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, pgDb:
 async function updateFinalIsGoodPlan(org: any, finalIsGoodPlan: boolean, pgDb: ReturnType<typeof getPgExecutor>): Promise<void> {
   if (!org.customer_id)
     return
-  await pgDb.execute(sql`
-    UPDATE public.stripe_info
-    SET is_good_plan = ${finalIsGoodPlan}
-    WHERE customer_id = ${org.customer_id}
-      AND product_id IS NOT DISTINCT FROM ${org.stripe_info?.product_id ?? null}
-      AND price_id IS NOT DISTINCT FROM ${org.stripe_info?.price_id ?? null}
-      AND is_good_plan IS DISTINCT FROM ${finalIsGoodPlan}
-  `)
+  await updateStripeInfoFinalIsGoodPlan.run(pgDb, {
+    customerId: org.customer_id,
+    isGoodPlan: finalIsGoodPlan,
+    productId: org.stripe_info?.product_id ?? null,
+    priceId: org.stripe_info?.price_id ?? null,
+  })
 }

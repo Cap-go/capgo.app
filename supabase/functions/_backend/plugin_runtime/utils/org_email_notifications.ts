@@ -1,7 +1,12 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { parseCronExpression } from 'cron-schedule'
-import { sql } from './pg_sql.ts'
+import {
+  getOrgEmailPreferences,
+  listGroupMemberUserIds,
+  listOrgScopeRoleBindings,
+  listUserEmailsByIds,
+  listUsersEmailAndPreferences,
+} from '../notification_queries.generated.ts'
 import { isBentoConfigured, trackBentoEvent } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog } from './logging.ts'
@@ -147,7 +152,7 @@ interface EligibleOrgMemberEmailsResult {
 
 interface OrgRoleBindingRow {
   principal_id: string | null
-  expires_at: Date | null
+  expires_at: string | Date | null
 }
 
 function isActiveOrgRoleBinding(binding: OrgRoleBindingRow, now: Date): boolean {
@@ -164,13 +169,11 @@ async function fetchOrgScopeRoleBindings(
   errorMessage: string,
 ): Promise<{ bindings: OrgRoleBindingRow[], failed: boolean }> {
   try {
-    const bindings = await pgSession.execute<ReyloRows['plugin.fetchOrgScopeRoleBindings.bindings']>(sql`
-      SELECT role_bindings.principal_id,
-             role_bindings.expires_at
-      FROM public.role_bindings
-      INNER JOIN public.roles ON role_bindings.role_id = roles.id
-      WHERE (role_bindings.org_id = ${orgId} AND role_bindings.principal_type = ${principalType} AND role_bindings.scope_type = 'org' AND roles.name = ANY(${adminRoleNames}))
-    `).then(result => result.rows)
+    const bindings = await listOrgScopeRoleBindings.run(pgSession, {
+      orgId,
+      principalType,
+      adminRoleNames,
+    })
 
     return { bindings, failed: false }
   }
@@ -224,11 +227,7 @@ async function collectOrgAudienceUserIds(
 
   if (groupIds.length > 0) {
     try {
-      const groupMembers = await pgSession.execute<ReyloRows['plugin.collectOrgAudienceUserIds.groupMembers']>(sql`
-        SELECT group_members.user_id
-        FROM public.group_members
-        WHERE group_members.group_id = ANY(${groupIds})
-      `).then(result => result.rows)
+      const groupMembers = await listGroupMemberUserIds.run(pgSession, { groupIds })
 
       for (const member of groupMembers) {
         if (member.user_id)
@@ -273,14 +272,7 @@ async function getOrgInfoWithClient(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<OrgWithPreferences | null> {
   try {
-    const org = await pgDb.execute<ReyloRows['plugin.getOrgInfoWithClient.org']>(sql`
-      SELECT orgs.management_email,
-             orgs.email_preferences
-      FROM public.orgs
-      WHERE orgs.id = ${orgId}
-      LIMIT 1
-    `).then(result => result.rows)
-      .then(data => data[0])
+    const org = await getOrgEmailPreferences.run(pgDb, { orgId })
 
     if (!org) {
       cloudlog({ requestId: c.get('requestId'), message: 'getOrgInfo not found', orgId })
@@ -336,13 +328,7 @@ async function getEligibleOrgMemberEmails(
 
     let users: { id: string, email: string, email_preferences: unknown }[] = []
     try {
-      users = await pgSession.execute<ReyloRows['plugin.getEligibleOrgMemberEmails.users']>(sql`
-        SELECT users.id,
-               users.email,
-               users.email_preferences
-        FROM public.users
-        WHERE users.id = ANY(${userIdList})
-      `).then(result => result.rows)
+      users = await listUsersEmailAndPreferences.run(pgSession, { userIds: userIdList })
     }
     catch (error) {
       resolutionFailed = true
@@ -869,11 +855,7 @@ export async function getOrgAdminMemberEmailsForTags(
       return { emails: [], resolutionFailed }
 
     try {
-      const users = await pgSession.execute<ReyloRows['plugin.getOrgAdminMemberEmailsForTags.users']>(sql`
-        SELECT users.email
-        FROM public.users
-        WHERE users.id = ANY(${userIdList})
-      `).then(result => result.rows)
+      const users = await listUserEmailsByIds.run(pgSession, { userIds: userIdList })
 
       return { emails: normalizeUniqueEmails(users), resolutionFailed }
     }

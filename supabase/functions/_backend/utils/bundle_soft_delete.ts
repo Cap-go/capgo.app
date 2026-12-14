@@ -1,10 +1,14 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { PgClient } from './pg.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beginWriteTransaction, checkoutPgClient, logPgError, releasePgClient } from './pg.ts'
 import { setRequestApikeyHeader } from './pg_rls.ts'
+import {
+  lockBundleLifecycles as lockBundleLifecyclesQuery,
+  lockNextActiveBundles,
+  softDeleteLockedBundles as softDeleteLockedBundlesQuery,
+} from './queries.generated.ts'
 
 /**
  * Soft-deleting bundles from an open write transaction, shared by `DELETE /bundle` (by name)
@@ -21,10 +25,7 @@ interface TxClient {
  * deadlock with a promotion. PG evaluates volatile output expressions after ORDER BY.
  */
 export async function lockBundleLifecycles(tx: TxClient, ids: number[]) {
-  await tx.query(
-    'SELECT public.lock_channel_bundle_lifecycle(id, NULL) FROM pg_catalog.unnest($1::bigint[]) AS t(id) ORDER BY id',
-    [ids],
-  )
+  await lockBundleLifecyclesQuery.run(tx, { ids })
 }
 
 /**
@@ -38,22 +39,8 @@ export async function lockBundleLifecycles(tx: TxClient, ids: number[]) {
  */
 export async function softDeleteLockedBundles(tx: TxClient, effectiveApikey: string, appId: string, ids: number[], ignoreChannel: boolean): Promise<number[]> {
   await setRequestApikeyHeader(tx, effectiveApikey)
-  const result = await tx.query<ReyloRows['softDeleteLockedBundles']>(
-    `UPDATE public.app_versions AS v
-     SET deleted = true
-     WHERE v.app_id = $1
-       AND v.id = ANY($2::bigint[])
-       AND v.deleted = false
-       AND ($3::boolean OR NOT EXISTS (
-         SELECT 1
-         FROM public.channels AS ch
-         WHERE ch.app_id = v.app_id
-           AND (ch.version = v.id OR ch.rollout_version = v.id)
-       ))
-     RETURNING v.id`,
-    [appId, ids, ignoreChannel],
-  )
-  return result.rows.map(row => Number(row.id))
+  const rows = await softDeleteLockedBundlesQuery.run(tx, { appId, ids, ignoreChannel })
+  return rows.map(row => Number(row.id))
 }
 
 const DEADLOCK_SQLSTATE = '40P01'
@@ -156,18 +143,8 @@ export function softDeleteNextActiveBundles(
   logLabel: string,
 ): Promise<{ lastId: number | null, deleted: number[] }> {
   return inBundleWriteTransaction(c, pgClient, logLabel, async (tx) => {
-    const locked = await tx.query<ReyloRows['softDeleteNextActiveBundles.locked']>(
-      `SELECT t.id, public.lock_channel_bundle_lifecycle(t.id, NULL)
-       FROM (
-         SELECT id FROM public.app_versions
-         WHERE app_id = $1 AND deleted = false AND id > $2
-         ORDER BY id
-         LIMIT $3
-       ) AS t
-       ORDER BY t.id`,
-      [appId, afterId, limit],
-    )
-    const ids = locked.rows.map(row => Number(row.id))
+    const locked = await lockNextActiveBundles.run(tx, { appId, afterId, batchLimit: limit })
+    const ids = locked.map(row => Number(row.id))
     if (!ids.length)
       return { lastId: null, deleted: [] }
     const deleted = await softDeleteLockedBundles(tx, effectiveApikey, appId, ids, false)

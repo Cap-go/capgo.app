@@ -1,9 +1,13 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { NativePackage } from './bundle_compatibility.ts'
+import type { PgClient, PgQueryClient } from './pg.ts'
+import {
+  getLatestUploadReportedPackages,
+  getProductionChannelReportedPackages,
+  listAllAppsReportedPackages,
+} from './billing_queries.generated.ts'
 import { CAPACITOR_CORE_PACKAGE, CAPGO_CLI_PACKAGE, filterInScopePackages, normalizePackageName } from './security_advisory_packages.ts'
 import { closeClient, getPgClient } from './pg.ts'
-import { queryJson, queryJsonOne } from './pg_rls.ts'
 
 interface ReportedVersionsRow {
   native_packages: unknown
@@ -48,21 +52,10 @@ function withCliVersion(map: Map<string, string>, cliVersion: string | null | un
   return map
 }
 
-type ReportedVersionsClient = { query: (queryText: string, values?: unknown[]) => Promise<unknown> }
+type ReportedVersionsClient = PgClient | PgQueryClient
 
 async function loadProductionChannelReportedOnClient(client: ReportedVersionsClient, appId: string): Promise<ReportedVersionsRow | null> {
-  return await queryJsonOne<ReyloRows['json.loadProductionChannelReportedOnClient']>(
-    client,
-    `SELECT av.native_packages, av.cli_version
-       FROM public.channels ch
-       INNER JOIN public.app_versions av ON av.id = ch.version
-       WHERE ch.app_id = $1
-         AND ch.name = 'production'
-         AND ch.version IS NOT NULL
-         AND COALESCE(av.deleted, false) = false
-       LIMIT 1`,
-    [appId],
-  )
+  return await getProductionChannelReportedPackages.run(client, { appId })
 }
 
 async function loadProductionChannelReported(c: Context, appId: string): Promise<ReportedVersionsRow | null> {
@@ -76,17 +69,7 @@ async function loadProductionChannelReported(c: Context, appId: string): Promise
 }
 
 async function loadLatestUploadReportedOnClient(client: ReportedVersionsClient, appId: string): Promise<ReportedVersionsRow | null> {
-  const rows = await queryJson<ReyloRows['json.loadLatestUploadReportedOnClient']>(
-    client,
-    `SELECT av.native_packages, av.cli_version
-       FROM public.app_versions av
-       WHERE av.app_id = $1
-         AND COALESCE(av.deleted, false) = false
-       ORDER BY av.id DESC
-       LIMIT 1`,
-    [appId],
-  )
-  return rows[0] ?? null
+  return await getLatestUploadReportedPackages.run(client, { appId })
 }
 
 async function loadLatestUploadReported(c: Context, appId: string): Promise<ReportedVersionsRow | null> {
@@ -123,39 +106,6 @@ export interface AppReportedPackagesRow {
   latest_cli_version: string | null
 }
 
-const ALL_APPS_REPORTED_PACKAGES_SQL = `WITH production AS (
-  SELECT DISTINCT ON (ch.app_id)
-    ch.app_id,
-    av.native_packages AS production_native_packages,
-    av.cli_version AS production_cli_version
-  FROM public.channels ch
-  INNER JOIN public.app_versions av ON av.id = ch.version
-  WHERE ch.name = 'production'
-    AND ch.version IS NOT NULL
-    AND COALESCE(av.deleted, false) = false
-  ORDER BY ch.app_id, ch.id
-),
-latest AS (
-  SELECT DISTINCT ON (av.app_id)
-    av.app_id,
-    av.native_packages AS latest_native_packages,
-    av.cli_version AS latest_cli_version
-  FROM public.app_versions av
-  WHERE COALESCE(av.deleted, false) = false
-  ORDER BY av.app_id, av.id DESC
-)
-SELECT
-  a.app_id,
-  (p.app_id IS NOT NULL) AS has_production_channel,
-  p.production_native_packages,
-  p.production_cli_version,
-  (l.app_id IS NOT NULL) AS has_latest_upload,
-  l.latest_native_packages,
-  l.latest_cli_version
-FROM public.apps a
-LEFT JOIN production p ON p.app_id = a.app_id
-LEFT JOIN latest l ON l.app_id = a.app_id`
-
 /** Same production/latest row rules as loadAppReportedPackages, for one catalog SQL row. */
 export function reportedPackageMapFromCatalogRow(row: AppReportedPackagesRow): Map<string, string> {
   const productionRow = row.has_production_channel
@@ -170,7 +120,7 @@ export function reportedPackageMapFromCatalogRow(row: AppReportedPackagesRow): M
 
 /** Reported in-scope packages for every app (one catalog query, same rules as loadAppReportedPackages). */
 export async function loadAllAppsReportedPackages(client: ReportedVersionsClient): Promise<Map<string, Map<string, string>>> {
-  const rows = await queryJson<AppReportedPackagesRow>(client, ALL_APPS_REPORTED_PACKAGES_SQL)
+  const rows = await listAllAppsReportedPackages.run(client)
   const result = new Map<string, Map<string, string>>()
   for (const row of rows)
     result.set(row.app_id, reportedPackageMapFromCatalogRow(row))

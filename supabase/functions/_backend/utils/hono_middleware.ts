@@ -1,9 +1,7 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
 import type { APIKeyRateLimitScope } from './rate_limit.ts'
 import type { Database } from './supabase.types.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { honoFactory, quickError, simpleRateLimit } from './hono.ts'
 import { getClaimsFromJWT } from './hono_jwt.ts'
 import { cloudlog } from './logging.ts'
@@ -12,6 +10,12 @@ import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
+import {
+  checkLimitedRbacSubkeyScope,
+  checkParentCanDelegateToSubkey,
+  findActiveApikeyById,
+  findApikeyByValueSingle,
+} from './queries.generated.ts'
 import { getClientIP, isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth, setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from './rate_limit.ts'
 import { buildRateLimitInfo } from './rateLimitInfo.ts'
 import { checkKey, checkKeyById } from './supabase.ts'
@@ -45,17 +49,7 @@ function maskSecret(value?: string | null) {
 
 
 // Type for the find_apikey_by_value result
-type FindApikeyByValueResult = {
-  id: number
-  created_at: string | null
-  user_id: string
-  key: string | null
-  key_hash: string | null
-  rbac_id: string
-  updated_at: string | null
-  name: string
-  expires_at: string | null
-} & Record<string, unknown>
+type FindApikeyByValueResult = findApikeyByValueSingle.Row
 
 /**
  * Check API key using Postgres instead of Supabase SDK
@@ -83,11 +77,7 @@ async function checkKeyPg(
   pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<PgAuthLookupResult<ApikeyRow>> {
   try {
-    const result = await pgDb.execute<FindApikeyByValueResult>(
-      sql`SELECT * FROM find_apikey_by_value(${keyString})`,
-    )
-
-    const apiKey = result.rows[0]
+    const apiKey = await findApikeyByValueSingle.run(pgDb, { keyString })
     if (!apiKey) {
       cloudlog({ requestId: _c.get('requestId'), message: 'Invalid apikey (pg)', keyStringPrefix: keyString?.substring(0, 8) })
       return { kind: 'not_found' }
@@ -117,13 +107,10 @@ async function checkKeyByIdPg(
   expectedUserId?: string,
 ): Promise<PgAuthLookupResult<ApikeyRow>> {
   try {
-    const result = await pgDb.execute<ReyloRows['checkKeyByIdPg.result']>(sql`
-      SELECT id, created_at, user_id, key, key_hash, updated_at, name, expires_at, rbac_id
-      FROM public.apikeys
-      WHERE apikeys.id = ${id} AND (expires_at IS NULL OR expires_at > now()) AND (${expectedUserId || null}::uuid IS NULL OR user_id = ${expectedUserId || null}::uuid)
-      LIMIT 1
-    `).then(result => result.rows)
-      .then(data => data[0])
+    const result = await findActiveApikeyById.run(pgDb, {
+      id,
+      expectedUserId: expectedUserId || null,
+    })
 
     if (!result) {
       return { kind: 'not_found' }
@@ -133,14 +120,14 @@ async function checkKeyByIdPg(
       kind: 'ok',
       value: {
         id: Number(result.id),
-        created_at: result.created_at?.toISOString() || null,
+        created_at: result.created_at ?? null,
         user_id: result.user_id,
         key: result.key,
         key_hash: result.key_hash,
         rbac_id: result.rbac_id,
-        updated_at: result.updated_at?.toISOString() || null,
+        updated_at: result.updated_at ?? null,
         name: result.name,
-        expires_at: result.expires_at?.toISOString() || null,
+        expires_at: result.expires_at ?? null,
       } as ApikeyRow,
     }
   }
@@ -235,69 +222,12 @@ async function hasLimitedRbacSubkeyScope(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['hasLimitedRbacSubkeyScope']>(
-      `
-      WITH user_orgs AS (
-        SELECT rb.org_id
-        FROM public.role_bindings rb
-        WHERE rb.principal_type = public.rbac_principal_user()
-          AND rb.principal_id = $1::uuid
-          AND rb.org_id IS NOT NULL
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
+    const row = await checkLimitedRbacSubkeyScope.run(pgClient, {
+      userId: subkey.user_id,
+      apikeyRbacId: subkey.rbac_id,
+    })
 
-        UNION
-
-        SELECT g.org_id
-        FROM public.group_members gm
-        INNER JOIN public.groups g ON g.id = gm.group_id
-        INNER JOIN public.role_bindings rb
-          ON rb.principal_type = public.rbac_principal_group()
-          AND rb.principal_id = gm.group_id
-          AND rb.org_id = g.org_id
-        WHERE gm.user_id = $1::uuid
-          AND rb.org_id IS NOT NULL
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
-      ),
-      active_bindings AS (
-        SELECT rb.scope_type, rb.org_id, r.name AS role_name
-        FROM public.role_bindings rb
-        INNER JOIN public.roles r ON r.id = rb.role_id
-        WHERE rb.principal_type = public.rbac_principal_apikey()
-          AND rb.principal_id = $2::uuid
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
-      )
-      SELECT (
-        EXISTS (SELECT 1 FROM active_bindings)
-        AND (
-          EXISTS (
-            SELECT 1
-            FROM active_bindings
-            WHERE scope_type <> public.rbac_scope_org()
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM user_orgs u
-            WHERE NOT EXISTS (
-              SELECT 1
-              FROM active_bindings b
-              WHERE b.scope_type = public.rbac_scope_org()
-                AND b.org_id = u.org_id
-                AND b.role_name IN (public.rbac_role_org_super_admin(), public.rbac_role_org_admin())
-            )
-          )
-          OR NOT EXISTS (
-            SELECT 1
-            FROM active_bindings b
-            WHERE b.scope_type = public.rbac_scope_org()
-              AND b.role_name IN (public.rbac_role_org_super_admin(), public.rbac_role_org_admin())
-          )
-        )
-      ) AS is_limited
-      `,
-      [subkey.user_id, subkey.rbac_id],
-    )
-
-    return result.rows[0]?.is_limited === true
+    return row.is_limited === true
   }
   catch (error) {
     logPgError(c, 'hasLimitedRbacSubkeyScope', error)
@@ -389,176 +319,12 @@ async function parentCanDelegateToSubkey(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['parentCanDelegateToSubkey']>(
-      `
-      WITH RECURSIVE child_direct_bindings AS (
-        SELECT
-          rb.role_id,
-          rb.scope_type,
-          rb.org_id,
-          rb.app_id,
-          rb.bundle_id,
-          rb.channel_id
-        FROM public.role_bindings AS rb
-        INNER JOIN public.roles AS child_role
-          ON child_role.id = rb.role_id
-          AND child_role.scope_type = rb.scope_type
-        WHERE rb.principal_type = public.rbac_principal_apikey()
-          AND rb.principal_id = $2::uuid
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
-          AND (
-            child_role.name <> 'channel_preview'
-            OR (
-              rb.is_direct IS FALSE
-              AND rb.parent_binding_id IS NOT NULL
-              AND EXISTS (
-                SELECT 1
-                FROM public.role_bindings AS parent_binding
-                INNER JOIN public.roles AS parent_role
-                  ON parent_role.id = parent_binding.role_id
-                  AND parent_role.scope_type = parent_binding.scope_type
-                WHERE parent_binding.id = rb.parent_binding_id
-                  AND parent_binding.principal_type = rb.principal_type
-                  AND parent_binding.principal_id = rb.principal_id
-                  AND parent_binding.scope_type = public.rbac_scope_app()
-                  AND parent_binding.org_id = rb.org_id
-                  AND parent_binding.app_id = rb.app_id
-                  AND parent_role.name = 'app_preview'
-                  AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > now())
-              )
-            )
-          )
-      ),
-      child_role_closure AS (
-        SELECT
-          child_direct_bindings.role_id,
-          child_direct_bindings.role_id AS effective_role_id,
-          child_direct_bindings.scope_type,
-          child_direct_bindings.org_id,
-          child_direct_bindings.app_id,
-          child_direct_bindings.bundle_id,
-          child_direct_bindings.channel_id
-        FROM child_direct_bindings
+    const row = await checkParentCanDelegateToSubkey.run(pgClient, {
+      parentRbacId: parent.rbac_id,
+      subkeyRbacId: subkey.rbac_id,
+    })
 
-        UNION
-
-        SELECT
-          child_role_closure.role_id,
-          role_hierarchy.child_role_id,
-          child_role_closure.scope_type,
-          child_role_closure.org_id,
-          child_role_closure.app_id,
-          child_role_closure.bundle_id,
-          child_role_closure.channel_id
-        FROM child_role_closure
-        INNER JOIN public.role_hierarchy
-          ON role_hierarchy.parent_role_id = child_role_closure.effective_role_id
-        INNER JOIN public.roles AS child_role
-          ON child_role.id = role_hierarchy.child_role_id
-          AND child_role.scope_type = child_role_closure.scope_type
-      ),
-      child_permissions AS (
-        SELECT DISTINCT
-          permissions.key AS permission_key,
-          child_role_closure.scope_type,
-          child_role_closure.org_id,
-          child_role_closure.app_id,
-          child_role_closure.bundle_id,
-          child_role_closure.channel_id
-        FROM child_role_closure
-        INNER JOIN public.role_permissions
-          ON role_permissions.role_id = child_role_closure.effective_role_id
-        INNER JOIN public.permissions
-          ON permissions.id = role_permissions.permission_id
-      ),
-      uncovered_permission AS (
-        SELECT child_permissions.permission_key
-        FROM child_permissions
-        WHERE NOT EXISTS (
-          SELECT 1
-          FROM public.role_bindings AS parent_binding
-          WHERE parent_binding.principal_type = public.rbac_principal_apikey()
-            AND parent_binding.principal_id = $1::uuid
-            AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > now())
-            AND (
-              (
-                parent_binding.scope_type = public.rbac_scope_org()
-                AND parent_binding.org_id = child_permissions.org_id
-              )
-              OR (
-                child_permissions.scope_type IN (
-                  public.rbac_scope_app(),
-                  public.rbac_scope_bundle(),
-                  public.rbac_scope_channel()
-                )
-                AND parent_binding.scope_type = public.rbac_scope_app()
-                AND parent_binding.org_id = child_permissions.org_id
-                AND parent_binding.app_id = child_permissions.app_id
-              )
-              OR (
-                child_permissions.scope_type IN (
-                  public.rbac_scope_bundle(),
-                  public.rbac_scope_channel()
-                )
-                AND parent_binding.scope_type = public.rbac_scope_bundle()
-                AND parent_binding.org_id = child_permissions.org_id
-                AND parent_binding.app_id = child_permissions.app_id
-                AND parent_binding.bundle_id = child_permissions.bundle_id
-              )
-              OR (
-                child_permissions.scope_type = public.rbac_scope_channel()
-                AND parent_binding.scope_type = public.rbac_scope_channel()
-                AND parent_binding.org_id = child_permissions.org_id
-                AND parent_binding.app_id = child_permissions.app_id
-                AND parent_binding.channel_id = child_permissions.channel_id
-              )
-            )
-            AND EXISTS (
-              WITH RECURSIVE parent_role_closure AS (
-                SELECT parent_binding.role_id AS effective_role_id
-
-                UNION
-
-                SELECT role_hierarchy.child_role_id
-                FROM parent_role_closure
-                INNER JOIN public.role_hierarchy
-                  ON role_hierarchy.parent_role_id = parent_role_closure.effective_role_id
-                INNER JOIN public.roles AS inherited_role
-                  ON inherited_role.id = role_hierarchy.child_role_id
-                  AND inherited_role.scope_type = parent_binding.scope_type
-              )
-              SELECT 1
-              FROM parent_role_closure
-              INNER JOIN public.role_permissions
-                ON role_permissions.role_id = parent_role_closure.effective_role_id
-              INNER JOIN public.permissions
-                ON permissions.id = role_permissions.permission_id
-              WHERE permissions.key = child_permissions.permission_key
-            )
-        )
-        LIMIT 1
-      ),
-      uncovered_global AS (
-        SELECT child_global.permission_key
-        FROM public.apikey_global_permissions AS child_global
-        WHERE child_global.apikey_rbac_id = $2::uuid
-          AND NOT EXISTS (
-            SELECT 1
-            FROM public.apikey_global_permissions AS parent_global
-            WHERE parent_global.apikey_rbac_id = $1::uuid
-              AND parent_global.permission_key = child_global.permission_key
-          )
-        LIMIT 1
-      )
-      SELECT (
-        NOT EXISTS (SELECT 1 FROM uncovered_permission)
-        AND NOT EXISTS (SELECT 1 FROM uncovered_global)
-      ) AS can_delegate
-      `,
-      [parent.rbac_id, subkey.rbac_id],
-    )
-
-    return result.rows[0]?.can_delegate === true
+    return row.can_delegate === true
   }
   catch (error) {
     logPgError(c, 'parentCanDelegateToSubkey', error)

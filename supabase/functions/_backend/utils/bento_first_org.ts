@@ -1,8 +1,11 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { Database } from './supabase.types.ts'
 import { syncBentoSubscriberTags, trackBentoEvent, unsubscribeBento } from './bento.ts'
+import {
+  getFirstOrgDatabaseState as getFirstOrgDatabaseStateQuery,
+  getRoleBindingForBentoFirstOrg,
+} from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
 import { checkoutPgClient, closeClient, getPgClient, releasePgClient } from './pg.ts'
 
@@ -17,9 +20,9 @@ export const BENTO_DELETED_USER_OPERATION_TIMEOUT_MS = 2_000
 
 interface CurrentRoleBinding {
   email: string | null
-  granted_at: Date
+  granted_at: string
   id: string
-  is_active: boolean
+  is_active: boolean | null
   is_direct: boolean
   org_id: string | null
   principal_id: string
@@ -205,34 +208,7 @@ async function runBentoMutationWithFirstOrgReconciliation(
 async function getFirstOrgDatabaseState(pgPool: Awaited<ReturnType<typeof getPgClient>>, userId: string) {
   const pgClient = await checkoutPgClient(pgPool)
   try {
-    const result = await pgClient.query<ReyloRows['getFirstOrgDatabaseState']>(
-      `SELECT
-         EXISTS (
-           SELECT 1
-           FROM public.users AS users
-           WHERE users.id = $1::uuid
-             AND NOT EXISTS (
-               SELECT 1
-               FROM public.to_delete_accounts AS deleted
-               WHERE deleted.account_id = users.id
-             )
-         ) AS user_is_recovery_eligible,
-         EXISTS (
-           SELECT 1
-           FROM public.role_bindings
-           WHERE principal_type = 'user'
-             AND principal_id = $1::uuid
-             AND scope_type = 'org'
-             AND org_id IS NOT NULL
-             AND is_direct IS TRUE
-             AND (expires_at IS NULL OR expires_at > pg_catalog.now())
-         ) AS has_active_direct_org_access`,
-      [userId],
-    )
-    return result.rows[0] ?? {
-      has_active_direct_org_access: false,
-      user_is_recovery_eligible: false,
-    }
+    return await getFirstOrgDatabaseStateQuery.run(pgClient, { userId })
   }
   finally {
     // General-backend Pools are request-scoped and closeClient intentionally
@@ -347,25 +323,7 @@ export async function syncBentoFirstOrgOnRoleBindingWrite(
     let binding: CurrentRoleBinding | undefined
     const pgClient = await checkoutPgClient(pgPool)
     try {
-      const result = await pgClient.query<CurrentRoleBinding>(
-        `SELECT
-           binding.id,
-           binding.principal_type,
-           binding.principal_id,
-           binding.scope_type,
-           binding.org_id,
-           binding.granted_at,
-           binding.is_direct,
-           (binding.expires_at IS NULL OR binding.expires_at > pg_catalog.now()) AS is_active,
-           users.email
-         FROM public.role_bindings AS binding
-         LEFT JOIN public.users AS users
-           ON users.id = binding.principal_id
-         WHERE binding.id = $1::uuid
-         LIMIT 1`,
-        [roleBindingId],
-      )
-      binding = result.rows[0]
+      binding = (await getRoleBindingForBentoFirstOrg.run(pgClient, { roleBindingId })) ?? undefined
     }
     finally {
       // See hasActiveDirectOrgAccess: destroy this request-scoped socket before
@@ -402,7 +360,7 @@ export async function syncBentoFirstOrgOnRoleBindingWrite(
           user_id: binding.principal_id,
           org_id: binding.org_id,
           role_binding_id: binding.id,
-          joined_at: binding.granted_at.toISOString(),
+          joined_at: binding.granted_at,
         }, BENTO_JOINED_ORG_EVENT)
         ensureBentoDelivery(result, 'joined_org_event')
       },

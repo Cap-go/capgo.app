@@ -1,5 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const {
   assertApiKeyManagerCanAssignBindingsMock,
@@ -140,25 +141,29 @@ describe('api key create postgres round trips', () => {
     assertExpirationMatchesOrgPoliciesMock.mockReturnValue(undefined)
     createRoleBindingForPrincipalMock.mockResolvedValue({ ok: true, data: { id: 'binding-1' } })
     replaceApiKeyGlobalPermissionsMock.mockResolvedValue(undefined)
-    getPgExecutorMock.mockReturnValue({
-      transaction: async (callback: (tx: { execute: () => Promise<{ rows: unknown[] }> }) => Promise<unknown>) => await callback({
-        execute: async () => ({
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql) => {
+      if (sql.includes('FROM public.orgs')) {
+        return {
           rows: [{
-            id: 99,
-            rbac_id: APIKEY_RBAC_ID,
-            user_id: USER_ID,
-            name: 'fast-key',
-            key: null,
-            key_hash: null,
-            expires_at: null,
-            created_at: null,
-            updated_at: null,
             require_apikey_expiration: false,
             max_apikey_expiration_days: null,
           }],
-        }),
-      }),
-    })
+        }
+      }
+      return {
+        rows: [{
+          id: 99,
+          rbac_id: APIKEY_RBAC_ID,
+          user_id: USER_ID,
+          name: 'fast-key',
+          key: null,
+          key_hash: null,
+          expires_at: null,
+          created_at: null,
+          updated_at: null,
+        }],
+      }
+    }))
   })
 
   it('creates an org-scoped key without extra postgres pools or pre-transaction RBAC lookups', async () => {

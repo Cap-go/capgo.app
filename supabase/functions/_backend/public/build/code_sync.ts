@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { getBuildCredentialsKeyring, openBuildCredentials, sealBuildCredentials } from '../../utils/build_credentials_crypto.ts'
@@ -6,6 +5,16 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { withPgTransaction } from '../../utils/pg.ts'
 import { getEnv } from '../../utils/utils.ts'
+import {
+  deleteAppCodeSync,
+  getAppCodeSync,
+  getCodeSyncAuthor,
+  insertCodeSyncAuditLog,
+  lockAppOwnerForUpdate,
+  resealAppCodeSync,
+  updateAppCodeSyncBranch,
+  upsertAppCodeSync,
+} from '../queries.generated.ts'
 import { getAppOwnerOrg, requireAppPermission, withAdminPg } from './credentials.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
 import { callerApikeyId, callTerminal, requireSessionId, resolveTerminalApp } from './terminal.ts'
@@ -145,19 +154,19 @@ export async function verifyGithubAccess(input: { token: string, repository: str
 
 async function loadRow(c: Context, appId: string): Promise<CodeSyncRow | null> {
   // Cast updated_at::text so the driver does not truncate PostgreSQL microseconds into a JS Date.
-  return withAdminPg(c, async pg => (await pg.query<ReyloRows['loadRow']>(
-    'SELECT app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at FROM public.app_code_sync WHERE app_id = $1',
-    [appId],
-  )).rows[0] ?? null)
+  return withAdminPg(c, pg => getAppCodeSync.run(pg, { appId }))
 }
 
-async function writeAudit(c: Context, input: { orgId: string, appId: string, userId: string, operation: 'INSERT' | 'UPDATE' | 'DELETE', oldRecord: Record<string, unknown> | null, newRecord: Record<string, unknown> | null }) {
+async function writeAudit(c: Context, input: { orgId: string, appId: string, userId: string, operation: 'INSERT' | 'UPDATE' | 'DELETE', oldRecord: Record<string, string | null> | null, newRecord: Record<string, string | null> | null }) {
   try {
-    await withAdminPg(c, pg => pg.query(
-      `INSERT INTO public.audit_logs (table_name, record_id, operation, org_id, user_id, actor_type, actor_user_id, old_record, new_record)
-       VALUES ('app_code_sync', $1, $2, $3, $4, 'user', $4, $5::jsonb, $6::jsonb)`,
-      [input.appId, input.operation, input.orgId, input.userId, input.oldRecord ? JSON.stringify(input.oldRecord) : null, input.newRecord ? JSON.stringify(input.newRecord) : null],
-    ))
+    await withAdminPg(c, pg => insertCodeSyncAuditLog.run(pg, {
+      appId: input.appId,
+      operation: input.operation,
+      orgId: input.orgId,
+      userId: input.userId,
+      oldRecord: input.oldRecord ?? null,
+      newRecord: input.newRecord ?? null,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Code sync audit log insert failed', app_id: input.appId, error })
@@ -181,10 +190,12 @@ function publicStatus(c: Context, appId: string, row: CodeSyncRow | null) {
 async function resealCodeSyncRow(c: Context, secret: string, row: Pick<CodeSyncRow, 'app_id' | 'key_version'>, token: string) {
   try {
     const sealed = await sealBuildCredentials({ secret, appId: row.app_id, platform: 'code_sync', credentials: { token } })
-    await withAdminPg(c, pg => pg.query(
-      'UPDATE public.app_code_sync SET ciphertext = $3, key_version = $4 WHERE app_id = $1 AND key_version = $2',
-      [row.app_id, row.key_version, sealed.ciphertext, sealed.keyVersion],
-    ))
+    await withAdminPg(c, pg => resealAppCodeSync.run(pg, {
+      appId: row.app_id,
+      expectedKeyVersion: row.key_version,
+      ciphertext: sealed.ciphertext,
+      keyVersion: sealed.keyVersion,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Code sync token reseal failed', app_id: row.app_id, error: (error as Error)?.message })
@@ -252,20 +263,18 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
     // Update only the branch when the app owner and verified settings revision (`updated_at`) are
     // unchanged. Locking the app row serializes against concurrent app transfers.
     const updated = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
-      const appRow = (await client.query<ReyloRows['putCodeSync.appRow']>(
-        'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
-        [appId],
-      )).rows[0]
+      const appRow = await lockAppOwnerForUpdate.run(client, { appId })
       if (!appRow || appRow.owner_org !== ownerOrg)
         return null
-      return (await client.query<ReyloRows['putCodeSync.updated']>(
-        `UPDATE public.app_code_sync
-         SET branch = $5, account_login = $6, updated_by = $7,
-           updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
-         WHERE app_id = $1 AND owner_org = $2 AND repository = $3 AND updated_at = $4::timestamptz
-         RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
-        [appId, ownerOrg, repository, existing.updated_at, branch, access.login, userId],
-      )).rows[0] ?? null
+      return updateAppCodeSyncBranch.run(client, {
+        appId,
+        ownerOrg,
+        repository,
+        expectedUpdatedAt: existing.updated_at,
+        branch,
+        accountLogin: access.login,
+        updatedBy: userId,
+      })
     }))
     if (!updated)
       quickError(409, 'code_sync_conflict', 'Code sync settings changed while saving the branch; reload and try again.', { app_id: appId }, undefined, { alert: false })
@@ -276,22 +285,19 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
     // Lock the app row and recheck its owner inside the same transaction as the upsert so a save
     // that paused during GitHub verification before an app transfer cannot overwrite the new owner's row.
     const saved = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
-      const appRow = (await client.query<ReyloRows['putCodeSync.appRow.2']>(
-        'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
-        [appId],
-      )).rows[0]
+      const appRow = await lockAppOwnerForUpdate.run(client, { appId })
       if (!appRow || appRow.owner_org !== ownerOrg)
         return null
-      return (await client.query<ReyloRows['putCodeSync.saved']>(
-        `INSERT INTO public.app_code_sync (app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, created_by, updated_by)
-         VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
-         ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
-           ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
-           updated_by = EXCLUDED.updated_by,
-           updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
-         RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
-        [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
-      )).rows[0] ?? null
+      return upsertAppCodeSync.run(client, {
+        appId,
+        ownerOrg,
+        repository,
+        branch,
+        ciphertext: sealed.ciphertext,
+        keyVersion: sealed.keyVersion,
+        accountLogin: access.login,
+        userId,
+      })
     }))
     if (!saved)
       quickError(409, 'code_sync_conflict', 'App ownership changed while saving code sync settings; reload and try again.', { app_id: appId }, undefined, { alert: false })
@@ -316,14 +322,7 @@ export async function deleteCodeSync(c: Context, userId: string, appIdInput: unk
   if (!appId)
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.update_settings', appId)
-  const deleted = await withAdminPg(c, async pg => (await pg.query<ReyloRows['deleteCodeSync.deleted']>(
-    // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
-    `DELETE FROM public.app_code_sync AS cs WHERE cs.app_id = $1
-     RETURNING cs.owner_org AS row_owner_org,
-       COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cs.app_id), cs.owner_org) AS current_owner_org,
-       cs.repository, cs.branch`,
-    [appId],
-  )).rows[0])
+  const deleted = await withAdminPg(c, pg => deleteAppCodeSync.run(pg, { appId }))
   if (!deleted)
     quickError(404, 'code_sync_not_found', 'No repository is saved for this app.', { app_id: appId }, undefined, { alert: false })
   const sameOwner = deleted.row_owner_org === deleted.current_owner_org
@@ -340,10 +339,7 @@ export async function deleteCodeSync(c: Context, userId: string, appIdInput: unk
 
 async function authorFor(c: Context, userId: string): Promise<{ name?: string, email?: string }> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<ReyloRows['authorFor.row']>(
-      'SELECT first_name, last_name, email FROM public.users WHERE id = $1',
-      [userId],
-    )).rows[0])
+    const row = await withAdminPg(c, pg => getCodeSyncAuthor.run(pg, { userId }))
     const name = [row?.first_name, row?.last_name].filter(Boolean).join(' ').trim()
     return { name: name || undefined, email: row?.email || undefined }
   }

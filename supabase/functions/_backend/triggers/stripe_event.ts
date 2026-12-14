@@ -1,7 +1,7 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import { queueInvoiceEmail } from '../utils/invoice_email.ts'
 import { completeCurrencyTransition } from '../utils/billing_currency_transition.ts'
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type Stripe from 'stripe'
 import type { MiddlewareKeyVariablesStripe } from '../utils/hono_middleware_stripe.ts'
 import type { NotificationAudience } from '../utils/org_email_notifications.ts'
@@ -9,7 +9,6 @@ import type { OpenSubscriptionInvoiceSummary, StripeData, StripeWebhookStatus } 
 import type { PgClient, PgQueryClient } from '../utils/pg.ts'
 import type { BillingAccount } from '../utils/stripe_billing.ts'
 import type { Database } from '../utils/supabase.types.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../utils/bento.ts'
@@ -23,7 +22,6 @@ import { getOpenAIFirstPaymentAt, trackOpenAIFirstPayment } from '../utils/opena
 import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
-import { queryJson } from '../utils/pg_rls.ts'
 import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_expiry_dunning.ts'
 import { tierPricePercent } from '../utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
@@ -32,7 +30,7 @@ import { enforceRegionalPrice, enforceRegionalPriceForCustomer } from '../utils/
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
 import { signupAttributionTagsForOrg } from '../utils/signup_attribution.ts'
 import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bankTransferPaymentState, bankTransferPlanAlreadyStored, bankTransferSubscriptionStillCurrent, canceledBankTransferKeepsStoredPlan, ensureCustomerMetadata, findInvoiceForCharge, getBillingAccountForCustomer, getCreditCheckoutDetails, getExtraMau, getLatestOpenSubscriptionInvoice, getStripe, getSubscriptionInvoicePaymentIntent, invoiceBillLines, isStripeConfiguredForAccount, isSubscriptionCharge, isSubscriptionInvoice, normalizeBillingAccount, paidInvoiceExtraMau, paidThroughWrite, parsePriceIds, planProductIdOrFilter, resolvePlanCreditProductId, settledPaidThrough, storedPlanConflictsWithPaidInvoice, subscriptionInvoicePaymentStateFromInvoice, subscriptionItemPriceQuantities, syncStripeCustomerCountry, toOpenSubscriptionInvoiceSummary } from '../utils/stripe.ts'
-import { getPriceAmount, getRegionalPriceTier, queryPlanByProductId, singleRowOrNull } from '../utils/stripe_billing.ts'
+import { getPriceAmount, getRegionalPriceTier, queryPlanByProductId } from '../utils/stripe_billing.ts'
 import { payInvoiceWithBackupCard } from '../utils/stripe_in_app.ts'
 import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
 import { buildTransferInvoiceFooter, getInvoiceSubscriptionId, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
@@ -44,6 +42,37 @@ import { customerToSegmentOrg } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { trackUsChargeRefunded, trackUsChargeSucceeded } from '../utils/us_revenue_tracking.ts'
 import { backgroundTask, getEnv, trimTrailingSlashes } from '../utils/utils.ts'
+import {
+  applyStripeInfoInvoicePayment,
+  checkBankTransferInvoiceCommitted,
+  clearDunningEmails as clearDunningEmailsQuery,
+  clearStripeInfoCanceledAt,
+  clearStripeInfoPastDueOnInvoicePayment,
+  deleteProcessedStripeEvent,
+  findOrgByCustomerId,
+  findPlanByName,
+  findStripeInfoByCustomerId,
+  findStripeInfoPlanIds,
+  findStripeInfoProductId,
+  findUserForOpenaiFirstPayment,
+  getUserEmailById,
+  insertOrgStatsRefreshState,
+  insertProcessedStripeEvent,
+  listAllBillingPlans,
+  listPlansByProductIds,
+  listRevenuePlansByNames,
+  lockStripeInfoForInvoicePayment,
+  lockStripeInfoForRevenueMovement,
+  queueCronStatOrgForOrg,
+  readLiveDunningEmails,
+  recordDunningEmails as recordDunningEmailsQuery,
+  setStripeInfoCanceledAt,
+  topUpUsageCredits,
+  touchOrgStatsRefreshRequested,
+  updateOrgManagementEmail,
+  validateAndClearPastDueOnPaidInvoice as validateAndClearPastDueOnPaidInvoiceQuery,
+  writeStripeInfoPaidAt,
+} from './queries.generated.ts'
 
 async function withAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Promise<T> {
   const pg = await getPgClient(c)
@@ -429,18 +458,45 @@ async function recomputeOrgPlanStatusAfterStripePlanChange(c: Context, orgId: st
   }
 }
 
+function toPlanRow(row: listAllBillingPlans.Row): PlanRow {
+  return {
+    ...row,
+    price_m: Number(row.price_m),
+    price_y: Number(row.price_y),
+    storage: Number(row.storage),
+    bandwidth: Number(row.bandwidth),
+    mau: Number(row.mau),
+    build_time_unit: Number(row.build_time_unit),
+    observe_events: Number(row.observe_events),
+    terminal_time_unit: Number(row.terminal_time_unit),
+    alt_price_m_ids: row.alt_price_m_ids.filter((id): id is string => id !== null),
+    alt_price_y_ids: row.alt_price_y_ids.filter((id): id is string => id !== null),
+  } as unknown as PlanRow
+}
+
+function toRevenuePlanRow(row: listRevenuePlansByNames.Row): RevenuePlanRow {
+  return {
+    ...row,
+    price_m: Number(row.price_m),
+    price_y: Number(row.price_y),
+    alt_price_m_ids: row.alt_price_m_ids.filter((id): id is string => id !== null),
+    alt_price_y_ids: row.alt_price_y_ids.filter((id): id is string => id !== null),
+  } as unknown as RevenuePlanRow
+}
+
+function toStripeInfoRow(row: findStripeInfoByCustomerId.Row): StripeInfoRow {
+  return {
+    ...row,
+    plan_usage: row.plan_usage === null ? null : Number(row.plan_usage),
+    extra_mau: row.extra_mau === null || row.extra_mau === undefined ? 0 : Number(row.extra_mau),
+    dunning_emails: Array.isArray(row.dunning_emails) ? row.dunning_emails.filter((email): email is string => email !== null) : [],
+  } as unknown as StripeInfoRow
+}
+
 async function touchOrgPlanStatsRefreshRequested(c: Context, orgId: string): Promise<void> {
   await withAdminPg(c, async (pg) => {
-    await pg.query(
-      `INSERT INTO public.org_stats_refresh_state (org_id) VALUES ($1::uuid) ON CONFLICT (org_id) DO NOTHING`,
-      [orgId],
-    )
-    await pg.query(
-      `UPDATE public.org_stats_refresh_state
-       SET stats_refresh_requested_at = timezone('UTC', clock_timestamp())
-       WHERE org_id = $1::uuid`,
-      [orgId],
-    )
+    await insertOrgStatsRefreshState.run(pg, { orgId })
+    await touchOrgStatsRefreshRequested.run(pg, { orgId })
   })
 }
 
@@ -460,7 +516,7 @@ async function queueOrgPlanStatusRecompute(c: Context, orgId: string, customerId
   // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
   // from its query cache without running it.
   await withAdminPg(c, pg => withPgTransaction(pg, tx =>
-    tx.query<ReyloRows['queueOrgPlanStatusRecompute']>('SELECT public.queue_cron_stat_org_for_org($1::uuid, $2::text)', [orgId, customerId]),
+    queueCronStatOrgForOrg.run(tx, { orgId, customerId }),
   ))
 }
 
@@ -611,14 +667,8 @@ async function lookupOrgCreatorEmail(
   org: Org,
 ): Promise<string | null> {
   try {
-    const users = await pgDb.execute<ReyloRows['lookupOrgCreatorEmail.users']>(sql`
-      SELECT users.email
-      FROM public.users
-      WHERE users.id = ${org.created_by}
-      LIMIT 1
-    `).then(result => result.rows)
-
-    return users[0]?.email ?? null
+    const user = await getUserEmailById.run(pgDb, { userId: org.created_by })
+    return user?.email ?? null
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'lookupOrgCreatorEmail failed', orgId: org.id, userId: org.created_by, error })
@@ -690,7 +740,7 @@ async function getBillingBentoEmails(
 
 async function getBillingPlans(c: Context): Promise<PlanRow[]> {
   try {
-    return await withAdminPg(c, pg => queryJson<PlanRow>(pg, 'SELECT * FROM public.plans'))
+    return await withAdminPg(c, async pg => (await listAllBillingPlans.run(pg)).map(toPlanRow))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getBillingPlans error', error })
@@ -733,16 +783,7 @@ function getConsoleBillingUrl(c: Context, orgId: string) {
 async function recordDunningEmails(c: Context, customerId: string, emails: readonly string[]) {
   if (!customerId || emails.length === 0)
     return
-  await withAdminPg(c, pg => pg.query(`
-    UPDATE public.stripe_info
-    SET dunning_emails = ARRAY(
-      SELECT DISTINCT e
-      FROM unnest(COALESCE(dunning_emails, '{}'::text[]) || $2::text[]) AS e
-      WHERE e IS NOT NULL AND e <> ''
-      ORDER BY e
-    )
-    WHERE customer_id = $1
-  `, [customerId, [...emails]]))
+  await withAdminPg(c, pg => recordDunningEmailsQuery.run(pg, { customerId, emails: [...emails] }))
 }
 
 // Reads live dunning_emails via a write-returning statement so Hyperdrive never serves
@@ -751,29 +792,14 @@ async function recordDunningEmails(c: Context, customerId: string, emails: reado
 async function readLiveDunningEmailsForRecovery(c: Context, customerId: string): Promise<string[]> {
   if (!customerId)
     return []
-  const result = await withAdminPg(c, pg => pg.query<{ dunning_emails: string[] | null }>(`
-    UPDATE public.stripe_info
-    SET dunning_emails = dunning_emails
-    WHERE customer_id = $1
-      AND cardinality(COALESCE(dunning_emails, '{}'::text[])) > 0
-    RETURNING dunning_emails
-  `, [customerId]))
-  return result.rows[0]?.dunning_emails ?? []
+  const row = await withAdminPg(c, pg => readLiveDunningEmails.run(pg, { customerId }))
+  return row?.dunning_emails.filter((email): email is string => email !== null) ?? []
 }
 
 async function clearDunningEmails(c: Context, customerId: string, sentEmails: readonly string[]) {
   if (!customerId || sentEmails.length === 0)
     return
-  await withAdminPg(c, pg => pg.query(`
-    UPDATE public.stripe_info
-    SET dunning_emails = ARRAY(
-      SELECT e
-      FROM unnest(COALESCE(dunning_emails, '{}'::text[])) AS e
-      WHERE NOT (e = ANY($2::text[]))
-    )
-    WHERE customer_id = $1
-      AND cardinality(COALESCE(dunning_emails, '{}'::text[])) > 0
-  `, [customerId, [...sentEmails]]))
+  await withAdminPg(c, pg => clearDunningEmailsQuery.run(pg, { customerId, sentEmails: [...sentEmails] }))
 }
 
 async function trackBillingBentoEvent(
@@ -848,11 +874,7 @@ export async function syncBillingBentoTagsFromStoredStripeInfo(c: Context, org: 
 
   let stripeInfo: Pick<StripeInfoRow, 'price_id' | 'product_id'> | null
   try {
-    stripeInfo = await withAdminPg(c, async pg => singleRowOrNull(await queryJson<Pick<StripeInfoRow, 'price_id' | 'product_id'>>(
-      pg,
-      'SELECT price_id, product_id FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-      [customerId],
-    )))
+    stripeInfo = await withAdminPg(c, pg => findStripeInfoPlanIds.run(pg, { customerId }))
   }
   catch (stripeInfoError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'syncBillingBentoTagsFromStoredStripeInfo stripe_info error', customerId, error: stripeInfoError })
@@ -997,13 +1019,7 @@ function isStaleStripeEvent(
 
 async function getRevenuePlans(c: Context): Promise<RevenuePlanRow[]> {
   try {
-    return await withAdminPg(c, pg => queryJson<RevenuePlanRow>(
-      pg,
-      `SELECT name, stripe_id, stripe_id_us, price_m, price_y, price_m_id, price_y_id, price_m_id_us, price_y_id_us, alt_price_m_ids, alt_price_y_ids, regional_price_ids, price_amounts
-      FROM public.plans
-      WHERE name = ANY($1::varchar[])`,
-      [['Solo', 'Maker', 'Team', 'Enterprise']],
-    ))
+    return await withAdminPg(c, async pg => (await listRevenuePlansByNames.run(pg, { planNames: ['Solo', 'Maker', 'Team', 'Enterprise'] })).map(toRevenuePlanRow))
   }
   catch (error) {
     cloudlog({
@@ -1046,19 +1062,11 @@ async function recordCommittedBankTransferInvoice(
 ) {
   if (!invoiceId)
     return
-  await pgClient.query(`
-    INSERT INTO public.processed_stripe_events (
-      event_id,
-      customer_id,
-      date_id
-    )
-    VALUES ($1, $2, $3)
-    ON CONFLICT (event_id) DO NOTHING
-  `, [
-    bankTransferCommittedInvoiceKey(invoiceId),
+  await insertProcessedStripeEvent.run(pgClient, {
+    eventId: bankTransferCommittedInvoiceKey(invoiceId),
     customerId,
-    getEventDateId(eventOccurredAtIso),
-  ])
+    dateId: getEventDateId(eventOccurredAtIso),
+  })
 }
 
 // Uncached write-returning lookup so Hyperdrive cannot hide a bank-transfer upgrade
@@ -1070,14 +1078,11 @@ async function wasBankTransferInvoiceCommitted(
 ): Promise<boolean> {
   if (!invoiceId)
     return false
-  const result = await withAdminPg(c, pg => pg.query<ReyloRows['wasBankTransferInvoiceCommitted']>(`
-    UPDATE public.processed_stripe_events
-    SET customer_id = customer_id
-    WHERE event_id = $1
-      AND customer_id = $2
-    RETURNING event_id
-  `, [bankTransferCommittedInvoiceKey(invoiceId), customerId]))
-  return result.rows.length > 0
+  const row = await withAdminPg(c, pg => checkBankTransferInvoiceCommitted.run(pg, {
+    eventId: bankTransferCommittedInvoiceKey(invoiceId),
+    customerId,
+  }))
+  return row !== null
 }
 
 async function isBankTransferInvoiceRecoveryEligible(
@@ -1097,10 +1102,7 @@ async function isBankTransferInvoiceRecoveryEligible(
 }
 
 async function releaseProcessedStripeEventLedger(c: Context, stripeEventId: string) {
-  await withAdminPg(c, pg => pg.query(
-    'DELETE FROM public.processed_stripe_events WHERE event_id = $1',
-    [stripeEventId],
-  ))
+  await withAdminPg(c, pg => deleteProcessedStripeEvent.run(pg, { eventId: stripeEventId }))
 }
 
 async function persistStripeInfoAndRevenueMovement(
@@ -1134,11 +1136,7 @@ async function persistStripeInfoAndRevenueMovement(
     // Lock the row so concurrent retries serialize before we classify
     // the event as missing/stale/duplicate. The admin dashboard derives revenue
     // movement from the persisted stripe_info changes.
-    const stripeInfoRow = await pgClient.query<Pick<StripeInfoRow, 'last_stripe_event_at' | 'past_due_at' | 'status' | 'subscription_id'> & { paid_at: string | Date | null, subscription_anchor_end: string | Date | null }>(
-      'SELECT last_stripe_event_at, past_due_at, status, paid_at, subscription_anchor_end, subscription_id FROM public.stripe_info WHERE customer_id = $1 FOR UPDATE',
-      [customerId],
-    )
-    const lockedStripeInfo = stripeInfoRow.rows[0]
+    const lockedStripeInfo = await lockStripeInfoForRevenueMovement.run(pgClient, { customerId })
 
     if (!lockedStripeInfo) {
       await pgClient.query('ROLLBACK')
@@ -1190,21 +1188,13 @@ async function persistStripeInfoAndRevenueMovement(
     const shouldRecordProcessedEvent = shouldRecordProcessedStripeEvent(updateStatement, movement)
 
     if (shouldRecordProcessedEvent) {
-      const processedEvent = await pgClient.query(`
-        INSERT INTO public.processed_stripe_events (
-          event_id,
-          customer_id,
-          date_id
-        )
-        VALUES ($1, $2, $3)
-        ON CONFLICT (event_id) DO NOTHING
-      `, [
-        stripeEventId,
+      const processedEvent = await insertProcessedStripeEvent.run(pgClient, {
+        eventId: stripeEventId,
         customerId,
-        getEventDateId(eventOccurredAtIso),
-      ])
+        dateId: getEventDateId(eventOccurredAtIso),
+      })
 
-      if ((processedEvent.rowCount ?? 0) === 0) {
+      if (!processedEvent) {
         await pgClient.query('ROLLBACK')
         return { status: 'duplicate', firstPaidAt: null }
       }
@@ -1244,14 +1234,10 @@ async function writePaidAtAtomically(c: Context, customerId: string, eventOccurr
   const pgDb = getPgExecutor(pgClient)
 
   try {
-    await pgDb.execute(sql`
-      UPDATE public.stripe_info
-      SET paid_at = LEAST(
-        COALESCE(paid_at, ${new Date(eventOccurredAtIso)}),
-        ${new Date(eventOccurredAtIso)}
-      )
-      WHERE customer_id = ${customerId}
-    `)
+    await writeStripeInfoPaidAt.run(pgDb, {
+      occurredAt: new Date(eventOccurredAtIso).toISOString(),
+      customerId,
+    })
   }
   finally {
     closeClient(c, pgClient)
@@ -1286,26 +1272,12 @@ async function validateAndClearPastDueOnPaidInvoice(
   eventOccurredAtIso: string,
   needsRecoveryValidation: boolean,
 ): Promise<LivePaidRenewalCheck> {
-  const result = await withAdminPg(c, pg => pg.query<ReyloRows['validateAndClearPastDueOnPaidInvoice']>(`
-    UPDATE public.stripe_info
-    SET past_due_at = CASE
-        WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= $3::timestamptz THEN NULL
-        ELSE past_due_at
-      END,
-      last_stripe_event_at = CASE
-        WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= $3::timestamptz
-          THEN GREATEST(COALESCE(last_stripe_event_at, $3::timestamptz), $3::timestamptz)
-        ELSE last_stripe_event_at
-      END
-    WHERE customer_id = $1
-      AND subscription_id = $2
-      AND (
-        (status = 'succeeded' AND (past_due_at IS NULL OR past_due_at <= $3::timestamptz) AND ($4::boolean OR past_due_at IS NOT NULL))
-        OR status = 'failed'
-      )
-    RETURNING status
-  `, [customerId, subscriptionId, eventOccurredAtIso, needsRecoveryValidation]))
-  const row = result.rows[0]
+  const row = await withAdminPg(c, pg => validateAndClearPastDueOnPaidInvoiceQuery.run(pg, {
+    occurredAt: eventOccurredAtIso,
+    customerId,
+    subscriptionId,
+    needsRecoveryValidation,
+  }))
   if (!row)
     return 'ineligible'
   if (row.status === 'failed')
@@ -1334,11 +1306,7 @@ async function persistInvoicePayment(
   try {
     pgClient = await checkoutPgClient(pg)
     await beginWriteTransaction(pgClient)
-    const stripeInfoRow = await pgClient.query<Pick<StripeInfoRow, 'last_stripe_event_at' | 'past_due_at' | 'status' | 'subscription_id' | 'price_id'> & { paid_at: string | Date | null }>(
-      'SELECT last_stripe_event_at, past_due_at, status, subscription_id, price_id, paid_at FROM public.stripe_info WHERE customer_id = $1 FOR UPDATE',
-      [customerId],
-    )
-    const lockedStripeInfo = stripeInfoRow.rows[0]
+    const lockedStripeInfo = await lockStripeInfoForInvoicePayment.run(pgClient, { customerId })
     if (!lockedStripeInfo) {
       await pgClient.query('ROLLBACK')
       return { status: 'missing', firstPaidAt: null }
@@ -1353,12 +1321,10 @@ async function persistInvoicePayment(
         && lockedStripeInfo.status === 'succeeded'
         && !hasNewerPastDueFailure(lockedStripeInfo, eventOccurredAtIso)
       if (canRecoverAlreadySucceeded && lockedStripeInfo.past_due_at) {
-        await pgClient.query(`
-          UPDATE public.stripe_info
-          SET past_due_at = NULL,
-            last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, $2::timestamptz), $2::timestamptz)
-          WHERE customer_id = $1
-        `, [customerId, eventOccurredAtIso])
+        await clearStripeInfoPastDueOnInvoicePayment.run(pgClient, {
+          occurredAt: eventOccurredAtIso,
+          customerId,
+        })
         await pgClient.query('COMMIT')
         return { status: 'already_succeeded', firstPaidAt: null }
       }
@@ -1368,16 +1334,11 @@ async function persistInvoicePayment(
 
     const firstPaidAt = resolveFirstPaidAt(lockedStripeInfo.paid_at, eventOccurredAtIso)
     // An older confirmation never moves last_stripe_event_at backward.
-    await pgClient.query(`
-      UPDATE public.stripe_info
-      SET status = 'succeeded',
-        paid_at = COALESCE(paid_at, $2::timestamptz),
-        past_due_at = NULL,
-        churn_reason = NULL,
-        extra_mau = CASE WHEN $3::integer IS NULL THEN extra_mau ELSE $3::integer END,
-        last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, $2::timestamptz), $2::timestamptz)
-      WHERE customer_id = $1
-    `, [customerId, eventOccurredAtIso, invoiceExtraMau ?? null])
+    await applyStripeInfoInvoicePayment.run(pgClient, {
+      occurredAt: eventOccurredAtIso,
+      invoiceExtraMau: invoiceExtraMau ?? null,
+      customerId,
+    })
     await pgClient.query('COMMIT')
     return { status: 'applied', firstPaidAt }
   }
@@ -1400,17 +1361,13 @@ async function persistInvoicePayment(
 async function getCreditTopUpProductIdFromCustomer(c: Context, customerId: string): Promise<string> {
   const billingAccount = await getBillingAccountForCustomer(c, customerId)
   const fetchFallbackPlan = async () => {
-    const data = await withAdminPg(c, async pg => exactlyOneRow(await queryJson<PlanRow>(pg, 'SELECT * FROM public.plans WHERE name = $1 LIMIT 2', ['Solo'])))
+    const data = await withAdminPg(c, async pg => toPlanRow(exactlyOneRow(await findPlanByName.run(pg, { planName: 'Solo' }))))
     return { credit_id: resolvePlanCreditProductId(data, billingAccount) }
   }
   let stripeInfo: Pick<StripeInfoRow, 'product_id'> | null = null
   let stripeInfoError: unknown = null
   try {
-    stripeInfo = await withAdminPg(c, async pg => singleRowOrNull(await queryJson<Pick<StripeInfoRow, 'product_id'>>(
-      pg,
-      'SELECT product_id FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-      [customerId],
-    )))
+    stripeInfo = await withAdminPg(c, pg => findStripeInfoProductId.run(pg, { customerId }))
   }
   catch (error) {
     stripeInfoError = error
@@ -1553,17 +1510,13 @@ async function handleCheckoutSessionCompleted(
   let rpcError = null as { code?: string, message?: string, details?: string, detail?: string, hint?: string } | null
   try {
     // In a transaction so Hyperdrive never answers it from its query cache.
-    grant = exactlyOneRow(await withAdminPg(c, pg => withPgTransaction(pg, tx => queryJson<{ grant_id: string | null }>(
-      tx,
-      `SELECT * FROM public.top_up_usage_credits(
-        p_org_id => $1,
-        p_amount => $2,
-        p_source => $3,
-        p_notes => $4,
-        p_source_ref => $5::jsonb
-      )`,
-      [org.id, creditQuantity, 'stripe_top_up', 'Stripe Checkout credit top-up', JSON.stringify(sourceRef)],
-    ))))
+    grant = exactlyOneRow(await withAdminPg(c, pg => withPgTransaction(pg, tx => topUpUsageCredits.run(tx, {
+      orgId: org.id,
+      amount: String(creditQuantity),
+      source: 'stripe_top_up',
+      notes: 'Stripe Checkout credit top-up',
+      sourceRef: sourceRef as unknown as JsonInput,
+    }))))
   }
   catch (error) {
     rpcError = (error ?? {}) as NonNullable<typeof rpcError>
@@ -1744,13 +1697,7 @@ async function invoiceUpcoming(c: Context, org: Org, stripeEvent: Stripe.Invoice
   const productIds = [...new Set([stripeData.data.product_id, ...lineProductIds].filter((id): id is string => !!id))]
   if (productIds.length) {
     productIds.forEach(productId => planProductIdOrFilter(productId))
-    const plans = await withAdminPg(c, pg => queryJson<Pick<PlanRow, 'name' | 'stripe_id' | 'stripe_id_us' | 'price_y_id' | 'price_y_id_us' | 'alt_price_y_ids'>>(
-      pg,
-      `SELECT name, stripe_id, stripe_id_us, price_y_id, price_y_id_us, alt_price_y_ids
-      FROM public.plans
-      WHERE stripe_id = ANY($1::varchar[]) OR stripe_id_us = ANY($1::varchar[])`,
-      [productIds],
-    )).catch((error: unknown) => {
+    const plans = await withAdminPg(c, pg => listPlansByProductIds.run(pg, { productIds })).catch((error: unknown) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'invoiceUpcoming plans lookup failed', productIds, error })
       return null
     })
@@ -2082,11 +2029,7 @@ async function didCancel(c: Context, org: Org, customerId: string) {
 
 async function getOrgForCustomerId(c: Context, customerId: string): Promise<Org | null> {
   try {
-    return await withAdminPg(c, async pg => singleRowOrNull(await queryJson<Org>(
-      pg,
-      'SELECT id, management_email, created_by, name, customer_id, signup_plugin FROM public.orgs WHERE customer_id = $1 LIMIT 2',
-      [customerId],
-    )))
+    return await withAdminPg(c, pg => findOrgByCustomerId.run(pg, { customerId }))
   }
   catch (dbError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getOrgForCustomerId error', customerId, error: dbError })
@@ -2112,10 +2055,11 @@ async function syncOrgManagementEmailFromStripeCustomer(
   let updatedOrg: { id: string } | null = null
   let error: unknown = null
   try {
-    updatedOrg = await withAdminPg(c, async pg => singleRowOrNull((await pg.query<ReyloRows['syncOrgManagementEmailFromStripeCustomer']>(
-      'UPDATE public.orgs SET management_email = $1 WHERE id = $2 AND customer_id = $3 RETURNING id',
-      [stripeEmail, org.id, customerId],
-    )).rows))
+    updatedOrg = await withAdminPg(c, pg => updateOrgManagementEmail.run(pg, {
+      managementEmail: stripeEmail,
+      orgId: org.id,
+      customerId,
+    }))
   }
   catch (updateError) {
     error = updateError
@@ -2173,7 +2117,7 @@ async function cancelingOrFinished(
   if (stripeEvent.data.object.object === 'subscription' && stripeEvent.data.object.cancel_at_period_end === true && typeof previousAttributes.cancel_at_period_end === 'boolean' && previousAttributes.cancel_at_period_end === false) {
     // cloudlog('USER CANCELLED!!!!!!!!!!!!!!!')
     const canceledAt = stripeData.canceled_at ?? new Date().toISOString()
-    const dbError2 = await withAdminPg(c, pg => pg.query('UPDATE public.stripe_info SET canceled_at = $1 WHERE customer_id = $2', [canceledAt, stripeData.customer_id]))
+    const dbError2 = await withAdminPg(c, pg => setStripeInfoCanceledAt.run(pg, { canceledAt, customerId: stripeData.customer_id }))
       .then(() => null, (error: unknown) => error)
     if (dbError2) {
       return quickError(404, 'user_cancelled_customer_id_not_found', `USER CANCELLED, customer_id not found`, { dbError2, stripeData })
@@ -2181,7 +2125,7 @@ async function cancelingOrFinished(
   }
   else if (stripeEvent.data.object.object === 'subscription' && stripeEvent.data.object.cancel_at_period_end === false && typeof previousAttributes.cancel_at_period_end === 'boolean' && previousAttributes.cancel_at_period_end === true) {
     // cloudlog('USER UNCANCELED')
-    const dbError2 = await withAdminPg(c, pg => pg.query('UPDATE public.stripe_info SET canceled_at = NULL WHERE customer_id = $1', [stripeData.customer_id]))
+    const dbError2 = await withAdminPg(c, pg => clearStripeInfoCanceledAt.run(pg, { customerId: stripeData.customer_id }))
       .then(() => null, (error: unknown) => error)
     if (dbError2) {
       return quickError(404, 'user_uncancelled_customer_id_not_found', `USER UNCANCELED, customer_id not found`, { dbError2, stripeData })
@@ -2266,11 +2210,10 @@ async function loadStripeCustomer(c: Context<MiddlewareKeyVariablesStripe>, stri
   let customer: StripeInfoRow | null = null
   let customerError: unknown = null
   try {
-    customer = await withAdminPg(c, async pg => exactlyOneRow(await queryJson<StripeInfoRow>(
-      pg,
-      'SELECT * FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-      [stripeData.data.customer_id],
-    )))
+    customer = await withAdminPg(c, async (pg) => {
+      const row = await findStripeInfoByCustomerId.run(pg, { customerId: stripeData.data.customer_id })
+      return toStripeInfoRow(exactlyOneRow(row ? [row] : []))
+    })
   }
   catch (error) {
     customerError = error
@@ -2326,11 +2269,7 @@ async function scheduleOpenAIFirstPayment(c: Context, org: Org, paidAt: string, 
     planId,
     stripeEvent: c.get('stripeEvent'),
   }, {
-    loadUser: userId => withAdminPg(c, async pg => singleRowOrNull((await pg.query<ReyloRows['scheduleOpenAIFirstPayment']>(
-      `SELECT u.id, u.email, u.first_name, u.last_name, u.country, a.raw_user_meta_data->'oppref' AS oppref
-       FROM public.users u LEFT JOIN auth_cf.users a ON a.id = u.id WHERE u.id = $1 LIMIT 2`,
-      [userId],
-    )).rows)),
+    loadUser: userId => withAdminPg(c, pg => findUserForOpenaiFirstPayment.run(pg, { userId })),
     // Short, single-shot requests: the helper retries, inside the background budget.
     retrieveInvoice: invoiceId => getStripe(c, billingAccount).invoices.retrieve(invoiceId, {}, { timeout: 3_000, maxNetworkRetries: 0 }),
   }))

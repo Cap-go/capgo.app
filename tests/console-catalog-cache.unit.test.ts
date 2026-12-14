@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   catalog: vi.fn(),
@@ -13,7 +14,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
-  const client = { query: mocks.transactionQuery, release: mocks.release }
+  const client = Object.assign(
+    mockPgClient((text, values) => values === undefined ? mocks.transactionQuery(text) : mocks.transactionQuery(text, values)),
+    { release: mocks.release },
+  )
   return {
     ...original,
     getPgClient: async () => ({ connect: async () => client }),

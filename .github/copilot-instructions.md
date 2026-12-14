@@ -38,7 +38,7 @@ Use `cloudflare_workers/{api,plugin,files}/index.ts` to see routing. All routes 
 
 Primary data stays in Postgres via Supabase, with read paths using region replicas and Cloudflare bindings.
 - **functions**: `pg.ts` - `getPgClient()`, `getPgExecutor()` using Drizzle's standalone PostgreSQL driver (`plugin_runtime/utils/pg_driver.ts`, `pg_sql.ts`, `pg_executor.ts`)
-- Raw PostgreSQL queries are checked against the migrated schema with Reylo (`bun run db:check-queries`, generated row types in `reylo.generated.ts`; see `docs/reylo.md`)
+- Static PostgreSQL queries live in `.sql` files compiled with Reylo (`bun run db:generate-queries`, `bun run db:check-queries`; see `docs/reylo.md`)
 
 **Never edit committed migrations** in `supabase/migrations/`. Create new migrations with `supabase migration new <feature_slug>`.
 
@@ -137,14 +137,11 @@ bun types         # Generate Supabase types (after migrations)
 
 ### PostgreSQL Query Patterns
 
-Use parameterized SQL with `getPgExecutor()` / `sql` (or `getPgClient()`), checked against the migrated schema with Reylo (`bun run db:check-queries`, generated row types in `reylo.generated.ts`; see `docs/reylo.md`):
+Put static PostgreSQL queries in `.sql` files in your domain's `queries/` directory, generate typed bindings with `bun run db:generate-queries` (`reylo generate typescript`), and execute them with `.run(client, params)` on `getPgClient()` or `getPgExecutor()` (checked in CI via `bun run db:check-queries`; see `docs/reylo.md`):
 ```typescript
-import type { ReyloRows } from '../reylo.generated.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
+import { getAppPreviewById } from './queries.generated.ts'
 
-const { rows } = await pgExecutor.execute<ReyloRows['myQuery']>(
-  sql`SELECT id, name FROM public.apps WHERE owner_org = ${orgId} LIMIT 1`,
-)
+const app = await getAppPreviewById.run(pgClient, { appId })
 ```
 
 ## Frontend Conventions

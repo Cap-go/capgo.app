@@ -1,6 +1,6 @@
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { buildTodoDeviceQuery, buildTodoSetQuery, gatherTodoEvidence, getTodoEvidenceNeeds, loadTodoEvidenceCandidates } from '../supabase/functions/_backend/utils/app_onboarding_todo_evidence.ts'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 
 function candidate(appId: string, onboarding: unknown, createdAt = '2026-09-01T00:00:00.000Z') {
@@ -19,16 +19,14 @@ function setup(version: number, steps: Record<string, unknown> = {}, extra: Reco
 }
 
 function databaseWithRows(rows: Array<{ app_id: string, version_name?: string, published?: boolean }>) {
-  const execute = vi.fn(async (statement: any) => {
-    const compiled = compileSql(statement)
-    const query = compiled.sql
+  const querySpy = vi.fn(async (query: string) => {
     if (query.includes('FROM public.channels'))
       return { rows: rows.filter(row => row.version_name === undefined) }
     if (query.includes('FROM pg_catalog.unnest'))
       return { rows: [...new Set(rows.filter(row => row.published).map(row => row.app_id))].map(app_id => ({ app_id })) }
     return { rows: [] }
   })
-  return { execute }
+  return { ...mockPgExecutor(querySpy), querySpy }
 }
 
 describe('pending todo evidence selection', () => {
@@ -60,13 +58,13 @@ describe('batched todo evidence lookup', () => {
   const c = { get: () => 'request-id' } as any
 
   it('loads candidate app rows in one indexed lookup', async () => {
-    const execute = vi.fn(async (_statement: any) => ({ rows: [{ app_id: 'app-a', created_at: new Date('2026-09-01T00:00:00Z'), onboarding: setup(3), owner_org: 'org-1' }] }))
-    const loaded = await loadTodoEvidenceCandidates({ execute } as any, ['app-a'])
+    const querySpy = vi.fn(async (_sql: string) => ({ rows: [{ app_id: 'app-a', created_at: new Date('2026-09-01T00:00:00Z'), onboarding: setup(3), owner_org: 'org-1' }] }))
+    const loaded = await loadTodoEvidenceCandidates(mockPgExecutor(querySpy) as any, ['app-a'])
     expect(loaded).toEqual([candidate('app-a', setup(3))])
-    expect(execute).toHaveBeenCalledTimes(1)
-    const compiled = compileSql(execute.mock.calls[0][0] as any)
-    expect(compiled.sql).toContain('FROM public.apps')
-    expect(compiled.sql).toContain('app_id = ANY(')
+    expect(querySpy).toHaveBeenCalledTimes(1)
+    const sql = querySpy.mock.calls[0][0]
+    expect(sql).toContain('FROM public.apps')
+    expect(sql).toContain('app_id = ANY(')
   })
 
   it('makes no Cloudflare request if only channels and bundles are pending', async () => {
@@ -149,7 +147,7 @@ describe('batched todo evidence lookup', () => {
       : [])
     const found = await gatherTodoEvidence(c, database as any, [candidate('app-a', setup(3))], { runQuery, now: new Date('2026-09-22T00:00:00Z') })
     expect(found.update.has('app-a')).toBe(true)
-    const queries = database.execute.mock.calls.map(call => compileSql(call[0] as any).sql)
+    const queries = database.querySpy.mock.calls.map(call => call[0])
     expect(queries.some(query => query.includes('jsonb_to_recordset'))).toBe(false)
     expect(queries.some(query => query.includes('name AS version_name'))).toBe(false)
   })

@@ -1,7 +1,11 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { PgQueryClient } from './pg.ts'
+import {
+  acquireSessionAdvisoryLock,
+  getAppNeedOnboarding,
+  releaseSessionAdvisoryLock,
+} from './billing_queries.generated.ts'
 import { cloudlog } from './logging.ts'
 import { checkoutPgClient, closeClient, getPgClient, releasePgClient } from './pg.ts'
 
@@ -14,8 +18,7 @@ export async function isDemoApp(c: Context<MiddlewareKeyVariables>, appId: strin
   try {
     const pg = await getPgClient(c)
     try {
-      const result = await pg.query<ReyloRows['isDemoApp']>('SELECT need_onboarding FROM public.apps WHERE app_id = $1 LIMIT 1', [appId])
-      data = result.rows[0]
+      data = (await getAppNeedOnboarding.run(pg, { appId })) ?? undefined
     }
     finally {
       closeClient(c, pg)
@@ -39,7 +42,7 @@ export async function lockOnboardingApp(c: Context<MiddlewareKeyVariables>, appI
 
   try {
     client = await checkoutPgClient(pool)
-    await client.query('SELECT pg_advisory_lock(hashtext($1))', [`onboarding-demo:${appId}`])
+    await acquireSessionAdvisoryLock.run(client, { lockKey: `onboarding-demo:${appId}` })
     return { client, pool }
   }
   catch (error) {
@@ -57,7 +60,7 @@ export async function unlockOnboardingApp(
 ) {
   let releaseError: Error | undefined
   try {
-    await lock.client.query('SELECT pg_advisory_unlock(hashtext($1))', [`onboarding-demo:${appId}`])
+    await releaseSessionAdvisoryLock.run(lock.client, { lockKey: `onboarding-demo:${appId}` })
   }
   catch (error) {
     releaseError = error instanceof Error ? error : new Error('Cannot release onboarding app lock')

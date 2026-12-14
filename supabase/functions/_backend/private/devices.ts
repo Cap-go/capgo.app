@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Order, ReadDevicesParams } from '../utils/types.ts'
@@ -17,6 +16,7 @@ import { countDevices, countInstallSources, readDevices } from '../utils/stats.t
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { Constants } from '../utils/supabase.types.ts'
 import { parseVersionCompareFilter, VERSION_COMPARE_OPS } from '../utils/versionCompare.ts'
+import { listOverrideDeviceIds } from './queries.generated.ts'
 
 interface DataDevice {
   appId: string
@@ -188,19 +188,14 @@ async function resolveOverrideDeviceIds(c: Context<MiddlewareKeyVariables>, body
   const requested = body.devicesId ?? body.deviceIds
   let data: { device_id: string }[]
   try {
-    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), async (client) => {
+    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), client =>
       // One row past the ceiling tells "exactly at the limit" from "over it".
-      const { rows } = await client.query<ReyloRows['resolveOverrideDeviceIds']>(
-        `SELECT device_id FROM public.channel_devices
-        WHERE app_id = $1
-          AND ($2::bigint IS NULL OR channel_id = $2::bigint)
-          AND ($3::text[] IS NULL OR device_id = ANY($3::text[]))
-        ORDER BY device_id
-        LIMIT $4`,
-        [body.appId, body.overrideChannelId ?? null, requested?.length ? requested : null, MAX_OVERRIDE_DEVICE_IDS + 1],
-      )
-      return rows
-    })
+      listOverrideDeviceIds.run(client, {
+        appId: body.appId,
+        channelId: body.overrideChannelId ?? null,
+        deviceIds: requested?.length ? requested : null,
+        limit: MAX_OVERRIDE_DEVICE_IDS + 1,
+      }))
   }
   catch (error) {
     throw simpleError('cannot_read_device_overrides', 'Cannot read device overrides', { error })

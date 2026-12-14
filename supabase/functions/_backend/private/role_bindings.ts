@@ -1,17 +1,46 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { sValidator } from '@hono/standard-validator'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { getErrorCode } from '../utils/errors.ts'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
+import {
+  clearOrgUserRbacRole,
+  deleteAppChannelPermissionOverrides,
+  deleteChannelPermissionOverridesForChannel,
+  deleteOrgChannelPermissionOverrides,
+  deleteRoleBindingById,
+  findActiveUserOrgRoleBinding,
+  findActiveUserOrgRoleBindingWithRole,
+  findApikeyUserByRbacId,
+  findAppByIdAndOrg,
+  findAppPublicIdAndOrgById,
+  findAppPublicIdAndOrgByIdAndOrg,
+  findChannelByLegacyIdAndApp,
+  findChannelByRbacIdAndApp,
+  findGroupInOrg,
+  findPendingOrgUserInvite,
+  findRoleByName,
+  getApikeyMaxPriorityRank,
+  getRoleBindingById,
+  getRoleBindingOrgId,
+  getRolePriorityRank,
+  getUserMaxPriorityRank,
+  insertRoleBinding,
+  listAppChannelRoleBindings,
+  listOrgAssignablePrincipals,
+  listOrgRoleBindings,
+  listRolesByNames,
+  lockOneRbacOrg,
+  lockTwoRbacOrgs,
+  updateRoleBindingRole as updateRoleBindingRoleQuery,
+} from './auth_queries.generated.ts'
 import {
   appIdParamSchema,
   bindingIdParamSchema,
@@ -42,11 +71,11 @@ interface RoleBindingBody {
 
 type ValidationResult<T> = { ok: true, data: T } | { ok: false, status: number, error: string }
 type RouteValidationResult<T> = { ok: true, data: T } | { ok: false, response: Response }
-type RoleBindingRecord = ReyloRows['loadManagedBinding.binding']
-type RoleRecord = ReyloRows['resolveRoleByName.role']
+type RoleBindingRecord = getRoleBindingById.Row
+type RoleRecord = findRoleByName.Row
 const INVALID_APIKEY_ACCESS_ERROR = 'Invalid API key or access'
 type PgSession = ReturnType<typeof getPgExecutor>
-type QueryExecutor = Pick<PgSession, 'execute'>
+type QueryExecutor = Pick<PgSession, 'query'>
 
 export async function lockRbacOrgs(
   pgSession: QueryExecutor,
@@ -60,10 +89,10 @@ export async function lockRbacOrgs(
     const secondOrgId = sortedOrgIds[index + 1]
 
     if (secondOrgId) {
-      await pgSession.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid, ${secondOrgId}::uuid)`)
+      await lockTwoRbacOrgs.run(pgSession, { firstOrgId, secondOrgId })
     }
     else {
-      await pgSession.execute(sql`SELECT public.lock_rbac_orgs(${firstOrgId}::uuid)`)
+      await lockOneRbacOrg.run(pgSession, { orgId: firstOrgId })
     }
   }
 }
@@ -145,13 +174,7 @@ async function validateScopedAppOwnership(
     return { ok: true, data: { channelRbacId: null, publicAppId: null, legacyChannelId: null } }
   }
 
-  const [app] = await pgSession.execute<ReyloRows['validateScopedAppOwnership.app']>(sql`
-    SELECT apps.id,
-           apps.app_id AS "publicAppId"
-    FROM public.apps
-    WHERE (apps.id = ${appId!} AND apps.owner_org = ${orgId})
-    LIMIT 1
-  `).then(result => result.rows)
+  const app = await findAppByIdAndOrg.run(pgSession, { appId: appId!, orgId })
 
   if (!app) {
     return { ok: false, status: 404, error: 'App not found in this org' }
@@ -164,13 +187,17 @@ async function validateScopedAppOwnership(
 
     const legacyChannelRowId = getLegacyChannelRowId(channelId)
     const normalizedChannelId = typeof channelId === 'string' ? channelId.trim() : `${channelId}`
-    const [channel] = await pgSession.execute<ReyloRows['validateScopedAppOwnership.channel']>(sql`
-      SELECT channels.rbac_id AS "rbacId",
-             channels.id AS "legacyId"
-      FROM public.channels
-      WHERE (${legacyChannelRowId !== null ? sql`channels.id = ${legacyChannelRowId}` : sql`channels.rbac_id = ${normalizedChannelId}`} AND channels.app_id = ${app.publicAppId} AND channels.owner_org = ${orgId})
-      LIMIT 1
-    `).then(result => result.rows)
+    const channel = legacyChannelRowId !== null
+      ? await findChannelByLegacyIdAndApp.run(pgSession, {
+          legacyChannelId: legacyChannelRowId,
+          publicAppId: app.publicAppId,
+          orgId,
+        })
+      : await findChannelByRbacIdAndApp.run(pgSession, {
+          channelRbacId: normalizedChannelId,
+          publicAppId: app.publicAppId,
+          orgId,
+        })
 
     if (!channel) {
       return { ok: false, status: 404, error: 'Channel not found in this app/org' }
@@ -208,26 +235,15 @@ async function validateUserPrincipalAccess(
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
-  const targetRbacAccess = await pgSession.execute<ReyloRows['validateUserPrincipalAccess.targetRbacAccess']>(sql`
-    SELECT role_bindings.id
-    FROM public.role_bindings
-    INNER JOIN public.roles ON (role_bindings.role_id = roles.id AND role_bindings.scope_type = roles.scope_type)
-    WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${principalId} AND role_bindings.org_id = ${orgId} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
-    LIMIT 1
-  `).then(result => result.rows)
+  const targetRbacAccess = await findActiveUserOrgRoleBindingWithRole.run(pgSession, { principalId, orgId })
 
-  if (targetRbacAccess.length) {
+  if (targetRbacAccess) {
     return { ok: true, data: null }
   }
 
-  const pendingInvite = await pgSession.execute<ReyloRows['validateUserPrincipalAccess.pendingInvite']>(sql`
-    SELECT org_users.id
-    FROM public.org_users
-    WHERE (org_users.user_id = ${principalId} AND org_users.org_id = ${orgId} AND org_users.is_invite = true)
-    LIMIT 1
-  `).then(result => result.rows)
+  const pendingInvite = await findPendingOrgUserInvite.run(pgSession, { userId: principalId, orgId })
 
-  if (pendingInvite.length) {
+  if (pendingInvite) {
     return { ok: false, status: 400, error: 'User has not accepted the org invitation yet' }
   }
 
@@ -239,12 +255,7 @@ async function validateGroupPrincipalAccess(
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
-  const [group] = await pgSession.execute<ReyloRows['validateGroupPrincipalAccess.group']>(sql`
-    SELECT id, org_id, name, description, is_system, created_by, created_at
-    FROM public.groups
-    WHERE (groups.id = ${principalId} AND groups.org_id = ${orgId})
-    LIMIT 1
-  `).then(result => result.rows)
+  const group = await findGroupInOrg.run(pgSession, { groupId: principalId, orgId })
 
   if (!group) {
     return { ok: false, status: 400, error: 'Group not found in this org' }
@@ -258,12 +269,7 @@ async function validateApiKeyPrincipalAccess(
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
-  const [apiKey] = await pgSession.execute<ReyloRows['validateApiKeyPrincipalAccess.apiKey']>(sql`
-    SELECT apikeys.user_id
-    FROM public.apikeys
-    WHERE apikeys.rbac_id = ${principalId}
-    LIMIT 1
-  `).then(result => result.rows)
+  const apiKey = await findApikeyUserByRbacId.run(pgSession, { rbacId: principalId })
 
   if (!apiKey) {
     cloudlogErr({
@@ -274,23 +280,19 @@ async function validateApiKeyPrincipalAccess(
     return { ok: false, status: 400, error: INVALID_APIKEY_ACCESS_ERROR }
   }
 
-  const [ownerRbacAccess] = await pgSession.execute<ReyloRows['validateApiKeyPrincipalAccess.ownerRbacAccess']>(sql`
-    SELECT role_bindings.id
-    FROM public.role_bindings
-    WHERE (role_bindings.principal_type = 'user' AND role_bindings.principal_id = ${apiKey.user_id} AND role_bindings.org_id = ${orgId} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
-    LIMIT 1
-  `).then(result => result.rows)
+  const ownerRbacAccess = await findActiveUserOrgRoleBinding.run(pgSession, {
+    userId: apiKey.user_id,
+    orgId,
+  })
 
   if (ownerRbacAccess) {
     return { ok: true, data: null }
   }
 
-  const [pendingInvite] = await pgSession.execute<ReyloRows['validateApiKeyPrincipalAccess.pendingInvite']>(sql`
-    SELECT org_users.id
-    FROM public.org_users
-    WHERE (org_users.user_id = ${apiKey.user_id} AND org_users.org_id = ${orgId} AND org_users.is_invite = true)
-    LIMIT 1
-  `).then(result => result.rows)
+  const pendingInvite = await findPendingOrgUserInvite.run(pgSession, {
+    userId: apiKey.user_id,
+    orgId,
+  })
 
   if (pendingInvite) {
     cloudlogErr({
@@ -336,12 +338,7 @@ async function loadRoleBindingLockOrgId(
   pgSession: PgSession,
   bindingId: string,
 ): Promise<string | null> {
-  const [binding] = await pgSession.execute<ReyloRows['loadRoleBindingLockOrgId.binding']>(sql`
-    SELECT role_bindings.org_id AS "orgId"
-    FROM public.role_bindings
-    WHERE role_bindings.id = ${bindingId}
-    LIMIT 1
-  `).then(result => result.rows)
+  const binding = await getRoleBindingOrgId.run(pgSession, { bindingId })
 
   return binding?.orgId ?? null
 }
@@ -351,12 +348,7 @@ async function loadManagedBinding(
   pgSession: ReturnType<typeof getPgExecutor>,
   bindingId: string,
 ): Promise<RouteValidationResult<RoleBindingRecord>> {
-  const [binding] = await pgSession.execute<ReyloRows['loadManagedBinding.binding']>(sql`
-    SELECT id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id
-    FROM public.role_bindings
-    WHERE role_bindings.id = ${bindingId}
-    LIMIT 1
-  `).then(result => result.rows)
+  const binding = await getRoleBindingById.run(pgSession, { bindingId })
 
   if (!binding) {
     return { ok: false, response: c.json({ error: 'Role binding not found' }, 404) }
@@ -388,13 +380,9 @@ async function canManageRoleBindingScope(
     return false
   }
 
-  const [app] = await pgSession.execute<ReyloRows['canManageRoleBindingScope.app']>(sql`
-    SELECT apps.app_id AS "publicAppId",
-           apps.owner_org AS "ownerOrg"
-    FROM public.apps
-    WHERE (apps.id = ${binding.app_id} AND ${binding.org_id ? sql`apps.owner_org = ${binding.org_id}` : sql`true`})
-    LIMIT 1
-  `).then(result => result.rows)
+  const app = binding.org_id
+    ? await findAppPublicIdAndOrgByIdAndOrg.run(pgSession, { appId: binding.app_id, orgId: binding.org_id })
+    : await findAppPublicIdAndOrgById.run(pgSession, { appId: binding.app_id })
 
   if (!app) {
     return false
@@ -409,12 +397,7 @@ async function loadAssignableRoleForBinding(
   binding: RoleBindingRecord,
   roleName: string,
 ): Promise<RouteValidationResult<RoleRecord>> {
-  const [role] = await pgSession.execute<ReyloRows['loadAssignableRoleForBinding.role']>(sql`
-    SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
-    FROM public.roles
-    WHERE roles.name = ${roleName}
-    LIMIT 1
-  `).then(result => result.rows)
+  const role = await findRoleByName.run(pgSession, { roleName })
 
   if (!role) {
     return { ok: false, response: c.json({ error: 'Role not found' }, 404) }
@@ -446,58 +429,14 @@ export async function getCallerMaxPriorityRank(
   orgId: string,
 ): Promise<number> {
   if (authType === 'apikey') {
-    const result = await pgSession.execute<ReyloRows['getCallerMaxPriorityRank.result']>(sql`
-      SELECT MAX(roles.priority_rank) AS "max_rank"
-      FROM public.role_bindings
-      INNER JOIN public.roles ON (role_bindings.role_id = roles.id AND role_bindings.scope_type = roles.scope_type)
-      WHERE (role_bindings.principal_type = 'apikey' AND role_bindings.principal_id = ${principalId} AND role_bindings.org_id = ${orgId} AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now()))
-      LIMIT 1
-    `).then(result => result.rows)
+    const result = await getApikeyMaxPriorityRank.run(pgSession, { principalId, orgId })
 
-    return result[0]?.max_rank ?? 0
+    return result.max_rank ?? 0
   }
 
-  const result = await pgSession.execute<ReyloRows['getCallerMaxPriorityRank']>(
-    sql`
-      WITH active_caller_bindings AS (
-        SELECT role_bindings.role_id, role_bindings.scope_type
-        FROM public.role_bindings role_bindings
-        WHERE role_bindings.principal_type = public.rbac_principal_user()
-          AND role_bindings.principal_id = ${principalId}::uuid
-          AND role_bindings.org_id = ${orgId}::uuid
-          AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
+  const result = await getUserMaxPriorityRank.run(pgSession, { principalId, orgId })
 
-        UNION ALL
-
-        SELECT role_bindings.role_id, role_bindings.scope_type
-        FROM public.group_members group_members
-        INNER JOIN public.groups groups
-          ON groups.id = group_members.group_id
-          AND groups.org_id = ${orgId}::uuid
-        INNER JOIN public.role_bindings role_bindings
-          ON role_bindings.principal_type = public.rbac_principal_group()
-          AND role_bindings.principal_id = group_members.group_id
-          AND role_bindings.org_id = groups.org_id
-        WHERE group_members.user_id = ${principalId}::uuid
-          AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-      )
-      SELECT MAX(roles.priority_rank) AS max_rank
-      FROM active_caller_bindings
-      INNER JOIN public.roles roles
-        ON roles.id = active_caller_bindings.role_id
-        AND roles.scope_type = active_caller_bindings.scope_type
-    `,
-  )
-
-  const maxRank = result.rows[0]?.max_rank
-  if (typeof maxRank === 'number') {
-    return maxRank
-  }
-  if (typeof maxRank === 'string') {
-    return Number(maxRank)
-  }
-
-  return 0
+  return result.max_rank ?? 0
 }
 
 // Reusable binding creation logic - used by both the POST route and apikey/post.ts
@@ -514,7 +453,7 @@ export interface CreateBindingParams {
 
 export type CreateBindingResult = {
   ok: true
-  data: ReyloRows['loadManagedBinding.binding']
+  data: RoleBindingRecord
 } | {
   ok: false
   status: number
@@ -558,11 +497,7 @@ export async function prefetchRolesForBindings(
   const missing = [...new Set(roleNames)].filter(name => !cache.roles.has(name))
   if (missing.length === 0)
     return
-  const rows = await pgSession.execute<ReyloRows['prefetchRolesForBindings.rows']>(sql`
-    SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
-    FROM public.roles
-    WHERE roles.name = ANY(${missing})
-  `).then(result => result.rows)
+  const rows = await listRolesByNames.run(pgSession, { roleNames: missing })
   for (const name of missing)
     cache.roles.set(name, rows.find(row => row.name === name) ?? null)
 }
@@ -574,14 +509,9 @@ async function resolveRoleByName(
 ): Promise<RoleRecord | null> {
   if (cache?.roles.has(roleName))
     return cache.roles.get(roleName) ?? null
-  const [role] = await pgSession.execute<ReyloRows['resolveRoleByName.role']>(sql`
-    SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by
-    FROM public.roles
-    WHERE roles.name = ${roleName}
-    LIMIT 1
-  `).then(result => result.rows)
-  cache?.roles.set(roleName, role ?? null)
-  return role ?? null
+  const role = await findRoleByName.run(pgSession, { roleName })
+  cache?.roles.set(roleName, role)
+  return role
 }
 
 export async function createRoleBindingForPrincipal(
@@ -680,13 +610,19 @@ export async function createRoleBindingForPrincipal(
   }
 
   // 7. Create the binding
-  const [binding] = await pgSession.execute<ReyloRows['createRoleBindingForPrincipal.binding']>(sql`
-    INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, reason, is_direct)
-    VALUES (${principal_type}, ${principal_id}, ${role.id}, ${scope_type}, ${org_id}, ${app_id || null}, ${normalizedChannelId}, ${grantedBy}, ${reason || null}, true)
-    RETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id
-  `).then(result => result.rows)
+  const binding = await insertRoleBinding.run(pgSession, {
+    principalType: principal_type,
+    principalId: principal_id,
+    roleId: role.id,
+    scopeType: scope_type,
+    orgId: org_id,
+    appId: app_id || null,
+    channelId: normalizedChannelId,
+    grantedBy,
+    reason: reason || null,
+  })
 
-  return { ok: true, data: binding }
+  return { ok: true, data: binding! }
 }
 
 export async function updateRoleBindingRole(
@@ -696,24 +632,18 @@ export async function updateRoleBindingRole(
   roleId: string,
   callerMaxRank: number,
 ): Promise<RoleBindingRecord | null> {
-  const updateResult = await pgSession.execute<RoleBindingRecord>(sql`
-    UPDATE public.role_bindings AS rb
-    SET role_id = ${roleId}::uuid
-    FROM public.roles AS bound_role
-    WHERE rb.id = ${bindingId}::uuid
-      AND rb.org_id IS NOT DISTINCT FROM ${binding.org_id}::uuid
-      AND rb.app_id IS NOT DISTINCT FROM ${binding.app_id}::uuid
-      AND rb.bundle_id IS NOT DISTINCT FROM ${binding.bundle_id}::bigint
-      AND rb.channel_id IS NOT DISTINCT FROM ${binding.channel_id}::uuid
-      AND rb.scope_type = ${binding.scope_type}::text
-      AND rb.principal_type = ${binding.principal_type}::text
-      AND rb.principal_id = ${binding.principal_id}::uuid
-      AND rb.role_id = bound_role.id
-      AND bound_role.priority_rank <= ${callerMaxRank}::integer
-    RETURNING rb.*
-  `)
-
-  return updateResult.rows[0] ?? null
+  return updateRoleBindingRoleQuery.run(pgSession, {
+    roleId,
+    bindingId,
+    orgId: binding.org_id ?? null,
+    appId: binding.app_id ?? null,
+    bundleId: binding.bundle_id ?? null,
+    channelId: binding.channel_id ?? null,
+    scopeType: binding.scope_type,
+    principalType: binding.principal_type,
+    principalId: binding.principal_id,
+    callerMaxRank,
+  })
 }
 
 export function isLastSuperAdminDemotionError(error: unknown): boolean {
@@ -744,86 +674,33 @@ async function deleteChannelPermissionOverridesForBinding(
   binding: RoleBindingRecord,
 ) {
   if (binding.scope_type === 'app' && binding.app_id) {
-    await tx.execute(sql`
-      DELETE FROM public.channel_permission_overrides AS overrides
-      USING public.channels AS channels
-      INNER JOIN public.apps AS apps
-        ON apps.app_id = channels.app_id
-      WHERE overrides.channel_id = channels.id
-        AND apps.id = ${binding.app_id}
-        AND overrides.principal_type = ${binding.principal_type}
-        AND overrides.principal_id = ${binding.principal_id}
-        AND NOT EXISTS (
-          SELECT 1
-          FROM public.role_bindings AS remaining_bindings
-          WHERE remaining_bindings.id <> ${binding.id}
-            AND remaining_bindings.principal_type = ${binding.principal_type}
-            AND remaining_bindings.principal_id = ${binding.principal_id}
-            AND remaining_bindings.app_id = ${binding.app_id}
-            AND (remaining_bindings.expires_at IS NULL OR remaining_bindings.expires_at > now())
-            AND (
-              remaining_bindings.scope_type = 'app'
-              OR (
-                remaining_bindings.scope_type = 'channel'
-                AND remaining_bindings.channel_id = channels.rbac_id
-              )
-            )
-        )
-    `)
+    await deleteAppChannelPermissionOverrides.run(tx, {
+      bindingId: binding.id,
+      appId: binding.app_id,
+      principalType: binding.principal_type,
+      principalId: binding.principal_id,
+    })
     return
   }
 
   if (binding.scope_type === 'channel' && binding.app_id && binding.channel_id) {
-    await tx.execute(sql`
-      DELETE FROM public.channel_permission_overrides AS overrides
-      USING public.channels AS channels
-      INNER JOIN public.apps AS apps
-        ON apps.app_id = channels.app_id
-      WHERE overrides.channel_id = channels.id
-        AND apps.id = ${binding.app_id}
-        AND channels.rbac_id = ${binding.channel_id}
-        AND overrides.principal_type = ${binding.principal_type}
-        AND overrides.principal_id = ${binding.principal_id}
-        AND NOT EXISTS (
-          SELECT 1
-          FROM public.role_bindings AS remaining_bindings
-          WHERE remaining_bindings.id <> ${binding.id}
-            AND remaining_bindings.principal_type = ${binding.principal_type}
-            AND remaining_bindings.principal_id = ${binding.principal_id}
-            AND remaining_bindings.app_id = ${binding.app_id}
-            AND (remaining_bindings.expires_at IS NULL OR remaining_bindings.expires_at > now())
-            AND (
-              remaining_bindings.scope_type = 'app'
-              OR (
-                remaining_bindings.scope_type = 'channel'
-                AND remaining_bindings.channel_id = ${binding.channel_id}
-              )
-            )
-        )
-    `)
+    await deleteChannelPermissionOverridesForChannel.run(tx, {
+      bindingId: binding.id,
+      appId: binding.app_id,
+      channelId: binding.channel_id,
+      principalType: binding.principal_type,
+      principalId: binding.principal_id,
+    })
     return
   }
 
   if (binding.scope_type === 'org' && binding.org_id) {
-    await tx.execute(sql`
-      DELETE FROM public.channel_permission_overrides AS overrides
-      USING public.channels AS channels
-      INNER JOIN public.apps AS apps
-        ON apps.app_id = channels.app_id
-      WHERE overrides.channel_id = channels.id
-        AND apps.owner_org = ${binding.org_id}
-        AND overrides.principal_type = ${binding.principal_type}
-        AND overrides.principal_id = ${binding.principal_id}
-        AND NOT EXISTS (
-          SELECT 1
-          FROM public.role_bindings AS remaining_bindings
-          WHERE remaining_bindings.id <> ${binding.id}
-            AND remaining_bindings.principal_type = ${binding.principal_type}
-            AND remaining_bindings.principal_id = ${binding.principal_id}
-            AND remaining_bindings.org_id = ${binding.org_id}
-            AND (remaining_bindings.expires_at IS NULL OR remaining_bindings.expires_at > now())
-        )
-    `)
+    await deleteOrgChannelPermissionOverrides.run(tx, {
+      bindingId: binding.id,
+      orgId: binding.org_id,
+      principalType: binding.principal_type,
+      principalId: binding.principal_id,
+    })
   }
 }
 
@@ -834,15 +711,7 @@ async function loadRoleBindingApp(
   publicAppId: string
   ownerOrg: string
 } | null> {
-  const [appRow] = await pgSession.execute<ReyloRows['loadRoleBindingApp.appRow']>(sql`
-    SELECT apps.app_id AS "publicAppId",
-           apps.owner_org AS "ownerOrg"
-    FROM public.apps
-    WHERE apps.id = ${appId}
-    LIMIT 1
-  `).then(result => result.rows)
-
-  return appRow ?? null
+  return findAppPublicIdAndOrgById.run(pgSession, { appId })
 }
 
 // GET /private/role_bindings/app/:app_id/channel - List direct channel role bindings for an app
@@ -863,36 +732,10 @@ app.get('/app/:app_id/channel', requireAuthAndGuardLimitedKeys, sValidator('para
       return c.json({ error: 'Forbidden' }, 403)
     }
 
-    const bindings = await pgSession.execute<ReyloRows['role_bindings.bindings']>(sql`
-      SELECT role_bindings.id,
-             role_bindings.principal_type,
-             role_bindings.principal_id,
-             role_bindings.role_id,
-             roles.name AS "role_name",
-             roles.description AS "role_description",
-             role_bindings.scope_type,
-             role_bindings.org_id,
-             role_bindings.app_id,
-             role_bindings.channel_id,
-             role_bindings.granted_at,
-             role_bindings.granted_by,
-             role_bindings.expires_at,
-             role_bindings.reason,
-             role_bindings.is_direct,
-
-          CASE
-            WHEN role_bindings.principal_type = 'user' THEN users.email
-            WHEN role_bindings.principal_type = 'group' THEN groups.name
-            ELSE role_bindings.principal_id::text
-          END
-         AS "principal_name"
-      FROM public.role_bindings
-      INNER JOIN public.roles ON role_bindings.role_id = roles.id
-      LEFT JOIN public.users ON (role_bindings.principal_type = 'user' AND role_bindings.principal_id = users.id)
-      LEFT JOIN public.groups ON (role_bindings.principal_type = 'group' AND role_bindings.principal_id = groups.id)
-      WHERE (role_bindings.scope_type = 'channel' AND role_bindings.app_id = ${appId} AND role_bindings.org_id = ${appRow.ownerOrg})
-      ORDER BY role_bindings.granted_at
-    `).then(result => result.rows)
+    const bindings = await listAppChannelRoleBindings.run(pgSession, {
+      appId,
+      orgId: appRow.ownerOrg,
+    })
 
     cloudlog({
       requestId: c.get('requestId'),
@@ -940,49 +783,19 @@ app.get('/app/:app_id/principals', requireAuthAndGuardLimitedKeys, sValidator('p
       return c.json({ error: 'Forbidden' }, 403)
     }
 
-    const principalResult = await pgClient.query<ReyloRows['private_role_bindings.principalResult']>(`
-      WITH active_users AS (
-        SELECT DISTINCT
-          'user'::text AS type,
-          users.id,
-          users.email AS label,
-          NULL::text AS detail
-        FROM public.users users
-        WHERE EXISTS (
-          SELECT 1
-          FROM public.role_bindings role_bindings
-          WHERE role_bindings.principal_type = public.rbac_principal_user()
-            AND role_bindings.principal_id = users.id
-            AND role_bindings.org_id = $1::uuid
-            AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-        )
-      ),
-      org_groups AS (
-        SELECT
-          'group'::text AS type,
-          groups.id,
-          groups.name AS label,
-          groups.description AS detail
-        FROM public.groups groups
-        WHERE groups.org_id = $1::uuid
-      )
-      SELECT type, id, label, detail
-      FROM active_users
-      UNION ALL
-      SELECT type, id, label, detail
-      FROM org_groups
-      ORDER BY label
-    `, [appRow.ownerOrg])
+    const principals = await listOrgAssignablePrincipals.run(pgClient, {
+      orgId: appRow.ownerOrg,
+    })
 
     cloudlog({
       requestId: c.get('requestId'),
       message: 'role_bindings_app_principals_fetch',
       appId,
       orgId: appRow.ownerOrg,
-      count: principalResult.rows.length,
+      count: principals.length,
     })
 
-    return c.json(principalResult.rows)
+    return c.json(principals)
   }
   catch (error) {
     cloudlogErr({
@@ -1014,27 +827,7 @@ app.get('/:org_id', requireAuthAndGuardLimitedKeys, sValidator('param', orgIdPar
     }
 
     // Retrieve all role bindings for the org with associated info
-    const bindings = await pgSession.execute<ReyloRows['role_bindings.bindings2']>(sql`
-      SELECT role_bindings.id,
-             role_bindings.principal_type,
-             role_bindings.principal_id,
-             role_bindings.role_id,
-             roles.name AS "role_name",
-             roles.description AS "role_description",
-             role_bindings.scope_type,
-             role_bindings.org_id,
-             role_bindings.app_id,
-             role_bindings.channel_id,
-             role_bindings.granted_at,
-             role_bindings.granted_by,
-             role_bindings.expires_at,
-             role_bindings.reason,
-             role_bindings.is_direct
-      FROM public.role_bindings
-      INNER JOIN public.roles ON role_bindings.role_id = roles.id
-      WHERE role_bindings.org_id = ${orgId}
-      ORDER BY role_bindings.granted_at
-    `).then(result => result.rows)
+    const bindings = await listOrgRoleBindings.run(pgSession, { orgId })
 
     cloudlog({
       requestId: c.get('requestId'),
@@ -1288,29 +1081,20 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, sValidator('param'
       const binding = bindingResult.data
 
       const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id!)
-      const [targetRole] = await txPgSession.execute<ReyloRows['role_bindings.targetRole']>(sql`
-        SELECT roles.priority_rank
-        FROM public.roles
-        WHERE roles.id = ${binding.role_id!}
-        LIMIT 1
-      `).then(result => result.rows)
+      const targetRole = await getRolePriorityRank.run(txPgSession, { roleId: binding.role_id! })
 
       if (targetRole && targetRole.priority_rank > callerMaxRank) {
         return { ok: false as const, response: c.json({ error: 'Cannot delete a binding for a role with higher privileges than your own' }, 403) }
       }
 
       await deleteChannelPermissionOverridesForBinding(tx, binding)
-      await tx.execute(sql`
-        DELETE FROM public.role_bindings
-        WHERE role_bindings.id = ${bindingId}
-      `)
+      await deleteRoleBindingById.run(tx, { bindingId })
 
       if (binding.principal_type === 'user' && binding.scope_type === 'org' && binding.org_id) {
-        await tx.execute(sql`
-          UPDATE public.org_users
-          SET rbac_role_name = null, is_invite = false, updated_at = now()
-          WHERE (org_users.user_id = ${binding.principal_id} AND org_users.org_id = ${binding.org_id} AND org_users.app_id IS NULL AND org_users.channel_id IS NULL AND org_users.is_invite = false)
-        `)
+        await clearOrgUserRbacRole.run(tx, {
+          userId: binding.principal_id,
+          orgId: binding.org_id,
+        })
       }
 
       return { ok: true as const, data: binding }

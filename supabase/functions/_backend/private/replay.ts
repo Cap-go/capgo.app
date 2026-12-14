@@ -1,13 +1,12 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { capturePosthogReplaySnapshot } from '../utils/posthog.ts'
+import { getUserEmailById } from './queries.generated.ts'
 
 interface CliReplayBody {
   event?: unknown
@@ -81,14 +80,9 @@ async function getAuthenticatedUserEmail(c: Context<MiddlewareKeyVariables>, use
   try {
     pgClient = await getPgClient(c, true)
     const pgSession = getPgExecutor(pgClient)
-    const rows = await pgSession.execute<ReyloRows['getAuthenticatedUserEmail.rows']>(sql`
-      SELECT users.email
-      FROM public.users
-      WHERE users.id = ${userId}
-      LIMIT 1
-    `).then(result => result.rows)
+    const row = await getUserEmailById.run(pgSession, { userId })
 
-    return rows[0]?.email
+    return row?.email ?? undefined
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'replay_user_lookup_failed', userId, error: serializeError(error) })

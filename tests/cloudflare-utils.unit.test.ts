@@ -6,6 +6,7 @@ import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/ana
 import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const pgMocks = vi.hoisted(() => ({
   getPgClient: vi.fn(),
@@ -658,7 +659,7 @@ describe('strict version usage for report emails', () => {
   })
 
   it('propagates Postgres failures for strict reads', async () => {
-    pgMocks.getPgClient.mockResolvedValue({ query: vi.fn().mockRejectedValue(new Error('database unavailable')) })
+    pgMocks.getPgClient.mockResolvedValue(mockPgClient(vi.fn().mockRejectedValue(new Error('database unavailable'))))
     const c = createContextMock() as unknown as Context
     await expect(readStatsVersionSB(c, 'com.example.app', '2026-11-01', '2026-11-02', undefined, { throwOnError: true })).rejects.toThrow('database unavailable')
     await expect(readStatsVersionSB(c, 'com.example.app', '2026-11-01', '2026-11-02')).resolves.toEqual([])

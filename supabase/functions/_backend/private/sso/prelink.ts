@@ -1,13 +1,13 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { z } from 'zod'
-import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_jwt.ts'
+import { authPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { version } from '../../utils/version.ts'
+import { getSsoProviderForPrelinkRoute } from '../auth_queries.generated.ts'
 import { runPrelinkUsers } from './prelink-shared.ts'
 
 const bodySchema = z.object({
@@ -38,13 +38,10 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
   }
 
   // Use authenticated client for DB read (RLS-enforced)
-  let provider: { id: string, org_id: string, domain: string, provider_id: string | null, status: string } | null = null
+  let provider: getSsoProviderForPrelinkRoute.Row | null = null
   try {
-    provider = await withRlsContext(c, authPrincipal(c, auth), client => queryJsonOne<ReyloRows['json.sso_prelink']>(
-      client,
-      'SELECT id, org_id, domain, provider_id, status FROM public.sso_providers WHERE id = $1',
-      [provider_id],
-    ))
+    provider = await withRlsContext(c, authPrincipal(c, auth), client =>
+      getSsoProviderForPrelinkRoute.run(client, { providerId: provider_id }))
   }
   catch {}
 

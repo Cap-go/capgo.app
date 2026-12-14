@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -10,6 +9,7 @@ import { assertAllowedImagePath } from '../../utils/storage.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 import { z } from 'zod'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
+import { findAppOwnerOrgByAppId } from '../queries.generated.ts'
 
 const MAX_ICON_BYTES = 5 * 1024 * 1024
 // Raster formats only: never store caller-chosen types such as SVG/HTML in image storage.
@@ -74,11 +74,7 @@ export async function uploadCliAppIcon(
   let existingApp: { app_id: string, owner_org: string } | null
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<ReyloRows['uploadCliAppIcon']>(
-      'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1',
-      [body.app_id],
-    )
-    existingApp = rows[0] ?? null
+    existingApp = await findAppOwnerOrgByAppId.run(pg, { appId: body.app_id })
   }
   catch (existingAppError) {
     throw simpleError('cannot_upload_icon', 'Cannot resolve app for icon upload', { error: existingAppError })

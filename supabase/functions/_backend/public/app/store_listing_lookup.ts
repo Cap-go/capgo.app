@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { quickError } from '../../utils/hono.ts'
@@ -6,6 +5,7 @@ import { cloudlog, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { fillEmptyAppStoreUrls } from '../app_queries.generated.ts'
 import { extractMetaTag, extractTitle, normalizeStoreName } from './store_metadata.ts'
 
 export interface StoreListing {
@@ -156,16 +156,12 @@ async function fillEmptyStoreUrls(c: Context<MiddlewareKeyVariables>, appId: str
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<ReyloRows['fillEmptyStoreUrls']>(
-      `UPDATE public.apps
-       SET ios_store_url = COALESCE(NULLIF(ios_store_url, ''), $2),
-           android_store_url = COALESCE(NULLIF(android_store_url, ''), $3)
-       WHERE app_id = $1
-         AND (($2::text IS NOT NULL AND NULLIF(ios_store_url, '') IS NULL) OR ($3::text IS NOT NULL AND NULLIF(android_store_url, '') IS NULL))
-       RETURNING ios_store_url, android_store_url`,
-      [appId, iosUrl, androidUrl],
-    )
-    return result.rows[0] ?? null
+    const rows = await fillEmptyAppStoreUrls.run(pgClient, {
+      iosUrl,
+      androidUrl,
+      appId,
+    })
+    return rows[0] ?? null
   }
   finally {
     if (pgClient)

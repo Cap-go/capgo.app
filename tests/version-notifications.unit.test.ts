@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () =>
 }))
 vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.sendEventToTracking }))
 vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({ purgeOnPremCache: mocks.purgeOnPremCache }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
+vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn((err: unknown) => String(err)) }))
 
 const { app: versionApp } = await import('../supabase/functions/_backend/triggers/on_version_create.ts')
 const { app: deployApp } = await import('../supabase/functions/_backend/triggers/on_deploy_history_create.ts')
@@ -36,12 +37,14 @@ beforeEach(() => {
   vi.stubEnv('API_SECRET', 'notification-test-secret')
   mocks.pending = true
   mocks.publicChannel = true
-  mocks.getPgClient.mockResolvedValue({ query: mocks.query })
+  mocks.getPgClient.mockResolvedValue(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])))
   mocks.query.mockImplementation(async (sql: string) => {
-    if (sql.startsWith('SELECT public FROM public.channels'))
+    if (sql.includes('SELECT public') && sql.includes('FROM public.channels'))
       return { rows: [{ public: mocks.publicChannel }] }
-    if (sql.startsWith('SELECT name, owner_org FROM public.app_versions'))
+    if (sql.includes('SELECT name, owner_org') && sql.includes('FROM public.app_versions'))
       return { rows: [{ name: '1.0.0', owner_org: 'org-id' }] }
+    if (sql.includes('notify_updates_edge_cache_purge'))
+      return { rows: [{ ok: null }] }
     if (sql.startsWith('UPDATE public.apps'))
       return { rows: [], rowCount: 1 }
     return mocks.skipQuery(sql)

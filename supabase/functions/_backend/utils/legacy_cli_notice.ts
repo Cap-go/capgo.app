@@ -1,11 +1,10 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { greaterOrEqual, tryParse } from '@std/semver'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { isBentoConfigured } from './bento.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
+import { getLegacyCliNoticeTarget } from './queries.generated.ts'
 import { checkKey } from './supabase.ts'
 
 /** Bento event: the email asking to upgrade the CLI lives in Bento. */
@@ -45,15 +44,7 @@ export async function notifyLegacyCliUpgrade(c: Context, input: { capgkey: strin
     pgClient = await getPgClient(c, true)
     const pgSession = getPgExecutor(pgClient)
     // notifications rows are keyed by org: use the user's oldest org, preferring one they administer.
-    const [target] = await pgSession.execute<ReyloRows['notifyLegacyCliUpgrade.target']>(sql`
-      SELECT users.email,
-             org_users.org_id AS "orgId"
-      FROM public.users
-      INNER JOIN public.org_users ON org_users.user_id = users.id
-      WHERE users.id = ${apikey.user_id} AND org_users.is_invite = false
-      ORDER BY org_users.rbac_role_name IN ('org_super_admin', 'org_admin') DESC, org_users.id ASC
-      LIMIT 1
-    `).then(result => result.rows)
+    const target = await getLegacyCliNoticeTarget.run(pgSession, { userId: apikey.user_id })
     if (!target)
       return
 

@@ -1,4 +1,6 @@
+import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 import { CacheHelper, purgeLocalTaggedKeys } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
 import { createLazyPgClient, getPgExecutor, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, isLazyPgConnectError } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { getAppOwnerWithEdgeCache, getAppVersionWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts'
@@ -631,13 +633,13 @@ describe('edge cache safety', () => {
 })
 
 /** The pg driver returns objects keyed by the SQL projection. */
-function fakePgSession(rows: unknown[] | Error) {
-  const query = vi.fn(async () => {
+function fakePgSession(rows: Record<string, unknown>[] | Error) {
+  const query = vi.fn(async (_text: string, _values?: readonly unknown[], options?: PgQueryOptions) => {
     if (rows instanceof Error)
       throw rows
-    return { rows, fields: [] }
+    return encodeMockQueryResult({ rows }, options)
   })
-  return { query, pgSession: getPgExecutor({ query } as any, { logger: false }) }
+  return { query, pgSession: getPgExecutor({ [DRIZZLE_CONNECTION_SYMBOL]: true, isPooled: false, query } as any, { logger: false }) }
 }
 
 describe('edge-cached plugin reads', () => {

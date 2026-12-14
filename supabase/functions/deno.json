@@ -13,6 +13,8 @@
     "adm-zip": "npm:adm-zip@0.5.17",
     "drizzle-orm/postgres/client/core": "npm:drizzle-orm@1.0.0-rc.6/postgres/client/core",
     "drizzle-orm/postgres/client": "npm:drizzle-orm@1.0.0-rc.6/postgres/client/node",
+    "reylo": "npm:reylo@0.11.1",
+    "reylo/": "npm:/reylo@0.11.1/",
     "jose": "npm:jose@6.2.4",
     "@std/semver": "jsr:@std/semver@1.0.8",
     "@bradenmacdonald/s3-lite-client": "jsr:@bradenmacdonald/s3-lite-client@0.9.6",

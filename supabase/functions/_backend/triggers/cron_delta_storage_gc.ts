@@ -1,15 +1,27 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import type { ListedObject } from '../utils/s3.ts'
-import type { SQL } from '../plugin_runtime/utils/pg_sql.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { s3 } from '../utils/s3.ts'
+import {
+  deltaGcBeginDelete,
+  deltaGcBeginOrphanDelete,
+  deltaGcClaim,
+  deltaGcClaimOrphanPrefixes,
+  deltaGcClaimUnsettled,
+  deltaGcConfirmDeleted,
+  deltaGcEndDelete,
+  deltaGcEndOrphanDelete,
+  deltaGcFinish,
+  deltaGcFinishError,
+  deltaGcFinishOrphanPrefix,
+  deltaGcSettle,
+  deltaGcUnreferencedPaths,
+} from './queries.generated.ts'
 
 /**
  * Delta storage GC: reclaims R2 delta objects no kept version references.
@@ -69,18 +81,18 @@ type Database = ReturnType<typeof getPgExecutor>
  */
 interface GcDb {
   read: Database
-  write: <T extends Record<string, unknown> = Record<string, unknown>>(query: SQL) => Promise<{ rows: T[] }>
+  write: <T>(run: (db: Database) => Promise<T>) => Promise<T>
 }
 
 function gcDb(pool: PgClient): GcDb {
   return {
     read: getPgExecutor(pool),
-    write: <T extends Record<string, unknown>>(query: SQL) => withPgTransaction(pool, async client => ({ rows: (await getPgExecutor(client).execute<Record<string, unknown>>(query)).rows as T[] })),
+    write: run => withPgTransaction(pool, client => run(getPgExecutor(client))),
   }
 }
 
 // list_org: the organization prefix this pass is listing (current or former owner).
-type ClaimedApp = Record<string, unknown> & { app_id: string, list_org: string, list_cursor: string | null }
+type ClaimedApp = { app_id: string, list_org: string, list_cursor: string | null }
 
 export function deltaPrefix(ownerOrg: string, appId: string) {
   return `orgs/${ownerOrg}/apps/${appId}/delta/`
@@ -146,29 +158,29 @@ async function forEachBounded<T>(items: T[], concurrency: number, shouldStart: (
 async function unreferencedPaths(db: GcDb, paths: string[]) {
   if (paths.length === 0)
     return []
-  const result = await db.read.execute<ReyloRows['unreferencedPaths']>(sql`SELECT public.delta_gc_unreferenced_paths(${paths}::text[]) AS paths`)
-  return result.rows[0]?.paths?.filter(path => path !== null) ?? []
+  const result = await deltaGcUnreferencedPaths.run(db.read, { paths })
+  return result.paths?.filter((path): path is string => path !== null) ?? []
 }
 
 /** Where a batch is authorized: an app's delta prefix or an orphan prefix. */
 interface DeleteTarget {
-  begin: (paths: string[]) => SQL
-  end: SQL
+  begin: (db: Database, paths: string[]) => Promise<{ paths: (string | null)[] | null }>
+  end: (db: Database) => Promise<unknown>
   label: string
 }
 
 function appTarget(appId: string): DeleteTarget {
   return {
-    begin: paths => sql`SELECT public.delta_gc_begin_delete(${appId}, ${paths}::text[], ${DELTA_GC_LEASE_MS}) AS paths`,
-    end: sql`SELECT public.delta_gc_end_delete(${appId})`,
+    begin: (db, paths) => deltaGcBeginDelete.run(db, { appId, paths, leaseMs: DELTA_GC_LEASE_MS }),
+    end: db => deltaGcEndDelete.run(db, { appId }),
     label: appId,
   }
 }
 
 function orphanTarget(prefix: string): DeleteTarget {
   return {
-    begin: paths => sql`SELECT public.delta_gc_begin_orphan_delete(${prefix}, ${paths}::text[], ${DELTA_GC_LEASE_MS}) AS paths`,
-    end: sql`SELECT public.delta_gc_end_orphan_delete(${prefix})`,
+    begin: (db, paths) => deltaGcBeginOrphanDelete.run(db, { prefix, paths, leaseMs: DELTA_GC_LEASE_MS }),
+    end: db => deltaGcEndOrphanDelete.run(db, { prefix }),
     label: prefix,
   }
 }
@@ -198,8 +210,8 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   // Measured before the call: the database lease starts no earlier than this.
   const leaseStartedAt = Date.now()
   // The begin call also records every allowed path as an unsettled delete.
-  const begin = await db.write<{ paths: string[] | null }>(target.begin(copied))
-  const allowed = begin.rows[0]?.paths
+  const begin = await db.write(tx => target.begin(tx, copied))
+  const allowed = begin.paths?.filter((path): path is string => path !== null) ?? null
   if (allowed == null)
     return { deleted: 0, complete: false }
   if (allowed.length === 0)
@@ -214,9 +226,9 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
   // request may still be applied, so the lease then runs to its end, and the
   // paths stay recorded for repairUnsettledDeletes.
   if (confirmed.length === allowed.length)
-    await db.write(target.end)
+    await db.write(tx => target.end(tx))
   if (confirmed.length > 0)
-    await db.write(sql`SELECT public.delta_gc_confirm_deleted(${confirmed}::text[])`)
+    await db.write(tx => deltaGcConfirmDeleted.run(tx, { paths: confirmed }))
   if (confirmed.length < allowed.length)
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc deletes left for the next pass', target: target.label, allowed: allowed.length, deleted: confirmed.length })
   return { deleted: confirmed.length, complete: confirmed.length === allowed.length && copyComplete }
@@ -246,19 +258,13 @@ async function collectAppPage(c: Context, db: GcDb, app: ClaimedApp, run: GcRun)
   return { listed: objects.length, candidates: candidates.length, deleted, nextCursor, pageDone }
 }
 
-type UnsettledDelete = Record<string, unknown> & { path: string, referenced: boolean }
-
-/**
- * A delete whose outcome was unknown may land after an upload reused the key.
- * Referenced objects are checked about 1 minute, 1 hour and 1 day after the
- * delete and restored from their trash copy whenever missing; unreferenced
- * paths are left to the normal pass.
- */
 async function repairUnsettledDeletes(c: Context, db: GcDb, run: GcRun) {
-  const due = await db.write<UnsettledDelete>(sql`SELECT * FROM public.delta_gc_claim_unsettled(20)`)
-  for (const item of due.rows) {
+  const due = await db.write(tx => deltaGcClaimUnsettled.run(tx, { limit: 20 }))
+  for (const item of due) {
     if (!canStart(run))
       break
+    if (!item.path)
+      continue
     const outcome = item.referenced
       ? await withTimeout(s3.restoreFromTrashIfMissing(c, item.path), DELTA_GC_STORAGE_TIMEOUT_MS, 'timeout' as const)
       : 'unreferenced'
@@ -267,13 +273,13 @@ async function repairUnsettledDeletes(c: Context, db: GcDb, run: GcRun) {
     // A referenced object is re-checked over a day before the record goes,
     // so a DELETE R2 applies very late is still repaired from the trash.
     if (outcome === 'present' || outcome === 'restored' || outcome === 'unreferenced')
-      await db.write(sql`SELECT public.delta_gc_settle(${item.path}, ${outcome !== 'unreferenced'})`)
+      await db.write(tx => deltaGcSettle.run(tx, { path: item.path!, referenced: outcome !== 'unreferenced' }))
     else
       cloudlog({ requestId: c.get('requestId'), message: 'delta gc unsettled delete kept for retry', path: item.path, outcome })
   }
 }
 
-type OrphanPrefix = Record<string, unknown> & { prefix: string, list_cursor: string | null }
+type OrphanPrefix = { prefix: string, list_cursor: string | null }
 
 /**
  * Former-owner prefixes of deleted apps: listed page by page and sent through
@@ -298,25 +304,25 @@ async function drainOrphanPrefix(c: Context, db: GcDb, orphan: OrphanPrefix, run
   // removed once its last page was fully processed.
   const pageDone = processed >= keys.length && allDeleted
   const nextCursor = pageDone ? nextToken : orphan.list_cursor
-  await db.write(sql`SELECT public.delta_gc_finish_orphan_prefix(${orphan.prefix}, ${nextCursor}, ${pageDone})`)
+  await db.write(tx => deltaGcFinishOrphanPrefix.run(tx, { prefix: orphan.prefix, nextCursor: nextCursor ?? null, pageDone }))
   return { listed: objects.length, deleted, pageDone }
 }
 
 /** One page of one claimed app; a failure restarts that app's listing later. */
 async function pageClaimedApp(c: Context, db: GcDb, claimedApp: ClaimedApp, run: GcRun) {
   if (!canStart(run)) {
-    await db.write(sql`SELECT public.delta_gc_finish(${claimedApp.app_id}, ${claimedApp.list_cursor}, NULL, false)`)
+    await db.write(tx => deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: claimedApp.list_cursor, errorMessage: null, pageDone: false }))
     return
   }
   try {
     const page = await collectAppPage(c, db, claimedApp, run)
-    await db.write(sql`SELECT public.delta_gc_finish(${claimedApp.app_id}, ${page.nextCursor}, NULL, ${page.pageDone})`)
+    await db.write(tx => deltaGcFinish.run(tx, { appId: claimedApp.app_id, nextCursor: page.nextCursor ?? null, errorMessage: null, pageDone: page.pageDone }))
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc page done', appId: claimedApp.app_id, ...page })
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'delta gc app failed', appId: claimedApp.app_id, error })
     // Restart the listing on the next pass: continuation tokens are not durable.
-    await db.write(sql`SELECT public.delta_gc_finish(${claimedApp.app_id}, NULL, ${error instanceof Error ? error.message : 'unknown error'})`)
+    await db.write(tx => deltaGcFinishError.run(tx, { appId: claimedApp.app_id, errorMessage: error instanceof Error ? error.message : 'unknown error' }))
   }
 }
 
@@ -328,11 +334,13 @@ async function pageClaimedApp(c: Context, db: GcDb, claimedApp: ClaimedApp, run:
 async function pageClaimedApps(c: Context, db: GcDb, run: GcRun) {
   const seen = new Set<string>()
   while (canStart(run)) {
-    const claimed = await db.write<ClaimedApp>(sql`SELECT * FROM public.delta_gc_claim(${DELTA_GC_APPS_PER_RUN})`)
-    const fresh = claimed.rows.filter(row => !seen.has(row.app_id))
+    const rawClaimed = await db.write(tx => deltaGcClaim.run(tx, { limit: DELTA_GC_APPS_PER_RUN }))
+    const claimed: ClaimedApp[] = rawClaimed
+      .filter((row): row is { app_id: string, list_org: string, list_cursor: string | null } => row.app_id !== null && row.list_org !== null)
+    const fresh = claimed.filter(row => !seen.has(row.app_id))
     // Apps already paged in this run continue on the next run.
-    for (const again of claimed.rows.filter(row => seen.has(row.app_id)))
-      await db.write(sql`SELECT public.delta_gc_finish(${again.app_id}, ${again.list_cursor}, NULL, false)`)
+    for (const again of claimed.filter(row => seen.has(row.app_id)))
+      await db.write(tx => deltaGcFinish.run(tx, { appId: again.app_id, nextCursor: again.list_cursor, errorMessage: null, pageDone: false }))
     if (fresh.length === 0)
       break
     for (const claimedApp of fresh) {
@@ -344,8 +352,9 @@ async function pageClaimedApps(c: Context, db: GcDb, run: GcRun) {
 }
 
 async function drainOrphanPrefixes(c: Context, db: GcDb, run: GcRun) {
-  const orphans = await db.write<OrphanPrefix>(sql`SELECT * FROM public.delta_gc_claim_orphan_prefixes(2)`)
-  for (const orphan of orphans.rows) {
+  const rawOrphans = await db.write(tx => deltaGcClaimOrphanPrefixes.run(tx, { limit: 2 }))
+  const orphans: OrphanPrefix[] = rawOrphans.filter((row): row is { prefix: string, list_cursor: string | null } => row.prefix !== null)
+  for (const orphan of orphans) {
     if (!canStart(run))
       break
     try {

@@ -1,8 +1,14 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { getPgExecutor } from './pg.ts'
 import { parseCronExpression } from 'cron-schedule'
-import { sql } from './pg_sql.ts'
+import {
+  deleteNotificationClaim as deleteNotificationClaimQuery,
+  getNotification as getNotificationQuery,
+  insertNotificationClaim as insertNotificationClaimQuery,
+  rollbackInsertedNotificationClaim,
+  rollbackUpdatedNotificationClaim,
+  updateNotificationClaim,
+} from '../notification_queries.generated.ts'
 import { trackBentoEvent } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog } from './logging.ts'
@@ -83,17 +89,9 @@ async function getNotification(
   orgId: string,
   eventName: string,
   uniqId: string,
-): Promise<{ last_send_at: Date, last_send_at_exact: string, total_send: number } | null | undefined> {
+): Promise<{ last_send_at: string, last_send_at_exact: string, total_send: number } | null | undefined> {
   try {
-    const notif = await pgDb.execute<ReyloRows['plugin.getNotification.notif']>(sql`
-      SELECT notifications.last_send_at,
-             notifications.last_send_at::text AS "last_send_at_exact",
-             notifications.total_send
-      FROM public.notifications
-      WHERE (notifications.owner_org = ${orgId} AND notifications.event = ${eventName} AND notifications.uniq_id = ${uniqId})
-      LIMIT 1
-    `).then(result => result.rows)
-      .then(data => data[0])
+    const notif = await getNotificationQuery.run(pgDb, { orgId, eventName, uniqId })
 
     return notif ? { ...notif, total_send: Number(notif.total_send) } : null
   }
@@ -123,14 +121,14 @@ async function insertNotificationClaim(
   uniqId: string,
   claimedAt: Date = new Date(),
 ): Promise<boolean> {
-  const inserted = await writeClient.execute<ReyloRows['plugin.insertNotificationClaim.inserted']>(sql`
-    INSERT INTO public.notifications (event, uniq_id, owner_org, last_send_at, total_send)
-    VALUES (${eventName}, ${uniqId}, ${orgId}, ${claimedAt}, 1)
-    ON CONFLICT (owner_org, event, uniq_id) DO NOTHING
-    RETURNING *
-  `).then(result => result.rows)
+  const inserted = await insertNotificationClaimQuery.run(writeClient, {
+    eventName,
+    uniqId,
+    orgId,
+    claimedAt: claimedAt.toISOString(),
+  })
 
-  return inserted.length > 0
+  return inserted !== null
 }
 
 async function deleteNotificationClaim(
@@ -139,10 +137,7 @@ async function deleteNotificationClaim(
   orgId: string,
   uniqId: string,
 ) {
-  await writeClient.execute(sql`
-    DELETE FROM public.notifications
-    WHERE (notifications.event = ${eventName} AND notifications.uniq_id = ${uniqId} AND notifications.owner_org = ${orgId})
-  `)
+  await deleteNotificationClaimQuery.run(writeClient, { eventName, uniqId, orgId })
 }
 
 type NotificationClaimRollback
@@ -159,18 +154,23 @@ async function rollbackNotificationClaim(
 ) {
   try {
     if (claim.kind === 'insert') {
-      await writeClient.execute(sql`
-        DELETE FROM public.notifications
-        WHERE (notifications.event = ${eventName} AND notifications.uniq_id = ${uniqId} AND notifications.owner_org = ${orgId} AND notifications.last_send_at = ${claim.claimedAt})
-      `)
+      await rollbackInsertedNotificationClaim.run(writeClient, {
+        eventName,
+        uniqId,
+        orgId,
+        claimedAt: claim.claimedAt.toISOString(),
+      })
       return true
     }
 
-    await writeClient.execute(sql`
-      UPDATE public.notifications
-      SET last_send_at = ${claim.previousLastSendAtExact}::timestamptz, total_send = ${claim.previousTotalSend}
-      WHERE (notifications.event = ${eventName} AND notifications.uniq_id = ${uniqId} AND notifications.owner_org = ${orgId} AND notifications.last_send_at = ${claim.claimedAt})
-    `)
+    await rollbackUpdatedNotificationClaim.run(writeClient, {
+      previousLastSendAtExact: claim.previousLastSendAtExact,
+      previousTotalSend: claim.previousTotalSend,
+      eventName,
+      uniqId,
+      orgId,
+      claimedAt: claim.claimedAt.toISOString(),
+    })
     return true
   }
   catch (e: unknown) {
@@ -227,7 +227,7 @@ export async function sendNotifOrg(
     }
     else {
       // Notification exists, check if sendable
-      const lastSendAtStr = notif.last_send_at.toISOString()
+      const lastSendAtStr = new Date(notif.last_send_at).toISOString()
       if (!isSendable(c, lastSendAtStr, cron)) {
         cloudlog({ requestId: c.get('requestId'), message: 'notif already sent', event: eventName, orgId })
         return { sent: false, lastSendAt: lastSendAtStr }
@@ -235,15 +235,17 @@ export async function sendNotifOrg(
 
       // Atomically update ONLY if timestamp hasn't changed (optimistic locking to prevent race)
       const claimedAt = new Date()
-      const updated = await writeClient.execute<ReyloRows['plugin.sendNotifOrg.updated']>(sql`
-        UPDATE public.notifications
-        SET last_send_at = ${claimedAt}, total_send = ${notif.total_send + 1}
-        WHERE (notifications.event = ${eventName} AND notifications.uniq_id = ${uniqId} AND notifications.owner_org = ${orgId} AND notifications.last_send_at = ${notif.last_send_at_exact}::timestamptz)
-        RETURNING *
-      `).then(result => result.rows)
+      const updated = await updateNotificationClaim.run(writeClient, {
+        claimedAt: claimedAt.toISOString(),
+        totalSend: notif.total_send + 1,
+        eventName,
+        uniqId,
+        orgId,
+        previousLastSendAtExact: notif.last_send_at_exact,
+      })
 
       // Only send if we successfully claimed it (update succeeded)
-      shouldSend = updated.length > 0
+      shouldSend = updated !== null
       if (!shouldSend) {
         cloudlog({ requestId: c.get('requestId'), message: 'notif update race lost', event: eventName, orgId })
         return false

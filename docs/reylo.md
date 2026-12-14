@@ -10,35 +10,46 @@ bun run typecheck:backend
 bun run db:check-queries
 ```
 
-The check uses the worktree's local PostgreSQL database. CI provisions the same database from migrations and fails on SQL errors or stale generated types. Run `bun run db:down` when you no longer need that local database.
+The check uses the worktree's local PostgreSQL database. CI provisions the same database from migrations and fails on SQL errors, stale generated modules, or uncovered dynamic builders. Run `bun run db:down` when you no longer need that local database.
 
 ## Writing a query
 
-Keep the parameterized SQL next to the caller. For a new result type, import `ReyloRows` from the backend's `reylo.generated.ts` with a type-only import. Choose a unique, descriptive key, then regenerate and commit the file.
+Static PostgreSQL queries live in `.sql` files inside their domain's query directory (configured in `.reylo.yaml` and registered in `QUERY_MODULES` in `scripts/reylo.ts`), compiled with Reylo's built-in TypeScript codegen (`reylo generate typescript`):
 
-```ts
-const result = await client.query<ReyloRows['findAppOwner']>(
-  'SELECT owner_org FROM public.apps WHERE app_id = $1',
-  [appId],
-)
+```sql
+-- supabase/functions/_backend/files/queries/get_app_preview_by_id.sql
+SELECT app_id, allow_preview
+FROM public.apps
+WHERE app_id = :appId
 ```
 
-The same convention works with the pg executor's `execute` and the JSON query helpers. The generator reads the TypeScript syntax tree, sends temporary SQL files to `reylo analyze`, and maps the resulting PostgreSQL column descriptors to the driver's return types. The existing clients retain control of connections, authorization, transactions, logging and decoding. Direct pg reads return int8 as strings and timestamps as dates. The JSON wrappers serialize those fields as numbers and strings. Structured JSON still needs an application schema.
+Run `bun run db:generate-queries` to regenerate the matching `queries.generated.ts` module, then call `.run(client, params)` directly on `PgClient`, `PgQueryClient`, `PgExecutor`, or `PgTransaction`:
 
-## Coverage
+```ts
+import { getAppPreviewById } from './queries.generated.ts'
 
-The scanner checks inline PostgreSQL statements under `supabase/functions` and `cloudflare_workers`, including statements without a generated row type. It expands literal alternatives and analyzes examples from the console, manifest, channel, deployment and builder query generators. For repeated positional parameters, Reylo examines a copy with distinct parameter slots. It cannot verify that two occurrences accept the same value or that the caller supplied the correct arguments.
+const app = await getAppPreviewById.run(pgClient, { appId })
+```
 
-Run `bun run db:check-queries --verbose` to see how each detected dynamic template is covered. An uncovered site fails the check with its file and line. Add a call to the production builder in `scripts/reylo.ts` or `scripts/reylo-coverage.ts`. The checker uses a Bun loader in the analysis process to record which template expressions run. Each site must emit SQL that appears in a complete statement from its file. Two templates with identical SQL must each execute. The loader never runs in Workers. For queries without a standalone builder, declare representative values for each interpolation in `coverageCases`. The checker substitutes those values into the source template and sends each combination to Reylo against the migrated database.
+### Runtime decoding & parameter rules
 
-Coverage counts source sites. A passing run means each detected template has at least one example. It cannot prove every runtime combination, follow arbitrary string assembly across functions, or check SQL supplied entirely by a caller. Test actual execution separately, including role permissions and replica availability.
+- **Named parameters (`:camelCase`):** Each `:param` may appear once per statement; use a `WITH input AS (SELECT :param::type AS col)` CTE when a parameter is reused.
+- **Nullable parameters:** Annotate nullable parameters with `:param::nullable(type)` (for example `:cursor::nullable(timestamptz)`) and pass `null`, not `undefined`.
+- **Cardinality:** Reylo infers `one` (`Row`), `maybeOne` (`Row | null`), `many` (`Row[]`), and `none` (`void`). For DML that checks row counts, add `RETURNING 1 AS ok` (or `RETURNING id`) and check `.length` / `row !== null`.
+- **Type decoding:** `int8` (`bigint`) decodes to JS `bigint` (convert with `Number(...)` or `String(...)` before JSON serialization, or cast `COUNT(*)::int` in SQL); `timestamptz` decodes to ISO 8601 UTC `string` (and requires ISO strings, not `Date` objects, as input parameters); `json`/`jsonb` decodes to parsed objects and encodes JS objects/arrays automatically (do not pre-stringify).
+- **Per-domain generated modules:** Query directories are split by worker/domain (`files`, `mcp`, `plugin_runtime`, `triggers`, `private`, `public`, `utils`, `cloudflare_workers/api`, `cloudflare_workers/terminal`) so Cloudflare Workers only bundle the queries they import.
+- **Index linting:** Run `bun run db:check-queries -- --lint` (or `DATABASE_URL="$(bun run db:url | tail -n1)" ./node_modules/.bin/reylo lint <dir>`) to run Reylo's `EXPLAIN`-based missing-index linter.
 
-Analytics Engine builders have separate structural checks for SELECT statements, dataset names and unresolved placeholders. PostgreSQL cannot validate their dialect. Dedicated Cloudflare analytics, notification storage and translation modules using other dialects remain outside the PostgreSQL scan. Query performance requires separate benchmarks.
+## Dynamic SQL & Analytics Engine coverage
+
+Genuinely dynamic SQL builders (such as the console query compiler, dynamic `UPDATE` column builders, `manifest_size.ts`, and `pluginStateSelects.ts`) stay in TypeScript and are still verified against the migrated database via `reylo analyze` in `scripts/reylo.ts` and `scripts/reylo-coverage.ts`.
+
+Run `bun run db:check-queries --verbose` to see how each detected dynamic template is covered. An uncovered site fails the check with its file and line. New static PostgreSQL queries written inline in `.ts` files fail `db:check-queries` and must be placed in `.sql` files instead.
+
+Analytics Engine builders have separate structural checks for `SELECT` statements, dataset names, and unresolved placeholders. Dedicated Cloudflare analytics, notification storage, and D1/SQLite translation modules remain outside the PostgreSQL scan.
 
 ## Driver boundary
 
-Use `getPgExecutor` with the existing primary, replica or lazy connection. Import `sql` from `plugin_runtime/utils/pg_sql.ts`. Interpolations bind one parameter each, including arrays. Use `= ANY(${values})` for array membership. Only composed SQL fragments are inlined. Keep `sql.raw` limited to trusted syntax, and use `sql.identifier` for allowlisted column names. Plugin types use keys starting with `plugin.` and live in `plugin_runtime/reylo.generated.ts`.
+Workers, replication tools, scripts, and tests use the standalone `drizzle-orm/postgres/client` driver (`plugin_runtime/utils/pg_driver.ts`), whose Worker entry point uses `cloudflare:sockets`. Both `pg_driver.ts` (`Client`, `Pool`, `PoolClient`), `createLazyPgClient`, and `pg_executor.ts` (`PgExecutor`, `PgTransaction`) expose Drizzle's native Postgres connection protocol (`Symbol.for('@drizzle/postgres:Connection')` + buffer-mode `query()`), so native Reylo `.run()` works across every connection, lazy read handle, and transaction without any extra wrapper.
 
-Transactions check out one connection for the callback. Use the callback executor for every statement. Workers, replication tools, scripts and tests use the standalone `drizzle-orm/postgres/client` driver. Its Worker entry point uses `cloudflare:sockets`. The terminal uses the driver directly. Other callers use `plugin_runtime/utils/pg_driver.ts` for object rows, pooling and session setup. No ORM schema or query builder is needed.
-
-Pass one statement per query. The driver pipelines the fixed transaction setup statements and keeps quoted claims intact. For trusted migration and fixture files, use `runSqlScript` from `scripts/run-sql-script.ts`. It uses the PostgreSQL parser to separate statements and keeps the whole file on one connection. The parser stays out of Worker bundles.
+Pass one statement per query. The driver pipelines fixed transaction setup statements and keeps quoted claims intact. For trusted migration and fixture files, use `runSqlScript` from `scripts/run-sql-script.ts`.

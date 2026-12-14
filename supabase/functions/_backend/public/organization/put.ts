@@ -1,6 +1,6 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
+import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
@@ -14,6 +14,7 @@ import { emailPreferencesPatchSchema, ORG_SETTINGS_EMAIL_PREFERENCE_KEYS } from 
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { getStripeCustomerName, isDeterministicStripeCustomerUpdateError, updateCustomerOrganizationName } from '../../utils/stripe.ts'
 import { apikeyHasOrgRightWithPolicy } from '../../utils/supabase.ts'
+import { callHas2faEnabled, callStripHtml, getOrgById } from '../queries.generated.ts'
 import { normalizeWebsiteUrl } from './website.ts'
 
 const passwordPolicyMinLengthSchema = z.number().int().min(6).refine(
@@ -263,14 +264,11 @@ async function sanitizeOrgNameForSync(
 ) {
   // Direct SQL avoids Kong/PostgREST upstream flakes under parallel test load.
   const pgPool = await getPgClient(c)
-  let client: PgTransactionClient | null = null
+  let client: PgQueryClient | null = null
   try {
-    client = await checkoutPgClient(pgPool) as PgTransactionClient
-    const result = await client.query<ReyloRows['sanitizeOrgNameForSync']>(
-      'SELECT public.strip_html($1) AS strip_html',
-      [name],
-    )
-    const data = result.rows[0]?.strip_html
+    client = await checkoutPgClient(pgPool)
+    const result = await callStripHtml.run(client, { value: name })
+    const data = result.strip_html
     if (data === null || data === undefined) {
       throw simpleError('cannot_update_org', 'Cannot update org', {
         error: 'cannot_sanitize_org_name',
@@ -296,11 +294,8 @@ async function enforceSelf2faRequirement(authUserId: string, c: Context<Middlewa
   const pg = await getPgClient(c)
   let has2faEnabled: boolean | null | undefined
   try {
-    const result = await pg.query<ReyloRows['enforceSelf2faRequirement']>(
-      'SELECT public.has_2fa_enabled(user_id => $1::uuid) AS has_2fa_enabled',
-      [authUserId],
-    )
-    has2faEnabled = result.rows[0]?.has_2fa_enabled
+    const result = await callHas2faEnabled.run(pg, { userId: authUserId })
+    has2faEnabled = result.has_2fa_enabled
   }
   catch (error) {
     throw quickError(500, 'cannot_check_2fa', 'Cannot verify your 2FA status', { error: (error as Error).message })
@@ -396,18 +391,14 @@ async function getOrgForNameSync(
 ): Promise<OrgRow> {
   // Direct SQL avoids Kong/PostgREST upstream flakes under parallel test load.
   const pgPool = await getPgClient(c)
-  let client: PgTransactionClient | null = null
+  let client: PgQueryClient | null = null
   try {
-    client = await checkoutPgClient(pgPool) as PgTransactionClient
-    const result = await client.query<OrgRow>(
-      'SELECT * FROM public.orgs WHERE id = $1::uuid LIMIT 1',
-      [orgId],
-    )
-    const data = result.rows[0]
+    client = await checkoutPgClient(pgPool)
+    const data = await getOrgById.run(client, { orgId })
     if (!data) {
       throw simpleError('cannot_get_org', 'Cannot get org', { error: 'org_not_found' })
     }
-    return data
+    return data as unknown as OrgRow
   }
   finally {
     releasePgClient(pgPool, client)

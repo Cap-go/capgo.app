@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
 import { quickError } from '../../utils/hono.ts'
@@ -7,6 +6,15 @@ import { withPgTransaction } from '../../utils/pg.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { createSignedLinkToken, signedLinkSecret, verifySignedLinkToken } from '../../utils/signed_link.ts'
 import { backgroundTask } from '../../utils/utils.ts'
+import {
+  deleteBuildIosDevice,
+  getAppForIosRegistration,
+  listBuildIosDevices,
+  lockAppOwnerForUpdate,
+  markBuildIosDeviceFailedByUdid,
+  markBuildIosDeviceRegisteredByUdid,
+  upsertBuildIosDeviceIfUnderLimit,
+} from '../queries.generated.ts'
 import { ascClient, ascToken, registerDevice } from './apple_connect.ts'
 import { actorFromApikey, getAppOwnerOrg, loadStoredBuildCredentials, requireAppPermission, withAdminPg } from './credentials.ts'
 import { MAX_IOS_DEVICES_PER_APP, setupIosSigning, storedAscKey } from './ios_signing.ts'
@@ -66,10 +74,7 @@ function expiredPage(reason: 'invalid' | 'expired'): Response {
 
 async function loadRegistrationApp(c: Context, appId: string): Promise<LoadedPhoneApp> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<ReyloRows['loadRegistrationApp.row']>(
-      'SELECT name, icon_url, owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )).rows[0])
+    const row = await withAdminPg(c, pg => getAppForIosRegistration.run(pg, { appId }))
     return {
       name: row?.name?.trim() || appId,
       iconUrl: row?.icon_url?.trim() || null,
@@ -121,10 +126,7 @@ export async function listIosDevices(c: Context, appIdInput: unknown): Promise<R
   if (!appId)
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.build_native', appId)
-  const devices = await withAdminPg(c, async pg => (await pg.query<ReyloRows['listIosDevices.devices']>(
-    'SELECT udid, name, product, os_version, status, last_error, created_at FROM public.build_ios_devices WHERE app_id = $1 ORDER BY created_at',
-    [appId],
-  )).rows)
+  const devices = await withAdminPg(c, pg => listBuildIosDevices.run(pg, { appId }))
   return c.json({ app_id: appId, devices, max_devices: MAX_IOS_DEVICES_PER_APP })
 }
 
@@ -134,10 +136,7 @@ export async function deleteIosDevice(c: Context, appIdInput: unknown, udidInput
   if (!appId || !udid)
     quickError(400, 'missing_parameter', 'app_id and udid are required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.update_settings', appId)
-  const deleted = await withAdminPg(c, async pg => (await pg.query<ReyloRows['deleteIosDevice.deleted']>(
-    'DELETE FROM public.build_ios_devices WHERE app_id = $1 AND upper(udid) = $2 RETURNING udid',
-    [appId, udid],
-  )).rows[0])
+  const [deleted] = await withAdminPg(c, pg => deleteBuildIosDevice.run(pg, { appId, udid }))
   if (!deleted)
     quickError(404, 'device_not_found', 'No registered iPhone with this UDID for this app.', { app_id: appId, udid }, undefined, { alert: false })
   cloudlog({ requestId: c.get('requestId'), message: 'Registered iPhone removed', app_id: appId })
@@ -333,17 +332,19 @@ async function registerWithApple(c: Context, claims: RegistrationClaims, device:
       return
     }
     const registered = await registerDevice(ascClient(await ascToken(key)), device.udid, device.deviceName || device.product)
-    await withAdminPg(c, pg => pg.query(
-      'UPDATE public.build_ios_devices SET status = \'registered\', apple_device_id = $3, last_error = NULL, updated_at = now() WHERE app_id = $1 AND udid = $2',
-      [claims.app_id, device.udid, registered.id],
-    ))
+    await withAdminPg(c, pg => markBuildIosDeviceRegisteredByUdid.run(pg, {
+      appId: claims.app_id,
+      udid: device.udid,
+      appleDeviceId: registered.id,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'iPhone registration with Apple failed', app_id: claims.app_id, error: error instanceof Error ? error.message : String(error) })
-    await withAdminPg(c, pg => pg.query(
-      'UPDATE public.build_ios_devices SET status = \'failed\', last_error = $3, updated_at = now() WHERE app_id = $1 AND udid = $2 AND status <> \'registered\'',
-      [claims.app_id, device.udid, (error instanceof Error ? error.message : String(error)).slice(0, 500)],
-    )).catch(() => {})
+    await withAdminPg(c, pg => markBuildIosDeviceFailedByUdid.run(pg, {
+      appId: claims.app_id,
+      udid: device.udid,
+      lastError: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+    })).catch(() => {})
   }
 }
 
@@ -359,29 +360,21 @@ export async function iosRegistrationCallback(c: Context, token: string): Promis
   const enrollment = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
     // Lock the app row on a single pinned connection so concurrent app transfers and
     // concurrent device enrollments serialize atomically on the same app.
-    const appRow = (await client.query<ReyloRows['iosRegistrationCallback.appRow']>(
-      'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
-      [claims.app_id],
-    )).rows[0]
+    const appRow = await lockAppOwnerForUpdate.run(client, { appId: claims.app_id })
     if (!appRow)
       return { status: 'not_found' as const }
     if (claims.owner_org && appRow.owner_org !== claims.owner_org)
       return { status: 'owner_mismatch' as const }
-    const inserted = (await client.query<ReyloRows['iosRegistrationCallback.inserted']>(
-      `WITH current AS (SELECT count(*)::int AS n FROM public.build_ios_devices WHERE app_id = $1)
-       INSERT INTO public.build_ios_devices (app_id, owner_org, udid, name, product, os_version)
-       SELECT $1, $2, $3, $4, $5, $6
-       WHERE (SELECT n FROM current) < $7
-          OR EXISTS (SELECT 1 FROM public.build_ios_devices WHERE app_id = $1 AND udid = $3)
-       ON CONFLICT (app_id, udid) DO UPDATE SET
-         name = EXCLUDED.name, product = EXCLUDED.product, os_version = EXCLUDED.os_version, owner_org = EXCLUDED.owner_org,
-         status = CASE WHEN public.build_ios_devices.status = 'registered' THEN 'registered' ELSE 'pending' END,
-         last_error = CASE WHEN public.build_ios_devices.status = 'registered' THEN public.build_ios_devices.last_error ELSE NULL END,
-         updated_at = now()
-       RETURNING true AS inserted`,
-      [claims.app_id, appRow.owner_org, device.udid, device.deviceName, device.product, device.version, MAX_IOS_DEVICES_PER_APP],
-    )).rows
-    return inserted.length > 0 ? { status: 'ok' as const } : { status: 'full' as const }
+    const inserted = await upsertBuildIosDeviceIfUnderLimit.run(client, {
+      appId: claims.app_id,
+      ownerOrg: appRow.owner_org,
+      udid: device.udid,
+      deviceName: device.deviceName,
+      product: device.product,
+      osVersion: device.version,
+      maxDevices: MAX_IOS_DEVICES_PER_APP,
+    })
+    return inserted ? { status: 'ok' as const } : { status: 'full' as const }
   }))
   if (enrollment.status === 'not_found')
     return new Response('app not found', { status: 404 })

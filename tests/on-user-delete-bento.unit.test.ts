@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   cancelSubscriptionMock,
@@ -7,7 +8,7 @@ const {
   unsubscribeBentoMock,
 } = vi.hoisted(() => ({
   cancelSubscriptionMock: vi.fn(async () => undefined as boolean | undefined),
-  pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: unknown[] }> => ({ rows: [] })),
+  pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> => ({ rows: [] })),
   syncBentoSubscriberTagsMock: vi.fn<(
     c: unknown,
     update: unknown,
@@ -43,7 +44,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: pgQueryMock })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQueryMock(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 
@@ -51,11 +52,6 @@ const { app } = await import('../supabase/functions/_backend/triggers/on_user_de
 const { BENTO_DELETED_USER_OPERATION_TIMEOUT_MS } = await import('../supabase/functions/_backend/utils/bento_first_org.ts')
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
-
-// queryJson wraps statements in `to_json`, so its rows arrive as `{ row }`.
-function jsonRows(rows: unknown[]) {
-  return { rows: rows.map(row => ({ row })) }
-}
 
 function configureSingleOrgCleanup() {
   const orgId = '22222222-2222-4222-8222-222222222222'
@@ -67,7 +63,7 @@ function configureSingleOrgCleanup() {
   let roleBindingRead = 0
   pgQueryMock.mockImplementation(async (sql: string) => {
     if (sql.includes('FROM public.role_bindings'))
-      return jsonRows(roleBindingResults[roleBindingRead++] ?? [])
+      return { rows: roleBindingResults[roleBindingRead++] ?? [] }
     if (sql.includes('FROM public.orgs'))
       return { rows: [{ customer_id: 'cus_deleted_user', id: orgId, management_email: null }] }
     return { rows: [] }

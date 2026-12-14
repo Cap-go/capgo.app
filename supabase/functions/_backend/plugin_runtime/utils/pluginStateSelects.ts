@@ -1,6 +1,7 @@
 import type { PluginStateChannelRow } from './pluginStateFormat.ts'
-import type { PgExecutor } from './pg_executor.ts'
+import type { PgExecutor, PgTransaction } from './pg_executor.ts'
 import type { SQL } from './pg_sql.ts'
+import { listPluginStateChannelIds } from '../queries.generated.ts'
 import { sql } from './pg_sql.ts'
 import { versionManifestJsonSql } from './version_manifest_sql.ts'
 
@@ -133,9 +134,9 @@ export function toPluginStateJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-export async function selectPluginStateChannelListIds(db: Reader, appId: string): Promise<number[]> {
+export async function selectPluginStateChannelListIds(db: PgExecutor | PgTransaction, appId: string): Promise<number[]> {
   // Preserve legacy scan order. Selecting only id can choose an index-only scan.
-  const { rows } = await db.execute<{ id: string }>(sql`SELECT * FROM public.channels WHERE app_id = ${appId}`)
+  const rows = await listPluginStateChannelIds.run(db, { appId })
   return rows.map(row => Number(row.id))
 }
 

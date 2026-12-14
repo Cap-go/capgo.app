@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
@@ -9,8 +8,9 @@ import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { createBankTransferSubscription, createCheckout, EXTRA_MAU_UNIT, isStripeProductId, MAX_EXTRA_MAU } from '../utils/stripe.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
+import { getOrgCustomerId, getPlanNameAndMauByStripeId } from './queries.generated.ts'
 
 interface CheckoutData {
   priceId: string
@@ -56,7 +56,8 @@ async function getExtraMauCheckout(c: Context, planId: string, extraMau: number)
   let plan: { name: string, mau: number } | null = null
   const pg = await getPgClient(c)
   try {
-    plan = await queryJsonOne<ReyloRows['json.getExtraMauCheckout']>(pg, 'SELECT name, mau FROM public.plans WHERE stripe_id = $1', [planId])
+    const row = await getPlanNameAndMauByStripeId.run(pg, { stripeId: planId })
+    plan = row ? { name: row.name, mau: Number(row.mau) } : null
   }
   catch {}
   finally {
@@ -94,11 +95,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated context - RLS will enforce access based on JWT
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<ReyloRows['json.private_stripe_checkout']>(
-      client,
-      'SELECT customer_id FROM public.orgs WHERE id = $1',
-      [body.orgId],
-    ))
+    org = await withRlsContext(c, authPrincipal(c), client => getOrgCustomerId.run(client, { orgId: body.orgId }))
   }
   catch {}
   if (!org)

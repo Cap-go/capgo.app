@@ -1,5 +1,5 @@
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // Every delta_gc_* function but delta_gc_unreferenced_paths writes (claims,
 // leases, cursors). A bare SELECT of a custom function can be answered from
@@ -27,25 +27,24 @@ const mocks = vi.hoisted(() => {
 })
 
 
+const pgClient = () => mockPgClient(async (text: string) => {
+  mocks.queries.push({ sql: text, inTransaction: mocks.state.inTransaction })
+  if (text.includes('delta_gc_claim_orphan_prefixes') || text.includes('delta_gc_claim_unsettled'))
+    return { rows: [] }
+  if (text.includes('delta_gc_claim'))
+    return { rows: mocks.queries.filter(query => query.sql.includes('delta_gc_claim(')).length === 1 ? [{ app_id: 'com.example.gc', list_org: 'org-1', list_cursor: null }] : [] }
+  if (text.includes('delta_gc_unreferenced_paths'))
+    return { rows: [{ paths: ['orgs/org-1/apps/com.example.gc/delta/a_main.js'] }] }
+  if (text.includes('delta_gc_begin_delete'))
+    return { rows: [{ paths: ['orgs/org-1/apps/com.example.gc/delta/a_main.js'] }] }
+  return { rows: [{ ok: null }] }
+})
+
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({})),
+  getPgClient: vi.fn(async () => pgClient()),
   closeClient: vi.fn(async () => {}),
   withPgTransaction: mocks.withPgTransaction,
-  getPgExecutor: () => ({
-    execute: async (query: Parameters<typeof compileSql>[0]) => {
-      const text = compileSql(query).sql
-      mocks.queries.push({ sql: text, inTransaction: mocks.state.inTransaction })
-      if (text.includes('delta_gc_claim_orphan_prefixes') || text.includes('delta_gc_claim_unsettled'))
-        return { rows: [] }
-      if (text.includes('delta_gc_claim'))
-        return { rows: mocks.queries.filter(query => query.sql.includes('delta_gc_claim(')).length === 1 ? [{ app_id: 'com.example.gc', list_org: 'org-1', list_cursor: null }] : [] }
-      if (text.includes('delta_gc_unreferenced_paths'))
-        return { rows: [{ paths: ['orgs/org-1/apps/com.example.gc/delta/a_main.js'] }] }
-      if (text.includes('delta_gc_begin_delete'))
-        return { rows: [{ paths: ['orgs/org-1/apps/com.example.gc/delta/a_main.js'] }] }
-      return { rows: [] }
-    },
-  }),
+  getPgExecutor: () => pgClient(),
 }))
 vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
   s3: {

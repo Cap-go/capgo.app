@@ -1,14 +1,16 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
+import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
 import type { AppOnboardingPatch, AppOnboardingState, AppOnboardingStepHistoryChange } from './appOnboarding.ts'
 import type { AuthInfo, MiddlewareKeyVariables } from './hono.ts'
 import type { Permission } from './rbac.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { appendAppOnboardingStepHistory, applyAppOnboardingPatch, getAppOnboardingStepHistoryChanges, parseAppOnboarding } from './appOnboarding.ts'
 import { lockAppOnboardingForWrite, retryAppOnboardingWrite } from './appOnboardingWriteLock.ts'
+import { updateAppOnboarding } from './billing_queries.generated.ts'
 import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { checkPermissionPg } from './rbac.ts'
 
-type WriteTransaction = Pick<ReturnType<typeof getPgExecutor>, 'execute'>
+type WriteTransaction = PgExecutor | PgTransaction
 type LogicalStepId = `${string}.${string}`
 
 export interface AppOnboardingMutationResult {
@@ -45,7 +47,7 @@ async function persistLockedAppOnboardingMutation(
   const merged = applyAppOnboardingPatch(row.onboarding, patch, () => at)
   const onboarding = appendAppOnboardingStepHistory(row.onboarding, merged, patch, () => at)
   const result = { appId, orgId: row.owner_org, onboarding, historyChanges: getAppOnboardingStepHistoryChanges(row.onboarding, onboarding, patch) }
-  await tx.execute(sql`UPDATE public.apps SET onboarding = ${JSON.stringify(onboarding)}::jsonb, updated_at = now() WHERE app_id = ${appId}`)
+  await updateAppOnboarding.run(tx, { onboarding: onboarding as unknown as JsonInput, appId })
   await mutation.afterPersist?.(tx, result)
   return result
 }

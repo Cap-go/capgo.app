@@ -1,11 +1,11 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { honoFactory, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { withRlsContext } from '../../utils/pg_rls.ts'
+import { listApikeyGlobalPermissions, listOwnedApikeys } from '../app_queries.generated.ts'
 import { attachApiKeyGlobalPermissions } from './global_permissions.ts'
 import { apiKeyManagerPrincipal, ensureApiKeyCanManageTargetOrgIds, ensureApiKeyManagementAllowed, filterApiKeysManageableByAuth, getApiKeyBindingOrgIds, isValidApiKeyIdFormat, requireApiKeyManagementAuth, selectOwnedApiKeyByIdentifier } from './scope.ts'
 
@@ -36,12 +36,7 @@ async function withGlobalPermissions<T extends { rbac_id: string | null }>(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const { rows } = await pgClient.query<ReyloRows['withGlobalPermissions']>(
-      `SELECT apikey_rbac_id::text, permission_key
-       FROM public.apikey_global_permissions
-       WHERE apikey_rbac_id = ANY($1::uuid[])`,
-      [rbacIds],
-    )
+    const rows = await listApikeyGlobalPermissions.run(pgClient, { rbacIds })
     return attachApiKeyGlobalPermissions(apikeys, rows)
   }
   finally {
@@ -60,11 +55,9 @@ app.get('/', middlewareAuth(), async (c) => {
   let apikeys: ApiKeyPublicSelectRow[]
   try {
     // LIMIT keeps the PostgREST max_rows cap the old query had
-    apikeys = await withRlsContext(c, apiKeyManagerPrincipal(c, auth), client => queryJson<ReyloRows['json.apikey_get']>(
-      client,
-      'SELECT created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id FROM public.apikeys WHERE user_id = $1::uuid LIMIT 1000',
-      [auth.userId],
-    ))
+    const rows = await withRlsContext(c, apiKeyManagerPrincipal(c, auth), client =>
+      listOwnedApikeys.run(client, { userId: auth.userId }))
+    apikeys = rows.map(row => ({ ...row, id: Number(row.id) }))
   }
   catch (error) {
     throw quickError(500, 'failed_to_list_apikeys', 'Failed to list API keys', { supabaseError: error })

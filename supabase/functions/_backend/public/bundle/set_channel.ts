@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -8,6 +7,13 @@ import { simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermissionPg } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import {
+  acquireBundleAdvisoryXactLock,
+  lockActiveBundleName,
+  lockChannelForBundleSet,
+  setRequestHeadersConfig,
+  updateChannelVersion as updateChannelVersionQuery,
+} from '../app_queries.generated.ts'
 
 export interface SetChannelBody {
   app_id: string
@@ -45,47 +51,33 @@ function getEffectiveApikey(c: Context<MiddlewareKeyVariables>, apikey: Database
 }
 
 async function fetchTargetChannel(dbClient: PgQueryClient, body: SetChannelBody) {
-  const channelResult = await dbClient.query<ReyloRows['fetchTargetChannel.channelResult']>(
-    `SELECT name, owner_org
-     FROM public.channels
-     WHERE id = $1
-       AND app_id = $2
-     FOR UPDATE`,
-    [body.channel_id, body.app_id],
-  )
-
-  return (channelResult.rowCount ?? 0) === 1 ? channelResult.rows[0] : null
+  return await lockChannelForBundleSet.run(dbClient, {
+    channelId: body.channel_id,
+    appId: body.app_id,
+  })
 }
 
 async function fetchVersionName(dbClient: PgQueryClient, body: SetChannelBody) {
-  const versionResult = await dbClient.query<ReyloRows['fetchVersionName.versionResult']>(
-    `SELECT name
-     FROM public.app_versions
-     WHERE id = $1
-       AND app_id = $2
-       AND deleted = false
-     FOR UPDATE`,
-    [body.version_id, body.app_id],
-  )
+  const version = await lockActiveBundleName.run(dbClient, {
+    versionId: body.version_id,
+    appId: body.app_id,
+  })
 
-  if ((versionResult.rowCount ?? 0) !== 1) {
+  if (!version) {
     throw simpleError('cannot_find_version', 'Cannot find version')
   }
-  return versionResult.rows[0].name
+  return version.name
 }
 
 async function updateChannelVersion(dbClient: PgQueryClient, body: SetChannelBody, channelOwnerOrg: string) {
-  const updateResult = await dbClient.query<ReyloRows['updateChannelVersion.updateResult']>(
-    `UPDATE public.channels
-     SET version = $1
-     WHERE id = $2
-       AND app_id = $3
-       AND owner_org = $4
-     RETURNING id`,
-    [body.version_id, body.channel_id, body.app_id, channelOwnerOrg],
-  )
+  const updated = await updateChannelVersionQuery.run(dbClient, {
+    versionId: body.version_id,
+    channelId: body.channel_id,
+    appId: body.app_id,
+    ownerOrg: channelOwnerOrg,
+  })
 
-  if ((updateResult.rowCount ?? 0) !== 1) {
+  if (!updated) {
     throw new Error('Channel update affected 0 rows')
   }
 }
@@ -126,19 +118,15 @@ export async function setChannelInTransaction(
   // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
   // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks with deletes/cleanup.
   const versionName = await fetchVersionName(dbClient, body)
-  await dbClient.query(
-    'SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)',
-    [body.version_id],
-  )
+  await acquireBundleAdvisoryXactLock.run(dbClient, { versionId: body.version_id })
 
   if (!channel) {
     throw simpleError('cannot_find_channel', 'Cannot find channel')
   }
 
-  await dbClient.query(
-    'SELECT set_config(\'request.headers\', $1, true)',
-    [JSON.stringify({ capgkey: getEffectiveApikey(c, apikey) })],
-  )
+  await setRequestHeadersConfig.run(dbClient, {
+    headersJson: JSON.stringify({ capgkey: getEffectiveApikey(c, apikey) }),
+  })
   await updateChannelVersion(dbClient, body, channel.owner_org)
   return { channelName: channel.name, versionName }
 }

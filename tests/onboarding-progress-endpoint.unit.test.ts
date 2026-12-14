@@ -3,6 +3,11 @@ import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/util
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app, persistObservedProgress } from '../supabase/functions/_backend/private/onboarding_progress.ts'
 import { persistAppOnboarding } from '../supabase/functions/_backend/public/app/put.ts'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
+
+const DEFAULT_ORG = '00000000-0000-4000-8000-000000000010'
+const ORIGINAL_ORG = '00000000-0000-4000-8000-000000000011'
+const NEW_ORG = '00000000-0000-4000-8000-000000000012'
 
 const mocks = vi.hoisted(() => ({
   permission: vi.fn(),
@@ -40,7 +45,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async original => ({
   withRlsContext: async (_c: unknown, principal: unknown, run: (client: any, pgSession: any) => unknown) => run(callerClient(principal), {}),
 }))
 vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({ readDevices: mocks.devices, readStats: mocks.logs }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: () => callerClient({ kind: 'service' }), getPgExecutor: () => ({ transaction: mocks.transaction }), closeClient: mocks.close }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: () => callerClient({ kind: 'service' }), getPgExecutor: () => ({ ...mockPgExecutor(async () => ({ rows: [] })), transaction: mocks.transaction }), closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: any, task: any) => await task }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
 
@@ -60,26 +65,22 @@ async function answer(table: string, sql: string): Promise<any[]> {
   return sql.includes('app_versions_meta') ? mocks.archive : mocks.versions
 }
 function callerClient(principal: unknown) {
-  return {
-    async query(text: string, values: unknown[] = []) {
-      // queryJson wraps the statement in `WITH q AS (...) SELECT to_json(q.*) AS row FROM q`.
-      const wrapped = text.match(/^WITH q AS \(([\s\S]*)\) SELECT pg_catalog\.to_json\(q\.\*\) AS row FROM q$/)
-      const sql = wrapped ? wrapped[1] : text
-      // The billing read embeds stripe_info in a subselect; the outer table is orgs.
-      const tables = [...sql.matchAll(/FROM public\.(\w+)/g)].map(match => match[1])
-      const table = tables.includes('orgs') ? 'orgs' : tables[0]
-      mocks.queries.push({ table, sql, values, principal })
-      mocks.from(table)
-      const rows = await answer(table, sql)
-      return { rows: wrapped ? rows.map(row => ({ row })) : rows }
-    },
-  }
+  return mockPgClient(async (text: string, values: readonly unknown[] = []) => {
+    const sql = text
+    // The billing read embeds stripe_info in a subselect; the outer table is orgs.
+    const tables = [...sql.matchAll(/FROM public\.(\w+)/g)].map(match => match[1])
+    const table = tables.includes('orgs') ? 'orgs' : tables[0]
+    mocks.queries.push({ table, sql, values: [...values], principal })
+    mocks.from(table)
+    const rows = await answer(table, sql)
+    return { rows }
+  })
 }
-function lockedRow(onboarding: unknown, ownerOrg = 'org') {
+function lockedRow(onboarding: unknown, ownerOrg = DEFAULT_ORG) {
   mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: ownerOrg }] })
-    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ ok: '' }] })
     .mockResolvedValueOnce({ rows: [{ onboarding, owner_org: ownerOrg }] })
-    .mockResolvedValue({ rows: [] })
+    .mockResolvedValue({ rows: [{ ok: '' }] })
 }
 function contextFor(auth: unknown, capgkey?: string) {
   return ({
@@ -97,7 +98,7 @@ describe('onboarding progress endpoint', () => {
     mocks.billingRead.mockImplementation(async () => ({ data: mocks.billing, error: mocks.errors.orgs ? new Error('Unavailable') : null }))
     mocks.auth = { authType: 'jwt', userId: '11111111-1111-4111-8111-111111111111', jwt: 'fixture', apikey: null }
     mocks.channels = []
-    mocks.preset = []
+    mocks.preset = [{ preset: false }]
     mocks.versions = []
     mocks.archive = []
     mocks.errors = {}
@@ -107,13 +108,13 @@ describe('onboarding progress endpoint', () => {
     mocks.devices.mockResolvedValue({ data: [] })
     mocks.logs.mockResolvedValue([])
     mocks.execute.mockResolvedValue({ rows: [] })
-    mocks.transaction.mockImplementation(async (fn: any) => fn({ execute: mocks.execute, update: mocks.update }))
+    mocks.transaction.mockImplementation(async (fn: any) => fn(Object.assign(mockPgExecutor(mocks.execute), { update: mocks.update })))
   })
   it.each([0, 1, 2, 3, 4, 5, 9])('always reads the exact app at N=%s and rotates extra checks', async (N) => {
     expect((await request(N)).status).toBe(200)
     expect(mocks.permission.mock.calls.filter(([, permission]) => permission === 'app.read')).toHaveLength(1)
     expect(mocks.queries[0]).toMatchObject({ table: 'apps', values: ['com.test.onboarding'], principal: { kind: 'jwt', userId: mocks.auth.userId } })
-    expect(mocks.queries[0].sql).toContain('SELECT onboarding, created_at, owner_org FROM public.apps WHERE app_id = $1')
+    expect(mocks.queries[0].sql).toMatch(/SELECT onboarding, created_at, owner_org\s+FROM public\.apps\s+WHERE app_id = \$1/)
     // Only the default-channel preset check runs outside RLS.
     expect(mocks.queries.filter(q => q.principal.kind !== 'jwt').map(q => q.sql)).toEqual(N % 5 === 0 ? [expect.stringContaining("d.name = 'production'")] : [])
     expect(mocks.from.mock.calls.filter(call => call[0] === 'channels')).toHaveLength(N % 5 === 0 ? 2 : 0)
@@ -240,7 +241,7 @@ describe('onboarding progress endpoint', () => {
     expect((await response.json() as any).billing).toEqual({ status: 'available', requiresCardForTrial: false, orgId: mocks.row.owner_org, orgCreatedAt: '2026-10-01T09:00:00Z', trialEndsAt: '2026-11-01T12:34:56Z', hasPaid, isPaying, hasCredits })
     expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), 'org.read_billing', { orgId: mocks.row.owner_org })
     expect(mocks.queries.at(-1)).toMatchObject({ table: 'orgs', values: [mocks.row.owner_org], principal: { kind: 'jwt', userId: mocks.auth.userId } })
-    expect(mocks.queries.at(-1).sql).toMatch(/SELECT o\.created_at, o\.has_usage_credits,[\s\S]*si\.status, si\.trial_at, si\.paid_at, si\.canceled_at, si\.subscription_id FROM public\.stripe_info si WHERE si\.customer_id = o\.customer_id[\s\S]*WHERE o\.id = \$1/)
+    expect(mocks.queries.at(-1).sql).toMatch(/SELECT\s+o\.created_at,\s+o\.has_usage_credits,[\s\S]*si\.status,\s+si\.trial_at,\s+si\.paid_at,\s+si\.canceled_at,\s+si\.subscription_id\s+FROM public\.stripe_info si\s+WHERE si\.customer_id = o\.customer_id[\s\S]*WHERE o\.id = \$1/)
     expect(mocks.transaction).not.toHaveBeenCalled()
   })
   it.each([
@@ -344,7 +345,7 @@ describe('onboarding progress endpoint', () => {
     expect(mocks.from).not.toHaveBeenCalledWith('app_versions')
     mocks.logs.mockResolvedValue([{ action: 'set', device_id: 'device', version_name: '1.0' }])
     await request(3)
-    expect(mocks.queries.at(-1)).toMatchObject({ table: 'app_versions', values: ['com.test.onboarding', ['1.0']] })
+    expect(mocks.queries.at(-1)).toMatchObject({ table: 'app_versions', values: ['com.test.onboarding', '{"1.0"}'] })
     expect(mocks.queries.at(-1).sql).toContain('name = ANY($2::text[])')
   })
   it('does not infer new milestones for a control app', async () => {
@@ -478,19 +479,19 @@ describe('onboarding progress endpoint', () => {
     lockedRow(mocks.row.onboarding)
     let committed = false
     mocks.transaction.mockImplementation(async (callback: any) => {
-      const result = await callback({ execute: mocks.execute })
+      const result = await callback(mockPgExecutor(mocks.execute))
       expect(mocks.track).not.toHaveBeenCalled()
       committed = true
       return result
     })
     mocks.track.mockImplementation(async () => expect(committed).toBe(true))
     const result = await persistObservedProgress(contextFor(mocks.auth), 'com.test.onboarding', { run_device: true }) as any
-    expect(mocks.track.mock.calls[0][1]).toMatchObject({ timestamp: result.setup.updated_at, groups: { organization: 'org' }, nonPersonTags: { step_id: 'run_device', history_length: 1, onboarding_source: 'manual', todo_list_version: 3 } })
+    expect(mocks.track.mock.calls[0][1]).toMatchObject({ timestamp: result.setup.updated_at, groups: { organization: DEFAULT_ORG }, nonPersonTags: { step_id: 'run_device', history_length: 1, onboarding_source: 'manual', todo_list_version: 3 } })
     expect(result.setup.steps.run_device).toEqual({ status: 'done', at: result.setup.updated_at, update_history: [{ status: 'done', at: result.setup.updated_at }] })
     mocks.track.mockReset()
     lockedRow(mocks.row.onboarding)
     mocks.transaction.mockImplementation(async (callback: any) => {
-      await callback({ execute: mocks.execute })
+      await callback(mockPgExecutor(mocks.execute))
       throw new Error('commit failed')
     })
     await expect(persistObservedProgress(contextFor(mocks.auth), 'com.test.onboarding', { run_device: true })).rejects.toThrow('commit failed')
@@ -537,7 +538,7 @@ describe('onboarding progress endpoint', () => {
     const result = await persistObservedProgress(contextFor(auth, 'fixture-hashed-key'), 'com.test.onboarding', { run_device: true }) as any
     expect(result.setup.steps.run_device.status).toBe('done')
     expect(mocks.permissionPg).toHaveBeenNthCalledWith(1, expect.anything(), 'app.update_settings', { appId: 'com.test.onboarding' }, expect.anything(), 'user', 'fixture-hashed-key')
-    expect(mocks.permissionPg).toHaveBeenNthCalledWith(2, expect.anything(), 'org.create_app', { orgId: 'org' }, expect.anything(), 'user', 'fixture-hashed-key')
+    expect(mocks.permissionPg).toHaveBeenNthCalledWith(2, expect.anything(), 'org.create_app', { orgId: DEFAULT_ORG }, expect.anything(), 'user', 'fixture-hashed-key')
   })
   it('does not persist observed progress after permission is revoked', async () => {
     lockedRow(mocks.row.onboarding)
@@ -555,12 +556,12 @@ describe('onboarding progress endpoint', () => {
     expect(mocks.close).toHaveBeenCalledOnce()
   })
   it('retries CLI progress after an organization transfer and authorizes its new scope', async () => {
-    mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: 'original-org' }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ onboarding: mocks.row.onboarding, owner_org: 'new-org' }] })
-    lockedRow(mocks.row.onboarding, 'new-org')
+    mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: ORIGINAL_ORG }] })
+      .mockResolvedValueOnce({ rows: [{ ok: '' }] })
+      .mockResolvedValueOnce({ rows: [{ onboarding: mocks.row.onboarding, owner_org: NEW_ORG }] })
+    lockedRow(mocks.row.onboarding, NEW_ORG)
     const onboarding = { setup: { todo_list_version: 3, steps: { add_code: { status: 'done' } } } }
-    const row = { app_id: 'com.test.onboarding', owner_org: 'new-org', onboarding }
+    const row = { app_id: 'com.test.onboarding', owner_org: NEW_ORG, onboarding }
     mocks.execute.mockResolvedValueOnce({ rows: [{ onboarding }] })
       .mockResolvedValueOnce({ rows: [row] })
       .mockResolvedValueOnce({ rows: [{ completed: false }] })
@@ -569,24 +570,24 @@ describe('onboarding progress endpoint', () => {
     const result = await persistAppOnboarding(contextFor({ userId: 'user', authType: 'jwt' }), row.app_id, { steps: { add_code: { status: 'done' } } }, { user_id: 'user', key: null } as any)
     expect(result?.app).toMatchObject(row)
     expect(mocks.transaction).toHaveBeenCalledTimes(2)
-    expect(mocks.permissionPg).toHaveBeenNthCalledWith(2, expect.anything(), 'org.create_app', { orgId: 'new-org' }, expect.anything(), 'user', null)
+    expect(mocks.permissionPg).toHaveBeenNthCalledWith(2, expect.anything(), 'org.create_app', { orgId: NEW_ORG }, expect.anything(), 'user', null)
   })
   it('retries polled observations after an organization transfer', async () => {
-    mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: 'original-org' }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ onboarding: mocks.row.onboarding, owner_org: 'new-org' }] })
-    lockedRow(mocks.row.onboarding, 'new-org')
+    mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: ORIGINAL_ORG }] })
+      .mockResolvedValueOnce({ rows: [{ ok: '' }] })
+      .mockResolvedValueOnce({ rows: [{ onboarding: mocks.row.onboarding, owner_org: NEW_ORG }] })
+    lockedRow(mocks.row.onboarding, NEW_ORG)
     mocks.permissionPg.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     const result = await persistObservedProgress(contextFor({ userId: 'user', authType: 'jwt' }), 'com.test.onboarding', { run_device: true }) as any
     expect(result.setup.steps.run_device.status).toBe('done')
     expect(mocks.transaction).toHaveBeenCalledTimes(2)
-    expect(mocks.permissionPg.mock.calls[1][2]).toEqual({ orgId: 'new-org' })
+    expect(mocks.permissionPg.mock.calls[1][2]).toEqual({ orgId: NEW_ORG })
   })
   it('bounds transfer retries and reports a retryable conflict without writing', async () => {
     for (let attempt = 0; attempt < 3; attempt++) {
-      mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: `org-${attempt}` }] })
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ onboarding: mocks.row.onboarding, owner_org: `org-${attempt + 1}` }] })
+      mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: `00000000-0000-4000-8000-00000000002${attempt}` }] })
+        .mockResolvedValueOnce({ rows: [{ ok: '' }] })
+        .mockResolvedValueOnce({ rows: [{ onboarding: mocks.row.onboarding, owner_org: `00000000-0000-4000-8000-00000000002${attempt + 1}` }] })
     }
     await expect(persistAppOnboarding(contextFor({ userId: 'user', authType: 'jwt' }), 'com.test.onboarding', undefined, { user_id: 'user', key: null } as any)).rejects.toMatchObject({ status: 409 })
     expect(mocks.transaction).toHaveBeenCalledTimes(3)
@@ -614,7 +615,7 @@ describe('onboarding progress endpoint', () => {
     // Neither completes nor reopens the step: the saved status wins, and hasChannel is omitted.
     expect(result).toEqual({ onboarding: mocks.row.onboarding, defaultChannels: true, checkErrors: [] })
     expect(mocks.transaction).not.toHaveBeenCalled()
-    expect(mocks.queries.find(q => q.table === 'channels' && q.principal.kind === 'jwt')).toMatchObject({ sql: expect.stringContaining('NOT $2::boolean OR ch.version IS NOT NULL'), values: ['com.test.onboarding', true] })
+    expect(mocks.queries.find(q => q.table === 'channels' && q.principal.kind === 'jwt')).toMatchObject({ sql: expect.stringContaining('NOT $1::boolean OR ch.version IS NOT NULL'), values: [true, 'com.test.onboarding'] })
   })
   it('keeps the preset rule when the caller cannot read the production channel', async () => {
     // The server sees the preset production channel; the caller only sees a bundle-less beta.

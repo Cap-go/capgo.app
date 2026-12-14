@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { ExternalStatsLogAction, VersionUsageChannelFilterOptions } from './cloudflare.ts'
 import type { DeviceDataCollection } from './deviceDataCollection.ts'
@@ -18,6 +17,7 @@ import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimens
 import { quickError, simpleError } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { authPrincipal, withRlsContext } from './pg_rls.ts'
+import { listDemoLogDevices } from './queries.generated.ts'
 import {
   createStatsBandwidth as createStatsBandwidthCF,
   createStatsLogs as createStatsLogsCF,
@@ -330,17 +330,7 @@ async function generateDemoLogs(c: Context, params: ReadStatsParams): Promise<De
   const principal = authPrincipal(c, auth)
 
   // Get the demo devices for this app
-  const devices = await withRlsContext(c, principal, async (client) => {
-    const result = await client.query<ReyloRows['generateDemoLogs']>(
-      `SELECT d.device_id, CASE WHEN av.id IS NULL THEN NULL ELSE pg_catalog.json_build_object('name', av.name) END AS version
-       FROM public.devices AS d
-       LEFT JOIN public.app_versions AS av ON av.id = d.version
-       WHERE d.app_id = $1
-       LIMIT 10`,
-      [params.app_id],
-    )
-    return result.rows
-  }).catch(() => null)
+  const devices = await withRlsContext(c, principal, client => listDemoLogDevices.run(client, { appId: params.app_id })).catch(() => null)
 
   if (!devices || devices.length === 0) {
     return []

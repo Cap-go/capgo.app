@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient } from '../utils/pg.ts'
 import type { RolloutChannelTotals, RolloutChannelWindow } from '../utils/cloudflare_rollout_stats.ts'
@@ -7,11 +6,15 @@ import { readRolloutVersionTotalsCF } from '../utils/cloudflare_rollout_stats.ts
 import { BRES, createHono, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJson } from '../utils/pg_rls.ts'
 import { evaluateAutoPausePolicy } from '../utils/rollout.ts'
 import { readStatsVersion } from '../utils/stats.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { version } from '../utils/version.ts'
+import {
+  listAutoPauseChannels,
+  stampCheckedRolloutChannels,
+  upsertFailedAutoPauseAttempts,
+} from './queries.generated.ts'
 
 interface RolloutAutoPauseChannel {
   app_id: string
@@ -162,32 +165,22 @@ async function readChannelTotals(c: Context, windows: RolloutChannelWindow[], no
 async function stampCheckedChannels(pg: PgClient, channels: RolloutAutoPauseChannel[], now: Date) {
   if (channels.length === 0)
     return new Set<number>()
-  const result = await pg.query<ReyloRows['stampCheckedChannels']>(
-    `UPDATE public.channels ch
-    SET auto_pause_last_checked_at = $1::timestamptz
-    FROM ROWS FROM (pg_catalog.unnest($2::bigint[]), pg_catalog.unnest($3::bigint[])) AS checked(id, rollout_version)
-    WHERE ch.id = checked.id
-      AND ch.rollout_version = checked.rollout_version
-      AND ch.rollout_enabled = true
-      AND ch.rollout_percentage_bps > 0
-      AND ch.rollout_paused_at IS NULL
-    RETURNING ch.id`,
-    [now.toISOString(), channels.map(channel => channel.id), channels.map(channel => channel.rollout_version)],
-  )
-  return new Set(result.rows.map(row => Number(row.id)))
+  const rows = await stampCheckedRolloutChannels.run(pg, {
+    checkedAt: now.toISOString(),
+    channelIds: channels.map(channel => channel.id),
+    rolloutVersions: channels.map(channel => channel.rollout_version),
+  })
+  return new Set(rows.map(row => Number(row.id)))
 }
 
 /** Records a failed evaluation attempt, which only affects the order of later runs. */
 async function recordFailedAttempts(pg: PgClient, channels: RolloutAutoPauseChannel[], now: Date) {
   if (channels.length === 0)
     return
-  await pg.query(
-    `INSERT INTO public.channel_auto_pause_attempts (channel_id, failed_at)
-    SELECT failed.id, $1::timestamptz
-    FROM pg_catalog.unnest($2::bigint[]) AS failed(id)
-    ON CONFLICT (channel_id) DO UPDATE SET failed_at = EXCLUDED.failed_at`,
-    [now.toISOString(), channels.map(channel => channel.id)],
-  )
+  await upsertFailedAutoPauseAttempts.run(pg, {
+    failedAt: now.toISOString(),
+    channelIds: channels.map(channel => channel.id),
+  })
 }
 
 async function triggerChannel(c: Context, pg: PgClient, { channel, versionName, result }: ChannelEvaluation, now: Date) {
@@ -375,41 +368,15 @@ async function evaluateChannels(c: Context, pg: PgClient, channels: RolloutAutoP
   return totals
 }
 
-async function loadAutoPauseChannels(pg: Parameters<typeof queryJson>[0], limit = AUTO_PAUSE_MAX_CHANNELS_PER_RUN) {
+async function loadAutoPauseChannels(pg: PgClient, limit = AUTO_PAUSE_MAX_CHANNELS_PER_RUN) {
   try {
-    const rows = await queryJson<RolloutAutoPauseChannel>(
-      pg,
-      `SELECT
-        ch.id,
-        ch.name,
-        ch.app_id,
-        ch.owner_org,
-        ch.rollout_version,
-        ch.auto_pause_enabled,
-        ch.auto_pause_window_minutes,
-        ch.auto_pause_failure_rate_bps,
-        ch.auto_pause_confidence,
-        ch.auto_pause_min_attempts,
-        ch.auto_pause_min_failures,
-        ch.auto_pause_action,
-        ch.auto_pause_cooldown_minutes,
-        ch.auto_pause_last_checked_at,
-        ch.auto_pause_last_triggered_at,
-        ch.rollout_paused_at,
-        (SELECT json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = ch.rollout_version) AS rollout_version_info
-      FROM public.channels ch
-      LEFT JOIN public.channel_auto_pause_attempts attempt ON attempt.channel_id = ch.id
-      WHERE ch.rollout_enabled = true
-        AND ch.auto_pause_enabled = true
-        AND ch.rollout_percentage_bps > 0
-        AND ch.rollout_version IS NOT NULL
-        AND ch.rollout_paused_at IS NULL
-      -- Oldest of the last check and the last failed attempt first: never
-      -- tried first, and apps whose reads keep failing move to the back.
-      ORDER BY GREATEST(ch.auto_pause_last_checked_at, attempt.failed_at) ASC NULLS FIRST, ch.id ASC
-      LIMIT $1`,
-      [limit],
-    )
+    const rawRows = await listAutoPauseChannels.run(pg, { limit })
+    const rows: RolloutAutoPauseChannel[] = rawRows.map(row => ({
+      ...row,
+      id: Number(row.id),
+      rollout_version: Number(row.rollout_version),
+      rollout_version_info: row.rollout_version_info as RolloutAutoPauseChannel['rollout_version_info'],
+    }))
     return { data: rows, error: null }
   }
   catch (error) {

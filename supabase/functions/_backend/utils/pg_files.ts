@@ -1,12 +1,14 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { PgClient, PlanAction } from './pg.ts'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
-import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { cloudlog } from './logging.ts'
-import { buildPlanValidationExpression, closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
+import {
+  getAppPlanState,
+  getUserIdFromApikey as getUserIdFromApikeyQuery,
+} from './queries.generated.ts'
 
 /**
  * Get user_id from apikey using the existing Postgres function
@@ -23,11 +25,9 @@ export async function getUserIdFromApikey(
       apikeyPrefix: apikey?.substring(0, 15),
     })
 
-    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getPgExecutor(client).execute<ReyloRows['getUserIdFromApikey']>(
-      sql`SELECT get_user_id(${apikey})`,
-    ))
+    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getUserIdFromApikeyQuery.run(getPgExecutor(client), { apikey }))
 
-    const userId = result.rows[0]?.get_user_id ?? null
+    const userId = result.get_user_id ?? null
 
     cloudlog({
       requestId: c.get('requestId'),
@@ -97,14 +97,11 @@ export async function getAppPlanStatePg(
     throw new Error('getAppPlanStatePg requires at least one plan action')
 
   try {
-    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getPgExecutor(client).execute<{ owner_org: string, plan_valid: boolean }>(sql`
-      SELECT apps.owner_org,
-             ${buildPlanValidationExpression(actions, sql`apps.owner_org`)} AS "plan_valid"
-      FROM public.apps
-      WHERE apps.app_id = ${appId}
-      LIMIT 1
-    `).then(result => result.rows)
-      .then(data => data[0]))
+    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getAppPlanState.run(getPgExecutor(client), {
+      checkMau: actions.includes('mau'),
+      checkStorage: actions.includes('storage'),
+      appId,
+    }))
     return app ? { kind: 'ok', value: app } : { kind: 'not_found' }
   }
   catch (e: unknown) {

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { CacheHelper } from '../utils/cache.ts'
@@ -6,6 +5,7 @@ import { honoFactory, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, logPgError } from '../utils/pg.ts'
 import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access.ts'
+import { countAppVersionsCanary, getSubscriptionHealth } from './queries.generated.ts'
 
 const DEFAULT_THRESHOLD_SECONDS = 180
 const DEFAULT_THRESHOLD_BYTES = 16 * 1024 * 1024
@@ -301,22 +301,9 @@ async function querySubscriptionHealth(
   thresholdSeconds: number,
 ): Promise<SubscriptionHealthResult> {
   const checkedAt = new Date().toISOString()
-  const result = await pgDb.execute<ReyloRows['querySubscriptionHealth']>(sql`
-    SELECT
-      s.subname,
-      s.subenabled,
-      COALESCE(bool_or(ss.pid IS NOT NULL), false) AS has_apply_worker,
-      COALESCE(bool_or(ss.last_msg_receipt_time IS NOT NULL), false) AS has_recent_receipt,
-      MAX(EXTRACT(EPOCH FROM (now() - ss.last_msg_receipt_time)))
-        FILTER (WHERE ss.last_msg_receipt_time IS NOT NULL) AS apply_lag_seconds,
-      MAX(ss.last_msg_receipt_time) AS last_msg_receipt_time
-    FROM pg_subscription s
-    LEFT JOIN pg_stat_subscription ss ON ss.subname = s.subname
-    GROUP BY s.subname, s.subenabled
-    ORDER BY s.subname
-  `)
+  const rawRows = await getSubscriptionHealth.run(pgDb, {})
 
-  const rows: SubscriptionWorkerRow[] = (result.rows as any[]).map(row => ({
+  const rows: SubscriptionWorkerRow[] = rawRows.map(row => ({
     subname: String(row.subname),
     subenabled: Boolean(row.subenabled),
     has_apply_worker: Boolean(row.has_apply_worker),
@@ -331,11 +318,8 @@ async function querySubscriptionHealth(
 }
 
 async function countAppVersions(pgDb: ReturnType<typeof getPgExecutor>): Promise<number> {
-  const result = await pgDb.execute<ReyloRows['countAppVersions']>(sql`
-    SELECT COUNT(*)::bigint AS count
-    FROM public.app_versions
-  `)
-  const count = toNumber((result.rows as any[])[0]?.count)
+  const row = await countAppVersionsCanary.run(pgDb, {})
+  const count = toNumber(row.count)
   if (count === null)
     throw new Error('app_versions count missing')
   return count

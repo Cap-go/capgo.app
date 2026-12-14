@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { JsonRpcResponse } from './protocol.ts'
@@ -21,6 +20,7 @@ import { isModernRequest, modernErrorStatus, record, validateModernHttpRequest }
 import { getProtectedResourceMetadataUrl, MCP_PATH, app as oauthApp } from './oauth.ts'
 import { withPg } from './oauth_shared.ts'
 import { handleJsonRpcMessage, JSON_RPC_ERRORS, jsonRpcError } from './protocol.ts'
+import { getMcpOauthClientNameByApikey } from './queries.generated.ts'
 import { TERMINAL_REQUEST_MAX_BYTES } from '../public/build/terminal.ts'
 import { MCP_TOOLS_BY_NAME } from './tools.ts'
 
@@ -226,11 +226,8 @@ export function hostedMcpToolEvent(message: unknown, response: JsonRpcResponse |
 
 /** Client name from the OAuth request that minted the key; never the user-editable key name. */
 async function hostedMcpClient(c: Context<MiddlewareKeyVariables>, apikeyId: number): Promise<string> {
-  const { rows } = await withPg(c, pg => pg.query<ReyloRows['hostedMcpClient']>(
-    'SELECT client_name FROM public.mcp_oauth_requests WHERE apikey_id = $1 ORDER BY created_at DESC LIMIT 1',
-    [apikeyId],
-  ))
-  return rows[0]?.client_name ?? 'api_key'
+  const row = await withPg(c, pg => getMcpOauthClientNameByApikey.run(pg, { apikeyId }))
+  return row?.client_name ?? 'api_key'
 }
 
 interface McpExchange {

@@ -1,5 +1,6 @@
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import { getAppByIdPg, getAppOwnerPostgres, isRecoveryConflictError, logPgError, retryOnRecoveryConflict } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { serializePostgresError } from '../supabase/functions/_backend/plugin_runtime/utils/postgres_error.ts'
 
@@ -395,7 +396,7 @@ describe('plugin PostgreSQL error logging', () => {
 describe('plugin getAppByIdPg', () => {
   it('rethrows database errors instead of reporting a missing app', async () => {
     const failure = new Error('Connection terminated unexpectedly')
-    const pgSession = { execute: async () => { throw failure } } as any
+    const pgSession = mockPgClient(async () => { throw failure }) as any
     let thrown: unknown
     const app = new Hono()
     app.get('/', async (c) => {
@@ -414,15 +415,9 @@ describe('plugin getAppByIdPg', () => {
   })
 })
 
-// Any query builder chain that rejects when awaited.
+// A pg client that rejects every query with `failure`.
 function failingPgSession(failure: Error): any {
-  const chain: any = new Proxy(() => chain, {
-    get: (_target, property) => property === 'then'
-      ? (onFulfilled?: (value: unknown) => unknown, onRejected?: (error: unknown) => unknown) => Promise.reject(failure).then(onFulfilled, onRejected)
-      : () => chain,
-    apply: () => chain,
-  })
-  return chain
+  return mockPgClient(async () => { throw failure })
 }
 
 describe('plugin getAppOwnerPostgres', () => {

@@ -1,24 +1,24 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
+import type { PgQueryClient } from '../../utils/pg.ts'
 import { HTTPException } from 'hono/http-exception'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { getEnv, trimTrailingSlashes } from '../../utils/utils.ts'
+import {
+  callExpireSimulatorSessions,
+  getOrgNativeBuildConcurrencyLimit,
+  insertSimulatorSession,
+  lockAppOwnerForShare,
+  lockOrgForUpdate,
+  reserveNativeBuildSlot as reserveNativeBuildSlotQuery,
+} from '../queries.generated.ts'
 import { recordStoppedSimulatorDevices } from './simulator_host.ts'
 
 export const NATIVE_BUILD_TERMINAL_STATUSES = ['succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'] as const
 export const NATIVE_BUILD_CONCURRENCY_ERROR = 'native_build_concurrency_limit_exceeded'
 const NON_ACTIVE_NATIVE_BUILD_STATUSES = ['pending', ...NATIVE_BUILD_TERMINAL_STATUSES] as const
-
-interface PgClient {
-  query: <T extends Record<string, unknown> = Record<string, unknown>>(query: string, params?: unknown[]) => Promise<{
-    rowCount?: number | null
-    rows: T[]
-  }>
-  release: () => void
-}
 
 interface ReserveNativeBuildSlotInput {
   buildRequestId: string
@@ -151,23 +151,10 @@ function throwNativeBuildConcurrencyLimit(
   }, undefined, { alert: false })
 }
 
-async function readPlanConcurrencyLimit(client: PgClient, orgId: string): Promise<{ planName: string, limit: number }> {
-  const planLimitResult = await client.query<ReyloRows['readPlanConcurrencyLimit.planLimitResult']>(
-    `
-      SELECT
-        COALESCE(current_plan.name, solo_plan.name) AS plan_name,
-        COALESCE(current_plan.native_build_concurrency, solo_plan.native_build_concurrency) AS native_build_concurrency
-      FROM public.orgs o
-      LEFT JOIN public.stripe_info si ON o.customer_id = si.customer_id
-      LEFT JOIN public.plans current_plan ON si.product_id IN (current_plan.stripe_id, current_plan.stripe_id_us)
-      LEFT JOIN public.plans solo_plan ON solo_plan.name = 'Solo'
-      WHERE o.id = $1
-      LIMIT 1
-    `,
-    [orgId],
-  )
-  const planName = planLimitResult.rows[0]?.plan_name ?? ''
-  const limit = Number(planLimitResult.rows[0]?.native_build_concurrency)
+async function readPlanConcurrencyLimit(client: PgQueryClient, orgId: string): Promise<{ planName: string, limit: number }> {
+  const planLimitRow = await getOrgNativeBuildConcurrencyLimit.run(client, { orgId })
+  const planName = planLimitRow?.plan_name ?? ''
+  const limit = Number(planLimitRow?.native_build_concurrency)
 
   if (!planName || !Number.isInteger(limit) || limit <= 0) {
     throw simpleError('internal_error', 'Native build concurrency limit is not configured for plan')
@@ -195,12 +182,12 @@ export async function expireSimulatorSessions(c: Context, orgId: string): Promis
   // A device the host stopped for lack of input is settled now, up to its stop time.
   await recordStoppedSimulatorDevices(c, orgId)
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
-  let client: PgClient | null = null
+  let client: PgQueryClient | null = null
   try {
     pgPool = await getPgClient(c)
-    client = await checkoutPgClient(pgPool) as PgClient
+    client = await checkoutPgClient(pgPool)
     await beginWriteTransaction(client)
-    await client.query('SELECT public.expire_simulator_sessions($1::uuid)', [orgId])
+    await callExpireSimulatorSessions.run(client, { orgId })
     await client.query('COMMIT')
   }
   catch (error) {
@@ -224,7 +211,7 @@ export async function expireSimulatorSessions(c: Context, orgId: string): Promis
   }
 }
 
-async function countActiveNativeBuilds(client: PgClient, orgId: string, excludeBuildRequestId?: string): Promise<number> {
+async function countActiveNativeBuilds(client: PgQueryClient, orgId: string, excludeBuildRequestId?: string): Promise<number> {
   // Bounded by idx_build_requests_org and simulator_sessions_owner_active_idx.
   const activeBuildsResult = await client.query<{ active_count: string }>(
     occupiedBuilderSlotsSql(excludeBuildRequestId),
@@ -245,12 +232,12 @@ export async function assertNativeBuildConcurrencyAvailable(
   input: { orgId: string, appId: string, userId?: string | null },
 ): Promise<NativeBuildConcurrencyState> {
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
-  let client: PgClient | null = null
+  let client: PgQueryClient | null = null
 
   try {
     await expireSimulatorSessions(c, input.orgId)
     pgPool = await getPgClient(c, true)
-    client = await checkoutPgClient(pgPool) as PgClient
+    client = await checkoutPgClient(pgPool)
     const { planName, limit } = await readPlanConcurrencyLimit(client, input.orgId)
     const activeBuilds = await countActiveNativeBuilds(client, input.orgId)
     const upgradeUrl = getPlansUpgradeUrl(c)
@@ -283,19 +270,16 @@ export async function reserveNativeBuildSlot(
   let planName: string
   let limit: number
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
-  let client: PgClient | null = null
+  let client: PgQueryClient | null = null
 
   try {
     await expireSimulatorSessions(c, input.orgId)
     pgPool = await getPgClient(c)
-    client = await checkoutPgClient(pgPool) as PgClient
+    client = await checkoutPgClient(pgPool)
     await beginWriteTransaction(client)
 
-    const orgLock = await client.query<ReyloRows['reserveNativeBuildSlot.orgLock']>(
-      'SELECT id FROM public.orgs WHERE id = $1 FOR UPDATE',
-      [input.orgId],
-    )
-    if ((orgLock.rowCount ?? 0) !== 1) {
+    const orgLock = await lockOrgForUpdate.run(client, { orgId: input.orgId })
+    if (!orgLock) {
       throw simpleError('not_found', 'Organization not found')
     }
 
@@ -319,32 +303,21 @@ export async function reserveNativeBuildSlot(
       })
     }
 
-    const reservation = await client.query<ReyloRows['reserveNativeBuildSlot.reservation']>(
-      `
-        UPDATE public.build_requests
-        SET
-          status = CASE
-            WHEN status = 'pending' THEN 'starting'
-            ELSE status
-          END,
-          updated_at = now()
-        WHERE id = $1::uuid
-          AND owner_org = $2
-          AND app_id = $3
-          AND builder_job_id = $4
-          AND NOT (status = ANY($5::varchar[]))
-        RETURNING status
-      `,
-      [input.buildRequestId, input.orgId, input.appId, input.jobId, NATIVE_BUILD_TERMINAL_STATUSES],
-    )
+    const reservation = await reserveNativeBuildSlotQuery.run(client, {
+      buildRequestId: input.buildRequestId,
+      orgId: input.orgId,
+      appId: input.appId,
+      jobId: input.jobId,
+      terminalStatuses: [...NATIVE_BUILD_TERMINAL_STATUSES],
+    })
 
-    if ((reservation.rowCount ?? 0) !== 1) {
+    if (!reservation) {
       throw simpleError('invalid_request', 'Build request is not startable')
     }
 
     await client.query('COMMIT')
 
-    const status = reservation.rows[0]?.status ?? 'starting'
+    const status = reservation.status ?? 'starting'
     cloudlog({
       requestId: c.get('requestId'),
       message: 'Reserved native build slot',
@@ -395,19 +368,16 @@ export async function reserveSimulatorSlot(
   input: { orgId: string, appId: string, userId: string, platform: 'ios' | 'android', name?: string },
 ): Promise<SimulatorSlotReservation> {
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
-  let client: PgClient | null = null
+  let client: PgQueryClient | null = null
 
   try {
     await expireSimulatorSessions(c, input.orgId)
     pgPool = await getPgClient(c)
-    client = await checkoutPgClient(pgPool) as PgClient
+    client = await checkoutPgClient(pgPool)
     await beginWriteTransaction(client)
 
-    const orgLock = await client.query<ReyloRows['reserveSimulatorSlot.orgLock']>(
-      'SELECT id FROM public.orgs WHERE id = $1 FOR UPDATE',
-      [input.orgId],
-    )
-    if ((orgLock.rowCount ?? 0) !== 1)
+    const orgLock = await lockOrgForUpdate.run(client, { orgId: input.orgId })
+    if (!orgLock)
       throw simpleError('not_found', 'Organization not found')
 
     const { planName, limit } = await readPlanConcurrencyLimit(client, input.orgId)
@@ -421,26 +391,20 @@ export async function reserveSimulatorSlot(
       })
     }
 
-    const appOwner = await client.query<ReyloRows['reserveSimulatorSlot.appOwner']>(
-      'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR SHARE',
-      [input.appId],
-    )
-    if ((appOwner.rowCount ?? 0) !== 1)
+    const appOwner = await lockAppOwnerForShare.run(client, { appId: input.appId })
+    if (!appOwner)
       throw simpleError('not_found', 'App not found')
-    if (appOwner.rows[0]?.owner_org !== input.orgId)
+    if (appOwner.owner_org !== input.orgId)
       throw quickError(409, 'app_transferred', 'This app moved to another organization.', { app_id: input.appId })
 
-    const inserted = await client.query<ReyloRows['reserveSimulatorSlot.inserted']>(
-      `
-        INSERT INTO public.simulator_sessions (
-          owner_org, app_id, platform, name, status, requested_by, max_duration_minutes
-        )
-        VALUES ($1, $2, $3, $4, 'starting', $5, 40)
-        RETURNING id
-      `,
-      [input.orgId, input.appId, input.platform, input.name ?? null, input.userId],
-    )
-    const id = inserted.rows[0]?.id
+    const inserted = await insertSimulatorSession.run(client, {
+      orgId: input.orgId,
+      appId: input.appId,
+      platform: input.platform,
+      name: input.name ?? null,
+      userId: input.userId,
+    })
+    const id = inserted.id
     if (!id)
       throw simpleError('internal_error', 'Unable to reserve simulator slot')
 

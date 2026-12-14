@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -6,10 +5,11 @@ import type { DeviceLink } from './delete.ts'
 import { syncLegacyChannelSelfOverrideForDevice } from '../../utils/channelSelfStore.ts'
 import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { isTransientDatabaseError, readPgErrorCode } from '../../utils/pg_errors.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { updateOrCreateChannelDevice } from '../../utils/supabase.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { listChannelForDeviceOverride } from '../app_queries.generated.ts'
 
 export async function post(c: Context<MiddlewareKeyVariables, any, object>, body: DeviceLink, apikey: Database['public']['Tables']['apikeys']['Row']) {
   if (!body.device_id || !body.app_id) {
@@ -42,12 +42,11 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     let dataChannel: { id: number, public: boolean, owner_org: string } | null = null
     let dbError: unknown = null
     try {
-      const rows = await withRlsContext(c, principal, client => queryJson<ReyloRows['json.post']>(
-        client,
-        'SELECT id, public, owner_org FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-        [body.app_id, body.channel],
-      ))
-      dataChannel = rows.length === 1 ? rows[0] : null
+      const row = await withRlsContext(c, principal, client =>
+        listChannelForDeviceOverride.run(client, { appId: body.app_id, name: body.channel! }))
+      dataChannel = row
+        ? { id: Number(row.id), public: row.public, owner_org: row.owner_org }
+        : null
     }
     catch (error) {
       dbError = error

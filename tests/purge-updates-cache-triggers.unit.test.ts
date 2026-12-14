@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   purgeUpdatesCache: vi.fn(async () => ({ nudged: true, purgedApps: ['com.mock.app'], purged: true, enqueued: true })),
   purgeOnPremCache: vi.fn(async () => undefined),
-  pgQuery: vi.fn<(...args: unknown[]) => Promise<{ rows: unknown[], rowCount?: number }>>(async () => ({ rows: [], rowCount: 0 })),
-  getPgClient: vi.fn(async () => ({ query: vi.fn() })),
+  pgQuery: vi.fn<(...args: unknown[]) => Promise<{ rows: Record<string, unknown>[], rowCount?: number }>>(async () => ({ rows: [], rowCount: 0 })),
+  getPgClient: vi.fn<() => Promise<unknown>>(async () => ({ query: vi.fn() })),
   closeClient: vi.fn(),
   getPgExecutor: vi.fn(() => ({})),
   shouldSkipVersionNotifications: vi.fn(async () => true),
@@ -81,7 +82,7 @@ describe('purgeUpdatesCache on change paths', () => {
     vi.clearAllMocks()
     vi.stubEnv('API_SECRET', 'purge-trigger-secret')
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
-    mocks.getPgClient.mockResolvedValue({ query: mocks.pgQuery })
+    mocks.getPgClient.mockResolvedValue(mockPgClient((sql, params) => mocks.pgQuery(sql, params ? [...params] : [])))
     mocks.pgQuery.mockResolvedValue({ rows: [], rowCount: 0 })
   })
 
@@ -157,8 +158,10 @@ describe('purgeUpdatesCache on change paths', () => {
   it('on_version_update deleteIt calls purgeUpdatesCache for the bundle app', async () => {
     mocks.pgQuery.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0] ?? '')
-      if (sql.includes('SELECT size FROM public.app_versions_meta'))
+      if (sql.includes('SELECT size') && sql.includes('FROM public.app_versions_meta'))
         return { rows: [{ size: 0 }] }
+      if (sql.includes('notify_updates_edge_cache_purge'))
+        return { rows: [{ ok: null }] }
       if (sql.startsWith('UPDATE public.channels'))
         return { rowCount: 0, rows: [] }
       return { rows: [], rowCount: 0 }

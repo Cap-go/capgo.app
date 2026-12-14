@@ -5,7 +5,7 @@ import type { Node } from 'typescript'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { channelSql, defaultFilter, ownerSql, platformFilter } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts'
 import { compileSql, sql as pgSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import ts from 'typescript'
@@ -14,17 +14,48 @@ import { webhookCreatedSelect, webhookPublicSelect } from '../supabase/functions
 import { deltaFileS3PathSql, deltaSessionJoinSql, versionManifestRowsSql } from '../supabase/functions/_backend/utils/version_manifest_sql.ts'
 import { getLocalDbConfig, localDbUrl } from './local-db'
 
-const generated = 'supabase/functions/_backend/reylo.generated.ts'
-const pluginGenerated = 'supabase/functions/_backend/plugin_runtime/reylo.generated.ts'
+export interface QueryModule {
+  readonly dir: string
+  readonly out: string
+}
+
+/**
+ * Native Reylo `.sql` query directories and their `reylo generate typescript` outputs.
+ * Split per worker / domain so Cloudflare Workers only bundle the queries they import.
+ */
+export const QUERY_MODULES: readonly QueryModule[] = [
+  { dir: 'cloudflare_workers/api/queries', out: 'cloudflare_workers/api/queries.generated.ts' },
+  { dir: 'cloudflare_workers/terminal/queries', out: 'cloudflare_workers/terminal/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/files/queries', out: 'supabase/functions/_backend/files/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/mcp/queries', out: 'supabase/functions/_backend/mcp/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/plugin_runtime/queries', out: 'supabase/functions/_backend/plugin_runtime/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/plugin_runtime/notification_queries', out: 'supabase/functions/_backend/plugin_runtime/notification_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/triggers/queries', out: 'supabase/functions/_backend/triggers/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/private/auth_queries', out: 'supabase/functions/_backend/private/auth_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/private/queries', out: 'supabase/functions/_backend/private/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/public/app_queries', out: 'supabase/functions/_backend/public/app_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/public/queries', out: 'supabase/functions/_backend/public/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/utils/billing_queries', out: 'supabase/functions/_backend/utils/billing_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/utils/queries', out: 'supabase/functions/_backend/utils/queries.generated.ts' },
+] as const
+
+const GENERATED_FILES = new Set(QUERY_MODULES.map(module => module.out))
+
+// Minimal inline static SQL exceptions that stay in TypeScript (exported SQL constants
+// shared with tests/builders, and the session-level advisory lock heartbeat).
+const ALLOWED_INLINE_STATIC_FILES = new Set([
+  'supabase/functions/_backend/public/replication.ts',
+  'supabase/functions/_backend/triggers/cron_stat_app.ts',
+  'supabase/functions/_backend/utils/deploy_report.ts',
+  'supabase/functions/_backend/utils/stripe_trial_plan.ts',
+])
+
 const statement = /^\s*(?:--[^\n]*\n\s*)*(?:select\s+|insert\s+into\s+|update\s+[\w".]+\s+(?:(?:as\s+)?\w+\s+)?set\b|delete\s+from\s+|with\s+(?:recursive\s+)?\w+(?:\s*\([\w,\s"]+\))?\s+as\b)/i
 
 interface Query {
   location: string
   sql: string
-  key?: string
-  json?: boolean
 }
-
 
 // Let TypeScript resolve lexical bindings, including switch, loop and catch
 // scopes. Only bind the current source, without loading dependencies or libs.
@@ -150,8 +181,6 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
       }
     }
     const local = tagged && localValue(expression)
-    if (tagged && expression.getText() === 'rangeList' && node.getSourceFile().fileName.endsWith('/legacy_channel_self.ts'))
-      values = ['($1::int, $2::int)']
     if (tagged && expression.getText().startsWith('versionManifestRowsWithSizeSql('))
       values = [compileSql(versionManifestRowsWithSizeSql(1)).sql]
     if (tagged && expression.getText() === 'planExpression' && local && ts.isCallExpression(local) && local.expression.getText() === 'buildPlanValidationExpression') {
@@ -162,10 +191,6 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
       values = ['ios', 'android', 'electron'].map(platform => compileSql(platformFilter(platform)).sql)
     if (tagged && expression.getText() === 'defaultFilter(platform, channelName)')
       values = [null, 'test'].map(name => compileSql(defaultFilter('ios', name)).sql)
-    if (tagged && expression.getText() === 'channelFilter' && node.getSourceFile().fileName.endsWith('/pg.ts'))
-      values = ['id = $1', 'name = $1']
-    if (tagged && expression.getText() === 'query' && node.getSourceFile().fileName.endsWith('/plans.ts'))
-      return []
     if (!values.length || parts.length * values.length > 128)
       return []
     parts = parts.flatMap(part => values.map(value => part + value + tail.text))
@@ -174,7 +199,7 @@ function variants(node: Node, tagged: boolean, constants: Map<string, string>): 
 }
 
 // Reylo requires a unique slot for each occurrence. Renumber only the analysis
-// copy. The original query and its parameter array always go to the driver.
+// copy for dynamic templates. Static queries live in .sql files using named params.
 export function uniqueSlots(sql: string) {
   let index = 0
   return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|\$\d+/g,
@@ -214,12 +239,6 @@ export function extractQueries(file: string, text: string, templates?: DynamicTe
       if ((statement.test(head) || startsWithSql || dynamicUpdate) && (!tag || tag.tag.getText() === 'sql')
         && !(ts.isCallExpression(call) && call.expression.getText().match(/(?:\.describe|simpleError|quickError)$/))) {
         const location = file + ':' + (source.getLineAndCharacterOfPosition(node.getStart()).line + 1)
-        const resultType = ts.isCallExpression(call) ? call.typeArguments?.[0] : undefined
-        const indexed = resultType && ts.isIntersectionTypeNode(resultType) ? resultType.types[0] : resultType
-        const key = indexed && ts.isIndexedAccessTypeNode(indexed) && indexed.objectType.getText() === 'ReyloRows'
-          && ts.isLiteralTypeNode(indexed.indexType) && ts.isStringLiteral(indexed.indexType.literal)
-          ? indexed.indexType.literal.text
-          : undefined
         if (ts.isVariableDeclaration(call) && ((file.endsWith('/replication.ts') && call.name.getText() === 'slotsCte')
           || (file.endsWith('/manifest_size.ts') && call.name.getText().startsWith('MANIFEST_SIZE_'))))
           return
@@ -230,57 +249,18 @@ export function extractQueries(file: string, text: string, templates?: DynamicTe
           return
         const sql = variants(node, !!tag, constants)
         if (!sql.length) {
-          if (key)
-            throw new Error('Cannot infer a runtime SQL fragment at ' + location)
           dynamic.push(location)
           if (ts.isTemplateExpression(node))
             templates?.push({ node, location })
         }
         for (const query of sql)
-          queries.push({ location, key, sql: uniqueSlots(query), json: ts.isCallExpression(call) && /^queryJson(One)?$/.test(call.expression.getText()) })
+          queries.push({ location, sql: uniqueSlots(query) })
       }
     }
     ts.forEachChild(node, visit)
   }
   visit(source)
   return { queries, dynamic }
-}
-
-interface Column {
-  name: string
-  nullable?: boolean
-  type: { kind: string, type?: Column['type'], label?: string, values?: { value: unknown }[], element?: Column }
-}
-
-// Reylo describes the PostgreSQL types. Keep the standalone driver's actual decoders,
-// including strings for int8/numeric and Date for timestamps.
-export function pgType({ type, nullable }: Column, json = false): string {
-  let result: string
-  switch (type.kind) {
-    case 'enum': {
-      // Even boolean and integer literals arrive as strings in the descriptor.
-      const base = type.type && pgType({ name: '', type: type.type }, json)
-      result = type.values!.map(({ value }) => {
-        if (base === 'boolean')
-          return String(value === 'true' || value === true)
-        if (base === 'number')
-          return Number.isFinite(Number(value)) ? String(Number(value)) : 'number'
-        return JSON.stringify(value)
-      }).join(' | ')
-      break
-    }
-    case 'text':
-    case 'uuid': result = 'string'; break
-    case 'float': result = 'number'; break
-    case 'decimal': result = json ? 'number' : 'string'; break
-    case 'integer': result = type.label === 'int8' && !json ? 'string' : 'number'; break
-    case 'boolean': result = 'boolean'; break
-    case 'instant':
-    case 'datetime': result = json ? 'string' : 'Date'; break
-    case 'array': result = 'Array<' + pgType(type.element!, json) + '>'; break
-    default: result = 'unknown'
-  }
-  return nullable && result !== 'unknown' ? result + ' | null' : result
 }
 
 // Exercise the actual composed queries, including both manifest implementations.
@@ -311,6 +291,32 @@ export function checkConsoleRpcs(names: Iterable<string>, functions: readonly { 
   const missing = [...names].filter(name => !available.has(name))
   if (missing.length)
     throw new Error('Missing console RPCs in the migrated catalog: ' + missing.join(', '))
+}
+
+export function checkSqlModuleCoverage(sqlFiles: readonly string[], modules: readonly QueryModule[] = QUERY_MODULES) {
+  const uncovered = sqlFiles.filter(file => !modules.some(module => file.startsWith(module.dir + '/')))
+  if (uncovered.length) {
+    throw new Error(
+      'SQL files outside registered QUERY_MODULES in scripts/reylo.ts:\n'
+      + uncovered.join('\n'),
+    )
+  }
+}
+
+export function checkGeneratedModule(path: string, committed: string, generated: string) {
+  if (committed === generated)
+    return
+  const before = committed.split('\n')
+  const after = generated.split('\n')
+  let index = 0
+  while (before[index] === after[index])
+    index++
+  throw new Error([
+    path + ':' + (index + 1) + ' native Reylo generated module is out of date',
+    'Committed: ' + (before[index] ?? '<end of file>'),
+    'Generated: ' + (after[index] ?? '<end of file>'),
+    'Run bun run db:generate-queries and commit the result.',
+  ].join('\n'))
 }
 
 // Feed the real console compiler the migrated catalog. Analyze the generated
@@ -367,67 +373,6 @@ async function consoleQueries(database: string) {
   }
 }
 
-type Fields = Record<string, string>
-
-// Sort before naming aliases so the order of Reylo's responses cannot affect the file.
-export function renderRows(rows: Map<string, Fields>) {
-  const keys = [...rows.keys()].sort()
-  const counts = new Map<string, number>()
-  for (const fields of rows.values()) {
-    for (const type of Object.values(fields))
-      counts.set(type, (counts.get(type) ?? 0) + 1)
-  }
-
-  const aliases = new Map<string, string>()
-  const names = new Set<string>()
-  function sharedType(key: string, field: string, type: string) {
-    if ((counts.get(type) ?? 0) < 2 || !type.startsWith('"') || !type.includes(' | '))
-      return type
-    const existing = aliases.get(type)
-    if (existing)
-      return existing
-    const words = (key + '_' + field).split(/[^a-z0-9]+/i).filter(Boolean)
-    const base = 'Reylo' + words.map(word => word[0].toUpperCase() + word.slice(1)).join('')
-    let alias = base
-    for (let suffix = 2; names.has(alias); suffix++)
-      alias = base + suffix
-    names.add(alias)
-    aliases.set(type, alias)
-    return alias
-  }
-
-  const definitions = keys.map((key) => {
-    const fields = Object.entries(rows.get(key)!).map(([name, type]) => {
-      return '    ' + JSON.stringify(name) + ': ' + sharedType(key, name, type)
-    })
-    return "  '" + key + "': {\n" + fields.join('\n') + '\n  }'
-  })
-  return [
-    '// Generated by bun run db:generate-queries. Do not edit.',
-    ...Array.from(aliases, ([type, alias]) => 'type ' + alias + ' = ' + type),
-    'export interface ReyloRows {',
-    ...definitions,
-    '}', '',
-  ].join('\n')
-}
-
-export function checkGeneratedTypes(committed: string, generatedTypes: string) {
-  if (committed === generatedTypes)
-    return
-  const before = committed.split('\n')
-  const after = generatedTypes.split('\n')
-  let index = 0
-  while (before[index] === after[index])
-    index++
-  const key = after.slice(0, index + 1).reverse().find(line => line.startsWith("  '"))
-  throw new Error([
-    generated + ':' + (index + 1) + ' Reylo types changed' + (key ? ' in ' + key.trim() : ''),
-    'Committed: ' + (before[index] ?? '<end of file>'),
-    'Generated: ' + (after[index] ?? '<end of file>'),
-    'Run bun run db:generate-queries and commit the result.',
-  ].join('\n'))
-}
-
 function pluginQueries(): Query[] {
   const app = 'com.example.test'
   const lookups: Parameters<typeof channelSql>[1][] = [
@@ -447,24 +392,100 @@ function pluginQueries(): Query[] {
   return statements.map((statement, index) => ({ location: 'pluginStateSelects:' + index, sql: compileSql(statement).sql }))
 }
 
+function runReyloGenerate(dir: string, out: string, database: string) {
+  const result = spawnSync('./node_modules/.bin/reylo', ['generate', 'typescript', dir, '--out', out], {
+    env: { ...process.env, DATABASE_URL: database },
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  if (result.error)
+    throw result.error
+  if (result.status !== 0)
+    throw new Error(`reylo generate typescript ${dir} failed:\n${result.stderr || result.stdout}`)
+}
+
 async function main() {
+  const writeMode = process.argv.includes('--write')
+  const lintMode = process.argv.includes('--lint')
+  const database = localDbUrl(getLocalDbConfig())
+
+  const trackedSqlFiles = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions/_backend', 'cloudflare_workers'], { encoding: 'utf8' })
+    .split('\0').filter(file =>
+      file.endsWith('.sql')
+      && !file.startsWith('cloudflare_workers/migrations_moved/')
+      && !file.startsWith('cloudflare_workers/translation/')
+      && existsSync(file),
+    ).sort()
+  checkSqlModuleCoverage(trackedSqlFiles)
+
+  // 1. Native Reylo codegen / drift check for every `.sql` query module.
+  // Place each check output next to its target file so Reylo's header relative path
+  // and `.reylo.yaml` / `package.json` driver resolution match `--write` byte-for-byte.
+  const tempFiles: string[] = []
+  try {
+    for (const module of QUERY_MODULES) {
+      if (writeMode) {
+        runReyloGenerate(module.dir, module.out, database)
+      }
+      else {
+        const expectedOut = join(dirname(module.out), `.reylo-check.${process.pid}.${basename(module.out)}`)
+        tempFiles.push(expectedOut)
+        runReyloGenerate(module.dir, expectedOut, database)
+        if (!existsSync(module.out))
+          throw new Error(`Missing generated Reylo module ${module.out}. Run bun run db:generate-queries.`)
+        checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), readFileSync(expectedOut, 'utf8'))
+        rmSync(expectedOut, { force: true })
+      }
+    }
+    if (lintMode) {
+      for (const module of QUERY_MODULES) {
+        const res = spawnSync('./node_modules/.bin/reylo', ['lint', module.dir], {
+          env: { ...process.env, DATABASE_URL: database },
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024 * 1024,
+        })
+        console.log(`=== reylo lint ${module.dir} ===`)
+        if (res.stdout)
+          process.stdout.write(res.stdout)
+        if (res.stderr)
+          process.stderr.write(res.stderr)
+      }
+    }
+  }
+  finally {
+    for (const file of tempFiles)
+      rmSync(file, { force: true })
+  }
+
+  // 2. Ensure no untracked inline static PostgreSQL queries creep back in, and validate dynamic builders.
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
-    .split('\0').filter(file => file.endsWith('.ts') && file !== generated && file !== pluginGenerated && existsSync(file)).sort()
+    .split('\0').filter(file => file.endsWith('.ts') && !GENERATED_FILES.has(file) && existsSync(file)).sort()
   const queries: Query[] = []
   const templates: DynamicTemplate[] = []
+  const unexpectedInline: string[] = []
   for (const file of files) {
     // These modules use Analytics Engine, D1 or SQLite, not PostgreSQL.
     if (file.startsWith('cloudflare_workers/translation/') || file.endsWith('/utils/cloudflare.ts') || file.endsWith('/utils/nativeNotifications.ts'))
       continue
     const before = templates.length
     const extracted = extractQueries(file, readFileSync(file, 'utf8'), templates)
+    if (extracted.queries.length && !ALLOWED_INLINE_STATIC_FILES.has(file)) {
+      for (const q of extracted.queries)
+        unexpectedInline.push(q.location)
+    }
     queries.push(...extracted.queries)
     if (extracted.dynamic.length !== templates.length - before)
       throw new Error('Unclassified SQL in ' + file)
   }
+  if (unexpectedInline.length) {
+    throw new Error(
+      'Inline static PostgreSQL queries must live in .sql files (generated with bun run db:generate-queries):\n'
+      + unexpectedInline.join('\n'),
+    )
+  }
+
   const { traceBuilders } = await import('./reylo-trace')
   const observed = traceBuilders(templates)
-  const database = localDbUrl(getLocalDbConfig())
   const { DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL } = await import('../supabase/functions/_backend/utils/deploy_report.ts')
   const { occupiedBuilderSlotsSql } = await import('../supabase/functions/_backend/public/build/concurrency.ts')
   const { buildChannelInsertOrExistingSql } = await import('../supabase/functions/_backend/utils/channel_insert.ts')
@@ -492,10 +513,11 @@ async function main() {
   const coverage = coverTemplates(templates, builders, await analyticsStatements(), await coverageCases(consoleSql.queueNames), observed)
   for (const { location, sql } of coverage.cases)
     queries.push({ location, sql: uniqueSlots(sql) })
-  const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-'))
+
+  const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-dyn-'))
   try {
     queries.forEach(({ sql }, index) => writeFileSync(join(dir, index + '.sql'), sql))
-    const result = spawnSync('reylo', ['analyze', dir], {
+    const result = spawnSync('./node_modules/.bin/reylo', ['analyze', dir], {
       env: { ...process.env, DATABASE_URL: database },
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
@@ -503,40 +525,25 @@ async function main() {
     if (result.error)
       throw result.error
     if (!result.stdout.trim())
-      throw new Error(result.stderr || 'Reylo produced no descriptors')
-    const rows = new Map<string, Fields>()
+      throw new Error(result.stderr || 'Reylo produced no descriptors for dynamic queries')
     const seen = new Set<number>()
     for (const line of result.stdout.trim().split('\n').filter(Boolean)) {
       const descriptor = JSON.parse(line)
       const index = Number(basename(descriptor.file, '.sql'))
-      const { key, location } = queries[index]
+      const { location } = queries[index]
       seen.add(index)
       for (const diagnostic of descriptor.diagnostics ?? []) {
         if (diagnostic.severity !== 'warning')
           console.error(location, diagnostic.message)
       }
-      if (!key)
-        continue
-      if (!descriptor.result?.columns)
-        throw new Error('Missing result for ' + key + ' at ' + location)
-      const fields = Object.fromEntries(descriptor.result.columns.map((col: Column) => [col.name, pgType(col, queries[index].json)]))
-      if (rows.has(key) && JSON.stringify(rows.get(key)) !== JSON.stringify(fields))
-        throw new Error('Conflicting Reylo row ' + key + ' at ' + location)
-      rows.set(key, fields)
     }
     if (result.status !== 0 || seen.size !== queries.length)
-      throw new Error(result.stderr || 'Incomplete Reylo analysis')
+      throw new Error(result.stderr || 'Incomplete Reylo analysis of dynamic queries')
     if (process.argv.includes('--verbose'))
       console.log('Dynamic SQL templates:', coverage.report.join('\n'))
-    for (const target of [generated, pluginGenerated]) {
-      const scoped = new Map([...rows].filter(([key]) => key.startsWith('plugin.') === (target === pluginGenerated)))
-      const output = renderRows(scoped)
-      if (process.argv.includes('--write'))
-        writeFileSync(target, output)
-      else
-        checkGeneratedTypes(readFileSync(target, 'utf8'), output)
-    }
-    console.log('Reylo checked', seen.size, 'statements and generated', rows.size, 'row types.', coverage.postgres, 'PostgreSQL templates covered,', coverage.composed, 'via builders,', coverage.cloudflare, 'Analytics Engine templates. Zero uncovered.')
+    console.log(
+      `Reylo ${writeMode ? 'generated' : 'verified'} ${trackedSqlFiles.length} native .sql files across ${QUERY_MODULES.length} modules, plus ${seen.size} dynamic/builder statements (${coverage.postgres} PostgreSQL templates covered, ${coverage.composed} via builders, ${coverage.cloudflare} Analytics Engine templates). Zero uncovered.`,
+    )
   }
   finally {
     rmSync(dir, { recursive: true, force: true })

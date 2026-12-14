@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
@@ -10,10 +9,16 @@ import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_
 import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
-import { queryJson, queryJsonOne, setRequestApikeyHeader } from '../../utils/pg_rls.ts'
+import { setRequestApikeyHeader } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { updateOrCreateChannel } from '../../utils/supabase.ts'
 import { isInternalVersionName, isValidAppId } from '../../utils/utils.ts'
+import {
+  getAppOwnerOrg,
+  listActiveVersionByIdAndOrg,
+  listActiveVersionByNameAndOrg,
+  listExistingChannelForUpsert,
+} from '../app_queries.generated.ts'
 import { assertCanPromoteChannelInTransaction, setChannelInTransaction } from '../bundle/set_channel.ts'
 
 interface ChannelSet {
@@ -129,23 +134,16 @@ async function findActiveVersionId(
   ownerOrg: string,
   filter: { name: string } | { id: number },
 ) {
-  const rows = await queryJson<{ id: number }>(
-    pg,
-    `SELECT id
-     FROM public.app_versions
-     WHERE app_id = $1
-       AND ${'name' in filter ? 'name = $3' : 'id = $3'}
-       AND owner_org = $2::uuid
-       AND deleted = false
-     LIMIT 2`,
-    [appID, ownerOrg, 'name' in filter ? filter.name : filter.id],
+  const row = await ('name' in filter
+    ? listActiveVersionByNameAndOrg.run(pg, { appId: appID, name: filter.name, ownerOrg })
+    : listActiveVersionByIdAndOrg.run(pg, { appId: appID, versionId: filter.id, ownerOrg })
   ).catch((error: unknown) => {
     logPgError(c, 'name' in filter ? 'channel_post_find_version' : 'channel_post_find_version_by_id', error)
     throw error
   })
-  if (rows.length !== 1)
+  if (!row)
     throw simpleError('cannot_find_version', 'Cannot find version')
-  return rows[0].id
+  return Number(row.id)
 }
 
 async function findVersion(c: Context, pg: PgClient, appID: string, version: string, ownerOrg: string) {
@@ -266,19 +264,15 @@ async function findVersionInTransaction(dbClient: PgQueryClient, appId: string, 
   if (typeof version !== 'string') {
     throw simpleError('cannot_find_version', 'Cannot find version')
   }
-  const result = await dbClient.query<{ id: number }>(
-    `SELECT id
-     FROM public.app_versions
-     WHERE app_id = $1
-       AND name = $2
-       AND owner_org = $3::uuid
-       AND deleted = false`,
-    [appId, version, ownerOrg],
-  )
-  if ((result.rowCount ?? 0) !== 1) {
+  const row = await listActiveVersionByNameAndOrg.run(dbClient, {
+    appId,
+    name: version,
+    ownerOrg,
+  })
+  if (!row) {
     throw simpleError('cannot_find_version', 'Cannot find version')
   }
-  return result.rows[0].id
+  return Number(row.id)
 }
 
 /** Creates a channel and promotes `versionName` to it in one transaction, rolling back on any failure. */
@@ -425,11 +419,19 @@ async function upsertChannel(
   apikey: Database['public']['Tables']['apikeys']['Row'],
   knownChannel?: ExistingChannel,
 ): Promise<Response> {
-  const existingChannel = knownChannel ?? await queryJson<ReyloRows['json.upsertChannel.existingChannel']>(
-    pg,
-    'SELECT id, version, rollout_version, public, paused_at FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-    [body.app_id, body.channel],
-  ).then(rows => rows.length === 1 ? rows[0] : null).catch((error: unknown) => {
+  const existingChannel = knownChannel ?? await listExistingChannelForUpsert.run(pg, {
+    appId: body.app_id,
+    name: body.channel,
+  }).then(row => row
+    ? {
+        id: Number(row.id),
+        version: row.version !== null ? Number(row.version) : null,
+        rollout_version: row.rollout_version !== null ? Number(row.rollout_version) : null,
+        public: row.public,
+        paused_at: row.paused_at,
+      }
+    : null,
+  ).catch((error: unknown) => {
     logPgError(c, 'channel_post_existing_channel', error)
     throw error
   })
@@ -466,7 +468,7 @@ async function upsertChannel(
   if (isPublicizing && !(await checkPermission(c, 'app.update_settings', { appId: body.app_id }))) {
     throw simpleError('cannot_access_app', 'Making a channel public (the default channel) requires the app.update_settings permission on this app', { app_id: body.app_id, channel: body.channel, required_permission: 'app.update_settings' })
   }
-  const org = await queryJsonOne<ReyloRows['json.upsertChannel.org']>(pg, 'SELECT owner_org FROM public.apps WHERE app_id = $1', [body.app_id]).catch(() => null)
+  const org = await getAppOwnerOrg.run(pg, { appId: body.app_id }).catch(() => null)
   if (!org) {
     throw simpleError('invalid_app_id', 'You can\'t access this app', { app_id: body.app_id })
   }

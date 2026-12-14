@@ -1,9 +1,7 @@
-import type { ReyloRows } from '../../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { NativeNotificationEvent, NativeNotificationPermission, NativeNotificationPlatform, NativeNotificationProvider, NativeNotificationProviderConfig, NativeNotificationRegistryRow, NativeNotificationTarget } from '../../utils/nativeNotifications.ts'
 import type { Permission } from '../../utils/rbac.ts'
-import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { BRES, createHono, parseBody, quickError, simpleError, simpleRateLimit, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import {
@@ -28,10 +26,21 @@ import {
   verifyNotificationEventProof,
   verifyNotificationIdentityProof,
 } from '../../utils/nativeNotifications.ts'
-import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { isLimited, isValidAppId } from '../../utils/utils.ts'
 import { version } from '../../utils/version.ts'
+import {
+  getAppOwnerOrgForBuild,
+  getExistingNotificationProviderSecret,
+  getNotificationAppSettings,
+  insertNotificationCampaign,
+  listConfiguredNotificationProviders,
+  listNotificationCampaigns,
+  listNotificationProviderConfigs,
+  upsertNotificationAppSettings,
+  upsertNotificationProviderConfig,
+} from '../queries.generated.ts'
 
 export const app = createHono('', version)
 
@@ -262,15 +271,8 @@ async function getNotificationProviderConfigs(c: Context<MiddlewareKeyVariables>
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['getNotificationProviderConfigs']>(sql`
-      SELECT provider, status, config, secret_ref, secret_ciphertext
-      FROM public.notification_provider_configs
-      WHERE app_id = ${appId}
-        AND status = 'configured'
-      ORDER BY provider ASC
-    `)
-    return (result.rows as unknown as ProviderConfigRow[]).map(row => ({
+    const rows = await listConfiguredNotificationProviders.run(pgClient, { appId })
+    return (rows as unknown as ProviderConfigRow[]).map(row => ({
       provider: row.provider,
       status: row.status,
       config: row.config ?? {},
@@ -288,9 +290,8 @@ async function getAppOwnerOrg(c: Context<MiddlewareKeyVariables>, appId: string)
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['getAppOwnerOrg.2']>(sql`SELECT owner_org::text AS owner_org FROM public.apps WHERE app_id = ${appId} LIMIT 1`)
-    const ownerOrg = result.rows[0]?.owner_org
+    const row = await getAppOwnerOrgForBuild.run(pgClient, { appId })
+    const ownerOrg = row?.owner_org
     if (!ownerOrg)
       throw quickError(404, 'app_not_found', 'App not found', { app_id: appId })
     return String(ownerOrg)
@@ -369,15 +370,8 @@ async function getExistingProviderSecretCiphertext(c: Context<MiddlewareKeyVaria
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['getExistingProviderSecretCiphertext']>(sql`
-      SELECT secret_ciphertext
-      FROM public.notification_provider_configs
-      WHERE app_id = ${appId}
-        AND provider = ${provider}
-      LIMIT 1
-    `)
-    const ciphertext = (result.rows[0] as { secret_ciphertext?: string | null } | undefined)?.secret_ciphertext
+    const row = await getExistingNotificationProviderSecret.run(pgClient, { appId, provider })
+    const ciphertext = row?.secret_ciphertext
     return typeof ciphertext === 'string' && ciphertext ? ciphertext : null
   }
   finally {
@@ -547,14 +541,8 @@ async function getNotificationSettings(c: Context<MiddlewareKeyVariables>, appId
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['getNotificationSettings']>(sql`
-      SELECT app_id, push_update_enabled, push_update_install_mode, push_update_channel
-      FROM public.notification_app_settings
-      WHERE app_id = ${appId}
-      LIMIT 1
-    `)
-    return publicNotificationSettings(result.rows[0] as Record<string, unknown> | undefined, appId)
+    const row = await getNotificationAppSettings.run(pgClient, { appId })
+    return publicNotificationSettings((row ?? undefined) as Record<string, unknown> | undefined, appId)
   }
   finally {
     if (pgClient)
@@ -573,15 +561,15 @@ async function upsertNotificationSettings(c: Context<MiddlewareKeyVariables>, bo
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['upsertNotificationSettings']>(sql`
-      INSERT INTO public.notification_app_settings (owner_org, app_id, push_update_enabled, push_update_install_mode, push_update_channel, created_by)
-      VALUES (${ownerOrg}::uuid, ${appId}, ${pushUpdateEnabled}, ${pushUpdateInstallMode}, ${pushUpdateChannel}, ${auth?.userId ?? null}::uuid)
-      ON CONFLICT (app_id)
-      DO UPDATE SET updated_at = now(), push_update_enabled = EXCLUDED.push_update_enabled, push_update_install_mode = EXCLUDED.push_update_install_mode, push_update_channel = EXCLUDED.push_update_channel
-      RETURNING app_id, push_update_enabled, push_update_install_mode, push_update_channel
-    `)
-    return publicNotificationSettings(result.rows[0] as Record<string, unknown>, appId)
+    const row = await upsertNotificationAppSettings.run(pgClient, {
+      ownerOrg,
+      appId,
+      pushUpdateEnabled,
+      pushUpdateInstallMode,
+      pushUpdateChannel,
+      createdBy: auth?.userId ?? null,
+    })
+    return publicNotificationSettings(row as unknown as Record<string, unknown>, appId)
   }
   finally {
     if (pgClient)
@@ -604,13 +592,17 @@ async function createCampaignRecord(c: Context<MiddlewareKeyVariables>, body: Ca
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['createCampaignRecord']>(sql`
-      INSERT INTO public.notification_campaigns (owner_org, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, created_by)
-      VALUES (${ownerOrg}::uuid, ${appId}, ${name}, ${kind}, ${status}, ${JSON.stringify(audience)}::jsonb, ${JSON.stringify(payload)}::jsonb, ${scheduledAt}::timestamptz, CASE WHEN ${status} = 'queued' THEN now() ELSE NULL END, ${auth?.userId ?? null}::uuid)
-      RETURNING id, created_at, updated_at, owner_org::text, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, completed_at, counters
-    `)
-    return result.rows[0]
+    return await insertNotificationCampaign.run(pgClient, {
+      ownerOrg,
+      appId,
+      name,
+      kind,
+      status,
+      audience: audience as Record<string, never>,
+      payload: payload as Record<string, never>,
+      scheduledAt,
+      createdBy: auth?.userId ?? null,
+    })
   }
   finally {
     if (pgClient)
@@ -910,15 +902,8 @@ app.get('/campaigns', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['notifications_index']>(sql`
-      SELECT id, created_at, updated_at, owner_org::text, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, completed_at, counters
-      FROM public.notification_campaigns
-      WHERE app_id = ${appId}
-      ORDER BY created_at DESC
-      LIMIT 100
-    `)
-    return c.json({ data: result.rows })
+    const rows = await listNotificationCampaigns.run(pgClient, { appId })
+    return c.json({ data: rows })
   }
   finally {
     if (pgClient)
@@ -946,14 +931,8 @@ app.get('/providers', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['notifications_index.2']>(sql`
-      SELECT id, created_at, updated_at, owner_org::text, app_id, provider, status, config, secret_ref, secret_ciphertext
-      FROM public.notification_provider_configs
-      WHERE app_id = ${appId}
-      ORDER BY provider ASC
-    `)
-    return c.json({ data: result.rows.map(row => publicProviderConfig(row as Record<string, unknown>)) })
+    const rows = await listNotificationProviderConfigs.run(pgClient, { appId })
+    return c.json({ data: rows.map(row => publicProviderConfig(row as unknown as Record<string, unknown>)) })
   }
   finally {
     if (pgClient)
@@ -966,7 +945,9 @@ app.put('/providers', middlewareAuth(), async (c) => {
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
   const provider = resolveProviderConfigProvider(body)
-  const status = body.status && ['draft', 'configured', 'disabled', 'error'].includes(body.status) ? body.status : 'draft'
+  const status: 'draft' | 'configured' | 'disabled' | 'error' = body.status === 'configured' || body.status === 'disabled' || body.status === 'error'
+    ? body.status
+    : 'draft'
   const ownerOrg = await getAppOwnerOrg(c, appId)
   const config = assertOptionalRecord(body.config, 'config')
   const secretMaterial = typeof body.secretMaterial === 'string' ? body.secretMaterial.trim() : ''
@@ -984,20 +965,17 @@ app.put('/providers', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const pgDb = getPgExecutor(pgClient)
-    const result = await pgDb.execute<ReyloRows['notifications_index.3']>(sql`
-      INSERT INTO public.notification_provider_configs (owner_org, app_id, provider, status, config, secret_ref, secret_ciphertext, created_by)
-      VALUES (${ownerOrg}::uuid, ${appId}, ${provider}, ${status}, ${JSON.stringify(config)}::jsonb, ${secretRef}, ${secretCiphertext}, ${auth?.userId ?? null}::uuid)
-      ON CONFLICT (app_id, provider)
-      DO UPDATE SET
-        updated_at = now(),
-        status = EXCLUDED.status,
-        config = EXCLUDED.config,
-        secret_ref = EXCLUDED.secret_ref,
-        secret_ciphertext = COALESCE(EXCLUDED.secret_ciphertext, notification_provider_configs.secret_ciphertext)
-      RETURNING id, created_at, updated_at, owner_org::text, app_id, provider, status, config, secret_ref, secret_ciphertext
-    `)
-    return c.json(publicProviderConfig(result.rows[0] as Record<string, unknown>))
+    const row = await upsertNotificationProviderConfig.run(pgClient, {
+      ownerOrg,
+      appId,
+      provider,
+      status,
+      config: config as Record<string, never>,
+      secretRef,
+      secretCiphertext,
+      createdBy: auth?.userId ?? null,
+    })
+    return c.json(publicProviderConfig(row as unknown as Record<string, unknown>))
   }
   finally {
     if (pgClient)

@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
@@ -7,10 +6,10 @@ import { middlewareKey } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { s3 } from '../utils/s3.ts'
-import type { Database } from '../utils/supabase.types.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
+import { deleteFailedR2DirectVersion, findAppOwnerOrgByAppId, findFailedR2DirectVersion } from './queries.generated.ts'
 
 interface DataUpload {
   app_id: string
@@ -44,13 +43,11 @@ app.delete('/', middlewareKey(), async (c) => {
 
   let errorApp: unknown = null
   try {
-    const apps = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => queryJson<{ app_id: string, owner_org: string }>(
-      client,
-      'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2',
-      [body.app_id],
-    ))
-    if (apps.length !== 1)
-      errorApp = singleRowError(apps.length)
+    const appRow = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => findAppOwnerOrgByAppId.run(client, {
+      appId: body.app_id,
+    }))
+    if (!appRow)
+      errorApp = singleRowError(0)
   }
   catch (error) {
     errorApp = error
@@ -66,20 +63,17 @@ app.delete('/', middlewareKey(), async (c) => {
     return quickError(400, 'error_bundle_name_missing', 'Error bundle name missing', { body })
   }
 
-  let version: Database['public']['Tables']['app_versions']['Row'] | undefined
+  let version: { id: number, r2_path: string | null, owner_org: string } | undefined
   let errorVersion: unknown = null
   try {
-    const versions = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => queryJson<Database['public']['Tables']['app_versions']['Row']>(
-      client,
-      `SELECT * FROM public.app_versions
-      WHERE name = $1 AND app_id = $2 AND storage_provider = 'r2-direct' AND deleted = false
-      LIMIT 2`,
-      [body.name, body.app_id],
-    ))
-    if (versions.length === 1)
-      version = versions[0]
+    const found = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => findFailedR2DirectVersion.run(client, {
+      name: body.name,
+      appId: body.app_id,
+    }))
+    if (found)
+      version = { id: Number(found.id), r2_path: found.r2_path, owner_org: found.owner_org }
     else
-      errorVersion = singleRowError(versions.length)
+      errorVersion = singleRowError(0)
   }
   catch (error) {
     errorVersion = error
@@ -124,15 +118,12 @@ export async function deleteFailedVersionRow(
   let deletedCount = 0
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query<ReyloRows['deleteFailedVersionRow']>(
-      `DELETE FROM public.app_versions
-      WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false
-        AND r2_path IS NOT DISTINCT FROM $2::text
-        AND ($3::timestamptz IS NULL OR updated_at = $3::timestamptz)
-      RETURNING id`,
-      [version.id, version.r2_path || null, options.expectedUpdatedAt || null],
-    )
-    deletedCount = result.rowCount ?? 0
+    const deleted = await deleteFailedR2DirectVersion.run(pg, {
+      versionId: version.id,
+      r2Path: version.r2_path || null,
+      expectedUpdatedAt: options.expectedUpdatedAt || null,
+    })
+    deletedCount = deleted !== null ? 1 : 0
   }
   catch (errorDelete) {
     throw simpleError('error_deleting_version', 'Error deleting version', { errorDelete })

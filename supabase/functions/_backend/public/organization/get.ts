@@ -5,11 +5,12 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { z } from 'zod'
 import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
 import { apikeyHasOrgRightWithPolicy } from '../../utils/supabase.ts'
 import { fetchLimit } from '../../utils/utils.ts'
+import { getOrgById, listOrgsPage } from '../queries.generated.ts'
 
 const bodySchema = z.object({
   orgId: z.string().optional(),
@@ -92,18 +93,18 @@ async function fetchOrg(
   principal: RlsPrincipal,
   orgId: string,
 ) {
-  let data: unknown[]
+  let data: unknown
   try {
-    data = await withRlsContext(c, principal, client => queryJson(client, 'SELECT * FROM public.orgs WHERE id = $1', [orgId]))
+    data = await withRlsContext(c, principal, client => getOrgById.run(client, { orgId }))
   }
   catch (error) {
     throw simpleError('cannot_get_organization', 'Cannot get organization', { error })
   }
   // single(): no visible row was an error too.
-  if (data.length !== 1) {
+  if (!data) {
     throw simpleError('cannot_get_organization', 'Cannot get organization', { error: null })
   }
-  return parseOrg(data[0])
+  return parseOrg(data)
 }
 
 async function fetchOrgs(
@@ -114,7 +115,7 @@ async function fetchOrgs(
   const from = page * fetchLimit
   let data: unknown[]
   try {
-    data = await withRlsContext(c, principal, client => queryJson(client, 'SELECT * FROM public.orgs LIMIT $1 OFFSET $2', [fetchLimit, from]))
+    data = await withRlsContext(c, principal, client => listOrgsPage.run(client, { limit: fetchLimit, offset: from }))
   }
   catch (error) {
     throw simpleError('cannot_get_organizations', 'Cannot get organizations', { error })

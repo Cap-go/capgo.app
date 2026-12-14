@@ -37,8 +37,8 @@ describe('Reylo template coverage', () => {
     try {
       const file = join(dir, 'plans.ts')
       writeFileSync(file, [
-        'const sql = (parts, ...values) => ({ parts, values })',
-        'export const wrapped = (query: ReturnType<typeof sql>) => sql`WITH q AS (${query}) SELECT * FROM q`',
+        'const sql = Object.assign((parts, ...values) => ({ parts, values }), { raw: (v) => v })',
+        'export const wrapped = (query: any) => sql`WITH q AS (${sql.raw(query)}) SELECT * FROM q`',
         'export const first = columns => `SELECT ${columns} FROM apps`',
         'export const second = unknown => `SELECT ${unknown} FROM apps`',
       ].join('\n'))

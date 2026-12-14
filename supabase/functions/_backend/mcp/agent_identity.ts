@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { McpContext } from './oauth_shared.ts'
@@ -19,6 +18,16 @@ import {
 } from './agent_identity_utils.ts'
 import { getClientIpHash, getIssuer, insertWithIpLimit, oauthError, readParams, withPg } from './oauth_shared.ts'
 import { MCP_OAUTH_SCOPE, sha256Hex } from './oauth_utils.ts'
+import {
+  clearStaleAgentIdentityIpHashes,
+  deleteExpiredAgentIdentityApikeys,
+  deleteExpiredAgentIdentityRegistrations,
+  exchangeApprovedAgentIdentityRegistration,
+  getAgentIdentityRegistrationByClaimTokenHash,
+  insertAgentIdentityRegistration,
+  recordAgentIdentityPoll,
+  refreshAgentIdentityClaimAttempt,
+} from './queries.generated.ts'
 
 /**
  * auth.md agent registration (https://capgo.app/auth.md, protocol https://workos.com/auth-md v0.6).
@@ -131,23 +140,22 @@ app.post(AGENT_IDENTITY_PATH, async (c) => {
     // Key generation runs only after the per-IP limit passed, so rejected floods cost no crypto work.
     const [keys, attempt, claimTokenHash] = await Promise.all([createClaimKeyPair(claimToken), newClaimAttempt(), sha256Hex(claimToken)])
     // An approved registration the agent never collected left a live key behind: revoke it with the row.
-    await tx.query(
-      `DELETE FROM public.apikeys WHERE id IN (
-         SELECT apikey_id FROM public.agent_identity_registrations
-         WHERE status = 'approved' AND apikey_id IS NOT NULL AND expires_at < now() - interval '1 day')`,
-    )
-    await tx.query(`DELETE FROM public.agent_identity_registrations WHERE status <> 'exchanged' AND expires_at < now() - interval '1 day'`)
+    await deleteExpiredAgentIdentityApikeys.run(tx, {})
+    await deleteExpiredAgentIdentityRegistrations.run(tx, {})
     // IP hashes only feed the hourly registration limit: drop them once they are a day old.
-    await tx.query(`UPDATE public.agent_identity_registrations SET ip_hash = NULL WHERE ip_hash IS NOT NULL AND created_at < now() - interval '1 day'`)
-    const { rows } = await tx.query<ReyloRows['mcp_agent_identity.created']>(
-      `INSERT INTO public.agent_identity_registrations
-         (login_hint, claim_token_hash, public_key, encrypted_private_key, claim_attempt_token_hash, user_code_hash,
-          user_code_expires_at, ip_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7), $8, now() + make_interval(secs => $9))
-       RETURNING id, expires_at`,
-      [loginHint, claimTokenHash, keys.publicKey, keys.encryptedPrivateKey, attempt.claimAttemptTokenHash, attempt.userCodeHash, AGENT_USER_CODE_TTL_SECONDS, ipHash, AGENT_REGISTRATION_TTL_SECONDS],
-    )
-    return rows[0] ? { row: rows[0], attempt } : null
+    await clearStaleAgentIdentityIpHashes.run(tx, {})
+    const row = await insertAgentIdentityRegistration.run(tx, {
+      loginHint,
+      claimTokenHash,
+      publicKey: keys.publicKey,
+      encryptedPrivateKey: keys.encryptedPrivateKey,
+      claimAttemptTokenHash: attempt.claimAttemptTokenHash,
+      userCodeHash: attempt.userCodeHash,
+      userCodeTtlSeconds: AGENT_USER_CODE_TTL_SECONDS,
+      ipHash: ipHash ?? null,
+      registrationTtlSeconds: AGENT_REGISTRATION_TTL_SECONDS,
+    })
+    return { row, attempt }
   })
   if (!created)
     return agentError(c, 429, 'rate_limited', 'Too many registrations, try again later')
@@ -185,27 +193,20 @@ app.post(`${AGENT_IDENTITY_PATH}/claim`, async (c) => {
   const claimTokenHash = await sha256Hex(claimToken)
   const attempt = await newClaimAttempt()
   const result = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<ReyloRows['mcp_agent_identity']>(
-      `SELECT id, status, login_hint, COALESCE(expires_at <= now(), true) AS expired
-       FROM public.agent_identity_registrations WHERE claim_token_hash = $1`,
-      [claimTokenHash],
-    )
-    const registration = rows[0]
+    const registration = await getAgentIdentityRegistrationByClaimTokenHash.run(pg, { claimTokenHash })
     if (!registration || registration.login_hint !== email)
       return { error: 'invalid_claim_token' as const }
     if (registration.expired)
       return { error: 'claim_expired' as const }
     if (registration.status !== 'pending')
       return { error: 'claimed_or_in_flight' as const }
-    const updated = await pg.query<ReyloRows['mcp_agent_identity.updated']>(
-      `UPDATE public.agent_identity_registrations
-       SET claim_attempt_token_hash = $2, user_code_hash = $3, user_code_attempts = 0, code_verified_by = NULL,
-           user_code_expires_at = now() + make_interval(secs => $4)
-       WHERE id = $1 AND status = 'pending' AND expires_at > now()
-       RETURNING expires_at`,
-      [registration.id, attempt.claimAttemptTokenHash, attempt.userCodeHash, AGENT_USER_CODE_TTL_SECONDS],
-    )
-    return updated.rows[0] ? { id: registration.id, expiresAt: updated.rows[0].expires_at } : { error: 'claimed_or_in_flight' as const }
+    const updated = await refreshAgentIdentityClaimAttempt.run(pg, {
+      id: registration.id,
+      claimAttemptTokenHash: attempt.claimAttemptTokenHash,
+      userCodeHash: attempt.userCodeHash,
+      userCodeTtlSeconds: AGENT_USER_CODE_TTL_SECONDS,
+    })
+    return updated ? { id: registration.id, expiresAt: updated.expires_at } : { error: 'claimed_or_in_flight' as const }
   })
 
   if ('error' in result) {
@@ -231,14 +232,6 @@ app.post(`${AGENT_IDENTITY_PATH}/claim`, async (c) => {
 // ---------------------------------------------------------------------------
 // Step 4c: claim grant at the token endpoint (RFC 8628 §3.5 error vocabulary).
 // ---------------------------------------------------------------------------
-interface ClaimGrantRow {
-  id: string
-  status: string
-  expired: boolean
-  code_expired: boolean
-  polled_too_fast: boolean
-}
-
 export async function handleAgentClaimGrant(c: McpContext, params: Record<string, string>) {
   const claimToken = params.claim_token ?? ''
   if (!claimToken)
@@ -247,40 +240,16 @@ export async function handleAgentClaimGrant(c: McpContext, params: Record<string
 
   const outcome = await withPg(c, async (pg) => {
     // Atomically take the approved key out: FOR UPDATE makes a concurrent poll re-check the status and miss.
-    const exchanged = await pg.query<ReyloRows['handleAgentClaimGrant.exchanged']>(
-      `WITH target AS (
-         SELECT id, encrypted_token, encrypted_private_key, apikey_id
-         FROM public.agent_identity_registrations
-         WHERE claim_token_hash = $1 AND status = 'approved' AND expires_at > now()
-         FOR UPDATE
-       )
-       UPDATE public.agent_identity_registrations r
-       -- The email is only needed until the claim completes; the apikey_id link stays for revocation.
-       SET status = 'exchanged', exchanged_at = now(), encrypted_token = NULL, encrypted_private_key = '', login_hint = ''
-       FROM target
-       WHERE r.id = target.id
-       RETURNING r.id, target.encrypted_token, target.encrypted_private_key,
-         (SELECT a.expires_at FROM public.apikeys a WHERE a.id = target.apikey_id) AS apikey_expires_at`,
-      [claimTokenHash],
-    )
-    if (exchanged.rows[0])
-      return { kind: 'approved' as const, row: exchanged.rows[0] }
+    const exchanged = await exchangeApprovedAgentIdentityRegistration.run(pg, { claimTokenHash })
+    if (exchanged)
+      return { kind: 'approved' as const, row: exchanged }
 
     // Record the poll, comparing against the previous poll time for slow_down.
-    const { rows } = await pg.query<ClaimGrantRow>(
-      `WITH previous AS (
-         SELECT id, last_polled_at FROM public.agent_identity_registrations WHERE claim_token_hash = $1 FOR UPDATE
-       )
-       UPDATE public.agent_identity_registrations r
-       SET last_polled_at = now()
-       FROM previous
-       WHERE r.id = previous.id
-       RETURNING r.id, r.status, r.expires_at <= now() AS expired,
-         (r.user_code_expires_at IS NULL OR r.user_code_expires_at <= now()) AS code_expired,
-         (previous.last_polled_at IS NOT NULL AND previous.last_polled_at > now() - make_interval(secs => $2)) AS polled_too_fast`,
-      [claimTokenHash, AGENT_POLL_INTERVAL_SECONDS - 1],
-    )
-    return { kind: 'state' as const, row: rows[0] ?? null }
+    const row = await recordAgentIdentityPoll.run(pg, {
+      claimTokenHash,
+      pollIntervalSeconds: AGENT_POLL_INTERVAL_SECONDS - 1,
+    })
+    return { kind: 'state' as const, row }
   })
 
   if (outcome.kind === 'approved') {

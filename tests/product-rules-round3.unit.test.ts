@@ -1,23 +1,23 @@
-import type { SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 import { deleteVersionManifestBatch } from '../supabase/functions/_backend/utils/manifest_cleanup'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 
 describe('product rules round 3 invariants', () => {
   it('locks app_versions FOR UPDATE before pg_advisory_xact_lock in deleteVersionManifestBatch', async () => {
     const queries: string[] = []
-    const tx = {
-      execute: vi.fn(async (query: SQL) => {
-        const { sql: text } = compileSql(query)
-        queries.push(text)
-        if (text.includes('FROM public.app_versions')) {
-          return { rows: [{ deleted: false, deleted_at: null }] }
-        }
-        return { rows: [] }
-      }),
-    }
+    const tx = mockPgExecutor(async (text: string) => {
+      queries.push(text)
+      if (text.includes('set_config'))
+        return { rows: [{ set_config: 'ok' }] }
+      if (text.includes('pg_advisory_xact_lock'))
+        return { rows: [{ pg_advisory_xact_lock: '' }] }
+      if (text.includes('FROM public.app_versions')) {
+        return { rows: [{ deleted: false, deleted_at: null }] }
+      }
+      return { rows: [] }
+    })
     const db = {
       transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => await callback(tx)),
     }

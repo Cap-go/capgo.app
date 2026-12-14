@@ -1,7 +1,7 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { ChannelImpactDeviceGroup, ChannelImpactPlatform } from './channel_impact.ts'
 import type { ChannelDeviceOverrideIds } from './types.ts'
+import { countChannelDevicePopulation, readChannelDevicePopulationGroups } from './queries.generated.ts'
 import { CHANNEL_IMPACT_WINDOW_DAYS } from './channel_impact.ts'
 import { buildDeviceChannelScopeCF, escapeSqlString, formatDateCF, runQueryToCFA } from './cloudflare.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
@@ -181,34 +181,15 @@ export async function readChannelDevicePopulationSB(c: Context, appId: string, c
   const into = overrides?.into ?? []
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<ReyloRows['readChannelDevicePopulationSB']>(
-      `SELECT
-        d.platform::text AS platform,
-        COALESCE(d.version_build, '') AS version_build,
-        d.version_name,
-        d.plugin_version,
-        d.is_prod,
-        d.is_emulator,
-        lower(d.device_id) = ANY($6::text[]) AS forced,
-        COALESCE(d.key_id, '') AS key_id,
-        count(*)::int AS device_count,
-        (array_agg(d.device_id ORDER BY d.updated_at DESC))[1] AS sample_device_id,
-        max(d.updated_at) AS last_seen
-      FROM public.devices d
-      WHERE d.app_id = $1
-        AND d.updated_at > $2::timestamptz
-        AND (
-          (
-            (d.default_channel = $3 OR ((d.default_channel IS NULL OR d.default_channel = '') AND d.platform::text = ANY($4::text[])))
-            AND NOT (lower(d.device_id) = ANY($5::text[]))
-          )
-          OR lower(d.device_id) = ANY($6::text[])
-        )
-      GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
-      ORDER BY device_count DESC
-      LIMIT $7`,
-      [appId, windowStart.toISOString(), channelName, defaultPlatforms, elsewhere, into, CHANNEL_IMPACT_MAX_GROUPS],
-    )
+    const rows = await readChannelDevicePopulationGroups.run(pg, {
+      into,
+      appId,
+      windowStart: windowStart.toISOString(),
+      channelName,
+      defaultPlatforms,
+      elsewhere,
+      maxGroups: CHANNEL_IMPACT_MAX_GROUPS,
+    })
     const groups = rows.map(row => ({
       platform: (['ios', 'android', 'electron'].includes(row.platform ?? '') ? row.platform : 'unknown') as ChannelImpactPlatform,
       version_build: row.version_build ?? '',
@@ -225,20 +206,14 @@ export async function readChannelDevicePopulationSB(c: Context, appId: string, c
     const truncated = groups.length >= CHANNEL_IMPACT_MAX_GROUPS
     if (!truncated)
       return { groups, total_devices: sumDevices(groups), truncated }
-    const { rows: [count] } = await pg.query<ReyloRows['readChannelDevicePopulationSB.2']>(
-      `SELECT count(*)::int AS total
-      FROM public.devices d
-      WHERE d.app_id = $1
-        AND d.updated_at > $2::timestamptz
-        AND (
-          (
-            (d.default_channel = $3 OR ((d.default_channel IS NULL OR d.default_channel = '') AND d.platform::text = ANY($4::text[])))
-            AND NOT (lower(d.device_id) = ANY($5::text[]))
-          )
-          OR lower(d.device_id) = ANY($6::text[])
-        )`,
-      [appId, windowStart.toISOString(), channelName, defaultPlatforms, elsewhere, into],
-    )
+    const count = await countChannelDevicePopulation.run(pg, {
+      appId,
+      windowStart: windowStart.toISOString(),
+      channelName,
+      defaultPlatforms,
+      elsewhere,
+      into,
+    })
     return { groups, total_devices: Math.max(sumDevices(groups), Number(count?.total) || 0), truncated }
   }
   finally {

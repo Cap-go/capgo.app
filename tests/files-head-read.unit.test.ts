@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const retryGetMock = vi.fn()
 const retryHeadMock = vi.fn()
 const createStatsBandwidthMock = vi.fn()
 const queryMock = vi.fn()
 const closeClientMock = vi.fn()
-const getPgClientMock = vi.fn(async () => ({ query: queryMock }))
+const getPgClientMock = vi.fn(async () => mockPgClient(queryMock))
 
 vi.mock('hono/adapter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('hono/adapter')>()

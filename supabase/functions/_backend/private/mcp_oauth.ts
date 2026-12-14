@@ -1,4 +1,3 @@
-import type { ReyloRows } from '../reylo.generated.ts'
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../utils/hono.ts'
 import { z } from 'zod'
@@ -9,6 +8,11 @@ import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { checkKey } from '../utils/supabase.ts'
+import {
+  approveMcpOauthRequest,
+  denyMcpOauthRequest,
+  getMcpOauthRequestById,
+} from './auth_queries.generated.ts'
 
 /**
  * Console-side half of the hosted MCP OAuth flow (see mcp/oauth.ts).
@@ -63,14 +67,7 @@ app.get('/', middlewareAuth(), async (c) => {
   if (!parsed.success)
     throw simpleError('invalid_request', 'Invalid authorization request id')
 
-  const row = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<ReyloRows['private_mcp_oauth.row']>(
-      `SELECT id, client_id, client_name, redirect_uri, state, scope, status, expires_at
-       FROM public.mcp_oauth_requests WHERE id = $1`,
-      [parsed.data],
-    )
-    return rows[0]
-  })
+  const row = await withPg(c, pg => getMcpOauthRequestById.run(pg, { requestId: parsed.data }))
   if (!row)
     throw quickError(404, 'request_not_found', 'Authorization request not found')
   if (row.status !== 'pending' || new Date(row.expires_at).getTime() <= Date.now())
@@ -101,17 +98,14 @@ app.post('/approve', middlewareAuth(), async (c) => {
   const codeHash = await sha256Hex(code)
   const encryptedToken = await encryptWithCode(parsed.data.apikey, code)
 
-  const row = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<ReyloRows['private_mcp_oauth.row.2']>(
-      `UPDATE public.mcp_oauth_requests
-       SET status = 'approved', user_id = $2, apikey_id = $3, code_hash = $4, encrypted_token = $5,
-           code_expires_at = now() + make_interval(secs => $6)
-       WHERE id = $1 AND status = 'pending' AND expires_at > now()
-       RETURNING redirect_uri, state, client_id, issuer`,
-      [parsed.data.request, auth.userId, apikey.id, codeHash, encryptedToken, MCP_OAUTH_CODE_TTL_SECONDS],
-    )
-    return rows[0]
-  })
+  const row = await withPg(c, pg => approveMcpOauthRequest.run(pg, {
+    requestId: parsed.data.request,
+    userId: auth.userId,
+    apikeyId: apikey.id,
+    codeHash,
+    encryptedToken,
+    codeTtlSeconds: MCP_OAUTH_CODE_TTL_SECONDS,
+  }))
   if (!row)
     throw quickError(410, 'request_expired', 'This authorization request has expired. Start the connection again from your MCP client.')
 
@@ -128,15 +122,7 @@ app.post('/deny', middlewareAuth(), async (c) => {
   if (!parsed.success)
     throw simpleError('invalid_request', 'Invalid deny body')
 
-  const row = await withPg(c, async (pg) => {
-    const { rows } = await pg.query<ReyloRows['private_mcp_oauth.row.3']>(
-      `UPDATE public.mcp_oauth_requests SET status = 'denied'
-       WHERE id = $1 AND status = 'pending'
-       RETURNING redirect_uri, state, issuer`,
-      [parsed.data.request],
-    )
-    return rows[0]
-  })
+  const row = await withPg(c, pg => denyMcpOauthRequest.run(pg, { requestId: parsed.data.request }))
   if (!row)
     throw quickError(410, 'request_expired', 'This authorization request has expired')
 
