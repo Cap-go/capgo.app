@@ -170,12 +170,14 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
 
       const platformValue = getUsagePlatformValue(normalizedPlatform)
 
-      // Write to Analytics Engine
-      writeAnalyticsDataPoint(c.env.DEVICE_USAGE, {
+      const wroteUsage = writeAnalyticsDataPoint(c.env.DEVICE_USAGE, {
         blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
         doubles: [platformValue],
         indexes: [app_id],
       }, { requestId: c.get('requestId'), source: 'DEVICE_USAGE' })
+      if (!wroteUsage)
+        return
+
       rememberWritten()
 
       // Cache the write for this native version during the current day (put timed out).
@@ -427,7 +429,7 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
       // Platform: 0 = android, 1 = ios, 2 = electron
       const platformLower = comparableDevice.platform?.toLowerCase()
       const platformValue = platformLower === 'ios' ? 1 : platformLower === 'electron' ? 2 : platformLower === 'android' ? 0 : -1
-      writeAnalyticsDataPoint(c.env.DEVICE_INFO, {
+      const wroteDevice = writeAnalyticsDataPoint(c.env.DEVICE_INFO, {
         blobs: [
           device.device_id,
           comparableDevice.version_name ?? '',
@@ -447,6 +449,8 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
         ],
         indexes: [device.app_id],
       }, { requestId: c.get('requestId'), source: 'DEVICE_INFO' })
+      if (!wroteDevice)
+        return 'error'
 
       const writtenAtMs = Date.now()
       const cachePayload: DeviceInfoWriteCachePayload = {

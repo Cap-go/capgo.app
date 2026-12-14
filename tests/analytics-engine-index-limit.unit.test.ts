@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import {
   isAnalyticsEngineIndexValid,
+  MAX_APP_ID_BYTES,
   MAX_ANALYTICS_ENGINE_INDEX_BYTES,
   writeAnalyticsDataPoint,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
@@ -14,7 +15,7 @@ import { isValidAppId, INVALID_STRING_APP_ID_TOO_LONG } from '../supabase/functi
 export function oversizeReverseDomainAppId(): string {
   const segment = 'a'.repeat(90)
   const appId = `com.${segment}.app`
-  expect(new TextEncoder().encode(appId).length).toBeGreaterThan(MAX_ANALYTICS_ENGINE_INDEX_BYTES)
+  expect(new TextEncoder().encode(appId).length).toBeGreaterThan(MAX_APP_ID_BYTES)
   expect(/^[a-z0-9]+(\.[\w-]+)+$/i.test(appId)).toBe(true)
   return appId
 }
@@ -64,7 +65,7 @@ describe('analytics engine index limits', () => {
   })
 
   it('flags indexes at the byte limit as valid', () => {
-    const index = `com.${'b'.repeat(MAX_ANALYTICS_ENGINE_INDEX_BYTES - 5)}`
-    expect(isAnalyticsEngineIndexValid(index)).toBe(new TextEncoder().encode(index).length <= MAX_ANALYTICS_ENGINE_INDEX_BYTES)
+    const index = `com.${'b'.repeat(MAX_APP_ID_BYTES - 5)}`
+    expect(isAnalyticsEngineIndexValid(index)).toBe(true)
   })
 })

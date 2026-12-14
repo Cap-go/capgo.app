@@ -1,10 +1,10 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
+import { isAnalyticsEngineIndexValid, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
-import { getEnv } from './utils.ts'
+import { getEnv, INVALID_STRING_APP_ID_TOO_LONG } from './utils.ts'
 
 const NOTIFICATION_BUCKET_COUNT = 256
 const NOTIFICATION_REGISTRY_RETENTION_DAYS = 92
@@ -459,10 +459,12 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
   }
 
   const identity = await deriveNativeNotificationIdentity(c, input.appId, input.externalId, input.nativeInstallId)
+  if (!isAnalyticsEngineIndexValid(identity.index))
+    throw simpleError('invalid_app_id', INVALID_STRING_APP_ID_TOO_LONG)
   const encryptedToken = await encryptNotificationToken(c, input.pushToken)
   const tokenHash = await sha256Hex(input.pushToken)
 
-  writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
+  const wroteRegistry = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       identity.deviceKey,
       identity.recipientKey,
@@ -486,6 +488,8 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
     ],
     indexes: [identity.index],
   }, { requestId: c.get('requestId'), source: 'NOTIFICATION_REGISTRY' })
+  if (!wroteRegistry)
+    throw simpleError('notification_registry_write_failed', 'Notification registry is unavailable')
 
   return identity
 }

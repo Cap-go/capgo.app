@@ -9,7 +9,7 @@ import {
 import { isChannelSelfRequestBody } from './plugin_schemas/channel_self_request.is.ts'
 import { isStatsRequestBody } from './plugin_schemas/stats_request.is.ts'
 import { isUpdateRequestBody } from './plugin_schemas/update_request.is.ts'
-import { isAnalyticsEngineIndexValid } from './analyticsEngineWrite.ts'
+import { isValidAppIdByteLength } from './analyticsEngineWrite.ts'
 import {
   deviceIdRegex,
   INVALID_STRING_APP_ID,
@@ -130,7 +130,7 @@ function validateRequiredAppId(input: UnknownRecord, issues: ValidationIssue[]):
   if (value === undefined) {
     return undefined
   }
-  if (!isAnalyticsEngineIndexValid(value)) {
+  if (!isValidAppIdByteLength(value)) {
     issues.push(fieldIssue('app_id', INVALID_STRING_APP_ID_TOO_LONG))
     return undefined
   }

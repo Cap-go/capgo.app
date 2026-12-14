@@ -3,6 +3,9 @@ import { cloudlogErr } from './logging.ts'
 /** Cloudflare Analytics Engine: each index string is limited to 96 bytes. */
 export const MAX_ANALYTICS_ENGINE_INDEX_BYTES = 96
 
+/** App ids are indexed as `${app_id}:bucket` for notifications; keep headroom for the suffix. */
+export const MAX_APP_ID_BYTES = MAX_ANALYTICS_ENGINE_INDEX_BYTES - 3
+
 export type AnalyticsEngineDataPoint = {
   blobs: string[]
   doubles?: number[]
@@ -14,11 +17,32 @@ export type AnalyticsEngineDatasetLike = {
 } | undefined | null
 
 export function analyticsEngineIndexByteLength(value: string): number {
-  return new TextEncoder().encode(value).length
+  const len = value.length
+  for (let i = 0; i < len; i++) {
+    if (value.charCodeAt(i) > 127)
+      return new TextEncoder().encode(value).length
+  }
+  return len
 }
 
 export function isAnalyticsEngineIndexValid(value: string): boolean {
-  return analyticsEngineIndexByteLength(value) <= MAX_ANALYTICS_ENGINE_INDEX_BYTES
+  if (value.length > MAX_ANALYTICS_ENGINE_INDEX_BYTES)
+    return false
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 127)
+      return analyticsEngineIndexByteLength(value) <= MAX_ANALYTICS_ENGINE_INDEX_BYTES
+  }
+  return true
+}
+
+export function isValidAppIdByteLength(appId: string): boolean {
+  if (appId.length > MAX_APP_ID_BYTES)
+    return false
+  for (let i = 0; i < appId.length; i++) {
+    if (appId.charCodeAt(i) > 127)
+      return analyticsEngineIndexByteLength(appId) <= MAX_APP_ID_BYTES
+  }
+  return true
 }
 
 export function analyticsEngineIndexesValid(indexes: string[]): boolean {

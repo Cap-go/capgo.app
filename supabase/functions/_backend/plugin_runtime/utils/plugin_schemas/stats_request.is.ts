@@ -6,7 +6,7 @@
  */
 
 import { ALLOWED_STATS_ACTIONS_SET } from '../../plugins/stats_actions.ts'
-import { isAnalyticsEngineIndexValid } from '../analyticsEngineWrite.ts'
+import { isValidAppIdByteLength } from '../analyticsEngineWrite.ts'
 
 const reverseDomainRegex = /^[a-z0-9]+(?:\.[\w-]+)+$/i
 const deviceIdRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -47,7 +47,7 @@ export function isStatsRequestBody(input: unknown): boolean {
 
   const value = input as Record<string, unknown>
 
-  if (typeof value.app_id !== 'string' || !isAnalyticsEngineIndexValid(value.app_id) || !reverseDomainRegex.test(value.app_id))
+  if (typeof value.app_id !== 'string' || !isValidAppIdByteLength(value.app_id) || !reverseDomainRegex.test(value.app_id))
     return false
   if (typeof value.device_id !== 'string' || value.device_id.length > 36 || !deviceIdRegex.test(value.device_id))
     return false
