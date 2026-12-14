@@ -355,4 +355,35 @@ describe('bundle manifest viewer client-side pagination', () => {
     expect(page2Rows[0]).toBe('assets/file-0101.js')
     expect(page2Rows[19]).toBe('assets/file-0120.js')
   })
+
+  it('preserves restored page when hydrating search and sort from URL params, while resetting on subsequent interactive changes', async () => {
+    window.history.replaceState({}, '', '/app/com.example.app/bundle/10/manifest?page=3&sort_file_name=desc&search=assets/file')
+    const manifest350 = makeManifest(350, 10)
+
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters, range) => {
+      if (table === 'app_versions')
+        return { data: { id: 10, name: '2.4.0', app_id: 'com.example.app' }, error: null }
+      if (table === 'version_manifest' && filters.app_version_id === 10) {
+        const [from, to] = range ?? [0, manifest350.length - 1]
+        return { data: manifest350.slice(from, to + 1), error: null }
+      }
+      return { data: [], error: null }
+    }))
+
+    mountManifestPage()
+    await settle()
+
+    // Page 3 of descending-sorted 350 items (350..1): items 150..51.
+    expect(getCurrentPageNumber()).toBe(3)
+    const page3Rows = getRowFileNames()
+    expect(page3Rows).toHaveLength(100)
+    expect(page3Rows[0]).toBe('assets/file-0150.js')
+    expect(page3Rows[99]).toBe('assets/file-0051.js')
+
+    // Subsequent interactive sort click resets back to page 1.
+    const nameHeader = document.querySelector<HTMLElement>('#custom_table thead th')!
+    nameHeader.click()
+    await settle()
+    expect(getCurrentPageNumber()).toBe(1)
+  })
 })

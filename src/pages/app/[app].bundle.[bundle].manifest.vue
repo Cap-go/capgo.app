@@ -8,7 +8,7 @@ const manifestStringCollator = new Intl.Collator()
 import type { TableColumn } from '~/components/comp_def'
 import type { BundleSummaryRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import EmptyState from '~/components/EmptyState.vue'
@@ -60,6 +60,7 @@ const diffDownloadSizeRequestId = ref(0)
 const pageLoadRequestId = ref(0)
 const search = ref('')
 const currentPage = ref(1)
+let isTableHydrating = true
 const compareRequestId = ref(0)
 const compareVersionId = computed(() => selectedCompareVersion.value?.id ?? null)
 const deltaUploadCommand = 'npx @capgo/cli@latest bundle upload --delta'
@@ -194,6 +195,8 @@ const paginatedEntries = computed(() => {
 })
 
 watch([searchLower, activeSortKey], () => {
+  if (isTableHydrating)
+    return
   currentPage.value = 1
 })
 
@@ -517,6 +520,7 @@ watch(
   async ([appParam, bundleParam]) => {
     const requestId = ++pageLoadRequestId.value
     loading.value = true
+    isTableHydrating = true
     packageId.value = getRouteParam(appParam)
     id.value = Number(getRouteParam(bundleParam))
     version.value = undefined
@@ -532,6 +536,12 @@ watch(
     loading.value = false
     // getVersion already sets NavTitle from the summary row (or 'bundle' on miss).
     displayStore.defaultBack = `/app/${packageId.value}/bundles`
+    // Let DataTable mount and hydrate search/sort/page from URL params before enabling
+    // interactive page-reset watchers so bookmarked ?page=N&sort_* / ?search= URLs survive.
+    await nextTick()
+    await nextTick()
+    if (requestId === pageLoadRequestId.value)
+      isTableHydrating = false
   },
   { immediate: true },
 )
