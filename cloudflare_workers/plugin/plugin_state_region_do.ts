@@ -5,6 +5,7 @@ import {
   PLUGIN_STATE_REGION_DO_LRU_MAX_BYTES,
   PLUGIN_STATE_REGION_DO_LRU_MAX_ENTRIES,
   PLUGIN_STATE_REGION_DO_MAX_ENTRY_BYTES,
+  PLUGIN_STATE_REGION_DO_TTL_MS,
   utf8ByteLength,
 } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 
@@ -28,6 +29,7 @@ interface RegionDoState {
 }
 
 interface LruEntry {
+  appId: string
   revision: string | null
   body: string
   updatedAt: number
@@ -36,13 +38,23 @@ interface LruEntry {
 
 interface SqlDocRow extends Record<string, unknown> {
   cache_key: string
+  app_id?: string
   revision: string | null
   body: string
   updated_at: number
 }
 
-interface SqlRevisionRow extends Record<string, unknown> {
+interface SqlExistingRow extends Record<string, unknown> {
   revision: string | null
+  updated_at?: number
+}
+
+interface SqlKeyRow extends Record<string, unknown> {
+  cache_key: string
+}
+
+function isExpiredTimestamp(updatedAt: unknown, now: number): boolean {
+  return typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0 || now - updatedAt >= PLUGIN_STATE_REGION_DO_TTL_MS
 }
 
 /**
@@ -66,7 +78,15 @@ export class PluginStateRegion extends DurableObject<unknown> {
     if (this.schemaReady)
       return
     this.state.storage.sql.exec(
-      'CREATE TABLE IF NOT EXISTS plugin_state_docs (cache_key TEXT PRIMARY KEY, revision TEXT, body TEXT NOT NULL, updated_at INTEGER NOT NULL)',
+      "CREATE TABLE IF NOT EXISTS plugin_state_docs (cache_key TEXT PRIMARY KEY, app_id TEXT NOT NULL DEFAULT '', revision TEXT, body TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+    )
+    const columns = this.state.storage.sql
+      .exec<{ name?: unknown }>('PRAGMA table_info(plugin_state_docs)')
+      .toArray()
+    if (!columns.some(col => col.name === 'app_id'))
+      this.state.storage.sql.exec("ALTER TABLE plugin_state_docs ADD COLUMN app_id TEXT NOT NULL DEFAULT ''")
+    this.state.storage.sql.exec(
+      'CREATE INDEX IF NOT EXISTS idx_plugin_state_docs_app_id ON plugin_state_docs (app_id)',
     )
     this.schemaReady = true
   }
@@ -76,7 +96,7 @@ export class PluginStateRegion extends DurableObject<unknown> {
     this.lru.set(cacheKey, entry)
   }
 
-  private setLru(cacheKey: string, revision: string | null, body: string, updatedAt: number): void {
+  private setLru(cacheKey: string, appId: string, revision: string | null, body: string, updatedAt: number): void {
     const existing = this.lru.get(cacheKey)
     if (existing) {
       this.lruBytes -= existing.bytes
@@ -85,7 +105,7 @@ export class PluginStateRegion extends DurableObject<unknown> {
     const bytes = utf8ByteLength(body)
     if (bytes > PLUGIN_STATE_REGION_DO_LRU_MAX_BYTES)
       return
-    const entry: LruEntry = { revision, body, updatedAt, bytes }
+    const entry: LruEntry = { appId, revision, body, updatedAt, bytes }
     this.lru.set(cacheKey, entry)
     this.lruBytes += bytes
     while (this.lru.size > PLUGIN_STATE_REGION_DO_LRU_MAX_ENTRIES || this.lruBytes > PLUGIN_STATE_REGION_DO_LRU_MAX_BYTES) {
@@ -107,11 +127,15 @@ export class PluginStateRegion extends DurableObject<unknown> {
     this.lru.delete(cacheKey)
   }
 
-  getDoc(cacheKey: string): PluginStateRegionDoc | null {
+  getDoc(cacheKey: string, now = Date.now()): PluginStateRegionDoc | null {
     if (!cacheKey)
       return null
     const cached = this.lru.get(cacheKey)
     if (cached) {
+      if (isExpiredTimestamp(cached.updatedAt, now)) {
+        this.deleteDocs([cacheKey])
+        return null
+      }
       this.touchLru(cacheKey, cached)
       return {
         cacheKey,
@@ -122,14 +146,19 @@ export class PluginStateRegion extends DurableObject<unknown> {
     }
     this.ensureSchema()
     const rows = this.state.storage.sql
-      .exec<SqlDocRow>('SELECT cache_key, revision, body, updated_at FROM plugin_state_docs WHERE cache_key = ?', cacheKey)
+      .exec<SqlDocRow>('SELECT cache_key, app_id, revision, body, updated_at FROM plugin_state_docs WHERE cache_key = ?', cacheKey)
       .toArray()
     const row = rows[0]
     if (!row || typeof row.body !== 'string')
       return null
-    const revision = typeof row.revision === 'string' && row.revision.length > 0 ? row.revision : null
     const updatedAt = typeof row.updated_at === 'number' ? row.updated_at : 0
-    this.setLru(cacheKey, revision, row.body, updatedAt)
+    if (isExpiredTimestamp(updatedAt, now)) {
+      this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE cache_key = ?', cacheKey)
+      return null
+    }
+    const appId = typeof row.app_id === 'string' ? row.app_id : ''
+    const revision = typeof row.revision === 'string' && row.revision.length > 0 ? row.revision : null
+    this.setLru(cacheKey, appId, revision, row.body, updatedAt)
     return {
       cacheKey: row.cache_key,
       revision,
@@ -138,12 +167,11 @@ export class PluginStateRegion extends DurableObject<unknown> {
     }
   }
 
-  putDocs(docs: readonly PluginStateRegionPutDoc[]): PluginStateRegionPutResult {
+  putDocs(docs: readonly PluginStateRegionPutDoc[], now = Date.now()): PluginStateRegionPutResult {
     this.ensureSchema()
     let stored = 0
     let skippedStale = 0
     let skippedOversize = 0
-    const now = Date.now()
     for (const doc of docs) {
       if (!doc || typeof doc.cacheKey !== 'string' || !doc.cacheKey || typeof doc.body !== 'string')
         continue
@@ -151,19 +179,25 @@ export class PluginStateRegion extends DurableObject<unknown> {
         skippedOversize++
         continue
       }
+      const appId = typeof doc.appId === 'string' ? doc.appId : ''
       const incomingRevision = typeof doc.revision === 'string' && doc.revision.length > 0 ? doc.revision : null
       const cached = this.lru.get(doc.cacheKey)
       let hasExisting = false
       let existingRevision: string | null = null
       if (cached) {
-        hasExisting = true
-        existingRevision = cached.revision
+        if (isExpiredTimestamp(cached.updatedAt, now)) {
+          this.deleteLru(doc.cacheKey)
+        }
+        else {
+          hasExisting = true
+          existingRevision = cached.revision
+        }
       }
       else {
         const existingRows = this.state.storage.sql
-          .exec<SqlRevisionRow>('SELECT revision FROM plugin_state_docs WHERE cache_key = ?', doc.cacheKey)
+          .exec<SqlExistingRow>('SELECT revision, updated_at FROM plugin_state_docs WHERE cache_key = ?', doc.cacheKey)
           .toArray()
-        if (existingRows.length > 0) {
+        if (existingRows.length > 0 && !isExpiredTimestamp(existingRows[0]?.updated_at, now)) {
           hasExisting = true
           const raw = existingRows[0]?.revision
           existingRevision = typeof raw === 'string' && raw.length > 0 ? raw : null
@@ -174,13 +208,14 @@ export class PluginStateRegion extends DurableObject<unknown> {
         continue
       }
       this.state.storage.sql.exec(
-        'INSERT OR REPLACE INTO plugin_state_docs (cache_key, revision, body, updated_at) VALUES (?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO plugin_state_docs (cache_key, app_id, revision, body, updated_at) VALUES (?, ?, ?, ?, ?)',
         doc.cacheKey,
+        appId,
         incomingRevision,
         doc.body,
         now,
       )
-      this.setLru(doc.cacheKey, incomingRevision, doc.body, now)
+      this.setLru(doc.cacheKey, appId, incomingRevision, doc.body, now)
       stored++
     }
     return { stored, skippedStale, skippedOversize }
@@ -193,7 +228,7 @@ export class PluginStateRegion extends DurableObject<unknown> {
       if (typeof cacheKey !== 'string' || !cacheKey)
         continue
       const existingRows = this.state.storage.sql
-        .exec<SqlRevisionRow>('SELECT revision FROM plugin_state_docs WHERE cache_key = ?', cacheKey)
+        .exec<SqlExistingRow>('SELECT revision FROM plugin_state_docs WHERE cache_key = ?', cacheKey)
         .toArray()
       if (existingRows.length > 0) {
         this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE cache_key = ?', cacheKey)
@@ -202,6 +237,25 @@ export class PluginStateRegion extends DurableObject<unknown> {
       this.deleteLru(cacheKey)
     }
     return { deleted }
+  }
+
+  deleteApp(appId: string): { deleted: number } {
+    if (!appId)
+      return { deleted: 0 }
+    this.ensureSchema()
+    const rows = this.state.storage.sql
+      .exec<SqlKeyRow>('SELECT cache_key FROM plugin_state_docs WHERE app_id = ?', appId)
+      .toArray()
+    this.state.storage.sql.exec('DELETE FROM plugin_state_docs WHERE app_id = ?', appId)
+    for (const row of rows) {
+      if (typeof row.cache_key === 'string')
+        this.deleteLru(row.cache_key)
+    }
+    for (const [key, entry] of [...this.lru.entries()]) {
+      if (entry.appId === appId)
+        this.deleteLru(key)
+    }
+    return { deleted: rows.length }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -232,6 +286,13 @@ export class PluginStateRegion extends DurableObject<unknown> {
       if (!Array.isArray(cacheKeys))
         return Response.json({ error: 'invalid_cache_keys' }, { status: 400 })
       return Response.json(this.deleteDocs(cacheKeys as string[]))
+    }
+
+    if (url.pathname === '/delete_app') {
+      const appId = (body as { appId?: unknown }).appId
+      if (typeof appId !== 'string' || !appId)
+        return Response.json({ error: 'invalid_app_id' }, { status: 400 })
+      return Response.json(this.deleteApp(appId))
     }
 
     return Response.json({ error: 'not_found' }, { status: 404 })

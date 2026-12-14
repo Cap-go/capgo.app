@@ -29,8 +29,10 @@ import {
   SNIPPET_EDGE_STATS_CONSUME_PATH,
   snippetEdgeQueueMaxAttempts,
 } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { syncPrewarmedAppToRegionDo } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import type { PluginStateRegionPutDoc } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
 import {
+  deletePluginStateRegionApp,
   deletePluginStateRegionDocs,
   isPluginStateRegionDoEnabled,
   PLUGIN_STATE_REGION_SYNC_PATH,
@@ -127,6 +129,32 @@ app.route('/updates', updates)
 app.route('/stats', stats)
 app.route('/ok', ok)
 app.route('/latency', latency)
+// Synchronize regional DO state after prewarm succeeds (wipe stale docs and seed app doc).
+app.use('/plugin_state/prewarm', async (c, next) => {
+  await next()
+  if (c.req.method !== 'POST' || c.res.status !== 200 || !isPluginStateRegionDoEnabled(c))
+    return
+  try {
+    const payload = await c.res.clone().json() as {
+      results?: Array<{ app_id?: unknown, revision?: unknown, skipped?: unknown, error?: unknown }>
+    }
+    const results = Array.isArray(payload?.results) ? payload.results : []
+    await Promise.allSettled(results.map(async (item) => {
+      if (!item || typeof item !== 'object')
+        return
+      const appId = item.app_id
+      if (typeof appId !== 'string' || !isValidAppId(appId))
+        return
+      if (item.error || (item.skipped && item.skipped !== 'unpublished'))
+        return
+      const revision = typeof item.revision === 'string' && item.revision.length > 0 ? item.revision : null
+      await syncPrewarmedAppToRegionDo(c, appId, revision)
+    }))
+  }
+  catch {
+    // Fail open: DO sync must never fail /plugin_state/prewarm.
+  }
+})
 // API-secret protected: warms this region's plugin state cache after a publication.
 app.route('/plugin_state/prewarm', plugin_state_prewarm)
 // API-secret protected: populates or invalidates this region's sharded DO plugin state cache.
@@ -138,13 +166,16 @@ app.post(PLUGIN_STATE_REGION_SYNC_PATH, async (c) => {
   const payload: unknown = await c.req.json().catch(() => null)
   if (!payload || typeof payload !== 'object')
     throw quickError(400, 'invalid_body', 'Expected JSON body')
-  const { app_id: appId, docs, delete_keys: deleteKeys } = payload as {
+  const { app_id: appId, docs, delete_keys: deleteKeys, invalidate_app: invalidateApp } = payload as {
     app_id?: unknown
     docs?: unknown
     delete_keys?: unknown
+    invalidate_app?: unknown
   }
   if (typeof appId !== 'string' || !isValidAppId(appId))
     throw quickError(400, 'invalid_app_id', 'app_id must be a valid app id')
+  if (invalidateApp !== undefined && typeof invalidateApp !== 'boolean')
+    throw quickError(400, 'invalid_body', 'invalidate_app must be a boolean')
   const normalizedDocs: PluginStateRegionPutDoc[] = []
   if (docs !== undefined) {
     if (!Array.isArray(docs) || docs.length > 64)
@@ -171,15 +202,17 @@ app.post(PLUGIN_STATE_REGION_SYNC_PATH, async (c) => {
       throw quickError(400, 'invalid_delete_keys', 'delete_keys must be an array of at most 64 non-empty strings')
     normalizedDeleteKeys.push(...deleteKeys)
   }
-  if (!normalizedDocs.length && !normalizedDeleteKeys.length)
-    throw quickError(400, 'invalid_body', 'Expected docs or delete_keys')
+  if (!normalizedDocs.length && !normalizedDeleteKeys.length && invalidateApp !== true)
+    throw quickError(400, 'invalid_body', 'Expected docs, delete_keys, or invalidate_app')
   if (!isPluginStateRegionDoEnabled(c))
     return c.json({ ...BRES, app_id: appId, skipped: 'disabled' })
+  const invalidated = invalidateApp === true ? await deletePluginStateRegionApp(c, appId) : null
   const del = normalizedDeleteKeys.length ? await deletePluginStateRegionDocs(c, appId, normalizedDeleteKeys) : null
   const put = normalizedDocs.length ? await putPluginStateRegionDocs(c, appId, normalizedDocs) : null
   return c.json({
     ...BRES,
     app_id: appId,
+    ...(invalidated ? { app_deleted: invalidated.deleted } : {}),
     ...(put ? { put } : {}),
     ...(del ? { deleted: del.deleted } : {}),
   })

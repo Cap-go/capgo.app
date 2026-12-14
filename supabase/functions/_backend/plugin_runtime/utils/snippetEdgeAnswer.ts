@@ -71,6 +71,8 @@ const SNIPPET_EDGE_ANSWER_MIN_TTL_SECONDS = 10
 const SNIPPET_EDGE_ANSWER_MAX_TTL_SECONDS = 3600
 /** On every snippet entry: one purge drops them all. */
 export const SNIPPET_EDGE_ANSWERS_TAG = 'capgo-snippet-edge-answers'
+/** Maximum manifest entry count eligible for Snippet v9 positive offer caching. */
+export const SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES = 500
 /**
  * Apps with at most this many device overrides still teach the snippet,
  * listing the overridden devices (`xd`). More overrides: worker only.
@@ -205,19 +207,6 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
   of?: SnippetOfferRule
 }
 
-export interface SnippetOfferRolloutRule {
-  /** Rollout identity (channels.rollout_id). */
-  rid: string
-  /** Rollout bundle id (rolloutVersion.id). */
-  rvid: number
-  /** Rollout bundle name (rolloutVersion.name). */
-  rver: string
-  /** Active rollout percentage in basis points (1..9999). */
-  pct: number
-  /** True when `of.ver` is the rollout bundle; false when `of.ver` is the stable bundle. */
-  sel: boolean
-}
-
 export interface SnippetOfferRule {
   /** Offered bundle version name (`res.version`). */
   ver: string
@@ -233,10 +222,6 @@ export interface SnippetOfferRule {
   chName: string
   /** Offer answer share in basis points (`<= fill.bps`). */
   bps?: number
-  /** Required store-binary flag when channel `update_package` is `*_from_builtin`. */
-  ob?: boolean
-  /** Deterministic rollout decision parameters when an unpaused partial rollout is active. */
-  ro?: SnippetOfferRolloutRule
 }
 
 /** Stats actions of the auto-update strategy blocks the snippet may repeat. */
@@ -481,8 +466,8 @@ export async function setSnippetBlockedFill(c: Context, appId: string, answer: S
 /**
  * Call right before returning a positive bundle offer whose payload is device-
  * independent (no `device_id=` in `url` or `manifest`), under `SNIPPET_EDGE_OFFER_ANSWER`.
- * Emits a v9 fill carrying both `n` (up-to-date version) and `of` (offer gate +
- * optional partial rollout rule) so `edgeKey` serves both paths.
+ * Emits a v9 fill carrying both `n` (up-to-date version) and `of` (offer gate)
+ * so one `edgeKey` serves both paths.
  */
 export async function setSnippetOfferFill(
   c: Context,

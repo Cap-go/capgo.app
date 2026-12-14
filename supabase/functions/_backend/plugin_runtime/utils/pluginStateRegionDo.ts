@@ -20,6 +20,7 @@ export const PLUGIN_STATE_REGION_SHARDS = 16
 export const PLUGIN_STATE_REGION_DO_MAX_ENTRY_BYTES = 1_572_864 // 1.5 MiB
 export const PLUGIN_STATE_REGION_DO_LRU_MAX_ENTRIES = 256
 export const PLUGIN_STATE_REGION_DO_LRU_MAX_BYTES = 8 * 1024 * 1024 // 8 MiB
+export const PLUGIN_STATE_REGION_DO_TTL_MS = 24 * 60 * 60 * 1000 // 24h backstop matching DOCUMENT_CACHE_TTL_SECONDS
 export const PLUGIN_STATE_REGION_DO_READ_TIMEOUT_MS = 50
 export const PLUGIN_STATE_REGION_DO_WRITE_TIMEOUT_MS = 500
 export const PLUGIN_STATE_REGION_SYNC_PATH = '/plugin_state/region_sync'
@@ -27,6 +28,7 @@ export const PLUGIN_STATE_REGION_SYNC_PATH = '/plugin_state/region_sync'
 export const PLUGIN_STATE_REGION_DO_GET_URL = 'https://plugin-state-region.capgo.internal/get'
 export const PLUGIN_STATE_REGION_DO_PUT_URL = 'https://plugin-state-region.capgo.internal/put'
 export const PLUGIN_STATE_REGION_DO_DELETE_URL = 'https://plugin-state-region.capgo.internal/delete'
+export const PLUGIN_STATE_REGION_DO_DELETE_APP_URL = 'https://plugin-state-region.capgo.internal/delete_app'
 
 export type DurableObjectLocationHint = 'wnam' | 'enam' | 'sam' | 'weur' | 'eeur' | 'apac' | 'oc' | 'afr' | 'me'
 
@@ -38,6 +40,7 @@ export interface PluginStateRegionDoc {
 }
 
 export interface PluginStateRegionPutDoc {
+  appId?: string
   cacheKey: string
   revision: string | null
   body: string
@@ -206,13 +209,13 @@ export async function readPluginStateRegionDoc(
   appId: string,
   cacheKey: string,
   timeoutMs = PLUGIN_STATE_REGION_DO_READ_TIMEOUT_MS,
-): Promise<{ revision: string | null, body: string } | null> {
+): Promise<{ revision: string | null, body: string, updatedAt: number } | null> {
   if (!cacheKey)
     return null
   const stub = getPluginStateRegionStub(c, appId)
   if (!stub)
     return null
-  const data = await fetchStubJson<{ hit?: unknown, doc?: { revision?: unknown, body?: unknown } }>(
+  const data = await fetchStubJson<{ hit?: unknown, doc?: { revision?: unknown, body?: unknown, updatedAt?: unknown } }>(
     stub,
     PLUGIN_STATE_REGION_DO_GET_URL,
     { cacheKey },
@@ -220,10 +223,13 @@ export async function readPluginStateRegionDoc(
   )
   if (!data || data.hit !== true || !data.doc || typeof data.doc.body !== 'string')
     return null
+  const updatedAt = typeof data.doc.updatedAt === 'number' && Number.isFinite(data.doc.updatedAt) ? data.doc.updatedAt : 0
+  if (updatedAt <= 0 || Date.now() - updatedAt >= PLUGIN_STATE_REGION_DO_TTL_MS)
+    return null
   const revision = typeof data.doc.revision === 'string' && data.doc.revision.length > 0
     ? data.doc.revision
     : null
-  return { revision, body: data.doc.body }
+  return { revision, body: data.doc.body, updatedAt }
 }
 
 export async function putPluginStateRegionDocs(
@@ -246,7 +252,7 @@ export async function putPluginStateRegionDocs(
       skippedOversize++
       continue
     }
-    valid.push(doc)
+    valid.push({ ...doc, appId: doc.appId || appId })
   }
   if (!valid.length)
     return { stored: 0, skippedStale: 0, skippedOversize }
@@ -281,6 +287,27 @@ export async function deletePluginStateRegionDocs(
     stub,
     PLUGIN_STATE_REGION_DO_DELETE_URL,
     { cacheKeys: keys },
+    timeoutMs,
+  )
+  if (!result)
+    return null
+  return { deleted: typeof result.deleted === 'number' ? result.deleted : 0 }
+}
+
+export async function deletePluginStateRegionApp(
+  c: AnyContext,
+  appId: string,
+  timeoutMs = PLUGIN_STATE_REGION_DO_WRITE_TIMEOUT_MS,
+): Promise<{ deleted: number } | null> {
+  if (!appId)
+    return { deleted: 0 }
+  const stub = getPluginStateRegionStub(c, appId)
+  if (!stub)
+    return null
+  const result = await fetchStubJson<{ deleted?: unknown }>(
+    stub,
+    PLUGIN_STATE_REGION_DO_DELETE_APP_URL,
+    { appId },
     timeoutMs,
   )
   if (!result)

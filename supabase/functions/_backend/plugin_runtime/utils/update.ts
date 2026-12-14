@@ -35,7 +35,7 @@ import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { sanitizeRolloutPercentageBps } from './rollout.ts'
 import { s3 } from './s3.ts'
-import { getSnippetEdgeAnswerBps, getSnippetEdgeOfferAnswerBps, getSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetOfferFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, type SnippetOfferRolloutRule } from './snippetEdgeAnswer.ts'
+import { getSnippetEdgeAnswerBps, getSnippetEdgeOfferAnswerBps, getSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetOfferFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
@@ -1127,6 +1127,11 @@ export async function updateWithPG(
     && Boolean(channelData)
     && !channelOverride
     && !channelSelfOverride
+    && rolloutAllowsNormalFill
+    && pluginSupportsManifest
+    && channelData.channels.update_package !== 'zip_from_builtin'
+    && channelData.channels.update_package !== 'delta_from_builtin'
+    && manifest.length <= SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES
     && !version.external_url
     && !servingPolicy
     && !c.res.headers.has(SERVING_REGIONS_HEADER)
@@ -1149,50 +1154,28 @@ export async function updateWithPG(
     && !hasDeviceDependentOfferUrl(res)
   )
   if (canTryOfferFill) {
-    let offerRollout: SnippetOfferRolloutRule | undefined
-    let rolloutEligible = rolloutAllowsNormalFill
-    if (!rolloutEligible && channelHasActiveRollout && !channelRolloutPaused && channelRolloutPercentageBps > 0 && channelRolloutPercentageBps < 10_000) {
-      const rid = channelData.channels.rollout_id
-      const rvid = channelRolloutVersion?.id
-      const rver = channelRolloutVersion?.name
-      if (typeof rid === 'string' && rid.length > 0 && typeof rvid === 'number' && Number.isSafeInteger(rvid) && typeof rver === 'string' && rver.length > 0) {
-        offerRollout = {
-          rid,
-          rvid,
-          rver,
-          pct: channelRolloutPercentageBps,
-          sel: version.id === rvid,
-        }
-        rolloutEligible = true
-      }
-    }
-    if (rolloutEligible) {
-      const excludedDevices = await edgeFillExclusions()
-      if (excludedDevices !== null) {
-        const requiresStoreBinaryGate = channelData.channels.update_package === 'zip_from_builtin' || channelData.channels.update_package === 'delta_from_builtin'
-        await setSnippetOfferFill(c, app_id, {
-          versionName: version.name,
-          keyId: version.key_id ?? null,
-          planValidUntil: planValidUntilMs(appOwner),
-        }, {
-          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
-          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
-          excludedDevices,
-          offer: {
-            ver: version.name,
-            pkg: updatePackage,
-            key: version.key_id ?? null,
-            prod: Boolean(channelData.channels.allow_prod),
-            dev: Boolean(channelData.channels.allow_dev),
-            device: Boolean(channelData.channels.allow_device),
-            emulator: Boolean(channelData.channels.allow_emulator),
-            chId: channelData.channels.id,
-            chName: channelData.channels.name,
-            ...(requiresStoreBinaryGate ? { ob: isOnBuiltinVersion(version_name, version_build) } : {}),
-            ...(offerRollout ? { ro: offerRollout } : {}),
-          },
-        })
-      }
+    const excludedDevices = await edgeFillExclusions()
+    if (excludedDevices !== null) {
+      await setSnippetOfferFill(c, app_id, {
+        versionName: version.name,
+        keyId: version.key_id ?? null,
+        planValidUntil: planValidUntilMs(appOwner),
+      }, {
+        blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+        legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+        excludedDevices,
+        offer: {
+          ver: version.name,
+          pkg: updatePackage,
+          key: version.key_id ?? null,
+          prod: Boolean(channelData.channels.allow_prod),
+          dev: Boolean(channelData.channels.allow_dev),
+          device: Boolean(channelData.channels.allow_device),
+          emulator: Boolean(channelData.channels.allow_emulator),
+          chId: channelData.channels.id,
+          chName: channelData.channels.name,
+        },
+      })
     }
   }
   return c.json(res, 200)

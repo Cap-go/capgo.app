@@ -4,6 +4,7 @@ import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import pluginWorker, { PluginStateRegion } from '../cloudflare_workers/plugin/index.ts'
 import {
+  deletePluginStateRegionApp,
   deletePluginStateRegionDocs,
   derivePluginStateRegionCode,
   getPluginStateRegionStub,
@@ -13,6 +14,7 @@ import {
   PLUGIN_STATE_REGION_DO_LRU_MAX_BYTES,
   PLUGIN_STATE_REGION_DO_LRU_MAX_ENTRIES,
   PLUGIN_STATE_REGION_DO_MAX_ENTRY_BYTES,
+  PLUGIN_STATE_REGION_DO_TTL_MS,
   PLUGIN_STATE_REGION_SHARDS,
   PLUGIN_STATE_REGION_SYNC_PATH,
   pluginStateRegionDoName,
@@ -24,32 +26,64 @@ import {
 
 interface SqlStoredRow {
   cache_key: string
+  app_id: string
   revision: string | null
   body: string
   updated_at: number
 }
 
-function createFakeSqlStorage() {
+function createFakeSqlStorage(options: { hasAppIdColumn?: boolean } = {}) {
   const rows = new Map<string, SqlStoredRow>()
+  const columns = options.hasAppIdColumn === false
+    ? ['cache_key', 'revision', 'body', 'updated_at']
+    : ['cache_key', 'app_id', 'revision', 'body', 'updated_at']
   const exec = vi.fn((query: string, ...bindings: unknown[]) => {
     const normalized = query.trim().replace(/\s+/g, ' ').toUpperCase()
     if (normalized.startsWith('CREATE TABLE IF NOT EXISTS PLUGIN_STATE_DOCS'))
       return { toArray: () => [] }
-    if (normalized.startsWith('SELECT CACHE_KEY, REVISION, BODY, UPDATED_AT FROM PLUGIN_STATE_DOCS WHERE CACHE_KEY = ?')) {
+    if (normalized.startsWith('PRAGMA TABLE_INFO(PLUGIN_STATE_DOCS)'))
+      return { toArray: () => columns.map(name => ({ name })) }
+    if (normalized.startsWith('ALTER TABLE PLUGIN_STATE_DOCS ADD COLUMN APP_ID')) {
+      if (!columns.includes('app_id'))
+        columns.push('app_id')
+      return { toArray: () => [] }
+    }
+    if (normalized.startsWith('CREATE INDEX IF NOT EXISTS IDX_PLUGIN_STATE_DOCS_APP_ID'))
+      return { toArray: () => [] }
+    if (normalized.startsWith('SELECT CACHE_KEY, APP_ID, REVISION, BODY, UPDATED_AT FROM PLUGIN_STATE_DOCS WHERE CACHE_KEY = ?')) {
       const row = rows.get(String(bindings[0]))
       return { toArray: () => row ? [{ ...row }] : [] }
+    }
+    if (normalized.startsWith('SELECT REVISION, UPDATED_AT FROM PLUGIN_STATE_DOCS WHERE CACHE_KEY = ?')) {
+      const row = rows.get(String(bindings[0]))
+      return { toArray: () => row ? [{ revision: row.revision, updated_at: row.updated_at }] : [] }
     }
     if (normalized.startsWith('SELECT REVISION FROM PLUGIN_STATE_DOCS WHERE CACHE_KEY = ?')) {
       const row = rows.get(String(bindings[0]))
       return { toArray: () => row ? [{ revision: row.revision }] : [] }
     }
     if (normalized.startsWith('INSERT OR REPLACE INTO PLUGIN_STATE_DOCS')) {
-      const [cacheKey, revision, body, updatedAt] = bindings as [string, string | null, string, number]
-      rows.set(cacheKey, { cache_key: cacheKey, revision, body, updated_at: updatedAt })
+      const [cacheKey, appId, revision, body, updatedAt] = bindings as [string, string, string | null, string, number]
+      rows.set(cacheKey, { cache_key: cacheKey, app_id: appId, revision, body, updated_at: updatedAt })
       return { toArray: () => [] }
     }
     if (normalized.startsWith('DELETE FROM PLUGIN_STATE_DOCS WHERE CACHE_KEY = ?')) {
       rows.delete(String(bindings[0]))
+      return { toArray: () => [] }
+    }
+    if (normalized.startsWith('SELECT CACHE_KEY FROM PLUGIN_STATE_DOCS WHERE APP_ID = ?')) {
+      const appId = String(bindings[0])
+      const matches = [...rows.values()]
+        .filter(row => row.app_id === appId)
+        .map(row => ({ cache_key: row.cache_key }))
+      return { toArray: () => matches }
+    }
+    if (normalized.startsWith('DELETE FROM PLUGIN_STATE_DOCS WHERE APP_ID = ?')) {
+      const appId = String(bindings[0])
+      for (const [key, row] of rows.entries()) {
+        if (row.app_id === appId)
+          rows.delete(key)
+      }
       return { toArray: () => [] }
     }
     throw new Error(`Unexpected SQL query in test harness: ${query}`)
@@ -232,7 +266,7 @@ describe('PluginStateRegion Durable Object & helpers', () => {
       enabled: true,
       hasStub: true,
       putRes: { stored: 1, skippedStale: 0, skippedOversize: 1 },
-      readRes: { revision: '2', body: '{"v":2}' },
+      readRes: { revision: '2', body: '{"v":2}', updatedAt: expect.any(Number) },
       delRes: { deleted: 1 },
       afterDel: null,
     })
@@ -369,5 +403,111 @@ describe('PluginStateRegion Durable Object & helpers', () => {
       app_id: 'com.example.app',
       skipped: 'disabled',
     })
+  })
+
+  it('enforces 24h entry TTL, migrates legacy schemas missing app_id, and supports app-wide invalidation', async () => {
+    const store = createFakeSqlStorage({ hasAppIdColumn: false })
+    const t0 = 1_700_000_000_000
+    const region = new PluginStateRegion({ storage: { sql: store.sql } } as any, {})
+
+    expect(region.putDocs([
+      { cacheKey: 'ps1:a:com.example.app', appId: 'com.example.app', revision: '50', body: '{"v":50}' },
+      { cacheKey: 'ps1:v:com.example.app:1', appId: 'com.example.app', revision: '50', body: '{"ver":1}' },
+      { cacheKey: 'ps1:a:com.example.other', appId: 'com.example.other', revision: '9', body: '{"v":9}' },
+    ], t0)).toEqual({ stored: 3, skippedStale: 0, skippedOversize: 0 })
+
+    // ALTER TABLE migration ran once for the missing app_id column.
+    expect(store.sql.exec.mock.calls.some(([q]) => String(q).includes('ALTER TABLE plugin_state_docs ADD COLUMN app_id'))).toBe(true)
+
+    // Still readable just before TTL expiry.
+    expect(region.getDoc('ps1:a:com.example.app', t0 + PLUGIN_STATE_REGION_DO_TTL_MS - 1)).toMatchObject({
+      cacheKey: 'ps1:a:com.example.app',
+      revision: '50',
+      updatedAt: t0,
+    })
+
+    // Once expired, getDoc deletes both SQLite row and LRU entry, and putDocs lets a lower revision replace it.
+    expect(region.getDoc('ps1:a:com.example.app', t0 + PLUGIN_STATE_REGION_DO_TTL_MS)).toBeNull()
+    expect(store.rows.has('ps1:a:com.example.app')).toBe(false)
+    expect(region.putDocs([
+      { cacheKey: 'ps1:v:com.example.app:1', appId: 'com.example.app', revision: '1', body: '{"ver":"fresh"}' },
+    ], t0 + PLUGIN_STATE_REGION_DO_TTL_MS)).toEqual({ stored: 1, skippedStale: 0, skippedOversize: 0 })
+    expect(region.getDoc('ps1:v:com.example.app:1', t0 + PLUGIN_STATE_REGION_DO_TTL_MS + 10)).toMatchObject({
+      revision: '1',
+      body: '{"ver":"fresh"}',
+    })
+
+    // deleteApp wipes every key belonging to the app while leaving unrelated apps intact.
+    expect(region.deleteApp('com.example.app')).toEqual({ deleted: 1 })
+    expect(region.getDoc('ps1:v:com.example.app:1', t0 + PLUGIN_STATE_REGION_DO_TTL_MS + 10)).toBeNull()
+    expect(region.getDoc('ps1:a:com.example.other', t0 + 10)).toMatchObject({ revision: '9', body: '{"v":9}' })
+
+    // HTTP /delete_app helper and /plugin_state/region_sync invalidate_app work end-to-end.
+    const { ns } = createDoNamespace()
+    const app = new Hono()
+    app.get('/app-del', async (c) => {
+      await putPluginStateRegionDocs(c, 'com.example.app', [
+        { cacheKey: 'ps1:a:com.example.app', appId: 'com.example.app', revision: '10', body: '{"v":10}' },
+        { cacheKey: 'ps1:m:99', appId: 'com.example.app', revision: '10', body: '{"m":99}' },
+      ])
+      const delApp = await deletePluginStateRegionApp(c, 'com.example.app')
+      const after = await readPluginStateRegionDoc(c, 'com.example.app', 'ps1:m:99')
+      return c.json({ delApp, after })
+    })
+    const helperRes = await app.request('/app-del', undefined, {
+      ENV_NAME: 'capgo_plugin-eu-prod',
+      PLUGIN_STATE_REGION_DO: ns,
+    })
+    expect(await helperRes.json()).toEqual({
+      delApp: { deleted: 2 },
+      after: null,
+    })
+
+    const env = {
+      ENV_NAME: 'capgo_plugin-eu-prod',
+      API_SECRET: 'test-secret',
+      PLUGIN_STATE_REGION_DO: ns,
+    }
+    vi.stubEnv('API_SECRET', 'test-secret')
+    vi.stubEnv('ENV_NAME', 'capgo_plugin-eu-prod')
+    try {
+      const seedRes = await pluginWorker.fetch(
+        new Request(`https://plugin.eu.capgo.app${PLUGIN_STATE_REGION_SYNC_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'apisecret': 'test-secret' },
+          body: JSON.stringify({
+            app_id: 'com.example.app',
+            docs: [{ cache_key: 'ps1:a:com.example.app', revision: '20', body: '{"v":20}' }],
+          }),
+        }),
+        env,
+        {} as any,
+      )
+      expect(seedRes.status).toBe(200)
+
+      const invRes = await pluginWorker.fetch(
+        new Request(`https://plugin.eu.capgo.app${PLUGIN_STATE_REGION_SYNC_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'apisecret': 'test-secret' },
+          body: JSON.stringify({
+            app_id: 'com.example.app',
+            invalidate_app: true,
+            docs: [{ cache_key: 'ps1:a:com.example.app', revision: '1', body: '{"v":1}' }],
+          }),
+        }),
+        env,
+        {} as any,
+      )
+      expect(invRes.status).toBe(200)
+      expect(await invRes.json()).toEqual({
+        status: 'ok',
+        app_id: 'com.example.app',
+        app_deleted: 1,
+        put: { stored: 1, skippedStale: 0, skippedOversize: 0 },
+      })
+    }
+    finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

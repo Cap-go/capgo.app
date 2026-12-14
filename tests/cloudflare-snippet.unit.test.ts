@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/snippet/index.js'
 import { pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
-import { getRolloutBucketBps } from '../supabase/functions/_backend/plugin_runtime/utils/rollout.ts'
 import { snippetDeviceHash } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { decodeSnippetEdgeStat } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { updatesEdgeCacheBucket } from '../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
@@ -1882,14 +1881,14 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     expect(await first.json()).toEqual(upstreamPayload)
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
 
-    // Cache hit serves streamed offer body with offer stat header and Content-Encoding.
+    // Cache hit serves streamed offer body with offer stat header and without synthetic Content-Encoding.
     cache.match.mockClear()
     cache.put.mockClear()
     const offerHit = await snippet.fetch(buildRequest('/updates', { ...outdatedReq, device_id: OTHER_DEVICE_ID }))
     expect(offerHit.status).toBe(200)
     expect(offerHit.headers.get('X-Capgo-Edge')).toBe('answer')
     expect(offerHit.headers.get('Content-Type')).toBe('application/json; charset=utf-8')
-    expect(offerHit.headers.get('Content-Encoding')).toBe('identity')
+    expect(offerHit.headers.get('Content-Encoding')).toBeNull()
     expect(await offerHit.json()).toEqual(upstreamPayload)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
@@ -1923,14 +1922,14 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     expect(healedUpstream).toHaveBeenCalledTimes(1)
   })
 
-  it('enforces prod/dev, device/emulator, key_id, xd, provider ASN, ob, offer bps, and IP-limit gates on v9 offers', async () => {
+  it('enforces prod/dev, device/emulator, key_id, xd, provider ASN, builtin match, offer bps, and IP-limit gates on v9 offers', async () => {
     const fetchMock = offerWorker(undefined, offerFill(
       { v: 9, pa: [...PROVIDER_INFRA_ASNS], k: 'k1', xd: [snippetDeviceHash(APP_ID, '00000000-0000-4000-8000-0000000000AB')] },
-      { key: 'k1', prod: true, dev: false, device: true, emulator: false, ob: true },
+      { key: 'k1', prod: true, dev: false, device: true, emulator: false },
     ))
     installFetch(fetchMock)
 
-    // Teach v9 fill from a matching prod physical store-binary device.
+    // Teach v9 fill from a matching prod physical device.
     const matching = updatesBody({ version_name: '1.0.0', version_build: '1.0.0', is_prod: true, is_emulator: false, key_id: 'k1' })
     await snippet.fetch(buildRequest('/updates', matching))
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -1946,7 +1945,8 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
       ['emulator when emulator=false', { ...matching, device_id: OTHER_DEVICE_ID, is_emulator: true }],
       ['key_id mismatch', { ...matching, device_id: OTHER_DEVICE_ID, key_id: 'other-key' }],
       ['excluded override device', { ...matching, device_id: '00000000-0000-4000-8000-0000000000AB' }],
-      ['non-store-binary when ob=true', { ...matching, device_id: OTHER_DEVICE_ID, version_name: '1.5.0', version_build: '1.0.0' }],
+      ['builtin matching of.ver', { ...matching, device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0.0' }],
+      ['builtin matching of.ver after fixSemver', { ...matching, device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0' }],
       ['provider infrastructure ASN', { ...matching, device_id: OTHER_DEVICE_ID }, { asn: 15169 }],
     ]
     let expectedCalls = 1
@@ -1984,69 +1984,44 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     expect((await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: outOffer, version_name: '2.0.0' })))).headers.get('X-Capgo-Edge')).toBe('answer')
   })
 
-  it('evaluates deterministic partial rollout buckets (of.ro) matching rollout.ts', async () => {
-    const ro = { rid: 'rollout-1', rvid: 201, rver: '2.1.0', pct: 3500, sel: false }
-    const deviceMatching = (selected: boolean) => {
-      for (let i = 1; ; i++) {
-        const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
-        const bucket = getRolloutBucketBps({ appId: APP_ID, channelId: 9, deviceId: id, rolloutId: ro.rid, rolloutVersionId: ro.rvid })
-        if ((bucket < ro.pct) === selected)
-          return id
-      }
+  it('rejects legacy of.ro/of.ob fills and serves builtin devices only when version_build differs from of.ver', async () => {
+    // 1. Legacy v9 fills carrying of.ro or of.ob must be rejected by parseEdgeFill/isOfferRule.
+    for (const badOf of [
+      { ro: { rid: 'rollout-1', rvid: 201, rver: '2.1.0', pct: 5000, sel: false } },
+      { ob: true },
+    ]) {
+      cache = buildCache()
+      vi.stubGlobal('caches', { default: cache })
+      const legacyWorker = offerWorker(
+        { version: '2.0.0', url: 'https://cdn.example.com/2.0.0.zip', session_key: '', checksum: 'sum200' },
+        offerFill({}, badOf),
+      )
+      installFetch(legacyWorker)
+      await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '1.0.0', version_build: '1.0.0' })))
+      const second = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: '1.0.0', version_build: '1.0.0' })))
+      expect(second.headers.get('X-Capgo-Edge')).toBeNull()
+      expect(legacyWorker).toHaveBeenCalledTimes(2)
     }
-    const selectedDev = deviceMatching(true)
-    const unselectedDev = deviceMatching(false)
 
-    const worker = offerWorker(
-      { version: '2.0.0', url: 'https://cdn.example.com/2.0.0.zip', session_key: '', checksum: 'sum200' },
-      offerFill({ n: '2.0.0' }, { ver: '2.0.0', ro }),
-    )
-    installFetch(worker)
-
-    // Teach from an unselected device (sel: false).
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: unselectedDev, version_name: '1.0.0' })))
-    expect(worker).toHaveBeenCalledTimes(1)
-
-    // Another unselected device on 1.0.0 gets cached stable offer 2.0.0.
-    const stableOffer = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: unselectedDev, version_name: '1.0.0' })))
-    expect(stableOffer.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(await stableOffer.json()).toMatchObject({ version: '2.0.0' })
-    expect(worker).toHaveBeenCalledTimes(1)
-
-    // A device already running the rollout version (2.1.0) must NOT receive the stable 2.0.0 offer or 2.0.0 up-to-date.
-    const alreadyOnRollout = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: unselectedDev, version_name: '2.1.0' })))
-    expect(alreadyOnRollout.headers.get('X-Capgo-Edge')).toBeNull()
-    expect(worker).toHaveBeenCalledTimes(2)
-
-    // Selected device in rollout cohort must NOT get stable 2.0.0 offer or 2.0.0 up-to-date.
-    const selectedOffer = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: selectedDev, version_name: '1.0.0' })))
-    expect(selectedOffer.headers.get('X-Capgo-Edge')).toBeNull()
-    expect(worker).toHaveBeenCalledTimes(3)
-    const selectedUpToDate = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: selectedDev, version_name: '2.0.0' })))
-    expect(selectedUpToDate.headers.get('X-Capgo-Edge')).toBeNull()
-    expect(worker).toHaveBeenCalledTimes(4)
-
-    // Now test sel: true fill teaching rollout version 2.1.0.
+    // 2. Builtin device behind of.ver hits cached v9 offer; matching of.ver falls through to worker.
     cache = buildCache()
     vi.stubGlobal('caches', { default: cache })
-    const roTrue = { ...ro, sel: true }
-    const workerTrue = offerWorker(
-      { version: '2.1.0', url: 'https://cdn.example.com/2.1.0.zip', session_key: '', checksum: 'sum201' },
-      offerFill({ n: '2.1.0' }, { ver: '2.1.0', ro: roTrue }),
-    )
-    installFetch(workerTrue)
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: selectedDev, version_name: '1.0.0' })))
-    const rolloutHit = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: selectedDev, version_name: '1.0.0' })))
-    expect(rolloutHit.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(await rolloutHit.json()).toMatchObject({ version: '2.1.0' })
+    const uniformWorker = offerWorker()
+    installFetch(uniformWorker)
+    await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '1.0.0', version_build: '1.0.0' })))
+    expect(uniformWorker).toHaveBeenCalledTimes(1)
 
-    const unselectedMiss = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: unselectedDev, version_name: '1.0.0' })))
-    expect(unselectedMiss.headers.get('X-Capgo-Edge')).toBeNull()
-    expect(workerTrue).toHaveBeenCalledTimes(2)
+    const builtinBehind = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '1.0.0' })))
+    expect(builtinBehind.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(await builtinBehind.json()).toMatchObject({ version: '2.0.0' })
+    expect(uniformWorker).toHaveBeenCalledTimes(1)
 
-    // Even if an unselected device already runs 2.1.0 (e.g. from higher earlier pct), already_on_rollout allows 2.1.0 up-to-date.
-    const keepRolloutUpToDate = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: unselectedDev, version_name: '2.1.0' })))
-    expect(keepRolloutUpToDate.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(await keepRolloutUpToDate.json()).toEqual(NO_NEW_BODY)
+    const builtinSame = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0.0' })))
+    expect(builtinSame.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(uniformWorker).toHaveBeenCalledTimes(2)
+
+    const builtinFixSemverSame = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_name: 'builtin', version_build: '2.0' })))
+    expect(builtinFixSemverSame.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(uniformWorker).toHaveBeenCalledTimes(3)
   })
 })

@@ -9,12 +9,11 @@ import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supa
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetOfferFill, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetOfferFill, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { DEFAULT_DEVICE_DATA_COLLECTION } from '../supabase/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts'
 import { buildReplayRequest, chunkSnippetEdgeRecords, coalesceSnippetEdgeLogpushRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, estimateSnippetEdgeRecordPoints, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, unpackSnippetEdgeChunk } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { createPluginStateDatabase, PluginStateSession } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
-import type { PluginStateAppDoc } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { getRolloutBucketBps } from '../supabase/functions/_backend/plugin_runtime/utils/rollout.ts'
+import { pluginStateImmutableKey, type PluginStateAppDoc } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 
 (globalThis as any).EdgeRuntime = undefined
 
@@ -1146,30 +1145,25 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
     }
     for (const key of ENV_KEYS)
       vi.stubEnv(key, env[key as keyof typeof env] ?? '')
-    const ns = opts.storeOverrides
+    const kvEntries = new Map<string, unknown>()
+    const pointerEntries = new Map<string, { f: number, generation: string, kvKey: string }>()
+    if (opts.storeOverrides) {
+      for (const [logicalKey, value] of Object.entries(opts.storeOverrides)) {
+        const kvKey = await pluginStateImmutableKey(logicalKey, '1')
+        kvEntries.set(logicalKey, value)
+        kvEntries.set(kvKey, value)
+        pointerEntries.set(logicalKey, { f: 1, generation: '1', kvKey })
+      }
+    }
+    const store = {
+      get: async (key: string) => (kvEntries.has(key) ? kvEntries.get(key) : null),
+    } as any
+    const pointers = opts.storeOverrides
       ? {
-          idFromName: (name: string) => name,
-          get: () => ({
-            fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-              const url = new URL(String(input))
-              if (url.pathname === '/get') {
-                const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string }
-                if (payload.cacheKey && payload.cacheKey in opts.storeOverrides!) {
-                  return Response.json({
-                    hit: true,
-                    doc: {
-                      cacheKey: payload.cacheKey,
-                      revision: '1',
-                      body: JSON.stringify({ v: opts.storeOverrides![payload.cacheKey] }),
-                      updatedAt: Date.now(),
-                    },
-                  })
-                }
-                return Response.json({ hit: false, doc: null })
-              }
-              return Response.json({ stored: 0, skippedStale: 0, skippedOversize: 0 })
-            },
-          }),
+          get: async (key: string) => {
+            const pointer = pointerEntries.get(key)
+            return pointer ? { json: async () => pointer } : null
+          },
         }
       : undefined
     try {
@@ -1177,9 +1171,6 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
       app.post('/', async (c) => {
         if (opts.servingRegions)
           c.res.headers.set('X-Serving-Regions', opts.servingRegions.join(','))
-        const store = {
-          get: async (key: string) => (opts.storeOverrides && key in opts.storeOverrides ? opts.storeOverrides[key] : null),
-        } as any
         const session = new PluginStateSession(c, store, 'com.edge.app', doc)
         markPluginStateServed(c)
         const { drizzle } = createPluginStateDatabase(c, session)
@@ -1203,7 +1194,11 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
           cacheHit: true,
         })
       })
-      return await app.request('/', { method: 'POST' }, { ...env, PLUGIN_STATE: {}, ...(ns ? { PLUGIN_STATE_REGION_DO: ns } : {}) })
+      return await app.request('/', { method: 'POST' }, {
+        ...env,
+        PLUGIN_STATE: store,
+        ...(pointers ? { PLUGIN_STATE_POINTERS: pointers } : {}),
+      })
     }
     finally {
       vi.unstubAllEnvs()
@@ -1261,7 +1256,7 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
       },
     })
 
-    // Partial unpaused rollout attaches deterministic ro metadata matching rollout bucket.
+    // Partial unpaused rollouts must never emit v9 positive offer fills.
     const rolloutVersion = { id: 201, name: '2.1.0', r2_path: 'orgs/org-1/2.1.0.zip', checksum: 'sum201', deleted: false, external_url: null, manifest_count: 0, key_id: null, session_key: null, min_update_version: null }
     const partialDoc = buildOfferAppDoc({
       owner: { rollout_channel_count: 1, rollout_paused_version_names: [] },
@@ -1269,12 +1264,19 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
       rolloutVersion,
     })
     const devId = '00000000-0000-4000-8000-000000000001'
-    const expectedSelected = getRolloutBucketBps({ appId: 'com.edge.app', channelId: 9, deviceId: devId, rolloutId: 'rollout-1', rolloutVersionId: 201 }) < 5000
     const partialOffer = await runStateUpdate(partialDoc, { device_id: devId })
-    expect(readFill(partialOffer.headers)?.of).toMatchObject({
-      ver: expectedSelected ? '2.1.0' : '2.0.0',
-      ro: { rid: 'rollout-1', rvid: 201, rver: '2.1.0', pct: 5000, sel: expectedSelected },
+    expect(partialOffer.status).toBe(200)
+    expect(readFill(partialOffer.headers)).toBeNull()
+
+    // 100% unpaused rollouts remain uniform across devices, so v9 positive offers are emitted.
+    const fullDoc = buildOfferAppDoc({
+      owner: { rollout_channel_count: 1, rollout_paused_version_names: [] },
+      channel: { rollout_enabled: true, rollout_version: 201, rollout_id: 'r-full', rollout_paused_at: null, rollout_percentage_bps: 10_000 },
+      rolloutVersion,
     })
+    const fullOffer = await runStateUpdate(fullDoc, { device_id: devId })
+    expect(fullOffer.status).toBe(200)
+    expect(readFill(fullOffer.headers)).toMatchObject({ v: 9, of: { ver: '2.1.0' } })
 
     // Gate 1: SNIPPET_EDGE_OFFER_ANSWER=off
     const gate1 = await runStateUpdate(baseDoc, {}, { SNIPPET_EDGE_OFFER_ANSWER: 'off' })
@@ -1339,6 +1341,42 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
     expect(gate9.status).toBe(200)
     expect(await gate9.json()).toMatchObject({ version: '2.0.0' })
     expect(readFill(gate9.headers)).toBeNull()
+
+    // Gate 10: plugins that do not support manifest / Brotli offers
+    const gate10 = await runStateUpdate(baseDoc, { plugin_version: '6.20.0' })
+    expect(gate10.status).toBe(200)
+    expect(await gate10.json()).toMatchObject({ version: '2.0.0' })
+    expect(readFill(gate10.headers)).toBeNull()
+
+    // Gate 11: *_from_builtin update_package modes depend on version_build
+    for (const pkg of ['zip_from_builtin', 'delta_from_builtin'] as const) {
+      const fromBuiltinDoc = buildOfferAppDoc({ channel: { update_package: pkg } })
+      const gate11 = await runStateUpdate(fromBuiltinDoc)
+      expect(gate11.status).toBe(200)
+      expect(await gate11.json()).toMatchObject({ version: '2.0.0' })
+      expect(readFill(gate11.headers)).toBeNull()
+    }
+
+    // Gate 12: delta manifests larger than SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES skip v9 offers
+    const bigEntries = Array.from({ length: SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES + 1 }, (_, i) => ({
+      file_name: `f${i}.js`,
+      file_hash: `h${i}`,
+      s3_path: `f${i}`,
+    }))
+    getManifestUrlMock.mockReturnValueOnce(
+      bigEntries.map(e => ({ file_name: e.file_name, file_hash: e.file_hash, download_url: `https://cdn.example.com/files/${e.s3_path}` })),
+    )
+    const bigDeltaDoc = buildOfferAppDoc({
+      owner: { manifest_bundle_count: 1 },
+      channel: { update_package: 'delta' },
+      version: { manifest_count: bigEntries.length },
+      manifestIds: [200],
+    })
+    const bigManifestDoc = { f: 1, built_at: Date.now(), version_id: 200, app_id: 'com.edge.app', deleted: false, entries: bigEntries, sizes: [] }
+    const gate12 = await runStateUpdate(bigDeltaDoc, {}, {}, { storeOverrides: { 'ps1:m:200': bigManifestDoc } })
+    expect(gate12.status).toBe(200)
+    expect((await gate12.json() as { manifest?: unknown[] }).manifest?.length).toBe(SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES + 1)
+    expect(readFill(gate12.headers)).toBeNull()
   })
 
   it('decodes, estimates, refuses coalescing, and replays k=offer stats including stale replay checks', async () => {

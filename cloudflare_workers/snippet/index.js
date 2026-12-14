@@ -677,22 +677,6 @@ function pluginStateBucket(appId, deviceId) {
   return fnv1a(`plugin-state:${appId}:${deviceId}`) % 10000
 }
 
-/** Same UTF-16 FNV-1a + fmix32 bucket as rollout.ts `getRolloutBucketBps`. */
-function rolloutBucketBps(appId, channelId, rolloutId, rolloutVersionId, deviceId) {
-  const input = `${appId}\0${channelId}\0${rolloutId}\0${rolloutVersionId}\0${deviceId.toLowerCase()}`
-  let hash = 0x811C9DC5
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  hash ^= hash >>> 16
-  hash = Math.imul(hash, 0x85EBCA6B)
-  hash ^= hash >>> 13
-  hash = Math.imul(hash, 0xC2B2AE35)
-  hash ^= hash >>> 16
-  return Math.floor(((hash >>> 0) / 0x100000000) * 10000)
-}
-
 /** The worker serves this device from KV (fill.ks: its KV share). */
 function isKvCohort(fill, appId, deviceId) {
   const share = isNum(fill?.ks) ? fill.ks : 0
@@ -854,17 +838,10 @@ function isAnswerableChannelSelfBody(body, appId) {
     && ['defaultChannel', 'channel', 'custom_id', 'version_os'].every(key => isOptionalString(body[key]))
 }
 
-function isOfferRolloutRule(ro) {
-  return isPlainObject(ro)
-    && isStr(ro.rid) && ro.rid !== ''
-    && Number.isSafeInteger(ro.rvid) && ro.rvid > 0
-    && isStr(ro.rver) && ro.rver !== ''
-    && Number.isInteger(ro.pct) && ro.pct > 0 && ro.pct < 10000
-    && isBool(ro.sel)
-}
-
 function isOfferRule(of, n, k) {
   return isPlainObject(of)
+    && of.ro === undefined
+    && of.ob === undefined
     && isStr(of.ver) && of.ver !== '' && of.ver !== 'builtin' && of.ver === n
     && OFFER_PKGS.has(of.pkg)
     && (of.key === null || isStr(of.key)) && of.key === k
@@ -872,18 +849,6 @@ function isOfferRule(of, n, k) {
     && Number.isSafeInteger(of.chId) && of.chId > 0
     && isStr(of.chName) && of.chName !== '' && of.chName.length <= MAX_EDGE_CHANNEL_LENGTH
     && (of.bps === undefined || (isNum(of.bps) && of.bps > 0 && of.bps <= 10000))
-    && (of.ob === undefined || isBool(of.ob))
-    && (of.ro === undefined || isOfferRolloutRule(of.ro))
-}
-
-function isUpToDateAllowedByRollout(appId, body, of) {
-  const ro = of.ro
-  if (!ro)
-    return true
-  if (body.version_name === ro.rver)
-    return ro.sel === true
-  const selected = rolloutBucketBps(appId, of.chId, ro.rid, ro.rvid, body.device_id) < ro.pct
-  return selected === ro.sel
 }
 
 function isAnswerableOfferBody(body, appId, fill) {
@@ -897,14 +862,13 @@ function isAnswerableOfferBody(body, appId, fill) {
     && isStr(body.version_name) && body.version_name !== '' && body.version_name !== of.ver
     && isStr(body.version_build) && body.version_build !== 'unknown'
     && isParsableVersionBuild(body.version_build)
+    && !(body.version_name === 'builtin' && (body.version_build === of.ver || fixSemver(body.version_build) === of.ver))
     && !isExcludedDevice(fill, appId, body.device_id)
     && isAnswerablePluginVersion(body.plugin_version, fill.cs)
     && isOptionalString(body.defaultChannel, MAX_EDGE_CHANNEL_LENGTH)
     && (!body.key_id || !of.key || body.key_id === of.key)
     && (body.is_prod === true ? of.prod === true : of.dev === true)
     && (body.is_emulator === true ? of.emulator === true : of.device === true)
-    && (of.ob === undefined || isStoreBinary(body) === of.ob)
-    && isUpToDateAllowedByRollout(appId, body, of)
 }
 
 function isValidStatsMetadata(metadata) {
@@ -1018,15 +982,14 @@ function edgeAnswerResponse(body, statHeader) {
 }
 
 function edgeOfferResponse(cachedOffer, statHeader) {
-  const headers = {
-    [CT]: cachedOffer.headers.get(CT) || JSON_CT,
-    'X-Capgo-Edge': 'answer',
-    [EDGE_STAT_HEADER]: statHeader,
-  }
-  const encoding = cachedOffer.headers.get('Content-Encoding')
-  if (encoding)
-    headers['Content-Encoding'] = encoding
-  return new Response(cachedOffer.body, { status: 200, headers })
+  return new Response(cachedOffer.body, {
+    status: 200,
+    headers: {
+      [CT]: cachedOffer.headers.get(CT) || JSON_CT,
+      'X-Capgo-Edge': 'answer',
+      [EDGE_STAT_HEADER]: statHeader,
+    },
+  })
 }
 
 /** Serves the request from the stored edge answer, or returns null to call the worker. */
@@ -1046,7 +1009,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     if (fill.v === 9) {
       if (!isOfferRule(fill.of, fill.n, fill.k))
         return null
-      if (isAnswerableUpdatesBody(body, appId, fill) && isUpToDateAllowedByRollout(appId, body, fill.of)) {
+      if (isAnswerableUpdatesBody(body, appId, fill)) {
         const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.n })
         if (!ip || !statHeader || !canSpend(budget, 1, 2))
           return null
@@ -1194,8 +1157,8 @@ function sameOptionalList(a, b) {
 function isRedundantEdgeFillWrite(existing, fill, endpoint) {
   if (!isPlainObject(existing) || !isNum(existing.exp) || existing.exp - Date.now() <= fill.ttl * 500 || existing.e !== endpoint)
     return false
-  // Do not let a plain up-to-date fill overwrite a live unconditional v9 offer fill for the same version.
-  if (endpoint === 'updates' && existing.v === 9 && isPlainObject(existing.of) && !existing.of.ro && fill.v !== 9 && !fill.sb && !fill.b && !fill.bl
+  // Do not let a plain up-to-date fill overwrite a live v9 offer fill for the same version.
+  if (endpoint === 'updates' && existing.v === 9 && isPlainObject(existing.of) && fill.v !== 9 && !fill.sb && !fill.b && !fill.bl
     && ['bps', 'ks', 'kv', 'tags', 'n', 'k', 'cs'].every(k => existing[k] === fill[k])
     && sameOptionalList(existing.pa, fill.pa) && sameOptionalList(existing.xd, fill.xd))
     return true
@@ -1249,9 +1212,6 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
       [CTAG]: fill.tags,
       [EDGE_KIND_HEADER]: 'offer',
     }
-    const encoding = headers.get('Content-Encoding')
-    if (encoding)
-      offerHeaders['Content-Encoding'] = encoding
     const offerStored = await cachePut(
       budget,
       offerEdgeCacheKey(fillKey, fill.of.ver, fill.of.pkg),
