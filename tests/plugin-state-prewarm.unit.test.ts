@@ -1035,9 +1035,9 @@ describe('plugin state prewarm fan-out (API worker)', () => {
             }, { once: true })
           })
         }
-        await new Promise(resolve => setTimeout(resolve, 300))
         const decoded = await readPrewarmRequestBody(new Request(String(url), init)) as { push?: Array<{ app_id: string }> }
         const reqApps = (decoded.push ?? []).map(app => app.app_id)
+        await new Promise<void>(resolve => { queueMicrotask(() => queueMicrotask(() => resolve())) })
         healthyCalls.push(reqApps)
         return new Response(JSON.stringify({
           colo: 'CMH',
@@ -1050,12 +1050,10 @@ describe('plugin state prewarm fan-out (API worker)', () => {
       const expectedHealthyCalls = (PLUGIN_REGIONS.length - 1) * 3 * runs.length
       const pending = Promise.all(appSets.map(ids => prewarmPluginStateRegions(drain, ids)))
       try {
-        for (let tick = 0; tick < 400 && (healthyCalls.length < expectedHealthyCalls || maxStalled < 1); tick++) {
-          await vi.advanceTimersByTimeAsync(100)
-          await Promise.resolve()
-        }
-        expect(healthyCalls).toHaveLength(expectedHealthyCalls)
-        expect(maxStalled).toBe(1)
+        await vi.waitFor(() => {
+          expect(healthyCalls).toHaveLength(expectedHealthyCalls)
+          expect(maxStalled).toBe(1)
+        }, { timeout: 5_000, interval: 10 })
         await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
         const flat = (await pending).flat()
         expect(flat.filter(result => result.region !== stalledRegion && result.status === 200)).toHaveLength(expectedHealthyCalls)
