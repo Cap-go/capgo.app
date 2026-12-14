@@ -163,7 +163,7 @@ async function logOut() {
     <button
       ref="trigger"
       type="button"
-      class="d-btn d-btn-ghost h-auto min-h-11 w-full justify-start gap-0 rounded-lg border-none p-0 text-left font-normal text-gray-300 shadow-none hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+      class="flex h-auto min-h-11 w-full items-center justify-start gap-0 rounded-lg border-none bg-transparent p-0 text-left font-normal text-gray-300 shadow-none transition-colors duration-150 cursor-pointer select-none hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500"
       :class="{ 'bg-slate-700/50': open }"
       :title="props.compact ? displayName || main.user?.email : undefined"
       :aria-label="triggerLabel"
