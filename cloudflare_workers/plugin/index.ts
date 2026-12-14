@@ -212,9 +212,14 @@ async function reportExhaustedPackedQueueFailure(
 }
 
 function queueMessageFileKey(body: unknown): string | null {
-  if (isSnippetEdgeFileResumeMessage(body))
-    return body.snippetEdgeStatsFile
-  return getR2NotificationObjectKey(body)
+  try {
+    if (isSnippetEdgeFileResumeMessage(body))
+      return body.snippetEdgeStatsFile
+    return getR2NotificationObjectKey(body)
+  }
+  catch {
+    return null
+  }
 }
 
 /**

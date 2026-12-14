@@ -965,8 +965,8 @@ export function recordIndexOfLegacyGroup(records: SnippetEdgeStatRecord[], group
 export function getR2NotificationObjectKey(body: unknown): string | null {
   if (!body || typeof body !== 'object')
     return null
-  const { action, object } = body as { action?: string, object?: { key?: unknown } }
-  if (action && !action.startsWith('PutObject') && !action.startsWith('CompleteMultipartUpload') && !action.startsWith('CopyObject'))
+  const { action, object } = body as { action?: unknown, object?: { key?: unknown } }
+  if (action !== undefined && (typeof action !== 'string' || (!action.startsWith('PutObject') && !action.startsWith('CompleteMultipartUpload') && !action.startsWith('CopyObject'))))
     return null
   return typeof object?.key === 'string' ? object.key : null
 }
@@ -1409,10 +1409,23 @@ export async function consumeSnippetEdgeStatsMessage(
     }
   }))
 
+  const validChunkCount = unpacked.filter(records => records !== null).length
+  if (validChunkCount === 0)
+    return
+
   const failed: Array<{ index: number, part: Uint8Array, attempt: number, error: unknown } | undefined> = Array.from({ length: parts.length })
+  const unstarted: Array<{ index: number, part: Uint8Array, attempt: number } | undefined> = Array.from({ length: parts.length })
+  const exhausted: Array<{ index: number, attempt: number, error: unknown }> = []
+  let succeededCount = 0
+  let firstError: unknown = null
+  let hasFailure = false
   let next = 0
   async function worker() {
     while (next < parts.length) {
+      // During a relay outage (failures before any chunk has succeeded), stop
+      // launching additional waves instead of burning attempts on later chunks.
+      if (hasFailure && succeededCount === 0)
+        return
       const index = next++
       const records = unpacked[index]
       unpacked[index] = null
@@ -1423,25 +1436,49 @@ export async function consumeSnippetEdgeStatsMessage(
       try {
         const chunk: SnippetEdgeReplayMessage = { snippetEdgeStats: records }
         await deliver(`${requestId}:${index}`, chunk, { attempt, maxAttempts: MAX_REPLAY_ATTEMPTS })
+        succeededCount++
       }
       catch (error) {
-        // Bounded like the record replays: a chunk that failed MAX_REPLAY_ATTEMPTS times is dropped (logged).
-        if (attempt >= MAX_REPLAY_ATTEMPTS) {
-          cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped after relay failures', chunk: index, attempt, error })
-          continue
-        }
-        failed[index] = { index, part: parts[index]!, attempt, error }
+        if (!hasFailure)
+          firstError = error
+        hasFailure = true
+        if (attempt >= MAX_REPLAY_ATTEMPTS)
+          exhausted.push({ index, attempt, error })
+        else
+          failed[index] = { index, part: parts[index]!, attempt, error }
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, parts.length) }, worker))
 
-  const retryEntries = failed.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
+  // If zero chunks succeeded across a multi-chunk packed message, no chunk was
+  // duplicated yet: throw so the queue retries with backoff and dead-letters
+  // instead of burning attempts on every chunk and silently dropping the batch.
+  if (hasFailure && succeededCount === 0 && validChunkCount > 1)
+    throw firstError
+
+  // If a partial failure paused launching later chunks before any succeeded,
+  // preserve those unstarted chunks with their previous attempt counts intact.
+  for (let index = next; index < parts.length; index++) {
+    if (unpacked[index] !== null)
+      unstarted[index] = { index, part: parts[index]!, attempt: previousAttempts?.[index] ?? 0 }
+  }
+
+  for (const dropped of exhausted) {
+    cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped after relay failures', chunk: dropped.index, attempt: dropped.attempt, error: dropped.error })
+  }
+
+  const retryEntries: Array<{ index: number, part: Uint8Array, attempt: number, error?: unknown }> = []
+  for (let index = 0; index < parts.length; index++) {
+    const entry = failed[index] ?? unstarted[index]
+    if (entry)
+      retryEntries.push(entry)
+  }
   if (retryEntries.length > 0) {
     const retryParts = retryEntries.map(entry => entry.part)
     const retryAttempts = retryEntries.map(entry => entry.attempt)
-    const failedChunks = retryEntries.map(entry => entry.index)
-    const first = retryEntries[0]!
+    const failedChunks = retryEntries.filter(entry => 'error' in entry).map(entry => entry.index)
+    const first = retryEntries.find(entry => 'error' in entry) ?? retryEntries[0]!
     cloudlog({
       requestId,
       message: 'snippet edge stats packed chunk failed, queued again',
