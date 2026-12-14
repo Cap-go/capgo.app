@@ -186,6 +186,18 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText('title: |\n  plain text')).toContain('plain text')
   })
 
+  it.concurrent('redacts a single-quoted YAML secret that contains a doubled apostrophe', () => {
+    // YAML writes an apostrophe inside a single-quoted scalar as two apostrophes.
+    const scrubbed = scrubDocFeedbackText("password: 'demo''secret tail' then keep-me")
+    expect(scrubbed).not.toContain('secret')
+    expect(scrubbed).not.toContain('tail')
+    expect(scrubbed).toBe('password: [redacted] then keep-me')
+    // Backslash escapes in single-quoted values from other formats keep working.
+    expect(scrubDocFeedbackText("token='demo\\'secret tail' keep-me")).toBe('token: [redacted] keep-me')
+    // An unclosed value after a doubled apostrophe is still redacted to the end.
+    expect(scrubDocFeedbackText("password: 'demo''secret tail")).toBe('password: [redacted]')
+  })
+
   it.concurrent('keeps text after a closed PEM block and leaves public certificates alone', () => {
     expect(scrubDocFeedbackText('-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY----- after')).toBe('[redacted-private-key] after')
     const cert = '-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----'

@@ -44,8 +44,8 @@ const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
 // suffixes around the keyword (which backtracked catastrophically).
 const ASSIGNMENT_HEAD = /(?<![\w-])(["']?)([\w-]+)\1\s*[:=]\s*/g
 const SECRET_FIELD_NAME = /password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credential/i
-const ASSIGNMENT_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+/y
-const QUOTED_VALUE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/y
+// Unquoted values run to the next space or separator. Quoted values use findQuotedEnd instead.
+const PLAIN_VALUE = /[^\s,;}]+/y
 // YAML block scalar header (`|`, `>`, `|-`, `>+`, `|2`, optionally followed by a comment).
 const BLOCK_SCALAR_HEADER = /[|>](?:[+-]?\d?|\d[+-])[ \t]*(?:#[^\r\n]*)?(?=\r?\n|$)/y
 // Only plain heading anchors are kept in the stored page URL.
@@ -161,6 +161,30 @@ function findContainerEnd(text: string, start: number): number {
   return text.length
 }
 
+/**
+ * End index (exclusive) of the quoted value whose opening quote is at `start`, or -1 when it is
+ * never closed. A backslash escapes the next character (JSON, env files, code). Inside single
+ * quotes a doubled apostrophe (`''`, the YAML escape) is part of the value, not its end, so no
+ * part of a YAML single-quoted secret is left behind. One linear pass.
+ */
+function findQuotedEnd(text: string, start: number): number {
+  const quote = text[start]
+  for (let i = start + 1; i < text.length; i++) {
+    const char = text[i]
+    if (char === '\\') {
+      i++
+    }
+    else if (char === quote) {
+      if (quote === '\'' && text[i + 1] === '\'') {
+        i++
+        continue
+      }
+      return i + 1
+    }
+  }
+  return -1
+}
+
 function blockScalarHeaderEnd(text: string, valueStart: number): number {
   BLOCK_SCALAR_HEADER.lastIndex = valueStart
   return BLOCK_SCALAR_HEADER.test(text) ? BLOCK_SCALAR_HEADER.lastIndex : -1
@@ -246,23 +270,25 @@ function redactSecretAssignments(text: string): string {
       valueEnd = findBlockScalarEnd(text, blockScalarHeaderEnd(text, valueStart), lineIndent(text, head.index))
     }
     else {
-      ASSIGNMENT_VALUE.lastIndex = valueStart
-      const value = ASSIGNMENT_VALUE.exec(text)
-      if (!value) {
-        if (!hasProperties)
-          continue
-        // Only a tag or anchor follows the field: redact it rather than leave it behind.
-        valueEnd = valueStart
+      const opening = text[valueStart]
+      if (opening === '"' || opening === '\'') {
+        // One delimiter scan decides both where the value ends and whether it is closed.
+        // A quoted value with no closing quote is redacted to the end, not cut at the first space.
+        const quotedEnd = findQuotedEnd(text, valueStart)
+        valueEnd = quotedEnd === -1 ? text.length : quotedEnd
       }
       else {
-        valueEnd = valueStart + value[0].length
-      }
-      // A quoted value with no closing quote is redacted to the end, not cut at the first space.
-      const opening = text[valueStart]
-      if (value && (opening === '"' || opening === '\'')) {
-        QUOTED_VALUE.lastIndex = valueStart
-        if (!QUOTED_VALUE.test(text))
-          valueEnd = text.length
+        PLAIN_VALUE.lastIndex = valueStart
+        const value = PLAIN_VALUE.exec(text)
+        if (!value) {
+          if (!hasProperties)
+            continue
+          // Only a tag or anchor follows the field: redact it rather than leave it behind.
+          valueEnd = valueStart
+        }
+        else {
+          valueEnd = valueStart + value[0].length
+        }
       }
     }
     output += `${text.slice(copiedUntil, head.index)}${quote}${field}${quote}: [redacted]`
