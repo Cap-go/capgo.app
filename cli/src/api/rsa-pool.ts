@@ -122,6 +122,8 @@ function resolveWorkerCount(itemCount: number, options?: RsaParallelOptions): nu
 
 function disposeWorker(worker: Worker): void {
   worker.removeAllListeners()
+  // Late errors from a worker tearing down must not become uncaught exceptions.
+  worker.on('error', () => {})
   try {
     worker.unref()
   }

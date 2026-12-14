@@ -2,11 +2,12 @@ import type { UploadReporter } from '../../src/bundle/reporter'
 import type { OptionsUpload } from '../../src/bundle/upload_interface'
 import { describe, expect, it } from 'bun:test'
 import { Buffer } from 'node:buffer'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chdir, cwd } from 'node:process'
+import { chdir, cwd, execPath } from 'node:process'
 import {
   createRSA,
   decryptChecksum,
@@ -190,6 +191,57 @@ describe('RSA KeyObject reuse and worker_threads parallel signing', () => {
     }
     finally {
       chdir(originalCwd)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back cleanly to in-process signing without uncaught exceptions when multiple workers crash on startup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'capgo-rsa-worker-crash-'))
+    try {
+      const preloadPath = join(root, 'crash-workers.mjs')
+      const runnerPath = join(root, 'run-fallback.ts')
+      const poolPath = join(import.meta.dir, '../../src/api/rsa-pool.ts')
+      const cryptoPath = join(import.meta.dir, '../../src/api/crypto.ts')
+      await writeFile(preloadPath, `
+import { isMainThread } from 'node:worker_threads';
+if (!isMainThread) {
+  throw new Error('simulated multi-worker startup failure');
+}
+`)
+      await writeFile(runnerPath, `
+import { createHash } from 'node:crypto';
+import { createRSA, encryptChecksumV3, encryptChecksumV4 } from ${JSON.stringify(cryptoPath)};
+import { createRsaV4Signer, signChecksumsBatch } from ${JSON.stringify(poolPath)};
+
+const { privateKey } = createRSA();
+const digests = Array.from({ length: 80 }, (_, i) => createHash('sha256').update('entry-' + i).digest('hex'));
+const v3 = await signChecksumsBatch('v3', digests, privateKey, { threshold: 1, maxWorkers: 4 });
+for (let i = 0; i < digests.length; i++) {
+  if (v3[i] !== encryptChecksumV3(digests[i], privateKey))
+    throw new Error('V3 fallback mismatch at ' + i);
+}
+
+const signer = createRsaV4Signer(privateKey, digests.length, { threshold: 1, maxWorkers: 4 });
+try {
+  const v4 = await Promise.all(digests.map(d => signer.sign(d, d)));
+  for (let i = 0; i < digests.length; i++) {
+    if (v4[i] !== encryptChecksumV4(digests[i], digests[i], privateKey))
+      throw new Error('V4 fallback mismatch at ' + i);
+  }
+}
+finally {
+  await signer.close();
+}
+// Allow any late worker teardown error events to fire before exiting.
+await new Promise(resolve => setTimeout(resolve, 100));
+console.log('FALLBACK_OK');
+`)
+      const run = spawnSync(execPath, ['--preload', preloadPath, runnerPath], { encoding: 'utf-8' })
+      expect(run.stderr).toBe('')
+      expect(run.status).toBe(0)
+      expect(run.stdout).toContain('FALLBACK_OK')
+    }
+    finally {
       await rm(root, { recursive: true, force: true })
     }
   })
