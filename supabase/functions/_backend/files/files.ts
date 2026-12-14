@@ -310,15 +310,12 @@ function notFoundAttachmentResponse(c: Context, isHead: boolean): Response {
 
 type SettledResult<T> = { ok: true, value: T } | { ok: false, error: unknown }
 
-function settlePromise<T>(operation: () => Promise<T>): Promise<SettledResult<T>> {
+async function settlePromise<T>(operation: () => Promise<T>): Promise<SettledResult<T>> {
   try {
-    return operation().then(
-      value => ({ ok: true as const, value }),
-      error => ({ ok: false as const, error }),
-    )
+    return { ok: true, value: await operation() }
   }
   catch (error) {
-    return Promise.resolve({ ok: false as const, error })
+    return { ok: false, error }
   }
 }
 
