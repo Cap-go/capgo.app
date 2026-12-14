@@ -36,15 +36,35 @@ function imageClient(c: Context) {
   return initS3(c, { serverSide: true })
 }
 
-// On Cloudflare Workers (prod/preprod/alpha), ATTACHMENT_BUCKET is bound to the
-// same R2 bucket as S3_BUCKET (`capgo` / `capgo-preprod` / `capgo-alpha`), so
-// direct R2 list/delete avoids S3 HTTP signing and round-trip overhead.
-// Local, self-hosted API workers, and Edge Functions have no binding and use S3.
+function expectedAttachmentBucketName(envName: string): string | null {
+  if (envName.endsWith('-prod'))
+    return 'capgo'
+  if (envName.endsWith('-preprod'))
+    return 'capgo-preprod'
+  if (envName.endsWith('-alpha'))
+    return 'capgo-alpha'
+  if (envName.endsWith('-local'))
+    return 'capgo-local'
+  return null
+}
+
+// On Cloudflare Workers, ATTACHMENT_BUCKET is bound per worker environment
+// (`capgo` / `capgo-preprod` / `capgo-alpha` / `capgo-local` in api/cloudflare.config.ts).
+// Only use direct R2 list/delete when ATTACHMENT_BUCKET is bound and does not disagree
+// with the configured S3_BUCKET used by uploadImage/listImageFolder; otherwise fall back
+// to batched S3 DeleteObjects so non-prod environments with mismatched S3_BUCKET stay safe.
 function imageR2Bucket(c: Context): R2Bucket | undefined {
   const bucket = (c.env as { ATTACHMENT_BUCKET?: unknown } | undefined)?.ATTACHMENT_BUCKET
-  if (bucket && typeof bucket === 'object' && typeof (bucket as R2Bucket).list === 'function' && typeof (bucket as R2Bucket).delete === 'function')
-    return bucket as R2Bucket
-  return undefined
+  if (!bucket || typeof bucket !== 'object' || typeof (bucket as R2Bucket).list !== 'function' || typeof (bucket as R2Bucket).delete !== 'function')
+    return undefined
+  const envName = getEnv(c, 'ENV_NAME').trim()
+  const configuredBucket = getEnv(c, 'S3_BUCKET').trim()
+  if (envName && configuredBucket) {
+    const boundBucket = expectedAttachmentBucketName(envName)
+    if (!boundBucket || boundBucket !== configuredBucket)
+      return undefined
+  }
+  return bucket as R2Bucket
 }
 
 function trimSlashes(value: string, { start = true, end = false } = {}) {

@@ -57,7 +57,10 @@ const TEST_ENV: Record<string, string> = {
 }
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
-  getEnv: (_c: unknown, key: string) => TEST_ENV[key] ?? '',
+  getEnv: (c: { env?: Record<string, unknown> } | undefined, key: string) => {
+    const fromCtx = c?.env?.[key]
+    return typeof fromCtx === 'string' ? fromCtx : (TEST_ENV[key] ?? '')
+  },
 }))
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
@@ -278,6 +281,40 @@ describe('R2 image storage', () => {
     const batchSizes = mocks.client.makeRequest.mock.calls.map(([req]) => keysInDeleteXml((req as { payload: string }).payload).length)
     expect(batchSizes).toEqual([1_000, 500])
     expect([...stored]).toEqual([`images/org/${ORG_ID}-other/keep.png`])
+  })
+
+  it('falls back to batched S3 DeleteObjects when ENV_NAME ATTACHMENT_BUCKET disagrees with S3_BUCKET', async () => {
+    const r2 = createFakeR2Bucket([`images/org/${ORG_ID}/wrong-bucket.png`])
+    const stored = mockS3KeyStore([
+      `images/org/${ORG_ID}/a.png`,
+      `images/org/${ORG_ID}/b.png`,
+    ])
+    const mismatched = context(USER_ID, {
+      ATTACHMENT_BUCKET: r2.bucket,
+      ENV_NAME: 'capgo_api-preprod',
+      S3_BUCKET: 'capgo',
+    })
+
+    await expect(storage.removeImageFolder(mismatched, `org/${ORG_ID}`)).resolves.toBe(2)
+    expect(r2.list).not.toHaveBeenCalled()
+    expect(r2.delete).not.toHaveBeenCalled()
+    expect(mocks.client.makeRequest).toHaveBeenCalledTimes(1)
+    expect(stored.size).toBe(0)
+
+    const stored2 = mockS3KeyStore([`images/org/${ORG_ID}/c.png`, `images/org/${ORG_ID}/d.png`])
+    await expect(storage.removeImages(mismatched, [`org/${ORG_ID}/c.png`, `org/${ORG_ID}/d.png`])).resolves.toBeUndefined()
+    expect(r2.delete).not.toHaveBeenCalled()
+    expect(stored2.size).toBe(0)
+
+    // Matching prod ENV_NAME + S3_BUCKET continues using the direct R2 binding.
+    const matching = context(USER_ID, {
+      ATTACHMENT_BUCKET: r2.bucket,
+      ENV_NAME: 'capgo_api-prod',
+      S3_BUCKET: 'capgo',
+    })
+    await expect(storage.removeImageFolder(matching, `org/${ORG_ID}`)).resolves.toBe(1)
+    expect(r2.list).toHaveBeenCalledTimes(1)
+    expect(r2.delete).toHaveBeenCalledTimes(1)
   })
 
   it('batches 1,500 R2 folder deletes into 2 bucket.delete calls (1,000 + 500) when ATTACHMENT_BUCKET is bound', async () => {
