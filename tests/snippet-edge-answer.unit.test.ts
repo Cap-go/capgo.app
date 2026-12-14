@@ -760,16 +760,44 @@ describe('snippet edge stats queue', () => {
     expect(await recordsOf([resent])).toEqual([stat(2), stat(5), stat(chunkCount - 1)])
   })
 
-  it('throws and stops launching later waves when a multi-chunk packed message hits a total relay outage', async () => {
+  it('stops launching later waves on wave-1 outage while preserving unstarted attempt counts and progressing past persistently failing chunks', async () => {
     const { env } = buildEnv(null)
-    const parts = await Promise.all(Array.from({ length: SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY * 2 }, (_, index) => packSnippetEdgeChunk([stat(index + 1)])))
-    const failing = vi.fn(async () => {
-      throw new Error('relay 503')
+    const wave = SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY
+    const parts = await Promise.all(Array.from({ length: wave * 2 }, (_, index) => packSnippetEdgeChunk([stat(index + 1)])))
+    const deliveredLater: string[] = []
+    const deliver = vi.fn(async (_id: string, chunk: any) => {
+      const idx = Number(JSON.parse(chunk.snippetEdgeStats[0].b).n) - 1
+      if (idx < wave)
+        throw new Error('relay 503')
+      deliveredLater.push(chunk.snippetEdgeStats[0].b)
     })
-    await expect(consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, failing)).rejects.toThrow('relay 503')
-    // Must not launch later waves or burn attempts / re-queue when zero chunks succeeded.
-    expect(failing).toHaveBeenCalledTimes(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY)
-    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).not.toHaveBeenCalled()
+
+    // Round 1: wave 1 (0..wave-1) fails; wave 2 is not launched and keeps attempt count 0.
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)
+    expect(deliver).toHaveBeenCalledTimes(wave)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(1)
+    const [round1] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0]
+    expect(round1.attempts).toEqual([...Array.from({ length: wave }, () => 1), ...Array.from({ length: wave }, () => 0)])
+
+    // Round 2: wave 1 reaches attempt 2; wave 2 still keeps attempt count 0.
+    await consumeSnippetEdgeStatsMessage(env, 'm2', round1, deliver)
+    expect(deliver).toHaveBeenCalledTimes(wave * 2)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(2)
+    const [round2] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[1]
+    expect(round2.attempts).toEqual([...Array.from({ length: wave }, () => 2), ...Array.from({ length: wave }, () => 0)])
+
+    // Round 3: wave 1 exhausts MAX_REPLAY_ATTEMPTS and is dropped; wave 2 is re-queued intact at attempt 0.
+    await consumeSnippetEdgeStatsMessage(env, 'm3', round2, deliver)
+    expect(deliver).toHaveBeenCalledTimes(wave * 3)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(3)
+    const [round3] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[2]
+    expect(round3.attempts).toBeUndefined()
+    expect(await recordsOf([round3])).toEqual(Array.from({ length: wave }, (_, index) => stat(wave + index + 1)))
+
+    // Round 4: untouched healthy chunks in wave 2 all succeed on their first attempt.
+    await consumeSnippetEdgeStatsMessage(env, 'm4', round3, deliver)
+    expect(deliveredLater).toHaveLength(wave)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(3)
   })
 
   it('bounds re-queues per chunk: a chunk is dropped only after its own third failure', async () => {

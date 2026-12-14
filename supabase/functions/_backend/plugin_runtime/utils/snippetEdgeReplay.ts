@@ -1417,7 +1417,6 @@ export async function consumeSnippetEdgeStatsMessage(
   const unstarted: Array<{ index: number, part: Uint8Array, attempt: number } | undefined> = Array.from({ length: parts.length })
   const exhausted: Array<{ index: number, attempt: number, error: unknown }> = []
   let succeededCount = 0
-  let firstError: unknown = null
   let hasFailure = false
   let next = 0
   async function worker() {
@@ -1439,8 +1438,6 @@ export async function consumeSnippetEdgeStatsMessage(
         succeededCount++
       }
       catch (error) {
-        if (!hasFailure)
-          firstError = error
         hasFailure = true
         if (attempt >= MAX_REPLAY_ATTEMPTS)
           exhausted.push({ index, attempt, error })
@@ -1451,14 +1448,9 @@ export async function consumeSnippetEdgeStatsMessage(
   }
   await Promise.all(Array.from({ length: Math.min(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, parts.length) }, worker))
 
-  // If zero chunks succeeded across a multi-chunk packed message, no chunk was
-  // duplicated yet: throw so the queue retries with backoff and dead-letters
-  // instead of burning attempts on every chunk and silently dropping the batch.
-  if (hasFailure && succeededCount === 0 && validChunkCount > 1)
-    throw firstError
-
-  // If a partial failure paused launching later chunks before any succeeded,
-  // preserve those unstarted chunks with their previous attempt counts intact.
+  // If a wave-1 failure paused launching later chunks before any succeeded,
+  // preserve those unstarted chunks with their previous attempt counts intact
+  // while still advancing/dropping the chunks that were attempted.
   for (let index = next; index < parts.length; index++) {
     if (unpacked[index] !== null)
       unstarted[index] = { index, part: parts[index]!, attempt: previousAttempts?.[index] ?? 0 }
