@@ -355,14 +355,11 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
       parts.push(apps.slice(index, index + GRAPHQL_ALIASES_PER_REQUEST))
     // Every alias batch of the zone runs in one wave so pair count cannot add stages.
     await Promise.all(parts.map(async (part) => {
-      let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
-      let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
-      if (withDeviceFilter && lacksQueryFilter(json)) {
-        // Display only: on such a zone, reads without a device_id (console, CLI) are counted too.
+      // Hosted download URLs omit device_id when zone analytics back bandwidth.
+      const withDeviceFilter = false
+      const json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
+      if (lacksQueryFilter(json))
         zonesWithoutQueryFilter.add(zoneTag)
-        withDeviceFilter = false
-        json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
-      }
       parseAppDaysResponse(json, part, reads)
     }))
   }))

@@ -347,14 +347,12 @@ describe('readZoneBandwidth', () => {
     expect(stages).toBeLessThanOrEqual(3)
   })
 
-  it('retries a zone without the device_id predicate once, then remembers it', async () => {
+  it('counts reads without a device_id filter to match zone-backed download URLs', async () => {
     const queries: string[] = []
     const fetchMock = mockFetch((zoneTag, query) => {
       if (query.includes('settings'))
         return settings(7_776_000)
       queries.push(`${zoneTag}:${query.includes('clientRequestQuery') ? 'device' : 'all'}`)
-      if (zoneTag === ZONE_B && query.includes('clientRequestQuery'))
-        return { data: null, errors: [{ message: 'zone does not have access to the field \'clientrequestquery\'' }] }
       return appDaysResponse([[group('2026-11-28', 1, 11_500)], []])
     })
     const rows = await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-11-28', apps, fetchMock, now)
@@ -363,10 +361,7 @@ describe('readZoneBandwidth', () => {
       { app_id: 'com.a.app', date: '2026-11-28', bandwidth: 2 * (11_500 - DEFAULT_HEADER_BYTES) },
       { app_id: 'com.b.app', date: '2026-11-28', bandwidth: 0 },
     ])
-    expect(queries.sort()).toEqual([`${ZONE}:device`, `${ZONE_B}:all`, `${ZONE_B}:device`])
-    queries.length = 0
-    await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-11-28', apps, fetchMock, now)
-    expect(queries.sort()).toEqual([`${ZONE}:device`, `${ZONE_B}:all`])
+    expect(queries.sort()).toEqual([`${ZONE}:all`, `${ZONE_B}:all`])
   })
 
   it('skips a zone that no longer keeps the day', async () => {

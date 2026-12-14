@@ -594,22 +594,25 @@ export async function applyPushedPluginStateApp(
 
   const removeEntry = async (request: Request, logicalKey: string, endsAt: number): Promise<'removed' | 'kept' | 'pending'> => {
     warmed.delete(request.url)
-    const [docStarted, pointerStarted] = await Promise.all([
-      startOperation(ops, endsAt, () => helper.delete(request)).catch(() => null),
-      startOperation(ops, endsAt, () => deleteCachedPointer(helper, logicalKey, tags)).catch(() => null),
-    ])
-    const [docRes, pointerRes] = await Promise.all([
-      docStarted ? raceTimeout(docStarted.running, endsAt - Date.now()) : Promise.resolve<boolean | 'timeout'>(false),
-      pointerStarted ? raceTimeout(pointerStarted.running, endsAt - Date.now()) : Promise.resolve<boolean | 'timeout'>(false),
-    ])
-    // Avoid unhandled rejections if either delete finishes after timing out.
-    if (docRes === 'timeout')
-      void docStarted?.running.catch(() => undefined)
-    if (pointerRes === 'timeout')
+    const pointerStarted = await startOperation(ops, endsAt, () => deleteCachedPointer(helper, logicalKey, tags)).catch(() => null)
+    const pointerRes = pointerStarted
+      ? await raceTimeout(pointerStarted.running, endsAt - Date.now())
+      : false
+    if (pointerRes === 'timeout') {
       void pointerStarted?.running.catch(() => undefined)
-    if (docRes === 'timeout' || pointerRes === 'timeout')
       return 'pending'
-    return docRes && pointerRes ? 'removed' : 'kept'
+    }
+    if (!pointerRes)
+      return 'kept'
+    const docStarted = await startOperation(ops, endsAt, () => helper.delete(request)).catch(() => null)
+    const docRes = docStarted
+      ? await raceTimeout(docStarted.running, endsAt - Date.now())
+      : false
+    if (docRes === 'timeout') {
+      void docStarted?.running.catch(() => undefined)
+      return 'pending'
+    }
+    return docRes ? 'removed' : 'kept'
   }
 
   const reconcilePushedEntry = async (
@@ -768,6 +771,10 @@ export async function applyPushedPluginStateApp(
     if (pointerStored === 'timeout') {
       reconcileLatePointer(check === 'current')
       throw new PluginStateMiss('cache write timed out')
+    }
+    if (pointerStored === false) {
+      const removal = await removeEntry(request, entry.logicalKey, budgetEndsAt)
+      throw new PluginStateMiss(`cache pointer write failed${removalSuffix(removal)}`)
     }
     if (check !== 'current')
       throw new PluginStateMiss(`publication moved during the prewarm${removalSuffix(check)}`)

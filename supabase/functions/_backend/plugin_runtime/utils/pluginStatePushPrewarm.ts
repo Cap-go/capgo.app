@@ -193,7 +193,14 @@ async function parsePushedEntry(
     const name = entry.params.name
     if (entry.params.app_id !== appId || typeof name !== 'string' || name.length === 0 || name.length > 256)
       return null
-    if (logicalKey !== await pluginStateVersionKey(appId, name))
+    let expectedVersionKey: string
+    try {
+      expectedVersionKey = await pluginStateVersionKey(appId, name)
+    }
+    catch {
+      return null
+    }
+    if (logicalKey !== expectedVersionKey)
       return null
     params = { app_id: appId, name }
   }

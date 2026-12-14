@@ -1716,13 +1716,16 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       PLUGIN_STATE: { get: vi.fn(() => { throw new Error('regional KV must not be read') }) },
       PLUGIN_STATE_POINTERS: { get: vi.fn((key: string) => euEnv.PLUGIN_STATE_POINTERS.get.getMockImplementation()!(key)) },
     }
+    const regionalBodies: Array<{ results?: Array<{ app_id: string, cached?: number }> }> = []
     const regionalFetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (String(url) === 'https://cloudflare.com/cdn-cgi/trace')
         return new Response('fl=1\nh=cloudflare.com\ncolo=CMH\nloc=US\n')
       const app = new Hono()
       app.route('/plugin_state/prewarm', prewarmRoute)
       const response = await app.request(String(url), init, regionalEnv)
-      return new Response(await response.text(), {
+      const text = await response.text()
+      regionalBodies.push(JSON.parse(text) as { results?: Array<{ app_id: string, cached?: number }> })
+      return new Response(text, {
         status: response.status,
         headers: { 'content-type': 'application/json', 'cf-placement': 'remote-XXX' },
       })
@@ -1754,6 +1757,10 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     }
     expect(regionalEnv.PLUGIN_STATE.get).not.toHaveBeenCalled()
     expect(regionalEnv.PLUGIN_STATE_POINTERS.get).toHaveBeenCalled()
+    for (const body of regionalBodies) {
+      const appRow = body.results?.find(row => row.app_id === APP_ID)
+      expect(appRow?.cached).toBe(4)
+    }
   })
 
   it('falls back per-app to { app_ids } when EU assembly fails and per-region when a region returns 400/413', async () => {
@@ -2048,6 +2055,59 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     await expect(waitUntilPromises[0]).resolves.toBe(false)
     expect(r2Get4).toHaveBeenCalledTimes(1)
     expect(cache.delete).toHaveBeenCalled()
+    expect(entries.has(APP_URL)).toBe(false)
+  })
+
+  it('deletes the pointer before the document on eviction', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { cache } = memoryCache()
+    const pushed5 = await pushedFixture(APP_ID, '5')
+    const pushed6 = await pushedFixture(APP_ID, '6')
+    const pointersByKey = new Map(pushed5.entries.map(entry => [entry.logicalKey, entry.pointer]))
+    const env = {
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async (key: string) => pointersByKey.has(key) ? { json: async () => pointersByKey.get(key) } : null) },
+    }
+
+    let pauseOlderPut!: () => void
+    let releasedOlder = false
+    const basePut = cache.put.getMockImplementation()!
+    const baseDelete = cache.delete.getMockImplementation()!
+    const deleteOrder: string[] = []
+    cache.delete.mockImplementation(async (request: Request) => {
+      deleteOrder.push(new URL(request.url).pathname === POINTER_CACHE_PATH ? 'pointer' : 'doc')
+      return baseDelete(request)
+    })
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (!releasedOlder && request.url === APP_URL && response.headers.get('X-Plugin-State-Revision') === '5') {
+        releasedOlder = true
+        await new Promise<void>((resolve) => { pauseOlderPut = resolve })
+      }
+      return basePut(request, response)
+    })
+
+    const olderPromise = onRegionalHost(env, c => applyPushedPluginStateApp(c, { ...pushed5, entries: [pushed5.entries[0]!] }))
+    await vi.waitFor(() => expect(pauseOlderPut).toBeTypeOf('function'))
+    pointersByKey.set(pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer)
+    await onRegionalHost(env, c => applyPushedPluginStateApp(c, { ...pushed6, entries: [pushed6.entries[0]!] }))
+    pauseOlderPut()
+    await olderPromise
+    expect(deleteOrder.indexOf('pointer')).toBeGreaterThanOrEqual(0)
+    expect(deleteOrder.indexOf('doc')).toBeGreaterThan(deleteOrder.indexOf('pointer'))
+  })
+
+  it('treats a failed pointer cache put as a miss after reconciling the doc', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const { cache, entries } = memoryCache()
+    const pushed = await pushedFixture(APP_ID, '5')
+    const appOnly: PushedPluginStateApp = { ...pushed, entries: [pushed.entries[0]!] }
+    const basePut = cache.put.getMockImplementation()!
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+        throw new Error('pointer put failed')
+      return basePut(request, response)
+    })
+    const outcome = await onRegionalHost({}, c => applyPushedPluginStateApp(c, appOnly, Date.now() + 6000, prewarmOperations()))
+    expect(outcome).toMatchObject({ cached: 0, error: 'plugin state missing: cache pointer write failed' })
     expect(entries.has(APP_URL)).toBe(false)
   })
 })
