@@ -24,7 +24,7 @@ import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { isSuperAdminRole, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
-import { allowsBlankOnboardingLastName } from '~/utils/onboardingProfile'
+import { allowsBlankOnboardingFirstName, allowsBlankOnboardingLastName } from '~/utils/onboardingProfile'
 import { safeResetTurnstile } from '~/utils/turnstile'
 // tabs handled by settings layout
 
@@ -70,7 +70,10 @@ seedAccountForm()
 // The profile can load after the page mounts.
 watch(() => main.user?.id, seedAccountForm)
 
-const firstNameErrors = computed(() => validateField(firstName.value, [rules.required(t('first-name'), { trim: true })]))
+const allowsBlankFirstName = computed(() => allowsBlankOnboardingFirstName(main.user))
+const firstNameErrors = computed(() => allowsBlankFirstName.value
+  ? []
+  : validateField(firstName.value, [rules.required(t('first-name'), { trim: true })]))
 const allowsBlankLastName = computed(() => allowsBlankOnboardingLastName(main.user) && !main.user?.last_name?.trim())
 const lastNameErrors = computed(() => allowsBlankLastName.value
   ? []

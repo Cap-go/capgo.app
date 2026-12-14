@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { allowsBlankOnboardingLastName, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff, showsInitialNameStep } from '../src/utils/onboardingProfile'
+import { PROFILE_ONBOARDING_ANALYTICS_VERSION } from '../src/utils/onboardingProgressAnalytics'
+import { allowsBlankOnboardingFirstName, allowsBlankOnboardingLastName, applyProfileSkippedNameGateOnboarding, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileOnboardingHandoff, shouldRecordProfileSkippedNameGate, showsInitialNameStep } from '../src/utils/onboardingProfile'
 
 const onboarding = {}
 
 describe('required initial onboarding name', () => {
+  it('bumps profile onboarding analytics when phones drop the name step', () => {
+    expect(PROFILE_ONBOARDING_ANALYTICS_VERSION).toBe(7)
+  })
   it.each([['', ''], ['Alice', ''], ['', 'Smith'], [' ', 'Smith']])('requires both saved names for every new self-signup (%s, %s)', (first_name, last_name) => {
     expect(needsInitialOnboardingName({ first_name, last_name, onboarding })).toBe(true)
   })
@@ -40,6 +44,18 @@ describe('required initial onboarding name', () => {
     expect(showsInitialNameStep(onboarding, { isPhone: true })).toBe(false)
     expect(showsInitialNameStep({ profile_completed_at: '2026-12-14T12:00:00Z' }, { isPhone: true })).toBe(true)
     expect(showsInitialNameStep(onboarding, { isPhone: false })).toBe(true)
+  })
+  it('records the phone skip and relaxes account name validation until names are set', () => {
+    const phoneSignup = { first_name: '', last_name: '', onboarding: {} }
+    expect(shouldRecordProfileSkippedNameGate(phoneSignup, false, { phoneSkipsNameStep: true })).toBe(true)
+    expect(shouldRecordProfileSkippedNameGate({ ...phoneSignup, created_via_invite: true }, false, { phoneSkipsNameStep: true })).toBe(false)
+    const marked = applyProfileSkippedNameGateOnboarding(phoneSignup.onboarding)
+    expect(hasSkippedInitialOnboardingNameGate(marked)).toBe(true)
+    expect(applyProfileSkippedNameGateOnboarding(marked)).toEqual(marked)
+    const skippedUser = { ...phoneSignup, onboarding: marked }
+    expect(allowsBlankOnboardingFirstName(skippedUser)).toBe(true)
+    expect(allowsBlankOnboardingLastName(skippedUser)).toBe(true)
+    expect(allowsBlankOnboardingFirstName({ ...skippedUser, first_name: 'Ada' })).toBe(false)
   })
   it.each([{}, { version: 4 }, { abtests: { onboarding_v6: { branch: 'B', assigned_at: '2026-10-19' } } }])('requires names regardless of stored version or experiment data: %j', (stored) => {
     expect(needsInitialOnboardingName({ onboarding: stored })).toBe(true)

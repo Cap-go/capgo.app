@@ -84,6 +84,8 @@ describe('onboarding setup mode', () => {
     expect(defaultAiOrganizationName('  Ada  ', 'My organization', template)).toBe('Ada\'s organization')
     expect(defaultAiOrganizationName(null, 'My organization', template)).toBe('My organization')
     expect(defaultAiOrganizationName('', 'My organization', template)).toBe('My organization')
+    expect(defaultAiOrganizationName(null, 'My organization', template, 'martin.donadieu@example.com')).toBe('Martin\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'a@example.com')).toBe('My organization')
     expect(defaultAiOrganizationName('A', 'My organization', () => 'A')).toBe('My organization')
   })
 

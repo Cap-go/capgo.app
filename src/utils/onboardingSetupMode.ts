@@ -75,9 +75,28 @@ export function shouldRedirectToAiOnboarding(options: {
   return options.path !== AI_ONBOARDING_PATH && options.path !== '/app/new' && options.path !== '/more' && options.path !== '/apikeys' && !options.path.startsWith('/settings')
 }
 
+function organizationNameSeedFromEmail(email: string | null | undefined): string {
+  const local = email?.split('@')[0]?.trim()
+  if (!local)
+    return ''
+  const segment = local.split(/[._+-]/).find(part => part.trim().length > 0)?.trim()
+  if (!segment)
+    return ''
+  const normalized = segment.replace(/[^a-z0-9]+/gi, ' ').trim().split(/\s+/)[0]
+  if (!normalized || normalized.length < 2)
+    return ''
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase()
+}
+
 /** Default organization name, so AI setup needs no typing. Must be at least 3 characters. */
-export function defaultAiOrganizationName(firstName: string | null | undefined, fallback: string, template: (name: string) => string) {
+export function defaultAiOrganizationName(
+  firstName: string | null | undefined,
+  fallback: string,
+  template: (name: string) => string,
+  email?: string | null,
+) {
   const name = firstName?.replace(/\s+/g, ' ').trim()
+    || organizationNameSeedFromEmail(email)
   const candidate = name ? template(name) : fallback
   return candidate.length >= 3 ? candidate : fallback
 }

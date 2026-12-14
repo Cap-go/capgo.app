@@ -32,11 +32,39 @@ export function canEditInitialOnboardingName(user: OnboardingProfileUser | null 
   return Boolean(user && !hasOrganizations && !user.created_via_invite)
 }
 
+export function hasSkippedInitialOnboardingNameGate(onboarding: Json | undefined): boolean {
+  return Boolean(onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) && onboarding.profile_skipped_name_gate === true)
+}
+
+export function shouldRecordProfileSkippedNameGate(
+  user: OnboardingProfileUser | null | undefined,
+  hasOrganizations: boolean,
+  options: { phoneSkipsNameStep: boolean },
+): boolean {
+  return Boolean(
+    user
+    && options.phoneSkipsNameStep
+    && canEditInitialOnboardingName(user, hasOrganizations)
+    && !hasSkippedInitialOnboardingNameGate(user.onboarding),
+  )
+}
+
+export function applyProfileSkippedNameGateOnboarding(onboarding: Json | undefined): Json {
+  const base = onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) ? { ...onboarding } : {}
+  return hasSkippedInitialOnboardingNameGate(base) ? base : { ...base, profile_skipped_name_gate: true }
+}
+
 export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null | undefined): boolean {
   if (hasFastFirstAppOnboardingTreatment(user))
     return true
+  if (hasSkippedInitialOnboardingNameGate(user?.onboarding))
+    return true
   const onboarding = user?.onboarding
   return Boolean(onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) && onboarding.profile_fast_mode === true)
+}
+
+export function allowsBlankOnboardingFirstName(user: OnboardingProfileUser | null | undefined): boolean {
+  return hasSkippedInitialOnboardingNameGate(user?.onboarding) && !user?.first_name?.trim()
 }
 
 export function hasCompletedInitialOnboardingProfile(onboarding: Json | undefined): boolean {

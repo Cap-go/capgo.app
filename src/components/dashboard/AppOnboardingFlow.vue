@@ -95,7 +95,11 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
+<<<<<<< HEAD
 import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
+=======
+import { applyProfileSkippedNameGateOnboarding, canEditInitialOnboardingName, consumeProfileOnboardingHandoff, hasCompletedInitialOnboardingProfile, hasSkippedInitialOnboardingNameGate, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, shouldRecordProfileSkippedNameGate } from '~/utils/onboardingProfile'
+>>>>>>> 55eb70100 (fix(onboarding): analytics v7 and phone name-skip fallbacks)
 import {
   captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
@@ -3273,6 +3277,31 @@ async function redirectToRequiredInitialName(retry = false): Promise<boolean> {
   return true
 }
 
+async function ensureProfileSkippedNameGateRecorded() {
+  if (!shouldRecordProfileSkippedNameGate(main.user, organizationStore.hasOrganizations, { phoneSkipsNameStep: !includesInitialNameStep.value }))
+    return
+  const userId = main.user?.id
+  if (!userId)
+    return
+  try {
+    await serializeUserOnboardingWrite(userId, async () => {
+      if (main.user?.id !== userId || hasSkippedInitialOnboardingNameGate(main.user.onboarding))
+        return
+      const result = await replaceUserOnboardingWithRetry(
+        userId,
+        main.user.onboarding,
+        current => applyProfileSkippedNameGateOnboarding(current),
+        () => main.user?.id === userId,
+      )
+      if (result.status === 'persisted' && main.user?.id === userId)
+        main.user = { ...main.user, onboarding: result.onboarding }
+    })
+  }
+  catch (error) {
+    console.warn('Cannot record skipped profile name gate', error)
+  }
+}
+
 function trackDashboardExplored() {
   if (!progressTracker) {
     pendingDashboardExplored = true
@@ -3293,6 +3322,7 @@ onMounted(async () => {
       void refreshOnboardingABTests()
       if (await redirectToRequiredInitialName())
         return
+      await ensureProfileSkippedNameGateRecorded()
       if (resumeAppId.value) {
         await organizationStore.awaitInitialLoad()
         await waitForOnboardingABTests()

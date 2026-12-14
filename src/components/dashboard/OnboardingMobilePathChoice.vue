@@ -279,6 +279,7 @@ const defaultOrgName = computed(() => {
     main.user?.first_name,
     t('ai-onboarding-default-org-name-fallback'),
     first => t('ai-onboarding-default-org-name', { name: first }),
+    main.user?.email ?? main.auth?.email,
   )
 })
 const orgName = computed({

@@ -38,7 +38,7 @@ const isLoggingOut = ref(false)
 const menuWidth = ref('')
 const rawAppVersion = String(import.meta.env.VITE_APP_VERSION ?? '').trim()
 const appVersionLabel = rawAppVersion ? (rawAppVersion.startsWith('v') ? rawAppVersion : `v${rawAppVersion}`) : ''
-const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim())
+const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim() || main.user?.email || '')
 const triggerLabel = computed(() => [displayName.value, main.user?.email].filter(Boolean).join(', '))
 const acronym = computed(() => {
   let res = 'MD'

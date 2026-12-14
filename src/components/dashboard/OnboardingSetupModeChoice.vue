@@ -90,6 +90,7 @@ const defaultOrgName = computed(() => {
     main.user?.first_name,
     t('ai-onboarding-default-org-name-fallback'),
     first => t('ai-onboarding-default-org-name', { name: first }),
+    main.user?.email,
   )
   // A second organization would collide with the first one's default name: ask instead.
   const taken = organizationStore.organizations.some(org => org.name.trim().toLowerCase() === name.toLowerCase())
