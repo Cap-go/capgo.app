@@ -7,11 +7,11 @@
 import type { KVNamespace, R2Bucket, R2ObjectBody } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import type { PluginStatePointer } from '../plugin_runtime/utils/pluginStateFormat.ts'
-import type { PushedPluginStateApp, PushedPluginStateEntry, PushedPluginStateKind } from '../plugin_runtime/utils/pluginStatePushPrewarm.ts'
+import type { PushedPluginStateEntry, PushedPluginStateKind } from '../plugin_runtime/utils/pluginStatePushPrewarm.ts'
 import type { PluginRegion } from './pluginRegionTargets.ts'
 import { getRuntimeKey } from 'hono/adapter'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../plugin_runtime/utils/pluginStateFormat.ts'
-import { PREWARM_CALL_TIMEOUT_MS, PREWARM_MANIFEST_CONCURRENCY, PREWARM_MAX_APPS } from '../plugin_runtime/utils/pluginStatePrewarmLimits.ts'
+import { PREWARM_CALL_TIMEOUT_MS, PREWARM_MAX_APPS } from '../plugin_runtime/utils/pluginStatePrewarmLimits.ts'
 import { gzipBytesBounded, MAX_PUSH_PREWARM_BYTES, MAX_PUSH_PREWARM_COMPRESSED_BYTES, PayloadTooLargeError, prewarmBundles } from '../plugin_runtime/utils/pluginStatePushPrewarm.ts'
 import { parsePluginStateApp, parsePluginStateManifestStorage, parsePluginStatePointer, parsePluginStateVersion } from '../plugin_runtime/utils/pluginStateValidation.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
@@ -26,8 +26,16 @@ import { backgroundTask, existInEnv, getEnv } from './utils.ts'
  */
 export const PREWARM_CONNECTIONS = 3
 
+class PrewarmSlotTimeoutError extends Error {
+  constructor() {
+    super('prewarm budget exhausted')
+    this.name = 'PrewarmSlotTimeoutError'
+  }
+}
+
 interface PrewarmSlots {
   open: number
+  /** Each waiter returns true to accept a handoff or false when already expired. */
   waiting: (() => boolean)[]
 }
 
@@ -46,65 +54,61 @@ function releasePrewarmSlot(slots: PrewarmSlots) {
   slots.open--
 }
 
-/** Take a prewarm slot before `endsAt`, or reject when the assembly budget expires. */
-async function acquirePrewarmSlot(c: Context, endsAt: number): Promise<boolean> {
+async function withPrewarmConnection<T>(c: Context, run: () => Promise<T>, deadlineMs?: number): Promise<T> {
   const key = c.req.raw
   let slots = prewarmSlots.get(key)
   if (!slots) {
     slots = { open: 0, waiting: [] }
     prewarmSlots.set(key, slots)
   }
-  const wait = endsAt - Date.now()
-  if (wait <= 0)
-    return false
+  if (deadlineMs !== undefined && Date.now() >= deadlineMs)
+    throw new PrewarmSlotTimeoutError()
   if (slots.open < PREWARM_CONNECTIONS) {
     slots.open++
-    return true
   }
-  return new Promise((resolve) => {
-    const admit = () => {
-      clearTimeout(timer)
-      const admitted = Date.now() < endsAt
-      resolve(admitted)
-      return admitted
-    }
-    const timer = setTimeout(() => {
-      const index = slots!.waiting.indexOf(admit)
-      if (index >= 0)
-        slots!.waiting.splice(index, 1)
-      resolve(false)
-    }, wait)
-    slots!.waiting.push(admit)
-  })
-}
-
-async function withPrewarmConnectionUntil<T>(c: Context, endsAt: number, run: () => Promise<T>): Promise<T> {
-  const key = c.req.raw
-  let slots = prewarmSlots.get(key)
-  if (!slots) {
-    slots = { open: 0, waiting: [] }
-    prewarmSlots.set(key, slots)
+  else {
+    const admitted = await new Promise<boolean>((resolve) => {
+      const wait = deadlineMs === undefined ? null : deadlineMs - Date.now()
+      if (wait !== null && wait <= 0) {
+        resolve(false)
+        return
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const admit = () => {
+        if (timer !== undefined)
+          clearTimeout(timer)
+        const ok = deadlineMs === undefined || Date.now() < deadlineMs
+        resolve(ok)
+        return ok
+      }
+      if (wait !== null) {
+        timer = setTimeout(() => {
+          const index = slots!.waiting.indexOf(admit)
+          if (index >= 0)
+            slots!.waiting.splice(index, 1)
+          resolve(false)
+        }, wait)
+      }
+      slots!.waiting.push(admit)
+    })
+    if (!admitted)
+      throw new PrewarmSlotTimeoutError()
   }
-  if (!await acquirePrewarmSlot(c, endsAt))
-    throw new Error('push prewarm assembly budget exhausted')
   try {
     return await run()
   }
   finally {
+    // Hand the slot straight to the next waiting call still within its deadline, or free it.
     releasePrewarmSlot(slots)
   }
 }
-
 /** Stay inside the 30 s waitUntil window that runs the background prewarm. */
-export const PREWARM_TOTAL_BUDGET_MS = 20_000
+const PREWARM_TOTAL_BUDGET_MS = 20_000
 /** Let the zone purge reach every data center before refilling it. */
 export const PREWARM_AFTER_PURGE_DELAY_MS = 1000
 /** EU push assembly runs in WEUR during the post-purge delay before dispatching regions. */
-export const PUSH_ASSEMBLY_BUDGET_MS = 4000
+const PUSH_ASSEMBLY_BUDGET_MS = 4000
 const PUSH_READ_TIMEOUT_MS = 1500
-const PUSH_ASSEMBLY_CONCURRENCY = 4
-/** Cap serialized push JSON retained before grouping; parsed in-flight apps are bounded by concurrency. */
-export const PUSH_ASSEMBLY_MAX_RETAINED_JSON_BYTES = 24 * 1024 * 1024
 const PUSH_WRAPPER_OVERHEAD_BYTES = 16
 const utf8Encoder = new TextEncoder()
 
@@ -179,22 +183,7 @@ function discardR2Object(object: R2ObjectBody | null) {
   void object?.body?.cancel().catch(() => undefined)
 }
 
-async function mapConcurrent<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = Array.from({ length: items.length })
-  let next = 0
-  const worker = (): Promise<void> => {
-    if (next >= items.length)
-      return Promise.resolve()
-    const index = next++
-    return run(items[index]).then((result) => {
-      results[index] = result
-    }).then(worker)
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
-  return results
-}
-
-function createManifestLimiter(limit = PREWARM_MANIFEST_CONCURRENCY) {
+function createManifestLimiter(limit = 1) {
   let open = 0
   const waiting: (() => void)[] = []
   return async function withSlot<T>(run: () => Promise<T>): Promise<T> {
@@ -224,7 +213,7 @@ function readWithTimeout<T>(
 ): Promise<T> {
   if (budgetEndsAt - Date.now() <= 0)
     return Promise.reject(new Error('push prewarm assembly budget exhausted'))
-  return withPrewarmConnectionUntil(c, budgetEndsAt, () => {
+  return withPrewarmConnection(c, () => {
     const remaining = Math.min(PUSH_READ_TIMEOUT_MS, budgetEndsAt - Date.now())
     if (remaining <= 0)
       return Promise.reject(new Error('push prewarm assembly budget exhausted'))
@@ -239,7 +228,7 @@ function readWithTimeout<T>(
         }, remaining)
       }),
     ]).finally(() => clearTimeout(timer))
-  })
+  }, budgetEndsAt)
 }
 
 async function readPointerObject(c: Context, pointers: R2Bucket, logicalKey: string, budgetEndsAt: number): Promise<PluginStatePointer | null> {
@@ -288,60 +277,109 @@ async function readPushEntry<T>(
   }
 }
 
-async function assemblePushedApp(
+/**
+ * Assemble and immediately serialize one app's entries so parsed documents are
+ * eligible for GC before reading the next manifest (one manifest at a time),
+ * aborting as soon as the serialized app exceeds `maxAppBytes`.
+ */
+async function assemblePushedAppSerialized(
   c: Context,
   store: KVNamespace,
   pointers: R2Bucket,
   appId: string,
   budgetEndsAt: number,
+  maxAppBytes: number,
   withManifestSlot: <T>(run: () => Promise<T>) => Promise<T>,
-): Promise<PushedPluginStateApp> {
-  const appLogicalKey = await pluginStateAppKey(appId)
-  const appResult = await readPushEntry(c, store, pointers, {
-    kind: 'app',
-    params: { app_id: appId },
-    logicalKey: appLogicalKey,
-    parse: parsePluginStateApp,
-  }, budgetEndsAt)
-
-  if (appResult.parsed && appResult.parsed.app_id !== appId)
-    throw new Error('app state identity mismatch')
-
-  if (!appResult.parsed || !appResult.parsed.exists) {
+): Promise<SerializedPushApp> {
+  const appHeader = await (async () => {
+    const appLogicalKey = await pluginStateAppKey(appId)
+    const appResult = await readPushEntry(c, store, pointers, {
+      kind: 'app',
+      params: { app_id: appId },
+      logicalKey: appLogicalKey,
+      parse: parsePluginStateApp,
+    }, budgetEndsAt)
+    if (appResult.parsed && appResult.parsed.app_id !== appId)
+      throw new Error('app state identity mismatch')
+    const appEntryJson = JSON.stringify(appResult.entry)
+    const appPrefix = `{"app_id":${JSON.stringify(appId)},"revision":${JSON.stringify(appResult.entry.revision)},"entries":[`
+    if (!appResult.parsed || !appResult.parsed.exists) {
+      return {
+        appPrefix,
+        appEntryJson,
+        exists: false as const,
+        bundles: [] as { id: number, name: string }[],
+        manifestIds: new Set<number>(),
+      }
+    }
     return {
-      app_id: appId,
-      revision: appResult.entry.revision,
-      entries: [appResult.entry],
+      appPrefix,
+      appEntryJson,
+      exists: true as const,
+      bundles: prewarmBundles(appResult.parsed),
+      manifestIds: new Set(appResult.parsed.manifest_ids ?? []),
+    }
+  })()
+
+  let appBytes = utf8Encoder.encode(appHeader.appPrefix).byteLength
+    + utf8Encoder.encode(appHeader.appEntryJson).byteLength
+    + 2 // ']}'
+  if (appBytes > maxAppBytes)
+    throw new PayloadTooLargeError('Prewarm payload exceeds size limit')
+
+  if (!appHeader.exists) {
+    return {
+      appId,
+      json: `${appHeader.appPrefix}${appHeader.appEntryJson}]}`,
+      bytes: appBytes,
     }
   }
 
-  const manifestIds = new Set(appResult.parsed.manifest_ids ?? [])
-  const bundles = prewarmBundles(appResult.parsed)
-  const extraEntries = await Promise.all(bundles.flatMap(bundle => [
+  const entryJsons: string[] = [appHeader.appEntryJson]
+  const versionJsons = await Promise.all(appHeader.bundles.map(bundle =>
     pluginStateVersionKey(appId, bundle.name).then(logicalKey => readPushEntry(c, store, pointers, {
       kind: 'version',
       params: { app_id: appId, name: bundle.name },
       logicalKey,
       parse: parsePluginStateVersion,
-    }, budgetEndsAt).then(res => res.entry)),
-    ...(manifestIds.has(bundle.id)
-      ? [withManifestSlot(() => readPushEntry(c, store, pointers, {
-          kind: 'manifest',
-          params: { app_id: appId, version_id: String(bundle.id) },
-          logicalKey: pluginStateManifestKey(bundle.id),
-          parse: parsePluginStateManifestStorage,
-        }, budgetEndsAt)).then((res) => {
-          if (res.parsed && (res.parsed.app_id !== appId || String(res.parsed.version_id) !== String(bundle.id)))
-            throw new Error('manifest identity mismatch')
-          return res.entry
-        })]
-      : []),
-  ]))
+    }, budgetEndsAt).then(res => JSON.stringify(res.entry))),
+  ))
+  for (const versionJson of versionJsons) {
+    const addedBytes = 1 + utf8Encoder.encode(versionJson).byteLength
+    if (appBytes + addedBytes > maxAppBytes)
+      throw new PayloadTooLargeError('Prewarm payload exceeds size limit')
+    appBytes += addedBytes
+    entryJsons.push(versionJson)
+  }
+
+  // Load manifests sequentially under the single-manifest slot and abort before exceeding maxAppBytes.
+  for (const bundle of appHeader.bundles) {
+    if (!appHeader.manifestIds.has(bundle.id))
+      continue
+    if (appBytes >= maxAppBytes)
+      throw new PayloadTooLargeError('Prewarm payload exceeds size limit')
+    const manifestJson = await withManifestSlot(async () => {
+      const res = await readPushEntry(c, store, pointers, {
+        kind: 'manifest',
+        params: { app_id: appId, version_id: String(bundle.id) },
+        logicalKey: pluginStateManifestKey(bundle.id),
+        parse: parsePluginStateManifestStorage,
+      }, budgetEndsAt)
+      if (res.parsed && (res.parsed.app_id !== appId || String(res.parsed.version_id) !== String(bundle.id)))
+        throw new Error('manifest identity mismatch')
+      return JSON.stringify(res.entry)
+    })
+    const addedBytes = 1 + utf8Encoder.encode(manifestJson).byteLength
+    if (appBytes + addedBytes > maxAppBytes)
+      throw new PayloadTooLargeError('Prewarm payload exceeds size limit')
+    appBytes += addedBytes
+    entryJsons.push(manifestJson)
+  }
 
   return {
-    app_id: appId,
-    revision: appResult.entry.revision,
-    entries: [appResult.entry, ...extraEntries],
+    appId,
+    json: `${appHeader.appPrefix}${entryJsons.join(',')}]}`,
+    bytes: appBytes,
   }
 }
 
@@ -354,125 +392,27 @@ function legacyPullBatch(appIds: string[]): PreparedPrewarmBatch {
   }
 }
 
-async function preparePrewarmBatches(
-  c: Context,
-  unique: string[],
-  assemblyEndsAt: number,
-  maxRetainedJsonBytes = PUSH_ASSEMBLY_MAX_RETAINED_JSON_BYTES,
-): Promise<PreparedPrewarmBatch[]> {
-  const env = c.env as { PLUGIN_STATE?: KVNamespace, PLUGIN_STATE_POINTERS?: R2Bucket } | undefined
-  const store = env?.PLUGIN_STATE
-  const pointers = env?.PLUGIN_STATE_POINTERS
-  if (!store || !pointers) {
-    const legacy: PreparedPrewarmBatch[] = []
-    for (let i = 0; i < unique.length; i += PREWARM_MAX_APPS)
-      legacy.push(legacyPullBatch(unique.slice(i, i + PREWARM_MAX_APPS)))
-    return legacy
+async function encodePushGroup(items: SerializedPushApp[], fallbackAppIds: string[]): Promise<PreparedPrewarmBatch[]> {
+  const rawJson = `{"push":[${items.map(item => item.json).join(',')}]}`
+  const appIds = items.map(item => item.appId)
+  if (typeof CompressionStream === 'undefined') {
+    return [{ isPush: true, appIds, headers: { 'content-type': 'application/json' }, body: rawJson }]
   }
-
-  const withManifestSlot = createManifestLimiter(PREWARM_MANIFEST_CONCURRENCY)
-  const fallbackAppIds: string[] = []
-  const packable: SerializedPushApp[] = []
-  let retainedJsonBytes = 0
-  const packMutex = { locked: false, queue: [] as (() => void)[] }
-
-  const withPackLock = async <T>(run: () => T | Promise<T>): Promise<T> => {
-    while (packMutex.locked)
-      await new Promise<void>(resolve => packMutex.queue.push(resolve))
-    packMutex.locked = true
-    try {
-      return await run()
-    }
-    finally {
-      packMutex.locked = false
-      const next = packMutex.queue.shift()
-      if (next)
-        next()
-    }
+  try {
+    const compressed = await gzipBytesBounded(utf8Encoder.encode(rawJson), MAX_PUSH_PREWARM_COMPRESSED_BYTES)
+    return [{ isPush: true, appIds, headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' }, body: compressed }]
   }
-
-  await mapConcurrent(unique, PUSH_ASSEMBLY_CONCURRENCY, async (appId) => {
-    if (Date.now() >= assemblyEndsAt) {
-      fallbackAppIds.push(appId)
-      return
-    }
-    try {
-      const app = await assemblePushedApp(c, store, pointers, appId, assemblyEndsAt, withManifestSlot)
-      const json = JSON.stringify(app)
-      const bytes = utf8Encoder.encode(json).byteLength
-      await withPackLock(() => {
-        if (bytes + PUSH_WRAPPER_OVERHEAD_BYTES > MAX_PUSH_PREWARM_BYTES)
-          fallbackAppIds.push(app.app_id)
-        else if (retainedJsonBytes + bytes > maxRetainedJsonBytes)
-          fallbackAppIds.push(app.app_id)
-        else {
-          packable.push({ appId: app.app_id, json, bytes })
-          retainedJsonBytes += bytes
-        }
-      })
-    }
-    catch {
-      fallbackAppIds.push(appId)
-    }
-  })
-
-  const pushGroups: SerializedPushApp[][] = []
-  let currentGroup: SerializedPushApp[] = []
-  let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
-  for (const item of packable) {
-    const addedBytes = item.bytes + (currentGroup.length > 0 ? 1 : 0)
-    if (currentGroup.length > 0 && (currentGroup.length >= PREWARM_MAX_APPS || currentBytes + addedBytes > MAX_PUSH_PREWARM_BYTES)) {
-      pushGroups.push(currentGroup)
-      currentGroup = []
-      currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
-    }
-    currentGroup.push(item)
-    currentBytes += item.bytes + (currentGroup.length > 1 ? 1 : 0)
-  }
-  if (currentGroup.length > 0)
-    pushGroups.push(currentGroup)
-
-  const encodePushGroup = async (items: SerializedPushApp[]): Promise<PreparedPrewarmBatch[]> => {
-    const rawJson = `{"push":[${items.map(item => item.json).join(',')}]}`
-    const appIds = items.map(item => item.appId)
-    if (typeof CompressionStream === 'undefined') {
-      return [{ isPush: true, appIds, headers: { 'content-type': 'application/json' }, body: rawJson }]
-    }
-    try {
-      const compressed = await gzipBytesBounded(utf8Encoder.encode(rawJson), MAX_PUSH_PREWARM_COMPRESSED_BYTES)
-      return [{ isPush: true, appIds, headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' }, body: compressed }]
-    }
-    catch (error) {
-      if (error instanceof PayloadTooLargeError) {
-        if (items.length > 1) {
-          const mid = Math.floor(items.length / 2)
-          return [...await encodePushGroup(items.slice(0, mid)), ...await encodePushGroup(items.slice(mid))]
-        }
-        fallbackAppIds.push(items[0].appId)
-        return []
+  catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      if (items.length > 1) {
+        const mid = Math.floor(items.length / 2)
+        return [...await encodePushGroup(items.slice(0, mid), fallbackAppIds), ...await encodePushGroup(items.slice(mid), fallbackAppIds)]
       }
-      return [{ isPush: true, appIds, headers: { 'content-type': 'application/json' }, body: rawJson }]
+      fallbackAppIds.push(items[0].appId)
+      return []
     }
+    return [{ isPush: true, appIds, headers: { 'content-type': 'application/json' }, body: rawJson }]
   }
-
-  const batches: PreparedPrewarmBatch[] = []
-  for (const group of pushGroups)
-    batches.push(...await encodePushGroup(group))
-
-  for (let i = 0; i < fallbackAppIds.length; i += PREWARM_MAX_APPS)
-    batches.push(legacyPullBatch(fallbackAppIds.slice(i, i + PREWARM_MAX_APPS)))
-
-  return batches
-}
-
-/** Test hook for EU push assembly batching. */
-export async function preparePrewarmBatchesForTests(
-  c: Context,
-  unique: string[],
-  assemblyEndsAt: number,
-  maxRetainedJsonBytes?: number,
-) {
-  return preparePrewarmBatches(c, unique, assemblyEndsAt, maxRetainedJsonBytes)
 }
 
 async function sendPrewarmRequest(region: PluginRegion, secret: string, batch: PreparedPrewarmBatch): Promise<RegionPrewarmResult> {
@@ -528,31 +468,100 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
   const secret = getEnv(c, 'API_SECRET')
   if (!secret)
     throw new PrewarmNotConfigured()
+
   const runStartedAt = Date.now()
-  const dispatchAfter = runStartedAt + delayMs
-  const assemblyEndsAt = runStartedAt + PUSH_ASSEMBLY_BUDGET_MS
-  const lastStart = dispatchAfter + PREWARM_TOTAL_BUDGET_MS - PREWARM_CALL_TIMEOUT_MS
-  const delay = delayMs > 0 ? new Promise<void>(resolve => setTimeout(resolve, delayMs)) : Promise.resolve()
-  // Overlap EU R2/KV assembly with the purge propagation delay, then fan out once delayMs elapses.
-  const [batches] = await Promise.all([preparePrewarmBatches(c, unique, assemblyEndsAt), delay])
-  const calls: { region: PluginRegion, batch: PreparedPrewarmBatch }[] = []
-  for (const batch of batches) {
-    for (const region of targets)
-      calls.push({ region, batch })
+  const waitMs = Math.max(0, delayMs)
+  const lastStart = runStartedAt + waitMs + PREWARM_TOTAL_BUDGET_MS - PREWARM_CALL_TIMEOUT_MS
+  let delayPending: Promise<void> | null = waitMs > 0
+    ? new Promise<void>(resolve => setTimeout(resolve, waitMs))
+    : null
+  const awaitDelayOnce = async () => {
+    if (delayPending) {
+      await delayPending
+      delayPending = null
+    }
   }
-  const budgetExhausted = (region: PluginRegion): RegionPrewarmResult => ({
-    region: region.name,
-    status: null,
-    placement: null,
-    results: [],
-    error: 'budget_exhausted',
-  })
-  return Promise.all(calls.map(({ region, batch }) => withPrewarmConnectionUntil(c, lastStart, async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
-    ? prewarmRegion(region, secret, batch, lastStart)
-    : budgetExhausted(region))
-    .catch((error: unknown) => error instanceof Error && error.message === 'push prewarm assembly budget exhausted'
-      ? budgetExhausted(region)
-      : Promise.reject(error))))
+
+  const sendToTargets = (batch: PreparedPrewarmBatch): Promise<RegionPrewarmResult[]> =>
+    Promise.all(targets.map(region => withPrewarmConnection(
+      c,
+      async (): Promise<RegionPrewarmResult> => Date.now() <= lastStart
+        ? prewarmRegion(region, secret, batch, lastStart)
+        : { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' },
+      lastStart,
+    ).catch((error) => {
+      if (error instanceof PrewarmSlotTimeoutError)
+        return { region: region.name, status: null, placement: null, results: [], error: 'budget_exhausted' }
+      throw error
+    })))
+
+  const env = c.env as { PLUGIN_STATE?: KVNamespace, PLUGIN_STATE_POINTERS?: R2Bucket } | undefined
+  const store = env?.PLUGIN_STATE
+  const pointers = env?.PLUGIN_STATE_POINTERS
+  if (!store || !pointers) {
+    await awaitDelayOnce()
+    const legacyBatches: PreparedPrewarmBatch[] = []
+    for (let i = 0; i < unique.length; i += PREWARM_MAX_APPS)
+      legacyBatches.push(legacyPullBatch(unique.slice(i, i + PREWARM_MAX_APPS)))
+    const grouped = await Promise.all(legacyBatches.map(sendToTargets))
+    return grouped.flat()
+  }
+
+  const assemblyEndsAt = Math.min(runStartedAt + PUSH_ASSEMBLY_BUDGET_MS, lastStart)
+  const maxAppBytes = MAX_PUSH_PREWARM_BYTES - PUSH_WRAPPER_OVERHEAD_BYTES
+  const withManifestSlot = createManifestLimiter(1)
+  const fallbackAppIds: string[] = []
+  const results: RegionPrewarmResult[] = []
+  let currentGroup: SerializedPushApp[] = []
+  let currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
+
+  const flushPushGroup = async () => {
+    if (!currentGroup.length)
+      return
+    const group = currentGroup
+    currentGroup = []
+    currentBytes = PUSH_WRAPPER_OVERHEAD_BYTES
+    const batches = await encodePushGroup(group, fallbackAppIds)
+    if (!batches.length)
+      return
+    await awaitDelayOnce()
+    for (const batch of batches)
+      results.push(...await sendToTargets(batch))
+  }
+
+  for (const appId of unique) {
+    if (Date.now() >= assemblyEndsAt || Date.now() > lastStart) {
+      fallbackAppIds.push(appId)
+      continue
+    }
+    let assembled: SerializedPushApp
+    try {
+      assembled = await assemblePushedAppSerialized(c, store, pointers, appId, assemblyEndsAt, maxAppBytes, withManifestSlot)
+    }
+    catch {
+      fallbackAppIds.push(appId)
+      continue
+    }
+    const addedBytes = assembled.bytes + (currentGroup.length > 0 ? 1 : 0)
+    if (currentGroup.length > 0 && (currentGroup.length >= PREWARM_MAX_APPS || currentBytes + addedBytes > MAX_PUSH_PREWARM_BYTES))
+      await flushPushGroup()
+    currentGroup.push(assembled)
+    currentBytes += assembled.bytes + (currentGroup.length > 1 ? 1 : 0)
+    if (currentGroup.length >= PREWARM_MAX_APPS || currentBytes >= MAX_PUSH_PREWARM_BYTES)
+      await flushPushGroup()
+  }
+  await flushPushGroup()
+
+  if (fallbackAppIds.length) {
+    await awaitDelayOnce()
+    const fallbackBatches: PreparedPrewarmBatch[] = []
+    for (let i = 0; i < fallbackAppIds.length; i += PREWARM_MAX_APPS)
+      fallbackBatches.push(legacyPullBatch(fallbackAppIds.slice(i, i + PREWARM_MAX_APPS)))
+    const grouped = await Promise.all(fallbackBatches.map(sendToTargets))
+    results.push(...grouped.flat())
+  }
+
+  return results
 }
 
 /**

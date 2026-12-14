@@ -21,10 +21,10 @@ KV value. Popular app and manifest documents can reuse a parsed copy in isolate
 memory only after checking the Cache API's publication-generation revision.
 Cache lookup and cached-body streaming each have their own 50 ms deadline.
 A stalled body is cancelled without waiting for cancellation to finish, and
-the reader tries the current publication instead. Pointer lookup and JSON decoding share a 50 ms deadline in EU and API
-runtimes; non-EU regional plugin workers use 300 ms (`NON_EU_R2_POINTER_TIMEOUT_MS`
-in `pluginStateStore.ts`). The subsequent KV value read has its own 50 ms
-deadline. A timeout falls back to the existing
+the reader tries the current publication instead. Pointer lookup and JSON
+decoding share a 50 ms deadline in EU and API runtimes; non-EU regional plugin
+workers use 300 ms (`NON_EU_R2_POINTER_TIMEOUT_MS` in `pluginStateStore.ts`). The
+subsequent KV value read has its own 50 ms deadline. A timeout falls back to the existing
 replica path for that request, but the late read keeps going in the background
 (at most 2 seconds per provider read) and stores its result in the Cache API
 like an on-time read. Without this refill, a location where R2 always
@@ -71,7 +71,7 @@ Plugin-state Cache API entries (app, device, bundle-name and manifest
 documents, and misses) live until a publication replaces them. The writer
 queues a purge of the app's plugin-state tag in the same transaction as each
 publication. A failed purge goes back to the queue at its `Retry-After` until
-Cloudflare accepts it, and the prewarm then repopulates each region's entries.
+Cloudflare accepts it, and the prewarm then rewrites each region's entries.
 The one-day TTL (`DOCUMENT_CACHE_TTL_SECONDS`) is only a backstop for an
 invalidation that never lands, so a lost purge can serve an old answer for at
 most a day. Cloudflare may evict idle entries sooner.
@@ -243,61 +243,71 @@ runtimes with explicit `PLUGIN_REGION_TARGETS` never forward. The forward log
 is `plugin state prewarm forwarded` (or `forward failed`, with the status).
 
 After a purge of a `plugin_state` batch, or on receiving a forwarded batch,
-the API worker waits one second for the purge to reach every data center. When
-`PLUGIN_STATE` and `PLUGIN_STATE_POINTERS` are bound, it assembles each app's
-published state once from EU R2 and KV during that delay (up to four apps in
-parallel, at most two manifest loads at a time, serialized JSON retained up to
-`PUSH_ASSEMBLY_MAX_RETAINED_JSON_BYTES`, otherwise per-app fallback to pull).
-It then posts gzipped `{ push }` payloads, 10 apps per call when they fit
-within the uncompressed and compressed caps, to
-`https://plugin.<region>.capgo.app/plugin_state/prewarm` with the API secret
-and `redirect: 'manual'`, so a redirect never carries the secret elsewhere.
-Per-app assembly failure, oversize payloads, and `400`/`413` answers fall back
-to legacy `{ app_ids }` on the same region. Without EU bindings it only sends
-`{ app_ids }`. Workers allow six open connections per invocation, and the
-drain also holds its database socket and sends Cloudflare purge calls, so
-prewarm calls take at most three slots per invocation. Overlapping prewarm runs
-of one drain share them; another invocation has its own, so a cancelled
-invocation cannot stall it. EU assembly and each regional call's 8-second
-timeout start only once they hold a slot, and waiting for a slot ends at the
-run's deadlines (`PUSH_ASSEMBLY_BUDGET_MS` for assembly, plus the purge delay
-for dispatch). A run has a 20-second total budget from dispatch time (after the
-one-second delay) that must still cover the 8-second call timeout, so calls
-that cannot start within 12 seconds of that moment are reported as
+the API worker (placed in EU / WEUR) overlaps EU R2+KV assembly with the
+one-second purge propagation delay before dispatching regional prewarm requests.
+When `PLUGIN_STATE` and `PLUGIN_STATE_POINTERS` are available, the API worker
+assembles and serializes each app incrementally under a strict aggregate memory
+budget (serializing each entry immediately, loading manifests sequentially one
+at a time, and flushing/dispatching push batches once a group reaches 10 apps
+or `MAX_PUSH_PREWARM_BYTES` = 12 MiB before continuing, so large purge batches
+cannot exceed isolate memory). Each batch is gzip-compressed (4 MiB wire cap,
+splitting or falling back per app on overflow) and posted to
+`https://plugin.<region>.capgo.app/plugin_state/prewarm` with `{ push }`, the
+API secret, and `redirect: 'manual'`. Apps that fail assembly, exceed push size
+limits, or overrun the assembly budget—and any region that rejects `{ push }`
+with HTTP `400` or `413`—fall back to the legacy `{ app_ids }` pull payload
+(10 apps per call).
+Workers allow six open connections per invocation, and the drain also holds
+its database socket and sends Cloudflare purge calls, so prewarm calls take at
+most three slots per invocation. Waiting for a slot during either assembly or
+dispatch is bounded by that phase's deadline (`assemblyEndsAt` / `lastStart`).
+Overlapping prewarm runs of one drain share them; another invocation has its own,
+so a cancelled invocation cannot stall it. A call's 8-second timeout starts only
+once it holds a slot. A run has a 20-second total budget measured from the start
+of the run (plus `delayMs`) that must still cover the 8-second call timeout, so
+calls that cannot start within 12 seconds of dispatch eligibility are reported as
 `budget_exhausted` instead of sent. A region that answers HTTP 200 without an
 app's outcome is reported as `missing_result`.
 
 ### Regional call
 
-In **push** mode each regional worker decodes `{ push }` (optionally
-gzip-compressed) and writes the supplied documents and cached pointers into
-local `caches.default` without regional R2 or KV reads on the write path; each
-written entry is reconciled against `PLUGIN_STATE_POINTERS` with one regional
-R2 pointer read per entry. In **pull** mode (`{ app_ids }` fallback or manual
-prewarm) it reads the app document, plus the bundle-name and manifest documents
-of the bundles its channels serve (at most 8 bundles). Each provider read waits
-up to 2 seconds. The whole call has a 6-second budget and at most 900 provider
-and cache operations, shared by every app and retry: this feature's own budget,
-which bounds the work of a call however often a publication moves. R2, KV and
-Cache API calls count toward the six simultaneous connections of an invocation,
-so a call runs at most five at once; each read's 2-second timer starts once it
-holds a slot, and waiting for one still ends at the call budget. Manifests,
-which can approach 4 MiB each, load at most two at a time per call across all
-its apps (a manifest keeps its slot until its cache write, and any late check
-or repair of that write, settles, since a pending write still holds its
-payload), and bundle documents are dropped as soon as they are cached. This
-bounds one call's manifest memory to about two documents; the 128 MiB limit
-applies to the whole isolate, which may handle other requests at the same time.
-Reads and writes stop 300 ms before the budget ends, leaving that time for
-cleanup deletes; apps that cannot start before then are reported as `budget`,
-and no write starts once the budget is spent. It writes the shared app,
-bundle-name and manifest Cache API entries device requests read; per-device
-override entries are not prewarmed. `cached` counts the distinct keys whose
-write this call made and reconciled at the published generation, each once;
-entries that already held it are kept and not counted. Cloudflare's `cache.put`
-does not confirm storage, so `cached` counts accepted writes: confirming each
-one with a read-back would cost another operation per document from the shared
-budget and still only prove the entry existed at that instant.
+On `{ push }`, the regional worker decompresses the payload within strict byte
+limits (4 MiB compressed, 12 MiB uncompressed) and writes each entry's document
+and cached pointer (`putCachedPointer`) directly into its local `caches.default`,
+eliminating regional KV GETs and regional R2 document-fetch GETs. It guards
+updates monotonically via `X-Plugin-State-Revision` and still verifies the
+published R2 pointer after each cache write (1 R2 Class B read per written
+entry, or in `waitUntil` when a write or pointer start fails/times out),
+deleting both the document and cached pointer if a newer publication landed or
+the check failed.
+
+On legacy `{ app_ids }` pull calls, each regional worker reads the app
+document, plus the bundle-name and manifest documents of the bundles its
+channels serve (at most 8 bundles). Each provider read waits up to 2 seconds
+(and non-EU regional device reads use `NON_EU_R2_POINTER_TIMEOUT_MS = 300 ms` on
+cold R2 pointer misses, while EU and API workers keep `50 ms`). The whole call has a 6-second budget and at most
+900 provider and cache operations, shared by every app and retry: this
+feature's own budget, which bounds the work of a call however often a
+publication moves. R2, KV and Cache API calls count
+toward the six simultaneous connections of an invocation, so a call runs at
+most five at once; each read's 2-second timer starts once it holds a slot, and
+waiting for one still ends at the call budget. Manifests, which can approach
+4 MiB each, load at most two at a time per call across all its apps (a
+manifest keeps its slot until its cache write, and any late check or repair of
+that write, settles, since a pending write still holds its payload), and
+bundle documents are dropped as soon as they are cached. This bounds one call's
+manifest memory to about two documents; the 128 MiB limit applies to the whole
+isolate, which may handle other requests at the same time. Reads and writes stop 300 ms
+before the budget ends, leaving that time for cleanup deletes; apps that cannot
+start before then are reported as `budget`, and no write starts once the budget
+is spent. It writes the shared app, bundle-name and manifest Cache API entries
+device requests read; per-device override entries are not prewarmed. `cached`
+counts the distinct keys whose write this call made and reconciled at the
+published generation, each once; entries that already held it are kept and not
+counted. Cloudflare's `cache.put` does not confirm storage, so `cached` counts
+accepted writes: confirming each one with a read-back would cost another
+operation per document from the shared budget and still only prove the entry
+existed at that instant.
 Regions with `PLUGIN_STATE_KV=off` skip the prewarm without reading R2 or KV.
 
 ### Ordering and its limits
@@ -308,18 +318,15 @@ document is reported as an error rather than written blind. A prewarmed miss
 gets the document lifetime, like any cached miss.
 
 The Cache API has no conditional put, so after each write the prewarm reads
-the R2 pointer again (300 ms on non-EU regional workers). A newer entry that
-the put could have replaced comes from a publication that is already visible
-there. When the pointer has moved past the written generation, the prewarm
-deletes both its document and cached pointer entries rather than rewriting the
-document in place, at most two retries on pull paths that still repair by
-writing the newer generation. A failed delete is repaired by a later write. A
-delete still pending at the budget is not waited on, and no repair starts then,
+the R2 pointer again. A newer entry that the put could have replaced comes from
+a publication that is already visible there. When the pointer has moved past
+the written generation, the prewarm deletes its entry and writes the newer one,
+at most two retries. A failed delete is repaired by that newer write. A delete
+still pending at the budget is not waited on, and no repair starts then,
 because the pending delete could remove it later. When the pointer read fails,
 the entry is deleted too: a cold miss is safe, a stale entry is not. A write
 still pending after 500 ms is reported as timed out, and the same check runs in
-the background once it lands (on the document as soon as it settles, without
-waiting for a sibling pointer put), with its own 2-second budget.
+the background once it lands, with its own 2-second budget.
 
 A stale entry written by the prewarm can remain only when its delete fails or
 is still pending and no newer write follows: the pointer read failed, the newer

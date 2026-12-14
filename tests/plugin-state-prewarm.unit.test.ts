@@ -8,12 +8,13 @@ import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils
 import { resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { applyPushedPluginStateApp, executionColo, prewarmBundles, prewarmOperations, prewarmPluginStateApp, prewarmSlotsForTests, shouldReplaceCachedGeneration } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
+import { PREWARM_CLEANUP_RESERVE_MS } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarmLimits.ts'
 import { gzipBytesBounded, MAX_PUSH_PREWARM_BYTES, MAX_PUSH_PREWARM_COMPRESSED_BYTES, parsePushedPluginStatePayload, readPrewarmRequestBody, type PushedPluginStateApp } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePushPrewarm.ts'
 import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, preparePrewarmBatchesForTests, PrewarmNotConfigured, prewarmPluginStateRegions, PUSH_ASSEMBLY_BUDGET_MS, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
+import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
 
 // Node by default; a test sets 'workerd' to run as a Cloudflare worker.
 const runtime = vi.hoisted(() => ({ key: null as string | null }))
@@ -1940,90 +1941,113 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     log.mockClear()
   })
 
-  it('falls back apps to pull when retained serialized push JSON exceeds the assembly cap', async () => {
+  it('reconciles pushed docs even when pointer put fails to start or hangs', async () => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
-    const { env, publish } = providers()
-    await publishApp(publish)
-    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
-    const apiContext = { env, req: { url: raw.url, raw, header: () => undefined }, get: () => 'retain-cap', set: () => {}, executionCtx: undefined } as any
-    const assemblyEndsAt = Date.now() + PUSH_ASSEMBLY_BUDGET_MS
-    const pushed = await preparePrewarmBatchesForTests(apiContext, [APP_ID], assemblyEndsAt, 1_000_000)
-    const pulled = await preparePrewarmBatchesForTests(apiContext, [APP_ID], assemblyEndsAt, 64)
-    expect(pushed.some(batch => batch.isPush && batch.appIds.includes(APP_ID))).toBe(true)
-    expect(pulled.some(batch => !batch.isPush && batch.appIds.includes(APP_ID))).toBe(true)
-  })
-
-  it('reconciles a landed document when the pointer put cannot start', async () => {
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
-    const { entries } = memoryCache()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { cache, entries } = memoryCache()
     const pushed5 = await pushedFixture(APP_ID, '5')
     const pushed6 = await pushedFixture(APP_ID, '6')
-    const appOnly: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
-    const pointersByKey = new Map([[pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer]])
-    const env = {
-      PLUGIN_STATE_POINTERS: { get: vi.fn(async (key: string) => pointersByKey.has(key) ? { json: async () => pointersByKey.get(key) } : null) },
-    }
+    const app5Only: PushedPluginStateApp = { ...pushed5, entries: [pushed5.entries[0]!] }
 
-    const result = await onRegionalHost(env, c => applyPushedPluginStateApp(c, appOnly, Date.now() + 6000, prewarmOperations(2)))
-    expect(result).toMatchObject({ cached: 0, error: expect.stringContaining('prewarm operation budget exhausted') })
-    await vi.waitFor(() => expect(entries.has(APP_URL)).toBe(false))
-  })
+    // 1) Insufficient operation budget (prewarmOperations(2)) refuses before starting an orphaned doc write.
+    const pointers1 = new Map<string, unknown>([[pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer]])
+    const tinyOps = prewarmOperations(2)
+    const refusedEarly = await onRegionalHost({
+      PLUGIN_STATE_POINTERS: { get: vi.fn(async (k: string) => pointers1.has(k) ? { json: async () => pointers1.get(k) } : null) },
+    }, c => applyPushedPluginStateApp(c, app5Only, Date.now() + 6000, tinyOps))
+    expect(refusedEarly).toMatchObject({ cached: 0, error: 'plugin state missing: prewarm operation budget exhausted' })
+    expect(entries.has(APP_URL)).toBe(false)
 
-  it('does not start regional prewarm fetches until after the purge delay', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
-    vi.stubEnv('API_SECRET', 'prewarm-secret')
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
-    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
-    vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    const { env, publish } = providers()
-    await publishApp(publish)
-    const startedAt: number[] = []
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (String(url).endsWith('/plugin_state/prewarm'))
-        startedAt.push(Date.now())
-      return Response.json({ results: [{ app_id: APP_ID, revision: '5', cached: 1 }] }, { headers: { 'cf-placement': 'remote-XXX' } })
-    }))
-    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
-    const runStartedAt = Date.now()
-    const apiContext = { env, req: { url: raw.url, raw, header: () => undefined }, get: () => 'budget-delay', set: () => {}, executionCtx: undefined } as any
-    schedulePluginStatePrewarm(apiContext, [APP_ID], 1000)
-    await vi.advanceTimersByTimeAsync(999)
-    expect(startedAt).toHaveLength(0)
-    await vi.advanceTimersByTimeAsync(1)
-    await vi.waitFor(() => expect(startedAt.length).toBe(PLUGIN_REGIONS.length))
-    expect(startedAt.every(ts => ts >= runStartedAt + 1000)).toBe(true)
-  })
-
-  it('abandons EU assembly reads when a connection slot is not free before the assembly deadline', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
-    const { env, publish } = providers()
-    const apps = [APP_ID, 'com.example.second']
-    for (const appId of apps) {
-      const key = await pluginStateAppKey(appId)
-      await publish(key, '5', { ...appDoc(), app_id: appId })
-    }
-    let blockers = 3
-    const releases: (() => void)[] = []
-    const basePointerGet = env.PLUGIN_STATE_POINTERS.get.getMockImplementation()!
-    env.PLUGIN_STATE_POINTERS.get.mockImplementation((key: string) => {
-      if (blockers > 0) {
-        blockers--
-        return new Promise((resolve) => {
-          releases.push(() => resolve(basePointerGet(key)))
-        })
+    // 2) Pointer start throws after doc put already started (workEndsAt expires while waiting for a slot):
+    //    late reconciliation still runs via waitUntil and evicts stale rev 5 doc once it settles.
+    const pointers2 = new Map<string, unknown>([[pushed5.entries[0]!.logicalKey, pushed5.entries[0]!.pointer]])
+    const r2Get2 = vi.fn(async (key: string) => pointers2.has(key) ? { json: async () => pointers2.get(key) } : null)
+    const basePut = cache.put.getMockImplementation()!
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (request.url === APP_URL) {
+        pointers2.set(pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer)
+        await new Promise(resolve => setTimeout(resolve, 60))
       }
-      return basePointerGet(key)
+      return basePut(request, response)
     })
-    const raw = new Request('https://api.capgo.app/triggers/updates_cache_purge', { method: 'POST' })
-    const apiContext = { env, req: { url: raw.url, raw, header: () => undefined }, get: () => 'assembly-slot', set: () => {}, executionCtx: undefined } as any
-    const assemblyEndsAt = Date.now() + PUSH_ASSEMBLY_BUDGET_MS
-    const batchesPromise = preparePrewarmBatchesForTests(apiContext, apps, assemblyEndsAt)
-    await vi.advanceTimersByTimeAsync(PUSH_ASSEMBLY_BUDGET_MS + 1)
-    for (const release of releases)
-      release()
-    const batches = await batchesPromise
-    expect(batches.some(batch => !batch.isPush && batch.appIds.length > 0)).toBe(true)
+    runtime.key = 'workerd'
+    const waitUntilPromises: Promise<unknown>[] = []
+    const busyOps = prewarmOperations()
+    // Hold 4 of 5 slots so lookup uses slot 5 and frees it, docRunning takes slot 5,
+    // and pointerRunning waits until workEndsAt (20 ms) expires and throws.
+    busyOps.connections.open = 4
+    let caseBudgetMs = PREWARM_CLEANUP_RESERVE_MS + 20
+    let caseOps = busyOps
+    const app = new Hono()
+    let pushOutcome: unknown
+    app.all('*', async (c) => {
+      pushOutcome = await applyPushedPluginStateApp(c, app5Only, Date.now() + caseBudgetMs, caseOps)
+      return c.json({ ok: true })
+    })
+    const pending2 = app.request(
+      'https://plugin.na.capgo.app/updates',
+      { method: 'POST' },
+      { PLUGIN_STATE_POINTERS: { get: r2Get2 } },
+      { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+    )
+    await vi.advanceTimersByTimeAsync(25)
+    await pending2
+    busyOps.connections.open -= 4
+    expect(pushOutcome).toMatchObject({ cached: 0, error: 'plugin state missing: prewarm budget exhausted' })
+    await vi.advanceTimersByTimeAsync(100)
+    await Promise.all(waitUntilPromises)
+    expect(r2Get2).toHaveBeenCalledTimes(1)
+    expect(entries.has(APP_URL)).toBe(false)
+
+    // 3) Doc put lands immediately while pointer put hangs forever: doc reconciles right away and is deleted.
+    caseBudgetMs = 6000
+    caseOps = prewarmOperations()
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+        return await new Promise<void>(() => {})
+      return basePut(request, response)
+    })
+    const pointers3 = new Map<string, unknown>([[pushed6.entries[0]!.logicalKey, pushed6.entries[0]!.pointer]])
+    const r2Get3 = vi.fn(async (key: string) => pointers3.has(key) ? { json: async () => pointers3.get(key) } : null)
+    const immediateDocWait = app.request(
+      'https://plugin.na.capgo.app/updates',
+      { method: 'POST' },
+      { PLUGIN_STATE_POINTERS: { get: r2Get3 } },
+      { waitUntil: () => {} } as unknown as ExecutionContext,
+    )
+    await vi.advanceTimersByTimeAsync(600)
+    await immediateDocWait
+    expect(r2Get3).toHaveBeenCalledTimes(1)
+    expect(entries.has(APP_URL)).toBe(false)
+
+    // 4) Doc put finishes late (700 ms) AND pointer put hangs forever: doc reconciles on its own settlement.
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (new URL(request.url).pathname === POINTER_CACHE_PATH)
+        return await new Promise<void>(() => {})
+      if (request.url === APP_URL)
+        await new Promise(resolve => setTimeout(resolve, 700))
+      return basePut(request, response)
+    })
+    waitUntilPromises.length = 0
+    cache.delete.mockClear()
+    const r2Get4 = vi.fn(async (key: string) => pointers3.has(key) ? { json: async () => pointers3.get(key) } : null)
+    const lateDocPending = app.request(
+      'https://plugin.na.capgo.app/updates',
+      { method: 'POST' },
+      { PLUGIN_STATE_POINTERS: { get: r2Get4 } },
+      { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+    )
+    for (let step = 0; step < 6; step++) {
+      await new Promise(resolve => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await lateDocPending
+    expect(r2Get4).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(300)
+    // Await only docLate settlement without waiting on any hanging pointer promise.
+    await expect(waitUntilPromises[0]).resolves.toBe(false)
+    expect(r2Get4).toHaveBeenCalledTimes(1)
+    expect(cache.delete).toHaveBeenCalled()
+    expect(entries.has(APP_URL)).toBe(false)
   })
 })
