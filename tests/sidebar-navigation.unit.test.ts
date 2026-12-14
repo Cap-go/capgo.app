@@ -5,8 +5,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
-import IconInfo from '~/icons/info.svg?component'
-import { appSettingsTabs } from '../src/constants/appSettingsTabs'
 
 const mocks = vi.hoisted(() => ({
   route: {
@@ -301,15 +299,21 @@ describe('Sidebar selectable zones & settings hierarchy', () => {
   })
 
   it('renders Level-3 icons on App Settings matching Organization Settings and unifies Level-2 Builds pill', async () => {
-    expect(appSettingsTabs[0].icon).toBe(IconInfo)
+    const root = mountSidebar(false)
+    const orgGeneralIconHtml = root.querySelector('[data-test="settings-navigation"] button[aria-label="General"] svg')?.innerHTML
+    const orgUsageIconHtml = root.querySelector('[data-test="settings-navigation"] button[aria-label="Usage"] svg')?.innerHTML
+    expect(orgGeneralIconHtml).toBeTruthy()
+    expect(orgUsageIconHtml).toBeTruthy()
 
     applyLocation('/app/com.demo.app/settings')
-    const root = mountSidebar(false)
+    await nextTick()
     const appNav = root.querySelector('[data-test="app-sidebar-nav"]')!
     const subNav = appNav.querySelector('[data-test="app-section-subnav"]')!
 
     const subButtons = Array.from(subNav.querySelectorAll<HTMLButtonElement>('button'))
     expect(subButtons.map(b => b.textContent?.trim())).toEqual(['General', 'Usage', 'Access'])
+    expect(subButtons[0].querySelector('svg')?.innerHTML).toBe(orgGeneralIconHtml)
+    expect(subButtons[1].querySelector('svg')?.innerHTML).toBe(orgUsageIconHtml)
     for (const btn of subButtons) {
       expect(btn.querySelector('svg')).toBeTruthy()
       expect(btn.className).toContain('min-h-7')
