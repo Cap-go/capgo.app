@@ -39,7 +39,7 @@ vi.mock('../supabase/functions/_backend/utils/manifest_upload_capability.ts', as
   }
 })
 
-const { writeDeltaManifest, R2_DELTA_STORAGE_CONCURRENCY } = await import('../supabase/functions/_backend/public/bundle/upload_session.ts')
+const { writeDeltaManifest, R2_DELTA_LIST_MIN_FILES, R2_DELTA_STORAGE_CONCURRENCY } = await import('../supabase/functions/_backend/public/bundle/upload_session.ts')
 const { bundleStorage, getDirectR2Bucket } = await import('../supabase/functions/_backend/utils/bundle_storage.ts')
 const { createManifestUploadResponse, resolveManifestUploadPaths, validateManifestUploadRequest } = await import('../supabase/functions/_backend/utils/manifest_upload.ts')
 
@@ -112,6 +112,7 @@ function createFakeR2Bucket(
   options: {
     pageSize?: number
     failListOnPage?: number
+    listDelayMs?: number
     putDelayMs?: number
   } = {},
 ) {
@@ -128,6 +129,8 @@ function createFakeR2Bucket(
   const bucket = {
     list: async (opts: { prefix?: string, limit?: number, cursor?: string } = {}) => {
       calls.list.push(opts)
+      if (options.listDelayMs)
+        await new Promise(resolve => setTimeout(resolve, options.listDelayMs))
       if (options.failListOnPage && calls.list.length === options.failListOnPage)
         throw new Error('transient R2 list failure')
       const prefix = opts.prefix ?? ''
@@ -235,7 +238,7 @@ describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
     const signSpy = vi.spyOn(crypto.subtle, 'sign')
     try {
       const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
-      const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false)
+      const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, { listMinFiles: 0 })
 
       expect(result).toEqual({
         files: 10,
@@ -289,7 +292,7 @@ describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
     const fake = createFakeR2Bucket(initial, { pageSize: 2 })
     const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
 
-    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false)
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, { listMinFiles: 0 })
     expect(result).toEqual({ files: 6, uploaded: 3, reused: 3, brotli: 0 })
     expect(fake.calls.list).toHaveLength(3)
     expect(fake.calls.list[0]!.cursor).toBeUndefined()
@@ -316,7 +319,7 @@ describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
     const fake = createFakeR2Bucket(initial, { pageSize: 2 })
     const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
 
-    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false)
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, { listMinFiles: 0 })
     expect(result).toEqual({ files: 2, uploaded: 0, reused: 2, brotli: 0 })
     expect(fake.calls.list).toHaveLength(1)
     expect(fake.calls.head).toEqual([])
@@ -334,7 +337,7 @@ describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
     const fake = createFakeR2Bucket(initial, { pageSize: 1 })
     const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
 
-    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, { maxListPages: 1 })
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, { maxListPages: 1, listMinFiles: 0 })
     expect(result).toEqual({ files: 3, uploaded: 1, reused: 2, brotli: 0 })
     expect(fake.calls.list).toHaveLength(1)
     // sorted[0] was already found on page 1 so head() is skipped for it.
@@ -353,21 +356,72 @@ describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
     const fake = createFakeR2Bucket(initial, { pageSize: 1, failListOnPage: 2 })
     const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
 
-    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false)
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, { listMinFiles: 0 })
     expect(result).toEqual({ files: 3, uploaded: 1, reused: 2, brotli: 0 })
     expect(fake.calls.list).toHaveLength(2)
     expect(fake.calls.head.sort()).toEqual([sorted[1], sorted[2]].sort())
     expect(fake.calls.put.map(entry => entry.key)).toEqual([sorted[2]])
   })
 
-  it('uses bounded higher concurrency (>6, <=32) for direct R2 puts', async () => {
-    const files = Array.from({ length: 48 }, (_, index) => makeDeltaFile(index))
+  it('skips prefix listing for small uploads (<= R2_DELTA_LIST_MIN_FILES) and uses direct head() + put()', async () => {
+    const files = [makeDeltaFile(0), makeDeltaFile(1), makeDeltaFile(2)]
+    const resolved = await expectedPathsFor(files)
+    const initial = new Map<string, FakeR2Entry>([
+      [resolved.paths[0]!, { size: files[0]!.payload.byteLength }],
+    ])
+    for (let i = 0; i < 2_000; i++)
+      initial.set(`${PREFIX}${'e'.repeat(60)}${String(i).padStart(4, '0')}_old.js`, { size: 128 })
+
+    const fake = createFakeR2Bucket(initial)
+    const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false)
+
+    expect(result).toEqual({ files: 3, uploaded: 2, reused: 1, brotli: 0 })
+    expect(fake.calls.list).toHaveLength(0)
+    expect(fake.calls.head).toHaveLength(3)
+    expect(fake.calls.put.map(entry => entry.key)).toEqual([resolved.paths[1], resolved.paths[2]])
+  })
+
+  it('uses prefix listing by default when upload size exceeds R2_DELTA_LIST_MIN_FILES', async () => {
+    const count = R2_DELTA_LIST_MIN_FILES + 4
+    const files = Array.from({ length: count }, (_, index) => makeDeltaFile(index))
+    const resolved = await expectedPathsFor(files)
+    const initial = new Map<string, FakeR2Entry>(
+      resolved.paths.slice(0, count - 2).map((path, idx) => [path, { size: files[idx]!.payload.byteLength }]),
+    )
+    const fake = createFakeR2Bucket(initial)
+    const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false)
+
+    expect(result).toEqual({ files: count, uploaded: 2, reused: count - 2, brotli: 0 })
+    expect(fake.calls.list).toHaveLength(1)
+    expect(fake.calls.head).toHaveLength(0)
+    expect(fake.calls.put).toHaveLength(2)
+  })
+
+  it('falls back to head() when R2 list() exceeds its deadline', async () => {
+    const files = [makeDeltaFile(0), makeDeltaFile(1)]
+    const resolved = await expectedPathsFor(files)
+    const fake = createFakeR2Bucket(new Map([[resolved.paths[0]!, { size: 55 }]]), { listDelayMs: 60 })
+    const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
+
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, {
+      listMinFiles: 0,
+      listTimeoutMs: 10,
+    })
+    expect(result).toEqual({ files: 2, uploaded: 1, reused: 1, brotli: 0 })
+    expect(fake.calls.head.sort()).toEqual([...resolved.paths].sort())
+    expect(fake.calls.put.map(entry => entry.key)).toEqual([resolved.paths[1]])
+  })
+
+  it('bounds direct R2 put concurrency to R2_DELTA_STORAGE_CONCURRENCY (6, matching Workers I/O limit)', async () => {
+    const files = Array.from({ length: 24 }, (_, index) => makeDeltaFile(index))
     const fake = createFakeR2Bucket(new Map(), { putDelayMs: 5 })
     const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
 
-    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false)
-    expect(result).toEqual({ files: 48, uploaded: 48, reused: 0, brotli: 0 })
-    expect(fake.getMaxInFlightPuts()).toBeGreaterThan(6)
+    const result = await writeDeltaManifest(c, makeClaims(), null, files, 'sha256_hex', false, { listMinFiles: 0 })
+    expect(result).toEqual({ files: 24, uploaded: 24, reused: 0, brotli: 0 })
+    expect(fake.getMaxInFlightPuts()).toBeGreaterThan(1)
     expect(fake.getMaxInFlightPuts()).toBeLessThanOrEqual(R2_DELTA_STORAGE_CONCURRENCY)
   })
 
@@ -408,7 +462,7 @@ describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
 
     const fake = createFakeR2Bucket(new Map())
     const c = makeContext({ ATTACHMENT_BUCKET: fake.bucket })
-    const result = await writeDeltaManifest(c, makeClaims(), sessionKey, files, 'rsa_v3_hex', true)
+    const result = await writeDeltaManifest(c, makeClaims(), sessionKey, files, 'rsa_v3_hex', true, { listMinFiles: 0 })
 
     expect(result).toEqual({ files: 1, uploaded: 1, reused: 0, brotli: 1 })
     expect(fake.calls.list[0]!.prefix).toBe(fullResponse.default_s3_path_prefix)

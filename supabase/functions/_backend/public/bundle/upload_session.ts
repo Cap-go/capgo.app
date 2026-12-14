@@ -69,9 +69,15 @@ export const MAX_SERVER_DELTA_BYTES = 48 * 1024 * 1024
 export const MAX_DELTA_PACK_BYTES = 64 * 1024 * 1024
 const MAX_NOTIFY_SCAN_FILE_BYTES = 32 * 1024 * 1024
 const STORAGE_CONCURRENCY = 6
-export const R2_DELTA_STORAGE_CONCURRENCY = 32
+/** Cloudflare Workers caps simultaneous open connections (including R2 bindings) at 6 per request. */
+export const R2_DELTA_STORAGE_CONCURRENCY = 6
+/** Match manifest_upload_reuse.ts: use direct R2 head() for small uploads instead of scanning a large app prefix. */
+export const R2_DELTA_LIST_MIN_FILES = 256
 const R2_DELTA_LIST_PAGE_LIMIT = 1_000
 export const R2_DELTA_LIST_MAX_PAGES = 50
+const R2_DELTA_LIST_TIMEOUT_MS = 15_000
+const R2_DELTA_HEAD_TIMEOUT_MS = 15_000
+const R2_DELTA_PUT_TIMEOUT_MS = 60_000
 const CLI_HINT = 'Use `npx @capgo/cli@latest bundle upload` for this bundle instead.'
 
 const nativePackageSchema = z.object({
@@ -1062,12 +1068,31 @@ interface DeltaPrefixListing {
   complete: boolean
 }
 
+async function withR2Timeout<T>(operation: () => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (timeoutMs <= 0)
+    return operation()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
+      }),
+    ])
+  }
+  finally {
+    if (timer !== undefined)
+      clearTimeout(timer)
+  }
+}
+
 async function listExistingDeltaObjects(
   c: UploadContext,
   r2Bucket: R2Bucket,
   prefix: string,
   wantedPaths: ReadonlySet<string>,
   maxPages: number,
+  listTimeoutMs: number,
 ): Promise<DeltaPrefixListing> {
   const existingSizes = new Map<string, number>()
   if (wantedPaths.size === 0)
@@ -1077,7 +1102,11 @@ async function listExistingDeltaObjects(
   let pages = 0
   try {
     while (pages < maxPages && existingSizes.size < wantedPaths.size) {
-      const listed = await r2Bucket.list({ prefix, limit: R2_DELTA_LIST_PAGE_LIMIT, cursor })
+      const listed = await withR2Timeout(
+        () => r2Bucket.list({ prefix, limit: R2_DELTA_LIST_PAGE_LIMIT, cursor }),
+        listTimeoutMs,
+        'R2 delta list',
+      )
       pages++
       for (const object of listed.objects) {
         if (wantedPaths.has(object.key))
@@ -1106,7 +1135,13 @@ export async function writeDeltaManifest(
   files: DeltaFile[],
   format: ManifestUploadRequest['file_hash_format'],
   encryptionEnabled: boolean,
-  options?: { maxListPages?: number },
+  options?: {
+    maxListPages?: number
+    listMinFiles?: number
+    listTimeoutMs?: number
+    headTimeoutMs?: number
+    putTimeoutMs?: number
+  },
 ) {
   let prefix: string
   let paths: string[]
@@ -1145,20 +1180,32 @@ export async function writeDeltaManifest(
   const r2Bucket = getDirectR2Bucket(c)
   if (r2Bucket) {
     const wantedPaths = new Set(paths)
+    const listMinFiles = options?.listMinFiles ?? R2_DELTA_LIST_MIN_FILES
+    const listTimeoutMs = options?.listTimeoutMs ?? R2_DELTA_LIST_TIMEOUT_MS
+    const headTimeoutMs = options?.headTimeoutMs ?? R2_DELTA_HEAD_TIMEOUT_MS
+    const putTimeoutMs = options?.putTimeoutMs ?? R2_DELTA_PUT_TIMEOUT_MS
     const maxListPages = Math.max(1, options?.maxListPages ?? R2_DELTA_LIST_MAX_PAGES)
-    const { existingSizes, complete } = await listExistingDeltaObjects(c, r2Bucket, prefix, wantedPaths, maxListPages)
+    // Skip prefix listing on small uploads (<= R2_DELTA_LIST_MIN_FILES) so apps with
+    // tens of thousands of stored delta objects do not paginate 50 list pages for a few files.
+    const { existingSizes, complete } = wantedPaths.size > listMinFiles
+      ? await listExistingDeltaObjects(c, r2Bucket, prefix, wantedPaths, maxListPages, listTimeoutMs)
+      : { existingSizes: new Map<string, number>(), complete: false }
     results = await mapWithConcurrency(files, R2_DELTA_STORAGE_CONCURRENCY, async (file, index) => {
       const path = paths[index]!
       let fileSize = existingSizes.get(path)
       if (fileSize === undefined && !complete) {
-        const existing = await r2Bucket.head(path)
+        const existing = await withR2Timeout(() => r2Bucket.head(path), headTimeoutMs, 'R2 delta head')
         if (existing)
           fileSize = existing.size
       }
       if (fileSize === undefined) {
-        await r2Bucket.put(path, file.payload, {
-          httpMetadata: { contentType: 'application/octet-stream' },
-        })
+        await withR2Timeout(
+          () => r2Bucket.put(path, file.payload, {
+            httpMetadata: { contentType: 'application/octet-stream' },
+          }),
+          putTimeoutMs,
+          'R2 delta put',
+        )
         uploaded++
         fileSize = file.payload.byteLength
       }

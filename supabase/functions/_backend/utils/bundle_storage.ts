@@ -41,6 +41,26 @@ export function getDirectR2Bucket(c: Context): R2Bucket | undefined {
   return undefined
 }
 
+const R2_STAT_TIMEOUT_MS = 15_000
+const R2_DELETE_TIMEOUT_MS = 15_000
+const R2_PUT_TIMEOUT_MS = 60_000
+
+async function withR2Deadline<T>(operation: () => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
+      }),
+    ])
+  }
+  finally {
+    if (timer !== undefined)
+      clearTimeout(timer)
+  }
+}
+
 function r2ObjectToStoredInfo(object: R2Object): StoredObjectInfo {
   const lastModified = object.uploaded instanceof Date && Number.isFinite(object.uploaded.getTime())
     ? object.uploaded.getTime()
@@ -99,7 +119,7 @@ function isMissing(status: number) {
 async function statObject(c: Context, path: string): Promise<StoredObjectInfo | null> {
   const r2Bucket = getR2AttachmentBucket(c)
   if (r2Bucket && typeof r2Bucket.head === 'function') {
-    const object = await r2Bucket.head(path)
+    const object = await withR2Deadline(() => r2Bucket.head(path), R2_STAT_TIMEOUT_MS, 'R2 statObject')
     return object ? r2ObjectToStoredInfo(object) : null
   }
   if (!useSupabaseStorage(c))
@@ -167,9 +187,13 @@ async function readObjectStream(c: Context, path: string, ifMatch?: string | nul
 async function putObject(c: Context, path: string, data: Uint8Array, contentType = 'application/octet-stream'): Promise<{ etag: string | null }> {
   const r2Bucket = getR2AttachmentBucket(c)
   if (r2Bucket && typeof r2Bucket.put === 'function') {
-    const object = await r2Bucket.put(path, data, {
-      httpMetadata: { contentType },
-    })
+    const object = await withR2Deadline(
+      () => r2Bucket.put(path, data, {
+        httpMetadata: { contentType },
+      }),
+      R2_PUT_TIMEOUT_MS,
+      'R2 putObject',
+    )
     return { etag: object?.etag?.replaceAll('"', '') || null }
   }
   if (!useSupabaseStorage(c))
@@ -188,7 +212,7 @@ async function putObject(c: Context, path: string, data: Uint8Array, contentType
 async function removeObject(c: Context, path: string): Promise<void> {
   const r2Bucket = getR2AttachmentBucket(c)
   if (r2Bucket && typeof r2Bucket.delete === 'function') {
-    await r2Bucket.delete(path)
+    await withR2Deadline(() => r2Bucket.delete(path), R2_DELETE_TIMEOUT_MS, 'R2 removeObject')
     return
   }
   if (!useSupabaseStorage(c))
