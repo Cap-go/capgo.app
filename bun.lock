@@ -253,7 +253,7 @@
     },
     "cli": {
       "name": "@capgo/cli",
-      "version": "8.127.0",
+      "version": "8.128.0",
       "bin": {
         "capgo": "dist/index.js",
       },
@@ -329,7 +329,7 @@
     },
     "packages/capacitor-notifications": {
       "name": "@capgo/capacitor-notifications",
-      "version": "9.1.0",
+      "version": "9.2.0",
       "devDependencies": {
         "@capacitor/android": "^9.1.1",
         "@capacitor/ios": "^9.1.1",

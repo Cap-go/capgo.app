@@ -8,7 +8,7 @@ import { convertToWranglerConfig, resolveAndParseConfig } from '@cloudflare/conf
 export const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 
 /** Workers configured by cloudflare_workers/<name>/cloudflare.config.ts. */
-export const WORKERS = ['api', 'console', 'files', 'gotrue', 'plugin', 'terminal', 'translation'] as const
+export const WORKERS = ['api', 'console', 'files', 'gotrue', 'mcp', 'plugin', 'terminal', 'translation'] as const
 export type Worker = typeof WORKERS[number]
 
 export type WranglerConfig = ReturnType<typeof convertToWranglerConfig>
