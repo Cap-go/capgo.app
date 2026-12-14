@@ -1,5 +1,7 @@
 // First-party cookies set by the website (capgo.app) that the console forwards to the API.
 
+import { clearCapgoSharedCookie, getCapgoSharedCookieDomain } from '~/services/websiteAuthCookie'
+
 export async function getCookieValue(name: string) {
   if ('cookieStore' in globalThis && globalThis.cookieStore)
     return (await globalThis.cookieStore.get(name))?.value
@@ -34,12 +36,15 @@ export async function getAffonsoReferral() {
 export async function clearAffonsoReferral() {
   const name = 'affonso_referral'
   try {
+    const domain = getCapgoSharedCookieDomain()
     if ('cookieStore' in globalThis && globalThis.cookieStore) {
-      await globalThis.cookieStore.delete(name)
+      const spec = { name, path: '/' } as const
+      if (domain)
+        await globalThis.cookieStore.delete({ ...spec, domain })
+      await globalThis.cookieStore.delete(spec)
       return
     }
-    if (typeof document !== 'undefined')
-      document.cookie = `${encodeURIComponent(name)}=; Max-Age=0; path=/`
+    clearCapgoSharedCookie(name)
   }
   catch {}
 }
