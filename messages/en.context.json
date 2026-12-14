@@ -5141,6 +5141,7 @@
   "onboarding-mobile-desktop-sent-desc": "Confirmation text. {email} is the user's email address; keep the placeholder unchanged.",
   "onboarding-mobile-desktop-sent-hint": "Hint under the confirmation text telling the user to open the email on a computer.",
   "onboarding-mobile-desktop-sent-title": "Title of the confirmation screen after the continue-on-your-computer email was sent.",
+  "onboarding-mobile-desktop-switch-vibe": "Button on the continue-on-your-computer confirmation screen that lets a phone user switch directly into setting up their app from their phone instead.",
   "onboarding-mobile-email-failed": "Error toast when the continue-on-your-computer email could not be sent.",
   "onboarding-mobile-email-resent": "Success toast after the user asked to send the continue-on-your-computer email again.",
   "onboarding-mobile-resend": "Button on the confirmation screen that sends the continue-on-your-computer email again.",
