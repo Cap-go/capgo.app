@@ -35,7 +35,8 @@ import { isSnippetBlockedAction, markSnippetEdgeReplay, SNIPPET_EDGE_REPLAY_DEVI
  * all its chunks are queued (a repeated notification then finds nothing), a
  * failed send resumes from the failed group, and only the records that failed
  * a replay are queued again. A packed message whose chunk relays fail queues
- * only the failed chunks again and is acked.
+ * the failed chunks still under `MAX_REPLAY_ATTEMPTS`, plus any unstarted
+ * chunks held back when the first wave fails completely, and is acked.
  */
 export const SNIPPET_EDGE_STAT_HEADER = 'x-capgo-edge-stat'
 export const ONPREM_CACHED_HEADER = 'x-onprem-cached'
@@ -1377,8 +1378,9 @@ export interface SnippetEdgeDeliveryRetryInfo {
  * unpacked in the queue invocation and every chunk is delivered on its own
  * (its own placed fetch invocation, so its own Analytics Engine budget) with
  * bounded concurrency (`SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY`). When one or
- * more chunk deliveries fail, only the failed chunks still under
- * `MAX_REPLAY_ATTEMPTS` are queued again as one packed message and the
+ * more chunk deliveries fail, the failed chunks still under
+ * `MAX_REPLAY_ATTEMPTS` and any chunks not started because the first wave
+ * failed completely are queued again as one packed message and the
  * original message is acked: retrying the whole message would replay the
  * chunks already delivered twice. Throws only when the message itself must be
  * retried (any other message failing, or that re-send failing).
@@ -1417,36 +1419,48 @@ export async function consumeSnippetEdgeStatsMessage(
   const unstarted: Array<{ index: number, part: Uint8Array, attempt: number } | undefined> = Array.from({ length: parts.length })
   const exhausted: Array<{ index: number, attempt: number, error: unknown }> = []
   let succeededCount = 0
-  let hasFailure = false
-  let next = 0
-  async function worker() {
-    while (next < parts.length) {
-      // During a relay outage (failures before any chunk has succeeded), stop
-      // launching additional waves instead of burning attempts on later chunks.
-      if (hasFailure && succeededCount === 0)
-        return
-      const index = next++
-      const records = unpacked[index]
-      unpacked[index] = null
-      if (!records)
-        continue
-      // Attempts are counted per chunk: only the chunk that failed spends one.
-      const attempt = (previousAttempts?.[index] ?? 0) + 1
-      try {
-        const chunk: SnippetEdgeReplayMessage = { snippetEdgeStats: records }
-        await deliver(`${requestId}:${index}`, chunk, { attempt, maxAttempts: MAX_REPLAY_ATTEMPTS })
-        succeededCount++
-      }
-      catch (error) {
-        hasFailure = true
-        if (attempt >= MAX_REPLAY_ATTEMPTS)
-          exhausted.push({ index, attempt, error })
-        else
-          failed[index] = { index, part: parts[index]!, attempt, error }
-      }
+
+  async function deliverOne(index: number) {
+    const records = unpacked[index]
+    unpacked[index] = null
+    if (!records)
+      return
+    // Attempts are counted per chunk: only the chunk that failed spends one.
+    const attempt = (previousAttempts?.[index] ?? 0) + 1
+    try {
+      const chunk: SnippetEdgeReplayMessage = { snippetEdgeStats: records }
+      await deliver(`${requestId}:${index}`, chunk, { attempt, maxAttempts: MAX_REPLAY_ATTEMPTS })
+      succeededCount++
+    }
+    catch (error) {
+      if (attempt >= MAX_REPLAY_ATTEMPTS)
+        exhausted.push({ index, attempt, error })
+      else
+        failed[index] = { index, part: parts[index]!, attempt, error }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, parts.length) }, worker))
+
+  // Run the first wave before deciding whether the relay is healthy: if zero
+  // chunks succeed, hold back later chunks without burning their attempts; if
+  // at least one succeeds, run all remaining chunks at full bounded concurrency.
+  const firstWaveIndices: number[] = []
+  let next = 0
+  while (next < parts.length && firstWaveIndices.length < SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY) {
+    const index = next++
+    if (unpacked[index] !== null)
+      firstWaveIndices.push(index)
+  }
+  await Promise.all(firstWaveIndices.map(deliverOne))
+
+  if (succeededCount > 0 && next < parts.length) {
+    const workerCount = Math.min(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, parts.length - next)
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (next < parts.length) {
+        const index = next++
+        await deliverOne(index)
+      }
+    }))
+  }
 
   // If a wave-1 failure paused launching later chunks before any succeeded,
   // preserve those unstarted chunks with their previous attempt counts intact
