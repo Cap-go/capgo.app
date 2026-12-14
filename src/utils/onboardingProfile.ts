@@ -47,13 +47,16 @@ export function shouldRecordProfileSkippedNameGate(
     user
     && options.phoneSkipsNameStep
     && canEditInitialOnboardingName(user, hasOrganizations)
+    && !hasCompletedInitialOnboardingProfile(user.onboarding)
     && !hasSkippedInitialOnboardingNameGate(user.onboarding),
   )
 }
 
 export function applyProfileSkippedNameGateOnboarding(onboarding: Json | undefined): Json {
   const base = onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) ? { ...onboarding } : {}
-  return hasSkippedInitialOnboardingNameGate(base) ? base : { ...base, profile_skipped_name_gate: true }
+  return hasCompletedInitialOnboardingProfile(base) || hasSkippedInitialOnboardingNameGate(base)
+    ? base
+    : { ...base, profile_skipped_name_gate: true }
 }
 
 export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null | undefined): boolean {

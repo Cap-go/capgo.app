@@ -35,7 +35,8 @@ import {
 } from '~/utils/mobileOnboarding'
 import { createOnboardingAppWithFallbackIds } from '~/utils/onboardingAppCreateHelpers'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { hasCompletedInitialOnboardingProfile, readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { hasCompletedInitialOnboardingProfile, isCurrentBrowserPhone, readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
 import { defaultAiOrganizationName } from '~/utils/onboardingSetupMode'
 
@@ -642,6 +643,12 @@ async function setupWorkspaceAndApp() {
       // Snapshot the previewed app ID before org creation so a disambiguated org suffix or retry cannot mutate it.
       if (!pendingAppSnapshot.value && derivedApp.value)
         pendingAppSnapshot.value = { derived: derivedApp.value, baseAppId: effectiveAppId.value }
+      if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+        retryMessage()
+        return
+      }
+      if (unmounted)
+        return
       const ownerOrgId = await ensureOrganizationForMobileVibe()
       if (unmounted || !ownerOrgId)
         return

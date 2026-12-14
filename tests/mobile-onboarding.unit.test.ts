@@ -1347,4 +1347,41 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(completedSteps).toHaveLength(2)
     expect(completedSteps[0].textContent).toContain('unified-onboarding-step-about-you')
   })
+
+  it('persists profile_skipped_name_gate before creating an org in vibe_coded flow and blocks org creation on marker write failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    mainState.user = {
+      ...mainState.user,
+      first_name: '',
+      onboarding: {},
+    }
+    mocks.replaceUserOnboardingWithRetry.mockResolvedValueOnce({ status: 'error' })
+
+    const container = mountComponent()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-path-vibe-coded"]')?.click()
+    await flush()
+
+    const repoInput = container.querySelector<HTMLInputElement>('[data-test="onboarding-mobile-vibe-repo-input"]')!
+    repoInput.value = 'Notes'
+    repoInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    container.querySelector<HTMLFormElement>('[data-test="onboarding-mobile-vibe-workspace"]')!
+      .dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalledWith('organization', expect.anything())
+    expect(mocks.toastError).toHaveBeenCalled()
+  })
 })

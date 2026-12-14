@@ -2,6 +2,7 @@ import type { Json } from '~/types/database.types'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import {
   applyProfileSkippedNameGateOnboarding,
+  hasCompletedInitialOnboardingProfile,
   hasSkippedInitialOnboardingNameGate,
   shouldRecordProfileSkippedNameGate,
 } from '~/utils/onboardingProfile'
@@ -37,7 +38,7 @@ export async function recordProfileSkippedNameGateIfNeeded(
     return await serializeUserOnboardingWrite<ProfileSkippedNameGateWriteResult>(userId, async () => {
       if (main.user?.id !== userId)
         return 'failed'
-      if (hasSkippedInitialOnboardingNameGate(main.user.onboarding))
+      if (hasCompletedInitialOnboardingProfile(main.user.onboarding) || hasSkippedInitialOnboardingNameGate(main.user.onboarding))
         return 'not_needed'
       const result = await replaceUserOnboardingWithRetry(
         userId,

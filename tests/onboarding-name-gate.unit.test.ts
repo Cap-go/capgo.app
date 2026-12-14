@@ -44,7 +44,9 @@ describe('required initial onboarding name', () => {
   it('records the phone skip and relaxes account name validation until names are set', () => {
     const phoneSignup = { first_name: '', last_name: '', onboarding: {} }
     expect(shouldRecordProfileSkippedNameGate(phoneSignup, false, { phoneSkipsNameStep: true })).toBe(true)
+    expect(shouldRecordProfileSkippedNameGate({ ...phoneSignup, onboarding: { profile_completed_at: '2026-12-14T12:00:00Z' } }, false, { phoneSkipsNameStep: true })).toBe(false)
     expect(shouldRecordProfileSkippedNameGate({ ...phoneSignup, created_via_invite: true }, false, { phoneSkipsNameStep: true })).toBe(false)
+    expect(applyProfileSkippedNameGateOnboarding({ profile_completed_at: '2026-12-14T12:00:00Z' })).toEqual({ profile_completed_at: '2026-12-14T12:00:00Z' })
     const marked = applyProfileSkippedNameGateOnboarding(phoneSignup.onboarding)
     expect(hasSkippedInitialOnboardingNameGate(marked)).toBe(true)
     expect(applyProfileSkippedNameGateOnboarding(marked)).toEqual(marked)
