@@ -91,6 +91,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEED_CAPGO: ${{ steps.capgo.outputs.should_release }}
+          CAPGO_BASE: ${{ steps.capgo.outputs.base }}
           NEED_CLI: ${{ steps.cli.outputs.should_release }}
           NEED_NOTIFICATIONS: ${{ steps.notifications.outputs.should_release }}
           FORCE_TESTS: ${{ github.run_attempt > 1 }}
@@ -98,21 +99,63 @@ jobs:
           set -euo pipefail
 
           fingerprint="$(bun scripts/release-test-fingerprint.ts "$GITHUB_SHA")"
+          base_fingerprint=""
+          if git rev-parse --verify --quiet "$GITHUB_SHA^1" >/dev/null; then
+            base_fingerprint="$(bun scripts/release-test-fingerprint.ts "$GITHUB_SHA^1")"
+          fi
           repository_id="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.id')"
           echo "Release test fingerprint: $fingerprint"
 
-          scope_passed() {
-            local name="release-tests-$1-$fingerprint"
+          artifact_passed() {
+            local name="$1"
+            local label="$2"
             local run_ids
             run_ids="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name="$name" -f per_page=20 \
               --jq ".artifacts[] | select(.expired == false and .workflow_run.repository_id == $repository_id and .workflow_run.head_repository_id == $repository_id) | .workflow_run.id" || true)"
             for run_id in $run_ids; do
               if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
                 --jq 'select(.path == ".github/workflows/tests.yml" and .event == "pull_request") | .id' | grep -q .; then
-                echo "$1 tests already passed for this source in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+                echo "$label tests already passed for this source in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
                 return 0
               fi
             done
+            return 1
+          }
+
+          # A path-filtered PR run proves every suite affected by its diff against base_fingerprint.
+          # That is sufficient for release reuse only when no earlier source-changing commit sits
+          # between the last capgo release tag and HEAD and both base and head trees match.
+          # Exclude an intermediate commit only when its release fingerprint equals its parent's
+          # (e.g. version-bump commits), never by subject prefix alone.
+          single_unreleased_capgo_commit() {
+            [ -n "$CAPGO_BASE" ] || return 1
+            local count=0
+            local sha sha_fp parent_fp
+            while IFS= read -r sha; do
+              [ -n "$sha" ] || continue
+              if git rev-parse --verify --quiet "$sha^1" >/dev/null; then
+                sha_fp="$(bun scripts/release-test-fingerprint.ts "$sha")" || return 1
+                parent_fp="$(bun scripts/release-test-fingerprint.ts "$sha^1")" || return 1
+                if [ -n "$sha_fp" ] && [ "$sha_fp" = "$parent_fp" ]; then
+                  continue
+                fi
+              fi
+              count=$((count + 1))
+              if [ "$sha" != "$GITHUB_SHA" ] || [ "$count" -gt 1 ]; then
+                return 1
+              fi
+            done < <(git rev-list --first-parent "$CAPGO_BASE..$GITHUB_SHA")
+            [ "$count" -eq 1 ]
+          }
+
+          scope_passed() {
+            local scope="$1"
+            if artifact_passed "release-tests-$scope-$fingerprint" "$scope"; then
+              return 0
+            fi
+            if [ "$scope" = "capgo" ] && [ -n "$base_fingerprint" ] && single_unreleased_capgo_commit && artifact_passed "release-tests-capgo-pr-$base_fingerprint-$fingerprint" "capgo (PR path-filtered)"; then
+              return 0
+            fi
             return 1
           }
 

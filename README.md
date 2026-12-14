@@ -124,8 +124,8 @@ Capgo runs on Cloudflare Workers and Supabase:
   storage, plus one Edge Function, `triggers` (see below).
 
 The one Supabase Edge Function left is `triggers`: it still serves the
-`plugin_state_sync` and `updates_cache_purge` wakeups outside prod, where the
-API worker does not take them itself. pgmq queues run on the API worker's Queue
+`plugin_state_sync` and `updates_cache_purge` wakeups outside prod and local,
+where the API worker does not take them itself. pgmq queues run on the API worker's Queue
 Durable Objects. To self-host Capgo, run the Docker Compose stack: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
 ## Why Cloudflare Workers + Supabase
