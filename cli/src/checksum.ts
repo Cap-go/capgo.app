@@ -20,7 +20,7 @@ function getCrc32Table(): Uint32Array {
 }
 
 /**
- * Pure-JS CRC32 fallback for Node < 20.15.0 where `zlib.crc32` is unavailable.
+ * Pure-JS CRC32 fallback for Node < 20.15.0 and 22.0–22.1 where `zlib.crc32` is unavailable.
  * Exported for parity testing against the native `zlib.crc32` path.
  */
 export function crc32Fallback(buffer: Buffer): string {
@@ -35,7 +35,7 @@ export function crc32Fallback(buffer: Buffer): string {
 }
 
 // Node >= 20.15.0 / >= 22.2.0 and Bun expose hardware-accelerated `zlib.crc32`.
-// Namespace import avoids an ESM link-time SyntaxError on Node 20.0–20.14.
+// Namespace import avoids an ESM link-time SyntaxError on Node 20.0–20.14 and 22.0–22.1.
 const nativeCrc32: ((data: Buffer) => number) | undefined = typeof zlib.crc32 === 'function'
   ? zlib.crc32
   : undefined
