@@ -13,7 +13,7 @@ export type AnalyticsEngineDataPoint = {
 }
 
 export type AnalyticsEngineDatasetLike = {
-  writeDataPoint: (point: AnalyticsEngineDataPoint) => void
+  writeDataPoint?: (point: AnalyticsEngineDataPoint) => void
 } | undefined | null
 
 export function analyticsEngineIndexByteLength(value: string): number {

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   isAnalyticsEngineIndexValid,
   MAX_APP_ID_BYTES,
-  MAX_ANALYTICS_ENGINE_INDEX_BYTES,
   writeAnalyticsDataPoint,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
@@ -39,8 +38,9 @@ describe('analytics engine index limits', () => {
       is_emulator: true,
     })
     expect(result.success).toBe(false)
-    const issues = (result as { error: { issues: { message: string }[] } }).error.issues
-    expect(issues.some(issue => issue.message.includes(INVALID_STRING_APP_ID_TOO_LONG))).toBe(true)
+    if (result.success)
+      return
+    expect(result.error.issues.some(issue => issue.message.includes(INVALID_STRING_APP_ID_TOO_LONG))).toBe(true)
   })
 
   it('does not throw when trackBandwidthUsageCF gets an oversize app_id', () => {

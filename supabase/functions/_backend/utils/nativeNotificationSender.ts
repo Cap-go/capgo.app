@@ -16,7 +16,7 @@ import {
   importNotificationAesKey,
   importNotificationHmacKey,
 } from './nativeNotifications.ts'
-import { writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
+import { type AnalyticsEngineDatasetLike, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 
 type NotificationEnv = Record<string, unknown>
 const MAX_NOTIFICATION_RETRY_ATTEMPTS = 3
@@ -786,7 +786,7 @@ function writeNotificationEvent(env: NotificationEnv, input: {
   const binding = env.NOTIFICATION_EVENTS as { writeDataPoint?: (point: { blobs: string[], doubles: number[], indexes: string[] }) => void } | undefined
   if (!binding?.writeDataPoint)
     return
-  writeAnalyticsDataPoint(binding, {
+  writeAnalyticsDataPoint(binding as AnalyticsEngineDatasetLike, {
     blobs: [
       input.event,
       input.campaignId,
@@ -828,7 +828,7 @@ function tombstoneDevice(env: NotificationEnv, appId: string, device: NativeNoti
   if (!binding?.writeDataPoint)
     return
   const bucket = getNotificationBucket(device.recipient_key)
-  writeAnalyticsDataPoint(binding, {
+  writeAnalyticsDataPoint(binding as AnalyticsEngineDatasetLike, {
     blobs: [
       device.device_key,
       device.recipient_key,
