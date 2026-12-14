@@ -504,6 +504,55 @@ describe('plugin state prewarm (regional worker)', () => {
     expect(cache.put.mock.calls.filter(([request]) => request.url === APP_URL)).toHaveLength(1)
   })
 
+  it('registers timed-out pull-mode deletion with background waitUntil', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    runtime.key = 'workerd'
+    const { env, publish } = providers()
+    const { cache, entries } = memoryCache()
+    await publishApp(publish)
+    const appKey = await pluginStateAppKey(APP_ID)
+    const match = cache.match.getMockImplementation()!
+    let raced = false
+    cache.match.mockImplementation(async (request: Request) => {
+      const found = await match(request)
+      if (request.url === APP_URL && !raced) {
+        raced = true
+        await publish(appKey, '6', { ...appDoc(), built_at: 6 })
+        entries.set(APP_URL, { body: JSON.stringify({ v: { ...appDoc(), built_at: 6 } }), headers: new Headers({ 'X-Plugin-State-Revision': '6' }) })
+      }
+      return found
+    })
+    const baseDelete = cache.delete.getMockImplementation()!
+    cache.delete.mockImplementation(async (request: Request) => {
+      if (request.url === APP_URL)
+        await new Promise(resolve => setTimeout(resolve, 1_500))
+      return baseDelete(request)
+    })
+    const waitUntilPromises: Promise<unknown>[] = []
+    const app = new Hono()
+    let outcome: unknown
+    app.all('*', async (c) => {
+      outcome = await prewarmPluginStateApp(c, APP_ID, Date.now() + 1_000)
+      return c.json({ ok: true })
+    })
+    const pending = app.request(
+      'https://plugin.na.capgo.app/updates',
+      { method: 'POST' },
+      env,
+      { waitUntil: (p: Promise<unknown>) => waitUntilPromises.push(p) } as unknown as ExecutionContext,
+    )
+    await vi.advanceTimersByTimeAsync(1_100)
+    await pending
+    expect(outcome).toMatchObject({ error: expect.stringContaining('entry removal still pending') })
+    expect(waitUntilPromises.length).toBeGreaterThan(0)
+    expect(entries.has(APP_URL)).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await Promise.all(waitUntilPromises)
+    expect(entries.has(APP_URL)).toBe(false)
+    runtime.key = null
+  })
+
   it('frees a connection slot when a binding call throws synchronously', async () => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     memoryCache()
@@ -2417,6 +2466,55 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
     })
     return chars.join('')
   }
+
+  it('falls back uncompressed push body larger than PUSH_MAX_INFLIGHT_BYTES to app_ids', async () => {
+    const compressionStream = globalThis.CompressionStream
+    vi.stubGlobal('CompressionStream', undefined)
+    try {
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      const { env: euEnv, publish } = providers()
+      const appId = 'com.example.hugeidentity'
+      const versionId = 880
+      await publish(await pluginStateAppKey(appId), '1', {
+        ...appDoc([channelRow(1, { id: versionId, name: '1.0.0' })], [versionId]),
+        app_id: appId,
+      })
+      await publish(await pluginStateVersionKey(appId, '1.0.0'), '1', { id: versionId, owner_org: OWNER, deleted: false })
+      await publish(pluginStateManifestKey(versionId), '1', {
+        f: 1,
+        built_at: 1,
+        version_id: versionId,
+        app_id: appId,
+        deleted: false,
+        entries: [{ file_name: 'bundle.js', file_hash: makeIncompressiblePayload(8_500_000, 424_242), s3_path: 'bundle.js' }],
+        sizes: [],
+      })
+
+      const pushAppsSeen: string[] = []
+      const pullAppsSeen: string[] = []
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        const req = new Request(String(url), init)
+        const decoded = await readPrewarmRequestBody(req) as { push?: PushedPluginStateApp[], app_ids?: string[] }
+        if (Array.isArray(decoded.push))
+          pushAppsSeen.push(...decoded.push.map(app => app.app_id))
+        else
+          pullAppsSeen.push(...(decoded.app_ids ?? []))
+        const ids = decoded.push?.map(app => app.app_id) ?? decoded.app_ids ?? []
+        return Response.json({ results: ids.map(id => ({ app_id: id, revision: '1', cached: 1 })) }, { headers: { 'cf-placement': 'remote-CMH' } })
+      }))
+
+      const apiContext = { env: euEnv, req: { url: 'https://api.capgo.app/triggers/updates_cache_purge', raw: new Request('https://api.capgo.app/triggers/updates_cache_purge'), header: () => undefined }, get: () => 'req-huge', set: () => {}, executionCtx: undefined } as any
+      await prewarmPluginStateRegions(apiContext, [appId])
+      expect(pushAppsSeen).toHaveLength(0)
+      expect(pullAppsSeen).toContain(appId)
+    }
+    finally {
+      vi.stubGlobal('CompressionStream', compressionStream)
+    }
+  })
 
   it('falls back oversized pending push groups to app_ids when inflight room does not open before assembly deadline', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })

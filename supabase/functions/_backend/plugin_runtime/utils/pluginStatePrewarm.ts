@@ -516,8 +516,11 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
     if (!started)
       return 'kept'
     const removed = await raceTimeout(started.running, endsAt - Date.now())
-    if (removed === 'timeout')
+    if (removed === 'timeout') {
+      const deleteLate = started.running.catch(() => false)
+      void backgroundTask(c, deleteLate)
       return 'pending'
+    }
     return removed ? 'removed' : 'kept'
   }
 

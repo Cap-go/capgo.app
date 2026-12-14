@@ -577,6 +577,10 @@ async function runPrewarmPluginStateRegions(c: Context, appIds: string[], delayM
     const batchBytes = typeof batch.body === 'string'
       ? utf8Encoder.encode(batch.body).byteLength
       : batch.body.byteLength
+    if (batchBytes > PUSH_MAX_INFLIGHT_BYTES) {
+      fallbackAppIds.push(...batch.appIds)
+      return
+    }
     const waitDeadline = Math.min(assemblyEndsAt, lastStart)
     if (!await reserveInflightBytes(batchBytes, waitDeadline)) {
       fallbackAppIds.push(...batch.appIds)
