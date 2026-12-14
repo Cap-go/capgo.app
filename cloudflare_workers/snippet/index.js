@@ -130,6 +130,8 @@ const MAX_SEMVER_LENGTH = 256
 const DEVICE_PLATFORMS = new Set(['ios', 'android', 'electron'])
 const CT = 'Content-Type'
 const JSON_CT = 'application/json'
+const NO_NEW_BODY_JSON = '{"error":"no_new_version_available","message":"No new version available","kind":"up_to_date"}'
+const OFFER_PKGS = new Set(['all', 'zip', 'delta'])
 const CC = 'Cache-Control'
 const RA = 'Retry-After'
 const RLR = 'X-RateLimit-Reset'
@@ -254,6 +256,10 @@ function getEdgeCacheKey(hostname, appId, endpoint, method, variant) {
  */
 function kvEdgeCacheKey(edgeKey) {
   return edgeKey.replace('/__internal__/edge-v4/', '/__internal__/edge-v4-kv/')
+}
+
+function offerEdgeCacheKey(edgeKey, versionName, pkg) {
+  return `${edgeKey.replace('/__internal__/edge-v4/', '/__internal__/edge-v4-offer/')}/v${encodeURIComponent(versionName)}/${pkg}`
 }
 
 /**
@@ -671,6 +677,22 @@ function pluginStateBucket(appId, deviceId) {
   return fnv1a(`plugin-state:${appId}:${deviceId}`) % 10000
 }
 
+/** Same UTF-16 FNV-1a + fmix32 bucket as rollout.ts `getRolloutBucketBps`. */
+function rolloutBucketBps(appId, channelId, rolloutId, rolloutVersionId, deviceId) {
+  const input = `${appId}\0${channelId}\0${rolloutId}\0${rolloutVersionId}\0${deviceId.toLowerCase()}`
+  let hash = 0x811C9DC5
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  hash ^= hash >>> 16
+  hash = Math.imul(hash, 0x85EBCA6B)
+  hash ^= hash >>> 13
+  hash = Math.imul(hash, 0xC2B2AE35)
+  hash ^= hash >>> 16
+  return Math.floor(((hash >>> 0) / 0x100000000) * 10000)
+}
+
 /** The worker serves this device from KV (fill.ks: its KV share). */
 function isKvCohort(fill, appId, deviceId) {
   const share = isNum(fill?.ks) ? fill.ks : 0
@@ -832,6 +854,59 @@ function isAnswerableChannelSelfBody(body, appId) {
     && ['defaultChannel', 'channel', 'custom_id', 'version_os'].every(key => isOptionalString(body[key]))
 }
 
+function isOfferRolloutRule(ro) {
+  return isPlainObject(ro)
+    && isStr(ro.rid) && ro.rid !== ''
+    && Number.isSafeInteger(ro.rvid) && ro.rvid > 0
+    && isStr(ro.rver) && ro.rver !== ''
+    && Number.isInteger(ro.pct) && ro.pct > 0 && ro.pct < 10000
+    && isBool(ro.sel)
+}
+
+function isOfferRule(of, n, k) {
+  return isPlainObject(of)
+    && isStr(of.ver) && of.ver !== '' && of.ver !== 'builtin' && of.ver === n
+    && OFFER_PKGS.has(of.pkg)
+    && (of.key === null || isStr(of.key)) && of.key === k
+    && ['prod', 'dev', 'device', 'emulator'].every(flag => isBool(of[flag]))
+    && Number.isSafeInteger(of.chId) && of.chId > 0
+    && isStr(of.chName) && of.chName !== '' && of.chName.length <= MAX_EDGE_CHANNEL_LENGTH
+    && (of.bps === undefined || (isNum(of.bps) && of.bps > 0 && of.bps <= 10000))
+    && (of.ob === undefined || isBool(of.ob))
+    && (of.ro === undefined || isOfferRolloutRule(of.ro))
+}
+
+function isUpToDateAllowedByRollout(appId, body, of) {
+  const ro = of.ro
+  if (!ro)
+    return true
+  if (body.version_name === ro.rver)
+    return ro.sel === true
+  const selected = rolloutBucketBps(appId, of.chId, ro.rid, ro.rvid, body.device_id) < ro.pct
+  return selected === ro.sel
+}
+
+function isAnswerableOfferBody(body, appId, fill) {
+  const of = fill.of
+  if (!isPlainObject(of) || !isCommonBody(body, appId))
+    return false
+  const offerBps = isNum(of.bps) ? Math.min(fill.bps, of.bps) : fill.bps
+  if (edgeBucket(appId, body.device_id.toLowerCase()) >= offerBps)
+    return false
+  return DEVICE_PLATFORMS.has(body.platform)
+    && isStr(body.version_name) && body.version_name !== '' && body.version_name !== of.ver
+    && isStr(body.version_build) && body.version_build !== 'unknown'
+    && isParsableVersionBuild(body.version_build)
+    && !isExcludedDevice(fill, appId, body.device_id)
+    && isAnswerablePluginVersion(body.plugin_version, fill.cs)
+    && isOptionalString(body.defaultChannel, MAX_EDGE_CHANNEL_LENGTH)
+    && (!body.key_id || !of.key || body.key_id === of.key)
+    && (body.is_prod === true ? of.prod === true : of.dev === true)
+    && (body.is_emulator === true ? of.emulator === true : of.device === true)
+    && (of.ob === undefined || isStoreBinary(body) === of.ob)
+    && isUpToDateAllowedByRollout(appId, body, of)
+}
+
 function isValidStatsMetadata(metadata) {
   if (metadata === undefined)
     return true
@@ -942,6 +1017,18 @@ function edgeAnswerResponse(body, statHeader) {
   })
 }
 
+function edgeOfferResponse(cachedOffer, statHeader) {
+  const headers = {
+    [CT]: cachedOffer.headers.get(CT) || JSON_CT,
+    'X-Capgo-Edge': 'answer',
+    [EDGE_STAT_HEADER]: statHeader,
+  }
+  const encoding = cachedOffer.headers.get('Content-Encoding')
+  if (encoding)
+    headers['Content-Encoding'] = encoding
+  return new Response(cachedOffer.body, { status: 200, headers })
+}
+
 /** Serves the request from the stored edge answer, or returns null to call the worker. */
 async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, doc) {
   // Browser callers need the worker's CORS answer; Logpush keeps small headers only.
@@ -953,9 +1040,36 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     return null
 
   if (endpoint === 'updates') {
-    if (!isLiveEdgeFill(fill, appId, body?.device_id) || !isStr(fill.r) || !isAnswerableUpdatesBody(body, appId, fill))
+    if (!isLiveEdgeFill(fill, appId, body?.device_id))
       return null
     const ip = request.headers.get('cf-connecting-ip')
+    if (fill.v === 9) {
+      if (!isOfferRule(fill.of, fill.n, fill.k))
+        return null
+      if (isAnswerableUpdatesBody(body, appId, fill) && isUpToDateAllowedByRollout(appId, body, fill.of)) {
+        const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.n })
+        if (!ip || !statHeader || !canSpend(budget, 1, 2))
+          return null
+        if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
+          return null
+        return edgeAnswerResponse(NO_NEW_BODY_JSON, statHeader)
+      }
+      if (!doc.edgeKey || !isAnswerableOfferBody(body, appId, fill))
+        return null
+      const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.of.ver, k: 'offer', ci: fill.of.chId, cn: fill.of.chName })
+      if (!ip || !statHeader || !canSpend(budget, 2, 2))
+        return null
+      if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
+        return null
+      const cachedOffer = await cacheMatch(budget, offerEdgeCacheKey(doc.edgeKey, fill.of.ver, fill.of.pkg), null)
+      if (!cachedOffer) {
+        doc.offerBodyMissed = true
+        return null
+      }
+      return edgeOfferResponse(cachedOffer, statHeader)
+    }
+    if (!isStr(fill.r) || !isAnswerableUpdatesBody(body, appId, fill))
+      return null
     const statHeader = edgeStatHeader(fill.bl !== undefined ? { e: 'updates', b: rawBody, n: fill.n, a: fill.bl.a } : { e: 'updates', b: rawBody, n: fill.n })
     if (!ip || !statHeader || !canSpend(budget, 1, doc.kvRead ? 1 : 2))
       return null
@@ -1000,21 +1114,24 @@ function parseEdgeFill(value, endpoint) {
     // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
     // v7: /updates auto-update strategy block (bl), pa and xd optional, never kv or b.
     // v8: PUT /channel_self answer, never kv, b, xd or bl.
-    if (!isPlainObject(f) || !Number.isInteger(f.v) || f.v < 2 || f.v > 8 || f.e !== endpoint || !isStr(f.tags))
+    // v9: /updates positive offer + up-to-date fill (of), pa and xd optional, never kv, b, bl or sb.
+    if (!isPlainObject(f) || !Number.isInteger(f.v) || f.v < 2 || f.v > 9 || f.e !== endpoint || !isStr(f.tags))
       return null
     if ((f.v === 2 && f.pa !== undefined) || (f.v === 3 && f.pa === undefined) || ((f.v === 4) !== (f.kv === true)))
       return null
     if (f.b === undefined ? f.v === 5 : (f.v !== 5 && f.v !== 6) || endpoint !== 'updates' || f.n !== 'builtin' || !isBuiltinRule(f.b))
       return null
-    if (f.xd === undefined ? f.v === 6 : (f.v !== 6 && f.v !== 7) || endpoint !== 'updates' || !Array.isArray(f.xd) || f.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !f.xd.every(h => isStr(h) && DEVICE_HASH_RE.test(h)))
+    if (f.xd === undefined ? f.v === 6 : (f.v !== 6 && f.v !== 7 && f.v !== 9) || endpoint !== 'updates' || !Array.isArray(f.xd) || f.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !f.xd.every(h => isStr(h) && DEVICE_HASH_RE.test(h)))
       return null
     if ((f.v === 7) !== (f.bl !== undefined) || (f.v === 8) !== (endpoint === 'channel_self'))
+      return null
+    if ((f.v === 9) !== (f.of !== undefined))
       return null
     if (f.bl !== undefined && (endpoint !== 'updates' || f.n === 'builtin' || !isBlockedRule(f.bl)))
       return null
     // sb: the channel has an auto-update strategy (up-to-date answers only);
     // older snippets ignore it.
-    if (f.sb !== undefined && (f.sb !== true || endpoint !== 'updates' || f.bl !== undefined || f.b !== undefined))
+    if (f.sb !== undefined && (f.sb !== true || endpoint !== 'updates' || f.bl !== undefined || f.b !== undefined || f.v === 9))
       return null
     if (f.ks !== undefined && (!isNum(f.ks) || f.ks < 0 || f.ks > 10000))
       return null
@@ -1023,6 +1140,8 @@ function parseEdgeFill(value, endpoint) {
     if (!isNum(f.bps) || f.bps <= 0 || f.bps > 10000 || !isNum(f.ttl) || f.ttl < 1 || f.ttl > 3600)
       return null
     if (endpoint === 'updates' && (!isStr(f.n) || !isBool(f.cs) || (f.k !== null && !isStr(f.k))))
+      return null
+    if (f.of !== undefined && (endpoint !== 'updates' || f.kv === true || !isOfferRule(f.of, f.n, f.k)))
       return null
     if (endpoint === 'stats' && (!Array.isArray(f.actions) || f.actions.length > MAX_EDGE_ACTIONS || !f.actions.every(isStr)))
       return null
@@ -1036,7 +1155,7 @@ function parseEdgeFill(value, endpoint) {
 /** Stores the fill as the entry's only answer (one subrequest). */
 async function storeEdgeFill(budget, edgeKey, appId, endpoint, fill, responseText) {
   const entry = { ...fill, exp: Date.now() + fill.ttl * 1000 }
-  if (endpoint === 'updates')
+  if (endpoint === 'updates' && responseText !== undefined)
     entry.r = responseText
   const key = fill.kv === true ? kvEdgeCacheKey(edgeKey) : edgeKey
   const response = new Response(JSON.stringify({ fill: entry }), {
@@ -1073,15 +1192,21 @@ function sameOptionalList(a, b) {
 }
 
 function isRedundantEdgeFillWrite(existing, fill, endpoint) {
-  return isPlainObject(existing) && isNum(existing.exp) && existing.exp - Date.now() > fill.ttl * 500
-    && existing.e === endpoint
-    && ['v', 'bps', 'ks', 'kv', 'tags', 'n', 'k', 'cs', 'sb'].every(k => existing[k] === fill[k])
+  if (!isPlainObject(existing) || !isNum(existing.exp) || existing.exp - Date.now() <= fill.ttl * 500 || existing.e !== endpoint)
+    return false
+  // Do not let a plain up-to-date fill overwrite a live unconditional v9 offer fill for the same version.
+  if (endpoint === 'updates' && existing.v === 9 && isPlainObject(existing.of) && !existing.of.ro && fill.v !== 9 && !fill.sb && !fill.b && !fill.bl
+    && ['bps', 'ks', 'kv', 'tags', 'n', 'k', 'cs'].every(k => existing[k] === fill[k])
+    && sameOptionalList(existing.pa, fill.pa) && sameOptionalList(existing.xd, fill.xd))
+    return true
+  return ['v', 'bps', 'ks', 'kv', 'tags', 'n', 'k', 'cs', 'sb'].every(k => existing[k] === fill[k])
     && sameOptionalList(existing.pa, fill.pa)
     && sameOptionalList(existing.xd, fill.xd)
-    && (endpoint !== 'updates' || isStr(existing.r))
+    && (endpoint !== 'updates' || fill.v === 9 || isStr(existing.r))
     && (endpoint !== 'stats' || sameOptionalList(existing.actions, fill.actions))
     && JSON.stringify(existing.b) === JSON.stringify(fill.b)
     && JSON.stringify(existing.bl) === JSON.stringify(fill.bl)
+    && JSON.stringify(existing.of) === JSON.stringify(fill.of)
 }
 
 async function maybeStoreInvalidHint(budget, response, headers, invalidHeader, ctx) {
@@ -1112,7 +1237,31 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
   if (!fill || !fillKey || (fill.kv === true) !== ctx.kvCanary)
     return null
   const matchedExisting = fill.v === 7 ? ctx.blocked?.existingFill : ctx.existingFill
-  if (isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint))
+  const metaRedundant = isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint)
+  if (fill.v === 9) {
+    if (metaRedundant && !ctx.offerBodyMissed)
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+    if (!canSpend(budget, metaRedundant ? 1 : 2))
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+    const offerHeaders = {
+      [CT]: headers.get(CT) || JSON_CT,
+      [CC]: `public, max-age=${fill.ttl}`,
+      [CTAG]: fill.tags,
+      [EDGE_KIND_HEADER]: 'offer',
+    }
+    const encoding = headers.get('Content-Encoding')
+    if (encoding)
+      offerHeaders['Content-Encoding'] = encoding
+    const offerStored = await cachePut(
+      budget,
+      offerEdgeCacheKey(fillKey, fill.of.ver, fill.of.pkg),
+      new Response(response.clone().body, { status: 200, headers: offerHeaders }),
+    )
+    if (offerStored && !metaRedundant)
+      await storeEdgeFill(budget, fillKey, ctx.appId, ctx.endpoint, fill)
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+  }
+  if (metaRedundant)
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
   if (ctx.endpoint === 'updates') {
     const text = await response.text()
@@ -1190,6 +1339,7 @@ export default {
     let existingMainFill = null
     let existingKvFill = null
     let existingBlockedFill = null
+    let offerBodyMissed = false
     if (isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)) {
       endpoint = getEndpointName(url.pathname)
       body = parseJsonBody(requestBody)
@@ -1234,7 +1384,7 @@ export default {
         existingMainFill = mainFill
         existingKvFill = kvDoc?.fill ?? null
         const edgeDoc = isPlainObject(entry.document) || kvDoc
-          ? { fill: entry.document?.fill, kvFill: kvDoc?.fill, kvRead }
+          ? { fill: entry.document?.fill, kvFill: kvDoc?.fill, kvRead, edgeKey }
           : null
         if (entry.response) {
           console.log(`Edge cache HIT (${entry.kind}) for ${appId}/${endpoint}/${method}`)
@@ -1246,6 +1396,7 @@ export default {
         if (edgeDoc && (method === 'POST' || (method === 'PUT' && endpoint === 'channel_self')) && !servingRegions) {
           const rawBody = new TextDecoder().decode(requestBody)
           const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
+          offerBodyMissed = edgeDoc.offerBodyMissed === true
           if (answer)
             return answer
           // Off the channel's bundle: the worker may have taught this native
@@ -1406,6 +1557,7 @@ export default {
             invalidKey: invalidVariant !== null,
             blocked: blockedKey ? { key: blockedKey, body, existingFill: existingBlockedFill } : null,
             existingFill: kvCanary ? existingKvFill : existingMainFill,
+            offerBodyMissed,
           })
         }
 

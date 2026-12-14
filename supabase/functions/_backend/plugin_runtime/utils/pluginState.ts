@@ -28,6 +28,7 @@ import {
 } from './pluginStateEval.ts'
 import { PLUGIN_STATE_FORMAT, pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from './pluginStateFormat.ts'
 import { withPluginStateDocument } from './pluginStateReadBudget.ts'
+import { isPluginStateRegionDoEnabled, PLUGIN_STATE_REGION_DO_READ_TIMEOUT_MS, putPluginStateRegionDocs, readPluginStateRegionDoc, utf8ByteLength } from './pluginStateRegionDo.ts'
 import { bindPluginStateQueries, PluginStateColdMiss, PluginStateMiss } from './pluginStateRegistry.ts'
 import { deleteCachedPointer, LATE_READ_TIMEOUT_MS, matchCachedPointer, putCachedPointer, readPublishedGeneration, readPublishedPluginState } from './pluginStateStore.ts'
 import { isPluginStateAuthoritative, isPluginStateStrict, markPluginStateCohort, markPluginStateServed, parsePluginStateShareBps, pluginStateBucket, unmarkPluginStateServed } from './pluginStateSwitch.ts'
@@ -200,6 +201,7 @@ export function resetPluginStateMemory() {
 }
 
 interface DocLoadOptions<T> {
+  appId: string
   cachePath: string
   params: Record<string, string>
   kvKey: string
@@ -289,7 +291,39 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
       return { revision, value }
     }
     catch {
-      // Unreadable entry: read KV again.
+      // Unreadable entry: read regional DO / KV again.
+    }
+  }
+
+  if (isPluginStateRegionDoEnabled(c)) {
+    const regionDoc = await readPluginStateRegionDoc(c, options.appId, options.kvKey, PLUGIN_STATE_REGION_DO_READ_TIMEOUT_MS)
+      .catch(() => null)
+    if (regionDoc) {
+      const warmLocalCache = () => {
+        void backgroundTask(c, helper.putSerializedJson(request, regionDoc.body, options.ttlSeconds, {
+          tags: options.tags,
+          headers: regionDoc.revision ? { [REVISION_HEADER]: regionDoc.revision } : undefined,
+        }).catch(() => false))
+      }
+      const remembered = options.reuseParsed ? memory.get(request.url) : undefined
+      if (remembered && regionDoc.revision && remembered.revision === regionDoc.revision) {
+        touchRememberedDoc(request.url, remembered)
+        warmLocalCache()
+        return remembered as CachedDoc<T>
+      }
+      try {
+        const envelope: unknown = JSON.parse(regionDoc.body)
+        if (!envelope || typeof envelope !== 'object' || !('v' in envelope))
+          throw new Error('Invalid regional DO plugin state envelope')
+        const value = envelope.v === null ? null : options.parse(envelope.v)
+        if (options.reuseParsed && regionDoc.revision)
+          rememberDoc(request.url, { revision: regionDoc.revision, value }, Math.max(0, utf8ByteLength(regionDoc.body) - ENVELOPE_OVERHEAD_BYTES))
+        warmLocalCache()
+        return { revision: regionDoc.revision, value }
+      }
+      catch {
+        // Unreadable DO entry: fail open to R2/KV.
+      }
     }
   }
 
@@ -402,11 +436,20 @@ async function putDocument<T>(
       ? putCachedPointer(helper, options.kvKey, options.tags, pointerInfo.pointer)
       : Promise.resolve(false),
   ])
+  const persistRegionDo = async (outcome: DocumentWrite): Promise<DocumentWrite> => {
+    if (isPluginStateRegionDoEnabled(c) && outcome !== 'superseded' && outcome !== 'stale') {
+      const body = serialized ?? JSON.stringify({ v: value })
+      await putPluginStateRegionDocs(c, options.appId, [{ cacheKey: options.kvKey, revision, body }])
+        .catch(() => null)
+    }
+    return outcome
+  }
   if (!docStored && !pointerStored)
-    return 'not_cached'
+    return await persistRegionDo('not_cached')
   // Never rejects: the request that filled the cache must not fail on its check.
-  return await reconcileDocument(c, helper, request, options, revision, pointerStored, fromPointerCache, docStored)
+  const outcome = await reconcileDocument(c, helper, request, options, revision, pointerStored, fromPointerCache, docStored)
     .catch((): DocumentWrite => (docStored ? 'stale' : 'not_cached'))
+  return await persistRegionDo(outcome)
 }
 
 /** True when the generation published now is the stored one, or older. */
@@ -554,6 +597,7 @@ function refillDocument<T>(
 
 function loadAppDoc(c: AnyContext, store: KVNamespace, appId: string, kvKey: string) {
   return loadDocWithRevision<PluginStateAppDoc>(c, store, {
+    appId,
     cachePath: APP_CACHE_PATH,
     params: { app_id: appId },
     kvKey,
@@ -693,6 +737,7 @@ export class PluginStateSession implements PluginStateQueries {
     if (!pending) {
       pending = pluginStateDeviceKey(this.appId, deviceId)
         .then(kvKey => loadDoc<PluginStateDeviceDoc>(this.c, this.store, {
+          appId: this.appId,
           cachePath: DEVICE_CACHE_PATH,
           params: { app_id: this.appId, device_id: deviceId },
           kvKey,
@@ -720,6 +765,7 @@ export class PluginStateSession implements PluginStateQueries {
     let pending = this.versions.get(versionName)
     if (!pending) {
       pending = pluginStateVersionKey(this.appId, versionName).then(kvKey => loadDoc<PluginStateVersionDoc>(this.c, this.store, {
+        appId: this.appId,
         cachePath: VERSION_CACHE_PATH,
         params: { app_id: this.appId, name: versionName },
         kvKey,
@@ -742,6 +788,7 @@ export class PluginStateSession implements PluginStateQueries {
     let pending = this.manifests.get(id)
     if (!pending) {
       pending = loadDoc<PluginStateManifestDoc | PluginStateManifestFallbackDoc>(this.c, this.store, {
+        appId: this.appId,
         cachePath: MANIFEST_CACHE_PATH,
         params: { app_id: this.appId, version_id: id },
         kvKey: pluginStateManifestKey(id),

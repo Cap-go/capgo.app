@@ -1,5 +1,5 @@
 import type { WorkerConfig } from 'cf/config'
-import { bindings, triggers } from 'cf/config'
+import { bindings, exports, triggers } from 'cf/config'
 import { COMPATIBILITY_DATE, datasets, defineModes, FILES_BANDWIDTH_ZONE_TAGS, hyperdrive, PLUGIN_DATASETS, pluginStores, route, storeAppsDatabase } from '../shared/cloudflare-config.ts'
 
 const base = {
@@ -13,6 +13,16 @@ const base = {
 
 const EU_PLACEMENT = { region: 'gcp:europe-west8' }
 
+const regionStateDoExports = {
+  PluginStateRegion: exports.durableObject({ storage: 'sqlite' }),
+}
+
+function regionStateDoBinding(worker: string) {
+  return {
+    PLUGIN_STATE_REGION_DO: bindings.durableObject({ worker, exportName: 'PluginStateRegion' }),
+  }
+}
+
 /** One production Worker per region, placed next to that region's users and database replica. */
 function prodRegion(region: string, placement: string) {
   const name = `capgo_plugin-${region}-prod`
@@ -22,10 +32,12 @@ function prodRegion(region: string, placement: string) {
     observability: { enabled: true, headSamplingRate: 0.001, issues: { enabled: true } },
     placement: { region: placement },
     domains: [`plugin.${region}.capgo.app`],
+    exports: regionStateDoExports,
     env: {
       ...datasets(PLUGIN_DATASETS),
       ...pluginStores('prod'),
       ...storeAppsDatabase,
+      ...regionStateDoBinding(name),
       ENV_NAME: bindings.text(name),
       FILES_BANDWIDTH_ZONE_TAGS: bindings.text(FILES_BANDWIDTH_ZONE_TAGS),
       PLUGIN_FILE_DOWNLOAD_BASE_URL: bindings.text('https://plugin.eu.capgo.app/files/read/attachments/'),
@@ -104,10 +116,12 @@ export const modes = {
     observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
     placement: EU_PLACEMENT,
     domains: ['plugin.preprod.capgo.app'],
+    exports: regionStateDoExports,
     env: {
       ...datasets(['DEVICE_USAGE', 'BANDWIDTH_USAGE', 'VERSION_USAGE', 'APP_LOG', 'APP_LOG_EXTERNAL'], '_preprod'),
       ...pluginStores('preprod'),
       ...storeAppsDatabase,
+      ...regionStateDoBinding('capgo_plugin-eu-preprod'),
       ENV_NAME: bindings.text('capgo_plugin-eu-preprod'),
       PLUGIN_FILE_DOWNLOAD_BASE_URL: bindings.text('https://plugin.preprod.capgo.app/files/read/attachments/'),
       // Dev-only exception: read bindings use the separate capgo-dev primary via caching Hyperdrive.
@@ -120,10 +134,12 @@ export const modes = {
     observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
     placement: EU_PLACEMENT,
     domains: ['plugin.dev.capgo.app'],
+    exports: regionStateDoExports,
     env: {
       ...datasets(PLUGIN_DATASETS, '_alpha'),
       ...pluginStores('alpha'),
       ...storeAppsDatabase,
+      ...regionStateDoBinding('capgo_plugin-alpha'),
       ENV_NAME: bindings.text('capgo_plugin-alpha'),
       PLUGIN_FILE_DOWNLOAD_BASE_URL: bindings.text('https://plugin.dev.capgo.app/files/read/attachments/'),
       HYPERDRIVE_CAPGO_READ_EU: hyperdrive('readEu'),
@@ -146,8 +162,10 @@ export const modes = {
   local: {
     ...base,
     name: 'capgo_plugin-local',
+    exports: regionStateDoExports,
     env: {
       ...pluginStores('local'),
+      ...regionStateDoBinding('capgo_plugin-local'),
       ENV_NAME: bindings.text('capgo_plugin-local'),
       PLUGIN_FILE_DOWNLOAD_BASE_URL: bindings.text('http://localhost:8789/files/read/attachments/'),
       CAPGO_PREVENT_BACKGROUND_FUNCTIONS: bindings.text('true'),

@@ -29,7 +29,14 @@ import {
   SNIPPET_EDGE_STATS_CONSUME_PATH,
   snippetEdgeQueueMaxAttempts,
 } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import { getEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
+import type { PluginStateRegionPutDoc } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import {
+  deletePluginStateRegionDocs,
+  isPluginStateRegionDoEnabled,
+  PLUGIN_STATE_REGION_SYNC_PATH,
+  putPluginStateRegionDocs,
+} from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import { getEnv, isValidAppId } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
 
 import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
@@ -122,6 +129,61 @@ app.route('/ok', ok)
 app.route('/latency', latency)
 // API-secret protected: warms this region's plugin state cache after a publication.
 app.route('/plugin_state/prewarm', plugin_state_prewarm)
+// API-secret protected: populates or invalidates this region's sharded DO plugin state cache.
+app.post(PLUGIN_STATE_REGION_SYNC_PATH, async (c) => {
+  const secret = getEnv(c, 'API_SECRET')
+  const provided = c.req.header('apisecret')
+  if (!secret || !provided || !await timingSafeEqual(provided, secret))
+    throw quickError(401, 'invalid_api_secret', 'Invalid API secret')
+  const payload: unknown = await c.req.json().catch(() => null)
+  if (!payload || typeof payload !== 'object')
+    throw quickError(400, 'invalid_body', 'Expected JSON body')
+  const { app_id: appId, docs, delete_keys: deleteKeys } = payload as {
+    app_id?: unknown
+    docs?: unknown
+    delete_keys?: unknown
+  }
+  if (typeof appId !== 'string' || !isValidAppId(appId))
+    throw quickError(400, 'invalid_app_id', 'app_id must be a valid app id')
+  const normalizedDocs: PluginStateRegionPutDoc[] = []
+  if (docs !== undefined) {
+    if (!Array.isArray(docs) || docs.length > 64)
+      throw quickError(400, 'invalid_docs', 'docs must be an array of at most 64 items')
+    for (const entry of docs) {
+      if (!entry || typeof entry !== 'object')
+        throw quickError(400, 'invalid_docs', 'Invalid doc entry')
+      const item = entry as { cache_key?: unknown, cacheKey?: unknown, revision?: unknown, body?: unknown }
+      const cacheKey = typeof item.cache_key === 'string' ? item.cache_key : item.cacheKey
+      if (typeof cacheKey !== 'string' || !cacheKey || typeof item.body !== 'string')
+        throw quickError(400, 'invalid_docs', 'Each doc requires cache_key and body strings')
+      if (item.revision !== undefined && item.revision !== null && typeof item.revision !== 'string')
+        throw quickError(400, 'invalid_docs', 'Doc revision must be a string or null')
+      normalizedDocs.push({
+        cacheKey,
+        revision: typeof item.revision === 'string' && item.revision.length > 0 ? item.revision : null,
+        body: item.body,
+      })
+    }
+  }
+  const normalizedDeleteKeys: string[] = []
+  if (deleteKeys !== undefined) {
+    if (!Array.isArray(deleteKeys) || deleteKeys.length > 64 || !deleteKeys.every(k => typeof k === 'string' && k.length > 0))
+      throw quickError(400, 'invalid_delete_keys', 'delete_keys must be an array of at most 64 non-empty strings')
+    normalizedDeleteKeys.push(...deleteKeys)
+  }
+  if (!normalizedDocs.length && !normalizedDeleteKeys.length)
+    throw quickError(400, 'invalid_body', 'Expected docs or delete_keys')
+  if (!isPluginStateRegionDoEnabled(c))
+    return c.json({ ...BRES, app_id: appId, skipped: 'disabled' })
+  const del = normalizedDeleteKeys.length ? await deletePluginStateRegionDocs(c, appId, normalizedDeleteKeys) : null
+  const put = normalizedDocs.length ? await putPluginStateRegionDocs(c, appId, normalizedDocs) : null
+  return c.json({
+    ...BRES,
+    app_id: appId,
+    ...(put ? { put } : {}),
+    ...(del ? { deleted: del.deleted } : {}),
+  })
+})
 // Local-only purge-by-tag emulation for the /updates edge cache.
 app.route('/cache_purge_local', cache_purge_local)
 // API-secret protected: a snippet edge stats queue message relayed by queue()
@@ -311,6 +373,8 @@ async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx
   }
   await Promise.all(Array.from({ length: Math.min(SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY, lanes.length) }, worker))
 }
+
+export { PluginStateRegion } from './plugin_state_region_do.ts'
 
 export default {
   fetch: app.fetch,

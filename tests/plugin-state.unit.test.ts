@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getManifestDownloadSize } from '../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts'
 import { getAppVersionsByAppIdPg } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { abandonPluginStateRequest, createPluginStateDatabase, PluginStateMiss, PluginStateSession, shouldUsePluginState, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { abandonPluginStateRequest, createPluginStateDatabase, PluginStateMiss, PluginStateSession, resetPluginStateMemory, shouldUsePluginState, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { evalAppVersion, evalChannelById, evalChannelDevice, evalCompatibleChannels, evalDefaultChannel, evalManifestSizeLookup, evalManifestVersionSizes, evalPlanValid } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateEval.ts'
 import { pluginStateAppKey, pluginStateDeviceKey, pluginStateDeviceKeyPrefix, pluginStateManifestKey, pluginStateVersionKey, pluginStateVersionKeyPrefix } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { parsePluginStateShareBps, pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
@@ -459,5 +459,146 @@ describe('state read failures and boundaries', () => {
     const keys = await Promise.all([pluginStateAppKey(long), pluginStateDeviceKey(APP_ID, long), pluginStateVersionKey(APP_ID, long)])
     expect(keys.every(key => new TextEncoder().encode(key).length <= 512)).toBe(true)
     expect(new Set(keys).size).toBe(3)
+  })
+})
+
+describe('regional DO integration in pluginState', () => {
+  it('reads from the regional DO on Cache API miss, warms Cache API, and skips R2/KV', async () => {
+    resetPluginStateMemory()
+    const entries = new Map<string, Response>()
+    const cache = {
+      match: vi.fn(async (request: Request) => entries.get(request.url)?.clone()),
+      put: vi.fn(async (request: Request, response: Response) => { entries.set(request.url, response.clone()) }),
+    }
+    vi.stubGlobal('caches', { open: async () => cache })
+
+    const doStore = new Map<string, { revision: string | null, body: string }>()
+    const appKey = await pluginStateAppKey(APP_ID)
+    doStore.set(appKey, { revision: '42', body: JSON.stringify({ v: appDoc() }) })
+
+    const doStubFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string, docs?: Array<{ cacheKey: string, revision: string | null, body: string }> }
+      if (url.pathname === '/get') {
+        const hit = payload.cacheKey ? doStore.get(payload.cacheKey) : undefined
+        return Response.json(hit ? { hit: true, doc: { cacheKey: payload.cacheKey, revision: hit.revision, body: hit.body, updatedAt: Date.now() } } : { hit: false, doc: null })
+      }
+      if (url.pathname === '/put') {
+        for (const doc of payload.docs ?? [])
+          doStore.set(doc.cacheKey, { revision: doc.revision, body: doc.body })
+        return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
+      }
+      return Response.json({ deleted: 0 })
+    })
+    const ns = { idFromName: (name: string) => name, get: () => ({ fetch: doStubFetch }) }
+    const kvGet = vi.fn(() => { throw new Error('KV should not be called on DO hit') })
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+      return c.json({ served: Boolean(session), appId: session?.appId ?? null })
+    })
+    const res = await app.request('/', undefined, {
+      ENV_NAME: 'capgo_plugin-eu-prod',
+      PLUGIN_STATE: { get: kvGet },
+      PLUGIN_STATE_REGION_DO: ns,
+    })
+    expect(await res.json()).toEqual({ served: true, appId: APP_ID })
+    expect(kvGet).not.toHaveBeenCalled()
+    expect(doStubFetch).toHaveBeenCalledTimes(1)
+    expect([...entries.keys()].some(url => url.includes('/.plugin-state-app-v2'))).toBe(true)
+  })
+
+  it('fails open to R2/KV when regional DO misses, errors, or times out, and backfills DO', async () => {
+    for (const mode of ['miss', 'error', 'timeout'] as const) {
+      resetPluginStateMemory()
+      const entries = new Map<string, Response>()
+      const cache = {
+        match: vi.fn(async (request: Request) => entries.get(request.url)?.clone()),
+        put: vi.fn(async (request: Request, response: Response) => { entries.set(request.url, response.clone()) }),
+      }
+      vi.stubGlobal('caches', { open: async () => cache })
+
+      const doPuts: Array<{ cacheKey: string, revision: string | null, body: string }> = []
+      const ns = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/get') {
+              if (mode === 'error')
+                throw new Error('DO down')
+              if (mode === 'timeout') {
+                return await new Promise<Response>((_resolve, reject) => {
+                  init?.signal?.addEventListener('abort', () => reject(new Error('timeout')))
+                })
+              }
+              return Response.json({ hit: false, doc: null })
+            }
+            if (url.pathname === '/put') {
+              const payload = JSON.parse(String(init?.body ?? '{}')) as { docs?: Array<{ cacheKey: string, revision: string | null, body: string }> }
+              doPuts.push(...(payload.docs ?? []))
+              return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
+            }
+            return Response.json({ deleted: 0 })
+          },
+        }),
+      }
+      const kvGet = vi.fn(() => appDoc())
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+        return c.json({ served: Boolean(session) })
+      })
+      const res = await app.request('/', undefined, {
+        ENV_NAME: 'capgo_plugin-eu-prod',
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_REGION_DO: ns,
+      })
+      expect(await res.json(), mode).toEqual({ served: true })
+      expect(kvGet).toHaveBeenCalledTimes(1)
+      expect(doPuts.length, mode).toBeGreaterThanOrEqual(1)
+      expect(doPuts[0]!.cacheKey).toBe(await pluginStateAppKey(APP_ID))
+    }
+  })
+
+  it('bypasses regional DO reads and writes when PLUGIN_STATE_REGION_DO_ENABLED or PLUGIN_STATE_REGION_DO is off', async () => {
+    for (const [envProp, stubKey] of [
+      [{ PLUGIN_STATE_REGION_DO_ENABLED: 'off' }, null],
+      [{}, 'PLUGIN_STATE_REGION_DO'],
+      [{ PLUGIN_STATE_REGION_DO: 'off' }, null],
+    ] as const) {
+      resetPluginStateMemory()
+      if (stubKey)
+        vi.stubEnv(stubKey, 'off')
+      const entries = new Map<string, Response>()
+      const cache = {
+        match: vi.fn(async (request: Request) => entries.get(request.url)?.clone()),
+        put: vi.fn(async (request: Request, response: Response) => { entries.set(request.url, response.clone()) }),
+      }
+      vi.stubGlobal('caches', { open: async () => cache })
+
+      const doStubFetch = vi.fn()
+      const ns = { idFromName: (name: string) => name, get: () => ({ fetch: doStubFetch }) }
+      const kvGet = vi.fn(() => appDoc())
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+        return c.json({ served: Boolean(session) })
+      })
+      const res = await app.request('/', undefined, {
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_REGION_DO: ns,
+        ...envProp,
+      })
+      expect(await res.json()).toEqual({ served: true })
+      expect(doStubFetch).not.toHaveBeenCalled()
+      expect(kvGet).toHaveBeenCalledTimes(1)
+      if (stubKey)
+        vi.unstubAllEnvs()
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
+      vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    }
   })
 })

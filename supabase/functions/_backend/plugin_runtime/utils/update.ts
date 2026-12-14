@@ -1,4 +1,4 @@
-import { enforceServingPolicy, requestServingPolicy } from './servingPolicy.ts'
+import { enforceServingPolicy, requestServingPolicy, SERVING_REGIONS_HEADER } from './servingPolicy.ts'
 import type { SemVer } from '@std/semver'
 import type { Context } from 'hono'
 import type { ManifestEntry } from './downloadUrl.ts'
@@ -33,8 +33,9 @@ import { getClientIP } from './rate_limit.ts'
 import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
+import { sanitizeRolloutPercentageBps } from './rollout.ts'
 import { s3 } from './s3.ts'
-import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES } from './snippetEdgeAnswer.ts'
+import { getSnippetEdgeAnswerBps, getSnippetEdgeOfferAnswerBps, getSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetOfferFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, type SnippetOfferRolloutRule } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
@@ -204,6 +205,22 @@ let loadInvalidIpInfo: Promise<((ip: string, context?: Context, options?: { plat
 function getInvalidIpInfo(): Promise<(ip: string, context?: Context, options?: { platform?: string }) => Promise<InvalidIpInfo>> {
   loadInvalidIpInfo ??= import('./invalids_ip.ts').then(module => module.invalidIpInfo)
   return loadInvalidIpInfo
+}
+
+function hasDeviceDependentOfferUrl(res: ReturnType<typeof resToVersion>): boolean {
+  const isDeviceUrl = (raw: string | null | undefined) => {
+    if (!raw || !raw.includes('device_id='))
+      return false
+    try {
+      return new URL(raw).searchParams.has('device_id')
+    }
+    catch {
+      return true
+    }
+  }
+  if (isDeviceUrl(res.url))
+    return true
+  return Array.isArray(res.manifest) && res.manifest.some(entry => isDeviceUrl(entry?.download_url))
 }
 
 function updateError200(c: Context, errorCode: string, message: string, moreInfo: Record<string, unknown> = {}) {
@@ -555,7 +572,8 @@ export async function updateWithPG(
   }
 
   const startRequestInfos = performance.now()
-  const isPausedRolloutVersion = Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.includes(version_name)
+  const hasPausedRolloutVersions = Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.length > 0
+  const isPausedRolloutVersion = hasPausedRolloutVersions && rolloutPausedVersionNames.includes(version_name)
   const shouldUseRolloutPath = (rolloutChannelCount ?? 0) > 0 || isPausedRolloutVersion
   const canUseChannelPrefetch = Boolean(
     prefetchedChannel
@@ -691,12 +709,18 @@ export async function updateWithPG(
   // Devices off the bundle may get a strategy block (v7 fill): tells the
   // snippet to look for one. Changing the strategy purges the app's entries.
   const autoUpdateStrategy = Boolean(channelData && (channelData.channels.disable_auto_update !== 'none' || channelData.channels.disable_auto_update_under_native))
-  // Do not write while an override or rollout is already active.
+  const channelRolloutVersion = (channelData as { rolloutVersion?: { id?: number | null, name?: string | null } }).rolloutVersion
+  const channelHasActiveRollout = Boolean(channelData.channels.rollout_enabled && channelData.channels.rollout_version && channelRolloutVersion?.id)
+  const channelRolloutPaused = Boolean(channelData.channels.rollout_paused_at)
+  const channelRolloutPercentageBps = channelHasActiveRollout ? sanitizeRolloutPercentageBps(channelData.channels.rollout_percentage_bps) : 0
+  const isFullUnpausedRollout = !hasPausedRolloutVersions && channelHasActiveRollout && !channelRolloutPaused && channelRolloutPercentageBps >= 10_000
+  const rolloutAllowsNormalFill = !shouldUseRolloutPath || (!hasPausedRolloutVersions && (!channelHasActiveRollout || isFullUnpausedRollout))
+  // Do not write while an override or partial/paused rollout is active.
   // A change created after this write shows up within the 60s TTL.
   const readCachePayload = (
     !channelOverride
     && !channelSelfOverride
-    && !shouldUseRolloutPath
+    && rolloutAllowsNormalFill
     && appOwner.plan_valid
     && (appOwner.channel_device_count ?? 0) === 0
     && version?.name
@@ -717,7 +741,7 @@ export async function updateWithPG(
   const edgeFillPayload = readCachePayload ?? (
     !channelOverride
     && !channelSelfOverride
-    && !shouldUseRolloutPath
+    && rolloutAllowsNormalFill
     && appOwner.plan_valid
     && channelDeviceCount > 0
     && channelDeviceCount <= SNIPPET_EDGE_MAX_EXCLUDED_DEVICES
@@ -736,7 +760,7 @@ export async function updateWithPG(
   // undefined: no override in the app; null: they cannot be listed, or snippet
   // answers are off (no fill either way, so no read).
   const edgeFillExclusions = () => {
-    if (readCachePayload)
+    if (channelDeviceCount === 0)
       return Promise.resolve(undefined)
     if (getSnippetEdgeAnswerBps(c) <= 0)
       return Promise.resolve(null)
@@ -1097,6 +1121,80 @@ export async function updateWithPG(
     cloudlog({ requestId: c.get('requestId'), message: 'No url or manifest', id: app_id, version: version.name, date: new Date().toISOString() })
     return updateError200(c, 'no_url_or_manifest', 'No url or manifest')
   }
+  const canTryOfferFill = (
+    getSnippetEdgeOfferAnswerBps(c) > 0
+    && getSnippetEdgeAnswerBps(c) > 0
+    && Boolean(channelData)
+    && !channelOverride
+    && !channelSelfOverride
+    && !version.external_url
+    && !servingPolicy
+    && !c.res.headers.has(SERVING_REGIONS_HEADER)
+    && !hasPausedRolloutVersions
+    && !needsMetadata
+    && !appOwner.expose_metadata
+    && channelData.channels.disable_auto_update === 'none'
+    && !channelData.channels.disable_auto_update_under_native
+    && typeof channelData.channels.id === 'number'
+    && Number.isSafeInteger(channelData.channels.id)
+    && channelData.channels.id > 0
+    && typeof channelData.channels.name === 'string'
+    && channelData.channels.name.length > 0
+    && channelData.channels.name.length <= 128
+    && Boolean(version?.name)
+    && !isInternalVersionName(version.name)
+    && !isVersionDeleted(version)
+    && Boolean(appOwner.plan_valid)
+    && channelDeviceCount <= SNIPPET_EDGE_MAX_EXCLUDED_DEVICES
+    && !hasDeviceDependentOfferUrl(res)
+  )
+  if (canTryOfferFill) {
+    let offerRollout: SnippetOfferRolloutRule | undefined
+    let rolloutEligible = rolloutAllowsNormalFill
+    if (!rolloutEligible && channelHasActiveRollout && !channelRolloutPaused && channelRolloutPercentageBps > 0 && channelRolloutPercentageBps < 10_000) {
+      const rid = channelData.channels.rollout_id
+      const rvid = channelRolloutVersion?.id
+      const rver = channelRolloutVersion?.name
+      if (typeof rid === 'string' && rid.length > 0 && typeof rvid === 'number' && Number.isSafeInteger(rvid) && typeof rver === 'string' && rver.length > 0) {
+        offerRollout = {
+          rid,
+          rvid,
+          rver,
+          pct: channelRolloutPercentageBps,
+          sel: version.id === rvid,
+        }
+        rolloutEligible = true
+      }
+    }
+    if (rolloutEligible) {
+      const excludedDevices = await edgeFillExclusions()
+      if (excludedDevices !== null) {
+        const requiresStoreBinaryGate = channelData.channels.update_package === 'zip_from_builtin' || channelData.channels.update_package === 'delta_from_builtin'
+        await setSnippetOfferFill(c, app_id, {
+          versionName: version.name,
+          keyId: version.key_id ?? null,
+          planValidUntil: planValidUntilMs(appOwner),
+        }, {
+          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          excludedDevices,
+          offer: {
+            ver: version.name,
+            pkg: updatePackage,
+            key: version.key_id ?? null,
+            prod: Boolean(channelData.channels.allow_prod),
+            dev: Boolean(channelData.channels.allow_dev),
+            device: Boolean(channelData.channels.allow_device),
+            emulator: Boolean(channelData.channels.allow_emulator),
+            chId: channelData.channels.id,
+            chName: channelData.channels.name,
+            ...(requiresStoreBinaryGate ? { ob: isOnBuiltinVersion(version_name, version_build) } : {}),
+            ...(offerRollout ? { ro: offerRollout } : {}),
+          },
+        })
+      }
+    }
+  }
   return c.json(res, 200)
 }
 
@@ -1144,7 +1242,11 @@ async function upToDateFromReadCache(c: Context, body: AppInfos, appStatus: Awai
  * made by the snippet and is not recomputed. The owner comes from the owner
  * cache, not from the snippet header (the device can read that header).
  */
-export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: { versionName: string, action?: SnippetBlockedAction }) {
+export async function recordSnippetUpToDate(
+  c: Context,
+  body: AppInfos,
+  answer: { versionName: string, action?: SnippetBlockedAction, kind?: 'offer', channelId?: number, channelName?: string },
+) {
   await enforceServingPolicy(c, body.app_id)
   const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
   const stateDatabase = pluginState ? createPluginStateDatabase(c, pluginState) : null
@@ -1163,6 +1265,17 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
     const deviceDataCollection = parseDeviceDataCollection(owner.value.device_data_collection)
     c.set('deviceDataCollection', deviceDataCollection)
     await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, mauPlatformForCollection(body.platform, deviceDataCollection), mauVersionBuildForCollection(body.version_build, deviceDataCollection)))
+    if (answer.kind === 'offer') {
+      const device = makeDevice(body, owner.value.allow_device_custom_id)
+      const channel = typeof answer.channelId === 'number' && answer.channelName
+        ? { id: answer.channelId, name: answer.channelName }
+        : null
+      await Promise.all([
+        createStatsVersion(c, answer.versionName, body.app_id, 'get', channel),
+        sendStatsAndDevice(c, device, [{ action: 'get', versionName: answer.versionName }], false, deviceDataCollection),
+      ])
+      return c.json(BRES)
+    }
     // `already_on_builtin` (v5 fill: the channel serves `builtin`, never an
     // up-to-date bundle name) writes the MAU only, like updateWithPG.
     if (answer.versionName === 'builtin')
