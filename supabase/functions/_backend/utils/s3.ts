@@ -382,6 +382,9 @@ async function deleteObjectsWithPrefix(c: Context, prefix: string, options: { de
     }
     const nextToken = page.value ?? undefined
 
+    if (keys.length > 0 && options.deadline !== undefined && Date.now() >= options.deadline)
+      return { deleted, failed, done: false }
+
     const result = await deleteObjectKeys(c, keys, { client, deadline: options.deadline })
     deleted += keys.length - result.failed.length - result.skipped
     failed += result.failed.length
