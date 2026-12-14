@@ -203,19 +203,50 @@ export async function runManifestSizeLookupWithBudget(
   return { attempts, diagnostics: result, lastError, spentSubrequests }
 }
 
+type IoLimiter = <T>(operation: () => Promise<T>) => Promise<T>
+
+function createIoLimiter(limit: number): IoLimiter {
+  const maxConcurrent = Math.max(1, Math.trunc(limit))
+  let active = 0
+  const waiting: Array<() => void> = []
+
+  return async <T>(operation: () => Promise<T>): Promise<T> => {
+    if (active >= maxConcurrent) {
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve)
+      })
+    }
+    else {
+      active += 1
+    }
+    try {
+      return await operation()
+    }
+    finally {
+      const next = waiting.shift()
+      if (next)
+        next()
+      else
+        active -= 1
+    }
+  }
+}
+
 async function getManifestSizeWithRetry(
   c: Context,
   s3Path: string,
   retryDelayMs = SIZE_RETRY_DELAY_MS,
+  limitIo?: IoLimiter,
 ): Promise<ManifestSizeLookupRetryResult> {
   const candidateCount = manifestSizeBudget.manifestStorageCandidateCount(s3Path)
   const attachmentBucket = getAttachmentBucket(c)
+  const runLookup = attachmentBucket
+    ? (lookupCtx: Context) => getR2BucketSizeDiagnostics(lookupCtx, attachmentBucket, s3Path)
+    : (lookupCtx: Context) => s3.getSizeDiagnostics(lookupCtx, s3Path)
   return runManifestSizeLookupWithBudget(
     c,
     candidateCount,
-    attachmentBucket
-      ? lookupCtx => getR2BucketSizeDiagnostics(lookupCtx, attachmentBucket, s3Path)
-      : lookupCtx => s3.getSizeDiagnostics(lookupCtx, s3Path),
+    limitIo ? lookupCtx => limitIo(() => runLookup(lookupCtx)) : runLookup,
     retryDelayMs,
   )
 }
@@ -315,26 +346,6 @@ function normalizeDeltaFileId(rawId: unknown): number | string | null {
     return parsed >= PG_BIGINT_MIN && parsed <= PG_BIGINT_MAX && parsed !== 0n ? trimmed : null
   }
   return null
-}
-
-async function mapBounded<T, R>(
-  items: T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = Array.from<R>({ length: items.length })
-  let cursor = 0
-
-  async function worker() {
-    while (cursor < items.length) {
-      const index = cursor++
-      results[index] = await mapper(items[index]!, index)
-    }
-  }
-
-  const workerCount = Math.min(Math.max(1, concurrency), items.length)
-  await Promise.all(Array.from({ length: workerCount }, () => worker()))
-  return results
 }
 
 /**
@@ -441,10 +452,11 @@ export async function updateDeltaFileSizesBatch(
 
     const lookupConcurrency = options.sizeLookupConcurrency ?? R2_SIZE_LOOKUP_CONCURRENCY
     const retryDelayMs = options.sizeRetryDelayMs ?? SIZE_RETRY_DELAY_MS
-    const lookupResults = await mapBounded(
-      uniqueS3Paths,
-      lookupConcurrency,
-      s3Path => getManifestSizeWithRetry(c, s3Path, retryDelayMs),
+    // Cap only active storage I/O calls at lookupConcurrency so retry backoff sleeps
+    // happen outside the semaphore instead of holding slots across failing chunks.
+    const ioLimiter = createIoLimiter(lookupConcurrency)
+    const lookupResults = await Promise.all(
+      uniqueS3Paths.map(s3Path => getManifestSizeWithRetry(c, s3Path, retryDelayMs, ioLimiter)),
     )
     const lookupByPath = new Map<string, ManifestSizeLookupRetryResult>(
       uniqueS3Paths.map((s3Path, idx) => [s3Path, lookupResults[idx]!]),

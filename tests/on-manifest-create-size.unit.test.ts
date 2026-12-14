@@ -464,4 +464,47 @@ describe('on_manifest_create size lookup', () => {
     expect(updateQuery?.sql).toContain('ORDER BY entry_key')
     expect(updateQuery?.sql).toContain('FOR NO KEY UPDATE')
   })
+
+  it('bounds concurrent R2 head() calls without holding slots during retry backoff sleeps', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/${'c'.repeat(64)}_`
+    const count = 18
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>()
+    const items = []
+    for (let i = 1; i <= count; i++) {
+      const s3Path = `${prefix}retry-${i}.js`
+      rowsById.set(i, { id: i, file_size: 0, s3_path: s3Path })
+      items.push({ queue: makeQueueMeta(i), record: makeDeltaRecord(i, { s3_path: s3Path }) })
+    }
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const attemptsByKey = new Map<string, number>()
+    const head = vi.fn(async (key: string) => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 2))
+        const attempt = (attemptsByKey.get(key) ?? 0) + 1
+        attemptsByKey.set(key, attempt)
+        if (attempt === 1)
+          throw Object.assign(new Error('transient R2 503'), { status: 503 })
+        return { size: 2048, uploaded: new Date() }
+      }
+      finally {
+        inFlight--
+      }
+    })
+
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head } })
+    const start = performance.now()
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeLookupConcurrency: 6, sizeRetryDelayMs: 40 })
+    const elapsedMs = performance.now() - start
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(maxInFlight).toBeLessThanOrEqual(6)
+    // If the 40ms backoff held one of 6 slots across 18 items, 3 waves would take >= 120ms;
+    // releasing slots during sleep finishes in ~1 backoff (~40-90ms).
+    expect(elapsedMs).toBeLessThan(115)
+  })
 })
