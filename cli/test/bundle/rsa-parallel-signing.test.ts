@@ -4,10 +4,10 @@ import { describe, expect, it } from 'bun:test'
 import { Buffer } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chdir, cwd, execPath } from 'node:process'
+import { chdir, cwd, env } from 'node:process'
 import {
   createRSA,
   decryptChecksum,
@@ -198,13 +198,16 @@ describe('RSA KeyObject reuse and worker_threads parallel signing', () => {
   it('falls back cleanly to in-process signing without uncaught exceptions when multiple workers crash on startup', async () => {
     const root = await mkdtemp(join(tmpdir(), 'capgo-rsa-worker-crash-'))
     try {
-      const preloadPath = join(root, 'crash-workers.mjs')
+      const preloadPath = join(root, 'crash-workers.cjs')
+      const crashLogPath = join(root, 'worker-crashes.log')
       const runnerPath = join(root, 'run-fallback.ts')
       const poolPath = join(import.meta.dir, '../../src/api/rsa-pool.ts')
       const cryptoPath = join(import.meta.dir, '../../src/api/crypto.ts')
       await writeFile(preloadPath, `
-import { isMainThread } from 'node:worker_threads';
+const { appendFileSync } = require('node:fs');
+const { isMainThread } = require('node:worker_threads');
 if (!isMainThread) {
+  appendFileSync(process.env.CRASH_LOG_PATH, '1\\n');
   throw new Error('simulated multi-worker startup failure');
 }
 `)
@@ -236,10 +239,24 @@ finally {
 await new Promise(resolve => setTimeout(resolve, 100));
 console.log('FALLBACK_OK');
 `)
-      const run = spawnSync(execPath, ['--preload', preloadPath, runnerPath], { encoding: 'utf-8' })
+      const build = await Bun.build({
+        entrypoints: [runnerPath],
+        target: 'node',
+        format: 'esm',
+        outdir: root,
+        naming: 'run-fallback.mjs',
+      })
+      expect(build.success).toBe(true)
+
+      const run = spawnSync('node', ['--require', preloadPath, join(root, 'run-fallback.mjs')], {
+        encoding: 'utf-8',
+        env: { ...env, CRASH_LOG_PATH: crashLogPath },
+      })
       expect(run.stderr).toBe('')
       expect(run.status).toBe(0)
       expect(run.stdout).toContain('FALLBACK_OK')
+      const crashes = (await readFile(crashLogPath, 'utf-8')).trim().split('\n').filter(Boolean)
+      expect(crashes.length).toBeGreaterThanOrEqual(4)
     }
     finally {
       await rm(root, { recursive: true, force: true })
