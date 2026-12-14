@@ -1049,13 +1049,21 @@ describe('plugin state prewarm fan-out (API worker)', () => {
       const appSets = runs.map(run => Array.from({ length: PREWARM_MAX_APPS * 3 }, (_, i) => `com.example.ov${run}.${i}`))
       const expectedHealthyCalls = (PLUGIN_REGIONS.length - 1) * 3 * runs.length
       const pending = Promise.all(appSets.map(ids => prewarmPluginStateRegions(drain, ids)))
-      for (let tick = 0; tick < 400 && (healthyCalls.length < expectedHealthyCalls || maxStalled < 1); tick++)
-        await vi.advanceTimersByTimeAsync(100)
-      expect(healthyCalls).toHaveLength(expectedHealthyCalls)
-      expect(maxStalled).toBe(1)
-      await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
-      const flat = (await pending).flat()
-      expect(flat.filter(result => result.region !== stalledRegion && result.status === 200)).toHaveLength(expectedHealthyCalls)
+      try {
+        for (let tick = 0; tick < 400 && (healthyCalls.length < expectedHealthyCalls || maxStalled < 1); tick++) {
+          await vi.advanceTimersByTimeAsync(100)
+          await Promise.resolve()
+        }
+        expect(healthyCalls).toHaveLength(expectedHealthyCalls)
+        expect(maxStalled).toBe(1)
+        await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
+        const flat = (await pending).flat()
+        expect(flat.filter(result => result.region !== stalledRegion && result.status === 200)).toHaveLength(expectedHealthyCalls)
+      }
+      finally {
+        await vi.advanceTimersByTimeAsync(PREWARM_CALL_TIMEOUT_MS * 2 + 4_100)
+        await pending.catch(() => undefined)
+      }
     }
     finally {
       vi.useRealTimers()
@@ -1065,6 +1073,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
   it('posts batches of at most 10 app ids to each regional hostname, three connections at a time', async () => {
     vi.stubEnv('ENV_NAME', 'capgo_api-prod')
     vi.stubEnv('API_SECRET', 'prewarm-secret')
+    vi.stubEnv('PLUGIN_STATE_KV', '')
     let open = 0
     let maxOpen = 0
     const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
