@@ -449,6 +449,8 @@ const acronym = computed(() => {
     res = main.user?.first_name[0]
   else if (main.user?.last_name)
     res = main.user?.last_name[0]
+  else if (main.user?.email?.trim())
+    res = main.user.email.trim()[0]
   return res.toUpperCase()
 })
 
