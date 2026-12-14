@@ -179,7 +179,7 @@ describe('weekly report delivery', () => {
       expect((await run({ type: 'weekly_install_stats' })).status).toBe(200)
       expect(mocks.queryJson).toHaveBeenCalledWith(expect.anything(), WEEKLY_REPORT_SQL, [deploy.app_id, '2025-12-27', '2026-01-03'])
       expect(mocks.sendWeekly).toHaveBeenCalledWith(expect.anything(), 'user:weekly_stats', 'weekly_stats', expect.objectContaining({
-        window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '20', weekly_fail: '2', weekly_update_checks: '1500000',
+        window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '20', weekly_fail: '2', weekly_check_requests: '1500000',
       }), deploy.owner_org)
       expect(mocks.sendWeekly.mock.calls[0][3]).not.toHaveProperty('weekly_open')
       expect(mocks.close).toHaveBeenCalledOnce()
@@ -246,7 +246,7 @@ describe('org-batched weekly/monthly reports', () => {
       expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'user:weekly_stats', 'weekly_stats', orgB, undefined, { requireCompleteRecipients: true })
       expect(mocks.send.mock.calls.map(call => call[0].app_id)).toEqual(['app.a1', 'app.a2', 'app.b1'])
       expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({
-        app_id: 'app.a1', window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '20', weekly_fail: '0', weekly_update_checks: '5',
+        app_id: 'app.a1', window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '20', weekly_fail: '0', weekly_check_requests: '5',
       }))
       expect(mocks.sendWeekly).not.toHaveBeenCalled()
       expect(mocks.close).toHaveBeenCalledOnce()
