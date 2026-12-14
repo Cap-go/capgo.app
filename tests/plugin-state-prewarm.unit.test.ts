@@ -2547,6 +2547,8 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const inflightCapBytes = MAX_PUSH_PREWARM_COMPRESSED_BYTES * 2
       const stalledOrigin = new URL(PLUGIN_REGIONS[0]!.url).origin
       const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+      const kvGetSpy = vi.spyOn(euEnv.PLUGIN_STATE as any, 'get')
       const heldByApp = new Map<string, () => void>()
       let releaseAll = false
       const pushAppsSeen: string[] = []
@@ -2598,8 +2600,12 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       const run2 = prewarmPluginStateRegions(apiContext, ['com.example.atomic3'])
       const run3 = prewarmPluginStateRegions(apiContext, ['com.example.atomic4'])
       await vi.waitFor(() => {
-        const roomWaits = setTimeoutSpy.mock.calls.filter(([, ms]) => typeof ms === 'number' && ms > 0 && ms <= 4_000)
-        expect(roomWaits.length).toBeGreaterThanOrEqual(2)
+        // 4 apps x (app + version + manifest): every assembly read is done, so only room waits remain.
+        expect(kvGetSpy).toHaveBeenCalledTimes(12)
+        const cleared = new Set(clearTimeoutSpy.mock.calls.map(([timer]) => timer))
+        const roomWaits = setTimeoutSpy.mock.calls.filter(([, ms], index) =>
+          typeof ms === 'number' && ms > 1_500 && ms <= 4_000 && !cleared.has(setTimeoutSpy.mock.results[index]!.value))
+        expect(roomWaits).toHaveLength(2)
       }, { timeout: 5_000, interval: 10 })
 
       // Releasing only atomic1 frees ~3.75 MiB and wakes both waiters: only one may reserve push room.
