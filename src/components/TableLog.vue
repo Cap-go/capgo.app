@@ -191,11 +191,11 @@ function onCellClick(event: MouseEvent, col: TableColumn, elem: any, rowIndex: n
 }
 
 function onCellKeydown(event: KeyboardEvent, col: TableColumn, elem: any) {
-  if (event.target !== event.currentTarget)
+  if (event.target !== event.currentTarget || event.repeat)
     return
   if (event.key !== 'Enter' && event.key !== ' ')
     return
-  if (!col.onClick && !col.to)
+  if (!col.onClick)
     return
   event.preventDefault()
   triggerColumn(col, elem)
@@ -513,9 +513,10 @@ onMounted(() => {
                 v-if="col.head"
                 :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${(col.onClick || getCellColumnLinkHref(i, _y)) ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`"
                 scope="row"
+                :tabindex="!getCellColumnLinkHref(i, _y) && col.onClick ? 0 : undefined"
                 class="px-1 py-1 font-medium text-gray-900 whitespace-nowrap md:py-4 md:px-6 dark:text-white"
                 @click.stop="onCellClick($event, col, elem, i, _y)"
-                @keydown.stop="onCellKeydown($event, col, elem)"
+                @keydown="onCellKeydown($event, col, elem)"
               >
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"
@@ -538,9 +539,10 @@ onMounted(() => {
               <td
                 v-else-if="col.icon"
                 :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''}`"
+                :tabindex="!getCellColumnLinkHref(i, _y) && col.onClick ? 0 : undefined"
                 class="px-1 py-1 cursor-pointer md:py-4 md:px-6"
                 @click.stop="onCellClick($event, col, elem, i, _y)"
-                @keydown.stop="onCellKeydown($event, col, elem)"
+                @keydown="onCellKeydown($event, col, elem)"
               >
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"
@@ -556,9 +558,10 @@ onMounted(() => {
               <td
                 v-else
                 :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${(col.onClick || getCellColumnLinkHref(i, _y)) ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`"
+                :tabindex="!getCellColumnLinkHref(i, _y) && col.onClick ? 0 : undefined"
                 class="px-1 py-1 md:py-4 md:px-6"
                 @click.stop="onCellClick($event, col, elem, i, _y)"
-                @keydown.stop="onCellKeydown($event, col, elem)"
+                @keydown="onCellKeydown($event, col, elem)"
               >
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"

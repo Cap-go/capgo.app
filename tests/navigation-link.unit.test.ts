@@ -444,8 +444,10 @@ describe('router navigation anchor rendering', () => {
     })
 
     const rows = Array.from(root.querySelectorAll('tbody tr'))
+    const linkedHead = rows[0]?.querySelector<HTMLTableCellElement>('th')
     const versionLink = rows[0]?.querySelector<HTMLAnchorElement>('th a')
     const deviceLink = rows[0]?.querySelector<HTMLAnchorElement>('td a')
+    expect(linkedHead?.getAttribute('tabindex')).toBeNull()
     expect(versionLink?.getAttribute('href')).toBe('/app/com.demo.app/bundle/42')
     expect(deviceLink?.getAttribute('href')).toBe('/app/com.demo.app/device/dev-1')
 
@@ -463,8 +465,29 @@ describe('router navigation anchor rendering', () => {
     expect(onVersionClick).toHaveBeenCalledTimes(1)
 
     const fallbackHead = rows[1]?.querySelector<HTMLTableCellElement>('th')
+    expect(fallbackHead?.getAttribute('tabindex')).toBe('0')
     fallbackHead?.click()
     expect(onVersionClick).toHaveBeenCalledTimes(2)
+
+    const enterOnFallback = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    fallbackHead?.dispatchEvent(enterOnFallback)
+    expect(enterOnFallback.defaultPrevented).toBe(true)
+    expect(onVersionClick).toHaveBeenCalledTimes(3)
+
+    const spaceOnFallback = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    fallbackHead?.dispatchEvent(spaceOnFallback)
+    expect(spaceOnFallback.defaultPrevented).toBe(true)
+    expect(onVersionClick).toHaveBeenCalledTimes(4)
+
+    const onWindowKeydown = vi.fn()
+    window.addEventListener('keydown', onWindowKeydown)
+    try {
+      versionLink?.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true }))
+      expect(onWindowKeydown).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      window.removeEventListener('keydown', onWindowKeydown)
+    }
   })
 
   it('activates focused menuitem links on Space in DropdownProfile without double-activating buttons', async () => {
