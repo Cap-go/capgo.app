@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import type { App } from 'vue'
+import type { App, FunctionalComponent } from 'vue'
+import type { Router } from 'vue-router'
 import type { Tab, TableColumn } from '../src/components/comp_def'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref } from 'vue'
@@ -23,12 +24,7 @@ const mocks = vi.hoisted(() => ({
   route: { path: '/apps', fullPath: '/apps', params: {}, query: {} },
 }))
 
-const IconStub = defineComponent({
-  name: 'IconStub',
-  setup() {
-    return () => h('svg', { viewBox: '0 0 16 16' })
-  },
-})
+const IconStub: FunctionalComponent = () => h('svg', { viewBox: '0 0 16 16' })
 
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
@@ -48,7 +44,7 @@ vi.mock('~/composables/useAppNavigation', () => ({
         label: 'documentation',
         group: 'help',
         href: 'https://capgo.app/docs/',
-        redirect: 'https://capgo.app/docs/',
+        redirect: true,
         icon: IconStub,
       },
       { key: '#log-as', label: 'log-as', group: 'admin', icon: IconStub },
@@ -127,7 +123,7 @@ function mountComponent(component: any, props: Record<string, unknown>, withRout
         }
         return { href: '#' }
       },
-    }
+    } as unknown as Router
   }
   mounted.mount(host)
   return host
