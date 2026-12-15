@@ -142,7 +142,7 @@ class StatementChecker {
       if (key === 'FuncCall')
         this.checkQueueCreate(child as Node)
       // SELECT ... INTO a new table, also inside UNION branches.
-      if (key === 'intoClause' && (value as Node).targetList !== undefined)
+      if (key === 'intoClause')
         this.createdWithData('SELECT INTO', child as Node)
       if (key in DML_NODES && (child as Node).relation)
         this.dataChange(DML_NODES[key], (child as Node).relation)
@@ -267,7 +267,8 @@ class StatementChecker {
     }
     // Conditions and other expressions run too (IF pgmq.create(...) ...); only their calls matter.
     for (const expression of expressions) {
-      const select = `SELECT ${expression}`
+      // Assignments (parseMode 3+) keep their target: `n := expr` or `r.f[1] = expr`.
+      const select = `SELECT ${expression.replace(/^\s*[\w."$]+(?:\[[^\]]*\])*\s*:?=\s*/, '')}`
       const stmts = await parse(select).then(result => result.stmts ?? [], () => [])
       for (const { stmt } of stmts) {
         if (stmt)
