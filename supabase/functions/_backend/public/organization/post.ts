@@ -12,14 +12,14 @@ import { parseOrgOnboardingDevelopmentEnvironment, parseOrgOnboardingIntent } fr
 import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
 import { authPrincipal, setRequestApikeyHeader, withRlsContext } from '../../utils/pg_rls.ts'
+import { limit, orderBy, where } from '../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
+import { deleteStripeInfoByCustomerId, plansFull } from '../../utils/shared_queries/billing.generated.ts'
 import { getPlanProductId } from '../../utils/stripe.ts'
 import { canChooseUsBillingAccount, resolveNewOrgBillingAccount } from '../../utils/stripe_billing.ts'
 import {
   checkApikeyGlobalOrgCreatePermission,
   checkApikeyOrgCreateCapability,
-  deletePendingStripeInfo,
-  getInitialPlanForMau as getInitialPlanForMauQuery,
   getOrgSuperAdminRoleId,
   getUserEmailForSupportLogs,
   grantApikeyOrgSuperAdminBinding,
@@ -50,7 +50,7 @@ async function getInitialPlanForMau(pg: PgClient, estimatedMau: number) {
   let plan: { name: string, stripe_id: string, stripe_id_us: string | null, mau: number } | null = null
   let error: unknown = null
   try {
-    const row = await getInitialPlanForMauQuery.run(pg, { estimatedMau })
+    const [row] = await plansFull.extend(where`${plansFull.$mau} >= ${estimatedMau}`, orderBy`${plansFull.$mau} asc`, limit(1)).run(pg)
     plan = row ? { ...row, mau: Number(row.mau) } : null
   }
   catch (planError) {
@@ -320,7 +320,7 @@ export async function post(
       }
     }
     catch (error) {
-      await deletePendingStripeInfo.run(pg, { customerId: pendingCustomerId }).catch((cleanupError: unknown) => {
+      await deleteStripeInfoByCustomerId.run(pg, { customerId: pendingCustomerId }).catch((cleanupError: unknown) => {
         cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot clean up pending stripe_info', pendingCustomerId, error: cleanupError })
       })
 

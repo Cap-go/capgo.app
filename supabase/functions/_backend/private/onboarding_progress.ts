@@ -20,10 +20,10 @@ import { BUILDER_STEP_IDS, isOpenOnboardingStepStatus } from '../utils/onboardin
 import { appIdSchema } from '../utils/privateAnalyticsValidation.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsContext, withRlsTransaction } from '../utils/pg_rls.ts'
+import { appByAppId, channelByName } from '../utils/shared_queries/lookups.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { atMostOne } from '../utils/reylo_rows.ts'
-import { channelByName } from '../utils/shared_queries/lookups.ts'
 import { appsOnboarding, appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { readDevices, readStats } from '../utils/stats.ts'
 import {
@@ -31,7 +31,6 @@ import {
   checkAppHasDefaultProductionChannel,
   checkAppHasManifestOrExternalBundle,
   checkAppHasMetaBundle,
-  findAppOwnerOrgByAppId,
   getOnboardingBillingSummary,
 } from './queries.generated.ts'
 
@@ -200,7 +199,7 @@ async function canWriteOnboarding(c: Context<MiddlewareKeyVariables>, appId: str
     return true
   let data: { owner_org: string } | null = null
   try {
-    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), client => findAppOwnerOrgByAppId.run(client, { appId }))
+    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), client => appByAppId(appId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   return !!data && checkPermission(c, 'org.create_app', { orgId: data.owner_org })

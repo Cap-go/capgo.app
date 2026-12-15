@@ -10,8 +10,9 @@ import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { atMostOne } from '../utils/reylo_rows.ts'
+import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
-import { findAppOwnerOrgByAppId, setAppVersionR2Path } from './queries.generated.ts'
+import { setAppVersionR2Path } from './queries.generated.ts'
 
 interface DataUpload {
   name: string
@@ -44,7 +45,7 @@ app.post('/', middlewareKey(), async (c) => {
 
   // Both reads run as the API key; a failed read ends the lookup (nothing is written here).
   const lookup = await withRlsContext(c, apikeyPrincipal(c, capgkey), async (client) => {
-    const appRow = await findAppOwnerOrgByAppId.run(client, { appId: body.app_id })
+    const appRow = await appByAppId(body.app_id).run(client).then(rows => rows[0] ?? null)
       .catch((error: unknown) => ({ error }))
     if (!appRow || 'error' in appRow)
       return { errorApp: appRow && 'error' in appRow ? appRow.error : singleRowError(0) }

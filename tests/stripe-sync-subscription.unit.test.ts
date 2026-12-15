@@ -59,7 +59,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importO
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text, values) => {
-    if (text.startsWith('SELECT status')) {
+    if (text.includes('FROM public.stripe_info\n) reylo_query')) {
       return {
         rows: [{
           status: dbMocks.currentStripeInfo.status,

@@ -79,7 +79,7 @@ describe('organization get security fields', () => {
     expect(body.max_apikey_expiration_days).toBe(90)
     expect(body.enforce_hashed_api_keys).toBe(false)
     expect(body.password_policy_config).toEqual(orgRow.password_policy_config)
-    expect(mocks.query).toHaveBeenCalledWith(expect.stringMatching(/SELECT \*\s+FROM public\.orgs\s+WHERE id = \$1/), [orgRow.id])
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringMatching(/SELECT \*\s+FROM public\.orgs\s+\) reylo_query where \(reylo_query\."id" = \$1\) limit \$2/), [orgRow.id, 1])
     expect(mocks.apikeyHasOrgRightWithPolicy).toHaveBeenCalledWith(expect.anything(), { key: 'test-key' }, orgRow.id, { kind: 'apikey', apikey: 'test-key' })
   })
 
