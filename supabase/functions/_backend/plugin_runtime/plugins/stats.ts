@@ -24,7 +24,7 @@ import { MAX_PLUGIN_STATE_DOCUMENTS } from '../utils/pluginStateReadBudget.ts'
 import { getOnPremiseRetryAfterSeconds, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetStatsFill } from '../utils/snippetEdgeAnswer.ts'
 import { isUpdatesEdgeCacheEnabled, planValidUntilMs, shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
-import { backgroundTask, INVALID_STRING_APP_ID, isInternalVersionName, isLimited, isValidAppId, MISSING_STRING_APP_ID } from '../utils/utils.ts'
+import { backgroundTask, invalidAppIdMessage, isInternalVersionName, isLimited, MISSING_STRING_APP_ID } from '../utils/utils.ts'
 import { isRunningVersionAction } from './stats_actions.ts'
 
 const PLAN_ERROR = 'Cannot send stats, upgrade plan to continue to update'
@@ -427,8 +427,9 @@ app.post('/', async (c) => {
   if (!firstAppId || typeof firstAppId !== 'string') {
     throw simpleError('invalid_app_id', MISSING_STRING_APP_ID)
   }
-  if (!isValidAppId(firstAppId)) {
-    throw simpleError('invalid_app_id', INVALID_STRING_APP_ID)
+  const firstAppIdIssue = invalidAppIdMessage(firstAppId)
+  if (firstAppIdIssue) {
+    throw simpleError('invalid_app_id', firstAppIdIssue)
   }
 
   // Validate all events in batch have valid app_ids and they all match
@@ -440,8 +441,9 @@ app.post('/', async (c) => {
       if (!currentAppId || typeof currentAppId !== 'string') {
         return simpleError200(c, 'invalid_app_id', MISSING_STRING_APP_ID)
       }
-      if (!isValidAppId(currentAppId)) {
-        return simpleError200(c, 'invalid_app_id', INVALID_STRING_APP_ID)
+      const appIdIssue = invalidAppIdMessage(currentAppId)
+      if (appIdIssue) {
+        return simpleError200(c, 'invalid_app_id', appIdIssue)
       }
 
       if (currentAppId !== firstAppId) {

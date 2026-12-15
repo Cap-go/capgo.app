@@ -4,7 +4,7 @@
  * Mirrors the success path of `channelSelfGetRequestSchema` in plugin_validation.ts.
  */
 
-import { MAX_APP_ID_BYTES } from '../analyticsEngineWrite.ts'
+import { MAX_ANALYTICS_ENGINE_INDEX_BYTES } from '../analyticsEngineWrite.ts'
 
 const reverseDomainRegex = /^[a-z0-9]+(?:\.[\w-]+)+$/i
 
@@ -22,7 +22,7 @@ export function isChannelSelfGetRequestBody(input: unknown): boolean {
 
   const value = input as Record<string, unknown>
 
-  if (typeof value.app_id !== 'string' || value.app_id.length > MAX_APP_ID_BYTES || !reverseDomainRegex.test(value.app_id))
+  if (typeof value.app_id !== 'string' || value.app_id.length > MAX_ANALYTICS_ENGINE_INDEX_BYTES || !reverseDomainRegex.test(value.app_id))
     return false
   if (typeof value.is_emulator !== 'boolean' || typeof value.is_prod !== 'boolean')
     return false

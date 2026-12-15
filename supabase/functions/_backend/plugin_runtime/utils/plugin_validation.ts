@@ -10,11 +10,11 @@ import { isChannelSelfGetRequestBody } from './plugin_schemas/channel_self_get.i
 import { isChannelSelfRequestBody } from './plugin_schemas/channel_self_request.is.ts'
 import { isStatsRequestBody } from './plugin_schemas/stats_request.is.ts'
 import { isUpdateRequestBody } from './plugin_schemas/update_request.is.ts'
-import { isValidAppIdByteLength } from './analyticsEngineWrite.ts'
+import { isAnalyticsEngineIndexValid } from './analyticsEngineWrite.ts'
 import {
   deviceIdRegex,
   INVALID_STRING_APP_ID,
-  INVALID_STRING_APP_ID_TOO_LONG,
+  INVALID_STRING_APP_ID_INDEX_TOO_LONG,
   INVALID_STRING_DEVICE_ID,
   INVALID_STRING_PLATFORM,
   INVALID_STRING_PLUGIN_VERSION,
@@ -131,12 +131,12 @@ function validateRequiredAppId(input: UnknownRecord, issues: ValidationIssue[]):
   if (value === undefined) {
     return undefined
   }
-  if (!isValidAppIdByteLength(value)) {
-    issues.push(fieldIssue('app_id', INVALID_STRING_APP_ID_TOO_LONG))
-    return undefined
-  }
   if (!reverseDomainRegex.test(value)) {
     issues.push(fieldIssue('app_id', INVALID_STRING_APP_ID))
+    return undefined
+  }
+  if (!isAnalyticsEngineIndexValid(value)) {
+    issues.push(fieldIssue('app_id', INVALID_STRING_APP_ID_INDEX_TOO_LONG))
     return undefined
   }
   return value
