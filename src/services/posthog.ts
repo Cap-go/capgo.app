@@ -118,22 +118,30 @@ function sanitizePostHogUrlProperties(properties: Record<string, unknown>) {
   return sanitized
 }
 
+function sanitizePostHogPersonPropertyBag(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return value
+  return sanitizePostHogUrlProperties(value as Record<string, unknown>)
+}
+
 export function sanitizePostHogInvitationEvent(event: unknown) {
   if (!event || typeof event !== 'object')
     return event
 
-  const properties = (event as { properties?: Record<string, unknown> }).properties
-  if (!properties)
-    return event
+  const sanitized = { ...(event as Record<string, unknown>) }
 
-  const sanitizedProperties = sanitizePostHogUrlProperties(properties)
-  for (const key of ['$set', '$set_once']) {
-    const nestedProperties = sanitizedProperties[key]
-    if (nestedProperties && typeof nestedProperties === 'object' && !Array.isArray(nestedProperties))
-      sanitizedProperties[key] = sanitizePostHogUrlProperties(nestedProperties as Record<string, unknown>)
+  const properties = sanitized.properties
+  if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
+    const sanitizedProperties = sanitizePostHogUrlProperties(properties as Record<string, unknown>)
+    for (const key of ['$set', '$set_once'])
+      sanitizedProperties[key] = sanitizePostHogPersonPropertyBag(sanitizedProperties[key])
+    sanitized.properties = sanitizedProperties
   }
 
-  return { ...event, properties: sanitizedProperties }
+  for (const key of ['$set', '$set_once'])
+    sanitized[key] = sanitizePostHogPersonPropertyBag(sanitized[key])
+
+  return sanitized
 }
 
 function maskCapturedNetworkRequest(request: { name?: string, url?: string } & Record<string, unknown>) {

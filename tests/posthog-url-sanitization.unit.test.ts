@@ -65,6 +65,20 @@ describe('postHog URL sanitization', () => {
     expect(sanitized.properties.$set_once.$initial_current_url).toBe('https://console.capgo.app/reset')
   })
 
+  it.concurrent('sanitizes root-level person property bags beside properties', () => {
+    const secret = 'root-set-once-token'
+    const sanitized = sanitizePostHogInvitationEvent({
+      event: '$identify',
+      properties: { email: 'user@example.com' },
+      $set_once: {
+        $initial_current_url: `https://console.capgo.app/login?access_token=${secret}`,
+      },
+    }) as any
+
+    expect(sanitized.$set_once.$initial_current_url).toBe('https://console.capgo.app/login')
+    expect(JSON.stringify(sanitized)).not.toContain(secret)
+  })
+
   it.concurrent('createPosthogClientOptions wires before_send and session replay URL masking', () => {
     const options = createPosthogClientOptions()
     expect(typeof options.before_send).toBe('function')
