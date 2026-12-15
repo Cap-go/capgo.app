@@ -153,7 +153,7 @@
         "node-forge": "^1.4.0",
         "pdfmake": "0.2.20",
         "pinia": "4.0.2",
-        "reylo": "0.11.1",
+        "reylo": "0.12.0",
         "semver": "^7.8.5",
         "stripe": "^22.3.2",
         "vue": "3.5.44",
@@ -330,7 +330,7 @@
     },
     "packages/capacitor-notifications": {
       "name": "@capgo/capacitor-notifications",
-      "version": "9.2.0",
+      "version": "9.2.1",
       "devDependencies": {
         "@capacitor/android": "^9.1.1",
         "@capacitor/ios": "^9.1.1",
@@ -1268,21 +1268,21 @@
 
     "@quansync/fs": ["@quansync/fs@1.0.0", "", { "dependencies": { "quansync": "^1.0.0" } }, "sha512-4TJ3DFtlf1L5LDMaM6CanJ/0lckGNtJcMjQ1NAV6zDmA0tEHKZtxNKin8EgPaVX1YzljbxckyT2tJrpQKAtngQ=="],
 
-    "@reylosql/engine-darwin-arm64": ["@reylosql/engine-darwin-arm64@0.11.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-aNYPvws1PP6JipZYDI1Vc2qGU2CU/A2DtjQl0ABsSxnZaFMQuhODBiBendKfLCHNpmfekBmwngns/kkKr6MDZw=="],
+    "@reylosql/engine-darwin-arm64": ["@reylosql/engine-darwin-arm64@0.12.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-Kt4zVPIkzmSjjfYqlO39YjbD1T5NBbLEawUJbH1dadxEP8fhzwXLHMD9081aFqNjZY60vGs9v/M3la9h7+nPYQ=="],
 
-    "@reylosql/engine-darwin-x64": ["@reylosql/engine-darwin-x64@0.11.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-Et/mRCjSzD7D6yyAsnXn4duHEQdjnwS6QrkrGbp2Pe3z4RAW+zCIoinpzOrMGaXu9OtrlZjYI9kOf6xciZK4aQ=="],
+    "@reylosql/engine-darwin-x64": ["@reylosql/engine-darwin-x64@0.12.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-cLw9C/01Q0WE34fQ2RRJcTxZjNakhTYGc0tQQx/8DR//TEVkjm7RI27+8zt2DVhEOr9t8VFGN/SNRJlJI7CAnQ=="],
 
-    "@reylosql/engine-linux-arm64": ["@reylosql/engine-linux-arm64@0.11.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-EfuSQ1w6BVzjrZbUYnZgXo1JjJ0RVyaUYZDUrn1u4zzADTafdiSXqx2ZLTlcjY4TttMA4lqYawNiZehpEfgYsA=="],
+    "@reylosql/engine-linux-arm64": ["@reylosql/engine-linux-arm64@0.12.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-N3765OBnvwwb+ZV5UjgSqum2LCpr2XOqPjZmyZKAUBlum1dhw5q+fNWC50EswKd/jNIWepeSvBLIV4NX+Y3vEw=="],
 
-    "@reylosql/engine-linux-arm64-musl": ["@reylosql/engine-linux-arm64-musl@0.11.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-5vJ5xdv9DU1qsdnljkk6emN/722o5TVkVFPamG9/SerT7/kKzmEcgABK3T3gDsM6eCEMXn47BPnHe2wza2W03g=="],
+    "@reylosql/engine-linux-arm64-musl": ["@reylosql/engine-linux-arm64-musl@0.12.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-ar0gskcWRHwp15RW50EHmhjgjYK3CiewvSa/J8TMu2eQ1E5MPFvuUPEnFxVvQXo8tVydVp8PolX6u/tn6dM7kQ=="],
 
-    "@reylosql/engine-linux-x64": ["@reylosql/engine-linux-x64@0.11.1", "", { "os": "linux", "cpu": "x64" }, "sha512-+X8gfozch4uxzVF569NBcJe6F1Xd6xFy+woUfwPNL5EcaT/obdfvzo2nRw6NhwxzYuaNR8pzoHLgTuPAKVm+1Q=="],
+    "@reylosql/engine-linux-x64": ["@reylosql/engine-linux-x64@0.12.0", "", { "os": "linux", "cpu": "x64" }, "sha512-mSYs/Z8BGrQ3IQz+9chkaMNMBEzyOlV3yWMfqdSv7PfIqoAl2rVglOh16oh8PoZE63oSm0348wthqYfJKliCeA=="],
 
-    "@reylosql/engine-linux-x64-musl": ["@reylosql/engine-linux-x64-musl@0.11.1", "", { "os": "linux", "cpu": "x64" }, "sha512-SdTUDaLH0yImbIqIWaKt6ngaphE6Y/+JcTYSx32PdyO616p8xc/E+riCn4XvJHN0M/tpNU8LtRiYeKyyAI6xNw=="],
+    "@reylosql/engine-linux-x64-musl": ["@reylosql/engine-linux-x64-musl@0.12.0", "", { "os": "linux", "cpu": "x64" }, "sha512-kA/Xy8QwfZBOBW/efFTvAvB54Evv5lJTiZfSQtpSQLm01DizWT13a+kA7MAb8llSoxHgWOhzG//Cgq5axt/X6w=="],
 
-    "@reylosql/engine-win32-arm64": ["@reylosql/engine-win32-arm64@0.11.1", "", { "os": "win32", "cpu": "arm64" }, "sha512-rt3IE5T5vajDicfG4BK9SLyZCwTuxD8zaeWMfkS5NIRZzm4Zgx/zerZM5YzX30xAGMbT9aRwXhjlQgxYU2ncNQ=="],
+    "@reylosql/engine-win32-arm64": ["@reylosql/engine-win32-arm64@0.12.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-ajDkvdIOn0GBEeamPSy3bXuzsWUQvm7V71v3Zrmox7hBbOsl7H2+lEYKOY9/N/J6jMQYsQdTW9GCzD4yIUv03g=="],
 
-    "@reylosql/engine-win32-x64": ["@reylosql/engine-win32-x64@0.11.1", "", { "os": "win32", "cpu": "x64" }, "sha512-wvaCw6dN9bHKnW1f+iY9ygMropFfgGsG/Mj4u0hvIKm8eh/0mwE0mIdSvOWz2JS0Cl4mAP9yOgocyY6egufONw=="],
+    "@reylosql/engine-win32-x64": ["@reylosql/engine-win32-x64@0.12.0", "", { "os": "win32", "cpu": "x64" }, "sha512-4PT3FkX2tubKZYim5ueLmUkWM25mX/oZT7oucIQy9w9+ClW5ct942T74m62Zt3idmTJG5QgYmwVNEOnnZ7eA7A=="],
 
     "@rolldown/binding-android-arm64": ["@rolldown/binding-android-arm64@1.1.5", "", { "os": "android", "cpu": "arm64" }, "sha512-lZg8fqIv2v7FF237bwMgzGZEJvGL79/s5knJ/i6FmsGF4XXlzccZ4jb+TrFIxtSSxFtIpdsgrPZeMk1I9AFcyQ=="],
 
@@ -2852,7 +2852,7 @@
 
     "reusify": ["reusify@1.1.0", "", {}, "sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw=="],
 
-    "reylo": ["reylo@0.11.1", "", { "optionalDependencies": { "@reylosql/engine-darwin-arm64": "0.11.1", "@reylosql/engine-darwin-x64": "0.11.1", "@reylosql/engine-linux-arm64": "0.11.1", "@reylosql/engine-linux-arm64-musl": "0.11.1", "@reylosql/engine-linux-x64": "0.11.1", "@reylosql/engine-linux-x64-musl": "0.11.1", "@reylosql/engine-win32-arm64": "0.11.1", "@reylosql/engine-win32-x64": "0.11.1" }, "peerDependencies": { "effect": "^4.1.6", "slonik": ">=49.12.0" }, "optionalPeers": ["effect", "slonik"], "bin": { "reylo": "src/cli.js" } }, "sha512-dl7BwR9MlxCIyFpLNCRJ8z9DQSDeAMPEH1xRk1iyP3SyHh8qkQj1EY8m2Pbo2gdkiNIwc1785po2X9ZzuFlBhQ=="],
+    "reylo": ["reylo@0.12.0", "", { "optionalDependencies": { "@reylosql/engine-darwin-arm64": "0.12.0", "@reylosql/engine-darwin-x64": "0.12.0", "@reylosql/engine-linux-arm64": "0.12.0", "@reylosql/engine-linux-arm64-musl": "0.12.0", "@reylosql/engine-linux-x64": "0.12.0", "@reylosql/engine-linux-x64-musl": "0.12.0", "@reylosql/engine-win32-arm64": "0.12.0", "@reylosql/engine-win32-x64": "0.12.0" }, "peerDependencies": { "effect": "^4.1.6", "slonik": ">=49.12.0" }, "optionalPeers": ["effect", "slonik"], "bin": { "reylo": "src/cli.js" } }, "sha512-m5j0dfx5rCHfRQsSZwMOWJht8UAOkLfHfVdUgzVYMb7saZIV7AkKRkpYCa7V9TXjU9DxjhsN/uLEw0vsWde6eA=="],
 
     "rimraf": ["rimraf@6.1.3", "", { "dependencies": { "glob": "^13.0.3", "package-json-from-dist": "^1.0.1" }, "bin": { "rimraf": "dist/esm/bin.mjs" } }, "sha512-LKg+Cr2ZF61fkcaK1UdkH2yEBBKnYjTyWzTJT6KNPcSPaiT7HSdhtMXQuN5wkTX0Xu72KQ1l8S42rlmexS2hSA=="],
 
