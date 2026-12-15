@@ -1407,12 +1407,12 @@ async function persistInvoicePayment(
     const lockedStripeInfo = await lockStripeInfoForInvoicePayment.run(pgClient, { customerId })
     if (!lockedStripeInfo) {
       await pgClient.query('ROLLBACK')
-      return { status: 'missing', firstPaidAt: null }
+      return { status: 'missing', firstPaidAt: null, clearedPastDue: false }
     }
     if (storedPlanConflictsWithPaidInvoice(lockedStripeInfo.price_id, invoicePlanPriceIds)) {
       cloudlog({ requestId: c.get('requestId'), message: 'Paid bank-transfer invoice does not match the locked plan', customerId, storedPriceId: lockedStripeInfo.price_id })
       await pgClient.query('ROLLBACK')
-      return { status: 'skipped', firstPaidAt: null }
+      return { status: 'skipped', firstPaidAt: null, clearedPastDue: false }
     }
     if (decideInvoicePayment(lockedStripeInfo, invoiceSubscriptionId, eventOccurredAtIso) === 'skip') {
       const canRecoverAlreadySucceeded = lockedStripeInfo.subscription_id === invoiceSubscriptionId
@@ -1427,7 +1427,7 @@ async function persistInvoicePayment(
         return { status: 'already_succeeded', firstPaidAt: null, clearedPastDue: true }
       }
       await pgClient.query('ROLLBACK')
-      return { status: canRecoverAlreadySucceeded ? 'already_succeeded' : 'skipped', firstPaidAt: null }
+      return { status: canRecoverAlreadySucceeded ? 'already_succeeded' : 'skipped', firstPaidAt: null, clearedPastDue: false }
     }
 
     const firstPaidAt = resolveFirstPaidAt(lockedStripeInfo.paid_at, eventOccurredAtIso)
@@ -1438,7 +1438,7 @@ async function persistInvoicePayment(
       customerId,
     })
     await pgClient.query('COMMIT')
-    return { status: 'applied', firstPaidAt }
+    return { status: 'applied', firstPaidAt, clearedPastDue: Boolean(lockedStripeInfo.past_due_at) }
   }
   catch (error) {
     try {
