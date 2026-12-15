@@ -15,11 +15,26 @@ echo "supabase $remote $*" | sed "s| --remote=[^ ]*||" >> "$CALLS_FILE"
 [[ -n "\${FAIL_URL:-}" && "$remote" == "$FAIL_URL" ]] && exit 1
 exit 0
 `
+// The fake psql answers the table listing with $TABLES_BEFORE, then $TABLES_AFTER, and the
+// publication lookup with $PUBLICATION_EXISTS; it fails when the SQL contains $FAIL_PSQL.
 const FAKE_PSQL = `#!/usr/bin/env bash
-echo "psql $1 \${@: -1}" >> "$CALLS_FILE"
-[[ -n "\${FAIL_PSQL:-}" ]] && exit 1
+sql="\${@: -1}"
+case "$sql" in
+  *'FROM pg_class'*) label='list tables' ;;
+  *'FROM pg_publication'*) label='publication exists' ;;
+  *) label="$sql" ;;
+esac
+echo "psql $1 $label" >> "$CALLS_FILE"
+[[ -n "\${FAIL_PSQL:-}" && "$sql" == *"$FAIL_PSQL"* ]] && exit 1
+if [[ "$label" == 'list tables' ]]; then
+  if [[ -e "$CALLS_FILE.listed" ]]; then printf '%b\n' "\${TABLES_AFTER:-}"; else touch "$CALLS_FILE.listed"; printf '%b\n' "\${TABLES_BEFORE:-}"; fi
+elif [[ "$label" == 'publication exists' ]]; then
+  echo "\${PUBLICATION_EXISTS:-1}"
+fi
 exit 0
 `
+const LIST = `psql ${SUPABASE_URL} list tables`
+const REFRESH = `psql ${PLANETSCALE_URL} ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION`
 
 describe('push-release-migrations.sh', () => {
   let dir = ''
@@ -62,15 +77,53 @@ describe('push-release-migrations.sh', () => {
   })
 
   it('pushes PlanetScale first, then Supabase, then refreshes the subscription', () => {
-    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL })
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, TABLES_BEFORE: 'public.apps', TABLES_AFTER: 'public.apps' })
     expect(result.status).toBe(0)
     expect(result.calls).toEqual([
+      LIST,
       `supabase ${PLANETSCALE_URL} db push --dry-run`,
       `supabase ${PLANETSCALE_URL} db push --yes`,
       `supabase ${SUPABASE_URL} db push --dry-run`,
       `supabase ${SUPABASE_URL} db push --yes`,
-      `psql ${PLANETSCALE_URL} ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION`,
+      LIST,
+      REFRESH,
     ])
+  })
+
+  it('adds only the tables this release created to the publication, before the refresh', () => {
+    const result = push({
+      PLANETSCALE_DB_URL: PLANETSCALE_URL,
+      TABLES_BEFORE: 'public.apps\\nprivate.keys',
+      TABLES_AFTER: 'public.apps\\npublic."New Table"\\nprivate.keys\\npgmq.q_jobs',
+    })
+    expect(result.status).toBe(0)
+    expect(result.calls.slice(-4)).toEqual([
+      LIST,
+      `psql ${SUPABASE_URL} publication exists`,
+      `psql ${SUPABASE_URL} ALTER PUBLICATION capgo_ps_pub ADD TABLE pgmq.q_jobs, public."New Table"`,
+      REFRESH,
+    ])
+  })
+
+  it('skips the publication change when the publication does not exist yet', () => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, TABLES_AFTER: 'public.t', PUBLICATION_EXISTS: '0' })
+    expect(result.status).toBe(0)
+    expect(result.calls.some(call => call.includes('ALTER PUBLICATION'))).toBe(false)
+    expect(result.calls.at(-1)).toBe(REFRESH)
+  })
+
+  it('does not refresh when adding the new tables to the publication fails, and prints the rerun commands', () => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, TABLES_AFTER: 'public.t', FAIL_PSQL: 'ALTER PUBLICATION' })
+    expect(result.status).toBe(1)
+    expect(result.calls).not.toContain(REFRESH)
+    expect(result.stderr).toContain('Rerun on Supabase: ALTER PUBLICATION capgo_ps_pub ADD TABLE public.t')
+  })
+
+  it('lists tables only in the replicated schemas, and stops before any push if that fails', () => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_PSQL: 'string_to_array(\'public,private,auth_cf,pgmq\', \',\')' })
+    expect(result.status).toBe(1)
+    expect(result.calls).toEqual([LIST])
+    expect(result.stderr).toContain('no migration was pushed')
   })
 
   it.each([
@@ -83,10 +136,12 @@ describe('push-release-migrations.sh', () => {
     const result = push({ PLANETSCALE_DB_URL: `${PLANETSCALE_URL}?${query}` })
     expect(result.status).toBe(0)
     expect(result.calls).toEqual([
+      LIST,
       `supabase ${normalizedUrl} db push --dry-run`,
       `supabase ${normalizedUrl} db push --yes`,
       `supabase ${SUPABASE_URL} db push --dry-run`,
       `supabase ${SUPABASE_URL} db push --yes`,
+      LIST,
       `psql ${normalizedUrl} ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION`,
     ])
   })
@@ -95,33 +150,36 @@ describe('push-release-migrations.sh', () => {
     const url = `${PLANETSCALE_URL}?sslmode=verify-full&sslrootcert=/custom/ca.pem`
     const result = push({ PLANETSCALE_DB_URL: url })
     expect(result.status).toBe(0)
-    expect(result.calls[0]).toBe(`supabase ${url} db push --dry-run`)
+    expect(result.calls[1]).toBe(`supabase ${url} db push --dry-run`)
     expect(result.calls.at(-1)).toBe(`psql ${url} ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION`)
   })
 
   it('stops before Supabase when the PlanetScale push fails', () => {
     const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_URL: PLANETSCALE_URL })
     expect(result.status).toBe(1)
-    expect(result.calls.every(call => !call.includes(SUPABASE_URL) && !call.startsWith('psql'))).toBe(true)
+    expect(result.calls.slice(1).every(call => !call.includes(SUPABASE_URL) && !call.startsWith('psql'))).toBe(true)
     expect(result.stderr).toContain('PlanetScale migration push failed; Supabase was not touched')
   })
 
   it('does not refresh the subscription when the Supabase push fails', () => {
     const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_URL: SUPABASE_URL })
     expect(result.status).toBe(1)
-    expect(result.calls.some(call => call.startsWith('psql'))).toBe(false)
+    expect(result.calls.filter(call => call.startsWith('psql'))).toEqual([LIST])
     expect(result.stderr).toContain('Supabase migration push failed after PlanetScale succeeded')
   })
 
   it('fails the deploy with the rerun command when REFRESH PUBLICATION fails', () => {
-    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, PLANETSCALE_SUBSCRIPTION: 'other_sub', FAIL_PSQL: '1' })
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, PLANETSCALE_SUBSCRIPTION: 'other_sub', FAIL_PSQL: 'ALTER SUBSCRIPTION' })
     expect(result.status).toBe(1)
     expect(result.calls.at(-1)).toBe(`psql ${PLANETSCALE_URL} ALTER SUBSCRIPTION other_sub REFRESH PUBLICATION`)
     expect(result.stderr).toContain('Rerun only: ALTER SUBSCRIPTION other_sub REFRESH PUBLICATION')
   })
 
-  it('rejects a subscription name that is not a plain identifier before pushing anything', () => {
-    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, PLANETSCALE_SUBSCRIPTION: 'x; DROP TABLE apps' })
+  it.each([
+    ['PLANETSCALE_SUBSCRIPTION'],
+    ['SUPABASE_PUBLICATION'],
+  ])('rejects a %s that is not a plain identifier before pushing anything', (name) => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, [name]: 'x; DROP TABLE apps' })
     expect(result.status).toBe(1)
     expect(result.calls).toEqual([])
   })

@@ -493,11 +493,11 @@ When backend code uses the plugin read-path (`/updates`, `/stats`, `/channel_sel
 
 ### Replication window: additive-only migrations (HARD RULE while active)
 
-While Supabase replicates to PlanetScale (`"active": true` in `supabase/replication-window.json`), each release pushes migrations to PlanetScale first, then Supabase, then refreshes the subscription. Logical replication doesn't carry DDL, so during that window:
+While Supabase replicates to PlanetScale (`"active": true` in `supabase/replication-window.json`), each release pushes migrations to PlanetScale first, then Supabase, then adds the tables it created to the `capgo_ps_pub` publication (an explicit table list) and refreshes the subscription. Logical replication doesn't carry DDL, so during that window:
 
 - Migrations are **additive only**: add tables, columns, indexes, functions, policies, enum values.
 - **No** `DROP TABLE` / `DROP COLUMN`, `RENAME` of a table or column, `SET SCHEMA`, `ALTER COLUMN ... TYPE` or enum `RENAME VALUE`: contract changes wait for the switch.
-- **No data changes** in migrations (`INSERT` / `UPDATE` / `DELETE` / `MERGE` / `TRUNCATE` / `COPY` / `CREATE TABLE AS`), including inside `DO` blocks: they would run on both databases and replication would apply them again (duplicate keys stop the subscription). Run them once on Supabase instead.
+- **No data changes** in migrations (`INSERT` / `UPDATE` / `DELETE` / `MERGE` / `TRUNCATE` / `COPY` / `CREATE TABLE AS`, and `pgmq.create()`, which inserts into `pgmq.meta`), including inside `DO` blocks: they would run on both databases and replication would apply them again (duplicate keys stop the subscription). Run them once on Supabase instead.
 - CI (`scripts/check-replication-window-migrations.ts`) enforces this on every migration newer than `checkAfter`. Details, the escape-hatch annotation and the subscription-owner requirement: [docs/operations/planetscale-replication-window.md](docs/operations/planetscale-replication-window.md).
 
 

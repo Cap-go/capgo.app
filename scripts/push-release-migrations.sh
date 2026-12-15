@@ -4,12 +4,15 @@ set -euo pipefail
 
 # While Supabase -> PlanetScale logical replication runs, DDL is not replicated:
 # each release applies its migrations to PlanetScale first, then to Supabase,
-# then refreshes the subscription so tables created by this release start
+# then adds the tables this release created to the Supabase publication (an
+# explicit table list) and refreshes the subscription so they start
 # replicating. Only additive migrations are allowed in that window (see
 # supabase/replication-window.json and the "Replication window" section of
 # AGENTS.md). With PLANETSCALE_DB_URL unset, only Supabase is pushed, as before.
 PLANETSCALE_DB_URL="${PLANETSCALE_DB_URL:-}"
 PLANETSCALE_SUBSCRIPTION="${PLANETSCALE_SUBSCRIPTION:-capgo_ps_sub}"
+SUPABASE_PUBLICATION="${SUPABASE_PUBLICATION:-capgo_ps_pub}"
+REPLICATION_WINDOW_CONFIG="${REPLICATION_WINDOW_CONFIG:-$(dirname "$0")/../supabase/replication-window.json}"
 
 # Keep the default order check for every migration except the five that
 # landed after production had applied 20261117115240, and drop_pg_net, which
@@ -48,8 +51,15 @@ if [[ -z "$PLANETSCALE_DB_URL" ]]; then
   exit 0
 fi
 
-if [[ ! "$PLANETSCALE_SUBSCRIPTION" =~ ^[a-z_][a-z0-9_]*$ ]]; then
-  echo "::error::PLANETSCALE_SUBSCRIPTION must be a plain lowercase identifier, got '$PLANETSCALE_SUBSCRIPTION'" >&2
+for name in PLANETSCALE_SUBSCRIPTION SUPABASE_PUBLICATION; do
+  if [[ ! "${!name}" =~ ^[a-z_][a-z0-9_]*$ ]]; then
+    echo "::error::$name must be a plain lowercase identifier, got '${!name}'" >&2
+    exit 1
+  fi
+done
+if ! replicated_schemas="$(jq -er '.replicatedSchemas | join(",")' "$REPLICATION_WINDOW_CONFIG")" \
+  || [[ ! "$replicated_schemas" =~ ^[a-z_][a-z0-9_]*(,[a-z_][a-z0-9_]*)*$ ]]; then
+  echo "::error::Could not read plain schema names from replicatedSchemas in $REPLICATION_WINDOW_CONFIG; no migration was pushed" >&2
   exit 1
 fi
 if ! command -v psql >/dev/null 2>&1; then
@@ -76,6 +86,21 @@ if [[ "$PLANETSCALE_DB_URL" =~ ([\?\&])sslrootcert=system(\&|$) ]]; then
   fi
 fi
 
+supabase_sql() {
+  psql "$DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 --quiet --tuples-only --no-align --command "$1"
+}
+
+# Permanent tables in the replicated schemas (UNLOGGED and TEMP tables are never published).
+list_replicated_tables() {
+  supabase_sql "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY (string_to_array('$replicated_schemas', ',')) AND c.relkind IN ('r', 'p') AND c.relpersistence = 'p' AND NOT c.relispartition"
+}
+
+# Taken before any push, so a connection problem stops the deploy before either database changes.
+if ! tables_before="$(list_replicated_tables)"; then
+  echo '::error::Could not list replicated tables on Supabase; no migration was pushed' >&2
+  exit 1
+fi
+
 echo 'Replication window: pushing migrations to PlanetScale first'
 if ! push_migrations "$PLANETSCALE_DB_URL"; then
   echo '::error::PlanetScale migration push failed; Supabase was not touched. Fix PlanetScale, then rerun the deploy.' >&2
@@ -86,6 +111,24 @@ echo 'Replication window: pushing migrations to Supabase'
 if ! push_migrations "$DATABASE_URL"; then
   echo '::error::Supabase migration push failed after PlanetScale succeeded. PlanetScale is ahead, which additive-only migrations tolerate; fix Supabase, then rerun the deploy.' >&2
   exit 1
+fi
+
+if ! tables_after="$(list_replicated_tables)"; then
+  echo "::error::Migrations are applied on both databases, but listing Supabase tables failed, so new tables were not added to $SUPABASE_PUBLICATION. Add them with ALTER PUBLICATION $SUPABASE_PUBLICATION ADD TABLE ..., then run ALTER SUBSCRIPTION $PLANETSCALE_SUBSCRIPTION REFRESH PUBLICATION on PlanetScale." >&2
+  exit 1
+fi
+new_tables="$(LC_ALL=C comm -13 <(printf '%s\n' "$tables_before" | LC_ALL=C sort) <(printf '%s\n' "$tables_after" | LC_ALL=C sort) | sed '/^$/d' | paste -sd, - | sed 's/,/, /g')"
+if [[ -n "$new_tables" ]]; then
+  if [[ "$(supabase_sql "SELECT count(*) FROM pg_publication WHERE pubname = '$SUPABASE_PUBLICATION'")" != 1 ]]; then
+    echo "Replication window: publication $SUPABASE_PUBLICATION does not exist on Supabase; not adding $new_tables"
+  else
+    # Needs ownership of the publication and of each table; see docs/operations/planetscale-replication-window.md.
+    echo "Replication window: adding $new_tables to publication $SUPABASE_PUBLICATION"
+    if ! supabase_sql "ALTER PUBLICATION $SUPABASE_PUBLICATION ADD TABLE $new_tables"; then
+      echo "::error::Migrations are applied on both databases, but adding the new tables to the publication failed. Rerun on Supabase: ALTER PUBLICATION $SUPABASE_PUBLICATION ADD TABLE $new_tables; then on PlanetScale: ALTER SUBSCRIPTION $PLANETSCALE_SUBSCRIPTION REFRESH PUBLICATION" >&2
+      exit 1
+    fi
+  fi
 fi
 
 # Must run as the subscription owner (or a member of its role); see AGENTS.md.

@@ -55,6 +55,8 @@ describe('replication window migration rules', () => {
     ['ALTER TYPE public.platform RENAME -- why\nVALUE \'\' TO \'unset\'', 'ALTER TYPE public.platform RENAME VALUE \'\''],
     ['DO $$ BEGIN ALTER TYPE public.platform RENAME /* why */ VALUE \'\' TO \'unset\'; END $$', 'ALTER TYPE public.platform RENAME VALUE \'\''],
     ['EXPLAIN ANALYZE CREATE TABLE public.snapshot AS SELECT 1 AS id', 'CREATE TABLE AS public.snapshot'],
+    ['SELECT pgmq.create(\'on_app_create\')', 'pgmq.create() inserts into pgmq.meta'],
+    ['DO $$ BEGIN PERFORM pgmq.create_non_partitioned(\'on_app_create\'); END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
     ['INSERT INTO public.plans (name) VALUES (\'pro\')', 'INSERT into public.plans'],
     ['INSERT INTO plans (name) VALUES (\'pro\') ON CONFLICT DO NOTHING', 'INSERT into public.plans'],
     ['UPDATE public.apps SET note = \'x\'', 'UPDATE of public.apps'],

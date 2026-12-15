@@ -143,10 +143,19 @@ class StatementChecker {
     for (const [key, child] of Object.entries(value)) {
       if (DEFINITION_NODES.has(key))
         continue
+      if (key === 'FuncCall')
+        this.checkQueueCreate(child as Node)
       if (key in DML_NODES && (child as Node).relation)
         this.dataChange(DML_NODES[key], (child as Node).relation)
       this.findDml(child)
     }
+  }
+
+  // pgmq.create*() inserts the queue's row into pgmq.meta, so it is a data change too.
+  private checkQueueCreate(call: Node) {
+    const [schema, name] = (call.funcname ?? []).map((part: Node) => part.String?.sval as string)
+    if (schema === 'pgmq' && name?.startsWith('create') && this.replicated('pgmq'))
+      this.report(`pgmq.${name}() inserts into pgmq.meta, which runs on both databases and replicates again (duplicate keys stop the subscription). Wait for the switch to add a queue, or create its q_/a_ tables with CREATE TABLE in the migration and insert the pgmq.meta row once on Supabase after the release.`)
   }
 
   private createdWithData(verb: string, into: Node) {

@@ -2,8 +2,11 @@
 
 While the production database moves from Supabase (PG 17) to PlanetScale
 Postgres `capgo_prod` (PG 18), PlanetScale follows Supabase through logical
-replication: a publication on Supabase and the subscription `capgo_ps_sub` on
-PlanetScale. Logical replication copies rows, not DDL, so every release has to
+replication: the publication `capgo_ps_pub` on Supabase and the subscription
+`capgo_ps_sub` on PlanetScale. Supabase's `postgres` role isn't a superuser, so
+`capgo_ps_pub` can't be `FOR TABLES IN SCHEMA`: it is an explicit list of the
+permanent tables in `public`, `private`, `auth_cf` and `pgmq` (UNLOGGED tables
+can't be published). Logical replication copies rows, not DDL, so every release has to
 apply its migrations to both databases. This page covers how that works and
 what it requires.
 
@@ -12,12 +15,23 @@ what it requires.
 `scripts/push-release-migrations.sh`, step "Apply Supabase Migrations" in
 `.github/workflows/build_and_deploy.yml`:
 
-1. `supabase db push` to PlanetScale (`PLANETSCALE_DB_URL`). If it fails, the
+1. List the permanent tables in the replicated schemas on Supabase. If that
+   fails, the deploy stops before either database changes.
+2. `supabase db push` to PlanetScale (`PLANETSCALE_DB_URL`). If it fails, the
    deploy stops and Supabase is not touched.
-2. `supabase db push` to Supabase (`DATABASE_URL`).
-3. `ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION` on PlanetScale, so
-   tables created by this release start replicating. With the default
-   `copy_data = true`, the refresh copies their current Supabase rows.
+3. `supabase db push` to Supabase (`DATABASE_URL`).
+4. List the tables again. The ones this release created are added with
+   `ALTER PUBLICATION capgo_ps_pub ADD TABLE ...` on Supabase. This step is
+   skipped (with a log line) while the publication doesn't exist. Tables that
+   were already missing from the publication before the release are left
+   alone: the publication's list is a deliberate choice.
+5. `ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION` on PlanetScale, so
+   the new tables start replicating. With the default `copy_data = true`, the
+   refresh copies their current Supabase rows.
+
+If step 4 or 5 fails, the deploy fails and prints the exact commands to rerun.
+A rerun of the deploy won't redo step 4, because the tables then already
+exist before the push.
 
 PlanetScale goes first because a subscriber may have more columns or tables
 than the publisher (the extra columns take their default), but replication
@@ -25,7 +39,10 @@ stops as soon as Supabase sends a column or table PlanetScale doesn't have.
 
 The workflow sets `PLANETSCALE_DB_URL` from the `PLANETSCALE_DB_URL_PROD`
 secret, on PROD only. Without that secret, only Supabase is pushed, exactly as
-before. `PLANETSCALE_SUBSCRIPTION` overrides the subscription name.
+before. `PLANETSCALE_SUBSCRIPTION` and `SUPABASE_PUBLICATION` override the
+subscription and publication names. The replicated schemas come from
+`replicatedSchemas` in `supabase/replication-window.json`, so keep that list
+equal to the schemas of the publication's tables.
 
 ### TLS certificate path
 
@@ -57,7 +74,18 @@ through `20261215180000` in its own `supabase_migrations`. Do not replay those
 migrations on PlanetScale. When opening the window, set `checkAfter` to the
 latest migration confirmed as applied on both databases.
 
-## Which role must own the subscription
+## Roles
+
+### Publication (Supabase)
+
+`ALTER PUBLICATION ... ADD TABLE` must run as the owner of `capgo_ps_pub`, and
+that role must also own each new table (membership in the owning role counts)
+([ALTER PUBLICATION](https://www.postgresql.org/docs/17/sql-alterpublication.html)).
+`DATABASE_URL` logs in as `postgres`, which creates the tables in `supabase db
+push`, so create `capgo_ps_pub` as `postgres` too. Tables owned by another role
+(`auth_cf` belongs to `gotrue_cf`) need `postgres` to be a member of it.
+
+### Subscription (PlanetScale)
 
 Only the owner of a subscription (or a member of the owner's role) can run
 `ALTER SUBSCRIPTION ... REFRESH PUBLICATION`. So:
@@ -95,6 +123,7 @@ replicated schemas (`replicatedSchemas` in `supabase/replication-window.json`):
 | `ALTER TYPE ... RENAME VALUE` | PlanetScale rejects the old enum value Supabase still sends. |
 | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `COPY ... FROM` | The migration runs on both databases, then replication copies Supabase's rows again: duplicate keys stop the subscription. |
 | `CREATE TABLE ... AS`, `SELECT ... INTO` | Filled on both databases, then `REFRESH PUBLICATION` copies the rows again. |
+| `pgmq.create*()` | It inserts the queue's row into `pgmq.meta`, a replicated table: duplicate keys. |
 | `EXECUTE` inside a `DO` block | Dynamic SQL can't be checked. |
 
 Statements inside `DO` blocks are checked too. Function and trigger bodies are
@@ -106,6 +135,10 @@ What to do instead:
   keep the old column or table and stop using it in code.
 - Data changes run once on Supabase, outside the migrations; replication brings
   them to PlanetScale. A new table starts empty and is filled after the release.
+- New tables are fine: the push script adds them to the publication. A new
+  queue is not: wait for the switch, or create its `q_`/`a_` tables with
+  `CREATE TABLE` and insert its `pgmq.meta` row once on Supabase after the
+  release.
 - A function that changes data when called (`SELECT some_fn()`) can't be seen by
   the check. Don't call one from a migration during the window.
 - If a file only touches tables that are not published (an `UNLOGGED` table
@@ -123,7 +156,7 @@ table empty and seed it once on Supabase, outside the migration.
 
 ## Opening and closing the window
 
-Open (before `capgo_ps_sub` is created):
+Open (before `capgo_ps_pub` and `capgo_ps_sub` are created):
 
 1. A PR sets `"active": true` in `supabase/replication-window.json` and
    `checkAfter` to the newest migration already applied on both databases.

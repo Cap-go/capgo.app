@@ -1,6 +1,6 @@
 {
-  "$comment": "Supabase -> PlanetScale replication window. While active, migrations newer than checkAfter must be additive; see the Replication window section of AGENTS.md. Checked by scripts/check-replication-window-migrations.ts.",
+  "$comment": "Supabase -> PlanetScale replication window. While active, migrations newer than checkAfter must be additive; see the Replication window section of AGENTS.md. Checked by scripts/check-replication-window-migrations.ts. replicatedSchemas must match the schemas of the capgo_ps_pub tables; scripts/push-release-migrations.sh adds new tables in them to the publication.",
   "active": false,
   "checkAfter": "20261215170000",
-  "replicatedSchemas": ["public", "private", "auth_cf", "rbac_internal", "pgmq"]
+  "replicatedSchemas": ["public", "private", "auth_cf", "pgmq"]
 }
