@@ -214,6 +214,16 @@ describe('cron scheduler watermark and pgmq.read vt ordering', () => {
       expect(tDaily).toContain('weekly_tue')
       expect(tDaily).toContain('monthly_15')
 
+      // Watermark ahead of current_minute_ts recovers instead of stalling minute tasks.
+      await database.query(`UPDATE pg_temp.cron_scheduler_state SET last_minute_run = '2026-12-15T16:00:00Z'::timestamptz`)
+      const tFutureWatermark = await runTick('t_future_watermark', '2026-12-15T14:16:10Z')
+      expect(tFutureWatermark).toContain('min_task')
+      expect(tFutureWatermark).toContain('fq:cron_stat_app')
+      const wmRows = await database.query<{ epoch: string | number }>(
+        `SELECT EXTRACT(EPOCH FROM last_minute_run)::bigint AS epoch FROM pg_temp.cron_scheduler_state WHERE id = true`,
+      )
+      expect(Number(wmRows.rows[0]?.epoch)).toBe(Math.floor(Date.parse('2026-12-15T14:16:00Z') / 1000))
+
       // Advisory lock was released cleanly.
       const lockCheck = await database.query<{ unlocked: boolean }>(`SELECT pg_catalog.pg_advisory_unlock(76318431) AS unlocked`)
       expect(lockCheck.rows[0]?.unlocked).toBe(false)

@@ -320,7 +320,9 @@ describe('cron_stat_app queue resilience', () => {
       expect(Math.max(...slot1Epochs) - Math.min(...slot1Epochs)).toBeLessThanOrEqual(1)
       for (const row of slot1) {
         expect(row.delay_seconds).toBeGreaterThanOrEqual(9)
-        expect(row.delay_seconds).toBeLessThanOrEqual(70)
+        // enqueued_at uses transaction-start now() while v_base_minute uses later
+        // clock_timestamp(), which can cross :50 while active_apps executes.
+        expect(row.delay_seconds).toBeLessThanOrEqual(75)
         expect(row.vt_second >= 58 || row.vt_second <= 2).toBe(true)
       }
 

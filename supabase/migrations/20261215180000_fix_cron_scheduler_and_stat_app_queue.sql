@@ -70,13 +70,22 @@ BEGIN
     SELECT last_minute_run
     INTO prev_minute_ts
     FROM public.cron_scheduler_state
-    WHERE id = true;
+    WHERE id = true
+    FOR UPDATE;
 
     IF prev_minute_ts <> '-infinity'::timestamptz THEN
       prev_minute_ts := pg_catalog.date_trunc('minute', prev_minute_ts);
     END IF;
 
-    IF current_minute_ts > prev_minute_ts THEN
+    IF prev_minute_ts > current_minute_ts THEN
+      RAISE WARNING 'process_all_cron_tasks: cron_scheduler_state.last_minute_run (%) is ahead of current minute (%), resetting watermark',
+        prev_minute_ts, current_minute_ts;
+      due_minutes := ARRAY[current_minute_ts];
+
+      UPDATE public.cron_scheduler_state
+      SET last_minute_run = current_minute_ts
+      WHERE id = true;
+    ELSIF current_minute_ts > prev_minute_ts THEN
       IF prev_minute_ts = '-infinity'::timestamptz
          OR prev_minute_ts < current_minute_ts - INTERVAL '15 minutes' THEN
         due_minutes := ARRAY[current_minute_ts];
