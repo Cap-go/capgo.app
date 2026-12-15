@@ -242,6 +242,35 @@ describe('buildReadDevicesCFQuery', () => {
     }
   })
 
+  it.each([true, false])('skips 20,000 rejected devices before a sparse match (present=%s)', async (present) => {
+    const queries: string[] = []
+    const row = (index: number, version_name: string, os_version: string) => ({
+      device_id: String(index).padStart(5, '0'), version_name, os_version, updated_at: '2026-04-04 03:05:59',
+    })
+    const fleet = Array.from({ length: 20_000 }, (_, i) => i % 2 ? row(i, '2', '13') : row(i, "1'", '15'))
+    if (present)
+      fleet.push(row(20_000, '2', '15'))
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      const cursor = sql.match(/device_id > '([0-9]+)'/)?.[1] ?? ''
+      const data = fleet.filter(device => device.device_id > cursor
+        && (!sql.includes("NOT (hex(version_name) = '3127')") || device.version_name === '2')
+        && (!sql.includes("NOT (os_version = '13')") || device.os_version === '15')).slice(0, 500)
+      return Response.json({ meta: Object.keys(fleet[0]!).map(name => ({ name, type: 'String' })), data })
+    }))
+    const devices = await readDevicesCF(createContextMock() as unknown as Context, {
+      app_id: 'com.example.app',
+      version_name_compare: { op: 'gte', value: '2' },
+      os_version_compare: { op: 'gte', value: '14' },
+      limit: 10,
+    }, false)
+    expect(devices.map(device => device.device_id)).toEqual(present ? ['20000'] : [])
+    expect(queries).toHaveLength(2)
+    expect(queries[1]).toContain("device_id > '00499'")
+    expect(queries[1]!.indexOf('NOT (hex(version_name)')).toBeGreaterThan(queries[1]!.indexOf('GROUP BY blob1'))
+  })
+
   it.concurrent('filters devices by multiple version names after grouping', () => {
     const query = buildReadDevicesCFQuery({
       app_id: 'com.example.app',
