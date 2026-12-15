@@ -634,10 +634,10 @@ describe('edge cache safety', () => {
 
 /** The pg driver returns objects keyed by the SQL projection. */
 function fakePgSession(rows: Record<string, unknown>[] | Error) {
-  const query = vi.fn(async (_text: string, _values?: readonly unknown[], options?: PgQueryOptions) => {
+  const query = vi.fn(async (text: string, _values?: readonly unknown[], options?: PgQueryOptions) => {
     if (rows instanceof Error)
       throw rows
-    return encodeMockQueryResult({ rows }, options)
+    return encodeMockQueryResult({ rows }, options, text)
   })
   return { query, pgSession: getPgExecutor({ [DRIZZLE_CONNECTION_SYMBOL]: true, isPooled: false, query } as any, { logger: false }) }
 }

@@ -527,7 +527,9 @@ jobs:
         # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
         env:
           CAPGO_PGLITE_CACHE_DIR: ${{ runner.temp }}/capgo-pglite-snapshots
-        run: bun run test:unit --shard=${{ matrix.shard }}
+        run: |
+          files="$(bun scripts/unit-shard-files.ts ${{ matrix.shard }})"
+          bun run test:unit -- $files
 
   # Local Postgres 17 container (no full Supabase stack): runs migrations + idempotency,
   # batched pgTAP (129 files), plpgsql_check SQL lint, read-replica schema snapshot check,

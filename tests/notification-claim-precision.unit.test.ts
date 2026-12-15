@@ -45,7 +45,7 @@ const context = new Context(new Request('https://example.com/notifications'))
 beforeAll(async () => {
   database = await PGlite.create()
   // Match the real PostgreSQL table, including its full microsecond precision.
-  await database.exec(`CREATE TABLE public.notifications (
+  await database.exec(`SET TIME ZONE 'UTC'; CREATE TABLE public.notifications (
     created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(),
     last_send_at timestamptz NOT NULL DEFAULT now(), total_send bigint NOT NULL DEFAULT 1,
     owner_org uuid NOT NULL, event varchar(255) NOT NULL, uniq_id varchar(255) NOT NULL,
@@ -54,7 +54,10 @@ beforeAll(async () => {
 }, 30_000)
 
 afterAll(async () => database?.close())
-afterEach(() => vi.useRealTimers())
+afterEach(async () => {
+  vi.useRealTimers()
+  await database.exec('ROLLBACK')
+})
 beforeEach(async () => {
   vi.resetAllMocks()
   mocks.getPgClient.mockResolvedValue(connection)
@@ -67,7 +70,7 @@ beforeEach(async () => {
   })
   mocks.closeClient.mockResolvedValue(undefined)
   mocks.trackBentoEvent.mockResolvedValue(true)
-  await database.exec("SET TIME ZONE 'UTC'; TRUNCATE public.notifications")
+  await database.exec('BEGIN')
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-02-01T12:00:00.456Z'))
 })

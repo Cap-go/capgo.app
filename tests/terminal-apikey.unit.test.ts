@@ -19,7 +19,7 @@ vi.mock('drizzle-orm/postgres/client', () => ({
     async query(sql: string, params: unknown[] = [], options?: PgQueryOptions) {
       db.queries.push({ sql, params })
       if (sql.includes('find_apikey_by_value'))
-        return encodeMockQueryResult({ rowCount: 1, rows: [{ id: '7', user_id: USER, rbac_id: RBAC, expires_at: null }] }, options)
+        return encodeMockQueryResult({ rowCount: 1, rows: [{ id: '7', user_id: USER, rbac_id: RBAC, expires_at: null }] }, options, sql)
       if (sql.includes('is_allowed_capgkey'))
         return encodeMockQueryResult({ rowCount: 1, rows: [{ ok: true }] }, options)
       if (sql.includes('rbac_check_permission_direct'))
