@@ -59,7 +59,9 @@ app.post('/', middlewareKey(), async (c) => {
 
   // Both reads run as the API key; a failed read ends the lookup (nothing is written here).
   const lookup = await withRlsContext(c, apikeyPrincipal(c, capgkey), async (client) => {
-    const appRow = await appByAppId(body.app_id).run(client).then(rows => rows[0] ?? null)
+    const appRow = await Promise.resolve()
+      .then(() => appByAppId(body.app_id).run(client))
+      .then(rows => rows[0] ?? null)
       .catch((error: unknown) => ({ error }))
     if (!appRow || 'error' in appRow)
       return { errorApp: appRow && 'error' in appRow ? appRow.error : singleRowError(0) }

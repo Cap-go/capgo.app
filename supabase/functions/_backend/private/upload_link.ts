@@ -45,17 +45,22 @@ app.post('/', middlewareKey(), async (c) => {
 
   // Both reads run as the API key; a failed read ends the lookup (nothing is written here).
   const lookup = await withRlsContext(c, apikeyPrincipal(c, capgkey), async (client) => {
-    const appRow = await appByAppId(body.app_id).run(client).then(rows => rows[0] ?? null)
+    const appRow = await Promise.resolve()
+      .then(() => appByAppId(body.app_id).run(client))
+      .then(rows => rows[0] ?? null)
       .catch((error: unknown) => ({ error }))
     if (!appRow || 'error' in appRow)
       return { errorApp: appRow && 'error' in appRow ? appRow.error : singleRowError(0) }
-    const versionRow = await appVersionsRef.extend(
-      where`${appVersionsRef.$name} = ${body.name}`,
-      where`${appVersionsRef.$app_id} = ${body.app_id}`,
-      where`${appVersionsRef.$storage_provider} = ${'r2-direct'}`,
-      where`${appVersionsRef.$user_id} = ${apikey.user_id}`,
-      limit(2),
-    ).run(client).then(atMostOne).catch((error: unknown) => ({ error }))
+    const versionRow = await Promise.resolve()
+      .then(() => appVersionsRef.extend(
+        where`${appVersionsRef.$name} = ${body.name}`,
+        where`${appVersionsRef.$app_id} = ${body.app_id}`,
+        where`${appVersionsRef.$storage_provider} = ${'r2-direct'}`,
+        where`${appVersionsRef.$user_id} = ${apikey.user_id}`,
+        limit(2),
+      ).run(client))
+      .then(atMostOne)
+      .catch((error: unknown) => ({ error }))
     if (!versionRow || 'error' in versionRow)
       return { app: appRow, errorVersion: versionRow && 'error' in versionRow ? versionRow.error : singleRowError(0) }
     return { app: appRow, version: { id: Number(versionRow.id), name: versionRow.name } }

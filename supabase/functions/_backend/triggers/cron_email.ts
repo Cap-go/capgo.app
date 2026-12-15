@@ -646,7 +646,9 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   const currentPlanName = await getCurrentPlanNameOrg(c, orgId)
 
   // Get current plan limits
-  const currentPlanRows = await plansNamed(currentPlanName).run(pg).catch((error: unknown) => {
+  const currentPlanRows = await Promise.resolve()
+    .then(() => plansNamed(currentPlanName).run(pg))
+    .catch((error: unknown) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get current plan limits', error, metadata: { orgId, currentPlanName } })
     return []
   })

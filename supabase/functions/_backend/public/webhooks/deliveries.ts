@@ -55,7 +55,8 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
   const pg = await getPgClient(c)
   try {
     // Verify webhook belongs to org
-    const webhook = await webhookById(body.webhookId).run(pg)
+    const webhook = await Promise.resolve()
+      .then(() => webhookById(body.webhookId).run(pg))
       .then(rows => rows[0] ?? null)
       .catch(() => null)
 

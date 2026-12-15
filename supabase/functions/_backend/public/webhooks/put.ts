@@ -102,7 +102,8 @@ export async function put(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   const pg = await getPgClient(c)
   try {
     // Verify webhook belongs to org
-    const existingWebhook = await webhookById(body.webhookId).run(pg)
+    const existingWebhook = await Promise.resolve()
+      .then(() => webhookById(body.webhookId).run(pg))
       .then(rows => rows[0] ?? null)
       .catch(() => null)
 
