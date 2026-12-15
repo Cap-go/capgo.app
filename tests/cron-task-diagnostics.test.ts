@@ -26,6 +26,11 @@ describe('cron task duration diagnostics', () => {
           minute_interval int, hour_interval int, run_at_hour int,
           run_at_minute int, run_on_dow int, run_on_day int
         );
+        CREATE TEMP TABLE cron_scheduler_state (
+          id boolean PRIMARY KEY DEFAULT true CHECK (id),
+          last_minute_run timestamptz NOT NULL DEFAULT '-infinity'::timestamptz
+        );
+        INSERT INTO pg_temp.cron_scheduler_state (id, last_minute_run) VALUES (true, '-infinity'::timestamptz);
         CREATE TEMP TABLE cron_observed (name text);
         CREATE FUNCTION pg_temp.enqueue_cron_tick(queue_name text, payload jsonb)
         RETURNS void LANGUAGE sql SET search_path = '' AS $fn$
