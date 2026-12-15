@@ -586,9 +586,10 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const local = scope !== 'others'
       const seq = beginAttempt()
       const startedFrom = current
-      const freshToken = await accessToken()
-      // Never log out a session that replaced ours while its token was refreshed.
-      const token = canApply(seq) ? freshToken : (startedFrom?.access_token ?? null)
+      const { token: freshToken, superseded } = await accessTokenForCaller()
+      // Never log out a session that replaced ours while its token was refreshed, whether
+      // it was installed by a newer attempt or by an older sign-in that landed meanwhile.
+      const token = superseded || !canApply(seq) ? (startedFrom?.access_token ?? null) : freshToken
       let error: ConsoleAuthError | null = null
       if (token) {
         const result = await request('POST', `logout?scope=${scope}`, { token, body: {} })

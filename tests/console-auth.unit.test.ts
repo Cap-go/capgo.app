@@ -905,4 +905,38 @@ describe('console auth client', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('factors'))).toBe(false)
     auth.dispose()
   })
+
+  it('logs out with the original account token when an older sign-in lands during the refresh', async () => {
+    const a = userSession('user-a', 5)
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(a))
+    const b = userSession('user-b')
+    const signIn = deferred<Response>()
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation((url) => {
+      const path = String(url)
+      if (path.includes('grant_type=password'))
+        return signIn.promise
+      if (path.includes('grant_type=refresh_token'))
+        return refresh.promise
+      return Promise.resolve(json({}))
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    // User B's sign-in starts first, then user A signs out with an expiring token.
+    const signingIn = auth.signInWithPassword({ email: 'user-b@example.com', password: 'pw' })
+    await flush()
+    const signingOut = auth.signOut()
+    await flush()
+    // B lands while A's refresh is in flight, then the refresh lands.
+    signIn.resolve(json(b))
+    await signingIn
+    refresh.resolve(json(userSession('user-a')))
+    await signingOut
+
+    const logout = fetchMock.mock.calls.find(([url]) => String(url).includes('logout'))!
+    expect(new Headers(logout[1].headers).get('Authorization')).toBe(`Bearer ${a.access_token}`)
+    // Signing out is the newest intent: nothing stays signed in locally.
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    auth.dispose()
+  })
 })
