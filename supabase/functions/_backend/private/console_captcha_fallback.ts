@@ -16,6 +16,34 @@ import { isEmailDomainSsoEnforced } from './sso/domain-enforcement.ts'
 
 const BRES = { status: 'ok' as const }
 
+const CAPTCHA_FALLBACK_UNKNOWN_USER_ERROR_CODES = new Set([
+  'user_not_found',
+  'signup_disabled',
+])
+
+interface GoTrueBinding {
+  fetch: typeof fetch
+}
+
+export function isCaptchaFallbackUnknownUserUpstream(status: number, errorCode: string | undefined): boolean {
+  if (errorCode && CAPTCHA_FALLBACK_UNKNOWN_USER_ERROR_CODES.has(errorCode))
+    return true
+  return false
+}
+
+async function readUpstreamAuthErrorCode(response: Response): Promise<string | undefined> {
+  const header = response.headers.get('x-sb-error-code')
+  if (header)
+    return header
+  try {
+    const body = await response.clone().json() as { error_code?: string }
+    return typeof body.error_code === 'string' ? body.error_code : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
 const bodySchema = z.object({
   email: z.string().email().max(320),
   purpose: z.enum(['magic_link', 'recover', 'resend_signup']),
@@ -118,6 +146,31 @@ function resolveMagicLinkRedirectTo(
   }
 }
 
+function captchaFallbackRelayAuth(
+  c: Context<MiddlewareKeyVariables>,
+  secretKey: string,
+  goTrue: GoTrueBinding | undefined,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: secretKey,
+    'content-type': 'application/json',
+    'user-agent': 'capgo-console-captcha-fallback',
+  }
+  if (goTrue) {
+    const cfClientIp = c.req.header('cf-connecting-ip')
+    if (cfClientIp)
+      headers['x-forwarded-for'] = cfClientIp
+    return headers
+  }
+
+  const cfClientIp = c.req.header('cf-connecting-ip') ?? getClientIP(c)
+  if (cfClientIp !== 'unknown') {
+    headers['x-forwarded-for'] = cfClientIp
+    headers['sb-forwarded-for'] = cfClientIp
+  }
+  return headers
+}
+
 async function relayCaptchaFallbackAuth(
   c: Context<MiddlewareKeyVariables>,
   purpose: z.infer<typeof bodySchema>['purpose'],
@@ -128,24 +181,16 @@ async function relayCaptchaFallbackAuth(
   if (!secretKey.startsWith('sb_secret_'))
     throw new Error('captcha_fallback_requires_secret_key')
 
-  const cfClientIp = c.req.header('cf-connecting-ip') ?? getClientIP(c)
-  const headers: Record<string, string> = {
-    apikey: secretKey,
-    'content-type': 'application/json',
-    'user-agent': 'capgo-console-captcha-fallback',
-  }
-  if (cfClientIp !== 'unknown') {
-    headers['x-forwarded-for'] = cfClientIp
-    headers['sb-forwarded-for'] = cfClientIp
-  }
-
-  const base = `${trimTrailingSlashes(getEnv(c, 'SUPABASE_URL'))}/auth/v1`
+  const goTrue = (c.env as { GOTRUE?: GoTrueBinding } | undefined)?.GOTRUE
+  const relayFetch = goTrue ? goTrue.fetch.bind(goTrue) : fetch
+  const headers = captchaFallbackRelayAuth(c, secretKey, goTrue)
+  const base = goTrue ? 'https://gotrue' : `${trimTrailingSlashes(getEnv(c, 'SUPABASE_URL'))}/auth/v1`
   if (purpose === 'magic_link') {
     const upstream = new URL(`${base}/otp`)
     const safeRedirect = resolveMagicLinkRedirectTo(c, redirectTo)
     if (safeRedirect)
       upstream.searchParams.set('redirect_to', safeRedirect)
-    return await fetch(upstream, {
+    return await relayFetch(upstream, {
       method: 'POST',
       headers,
       body: JSON.stringify({ email, create_user: false, data: {} }),
@@ -156,13 +201,13 @@ async function relayCaptchaFallbackAuth(
     const safeRedirect = resolveRecoverRedirectTo(c, redirectTo, c.req.header('origin'))
     if (safeRedirect)
       upstream.searchParams.set('redirect_to', safeRedirect)
-    return await fetch(upstream, {
+    return await relayFetch(upstream, {
       method: 'POST',
       headers,
       body: JSON.stringify({ email }),
     })
   }
-  return await fetch(`${base}/resend`, {
+  return await relayFetch(`${base}/resend`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ email, type: 'signup' }),
@@ -222,21 +267,28 @@ app.post('/', async (c) => {
     return quickError(502, 'captcha_fallback_failed', 'Unable to send email')
   }
 
-  if (!response.ok) {
-    if (response.status === 429)
-      return simpleRateLimit({ reason: 'captcha_fallback_upstream_rate_limit', ...buildRateLimitInfo(Date.now() + 3_600_000) })
-    if (response.status === 401 || response.status === 403)
-      return quickError(503, 'captcha_fallback_failed', 'Unable to send email')
-    if (response.status >= 500)
-      return quickError(502, 'captcha_fallback_failed', 'Unable to send email')
-    cloudlog({
-      requestId: c.get('requestId'),
-      message: 'captcha fallback auth relay failed',
-      purpose: parsed.data.purpose,
-      status: response.status,
-    })
-  }
+  const upstreamErrorCode = response.ok ? undefined : await readUpstreamAuthErrorCode(response)
+  const relayTarget = (c.env as { GOTRUE?: GoTrueBinding } | undefined)?.GOTRUE ? 'gotrue' : 'hosted'
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'captcha fallback relay outcome',
+    purpose: parsed.data.purpose,
+    relayTarget,
+    upstreamStatus: response.status,
+    upstreamErrorCode: upstreamErrorCode ?? null,
+  })
 
-  // Same shape for unknown emails so this is not an existence oracle.
-  return c.json(BRES)
+  if (response.ok)
+    return c.json(BRES)
+
+  if (response.status === 429)
+    return simpleRateLimit({ reason: 'captcha_fallback_upstream_rate_limit', ...buildRateLimitInfo(Date.now() + 3_600_000) })
+  if (response.status === 401 || response.status === 403)
+    return quickError(503, 'captcha_fallback_failed', 'Unable to send email')
+  if (response.status >= 500)
+    return quickError(502, 'captcha_fallback_failed', 'Unable to send email')
+  if (isCaptchaFallbackUnknownUserUpstream(response.status, upstreamErrorCode))
+    return c.json(BRES)
+
+  return quickError(502, 'captcha_fallback_failed', 'Unable to send email')
 })
