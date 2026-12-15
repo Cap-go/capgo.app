@@ -2,11 +2,9 @@
  * Reylo's clause builders for `query.extend(...)`, typed as `reylo` types them but loaded from
  * the small generated runtime (`reylo_module.generated.js`), never from the root `reylo` entry,
  * which carries the whole SQL analyzer. Cloudflare Workers, Supabase Edge Functions, Bun and Node
- * all import clauses from here:
+ * all load clauses (`where`, `orderBy`, `limit`, `offset`, `count`, `sql`) from this module:
  *
  * ```ts
- * import { count, limit, orderBy, where } from '../utils/reylo_clauses.ts'
- *
  * const page = await listApps.extend(where`${listApps.$owner_org} = ${orgId}`, orderBy`${listApps.$name}`, limit(50)).run(pg, {})
  * const total = await listApps.extend(where`${listApps.$owner_org} = ${orgId}`, count()).run(pg, {})
  * ```

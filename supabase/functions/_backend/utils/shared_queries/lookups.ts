@@ -4,12 +4,10 @@
  * Every base is `SELECT <cols> FROM public.<table>` with no filter, sort, page or lock, so a call
  * site narrows it with `.extend(where, orderBy, limit, offset, count)`. Postgres flattens Reylo's
  * `select * from (<base>) reylo_query where ...` wrapper, so the filter reaches the table's index.
- * Call sites with their own filters import the bases directly:
+ * Call sites with their own filters load the bases directly from `utils/shared_queries/*.generated.ts`
+ * and clauses from `utils/reylo_clauses.ts`:
  *
  * ```ts
- * import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
- * import { limit, orderBy, where } from '../utils/reylo_clauses.ts'
- *
  * const latest = await appVersionsRef.extend(
  *   where`${appVersionsRef.$app_id} = ${appId}`,
  *   where`${appVersionsRef.$deleted} = ${false}`,
