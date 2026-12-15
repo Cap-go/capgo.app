@@ -366,7 +366,13 @@ describe('shared query bases', () => {
 
   it('rejects reading app_versions.manifest anywhere under shared_queries (G4)', () => {
     expect(() => checkSharedBaseGuardrails([{ file: dir + 'tenancy/app_versions_ref.sql', sql: 'SELECT id, manifest FROM public.app_versions' }]))
-      .toThrow('tenancy/app_versions_ref.sql: shared queries must never read app_versions.manifest (G4)')
+      .toThrow('tenancy/app_versions_ref.sql: shared queries must never read app_versions.manifest or native_packages (G4)')
+    expect(() => checkSharedBaseGuardrails([{ file: dir + 'tenancy/app_versions_ref.sql', sql: 'SELECT id, native_packages FROM public.app_versions' }]))
+      .toThrow('(G4)')
+    for (const text of ['SELECT v.id, v.* FROM public.app_versions v', 'SELECT "v".* FROM public.app_versions v', 'SELECT DISTINCT * FROM public.app_versions'])
+      expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_list.sql', sql: text }]), text).toThrow('(G4)')
+    expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_count.sql', sql: 'SELECT app_id, COUNT(*) AS total FROM public.app_versions GROUP BY app_id' }]))
+      .not.toThrow()
     expect(() => checkSharedBaseGuardrails([{ file: dir + 'tenancy/app_versions_full.sql', sql: 'SELECT * FROM public.app_versions' }]))
       .toThrow('(G4)')
     expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/bundle_manifest.sql', sql: 'SELECT v.manifest FROM public.app_versions v WHERE v.id = :id' }]))
@@ -378,12 +384,32 @@ describe('shared query bases', () => {
       ['tenancy/apps_ref.sql', 'SELECT id FROM public.apps WHERE app_id = :appId', 'WHERE'],
       ['billing/orgs_full.sql', 'SELECT * FROM public.orgs ORDER BY created_at', 'ORDER BY'],
       ['billing/orgs_billing.sql', 'SELECT id FROM public.orgs LIMIT 10', 'LIMIT/OFFSET'],
+      ['tenancy/apps_ref.sql', 'SELECT id FROM public.apps FETCH FIRST 1 ROW ONLY', 'LIMIT/OFFSET'],
+      ['tenancy/apps_full.sql', 'SELECT id FROM public.apps FETCH NEXT 1 ROW ONLY', 'LIMIT/OFFSET'],
       ['tenancy/apps_onboarding.sql', 'SELECT id FROM public.apps FOR UPDATE', 'row lock'],
       ['identity/users_ref.sql', 'SELECT id FROM public.users FOR NO KEY UPDATE', 'row lock'],
       ['ops/webhooks_ref.sql', 'SELECT id, public.is_allowed(org_id) AS ok FROM public.webhooks', 'public.*() function call'],
+      ['tenancy/apps_onboarding.sql', 'SELECT "public".f() FROM public.apps', 'public.*() function call'],
+      ['tenancy/apps_billing.sql', 'SELECT "public"."f"(id) FROM public.apps', 'public.*() function call'],
     ]
     for (const [file, text, what] of cases)
       expect(() => checkSharedBaseGuardrails([{ file: dir + file, sql: text }]), file).toThrow(what)
+  })
+
+  it('keeps large app_versions JSON columns out of appVersionsRef and its bulk device lookups (G4)', () => {
+    const base = readFileSync(dir + 'tenancy/app_versions_ref.sql', 'utf8')
+    expect(base).not.toMatch(/\bnative_packages\b/)
+    expect(base).not.toMatch(/\bmanifest\b/)
+    const generated = readFileSync('supabase/functions/_backend/utils/shared_queries/tenancy.generated.ts', 'utf8')
+    const refStart = generated.indexOf('export const appVersionsRef')
+    expect(refStart).toBeGreaterThan(-1)
+    const refEnd = generated.indexOf('\nexport const ', refStart + 1)
+    const ref = generated.slice(refStart, refEnd === -1 ? undefined : refEnd)
+    expect(ref).not.toMatch(/\bnative_packages\b/)
+    expect(ref).not.toMatch(/\bmanifest\b/)
+    const deviceGet = readFileSync('supabase/functions/_backend/public/device/get.ts', 'utf8')
+    expect(deviceGet).toMatch(/appVersionsRef\.extend\(/)
+    expect(deviceGet).not.toMatch(/\bnative_packages\b/)
   })
 
   it('keeps every committed shared .sql file within the guardrails', () => {

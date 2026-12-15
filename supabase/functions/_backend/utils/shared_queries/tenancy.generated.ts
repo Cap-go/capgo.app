@@ -3,17 +3,16 @@ import * as reylo from "reylo/module";
 import type { Json, Query, QueryColumns } from "reylo";
 
 export const appVersionsRef = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, app_id, name, owner_org, user_id, created_at, updated_at, deleted, deleted_at, external_url, checksum,\n  session_key, storage_provider, min_update_version, native_packages, r2_path, link, manifest_count, key_id, cli_version,\n  created_by_apikey_rbac_id\nFROM public.app_versions\n",
+  sql: "SELECT id, app_id, name, owner_org, user_id, created_at, updated_at, deleted, deleted_at, external_url, checksum,\n  session_key, storage_provider, min_update_version, r2_path, link, manifest_count, key_id, cli_version,\n  created_by_apikey_rbac_id\nFROM public.app_versions\n",
   params: [],
   cardinality: "many",
-  text: "SELECT id, app_id, name, owner_org, user_id, created_at, updated_at, deleted, deleted_at, external_url, checksum,\n  session_key, storage_provider, min_update_version, native_packages, r2_path, link, manifest_count, key_id, cli_version,\n  created_by_apikey_rbac_id\nFROM public.app_versions",
+  text: "SELECT id, app_id, name, owner_org, user_id, created_at, updated_at, deleted, deleted_at, external_url, checksum,\n  session_key, storage_provider, min_update_version, r2_path, link, manifest_count, key_id, cli_version,\n  created_by_apikey_rbac_id\nFROM public.app_versions",
   order: [],
   marks: [],
   inputs: {},
-  columns: [["id","int8"],["app_id","text"],["name","text"],["owner_org","text"],["user_id","text"],["created_at","timestamptz"],["updated_at","timestamptz"],["deleted","bool"],["deleted_at","timestamptz"],["external_url","text"],["checksum","text"],["session_key","text"],["storage_provider","text"],["min_update_version","text"],["native_packages","json[]"],["r2_path","text"],["link","text"],["manifest_count","int"],["key_id","text"],["cli_version","text"],["created_by_apikey_rbac_id","text"]],
-  readers: { bool: reylo.readBool, int: reylo.readNumber, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "app_id": v[1], "name": v[2], "owner_org": v[3], "user_id": v[4], "created_at": v[5], "updated_at": v[6], "deleted": v[7], "deleted_at": v[8], "external_url": v[9], "checksum": v[10], "session_key": v[11], "storage_provider": v[12], "min_update_version": v[13], "native_packages": v[14], "r2_path": v[15], "link": v[16], "manifest_count": v[17], "key_id": v[18], "cli_version": v[19], "created_by_apikey_rbac_id": v[20] }),
-  dimensions: reylo.arrayDimensions,
+  columns: [["id","int8"],["app_id","text"],["name","text"],["owner_org","text"],["user_id","text"],["created_at","timestamptz"],["updated_at","timestamptz"],["deleted","bool"],["deleted_at","timestamptz"],["external_url","text"],["checksum","text"],["session_key","text"],["storage_provider","text"],["min_update_version","text"],["r2_path","text"],["link","text"],["manifest_count","int"],["key_id","text"],["cli_version","text"],["created_by_apikey_rbac_id","text"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber, int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "app_id": v[1], "name": v[2], "owner_org": v[3], "user_id": v[4], "created_at": v[5], "updated_at": v[6], "deleted": v[7], "deleted_at": v[8], "external_url": v[9], "checksum": v[10], "session_key": v[11], "storage_provider": v[12], "min_update_version": v[13], "r2_path": v[14], "link": v[15], "manifest_count": v[16], "key_id": v[17], "cli_version": v[18], "created_by_apikey_rbac_id": v[19] }),
   key: ["id"],
   outer: {},
   source: "supabase/functions/_backend/utils/shared_queries/tenancy/app_versions_ref.sql",
@@ -39,7 +38,6 @@ export declare namespace appVersionsRef {
     session_key: string | null;
     storage_provider: string;
     min_update_version: string | null;
-    native_packages: Json[] | null;
     r2_path: string | null;
     link: string | null;
     manifest_count: number;
@@ -51,7 +49,7 @@ export declare namespace appVersionsRef {
     created_by_apikey_rbac_id: string | null;
   };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "deleted"; decode(value: string): boolean }, { readonly name: "deleted_at"; decode(value: string): string }, { readonly name: "external_url"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "session_key"; decode(value: string): string }, { readonly name: "storage_provider"; decode(value: string): string }, { readonly name: "min_update_version"; decode(value: string): string }, { readonly name: "native_packages"; decode(value: string): Json[] }, { readonly name: "r2_path"; decode(value: string): string }, { readonly name: "link"; decode(value: string): string }, { readonly name: "manifest_count"; decode(value: string): number }, { readonly name: "key_id"; decode(value: string): string }, { readonly name: "cli_version"; decode(value: string): string }, { readonly name: "created_by_apikey_rbac_id"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "deleted"; decode(value: string): boolean }, { readonly name: "deleted_at"; decode(value: string): string }, { readonly name: "external_url"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "session_key"; decode(value: string): string }, { readonly name: "storage_provider"; decode(value: string): string }, { readonly name: "min_update_version"; decode(value: string): string }, { readonly name: "r2_path"; decode(value: string): string }, { readonly name: "link"; decode(value: string): string }, { readonly name: "manifest_count"; decode(value: string): number }, { readonly name: "key_id"; decode(value: string): string }, { readonly name: "cli_version"; decode(value: string): string }, { readonly name: "created_by_apikey_rbac_id"; decode(value: string): string }] } }
 }
 
 export const appsFull = /*#__PURE__*/ reylo.definePostgresQuery({

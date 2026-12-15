@@ -22,7 +22,7 @@ import { queryJsonOne } from '../utils/pg_rls.ts'
 import { retryWithBackoff } from '../utils/retry.ts'
 import { where } from '../utils/reylo_clauses.ts'
 import { atMostOne } from '../utils/reylo_rows.ts'
-import { appVersionsRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
+import { channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import {
   COMPATIBILITY_PLATFORMS,
   decideAutoResolves,
@@ -30,6 +30,7 @@ import {
 } from './compatibility_events.ts'
 import {
   autoResolveCompatibilityEvent,
+  getCompatibilityBundleById,
   listUnresolvedCompatibilityEventsForApp,
   listUnresolvedCompatibilityEventsForChannel,
   upsertCompatibilityEvent as upsertCompatibilityEventQuery,
@@ -142,7 +143,7 @@ async function loadCompatibilityBundle(
 
   let data: { id: number, name: string, native_packages: unknown } | null
   try {
-    const row = atMostOne(await appVersionsRef.extend(where`${appVersionsRef.$id} = ${versionId}`).run(pg))
+    const row = await getCompatibilityBundleById.run(pg, { versionId })
     data = row ? { id: Number(row.id), name: row.name, native_packages: row.native_packages } : null
   }
   catch (error) {

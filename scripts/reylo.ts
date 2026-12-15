@@ -327,9 +327,15 @@ export const SHARED_QUERIES_DIR = 'supabase/functions/_backend/utils/shared_quer
 /** Shared bases call sites narrow with `.extend()`: they must leave filtering, sorting, paging and locking to it. */
 const EXTENDABLE_BASE = /_(?:ref|full|billing|onboarding)\.sql$/
 
+/** A `*` projection anywhere in a SELECT list (`*`, `v.*`, `"v".*`), but not an aggregate argument like `COUNT(*)`. */
+function hasWildcardProjection(text: string): boolean {
+  return /(?:\bselect\s+(?:distinct\s+)?|,\s*)(?:(?:"[^"]+"|\w+)\s*\.\s*)?\*/i.test(text)
+}
+
 /**
  * Static guardrails of the shared query modules (`utils/shared_queries/`):
- * - G4: no statement reads `app_versions.manifest` (the large manifest array), nor `SELECT *` of `app_versions`.
+ * - G4: no statement reads `app_versions.manifest` or `app_versions.native_packages` (large JSON arrays), nor a
+ *   wildcard (`*`, `v.*`, `"v".*`) projection of `app_versions`: bulk lookups would fetch and decode them on every row.
  * - G1/G3: an extendable base (`*_ref.sql`, `*_full.sql`, `*_billing.sql`, `*_onboarding.sql`) is a bare
  *   `SELECT <cols> FROM public.<table>`: no `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, row lock, or `public.*(...)` call
  *   (which may be volatile and would stop Postgres from flattening `.extend()`'s wrapper onto the table's indexes).
@@ -341,16 +347,16 @@ export function checkSharedBaseGuardrails(files: readonly { file: string, sql: s
     if (!file.startsWith(SHARED_QUERIES_DIR) || !file.endsWith('.sql'))
       continue
     const text = sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/'(?:''|[^'])*'/g, "''")
-    if (/\bapp_versions\b/i.test(text) && (/\bmanifest\b/i.test(text) || /\bselect\s+(?:\w+\.)?\*/i.test(text)))
-      violations.push(file + ': shared queries must never read app_versions.manifest (G4)')
+    if (/\bapp_versions\b/i.test(text) && (/\b(?:manifest|native_packages)\b/i.test(text) || hasWildcardProjection(text)))
+      violations.push(file + ': shared queries must never read app_versions.manifest or native_packages (G4)')
     if (!EXTENDABLE_BASE.test(file))
       continue
     const rules: [RegExp, string][] = [
       [/\bwhere\b/i, 'WHERE'],
       [/\border\s+by\b/i, 'ORDER BY'],
-      [/\b(?:limit|offset|fetch\s+first)\b/i, 'LIMIT/OFFSET'],
+      [/\b(?:limit|offset|fetch\s+(?:first|next))\b/i, 'LIMIT/OFFSET'],
       [/\bfor\s+(?:no\s+key\s+)?(?:update|share|key\s+share)\b/i, 'a row lock (FOR UPDATE/SHARE)'],
-      [/\bpublic\s*\.\s*"?\w+"?\s*\(/i, 'a public.*() function call'],
+      [/(?:"public"|\bpublic)\s*\.\s*"?\w+"?\s*\(/i, 'a public.*() function call'],
     ]
     for (const [pattern, what] of rules) {
       if (pattern.test(text))

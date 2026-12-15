@@ -1208,6 +1208,32 @@ export declare namespace getAppVersionMetaSizeById {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "size"; decode(value: string): bigint }] } }
 }
 
+export const getCompatibilityBundleById = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = :versionId\n",
+  params: ["versionId"],
+  cardinality: "maybeOne",
+  text: "SELECT id, name, native_packages\nFROM public.app_versions\nWHERE id = $1",
+  order: ["versionId"],
+  marks: [[69,71]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["name","text"],["native_packages","json[]"]],
+  readers: { int8: reylo.readInt8, json: reylo.readJson },
+  row: (v) => ({ "id": v[0], "name": v[1], "native_packages": v[2] }),
+  dimensions: reylo.arrayDimensions,
+  outer: {},
+  source: "supabase/functions/_backend/triggers/queries/on_channel_update/get_compatibility_bundle_by_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getCompatibilityBundleById.Params, getCompatibilityBundleById.Row, "maybeOne", "postgres", getCompatibilityBundleById.QueryError> & QueryColumns<getCompatibilityBundleById.Row> & {
+  readonly source: string;
+  readonly "~standard": getCompatibilityBundleById.StandardQuery;
+};
+export declare namespace getCompatibilityBundleById {
+  type Params = { versionId: number | bigint | string };
+  type Row = { id: bigint; name: string; native_packages: Json[] | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "native_packages"; decode(value: string): Json[] }] } }
+}
+
 export const getCycleInfoOrg = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.get_cycle_info_org(orgid => :orgId)\n",
   params: ["orgId"],
