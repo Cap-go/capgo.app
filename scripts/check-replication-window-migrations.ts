@@ -202,10 +202,12 @@ class StatementChecker {
   // ADD VALUE and RENAME VALUE can parse to the same node (the parser drops empty
   // labels), so read the RENAME VALUE keywords from the statement's tokens.
   private async checkEnumRename(node: Node, source: string) {
+    const ignored = new Set(['SCONST', 'IDENT', 'SQL_COMMENT', 'C_COMMENT'])
     const words = (await scan(source)).tokens
-      .filter(token => token.tokenName !== 'SCONST' && token.tokenName !== 'IDENT')
+      .filter(token => !ignored.has(token.tokenName))
       .map(token => token.text.toUpperCase())
-    if (!words.some((word, i) => word === 'RENAME' && words[i + 1] === 'VALUE'))
+    const isRename = node.oldVal !== undefined || words.some((word, i) => word === 'RENAME' && words[i + 1] === 'VALUE')
+    if (!isRename)
       return
     const { schema, name } = nameListParts(node.typeName ?? [])
     if (this.replicated(schema))
