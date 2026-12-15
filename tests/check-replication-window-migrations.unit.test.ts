@@ -32,6 +32,8 @@ describe('replication window migration rules', () => {
     ['CREATE MATERIALIZED VIEW public.mv AS SELECT 1'],
     ['DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = \'r\') THEN CREATE ROLE r; END IF; END $$'],
     ['ALTER VIEW public.v RENAME COLUMN a TO b; ALTER VIEW public.v RENAME TO v2'],
+    ['DROP TYPE public.unused_enum; DROP SCHEMA IF EXISTS scratch CASCADE; ALTER SCHEMA scratch RENAME TO scratch2'],
+    ['DO $$ DECLARE n int := 1; BEGIN IF n > 0 THEN n := n + 1; END IF; END $$'],
   ])('allows additive or unreplicated SQL: %s', async (sql) => {
     expect(await messages(sql)).toEqual([])
   })
@@ -56,6 +58,12 @@ describe('replication window migration rules', () => {
     ['DO $$ BEGIN ALTER TYPE public.platform RENAME /* why */ VALUE \'\' TO \'unset\'; END $$', 'ALTER TYPE public.platform RENAME VALUE \'\''],
     ['EXPLAIN ANALYZE CREATE TABLE public.snapshot AS SELECT 1 AS id', 'CREATE TABLE AS public.snapshot'],
     ['SELECT pgmq.create(\'on_app_create\')', 'pgmq.create() inserts into pgmq.meta'],
+    ['DO $$ BEGIN IF pgmq.create_non_partitioned(\'new_queue\') IS NULL THEN NULL; END IF; END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
+    ['SELECT 1 AS id INTO public.snapshot UNION ALL SELECT 2', 'SELECT INTO public.snapshot'],
+    ['DROP SCHEMA auth_cf CASCADE', 'DROP SCHEMA auth_cf'],
+    ['DROP TYPE public.platform CASCADE', 'DROP TYPE public.platform CASCADE'],
+    ['ALTER SCHEMA private RENAME TO archived', 'ALTER SCHEMA private RENAME TO archived'],
+    ['ALTER TABLE public.http_dispatch_outbox SET LOGGED', 'ALTER TABLE public.http_dispatch_outbox SET LOGGED'],
     ['DO $$ BEGIN PERFORM pgmq.create_non_partitioned(\'on_app_create\'); END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
     ['INSERT INTO public.plans (name) VALUES (\'pro\')', 'INSERT into public.plans'],
     ['INSERT INTO plans (name) VALUES (\'pro\') ON CONFLICT DO NOTHING', 'INSERT into public.plans'],
@@ -116,6 +124,8 @@ $do$;`)
   it('reports the line of the offending statement', async () => {
     const findings = await checkMigrationSql('-- header\nALTER TABLE public.apps ADD COLUMN a int;\n\n-- drop it\nALTER TABLE public.apps DROP COLUMN b;\n', SCHEMAS)
     expect(findings).toEqual([expect.objectContaining({ line: 5 })])
+    const afterBlockComment = await checkMigrationSql('ALTER TABLE public.apps ADD COLUMN a int;\n/* header\n   more */\nDROP TABLE public.apps;\n', SCHEMAS)
+    expect(afterBlockComment).toEqual([expect.objectContaining({ line: 4 })])
   })
 })
 

@@ -7,12 +7,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 const SUPABASE_URL = 'postgresql://supabase.example/postgres'
 const PLANETSCALE_URL = 'postgresql://planetscale.example/postgres'
 
-// Fake CLIs append one line per call to $CALLS_FILE and fail for the URL in $FAIL_URL.
+// Fake CLIs append one line per call to $CALLS_FILE and fail for the URL in $FAIL_URL
+// ($FAIL_APPLY_URL: the dry run passes and only the real push fails).
 const FAKE_SUPABASE = `#!/usr/bin/env bash
 remote=''
 for arg in "$@"; do [[ "$arg" == --remote=* ]] && remote="\${arg#--remote=}"; done
 echo "supabase $remote $*" | sed "s| --remote=[^ ]*||" >> "$CALLS_FILE"
 [[ -n "\${FAIL_URL:-}" && "$remote" == "$FAIL_URL" ]] && exit 1
+[[ -n "\${FAIL_APPLY_URL:-}" && "$remote" == "$FAIL_APPLY_URL" && "$*" != *--dry-run* ]] && exit 1
 exit 0
 `
 // The fake psql answers the table listing with $TABLES_BEFORE, then $TABLES_AFTER, and the
@@ -173,6 +175,17 @@ describe('push-release-migrations.sh', () => {
     expect(result.status).toBe(0)
     expect(result.calls[1]).toBe(`supabase ${url} db push --dry-run`)
     expect(result.calls.at(-1)).toBe(`psql ${url} ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION`)
+  })
+
+  it.each([
+    ['PlanetScale', PLANETSCALE_URL, 'PlanetScale migration push failed; Supabase was not touched'],
+    ['Supabase', SUPABASE_URL, 'Supabase migration push failed after PlanetScale succeeded'],
+  ])('fails when only the real %s push fails after a clean dry run', (_name, url, message) => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_APPLY_URL: url })
+    expect(result.status).toBe(1)
+    expect(result.calls).toContain(`supabase ${url} db push --yes`)
+    expect(result.calls).not.toContain(REFRESH)
+    expect(result.stderr).toContain(message)
   })
 
   it('stops before Supabase when the PlanetScale push fails', () => {

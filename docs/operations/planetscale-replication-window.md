@@ -117,12 +117,12 @@ replicated schemas (`replicatedSchemas` in `supabase/replication-window.json`):
 
 | Rejected | Why |
 | --- | --- |
-| `DROP TABLE`, `ALTER TABLE ... DROP COLUMN` | PlanetScale loses the table or column first while Supabase still sends it. |
-| `RENAME` of a table or column, `ALTER TABLE ... SET SCHEMA` | Same: PlanetScale no longer has the name Supabase sends. |
+| `DROP TABLE`, `ALTER TABLE ... DROP COLUMN`, `DROP SCHEMA`, `DROP TYPE ... CASCADE` | PlanetScale loses the table or column first while Supabase still sends it. |
+| `RENAME` of a table, column or schema, `ALTER TABLE ... SET SCHEMA` | Same: PlanetScale no longer has the name Supabase sends. |
 | `ALTER COLUMN ... TYPE` | PlanetScale expects the new type while Supabase sends the old one. |
 | `ALTER TYPE ... RENAME VALUE` | PlanetScale rejects the old enum value Supabase still sends. |
 | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `COPY ... FROM` | The migration runs on both databases, then replication copies Supabase's rows again: duplicate keys stop the subscription. |
-| `CREATE TABLE ... AS`, `SELECT ... INTO` | Filled on both databases, then `REFRESH PUBLICATION` copies the rows again. |
+| `CREATE TABLE ... AS`, `SELECT ... INTO`, `ALTER TABLE ... SET LOGGED` | Filled on both databases, then `REFRESH PUBLICATION` copies the rows again. |
 | `pgmq.create*()` | It inserts the queue's row into `pgmq.meta`, a replicated table: duplicate keys. |
 | `EXECUTE` inside a `DO` block | Dynamic SQL can't be checked. |
 
