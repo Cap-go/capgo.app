@@ -8,7 +8,7 @@ import { isTransientDatabaseError, readPgErrorCode } from '../../utils/pg_errors
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { updateOrCreateChannelDevice } from '../../utils/supabase.ts'
-import { isValidAppIdFormat } from '../../utils/utils.ts'
+import { isValidAppId } from '../../utils/utils.ts'
 import { listChannelForDeviceOverride } from '../app_queries.generated.ts'
 
 export async function post(c: Context<MiddlewareKeyVariables, any, object>, body: DeviceLink, apikey: Database['public']['Tables']['apikeys']['Row']) {
@@ -21,7 +21,7 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
   }
   const normalizedDeviceId = body.device_id.trim().toLowerCase()
 
-  if (typeof body.app_id !== 'string' || !isValidAppIdFormat(body.app_id)) {
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 

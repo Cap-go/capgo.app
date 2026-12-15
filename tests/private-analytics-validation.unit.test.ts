@@ -126,20 +126,20 @@ describe('private analytics route validation', () => {
     expect(readStatsMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_id: appId }))
   })
 
-  it('rejects a 97-byte app id on /private/stats', async () => {
+  it('accepts a 97-byte app id on /private/stats (format only, no AE index gate)', async () => {
     const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES + 1)
     const response = await statsApp.request(postJson('http://local/', { appId }))
 
-    await expectInvalidBody(response)
-    expect(readStatsMock).not.toHaveBeenCalled()
+    expect(response.status).toBe(200)
+    expect(readStatsMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_id: appId }))
   })
 
-  it('rejects a 97-byte app id on /private/devices', async () => {
+  it('accepts a 97-byte app id on /private/devices (format only, no AE index gate)', async () => {
     const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES + 1)
     const response = await devicesApp.request(postJson('http://local/', { appId }))
 
-    await expectInvalidBody(response)
-    expect(readDevicesMock).not.toHaveBeenCalled()
+    expect(response.status).toBe(200)
+    expect(readDevicesMock).toHaveBeenCalled()
   })
 
   it.each([

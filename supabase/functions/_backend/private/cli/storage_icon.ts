@@ -6,7 +6,7 @@ import { uploadImage } from '../../utils/image_storage.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { assertAllowedImagePath } from '../../utils/storage.ts'
-import { isValidAppIdFormat } from '../../utils/utils.ts'
+import { isValidAppId } from '../../utils/utils.ts'
 import { z } from 'zod'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { findAppOwnerOrgByAppId } from '../queries.generated.ts'
@@ -34,7 +34,7 @@ export async function uploadCliAppIcon(
   }
 
   const body = bodyParsed.data
-  if (!isValidAppIdFormat(body.app_id)) {
+  if (!isValidAppId(body.app_id)) {
     throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 

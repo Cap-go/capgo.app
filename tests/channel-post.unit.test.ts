@@ -74,7 +74,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
     ...actual,
     isInternalVersionName: (version: string) => version === 'builtin' || version === 'unknown',
     isValidAppId,
-    isValidAppIdFormat: isValidAppId,
+    isValidAppId: isValidAppId,
   }
 })
 

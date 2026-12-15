@@ -11,7 +11,7 @@ import { cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
-import { backgroundTask, canRunInBackground, invalidAppIdMessage } from '../../utils/utils.ts'
+import { backgroundTask, canRunInBackground, isValidAppId } from '../../utils/utils.ts'
 import { createAppWithCreatorBinding, getUserEmailById } from '../app_queries.generated.ts'
 import { autoSaveStoreListings } from './store_listing_lookup.ts'
 
@@ -49,9 +49,8 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
   if (!appId) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  const appIdIssue = invalidAppIdMessage(appId)
-  if (appIdIssue) {
-    throw simpleError('invalid_app_id', appIdIssue, { app_id: appId })
+  if (!isValidAppId(appId)) {
+    throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   }
   if (!appName) {
     throw simpleError('missing_name', 'Missing name', { body })

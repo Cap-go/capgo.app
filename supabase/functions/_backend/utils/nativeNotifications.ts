@@ -4,7 +4,7 @@ import { isAnalyticsEngineIndexValid, writeAnalyticsDataPoint } from '../plugin_
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
 import { quickError, simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
-import { getEnv, INVALID_STRING_APP_ID_TOO_LONG } from './utils.ts'
+import { getEnv } from './utils.ts'
 
 const NOTIFICATION_BUCKET_COUNT = 256
 const NOTIFICATION_REGISTRY_RETENTION_DAYS = 92
@@ -459,8 +459,6 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
   }
 
   const identity = await deriveNativeNotificationIdentity(c, input.appId, input.externalId, input.nativeInstallId)
-  if (!isAnalyticsEngineIndexValid(identity.index))
-    throw simpleError('invalid_app_id', INVALID_STRING_APP_ID_TOO_LONG)
   const encryptedToken = await encryptNotificationToken(c, input.pushToken)
   const tokenHash = await sha256Hex(input.pushToken)
 
@@ -488,7 +486,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
     ],
     indexes: [identity.index],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY' })
-  if (!wroteRegistry)
+  if (!wroteRegistry && isAnalyticsEngineIndexValid(identity.index))
     throw quickError(503, 'notification_registry_write_failed', 'Notification registry is unavailable')
 
   return identity

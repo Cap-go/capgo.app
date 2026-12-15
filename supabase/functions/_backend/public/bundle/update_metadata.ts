@@ -2,7 +2,7 @@ import { BRES, getBodyOrQuery, honoFactory, simpleError } from '../../utils/hono
 import { middlewareKey } from '../../utils/hono_middleware.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { isValidAppIdFormat } from '../../utils/utils.ts'
+import { isValidAppId } from '../../utils/utils.ts'
 import { findBundleIdsByAppAndId } from '../app_queries.generated.ts'
 
 export const app = honoFactory.createApp()
@@ -22,7 +22,7 @@ app.post('/', middlewareKey(), async (c) => {
     throw simpleError('missing_required_fields', 'Missing required fields', { app_id: body.app_id, version_id: body.version_id })
   }
 
-  if (!isValidAppIdFormat(body.app_id)) {
+  if (!isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 

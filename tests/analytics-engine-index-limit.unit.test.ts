@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   analyticsEngineIndexByteLength,
   isAnalyticsEngineIndexValid,
+  isAnalyticsIndexWithinLimit,
   isValidAppIdByteLength,
   MAX_ANALYTICS_ENGINE_INDEX_BYTES,
   MAX_APP_ID_BYTES,
@@ -13,7 +14,7 @@ import { getNotificationIndex } from '../supabase/functions/_backend/utils/nativ
 import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
 import { statsRequestSchema, updateRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
 import { trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { INVALID_STRING_APP_ID, INVALID_STRING_APP_ID_INDEX_TOO_LONG, invalidAppIdMessage, isValidAppId, isValidAppIdFormat } from '../supabase/functions/_backend/utils/utils.ts'
+import { isValidAppId } from '../supabase/functions/_backend/utils/utils.ts'
 
 /** Reverse-domain shaped app id longer than the Analytics Engine index byte limit. */
 export function oversizeReverseDomainAppId(): string {
@@ -25,17 +26,17 @@ export function oversizeReverseDomainAppId(): string {
 }
 
 describe('analytics engine index limits', () => {
-  it('invalidAppIdMessage reports format vs index limit failures', () => {
-    expect(invalidAppIdMessage('not-a-reverse-domain')).toBe(INVALID_STRING_APP_ID)
+  it('isAnalyticsIndexWithinLimit rejects oversize indexes without affecting isValidAppId', () => {
     const overIndex = `com.${'a'.repeat(89)}.app`
     expect(new TextEncoder().encode(overIndex).length).toBe(97)
-    expect(invalidAppIdMessage(overIndex)).toBe(INVALID_STRING_APP_ID_INDEX_TOO_LONG)
+    expect(isAnalyticsIndexWithinLimit(overIndex)).toBe(false)
+    expect(isValidAppId(overIndex)).toBe(true)
+    expect(isValidAppId('not-a-reverse-domain')).toBe(false)
   })
 
-  it('rejects reverse-domain app ids above the analytics index limit for isValidAppId', () => {
+  it('accepts legacy reverse-domain app ids above the analytics index limit for isValidAppId', () => {
     const legacyLong = oversizeReverseDomainAppId()
-    expect(isValidAppId(legacyLong)).toBe(false)
-    expect(isValidAppIdFormat(legacyLong)).toBe(true)
+    expect(isValidAppId(legacyLong)).toBe(true)
     expect(isValidAppId('com.example.app')).toBe(true)
     const nearLimitAppId = `com.${'a'.repeat(86)}.app`
     expect(nearLimitAppId.length).toBe(94)

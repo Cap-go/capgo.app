@@ -4,7 +4,7 @@ import { syncLegacyChannelSelfOverrideDeleteForDevice } from '../../utils/channe
 import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { isValidAppIdFormat } from '../../utils/utils.ts'
+import { isValidAppId } from '../../utils/utils.ts'
 import { deleteChannelDeviceOverride } from '../app_queries.generated.ts'
 
 export interface DeviceLink {
@@ -25,7 +25,7 @@ export async function deleteOverride(c: Context, body: DeviceLink, apikey: Datab
   }
   const trimmedDeviceId = body.device_id.trim()
   const normalizedDeviceId = trimmedDeviceId.toLowerCase()
-  if (!isValidAppIdFormat(body.app_id)) {
+  if (!isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
   // Auth context is already set by middlewareKey

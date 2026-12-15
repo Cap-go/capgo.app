@@ -10,7 +10,7 @@ import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { isValidAppIdFormat } from '../../utils/utils.ts'
+import { isValidAppId } from '../../utils/utils.ts'
 import {
   listActiveBundlesForCleanup,
   listChannelLinkedVersions,
@@ -127,7 +127,7 @@ export async function cleanupBundles(c: Context<MiddlewareKeyVariables>, bodyRaw
     throw simpleError('invalid_body', 'Invalid body', { error: parsed.error })
   const body = parsed.data
 
-  if (!isValidAppIdFormat(body.app_id))
+  if (!isValidAppId(body.app_id))
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   if (!(await checkPermission(c, 'bundle.delete', { appId: body.app_id })))
     throw simpleError('cannot_delete_bundle', 'You can\'t access this app', { app_id: body.app_id })

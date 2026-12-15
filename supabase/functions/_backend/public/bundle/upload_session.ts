@@ -31,7 +31,7 @@ import { s3, StorageObjectChangedError } from '../../utils/s3.ts'
 import { bundleStorage, getDirectR2Bucket } from '../../utils/bundle_storage.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { backgroundTask, isValidAppIdFormat, isValidSemver } from '../../utils/utils.ts'
+import { backgroundTask, isValidAppId, isValidSemver } from '../../utils/utils.ts'
 import {
   checkBundleExistsById,
   claimOpenUploadSession,
@@ -588,7 +588,7 @@ export async function prepareBundleUpload(c: UploadContext, rawBody: unknown, ap
   if (!parsed.success)
     throw simpleError('invalid_body', 'Invalid body', { error: parsed.error })
   const body = parsed.data
-  if (!isValidAppIdFormat(body.app_id))
+  if (!isValidAppId(body.app_id))
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   if (!isValidSemver(body.version))
     throw simpleError('invalid_version_format', `Your bundle name ${body.version} is not valid, it should follow semver convention: https://semver.org/`, { version: body.version })

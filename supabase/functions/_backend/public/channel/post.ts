@@ -12,7 +12,7 @@ import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, ge
 import { setRequestApikeyHeader } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { updateOrCreateChannel } from '../../utils/supabase.ts'
-import { isInternalVersionName, isValidAppIdFormat } from '../../utils/utils.ts'
+import { isInternalVersionName, isValidAppId } from '../../utils/utils.ts'
 import {
   getAppOwnerOrg,
   listActiveVersionByIdAndOrg,
@@ -356,7 +356,7 @@ function validateChannelPostBody(rawBody: ChannelSet): ChannelSet {
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (typeof body.app_id !== 'string' || !isValidAppIdFormat(body.app_id)) {
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
   if (body.channel === undefined || body.channel === null || (typeof body.channel === 'string' && body.channel.trim() === '')) {

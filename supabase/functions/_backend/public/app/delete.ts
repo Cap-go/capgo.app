@@ -8,7 +8,7 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { isValidAppIdFormat } from '../../utils/utils.ts'
+import { isValidAppId } from '../../utils/utils.ts'
 import { deleteAppByAppId, getAppOwnerOrg } from '../app_queries.generated.ts'
 import { expireSimulatorSessions } from '../build/concurrency.ts'
 
@@ -150,7 +150,7 @@ export async function deleteApp(c: Context<MiddlewareKeyVariables>, appId: strin
   if (!appId) {
     throw simpleError('missing_app_id', 'Missing app_id')
   }
-  if (!isValidAppIdFormat(appId)) {
+  if (!isValidAppId(appId)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   }
   // Auth context is already set by middlewareKey

@@ -31,7 +31,7 @@ import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { PREWARM_AFTER_PURGE_DELAY_MS, pluginStatePrewarmTargets, schedulePluginStatePrewarm } from '../utils/pluginStatePrewarm.ts'
-import { backgroundTask, getEnv, isValidAppIdFormat } from '../utils/utils.ts'
+import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
 import {
   ackUpdatesCachePurge,
   claimUpdatesCachePurge,
@@ -338,7 +338,7 @@ app.post('/prewarm', middlewareAPISecret, async (c) => {
   const raw = body && typeof body === 'object' ? (body as { app_ids?: unknown }).app_ids : undefined
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > CLAIM_LIMIT || !raw.every(id => typeof id === 'string'))
     throw quickError(400, 'invalid_app_ids', `app_ids must list 1 to ${CLAIM_LIMIT} valid app ids`)
-  const appIds = [...new Set((raw as string[]).filter(id => isValidAppIdFormat(id)))]
+  const appIds = [...new Set((raw as string[]).filter(id => isValidAppId(id)))]
   if (appIds.length === 0)
     throw quickError(400, 'invalid_app_ids', `app_ids must list 1 to ${CLAIM_LIMIT} valid app ids`)
   schedulePluginStatePrewarm(c, appIds, PREWARM_AFTER_PURGE_DELAY_MS, false)

@@ -25,6 +25,7 @@ export function analyticsEngineIndexByteLength(value: string): number {
   return len
 }
 
+/** True when `value` fits Analytics Engine index byte limits (write path only). */
 export function isAnalyticsEngineIndexValid(value: string): boolean {
   if (value.length > MAX_ANALYTICS_ENGINE_INDEX_BYTES)
     return false
@@ -34,6 +35,8 @@ export function isAnalyticsEngineIndexValid(value: string): boolean {
   }
   return true
 }
+
+export const isAnalyticsIndexWithinLimit = isAnalyticsEngineIndexValid
 
 export function isValidAppIdByteLength(appId: string): boolean {
   if (appId.length > MAX_APP_ID_BYTES)

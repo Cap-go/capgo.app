@@ -5,7 +5,7 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
-import { isValidAppIdFormat, isValidSemver } from '../../utils/utils.ts'
+import { isValidAppId, isValidSemver } from '../../utils/utils.ts'
 import { getBundleForUpsert } from '../app_queries.generated.ts'
 import { checkEncryptedBundleEnforcement, getAppOrganization } from './encryption_policy.ts'
 
@@ -135,7 +135,7 @@ async function prepareBundleWrite(
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppIdFormat(body.app_id)) {
+  if (!isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
   if (!body.name) {

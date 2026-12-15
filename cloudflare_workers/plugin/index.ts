@@ -38,7 +38,7 @@ import {
   PLUGIN_STATE_REGION_SYNC_PATH,
   putPluginStateRegionDocs,
 } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
-import { getEnv, isValidAppIdFormat } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
+import { getEnv, isValidAppId } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
 
 import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
@@ -143,7 +143,7 @@ app.use('/plugin_state/prewarm', async (c, next) => {
       if (!item || typeof item !== 'object')
         return
       const appId = item.app_id
-      if (typeof appId !== 'string' || !isValidAppIdFormat(appId))
+      if (typeof appId !== 'string' || !isValidAppId(appId))
         return
       if (item.error || (item.skipped && item.skipped !== 'unpublished'))
         return
@@ -172,7 +172,7 @@ app.post(PLUGIN_STATE_REGION_SYNC_PATH, async (c) => {
     delete_keys?: unknown
     invalidate_app?: unknown
   }
-  if (typeof appId !== 'string' || !isValidAppIdFormat(appId))
+  if (typeof appId !== 'string' || !isValidAppId(appId))
     throw quickError(400, 'invalid_app_id', 'app_id must be a valid app id')
   if (invalidateApp !== undefined && typeof invalidateApp !== 'boolean')
     throw quickError(400, 'invalid_body', 'invalidate_app must be a boolean')

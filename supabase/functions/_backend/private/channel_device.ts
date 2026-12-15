@@ -11,7 +11,7 @@ import { cloudlogErr } from '../utils/logging.ts'
 import { isTransientDatabaseError, readPgErrorCode } from '../utils/pg_errors.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
-import { isValidAppIdFormat } from '../utils/utils.ts'
+import { isValidAppId } from '../utils/utils.ts'
 import {
   deleteChannelDeviceOverride as deleteChannelDeviceOverrideQuery,
   getChannelDeviceOverride,
@@ -57,7 +57,7 @@ function requireAuth(c: Context<MiddlewareKeyVariables>): AuthInfo {
 }
 
 function assertValidAppId(appId: string) {
-  if (!isValidAppIdFormat(appId)) {
+  if (!isValidAppId(appId)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   }
 }

@@ -5,7 +5,7 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
-import { fetchLimit, isValidAppIdFormat } from '../../utils/utils.ts'
+import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
 import {
   getAppByAppId,
   listAccessibleOrgs,
@@ -30,7 +30,7 @@ export async function get(c: Context<MiddlewareKeyVariables>, appId: string, api
   if (!appId) {
     throw quickError(400, 'missing_app_id', 'Missing app_id')
   }
-  if (!isValidAppIdFormat(appId)) {
+  if (!isValidAppId(appId)) {
     throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   }
   // Auth context is already set by middlewareKey

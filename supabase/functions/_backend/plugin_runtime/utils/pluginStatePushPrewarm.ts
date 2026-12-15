@@ -2,7 +2,7 @@ import type { PluginStateAppDoc, PluginStatePointer } from './pluginStateFormat.
 import { isPluginStateGeneration, pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from './pluginStateFormat.ts'
 import { PREWARM_MAX_APPS } from './pluginStatePrewarmLimits.ts'
 import { parsePluginStateApp, parsePluginStateManifestStorage, parsePluginStatePointer, parsePluginStateVersion } from './pluginStateValidation.ts'
-import { isValidAppIdFormat } from './utils.ts'
+import { isValidAppId } from './utils.ts'
 
 /** Bundles warmed per app beside its app document (channel and rollout bundles). */
 export const PREWARM_MAX_BUNDLES = 8
@@ -295,7 +295,7 @@ export async function parsePushedPluginStatePayload(raw: unknown): Promise<Pushe
     if (!isRecord(item))
       return null
     const appId = item.app_id
-    if (typeof appId !== 'string' || !isValidAppIdFormat(appId) || seenApps.has(appId))
+    if (typeof appId !== 'string' || !isValidAppId(appId) || seenApps.has(appId))
       return null
     seenApps.add(appId)
 

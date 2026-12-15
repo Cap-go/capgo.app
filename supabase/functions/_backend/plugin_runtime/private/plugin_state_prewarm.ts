@@ -10,7 +10,7 @@ import { BRES, quickError } from '../utils/hono.ts'
 import { applyPushedPluginStateApp, executionColo, mapWithConcurrency, prewarmOperations, prewarmPluginStateApp } from '../utils/pluginStatePrewarm.ts'
 import { PREWARM_CALL_BUDGET_MS, PREWARM_CLEANUP_RESERVE_MS, PREWARM_MAX_APPS } from '../utils/pluginStatePrewarmLimits.ts'
 import { parsePushedPluginStatePayload, PayloadTooLargeError, readPrewarmRequestBody, UnsupportedEncodingError } from '../utils/pluginStatePushPrewarm.ts'
-import { getEnv, isValidAppIdFormat } from '../utils/utils.ts'
+import { getEnv, isValidAppId } from '../utils/utils.ts'
 
 const PREWARM_CONCURRENCY = 4
 
@@ -73,7 +73,7 @@ app.post('/', async (c) => {
   const raw = record.app_ids
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > PREWARM_MAX_APPS)
     throw quickError(400, 'invalid_app_ids', `app_ids must list 1 to ${PREWARM_MAX_APPS} valid app ids`)
-  const appIds = [...new Set((raw as unknown[]).filter((id): id is string => typeof id === 'string' && isValidAppIdFormat(id)))]
+  const appIds = [...new Set((raw as unknown[]).filter((id): id is string => typeof id === 'string' && isValidAppId(id)))]
   if (appIds.length === 0)
     throw quickError(400, 'invalid_app_ids', `app_ids must list 1 to ${PREWARM_MAX_APPS} valid app ids`)
   return runPrewarm(appIds, appId => appId, (appId, budgetEndsAt, ops) => prewarmPluginStateApp(c, appId, budgetEndsAt, ops))

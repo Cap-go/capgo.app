@@ -28,7 +28,7 @@ import {
 } from '../../utils/nativeNotifications.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { isLimited, isValidAppIdFormat } from '../../utils/utils.ts'
+import { isLimited, isValidAppId } from '../../utils/utils.ts'
 import { version } from '../../utils/version.ts'
 import {
   getAppOwnerOrgForBuild,
@@ -255,7 +255,7 @@ function normalizeSendPayload(kind: string, payload: Record<string, unknown>) {
 }
 
 function assertPublicPluginApp(c: Context<MiddlewareKeyVariables>, appId: string) {
-  if (!isValidAppIdFormat(appId))
+  if (!isValidAppId(appId))
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   if (isLimited(c, appId))
     return simpleRateLimit({ app_id: appId })

@@ -15,7 +15,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
-    invalidAppIdMessage: () => null,
+    isValidAppId: () => true,
     canRunInBackground: () => false,
     backgroundTask: (_c: unknown, p: unknown) => p,
   }

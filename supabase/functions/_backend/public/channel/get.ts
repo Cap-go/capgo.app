@@ -4,7 +4,7 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { fetchLimit, isValidAppIdFormat } from '../../utils/utils.ts'
+import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
 import {
   getChannelWithVersionsByName,
   listChannelsWithVersions,
@@ -124,7 +124,7 @@ export async function get(c: Context<MiddlewareKeyVariables>, body: GetDevice, a
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppIdFormat(body.app_id)) {
+  if (!isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
   // Auth context is already set by middlewareKey
