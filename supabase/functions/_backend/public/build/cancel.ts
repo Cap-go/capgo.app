@@ -8,7 +8,8 @@ import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
-import { getBuildRequestAppForCancel, markBuildRequestCancelled as markBuildRequestCancelledQuery } from '../queries.generated.ts'
+import { markBuildRequestCancelled as markBuildRequestCancelledQuery } from '../queries.generated.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 
 const BUILDER_CANCEL_TIMEOUT_MS = 30_000
 
@@ -121,10 +122,7 @@ export async function cancelBuild(
   const principal = apikeyPrincipal(c, apikey.key)
   let buildRequest: { app_id: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => getBuildRequestAppForCancel.run(client, {
-      jobId: normalizedJobId,
-      appId: normalizedAppId,
-    }))
+    const rows = await withRlsContext(c, principal, client => buildRequestsByJobAndApp(normalizedJobId, normalizedAppId).run(client))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')

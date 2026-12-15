@@ -5,7 +5,9 @@ import { honoFactory, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, logPgError } from '../utils/pg.ts'
 import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access.ts'
-import { countAppVersionsCanary, getSubscriptionHealth } from './queries.generated.ts'
+import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
+import { count as countRows } from '../utils/reylo_clauses.ts'
+import { getSubscriptionHealth } from './queries.generated.ts'
 
 const DEFAULT_THRESHOLD_SECONDS = 180
 const DEFAULT_THRESHOLD_BYTES = 16 * 1024 * 1024
@@ -318,8 +320,8 @@ async function querySubscriptionHealth(
 }
 
 async function countAppVersions(pgDb: ReturnType<typeof getPgExecutor>): Promise<number> {
-  const row = await countAppVersionsCanary.run(pgDb, {})
-  const count = toNumber(row.count)
+  const total = await appVersionsRef.extend(countRows()).run(pgDb)
+  const count = toNumber(total)
   if (count === null)
     throw new Error('app_versions count missing')
   return count

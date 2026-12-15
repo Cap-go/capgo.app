@@ -7,7 +7,8 @@ import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { getWebhookLogUrlMetadata, getWebhookPublicUrlValidationError, isWebhookEventType, parseWebhookDeliveryVersion, WEBHOOK_EVENT_TYPES } from '../../utils/webhook.ts'
-import { getWebhookForUpdate, updateWebhook } from '../queries.generated.ts'
+import { webhookById } from '../../utils/webhook_lookups.ts'
+import { updateWebhook } from '../queries.generated.ts'
 import { checkWebhookPermissionV2 } from './index.ts'
 
 const bodySchema = z.object({
@@ -101,7 +102,8 @@ export async function put(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   const pg = await getPgClient(c)
   try {
     // Verify webhook belongs to org
-    const existingWebhook = await getWebhookForUpdate.run(pg, { webhookId: body.webhookId })
+    const existingWebhook = await webhookById(body.webhookId).run(pg)
+      .then(rows => rows[0] ?? null)
       .catch(() => null)
 
     if (!existingWebhook) {
