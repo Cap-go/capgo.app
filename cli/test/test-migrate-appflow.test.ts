@@ -3225,23 +3225,18 @@ module.exports = {
 `)
 
       const cliEntry = join(import.meta.dirname, '..', 'dist', 'index.js')
-      const telemetryEnabledEnv: Record<string, string | undefined> = {
+      const subprocessEnv: Record<string, string | undefined> = {
         ...process.env,
         HOME: homeDir,
         USERPROFILE: homeDir,
+        CAPGO_DISABLE_TELEMETRY: 'true',
+        CAPGO_DISABLE_POSTHOG: 'true',
       }
-      delete telemetryEnabledEnv.CAPGO_DISABLE_TELEMETRY
-      delete telemetryEnabledEnv.CAPGO_DISABLE_POSTHOG
-      delete telemetryEnabledEnv.CAPGO_TELEMETRY
-      delete telemetryEnabledEnv.DO_NOT_TRACK
-      delete telemetryEnabledEnv.CAPGO_TOKEN
-      delete telemetryEnabledEnv.CAPGO_API_HOST
-      delete telemetryEnabledEnv.CAPGO_FILES_HOST
 
       // 1. --apply --json must resolve localApi statically without executing capacitor.config.js
       const applyProc = Bun.spawn(
         [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--json'],
-        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: subprocessEnv },
       )
       const [applyExit, applyStdout, applyStderr] = await Promise.all([
         applyProc.exited,
@@ -3260,7 +3255,7 @@ module.exports = {
       requests.length = 0
       const refusedProc = Bun.spawn(
         [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
-        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: subprocessEnv },
       )
       const [refusedExit, refusedStdout] = await Promise.all([
         refusedProc.exited,
@@ -3283,7 +3278,7 @@ module.exports = {
       requests.length = 0
       const createProc = Bun.spawn(
         [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--apikey', 'capg_explicit_apply_static_key', '--json'],
-        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: subprocessEnv },
       )
       const [createExit, createStdout, createStderr] = await Promise.all([
         createProc.exited,
@@ -3305,7 +3300,7 @@ module.exports = {
       requests.length = 0
       const blockedJsonProc = Bun.spawn(
         [process.execPath, cliEntry, 'migrate', 'appflow', '--apply', '--create-channels', '--json'],
-        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: subprocessEnv },
       )
       const [blockedJsonExit, blockedJsonStdout, blockedJsonStderr] = await Promise.all([
         blockedJsonProc.exited,
@@ -3322,7 +3317,7 @@ module.exports = {
       requests.length = 0
       const blockedHumanProc = Bun.spawn(
         [process.execPath, cliEntry, 'migrate', 'appflow', '--apply'],
-        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: telemetryEnabledEnv },
+        { cwd: projectDir, stdout: 'pipe', stderr: 'pipe', env: subprocessEnv },
       )
       const [blockedHumanExit, blockedHumanStdout, blockedHumanStderr] = await Promise.all([
         blockedHumanProc.exited,
