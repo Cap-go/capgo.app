@@ -146,8 +146,16 @@ const compatDocsUrl = 'https://capgo.app/docs/live-updates/compatibility/'
 // Send the user to the in-app native build flow (Builds tab), tracking the click
 // so this Builder entry point can be compared with the banner / upload CTAs.
 function onOpenBuilderClick(event: MouseEvent) {
+  if (event.button !== 0)
+    return
   pushEvent('builder_cta_compatibility_clicked', config.apiHost, { app_id: id.value })
   handleNavigationClick(event, () => router.push(`/app/${encodeURIComponent(id.value)}/builds`))
+}
+
+function onOpenBuilderAuxClick(event: MouseEvent) {
+  if (event.button !== 1)
+    return
+  pushEvent('builder_cta_compatibility_clicked', config.apiHost, { app_id: id.value })
 }
 
 // One rollback per affected channel: the most recent unresolved event per channel
@@ -718,6 +726,7 @@ watchEffect(async () => {
                       data-test="compatibility-rebuild-cta"
                       class="self-start mt-4 text-white d-btn d-btn-primary d-btn-sm"
                       @click="onOpenBuilderClick"
+                      @auxclick="onOpenBuilderAuxClick"
                     >
                       {{ t('compat-fix-rebuild-cta') }}
                       <IconArrowRight class="w-4 h-4" />

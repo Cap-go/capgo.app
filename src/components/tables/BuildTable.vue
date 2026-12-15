@@ -636,8 +636,16 @@ function nextStepSimulator() {
 }
 
 function onNextStepLiveUpdatesClick(event: MouseEvent) {
+  if (event.button !== 0)
+    return
   track('Build Next Step Clicked', { action: 'live_updates' })
   handleNavigationClick(event, () => router.push({ path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } }))
+}
+
+function onNextStepLiveUpdatesAuxClick(event: MouseEvent) {
+  if (event.button !== 1)
+    return
+  track('Build Next Step Clicked', { action: 'live_updates' })
 }
 
 function dismissNextSteps() {
@@ -900,6 +908,7 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
               class="mt-auto d-btn d-btn-sm d-btn-outline gap-2"
               data-test="build-next-steps-live-updates"
               @click="onNextStepLiveUpdatesClick"
+              @auxclick="onNextStepLiveUpdatesAuxClick"
             >
               <IconRocket class="w-4 h-4" />
               {{ t('build-next-steps-live-updates') }}
