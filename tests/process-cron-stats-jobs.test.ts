@@ -269,10 +269,10 @@ describe('cron_stat_app queue resilience', () => {
     }
   })
 
-  it('releases the stats burst 25 apps per minute', async () => {
+  it('releases the stats burst 20 apps per minute aligned to minute boundaries', async () => {
     const prefix = `com.cron.stagger.${randomUUID().slice(0, 8)}`
-    // One more than a slot, so the 26th queued app must land in the next minute.
-    const appIds = Array.from({ length: 26 }, (_, index) => `${prefix}.${index}`)
+    // 41 apps spans 3 slots (20, 20, 1).
+    const appIds = Array.from({ length: 41 }, (_, index) => `${prefix}.${index}`)
     await executeSQL(
       `INSERT INTO public.apps (app_id, icon_url, owner_org, name)
         SELECT id, '', $2, id FROM unnest($1::varchar[]) AS id`,
@@ -290,8 +290,15 @@ describe('cron_stat_app queue resilience', () => {
       const [run] = await executeSQL(
         `SELECT now()::text AS started_at FROM (SELECT public.process_cron_stats_jobs()) AS job`,
       )
-      const rows = await executeSQL(
-        `SELECT EXTRACT(EPOCH FROM (vt - enqueued_at))::float AS delay_seconds
+      const rows = await executeSQL<{
+        delay_seconds: number
+        vt_second: number
+        vt_epoch: number
+      }>(
+        `SELECT
+            EXTRACT(EPOCH FROM (vt - enqueued_at))::float AS delay_seconds,
+            EXTRACT(SECOND FROM vt)::float AS vt_second,
+            EXTRACT(EPOCH FROM vt)::float AS vt_epoch
           FROM pgmq.q_cron_stat_app
           WHERE enqueued_at = $1::timestamptz
           ORDER BY msg_id`,
@@ -299,14 +306,92 @@ describe('cron_stat_app queue resilience', () => {
       )
 
       expect(rows.length).toBeGreaterThanOrEqual(appIds.length)
-      rows.forEach((row: { delay_seconds: number }, index: number) => {
-        expect(row.delay_seconds).toBeCloseTo(Math.floor(index / 25) * 60, -1)
-      })
+
+      const slot0 = rows.slice(0, 20)
+      const slot1 = rows.slice(20, 40)
+      const slot2 = rows.slice(40, Math.min(rows.length, 60))
+
+      for (const row of slot0) {
+        expect(row.delay_seconds).toBeGreaterThanOrEqual(-1)
+        expect(row.delay_seconds).toBeLessThanOrEqual(5)
+      }
+
+      const slot1Epochs = slot1.map(row => row.vt_epoch)
+      expect(Math.max(...slot1Epochs) - Math.min(...slot1Epochs)).toBeLessThanOrEqual(1)
+      for (const row of slot1) {
+        expect(row.delay_seconds).toBeGreaterThanOrEqual(9)
+        expect(row.delay_seconds).toBeLessThanOrEqual(70)
+        expect(row.vt_second >= 58 || row.vt_second <= 2).toBe(true)
+      }
+
+      expect(slot2.length).toBeGreaterThanOrEqual(1)
+      const slot1Epoch = slot1[0]!.vt_epoch
+      for (const row of slot2) {
+        expect(Math.abs((row.vt_epoch - slot1Epoch) - 60)).toBeLessThanOrEqual(2)
+      }
     }
     finally {
       await executeSQL(`DELETE FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`, [appIds])
       await executeSQL(`DELETE FROM public.app_versions WHERE app_id = ANY($1::varchar[])`, [appIds])
       await executeSQL(`DELETE FROM public.apps WHERE app_id = ANY($1::varchar[])`, [appIds])
+    }
+  })
+
+  it('reads earlier-vt immediate refreshes before lower-msg_id staggered burst messages', async () => {
+    const suffix = randomUUID().slice(0, 8)
+    const staggeredAppId = `com.cron.order.stagger.${suffix}`
+    const immediateAppId = `com.cron.order.immediate.${suffix}`
+    await executeSQL(
+      `INSERT INTO public.apps (app_id, icon_url, owner_org, name) VALUES
+        ($1, '', $3, $1),
+        ($2, '', $3, $2)`,
+      [staggeredAppId, immediateAppId, ORG_ID_CRON_QUEUE],
+    )
+
+    try {
+      await executeSQL(`SELECT public.queue_cron_stat_app_for_app($1, $2, 120)`, [staggeredAppId, ORG_ID_CRON_QUEUE])
+      await executeSQL(`SELECT public.queue_cron_stat_app_for_app($1, $2, 0)`, [immediateAppId, ORG_ID_CRON_QUEUE])
+
+      const [orderCheck] = await executeSQL<{ staggered_id: string, immediate_id: string }>(
+        `SELECT
+            (SELECT msg_id::text FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = $1) AS staggered_id,
+            (SELECT msg_id::text FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = $2) AS immediate_id`,
+        [staggeredAppId, immediateAppId],
+      )
+      expect(Number(orderCheck?.staggered_id)).toBeLessThan(Number(orderCheck?.immediate_id))
+
+      // Place both before any unrelated row in q_cron_stat_app while keeping immediateAppId's vt strictly earlier.
+      await executeSQL(
+        `WITH base AS (
+          SELECT LEAST(clock_timestamp(), COALESCE(MIN(vt), clock_timestamp())) AS earliest_vt
+          FROM pgmq.q_cron_stat_app
+        )
+        UPDATE pgmq.q_cron_stat_app q
+        SET vt = CASE
+          WHEN q.message->'payload'->>'appId' = $2 THEN base.earliest_vt - INTERVAL '20 seconds'
+          ELSE base.earliest_vt - INTERVAL '10 seconds'
+        END
+        FROM base
+        WHERE q.message->'payload'->>'appId' = ANY($1::varchar[])`,
+        [[staggeredAppId, immediateAppId], immediateAppId],
+      )
+
+      const firstRead = await executeSQL<{ message: { payload?: { appId?: string } } }>(
+        `SELECT message FROM pgmq.read('cron_stat_app', 120, 1)`,
+      )
+      expect(firstRead).toHaveLength(1)
+      expect(firstRead[0]?.message?.payload?.appId).toBe(immediateAppId)
+
+      const secondRead = await executeSQL<{ message: { payload?: { appId?: string } } }>(
+        `SELECT message FROM pgmq.read('cron_stat_app', 120, 1)`,
+      )
+      expect(secondRead).toHaveLength(1)
+      expect(secondRead[0]?.message?.payload?.appId).toBe(staggeredAppId)
+    }
+    finally {
+      await executeSQL(`DELETE FROM pgmq.q_cron_stat_app WHERE message->'payload'->>'appId' = ANY($1::varchar[])`, [[staggeredAppId, immediateAppId]])
+      await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE app_id = ANY($1::varchar[])`, [[staggeredAppId, immediateAppId]])
+      await executeSQL(`DELETE FROM public.apps WHERE app_id = ANY($1::varchar[])`, [[staggeredAppId, immediateAppId]])
     }
   })
 })
