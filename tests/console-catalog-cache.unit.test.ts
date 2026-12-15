@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   catalog: vi.fn(),
@@ -13,15 +14,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
-  const client = { query: mocks.transactionQuery, release: mocks.release }
+  const client = Object.assign(
+    mockPgClient((text, values) => values === undefined ? mocks.transactionQuery(text) : mocks.transactionQuery(text, values)),
+    { release: mocks.release },
+  )
   return {
     ...original,
     getPgClient: async () => ({ connect: async () => client }),
     closeClient: vi.fn(),
-    getDrizzleClient: (queryClient: unknown) => {
-      expect(queryClient).toBe(client)
-      return { execute: mocks.execute }
-    },
   }
 })
 
@@ -43,6 +43,8 @@ beforeEach(() => {
   mocks.transactionQuery.mockImplementation(async (text: string) => {
     if (text.includes('AS foreign_keys'))
       return mocks.catalog()
+    if (text.includes('FROM "public"."orgs"'))
+      return mocks.execute(text)
     mocks.events.push(text.startsWith('BEGIN') ? 'begin' : text.includes('SET LOCAL ROLE') ? 'role' : text)
     return { rows: [] }
   })
@@ -74,7 +76,7 @@ describe('console catalog caching and caller isolation', () => {
     await runConsoleQuery(c, request, other)
     expect(mocks.catalog).toHaveBeenCalledOnce()
     expect(mocks.execute).toHaveBeenCalledTimes(2)
-    const setup = mocks.transactionQuery.mock.calls[4][0] as string
+    const setup = mocks.transactionQuery.mock.calls[5][0] as string
     expect(setup).toContain(other.claims.sub)
     expect(setup).not.toContain(session.claims.sub)
   })

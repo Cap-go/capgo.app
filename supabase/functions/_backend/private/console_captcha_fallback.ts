@@ -98,6 +98,26 @@ function resolveRecoverRedirectTo(
   }
 }
 
+function resolveMagicLinkRedirectTo(
+  c: Context<MiddlewareKeyVariables>,
+  redirectTo: string | undefined,
+): string | undefined {
+  if (!redirectTo)
+    return undefined
+  const allowedOrigins = collectCaptchaFallbackAllowedOrigins(c)
+  if (allowedOrigins.size === 0)
+    return undefined
+  try {
+    const candidate = new URL(redirectTo)
+    if (!allowedOrigins.has(candidate.origin))
+      return undefined
+    return candidate.href
+  }
+  catch {
+    return undefined
+  }
+}
+
 async function relayCaptchaFallbackAuth(
   c: Context<MiddlewareKeyVariables>,
   purpose: z.infer<typeof bodySchema>['purpose'],
@@ -121,7 +141,11 @@ async function relayCaptchaFallbackAuth(
 
   const base = `${trimTrailingSlashes(getEnv(c, 'SUPABASE_URL'))}/auth/v1`
   if (purpose === 'magic_link') {
-    return await fetch(`${base}/otp`, {
+    const upstream = new URL(`${base}/otp`)
+    const safeRedirect = resolveMagicLinkRedirectTo(c, redirectTo)
+    if (safeRedirect)
+      upstream.searchParams.set('redirect_to', safeRedirect)
+    return await fetch(upstream, {
       method: 'POST',
       headers,
       body: JSON.stringify({ email, create_user: false, data: {} }),

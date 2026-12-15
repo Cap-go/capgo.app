@@ -16,6 +16,12 @@ import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_looku
 import { ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../utils/zoneBandwidth.ts'
 import type { DeltaFileBatchItem, DeltaFileBatchOutcome } from './on_manifest_create.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize, updateDeltaFileSizesBatch } from './on_manifest_create.ts'
+import {
+  archivePgmqQueueMessages,
+  delayCronBandwidthZoneQueueMessages,
+  deletePgmqQueueMessages,
+  readPgmqQueue,
+} from './queries.generated.ts'
 
 // Define constants
 const DEFAULT_BATCH_SIZE = 950 // Default batch size for queue reads limit of CF is 1000 fetches so we take a safe margin
@@ -642,10 +648,7 @@ async function delayCronBandwidthBudgetRetries(
 ) {
   if (msgIds.length === 0)
     return
-  await db.query(
-    'SELECT public.delay_cron_bandwidth_zone_queue_messages($1::bigint[], $2::integer)',
-    [msgIds, delaySeconds],
-  )
+  await delayCronBandwidthZoneQueueMessages.run(db, { msgIds, delaySeconds })
 }
 
 function getQueueBatchSize(queueName: string, requestedBatchSize: number): number {
@@ -1250,11 +1253,16 @@ async function readQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>
       // cache: consumers then got one cached batch for up to 60s, processed it
       // again and again, and the rest of the queue starved. A transaction
       // always reaches the database (same for delete, archive and cf ids).
-      const result = await withPgTransaction(db, tx => tx.query(
-        'SELECT msg_id, message, read_ct FROM pgmq.read($1, $2, $3)',
-        [queueName, visibilityTimeout, batchSize],
-      ))
-      messages = result.rows
+      const rows = await withPgTransaction(db, tx => readPgmqQueue.run(tx, {
+        queueName,
+        visibilityTimeout,
+        batchSize,
+      }))
+      messages = rows.map(row => ({
+        msg_id: row.msg_id === null ? row.msg_id : Number(row.msg_id),
+        message: row.message,
+        read_ct: row.read_ct,
+      })) as unknown as Message[]
     }
     catch (readError) {
       throw simpleError('error_reading_from_pgmq_queue', 'Error reading from pgmq queue', { queueName }, readError)
@@ -1349,10 +1357,7 @@ async function delete_queue_message_batch(c: Context, db: Awaited<ReturnType<typ
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await withPgTransaction(db, tx => tx.query(
-      'SELECT pgmq.delete($1, $2::bigint[])',
-      [queueName, msgIds],
-    ))
+    await withPgTransaction(db, tx => deletePgmqQueueMessages.run(tx, { queueName, msgIds }))
   }
   catch (error) {
     throw simpleError('error_deleting_queue_messages', 'Error deleting queue messages', { msgIds, queueName }, error)
@@ -1365,10 +1370,7 @@ async function archive_queue_messages(c: Context, db: Awaited<ReturnType<typeof 
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await withPgTransaction(db, tx => tx.query(
-      'SELECT pgmq.archive($1, $2::bigint[])',
-      [queueName, msgIds],
-    ))
+    await withPgTransaction(db, tx => archivePgmqQueueMessages.run(tx, { queueName, msgIds }))
   }
   catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)

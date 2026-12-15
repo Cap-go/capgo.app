@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { readReplicaSchemaCatalog, stableStringify } from '../read_replicate/schema_catalog.ts'
 
 const firstArg = process.argv[2]

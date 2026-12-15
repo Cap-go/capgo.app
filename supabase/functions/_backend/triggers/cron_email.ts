@@ -9,22 +9,33 @@ import {
   computeWeeklyInstallStats,
   getPreviousMonthUtcRange,
   getWeeklyReportRange,
-  MONTHLY_REPORT_BATCH_SQL,
   shouldSendDeployInstallStatsEmail,
   sumVersionFailures,
   sumVersionInstalls,
-  WEEKLY_REPORT_BATCH_SQL,
-  WEEKLY_REPORT_SQL,
 } from '../utils/cron_email_stats.ts'
-import { DEPLOY_REPORT_CONSUME_SQL, DEPLOY_REPORT_RELEASE_SQL, DEPLOY_REPORT_SELECT_SQL } from '../utils/deploy_report.ts'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { prepareEmailToOrgMembers, sendEmailToOrgMembers } from '../utils/org_email_notifications.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJson } from '../utils/pg_rls.ts'
 import { findBestPlan } from '../utils/plans.ts'
 import { readStatsVersion } from '../utils/stats.ts'
 import { getCurrentPlanNameOrg, getOrgExtraMau } from '../utils/supabase.ts'
+import {
+  consumeDeployReportClaim,
+  countMonthlyAppVersions,
+  countMonthlyDeployHistory,
+  findAppOwnerOrgForEmail,
+  findPlanLimitsByName,
+  getCycleInfoOrg,
+  getOrgBillingPeriodMetrics,
+  getOrgCreditsUsedInPeriod,
+  getOrgIdAndName,
+  getWeeklyInstallStats,
+  listMonthlyCreateStatsBatch,
+  listWeeklyInstallStatsBatch,
+  releaseDeployReportClaim,
+  selectDeployReportEligible,
+} from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -33,11 +44,11 @@ async function getOrgIdForApp(c: Context, appId: string, pg?: PgClient): Promise
   let appData: { owner_org: string | null } | null = null
   let appError: unknown = null
   try {
-    const result = await client.query<{ owner_org: string | null }>('SELECT owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [appId])
-    if (result.rows.length === 1)
-      appData = result.rows[0]
+    const row = await findAppOwnerOrgForEmail.run(client, { appId })
+    if (row)
+      appData = row
     else
-      appError = { code: 'PGRST116', message: `Expected 1 app row, got ${result.rows.length}` }
+      appError = { code: 'PGRST116', message: 'Expected 1 app row, got 0' }
   }
   catch (error) {
     appError = error
@@ -170,15 +181,11 @@ async function sendWeeklyInstallStats(c: Context, pg: PgClient, appId: string) {
   let weeklyStats: WeeklyInstallStatsInput | null = null
   let generateStatsError: unknown = null
   try {
-    const rows = await queryJson<WeeklyInstallStatsInput>(
-      pg,
-      WEEKLY_REPORT_SQL,
-      [appId, range.start, range.end],
-    )
-    if (rows.length === 1)
-      weeklyStats = rows[0]
-    else
-      generateStatsError = { code: 'PGRST116', message: `Expected 1 weekly stats row, got ${rows.length}` }
+    weeklyStats = await getWeeklyInstallStats.run(pg, {
+      appId,
+      startDate: range.start,
+      endDate: range.end,
+    })
   }
   catch (error) {
     generateStatsError = error
@@ -218,11 +225,8 @@ async function sendMonthlyCreateStats(c: Context, pg: PgClient, appId: string) {
   // Fetch stats for bundle creation and publishing
   let bundleCount: number
   try {
-    const result = await pg.query<{ count: number }>(
-      'SELECT count(*)::int AS count FROM public.app_versions WHERE app_id = $1 AND created_at >= $2 AND created_at < $3',
-      [appId, startIso, endExclusiveIso],
-    )
-    bundleCount = result.rows[0]?.count ?? 0
+    const row = await countMonthlyAppVersions.run(pg, { appId, startIso, endExclusiveIso })
+    bundleCount = row.count ?? 0
   }
   catch (appVersionsError) {
     throw simpleError('cannot_fetch_monthly_bundles', 'Cannot fetch monthly bundle stats', {
@@ -233,11 +237,8 @@ async function sendMonthlyCreateStats(c: Context, pg: PgClient, appId: string) {
 
   let publishCount: number
   try {
-    const result = await pg.query<{ count: number }>(
-      'SELECT count(*)::int AS count FROM public.deploy_history WHERE app_id = $1 AND deployed_at >= $2 AND deployed_at < $3',
-      [appId, startIso, endExclusiveIso],
-    )
-    publishCount = result.rows[0]?.count ?? 0
+    const row = await countMonthlyDeployHistory.run(pg, { appId, startIso, endExclusiveIso })
+    publishCount = row.count ?? 0
   }
   catch (deployHistoryError) {
     throw simpleError('cannot_fetch_monthly_publishes', 'Cannot fetch monthly publish stats', {
@@ -295,7 +296,11 @@ async function handleWeeklyInstallStatsBatch(c: Context, appIds: string[], ancho
   const pg = await getPgClient(c)
   let rows: WeeklyInstallStatsBatchRow[]
   try {
-    rows = await queryJson<WeeklyInstallStatsBatchRow>(pg, WEEKLY_REPORT_BATCH_SQL, [appIds, range.start, range.end])
+    rows = await listWeeklyInstallStatsBatch.run(pg, {
+      appIds,
+      startDate: range.start,
+      endDate: range.end,
+    })
   }
   catch (error) {
     throw simpleError('cannot_generate_stats', 'Cannot generate stats', { error })
@@ -319,7 +324,11 @@ async function handleMonthlyCreateStatsBatch(c: Context, appIds: string[], ancho
   const pg = await getPgClient(c)
   let rows: MonthlyCreateStatsBatchRow[]
   try {
-    rows = await queryJson<MonthlyCreateStatsBatchRow>(pg, MONTHLY_REPORT_BATCH_SQL, [appIds, startIso, endExclusiveIso])
+    rows = await listMonthlyCreateStatsBatch.run(pg, {
+      appIds,
+      startIso,
+      endExclusiveIso,
+    })
   }
   catch (error) {
     throw simpleError('cannot_fetch_monthly_stats', 'Cannot fetch monthly stats', { error })
@@ -354,11 +363,17 @@ async function handleDeployInstallStats(
     return c.json({ status: 'skipped', reason: 'invalid_report_claim' })
 
   const pg = await getPgClient(c)
-  const claim = [deployId, appId, reportClaimedAt]
+  const claimParams = { deployId: deployId!, appId, reportClaimedAt }
   try {
-    const [deploy] = await queryJson<DeployReportState>(pg, DEPLOY_REPORT_SELECT_SQL, claim)
-    if (!deploy)
+    const rawDeploy = await selectDeployReportEligible.run(pg, claimParams)
+    if (!rawDeploy)
       return c.json({ status: 'skipped', reason: 'deployment_no_longer_eligible' })
+    const deploy: DeployReportState = {
+      ...rawDeploy,
+      id: Number(rawDeploy.id),
+      version_id: Number(rawDeploy.version_id),
+      channel_id: Number(rawDeploy.channel_id),
+    }
 
     const windowStart = new Date(deploy.deployed_at).toISOString()
     const windowEnd = new Date(Date.parse(windowStart) + 24 * 60 * 60 * 1000).toISOString()
@@ -375,12 +390,12 @@ async function handleDeployInstallStats(
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Deploy report analytics unavailable or invalid; deferring email', deployId, error })
       // The hourly producer can re-enqueue within 48h without spending queue retries.
-      await pg.query(DEPLOY_REPORT_RELEASE_SQL, claim)
+      await releaseDeployReportClaim.run(pg, claimParams)
       return c.json({ status: 'deferred', reason: 'invalid_or_unavailable_analytics' })
     }
 
     if (!shouldSendDeployInstallStatsEmail(installs, failures)) {
-      await pg.query(DEPLOY_REPORT_RELEASE_SQL, claim)
+      await releaseDeployReportClaim.run(pg, claimParams)
       return c.json({ status: 'deferred', reason: 'not_enough_installs' })
     }
 
@@ -389,11 +404,21 @@ async function handleDeployInstallStats(
     if (!delivery)
       return c.json({ status: 'skipped', reason: 'no_eligible_recipients' })
 
-    const [current] = await queryJson<DeployReportState>(pg, DEPLOY_REPORT_CONSUME_SQL, [
-      ...claim, deploy.version_id, deploy.version_name, deploy.owner_org, deploy.deployed_at,
-    ])
-    if (!current)
+    const rawCurrent = await consumeDeployReportClaim.run(pg, {
+      ...claimParams,
+      versionId: deploy.version_id,
+      versionName: deploy.version_name,
+      ownerOrg: deploy.owner_org,
+      deployedAt: deploy.deployed_at,
+    })
+    if (!rawCurrent)
       return c.json({ status: 'skipped', reason: 'deployment_changed_or_claim_consumed' })
+    const current: DeployReportState = {
+      ...rawCurrent,
+      id: Number(rawCurrent.id),
+      version_id: Number(rawCurrent.version_id),
+      channel_id: Number(rawCurrent.channel_id),
+    }
 
     delivery.send({
       report_schema_version: '3',
@@ -490,11 +515,11 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   let org: { id: string, name: string } | null = null
   let orgError: unknown = null
   try {
-    const result = await pg.query<{ id: string, name: string }>('SELECT id, name FROM public.orgs WHERE id = $1', [orgId])
-    if (result.rows.length === 1)
-      org = result.rows[0]
+    const row = await getOrgIdAndName.run(pg, { orgId })
+    if (row)
+      org = row
     else
-      orgError = { code: 'PGRST116', message: `Expected 1 org row, got ${result.rows.length}` }
+      orgError = { code: 'PGRST116', message: 'Expected 1 org row, got 0' }
   }
   catch (error) {
     orgError = error
@@ -519,13 +544,12 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
     let cycleInfo: { subscription_anchor_start: string, subscription_anchor_end: string } | null = null
     let cycleError: unknown = null
     try {
-      const rows = await queryJson<{ subscription_anchor_start: string, subscription_anchor_end: string }>(
-        pg,
-        'SELECT * FROM public.get_cycle_info_org(orgid => $1)',
-        [orgId],
-      )
-      if (rows.length === 1)
-        cycleInfo = rows[0]
+      const rows = await getCycleInfoOrg.run(pg, { orgId })
+      if (rows.length === 1 && rows[0].subscription_anchor_start && rows[0].subscription_anchor_end)
+        cycleInfo = {
+          subscription_anchor_start: rows[0].subscription_anchor_start,
+          subscription_anchor_end: rows[0].subscription_anchor_end,
+        }
       else
         cycleError = { code: 'PGRST116', message: `Expected 1 cycle info row, got ${rows.length}` }
     }
@@ -562,15 +586,19 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   try {
     // Storage is the GB-hour average over the cycle. Its helper takes the exclusive end date
     // (cycle length and the boundary day's hours of this cycle), unlike the other metrics.
-    const rows = await queryJson<{ mau: number, bandwidth: number, storage: number, build_time_unit: number }>(
-      pg,
-      `SELECT metrics.mau, metrics.bandwidth, metrics.build_time_unit,
-         public.get_org_storage_billable_bytes(p_org_id => $1, p_start_date => $2::date, p_end_date => $4::date) AS storage
-       FROM public.get_total_metrics(org_id => $1, start_date => $2::date, end_date => $3::date) AS metrics`,
-      [orgId, periodStart, metricsEndInclusive, periodEndExclusive],
-    )
+    const rows = await getOrgBillingPeriodMetrics.run(pg, {
+      orgId,
+      startDate: periodStart,
+      endInclusiveDate: metricsEndInclusive,
+      endExclusiveDate: periodEndExclusive,
+    })
     if (rows.length === 1)
-      metrics = rows[0]
+      metrics = {
+        mau: rows[0].mau === null ? 0 : Number(rows[0].mau),
+        bandwidth: rows[0].bandwidth === null ? 0 : Number(rows[0].bandwidth),
+        storage: Number(rows[0].storage),
+        build_time_unit: rows[0].build_time_unit === null ? 0 : Number(rows[0].build_time_unit),
+      }
     else
       metricsError = { code: 'PGRST116', message: `Expected 1 metrics row, got ${rows.length}` }
   }
@@ -589,11 +617,12 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   let creditsSum: string | number | null = null
   let creditsError: unknown = null
   try {
-    const result = await pg.query<{ credits: string | null }>(
-      'SELECT public.get_org_credits_used_in_period(p_org_id => $1, p_start => $2::timestamptz, p_end => $3::timestamptz) AS credits',
-      [orgId, cycleStartTs, cycleEndTs],
-    )
-    creditsSum = result.rows[0]?.credits ?? null
+    const row = await getOrgCreditsUsedInPeriod.run(pg, {
+      orgId,
+      startTs: cycleStartTs,
+      endTs: cycleEndTs,
+    })
+    creditsSum = row.credits ?? null
   }
   catch (error) {
     creditsError = error
@@ -615,15 +644,17 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   const currentPlanName = await getCurrentPlanNameOrg(c, orgId)
 
   // Get current plan limits
-  const currentPlanRows = await queryJson<{ mau: number, storage: number, build_time_unit: number }>(
-    pg,
-    'SELECT mau, storage, build_time_unit FROM public.plans WHERE name = $1 LIMIT 2',
-    [currentPlanName],
-  ).catch((error: unknown) => {
+  const currentPlanRows = await findPlanLimitsByName.run(pg, { planName: currentPlanName }).catch((error: unknown) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get current plan limits', error, metadata: { orgId, currentPlanName } })
     return []
   })
-  const currentPlan = currentPlanRows.length === 1 ? currentPlanRows[0] : null
+  const currentPlan = currentPlanRows.length === 1
+    ? {
+        mau: Number(currentPlanRows[0].mau),
+        storage: Number(currentPlanRows[0].storage),
+        build_time_unit: Number(currentPlanRows[0].build_time_unit),
+      }
+    : null
 
   // Find the best plan for the actual usage (bandwidth is unlimited and never counts)
   const bestPlanName = await findBestPlan(c, {

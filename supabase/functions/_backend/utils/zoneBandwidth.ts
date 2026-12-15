@@ -92,45 +92,27 @@ export function appPathPatterns(ownerOrg: string, appId: string) {
 }
 
 /**
- * A parameter named exactly `device_id` (right after the `?` zone analytics
- * keep, or after an `&`) with a non-empty value: the files handler counted
- * only reads that name a device. `notdevice_id=` and `device_id=&...` are
- * excluded.
- */
-// The parameter name is escaped (escapeLike): its `_` would otherwise match any
-// character, so `?deviceXid=d` would pass. The `_` after `=` stays a wildcard
-// (one value character required).
-const DEVICE_PARAM = escapeLike('device_id=')
-const likeLiteral = (pattern: string) => JSON.stringify(pattern)
-export const DEVICE_ID_QUERY_FILTER = [
-  `{ OR: [{ clientRequestQuery_like: ${likeLiteral(`?${DEVICE_PARAM}_%`)} }, { clientRequestQuery_like: ${likeLiteral(`%&${DEVICE_PARAM}_%`)} }] }`,
-  `{ clientRequestQuery_notlike: ${likeLiteral(`?${DEVICE_PARAM}&%`)} }`,
-  `{ clientRequestQuery_notlike: ${likeLiteral(`%&${DEVICE_PARAM}&%`)} }`,
-]
-
-/**
  * Downloads the files handler counted, as far as the dataset can express it:
- * eyeball (no worker subrequest), GET, 200/206, a non-empty device_id in the
- * query (unless the zone cannot filter on it) and no preprod/dev host. The
- * path comes from `pathPatterns`.
+ * eyeball (no worker subrequest), GET, 200/206, and no preprod/dev host (hosted
+ * bundle/manifest URLs omit `device_id` when zone analytics back bandwidth).
+ * The path comes from `pathPatterns`.
  */
-export function billableReadFilter(pathPatterns: string[], withDeviceFilter = true) {
+export function billableReadFilter(pathPatterns: string[]) {
   const hosts = FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES.map(suffix => `{ clientRequestHTTPHost_notlike: "%${suffix}" }`).join(', ')
   // JSON string escaping is valid GraphQL string escaping: keeps the LIKE escapes' backslashes.
   const paths = pathPatterns.map(pattern => `{ clientRequestPath_like: ${JSON.stringify(pattern)} }`).join(', ')
-  const device = withDeviceFilter ? `, ${DEVICE_ID_QUERY_FILTER.join(', ')}` : ''
   // GET only: a HEAD has no body, and its header-only edge bytes, below the
   // per-response allowance, would pull the day's estimate down.
-  return `requestSource: "eyeball", clientRequestHTTPMethodName: "GET", edgeResponseStatus_in: [200, 206], AND: [${hosts}${device}], OR: [${paths}]`
+  return `requestSource: "eyeball", clientRequestHTTPMethodName: "GET", edgeResponseStatus_in: [200, 206], AND: [${hosts}], OR: [${paths}]`
 }
 
 /** One request: per-day sums of each owned app's file reads, one alias per (owner_org, app_id). */
-export function buildAppDaysQuery(zoneTag: string, ownedApps: string[], window: { from: string, to: string }, withDeviceFilter = true) {
+export function buildAppDaysQuery(zoneTag: string, ownedApps: string[], window: { from: string, to: string }) {
   const parts = ownedApps.map((key, index) => {
     if (!isQueryableOwnedApp(key))
       throw new Error(`Unsafe app id at ${index}`)
     const { ownerOrg, appId } = splitOwnedApp(key)
-    return `a${index}: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(appPathPatterns(ownerOrg, appId), withDeviceFilter)} }) { count sum { edgeResponseBytes } dimensions { date } }`
+    return `a${index}: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(appPathPatterns(ownerOrg, appId))} }) { count sum { edgeResponseBytes } dimensions { date } }`
   })
   return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { ${parts.join(' ')} } } }`
 }
@@ -160,11 +142,6 @@ export function parseZoneSettingsResponse(json: GraphqlResponse): ZoneLimits {
 export function zoneKeepsDay(date: string, limits: ZoneLimits, nowMs = Date.now()) {
   const oldestMs = Math.ceil((nowMs - limits.notOlderThan * 1000) / DAY_MS) * DAY_MS
   return Date.parse(`${date}T00:00:00Z`) >= oldestMs
-}
-
-/** The zone's plan cannot filter on the query string (usecapgo.com): device_id cannot be checked there. */
-export function lacksQueryFilter(json: GraphqlResponse) {
-  return Boolean(json.errors?.some(error => /access to the field 'clientrequestquery'/i.test(error.message)))
 }
 
 export interface DaySum { count: number, edgeBytes: number }
@@ -258,9 +235,8 @@ export function appDayTotals(reads: Map<string, Map<string, DaySum>>, date: stri
 export const ZONE_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql'
 /**
  * The queue consumer aborts a dispatch after 15 s. A max job (`APPS_PER_REQUEST`
- * owner pairs) must need at most three sequential stages per zone on a cold
- * isolate: settings, one parallel wave of every alias-batch query, then one
- * parallel unfiltered retry wave when the zone rejects query-string filters.
+ * owner pairs) must need at most two sequential stages per zone on a cold
+ * isolate: settings, then one parallel wave of every alias-batch query.
  */
 const GRAPHQL_TIMEOUT_MS = 4_500
 /** Workers allow six connections awaiting response headers per invocation. */
@@ -286,8 +262,7 @@ async function withZoneGraphqlSlot<T>(run: () => Promise<T>): Promise<T> {
 
 /**
  * One GraphQL request. Throws on HTTP errors and a depleted budget, so the
- * queue retries the job later; GraphQL errors are returned for the caller
- * (lacksQueryFilter) and thrown by parseAppDaysResponse.
+ * queue retries the job later; GraphQL errors are thrown by parseAppDaysResponse.
  */
 export async function zoneGraphql(token: string, query: string, fetchImpl: typeof fetch = fetch): Promise<GraphqlResponse> {
   return withZoneGraphqlSlot(async () => {
@@ -306,8 +281,7 @@ export async function zoneGraphql(token: string, query: string, fetchImpl: typeo
   })
 }
 
-/** Per isolate: zones whose plan refused the query string filter, and each zone's retention. */
-const zonesWithoutQueryFilter = new Set<string>()
+/** Per isolate: each zone's retention settings. */
 const zoneLimitsCache = new Map<string, ZoneLimits>()
 
 async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetch) {
@@ -321,8 +295,7 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
 
 /**
  * Bytes of `date` per app_id, from one request per zone (plus, once per
- * isolate, the zone's retention settings, and a second request on a zone that
- * cannot filter on the query string). Zones are read in parallel; each GraphQL
+ * isolate, the zone's retention settings). Zones are read in parallel; each GraphQL
  * call waits for one of six open connection slots before fetch starts its timeout; a
  * zone that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
@@ -355,14 +328,7 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
       parts.push(apps.slice(index, index + GRAPHQL_ALIASES_PER_REQUEST))
     // Every alias batch of the zone runs in one wave so pair count cannot add stages.
     await Promise.all(parts.map(async (part) => {
-      let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
-      let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
-      if (withDeviceFilter && lacksQueryFilter(json)) {
-        // Display only: on such a zone, reads without a device_id (console, CLI) are counted too.
-        zonesWithoutQueryFilter.add(zoneTag)
-        withDeviceFilter = false
-        json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
-      }
+      const json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window), fetchImpl)
       parseAppDaysResponse(json, part, reads)
     }))
   }))
@@ -372,6 +338,5 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
 
 /** Test hook: forget the per-isolate zone settings. */
 export function resetZoneBandwidthCaches() {
-  zonesWithoutQueryFilter.clear()
   zoneLimitsCache.clear()
 }

@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { McpContext } from './oauth_shared.ts'
 import { Hono } from 'hono/tiny'
+import { markHostedMcpConnected } from '../utils/ai_onboarding_agent.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { getEnv } from '../utils/utils.ts'
@@ -26,6 +27,23 @@ import {
   timingSafeEqual,
   verifyPkceS256,
 } from './oauth_utils.ts'
+import {
+  consumeMcpOauthAuthorizationCode,
+  deleteApikeyById,
+  deleteExpiredMcpOauthRequests,
+  deleteMcpOrAgentApikeyByToken,
+  deleteUnusedMcpOauthClients,
+  extendMcpOauthApikeyExpiry,
+  getMcpOauthClientById,
+  insertMcpOauthClient,
+  insertMcpOauthRequest,
+  lockMcpOauthGrantsByApikey,
+  lockMcpOauthGrantsByRefreshToken,
+  lockMcpOauthRefreshGrant,
+  rotateMcpOauthRefreshToken,
+  setMcpOauthRefreshToken,
+  touchMcpOauthClientLastUsed,
+} from './queries.generated.ts'
 
 export { getApiOrigin, getIssuer, getResourceUrl, MCP_OAUTH_PATH, MCP_PATH }
 
@@ -168,12 +186,13 @@ async function resolveClient(c: McpContext, clientId: string): Promise<McpOAuthC
   if (isClientIdMetadataUrl(clientId))
     return fetchClientMetadataDocument(c, clientId)
   return withPg(c, async (pg) => {
-    const { rows } = await pg.query<McpOAuthClient>(
-      `SELECT client_id, client_name, client_uri, logo_uri, redirect_uris
-       FROM public.mcp_oauth_clients WHERE client_id = $1`,
-      [clientId],
-    )
-    return rows[0] ?? null
+    const row = await getMcpOauthClientById.run(pg, { clientId })
+    if (!row)
+      return null
+    return {
+      ...row,
+      redirect_uris: row.redirect_uris.filter((uri): uri is string => uri !== null),
+    }
   })
 }
 
@@ -254,13 +273,16 @@ app.post(`${MCP_OAUTH_PATH}/register`, async (c) => {
   const ipHash = await getClientIpHash(c)
   const createdAt = await insertWithIpLimit(c, 'mcp_oauth_clients', ipHash, REGISTER_RATE_LIMIT, async (client) => {
     // Abandoned registrations are never used for a token; keep the table small.
-    await client.query(`DELETE FROM public.mcp_oauth_clients WHERE last_used_at IS NULL AND created_at < now() - interval '7 days'`)
-    const { rows } = await client.query<{ created_at: string }>(
-      `INSERT INTO public.mcp_oauth_clients (client_id, client_name, client_uri, logo_uri, redirect_uris, ip_hash)
-       VALUES ($1, $2, $3, $4, $5::text[], $6) RETURNING created_at`,
-      [clientId, clientName, clientUri, logoUri, redirectUris, ipHash],
-    )
-    return rows[0]?.created_at ?? new Date().toISOString()
+    await deleteUnusedMcpOauthClients.run(client, {})
+    const row = await insertMcpOauthClient.run(client, {
+      clientId,
+      clientName,
+      clientUri: clientUri ?? null,
+      logoUri: logoUri ?? null,
+      redirectUris: redirectUris as string[],
+      ipHash: ipHash ?? null,
+    })
+    return row.created_at
   })
   if (createdAt === null)
     return oauthError(c, 429, 'slow_down', 'Too many client registrations, try again later')
@@ -323,14 +345,20 @@ app.get(`${MCP_OAUTH_PATH}/authorize`, async (c) => {
 
   const ipHash = await getClientIpHash(c)
   const requestId = await insertWithIpLimit(c, 'mcp_oauth_requests', ipHash, AUTHORIZE_RATE_LIMIT, async (tx) => {
-    await tx.query(`DELETE FROM public.mcp_oauth_requests WHERE status <> 'exchanged' AND expires_at < now() - interval '1 day'`)
-    const { rows } = await tx.query<{ id: string }>(
-      `INSERT INTO public.mcp_oauth_requests (client_id, client_name, redirect_uri, state, scope, resource, code_challenge, issuer, ip_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10))
-       RETURNING id`,
-      [client.client_id, client.client_name, resolvedRedirectUri, query.state ?? null, MCP_OAUTH_SCOPE, query.resource ?? null, query.code_challenge, getIssuer(c), ipHash, MCP_OAUTH_REQUEST_TTL_SECONDS],
-    )
-    return rows[0]?.id ?? ''
+    await deleteExpiredMcpOauthRequests.run(tx, {})
+    const row = await insertMcpOauthRequest.run(tx, {
+      clientId: client.client_id,
+      clientName: client.client_name,
+      redirectUri: resolvedRedirectUri,
+      state: query.state ?? null,
+      scope: MCP_OAUTH_SCOPE,
+      resource: query.resource ?? null,
+      codeChallenge: query.code_challenge ?? '',
+      issuer: getIssuer(c),
+      ipHash: ipHash ?? null,
+      ttlSeconds: MCP_OAUTH_REQUEST_TTL_SECONDS,
+    })
+    return row.id
   })
   if (requestId === null)
     return oauthError(c, 429, 'slow_down', 'Too many authorization requests, try again later')
@@ -340,15 +368,17 @@ app.get(`${MCP_OAUTH_PATH}/authorize`, async (c) => {
   return c.redirect(`${webAppUrl}${CONSENT_PAGE_PATH}?request=${encodeURIComponent(requestId)}`, 302)
 })
 
+type ApiKeyTimestamp = Date | string | null
+
 /** Seconds until the access token should be refreshed, a little before the key actually expires. */
-function accessTokenExpiresIn(apikeyExpiresAt: string | null): number | undefined {
+function accessTokenExpiresIn(apikeyExpiresAt: ApiKeyTimestamp): number | undefined {
   if (!apikeyExpiresAt)
     return undefined
   const remaining = Math.floor((new Date(apikeyExpiresAt).getTime() - Date.now()) / 1000)
   return Math.max(0, remaining > ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS * 2 ? remaining - ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS : remaining)
 }
 
-function tokenResponse(c: McpContext, accessToken: string, scope: string | null, apikeyExpiresAt: string | null, refreshToken: string | null) {
+function tokenResponse(c: McpContext, accessToken: string, scope: string | null, apikeyExpiresAt: ApiKeyTimestamp, refreshToken: string | null) {
   const expiresIn = accessTokenExpiresIn(apikeyExpiresAt)
   c.header('Cache-Control', 'no-store')
   c.header('Pragma', 'no-cache')
@@ -365,7 +395,7 @@ function tokenResponse(c: McpContext, accessToken: string, scope: string | null,
  * Store a refresh token for an exchanged authorization request. Only keys with an expiry get one: the refresh
  * extends that expiry by the lifetime the user picked at consent. Failure only means no refresh token.
  */
-async function issueRefreshToken(c: McpContext, requestId: string, accessToken: string, apikeyCreatedAt: string | null, apikeyExpiresAt: string | null): Promise<string | null> {
+async function issueRefreshToken(c: McpContext, requestId: string, accessToken: string, apikeyCreatedAt: ApiKeyTimestamp, apikeyExpiresAt: ApiKeyTimestamp): Promise<string | null> {
   if (!apikeyCreatedAt || !apikeyExpiresAt)
     return null
   const lifetime = Math.floor((new Date(apikeyExpiresAt).getTime() - new Date(apikeyCreatedAt).getTime()) / 1000)
@@ -377,15 +407,18 @@ async function issueRefreshToken(c: McpContext, requestId: string, accessToken: 
     const refreshHash = await sha256Hex(refreshToken)
     const encrypted = await encryptWithCode(accessToken, refreshToken)
     const grantedKeyHash = await sha256Hex(accessToken)
+    const apikeyExpiresAtIso = typeof apikeyExpiresAt === 'string' ? apikeyExpiresAt : apikeyExpiresAt.toISOString()
     const updated = await withPg(c, async (pg) => {
-      const { rowCount } = await pg.query(
-        `UPDATE public.mcp_oauth_requests
-         SET refresh_token_hash = $2, encrypted_refresh_token = $3, apikey_lifetime_seconds = $4,
-             refresh_expires_at = $5::timestamptz + make_interval(secs => $6), granted_key_hash = $7
-         WHERE id = $1 AND status = 'exchanged'`,
-        [requestId, refreshHash, encrypted, lifetimeSeconds, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS, grantedKeyHash],
-      )
-      return (rowCount ?? 0) > 0
+      const row = await setMcpOauthRefreshToken.run(pg, {
+        id: requestId,
+        refreshTokenHash: refreshHash,
+        encryptedRefreshToken: encrypted,
+        apikeyLifetimeSeconds: lifetimeSeconds,
+        apikeyExpiresAt: apikeyExpiresAtIso,
+        graceSeconds: REFRESH_TOKEN_GRACE_SECONDS,
+        grantedKeyHash,
+      })
+      return row !== null
     })
     return updated ? refreshToken : null
   }
@@ -413,7 +446,7 @@ interface RefreshedGrant {
   accessToken: string
   clientId: string
   scope: string | null
-  apikeyExpiresAt: string | null
+  apikeyExpiresAt: ApiKeyTimestamp
 }
 
 /**
@@ -434,26 +467,11 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
 
   let clientMismatch = false
   const grant = await withPg(c, pg => withPgTransaction(pg, async (tx): Promise<RefreshedGrant | null> => {
-    const { rows } = await tx.query<{
-      id: string
-      client_id: string
-      scope: string | null
-      apikey_id: number
-      encrypted_refresh_token: string
-      apikey_lifetime_seconds: number
-      key: string | null
-      key_hash: string | null
-    }>(
-      `SELECT r.id, r.client_id, r.scope, r.apikey_id, r.encrypted_refresh_token, r.apikey_lifetime_seconds, a.key, a.key_hash
-       FROM public.mcp_oauth_requests r
-       JOIN public.apikeys a ON a.id = r.apikey_id
-       WHERE r.refresh_token_hash = $1 AND r.refresh_expires_at > now() AND r.encrypted_refresh_token IS NOT NULL
-         AND a.expires_at IS NOT NULL AND a.expires_at + make_interval(secs => $2) > now()
-       FOR UPDATE OF r, a`,
-      [refreshHash, REFRESH_TOKEN_GRACE_SECONDS],
-    )
-    const row = rows[0]
-    if (!row)
+    const row = await lockMcpOauthRefreshGrant.run(tx, {
+      refreshTokenHash: refreshHash,
+      graceSeconds: REFRESH_TOKEN_GRACE_SECONDS,
+    })
+    if (!row || row.apikey_lifetime_seconds === null)
       return null
     if (params.client_id && params.client_id !== row.client_id) {
       clientMismatch = true
@@ -468,30 +486,24 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
     const encrypted = await encryptWithCode(accessToken, nextRefreshToken)
     // Key row is locked above, so a concurrent expiry edit or regeneration cannot land between the checks and this write.
     // Stay within the strictest max key lifetime of the orgs this key is bound to (enforced by a trigger too).
-    const { rows: keyRows } = await tx.query<{ expires_at: string }>(
-      `UPDATE public.apikeys a
-       SET expires_at = now() + make_interval(secs => LEAST($2::integer, COALESCE((
-         SELECT min(o.max_apikey_expiration_days) * 86400
-         FROM public.role_bindings rb
-         JOIN public.orgs o ON o.id = rb.org_id
-         WHERE rb.principal_type = public.rbac_principal_apikey() AND rb.principal_id = a.rbac_id
-       ), $2::integer)))
-       WHERE a.id = $1 AND a.expires_at IS NOT NULL AND a.expires_at + make_interval(secs => $3) > now()
-       RETURNING a.expires_at`,
-      [row.apikey_id, row.apikey_lifetime_seconds, REFRESH_TOKEN_GRACE_SECONDS],
-    )
-    const apikeyExpiresAt = keyRows[0]?.expires_at ?? null
+    const keyRow = await extendMcpOauthApikeyExpiry.run(tx, {
+      apikeyId: row.apikey_id,
+      lifetimeSeconds: row.apikey_lifetime_seconds,
+      graceSeconds: REFRESH_TOKEN_GRACE_SECONDS,
+    })
+    const apikeyExpiresAt = keyRow?.expires_at ?? null
     if (!apikeyExpiresAt)
       return null
-    await tx.query(
-      `UPDATE public.mcp_oauth_requests
-       SET refresh_token_hash = $2, encrypted_refresh_token = $3, refreshed_at = now(),
-           refresh_expires_at = $4::timestamptz + make_interval(secs => $5), previous_refresh_token_hash = $6
-       WHERE id = $1`,
-      [row.id, nextRefreshHash, encrypted, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS, refreshHash],
-    )
+    await rotateMcpOauthRefreshToken.run(tx, {
+      id: row.id,
+      nextRefreshTokenHash: nextRefreshHash,
+      encryptedRefreshToken: encrypted,
+      apikeyExpiresAt,
+      graceSeconds: REFRESH_TOKEN_GRACE_SECONDS,
+      previousRefreshTokenHash: refreshHash,
+    })
     if (!isClientIdMetadataUrl(row.client_id))
-      await tx.query(`UPDATE public.mcp_oauth_clients SET last_used_at = now() WHERE client_id = $1`, [row.client_id])
+      await touchMcpOauthClientLastUsed.run(tx, { clientId: row.client_id })
     return { accessToken, clientId: row.client_id, scope: row.scope, apikeyExpiresAt }
   }))
 
@@ -529,28 +541,10 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
   const codeHash = await sha256Hex(code)
   const row = await withPg(c, async (pg) => {
     // Atomically consume the code: a replayed code finds no approved row.
-    const { rows } = await pg.query<{
-      id: string
-      client_id: string
-      redirect_uri: string
-      code_challenge: string
-      encrypted_token: string | null
-      scope: string | null
-      apikey_created_at: string | null
-      apikey_expires_at: string | null
-    }>(
-      `UPDATE public.mcp_oauth_requests r
-       SET status = 'exchanged', exchanged_at = now()
-       WHERE r.code_hash = $1 AND r.status = 'approved' AND r.code_expires_at > now()
-       RETURNING r.id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,
-         (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,
-         (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at`,
-      [codeHash],
-    )
-    const consumed = rows[0]
+    const consumed = await consumeMcpOauthAuthorizationCode.run(pg, { codeHash })
     if (consumed && !isClientIdMetadataUrl(consumed.client_id))
-      await pg.query(`UPDATE public.mcp_oauth_clients SET last_used_at = now() WHERE client_id = $1`, [consumed.client_id])
-    return consumed ?? null
+      await touchMcpOauthClientLastUsed.run(pg, { clientId: consumed.client_id })
+    return consumed
   })
 
   if (!row?.encrypted_token) {
@@ -574,6 +568,7 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
 
   const refreshToken = await issueRefreshToken(c, row.id, accessToken, row.apikey_created_at, row.apikey_expires_at)
   cloudlog({ requestId: c.get('requestId'), message: 'mcp_oauth_token_issued', clientId: row.client_id, refreshToken: refreshToken !== null })
+  await markHostedMcpConnected(c, row.user_id, row.apikey_rbac_id)
   return tokenResponse(c, accessToken, row.scope, row.apikey_expires_at, refreshToken)
 })
 
@@ -593,37 +588,18 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
       // Lock the grant and key rows before deleting the key, like the refresh grant does, so a concurrent refresh,
       // expiry edit or regeneration waits instead of deadlocking or slipping in between the check and the delete.
       // The current refresh token, or the one a concurrent refresh just rotated out, revokes the whole grant.
-      const { rows: refreshRows } = await tx.query<{ apikey_id: number, granted_key_hash: string | null, key: string | null, key_hash: string | null }>(
-        `SELECT r.apikey_id, r.granted_key_hash, a.key, a.key_hash
-         FROM public.mcp_oauth_requests r
-         JOIN public.apikeys a ON a.id = r.apikey_id
-         WHERE r.refresh_token_hash = $1 OR r.previous_refresh_token_hash = $1
-         FOR UPDATE OF r, a`,
-        [tokenHash],
-      )
+      const refreshRows = await lockMcpOauthGrantsByRefreshToken.run(tx, { tokenHash })
       if (refreshRows.length > 0) {
         for (const grant of refreshRows) {
           // Delete the key only while it still has the value this grant re-issues: after a regeneration the
           // replacement key belongs to the user, not to this grant.
           if (grant.granted_key_hash && await keyHasHash(grant.key, grant.key_hash, grant.granted_key_hash))
-            await tx.query(`DELETE FROM public.apikeys WHERE id = $1`, [grant.apikey_id])
+            await deleteApikeyById.run(tx, { apikeyId: grant.apikey_id })
         }
         return
       }
-      await tx.query(
-        `SELECT r.id FROM public.mcp_oauth_requests r
-         JOIN public.apikeys a ON a.id = r.apikey_id
-         WHERE a.key = $1 OR a.key_hash = $2
-         FOR UPDATE OF r, a`,
-        [token, tokenHash],
-      )
-      await tx.query(
-        `DELETE FROM public.apikeys a
-         WHERE (a.key = $1 OR a.key_hash = $2)
-           AND (EXISTS (SELECT 1 FROM public.mcp_oauth_requests r WHERE r.apikey_id = a.id)
-             OR EXISTS (SELECT 1 FROM public.agent_identity_registrations g WHERE g.apikey_id = a.id))`,
-        [token, tokenHash],
-      )
+      await lockMcpOauthGrantsByApikey.run(tx, { token, tokenHash })
+      await deleteMcpOrAgentApikeyByToken.run(tx, { token, tokenHash })
     }))
   }
   catch (error) {

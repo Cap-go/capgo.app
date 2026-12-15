@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionMock = vi.fn()
 const queryMock = vi.fn()
@@ -20,7 +21,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: (_c: unknown, principal: unknown, run: (client: unknown) => unknown) => {
     withRlsContextMock(principal)
-    return run({ query: queryMock })
+    return run(mockPgClient(queryMock))
   },
 }))
 

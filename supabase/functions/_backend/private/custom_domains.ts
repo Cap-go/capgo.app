@@ -9,6 +9,15 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { requireEnterprisePlan } from '../utils/plan-gating.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
+import {
+  deleteOrgCustomDomain,
+  findOrgCustomDomainExists,
+  getOrgCustomDomainProvider,
+  lockOrgCustomDomainForDelete,
+  lockOrgForCustomDomain,
+  reserveOrgCustomDomain,
+  setOrgCustomDomainProvider,
+} from './queries.generated.ts'
 
 export const app = createHono('', version)
 app.use('*', useCors)
@@ -27,12 +36,12 @@ app.get('/:orgId', async (c) => {
   const orgId = await authorize(c)
   const pool = await getPgClient(c)
   try {
-    const { rows } = await pool.query<{ provider_id: string | null }>('SELECT provider_id FROM public.org_custom_domains WHERE org_id = $1', [orgId])
-    if (!rows[0])
+    const row = await getOrgCustomDomainProvider.run(pool, { orgId })
+    if (!row)
       return c.json({ domain: null })
-    if (!rows[0].provider_id)
+    if (!row.provider_id)
       quickError(409, 'custom_domain_incomplete', 'This domain needs support review. Contact support.')
-    const host = await cloudflareCustomHostname(c, 'GET', rows[0].provider_id)
+    const host = await cloudflareCustomHostname(c, 'GET', row.provider_id)
     return c.json({ domain: customDomainInstructions(host!, customDomainConfig(c).target) })
   }
   finally {
@@ -54,19 +63,23 @@ app.post('/:orgId', async (c) => {
   try {
     const result = await withPgTransaction(pool, async (client) => {
       // Serialize create/delete for this org without scanning other tenants.
-      await client.query('SELECT id FROM public.orgs WHERE id = $1 FOR UPDATE', [orgId])
-      const existing = await client.query('SELECT org_id FROM public.org_custom_domains WHERE org_id = $1', [orgId])
-      if (existing.rows.length)
+      await lockOrgForCustomDomain.run(client, { orgId })
+      const existing = await findOrgCustomDomainExists.run(client, { orgId })
+      if (existing)
         quickError(409, 'custom_domain_exists', 'Remove the existing domain before adding another.')
       // Reserve the unique hostname before calling Cloudflare to prevent tenant races.
       // Availability is public DNS information; report only a conflict, never the owning org.
-      const reserved = await client.query('INSERT INTO public.org_custom_domains (org_id, hostname) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING org_id', [orgId, parsed.data])
-      if (!reserved.rows.length)
+      const reserved = await reserveOrgCustomDomain.run(client, { orgId, hostname: parsed.data })
+      if (!reserved)
         quickError(409, 'custom_domain_exists', 'This hostname is unavailable.')
       const host = await cloudflareCustomHostname(c, 'POST', '', parsed.data)
       createdId = host!.id
       createdRouteId = host!.worker_route_id
-      await client.query('UPDATE public.org_custom_domains SET provider_id = $2, provider_route_id = $3 WHERE org_id = $1', [orgId, createdId, createdRouteId])
+      await setOrgCustomDomainProvider.run(client, {
+        orgId,
+        providerId: createdId,
+        providerRouteId: createdRouteId ?? null,
+      })
       return customDomainInstructions(host!, config.target)
     })
     return c.json({ domain: result })
@@ -88,11 +101,11 @@ app.delete('/:orgId', async (c) => {
   const pool = await getPgClient(c)
   try {
     await withPgTransaction(pool, async (client) => {
-      await client.query('SELECT id FROM public.orgs WHERE id = $1 FOR UPDATE', [orgId])
-      const { rows } = await client.query<{ provider_id: string, provider_route_id: string }>('SELECT provider_id, provider_route_id FROM public.org_custom_domains WHERE org_id = $1 FOR UPDATE', [orgId])
-      if (rows[0]?.provider_id)
-        await cloudflareCustomHostname(c, 'DELETE', rows[0].provider_id, undefined, rows[0].provider_route_id)
-      await client.query('DELETE FROM public.org_custom_domains WHERE org_id = $1', [orgId])
+      await lockOrgForCustomDomain.run(client, { orgId })
+      const row = await lockOrgCustomDomainForDelete.run(client, { orgId })
+      if (row?.provider_id)
+        await cloudflareCustomHostname(c, 'DELETE', row.provider_id, undefined, row.provider_route_id ?? undefined)
+      await deleteOrgCustomDomain.run(client, { orgId })
     })
     return c.json(BRES)
   }

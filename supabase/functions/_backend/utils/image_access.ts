@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import { z } from 'zod'
 import { closeClient, getPgClient } from './pg.ts'
+import { getAppImageWriteInfo } from './queries.generated.ts'
 import { checkPermission, checkPermissionInMemberOrgs } from './rbac.ts'
 
 // Image objects moved from the Supabase Storage `images` bucket to R2, so the
@@ -52,8 +53,7 @@ async function canWriteAppImage(c: Context<MiddlewareKeyVariables>, orgId: strin
   try {
     const pg = await getPgClient(c)
     try {
-      const result = await pg.query<{ owner_org: string, need_onboarding: boolean | null }>('SELECT owner_org, need_onboarding FROM public.apps WHERE app_id = $1 LIMIT 1', [appId])
-      app = result.rows[0]
+      app = (await getAppImageWriteInfo.run(pg, { appId })) ?? undefined
     }
     finally {
       closeClient(c, pg)

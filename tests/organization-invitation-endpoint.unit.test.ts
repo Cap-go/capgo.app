@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   captureInvitationEventMock,
@@ -63,30 +64,28 @@ function buildPgClient(options: ClientOptions = {}) {
     org_id: ORG_ID,
   }
 
-  return {
-    query: vi.fn(async (text: string) => {
-      if (text.includes('public.get_invite_by_magic_lookup')) {
-        const invitationData = options.invitationData === undefined ? INVITATION_DATA : options.invitationData
-        return { rows: invitationData ? [{ row: invitationData }] : [] }
-      }
-      if (text.includes('FROM public.tmp_users')) {
-        if (options.identityError)
-          throw options.identityError
-        return { rows: [invitationIdentity] }
-      }
-      if (text.includes('FROM public.orgs')) {
-        if (options.organizationError)
-          throw options.organizationError
-        const owner = options.organizationOwner === undefined ? { created_by: ORG_OWNER_ID } : options.organizationOwner
-        return { rows: owner ? [owner] : [] }
-      }
-      if (text.includes('FROM public.users')) {
-        const existingUser = options.existingUser === undefined ? { id: USER_ID } : options.existingUser
-        return { rows: existingUser ? [existingUser] : [] }
-      }
-      throw new Error(`Unexpected query: ${text}`)
-    }),
-  }
+  return mockPgClient(vi.fn(async (text: string) => {
+    if (text.includes('public.get_invite_by_magic_lookup')) {
+      const invitationData = options.invitationData === undefined ? INVITATION_DATA : options.invitationData
+      return { rows: invitationData ? [invitationData] : [] }
+    }
+    if (text.includes('FROM public.tmp_users')) {
+      if (options.identityError)
+        throw options.identityError
+      return { rows: [invitationIdentity] }
+    }
+    if (text.includes('FROM public.orgs')) {
+      if (options.organizationError)
+        throw options.organizationError
+      const owner = options.organizationOwner === undefined ? { created_by: ORG_OWNER_ID } : options.organizationOwner
+      return { rows: owner ? [owner] : [] }
+    }
+    if (text.includes('FROM public.users')) {
+      const existingUser = options.existingUser === undefined ? { id: USER_ID } : options.existingUser
+      return { rows: existingUser ? [existingUser] : [] }
+    }
+    throw new Error(`Unexpected query: ${text}`)
+  }))
 }
 
 function postMagicLookup(magicInviteString = 'secret-invitation-token') {

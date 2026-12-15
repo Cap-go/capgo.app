@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const state = {
   appRow: null as { icon_url: string | null, owner_org: string } | null,
@@ -7,10 +8,8 @@ const state = {
 }
 
 vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
-  withAdminPg: async (_c: unknown, fn: (pg: { query: () => Promise<{ rows: unknown[] }> }) => Promise<unknown>) =>
-    fn({
-      query: async () => ({ rows: state.appRow ? [state.appRow] : [] }),
-    }),
+  withAdminPg: async (_c: unknown, fn: (pg: any) => Promise<unknown>) =>
+    fn(mockPgClient(async () => ({ rows: state.appRow ? [state.appRow] : [] }))),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({

@@ -3,9 +3,13 @@ import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import {
+  getBundleSummaryForChannel,
+  listChannelCurrentVersionRef,
+} from '../app_queries.generated.ts'
 
 interface GetCurrentBundleBody {
   app_id: string
@@ -46,16 +50,15 @@ export async function getCurrentBundle(
   let channelRow: ChannelRow | null = null
   let channelError: unknown = null
   try {
-    const channelRows = await withRlsContext(c, principal, client => queryJson<ChannelRow>(
-      client,
-      'SELECT id, disable_auto_update, version FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-      [body.app_id, body.channel],
-    ))
-    // maybeSingle(): more than one match was an error, not a pick.
-    if (channelRows.length > 1)
-      channelError = { message: 'multiple channels match' }
-    else
-      channelRow = channelRows[0] ?? null
+    const row = await withRlsContext(c, principal, client =>
+      listChannelCurrentVersionRef.run(client, { appId: body.app_id, channel: body.channel }))
+    channelRow = row
+      ? {
+          id: Number(row.id),
+          disable_auto_update: row.disable_auto_update,
+          version: row.version !== null ? Number(row.version) : null,
+        }
+      : null
   }
   catch (error) {
     channelError = error
@@ -76,11 +79,17 @@ export async function getCurrentBundle(
   if (channelRow.version !== null && channelRow.version !== undefined) {
     const pg = await getPgClient(c)
     try {
-      version = await queryJsonOne<ChannelVersionRow>(
-        pg,
-        'SELECT id, name, min_update_version, checksum, deleted, native_packages FROM public.app_versions WHERE app_id = $1 AND id = $2',
-        [body.app_id, channelRow.version],
-      )
+      const row = await getBundleSummaryForChannel.run(pg, {
+        appId: body.app_id,
+        versionId: channelRow.version,
+      })
+      version = row
+        ? {
+            ...row,
+            id: Number(row.id),
+            native_packages: row.native_packages as ChannelVersionRow['native_packages'],
+          }
+        : null
     }
     catch (versionError) {
       throw simpleError('cannot_find_bundle', 'Cannot load channel bundle', { supabaseError: versionError, app_id: body.app_id, channel: body.channel })

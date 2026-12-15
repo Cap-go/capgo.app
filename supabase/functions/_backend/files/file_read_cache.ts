@@ -5,6 +5,7 @@ import { requestServingPolicy } from '../plugin_runtime/utils/servingPolicyAdmis
 import { servingRegionReaderEpoch } from '../plugin_runtime/utils/servingRegionRollout.js'
 import { closeClient, getDatabaseURL, getPgClient } from '../plugin_runtime/utils/pg.ts'
 import { cloudlog } from '../utils/logging.ts'
+import { findDeletedAttachmentVersion } from './queries.generated.ts'
 
 // The serving grant (servingGrant.ts SERVING_GRANT_QUERY_PARAM) is verified at
 // ingress and must not split the byte caches.
@@ -27,13 +28,6 @@ const DELETED_LOOKUP_STATEMENT_TIMEOUT = `${DELETED_LOOKUP_TIMEOUT_MS}ms`
 // ends the idle transaction instead of pinning the Hyperdrive origin connection.
 const DELETED_LOOKUP_BEGIN = `BEGIN READ ONLY; SET LOCAL statement_timeout = '${DELETED_LOOKUP_STATEMENT_TIMEOUT}'; SET LOCAL idle_in_transaction_session_timeout = '${DELETED_LOOKUP_STATEMENT_TIMEOUT}'`
 const DELETED_LOOKUP_TIMEOUT_ERROR = 'deleted lookup timeout'
-const DELETED_LOOKUP_SQL = `
-  SELECT deleted, deleted_at
-  FROM public.app_versions
-  WHERE r2_path = $1
-    AND (COALESCE(deleted, false) = true OR deleted_at IS NOT NULL)
-  LIMIT 1
-`
 
 export function isVersionDeleted(row: { deleted?: boolean | null, deleted_at?: string | Date | null } | null | undefined): boolean {
   if (!row)
@@ -250,11 +244,11 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
     // Run as a single standalone SELECT (no BEGIN/COMMIT transaction wrapper)
     // so Hyperdrive can cache the lookup and avoid 2 extra round-trips.
     // raceWithDeadline bounds wait time and fails open on error/timeout.
-    const result = await raceWithDeadline(
+    const deletedRow = await raceWithDeadline(
       deadlineMs,
-      pgClient.query<{ deleted: boolean | null, deleted_at: string | null }>(DELETED_LOOKUP_SQL, [fileId]),
+      findDeletedAttachmentVersion.run(pgClient, { r2Path: fileId }),
     )
-    return result.rows.length > 0
+    return deletedRow !== null
   }
   catch (error) {
     if (!pgClient)
@@ -300,19 +294,16 @@ export async function isAttachmentVersionDeletedForRestore(c: Context, fileId: s
         // The explicit transaction bypasses Hyperdrive's query cache so restore never
         // resurrects a bundle deleted within the cache TTL.
         await pgClient!.query(DELETED_LOOKUP_BEGIN)
-        const queryResult = await pgClient!.query<{ deleted: boolean | null, deleted_at: string | null }>(
-          DELETED_LOOKUP_SQL,
-          [fileId],
-        )
+        const deletedRow = await findDeletedAttachmentVersion.run(pgClient!, { r2Path: fileId })
         await pgClient!.query('COMMIT')
-        return queryResult
+        return deletedRow
       }
       catch (error) {
         await pgClient!.query('ROLLBACK').catch(() => {})
         throw error
       }
     })())
-    return result.rows.length > 0
+    return result !== null
   }
   catch (error) {
     if (!pgClient)

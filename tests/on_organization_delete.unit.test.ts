@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const cancelSubscription = vi.fn(async () => undefined)
 const pgQuery = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [], rowCount: 0 }))
-const STRIPE_INFO_DELETE = 'DELETE FROM public.stripe_info WHERE customer_id = $1'
+const STRIPE_INFO_DELETE = 'DELETE FROM public.stripe_info\nWHERE customer_id = $1'
 
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
   cancelSubscription,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: pgQuery })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 

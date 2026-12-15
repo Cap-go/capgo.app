@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
@@ -45,36 +46,34 @@ const UPDATED_APP = {
 
 // Direct Postgres under the caller's RLS context: route each statement by its SQL.
 function createRlsClientMock(principal: unknown) {
-  return {
-    query: vi.fn(async (text: string, values: unknown[] = []) => {
-      if (text.includes('FROM public.channels')) {
-        mocks.channelPrincipal(principal)
-        const { data } = await mocks.callerChannelSelect()
-        return { rows: data ? [{ row: data }] : [] }
-      }
-      if (text.includes('UPDATE public.apps')) {
-        mocks.updatePayload(JSON.parse(values[1] as string))
-        return { rows: [{ row: UPDATED_APP }] }
-      }
-      if (text.includes('FROM public.apps')) {
-        return { rows: [{ row: {
-          app_id: 'com.example.app',
-          owner_org: 'org-123',
-          name: 'Example app',
-          need_onboarding: false,
-          onboarding: {},
-        } }] }
-      }
-      throw new Error(`unexpected query ${text}`)
-    }),
-  }
+  return mockPgClient(vi.fn(async (text: string, values: readonly unknown[] = []) => {
+    if (text.includes('FROM public.channels')) {
+      mocks.channelPrincipal(principal)
+      const { data } = await mocks.callerChannelSelect()
+      return { rows: data ? [data] : [] }
+    }
+    if (text.includes('UPDATE public.apps')) {
+      mocks.updatePayload(JSON.parse(values[1] as string))
+      return { rows: [{ row: UPDATED_APP }] }
+    }
+    if (text.includes('FROM public.apps')) {
+      return { rows: [{
+        app_id: 'com.example.app',
+        owner_org: 'org-123',
+        name: 'Example app',
+        need_onboarding: false,
+        onboarding: {},
+      }] }
+    }
+    throw new Error(`unexpected query ${text}`)
+  }))
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: vi.fn(async (_c: unknown, principal: unknown, run: (client: unknown, drizzle: unknown) => Promise<unknown>) => run(createRlsClientMock(principal), {})),
+    withRlsContext: vi.fn(async (_c: unknown, principal: unknown, run: (client: unknown, pgSession: unknown) => Promise<unknown>) => run(createRlsClientMock(principal), {})),
   }
 })
 

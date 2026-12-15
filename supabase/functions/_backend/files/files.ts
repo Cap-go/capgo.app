@@ -27,6 +27,7 @@ import { enforceFileServingPolicy, withFileServingHeaders } from './file_serving
 import { FILES_SNIPPET_HEADER } from './files_edge_fill.ts'
 import { app as files_config } from './files_config.ts'
 import { parseUploadMetadata } from './parse.ts'
+import { findReadyBundleByPath } from './queries.generated.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
 import { buildDoPromotionCreateRequest, buildStatelessTusHeadFallbackResponse, resolveStatelessTusSession, STATELESS_TUS_SESSION_HEADER, stripStatelessTusTokenFromUrl, tryStatelessTusCompletedHead, tryStatelessTusCreate, tryStatelessTusPatch } from './statelessTusUpload.ts'
 import type { StatelessPromoteToDo } from './statelessTusUpload.ts'
@@ -1342,27 +1343,16 @@ async function checkWriteAppAccess(c: Context, next: Next) {
 
     // Ready bundle objects are immutable. Refuse resumable uploads that target a
     // finalized bundle path even if the caller has upload permission on the app.
-    let readyBundlePath: { rows: { id: number }[] }
+    let readyBundlePath: findReadyBundleByPath.Row | null
     try {
-      readyBundlePath = await withFreshPgRetry(c, 'checkWriteAppAccess.readyBundlePath', pgClient, client => client.query<{ id: number }>(
-        `
-          SELECT id
-          FROM public.app_versions
-          WHERE owner_org = $1
-            AND app_id = $2
-            AND r2_path = $3
-            AND COALESCE(deleted, false) = false
-            AND storage_provider IS DISTINCT FROM 'r2-direct'
-          LIMIT 1
-        `,
-        [owner_org, app_id, requestId],
-      ))
+      readyBundlePath = await withFreshPgRetry(c, 'checkWriteAppAccess.readyBundlePath', pgClient, client =>
+        findReadyBundleByPath.run(client, { ownerOrg: owner_org, appId: app_id, r2Path: requestId }))
     }
     catch (error) {
       throwDatabaseLookupError(c, 'checkWriteAppAccess.readyBundlePath', error, { app_id })
     }
 
-    if (readyBundlePath.rows.length > 0) {
+    if (readyBundlePath !== null) {
       cloudlog({
         requestId: c.get('requestId'),
         message: 'checkWriteAppAccess - ready bundle path mutation blocked',

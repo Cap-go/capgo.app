@@ -1,21 +1,20 @@
 import type { Context } from 'hono'
-import { sql } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, releasePgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, releasePgClient } from '../utils/pg.ts'
 import { waitAuthPgRetryJitter } from '../utils/pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from '../utils/pg_errors.ts'
 import { isLegacyChannelSelfStorePluginVersion } from '../utils/plugin_compatibility.ts'
 import { checkPermission, checkPermissionsBatch } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
+import { findLegacyPluginVersionsForApps, listSelfSetChannelsForOrg } from './queries.generated.ts'
 
-// Majors whose channel self-store cutoff is x.34.0. Each seek is one index
-// range on (app_id, plugin_version) and stops at the first matching row.
-const LEGACY_MAJORS = [5, 6, 7] as const
-const LEGACY_MINOR_LIMIT = 34
+// Majors whose channel self-store cutoff is x.34.0 (5, 6, 7; minors 0-33) are queried
+// in find_legacy_plugin_versions_for_apps.sql, each seek using one index range on
+// (app_id, plugin_version) and stopping at the first matching row.
 const MAX_APPS = 100
 
 export interface LegacyChannelSelfNoticeApp {
@@ -77,12 +76,12 @@ export function pickLegacyChannelSelfApps(apps: LegacyChannelSelfNoticeApp[]): L
 
 async function runLegacyChannelSelfRead<T>(
   c: Context,
-  run: (drizzle: ReturnType<typeof getDrizzleClient>) => Promise<T>,
+  run: (pgSession: ReturnType<typeof getPgExecutor>) => Promise<T>,
 ): Promise<T> {
   const executeOnce = async () => {
     const pg = await getPgClient(c, true)
     try {
-      return await run(getDrizzleClient(pg, { logger: false }))
+      return await run(getPgExecutor(pg, { logger: false }))
     }
     catch (error) {
       if (isFreshPgClientRetryError(error))
@@ -172,15 +171,11 @@ app.post('/', middlewareAuth, async (c) => {
   try {
     // Plain read-only queries stay Hyperdrive-cacheable and do not pin a
     // BEGIN READ ONLY transaction across the separate checkPermissionsBatch call.
-    const channels = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute<Record<string, unknown>>(sql`
-      SELECT a.app_id, a.name, c.id AS channel_id, c.name AS channel_name
-      FROM public.apps a
-      JOIN public.channels c ON c.app_id = a.app_id AND c.allow_device_self_set
-      WHERE a.owner_org = ${orgId}
-      ORDER BY a.app_id, c.name
-      LIMIT ${MAX_APPS * 20}
-    `))
-    const channelRows = parseChannelRows(channels.rows ?? [])
+    const channels = await runLegacyChannelSelfRead(c, pgSession => listSelfSetChannelsForOrg.run(pgSession, {
+      orgId,
+      limit: MAX_APPS * 20,
+    }))
+    const channelRows = parseChannelRows(channels)
     const appIds = [...new Set(channelRows.map(row => row.app_id))].slice(0, MAX_APPS)
     if (!appIds.length)
       return c.json({ apps: [] })
@@ -207,30 +202,10 @@ app.post('/', middlewareAuth, async (c) => {
 
     // One bounded index seek per app and legacy minor. Minors 0–33 are below
     // the x.34.0 cutoff, so a current 5.40.x fleet is never scanned.
-    const idList = sql.join(readableAppIds.map(appId => sql`${appId}`), sql`, `)
-    const rangeList = sql.join(
-      LEGACY_MAJORS.flatMap(major =>
-        Array.from({ length: LEGACY_MINOR_LIMIT }, (_, minor) => sql`(${major}::int, ${minor}::int)`),
-      ),
-      sql`, `,
-    )
-    const versions = await runLegacyChannelSelfRead(c, drizzle => drizzle.execute<Record<string, unknown>>(sql`
-      SELECT target.app_id, hit.plugin_version
-      FROM unnest(ARRAY[${idList}]::varchar[]) AS target(app_id)
-      CROSS JOIN (VALUES ${rangeList}) AS ranges(major, minor)
-      CROSS JOIN LATERAL (
-        SELECT d.plugin_version
-        FROM public.devices d
-        WHERE d.app_id = target.app_id
-          AND d.is_prod IS TRUE
-          AND d.is_emulator IS NOT TRUE
-          AND d.plugin_version >= (ranges.major::text || '.' || ranges.minor::text)
-          AND d.plugin_version < (ranges.major::text || '.' || ranges.minor::text || '/')
-        ORDER BY d.plugin_version
-        LIMIT 1
-      ) hit
-    `))
-    const versionRows = parseVersionRows(versions.rows ?? [])
+    const versions = await runLegacyChannelSelfRead(c, pgSession => findLegacyPluginVersionsForApps.run(pgSession, {
+      appIds: readableAppIds,
+    }))
+    const versionRows = parseVersionRows(versions)
     return c.json({ apps: buildLegacyChannelSelfApps(readableChannels, versionRows) })
   }
   catch (error) {

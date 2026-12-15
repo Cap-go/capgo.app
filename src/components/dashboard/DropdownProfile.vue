@@ -38,8 +38,8 @@ const isLoggingOut = ref(false)
 const menuWidth = ref('')
 const rawAppVersion = String(import.meta.env.VITE_APP_VERSION ?? '').trim()
 const appVersionLabel = rawAppVersion ? (rawAppVersion.startsWith('v') ? rawAppVersion : `v${rawAppVersion}`) : ''
-const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim())
-const triggerLabel = computed(() => [displayName.value, main.user?.email].filter(Boolean).join(', '))
+const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim() || main.user?.email || '')
+const triggerLabel = computed(() => [...new Set([displayName.value, main.user?.email].filter(Boolean))].join(', '))
 const acronym = computed(() => {
   let res = 'MD'
   if (main.user?.first_name && main.user?.last_name)
@@ -48,6 +48,8 @@ const acronym = computed(() => {
     res = main.user?.first_name[0]
   else if (main.user?.last_name)
     res = main.user?.last_name[0]
+  else if (main.user?.email?.trim())
+    res = main.user.email.trim()[0]
   return res.toUpperCase()
 })
 
@@ -163,7 +165,7 @@ async function logOut() {
     <button
       ref="trigger"
       type="button"
-      class="d-btn d-btn-ghost h-auto min-h-11 w-full justify-start gap-0 rounded-lg border-none p-0 text-left font-normal text-gray-300 shadow-none hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+      class="flex h-auto min-h-11 w-full items-center justify-start gap-0 rounded-lg border-none bg-transparent p-0 text-left font-normal text-gray-300 shadow-none transition-colors duration-150 cursor-pointer select-none hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500"
       :class="{ 'bg-slate-700/50': open }"
       :title="props.compact ? displayName || main.user?.email : undefined"
       :aria-label="triggerLabel"
@@ -184,7 +186,7 @@ async function logOut() {
         <span class="block font-medium truncate">
           {{ displayName }}
         </span>
-        <span class="block text-sm text-gray-400 truncate">
+        <span v-if="main.user?.email && main.user.email !== displayName" class="block text-sm text-gray-400 truncate">
           {{ main.user?.email }}
         </span>
       </span>

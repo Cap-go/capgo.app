@@ -21,6 +21,7 @@ import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
+import { isCurrentBrowserPhone, showsInitialNameStep } from '~/utils/onboardingProfile'
 import { allowOnboardingDashboardExploration, getAppGettingStartedPath, ONBOARDING_DASHBOARD_EXPLORED_EVENT } from '~/utils/onboardingRedirect'
 import { aiIntentEventProperties, readAiAgentProgress, readAiOnboardingGoal, withOnboardingSetupMode } from '~/utils/onboardingSetupMode'
 
@@ -67,7 +68,9 @@ let disposed = false
 // to their dashboard; first-time users only get a logout.
 const isAdditionalOrganization = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)).length > 1)
 const steps = computed(() => [
-  ...(isAdditionalOrganization.value ? [] : [{ id: 'name', label: t('unified-onboarding-step-about-you') }]),
+  ...(!isAdditionalOrganization.value && showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() })
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []),
   { id: 'mode', label: t('ai-onboarding-step-mode') },
   { id: 'plan', label: t('ai-onboarding-step-plan') },
   { id: 'agent', label: t('ai-onboarding-step-agent') },

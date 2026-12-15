@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
+import { getAppOrgEncryptionPolicy } from '../app_queries.generated.ts'
 
 // Organization encryption policy shared by bundle create and upsert.
 
@@ -17,15 +18,16 @@ export async function getAppOrganization(c: Context, appId: string): Promise<App
   let app: AppWithOrg | undefined
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query<AppWithOrg>(
-      `SELECT a.owner_org, json_build_object('enforce_encrypted_bundles', o.enforce_encrypted_bundles, 'required_encryption_key', o.required_encryption_key) AS orgs
-      FROM public.apps a
-      JOIN public.orgs o ON o.id = a.owner_org
-      WHERE a.app_id = $1`,
-      [appId],
-    )
-    if (result.rows.length === 1)
-      app = result.rows[0]
+    const row = await getAppOrgEncryptionPolicy.run(pg, { appId })
+    if (row) {
+      app = {
+        owner_org: row.owner_org,
+        orgs: {
+          enforce_encrypted_bundles: row.enforce_encrypted_bundles,
+          required_encryption_key: row.required_encryption_key,
+        },
+      }
+    }
   }
   catch (appError) {
     throw simpleError('cannot_find_app', 'Cannot find app', { supabaseError: appError })

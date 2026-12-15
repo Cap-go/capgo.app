@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   checkPermissionMock,
@@ -43,13 +44,11 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
 // The org read runs as the caller (withRlsContext), the write on the connection role (getPgClient).
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => undefined,
-  getPgClient: async () => ({
-    query: async (text: string, values: unknown[]) => {
-      if (!text.startsWith('UPDATE public.orgs SET management_email'))
-        throw new Error(`unexpected query ${text}`)
-      const updatedOrg = orgUpdateMock(values)
-      return { rows: updatedOrg ? [updatedOrg] : [] }
-    },
+  getPgClient: async () => mockPgClient(async (text, values) => {
+    if (!text.includes('UPDATE public.orgs') || !text.includes('SET management_email'))
+      throw new Error(`unexpected query ${text}`)
+    const updatedOrg = orgUpdateMock(values)
+    return { rows: updatedOrg ? [updatedOrg] : [] }
   }),
 }))
 
@@ -64,14 +63,12 @@ const CUSTOMER_ID = 'cus_billing_email'
 const CREATOR_ID = '22222222-2222-4222-8222-222222222222'
 
 function mockOrgLookup(organization: Record<string, unknown> | null) {
-  withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({
-    query: async (text: string, values: unknown[]) => {
-      if (!text.includes('FROM public.orgs WHERE id = $1'))
-        throw new Error(`unexpected query ${text}`)
-      orgLookupMock(values)
-      return { rows: organization ? [{ row: organization }] : [] }
-    },
-  }))
+  withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (text, values) => {
+    if (!text.includes('FROM public.orgs') || !text.includes('WHERE id = $1'))
+      throw new Error(`unexpected query ${text}`)
+    orgLookupMock(values)
+    return { rows: organization ? [organization] : [] }
+  })))
 }
 
 function mockOrgUpdate(updatedOrg: { id: string } | null) {

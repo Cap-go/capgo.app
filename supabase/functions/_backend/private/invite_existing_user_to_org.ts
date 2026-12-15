@@ -8,6 +8,12 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { version } from '../utils/version.ts'
+import {
+  findOrgUserInviteMembership,
+  findUserProfileByEmail,
+  getOrgIdAndName,
+  queueOrgInvitationEmail,
+} from './auth_queries.generated.ts'
 
 const inviteExistingUserSchema = z.object({
   email: z.email(),
@@ -88,12 +94,9 @@ app.post('/', middlewareAuth, async (c) => {
   const pgPool = await getPgClient(c)
   try {
     cloudlog({ requestId, context: 'invite_existing_user_to_org fetch organization', orgId: body.org_id })
-    let org: { id: string, name: string } | undefined
+    let org: getOrgIdAndName.Row | null
     try {
-      ({ rows: [org] } = await pgPool.query<{ id: string, name: string }>(
-        'SELECT id, name FROM public.orgs WHERE id = $1',
-        [body.org_id],
-      ))
+      org = await getOrgIdAndName.run(pgPool, { orgId: body.org_id })
     }
     catch (orgError) {
       return quickError(500, 'failed_to_invite_user', 'Failed to fetch organization', { error: (orgError as Error).message })
@@ -109,12 +112,9 @@ app.post('/', middlewareAuth, async (c) => {
       orgId: body.org_id,
       invitedEmail: maskEmail(body.email),
     })
-    let invitedUser: { id: string, email: string, first_name: string | null, last_name: string | null } | undefined
+    let invitedUser: findUserProfileByEmail.Row | null
     try {
-      ({ rows: [invitedUser] } = await pgPool.query<{ id: string, email: string, first_name: string | null, last_name: string | null }>(
-        'SELECT id, email, first_name, last_name FROM public.users WHERE email = $1 LIMIT 1',
-        [body.email],
-      ))
+      invitedUser = await findUserProfileByEmail.run(pgPool, { email: body.email })
     }
     catch (invitedUserError) {
       return quickError(500, 'failed_to_invite_user', 'Failed to fetch invited user', { error: (invitedUserError as Error).message })
@@ -130,12 +130,12 @@ app.post('/', middlewareAuth, async (c) => {
       orgId: body.org_id,
       invitedUserId: invitedUser.id,
     })
-    let membership: { id: string, is_invite: boolean | null, rbac_role_name: string | null } | undefined
+    let membership: findOrgUserInviteMembership.Row | null
     try {
-      ({ rows: [membership] } = await pgPool.query<{ id: string, is_invite: boolean | null, rbac_role_name: string | null }>(
-        'SELECT id, is_invite, rbac_role_name FROM public.org_users WHERE org_id = $1 AND user_id = $2 LIMIT 1',
-        [body.org_id, invitedUser.id],
-      ))
+      membership = await findOrgUserInviteMembership.run(pgPool, {
+        orgId: body.org_id,
+        userId: invitedUser.id,
+      })
     }
     catch (membershipError) {
       return quickError(500, 'failed_to_invite_user', 'Failed to fetch organization membership', { error: (membershipError as Error).message })
@@ -180,22 +180,23 @@ app.post('/', middlewareAuth, async (c) => {
 
     // In a transaction: a cached answer would report QUEUED (or COOLDOWN)
     // without running the function, so no email would be queued.
-    const { rows } = await withPgTransaction(pgPool, tx => tx.query<{ status: string }>(
-      'SELECT public.queue_org_invitation_email($1, $2::bigint, $3::uuid) AS status',
-      ['existing', membership.id, inviterId],
-    ))
-    if (rows[0]?.status === 'COOLDOWN') {
+    const { status } = await withPgTransaction(pgPool, tx => queueOrgInvitationEmail.run(tx, {
+      inviteKind: 'existing',
+      membershipId: membership.id,
+      inviterId,
+    }))
+    if (status === 'COOLDOWN') {
       return quickError(409, 'user_already_invited', 'User already invited recently. Please wait before resending.', {
         reason: 'invite_recently_sent',
         cooldown_minutes: INVITE_RESEND_COOLDOWN_MINUTES,
       })
     }
-    if (rows[0]?.status === 'NOT_PENDING')
+    if (status === 'NOT_PENDING')
       return quickError(409, 'invite_already_accepted', 'Invitation is no longer pending')
-    if (rows[0]?.status !== 'QUEUED')
+    if (status !== 'QUEUED')
       return quickError(500, 'failed_to_send_invite_email', 'Failed to queue invitation email')
 
-    cloudlog({ requestId, context: 'invite_existing_user_to_org queued', orgId: body.org_id, invitationId: membership.id })
+    cloudlog({ requestId, context: 'invite_existing_user_to_org queued', orgId: body.org_id, invitationId: String(membership.id) })
   }
   finally {
     closeClient(c, pgPool)

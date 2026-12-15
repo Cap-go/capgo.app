@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { load } from 'https://deno.land/std@0.224.0/dotenv/mod.ts'
-import pg from 'npm:pg@8'
+import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 const accountId = 'THE ACCOUNT ID TO RESTORE'
 

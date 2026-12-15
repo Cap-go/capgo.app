@@ -1,4 +1,6 @@
+import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 import { TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
 import { nextSessionAlarmAtMs, sessionAlarmAtMs, teardownReasonAtAlarm } from '../cloudflare_workers/terminal/lib/security.ts'
 import {
@@ -20,18 +22,22 @@ const pgQueries = vi.hoisted(() => ({
 }))
 
 interface MockTerminalConn {
+  [DRIZZLE_CONNECTION_SYMBOL]: true
+  isPooled: false
   end: () => Promise<void>
-  query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+  query: (sql: string, params?: unknown[], options?: PgQueryOptions) => Promise<unknown>
   pipelinedTransaction: (options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>[]) => Promise<unknown[]>
 }
 
 vi.mock('drizzle-orm/postgres/client', () => ({
   connect: async () => {
     const conn: MockTerminalConn = {
+      [DRIZZLE_CONNECTION_SYMBOL]: true,
+      isPooled: false,
       async end() {},
-      async query(sql: string, params: unknown[] = []) {
+      async query(sql: string, params: unknown[] = [], options?: PgQueryOptions) {
         pgQueries.calls.push({ sql, params })
-        return { rows: pgQueries.rows }
+        return encodeMockQueryResult({ rows: pgQueries.rows as Record<string, unknown>[] }, options)
       },
       async pipelinedTransaction(options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>[]) {
         pgQueries.calls.push({ sql: options?.readOnly === false ? 'BEGIN READ WRITE' : 'BEGIN', params: [], txOptions: options })
@@ -183,7 +189,7 @@ describe('terminal teardown finish retry', () => {
     await finalizeTerminalSession({ connectionString: 'postgres://unused' }, 'k', 'client_end', endedAtMs)
 
     expect(pgQueries.calls).toHaveLength(4)
-    expect(pgQueries.calls[2].sql).toContain('terminal_session_finish($1::text, $2::text, $3::timestamptz)')
+    expect(pgQueries.calls[2].sql).toMatch(/terminal_session_finish\(\s*\$1::text,\s*\$2::text,\s*\$3::timestamptz\s*\)/)
     expect(pgQueries.calls[2].params).toEqual(['k', 'client_end', '2026-11-27T12:00:00.000Z'])
   })
 })
@@ -204,10 +210,10 @@ describe('terminal write RPCs reach the database, not the Hyperdrive cache', () 
 
   it('runs reserve, set/consume ws token and finish inside BEGIN READ WRITE ... COMMIT', async () => {
     const apikey = await import('../cloudflare_workers/terminal/lib/apikey.ts')
-    pgQueries.rows = [{ result: { ok: true }, ok: true, minutes: 1 }]
+    pgQueries.rows = [{ result: { ok: true }, ok: true, started_at_ms: '1796000000000', minutes: 1 }]
     await expectWrappedInTransaction('terminal_session_reserve', () => apikey.reserveTerminalSession(hyperdrive, {
       sessionKey: 'k',
-      orgId: 'o',
+      orgId: '11111111-1111-4111-8111-111111111111',
       appId: 'a',
       apikeyId: 1,
       maxDurationMinutes: TERMINAL_MAX_SESSION_MINUTES,
@@ -274,7 +280,7 @@ describe('terminal session clock seeded from the DB reservation', () => {
 
     const reserved = await reserveTerminalSession({ connectionString: 'postgres://unused' }, {
       sessionKey: 'k',
-      orgId: 'o',
+      orgId: '11111111-1111-4111-8111-111111111111',
       appId: 'a',
       apikeyId: 1,
       maxDurationMinutes: TERMINAL_MAX_SESSION_MINUTES,
@@ -286,7 +292,7 @@ describe('terminal session clock seeded from the DB reservation', () => {
 
   it('reserveTerminalSession passes on the key id a reused reservation was made with', async () => {
     const { reserveTerminalSession } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
-    const input = { sessionKey: 'k', orgId: 'o', appId: 'a', apikeyId: 1, maxDurationMinutes: TERMINAL_MAX_SESSION_MINUTES, maxConcurrency: 2 }
+    const input = { sessionKey: 'k', orgId: '11111111-1111-4111-8111-111111111111', appId: 'a', apikeyId: 1, maxDurationMinutes: TERMINAL_MAX_SESSION_MINUTES, maxConcurrency: 2 }
     pgQueries.rows = [{ result: { ok: true, created: false, reused: true, started_at_ms: '1800000000000', apikey_id: 42 } }]
     expect((await reserveTerminalSession({ connectionString: 'postgres://unused' }, input)).reservedKeyId).toBe('42')
     pgQueries.rows = [{ result: { ok: true, created: false, reused: true, started_at_ms: '1800000000000', apikey_id: null } }]

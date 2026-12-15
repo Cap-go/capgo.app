@@ -1,0 +1,628 @@
+import { buildPlanValidationExpression } from '../supabase/functions/_backend/plugin_runtime/utils/plan_sql.ts'
+import type { DynamicTemplate } from './reylo-coverage'
+import { analyticsStatements, builderStatements, coverageCases, coverTemplates } from './reylo-coverage'
+import type { Node } from 'typescript'
+import { buildSync } from 'esbuild'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { channelSql, defaultFilter, ownerSql, platformFilter } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts'
+import { compileSql, sql as pgSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import ts from 'typescript'
+import { versionManifestRowsSql as pluginManifestRows, versionManifestRowsWithSizeSql } from '../supabase/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
+import { webhookCreatedSelect, webhookPublicSelect } from '../supabase/functions/_backend/public/webhooks/response.ts'
+import { deltaFileS3PathSql, deltaSessionJoinSql, versionManifestRowsSql } from '../supabase/functions/_backend/utils/version_manifest_sql.ts'
+import { getLocalDbConfig, localDbUrl } from './local-db'
+
+export interface QueryModule {
+  readonly dir: string
+  readonly out: string
+}
+
+/**
+ * Native Reylo `.sql` query directories and their `reylo generate typescript` outputs.
+ * Split per worker / domain so Cloudflare Workers only bundle the queries they import.
+ */
+export const QUERY_MODULES: readonly QueryModule[] = [
+  { dir: 'cloudflare_workers/api/queries', out: 'cloudflare_workers/api/queries.generated.ts' },
+  { dir: 'cloudflare_workers/terminal/queries', out: 'cloudflare_workers/terminal/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/files/queries', out: 'supabase/functions/_backend/files/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/mcp/queries', out: 'supabase/functions/_backend/mcp/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/plugin_runtime/queries', out: 'supabase/functions/_backend/plugin_runtime/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/plugin_runtime/notification_queries', out: 'supabase/functions/_backend/plugin_runtime/notification_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/triggers/queries', out: 'supabase/functions/_backend/triggers/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/private/auth_queries', out: 'supabase/functions/_backend/private/auth_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/private/queries', out: 'supabase/functions/_backend/private/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/public/app_queries', out: 'supabase/functions/_backend/public/app_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/public/queries', out: 'supabase/functions/_backend/public/queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/utils/billing_queries', out: 'supabase/functions/_backend/utils/billing_queries.generated.ts' },
+  { dir: 'supabase/functions/_backend/utils/queries', out: 'supabase/functions/_backend/utils/queries.generated.ts' },
+] as const
+
+const GENERATED_FILES = new Set(QUERY_MODULES.map(module => module.out))
+
+// Minimal inline static SQL exceptions that stay in TypeScript (exported SQL constants
+// shared with tests/builders, and the session-level advisory lock heartbeat).
+const ALLOWED_INLINE_STATIC_FILES = new Set([
+  'supabase/functions/_backend/public/replication.ts',
+  'supabase/functions/_backend/triggers/cron_stat_app.ts',
+  'supabase/functions/_backend/utils/deploy_report.ts',
+  'supabase/functions/_backend/utils/stripe_trial_plan.ts',
+])
+
+const statement = /^\s*(?:--[^\n]*\n\s*)*(?:select\s+|insert\s+into\s+|update\s+[\w".]+\s+(?:(?:as\s+)?\w+\s+)?set\b|delete\s+from\s+|with\s+(?:recursive\s+)?\w+(?:\s*\([\w,\s"]+\))?\s+as\b)/i
+
+interface Query {
+  location: string
+  sql: string
+}
+
+// Let TypeScript resolve lexical bindings, including switch, loop and catch
+// scopes. Only bind the current source, without loading dependencies or libs.
+const checkers = new WeakMap<ts.SourceFile, ts.TypeChecker>()
+function localValue(node: Node): Node | null | undefined {
+  if (!ts.isIdentifier(node))
+    return
+  const source = node.getSourceFile()
+  let checker = checkers.get(source)
+  if (!checker) {
+    const options = { noLib: true, noResolve: true, types: [] }
+    const host = ts.createCompilerHost(options)
+    host.getSourceFile = file => file === source.fileName ? source : undefined
+    checker = ts.createProgram([source.fileName], options, host).getTypeChecker()
+    checkers.set(source, checker)
+  }
+  const symbol = checker.getSymbolAtLocation(node)
+  if (!symbol || symbol.flags & ts.SymbolFlags.Alias)
+    return
+  const declaration = symbol.valueDeclaration
+  if (declaration && ts.isParameter(declaration) && ts.isIdentifier(declaration.name))
+    return declaration
+  if (!declaration || !ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)
+    || !ts.isVariableDeclarationList(declaration.parent) || !(declaration.parent.flags & ts.NodeFlags.Const)
+    || declaration.end > node.pos)
+    return null
+  return declaration.initializer ?? null
+}
+
+function unwrap(node: Node): Node {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node))
+    node = node.expression
+  return node
+}
+
+// A mixed conditional cannot be represented as a single bind. Follow aliases
+// only to earlier const declarations, so circular initializers cannot recurse.
+function sqlFragment(node: Node): boolean {
+  node = unwrap(node)
+  if (ts.isIdentifier(node)) {
+    const value = localValue(node)
+    return !!value && sqlFragment(value)
+  }
+  if (ts.isConditionalExpression(node))
+    return sqlFragment(node.whenTrue) || sqlFragment(node.whenFalse)
+  if (ts.isTaggedTemplateExpression(node))
+    return node.tag.getText() === 'sql'
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression.getText()
+    // Unrecognized SQL helpers must remain dynamic. Only param is a bind.
+    return callee !== 'sql.param' && (callee.startsWith('sql.') || callee.startsWith('sql[')
+      || (ts.isPropertyAccessExpression(node.expression) && sqlFragment(node.expression.expression)))
+  }
+  return false
+}
+
+// The SQL helper binds template values and composes SQL fragments. Keep both branches
+// of conditional fragments. Plain JS interpolation, by contrast, is SQL text.
+function variants(node: Node, tagged: boolean, constants: Map<string, string>): string[] {
+  node = unwrap(node)
+  if (ts.isIdentifier(node)) {
+    const local = localValue(node)
+    if (tagged && local && sqlFragment(local))
+      return variants(local, true, constants)
+    if (local && (ts.isStringLiteralLike(local) || ts.isNumericLiteral(local)))
+      return [local.text]
+    if (local === undefined && constants.has(node.text))
+      return [constants.get(node.text)!]
+    return []
+  }
+  if (ts.isNumericLiteral(node))
+    return [node.text]
+  if (ts.isTaggedTemplateExpression(node) && node.tag.getText() === 'sql')
+    return variants(node.template, true, constants)
+  if (ts.isConditionalExpression(node)) {
+    if (tagged && sqlFragment(node.whenTrue) !== sqlFragment(node.whenFalse))
+      return []
+    const yes = variants(node.whenTrue, tagged, constants)
+    const no = variants(node.whenFalse, tagged, constants)
+    return yes.length && no.length ? [...yes, ...no] : []
+  }
+  if (ts.isCallExpression(node) && node.expression.getText() === 'sql.empty')
+    return ['']
+  if (ts.isCallExpression(node) && node.expression.getText() === 'sql.raw')
+    return variants(node.arguments[0], false, constants)
+  if (ts.isCallExpression(node) && node.expression.getText() === 'sql.identifier') {
+    const name = node.arguments[0]
+    return name && ts.isStringLiteralLike(name) ? ['"' + name.text.replaceAll('"', '""') + '"'] : []
+  }
+  // One element of a mapped list is enough to check its SQL shape.
+  if (ts.isCallExpression(node) && node.expression.getText() === 'sql.join') {
+    const list = node.arguments[0]
+    if (list && ts.isCallExpression(list) && ts.isPropertyAccessExpression(list.expression) && list.expression.name.text === 'map') {
+      const mapper = list.arguments[0]
+      if (mapper && ts.isArrowFunction(mapper) && ts.isTaggedTemplateExpression(mapper.body))
+        return variants(mapper.body, true, constants)
+    }
+    return []
+  }
+  if (!ts.isTemplateExpression(node))
+    return ts.isStringLiteralLike(node) ? [node.text] : []
+
+  let parts = [node.head.text]
+  for (const { expression, literal: tail } of node.templateSpans) {
+    const fragment = !tagged || sqlFragment(expression)
+    let values = fragment ? variants(expression, tagged, constants) : ['$1']
+    if (ts.isIdentifier(expression) && !tagged && !values.length) {
+      // Only the nearest binding may provide finite identifier choices.
+      const parameter = localValue(expression)
+      if (parameter && ts.isParameter(parameter) && parameter.type && ts.isUnionTypeNode(parameter.type)) {
+        const names = parameter.type.types.flatMap(t => ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? [t.literal.text] : [])
+        if (names.length === parameter.type.types.length)
+          values = names
+      }
+    }
+    if (!tagged && ts.isCallExpression(expression) && expression.arguments.length === 2) {
+      const [a, b] = expression.arguments
+      if (ts.isStringLiteral(a) && ts.isStringLiteral(b)) {
+        if (expression.expression.getText() === 'deltaFileS3PathSql')
+          values = [deltaFileS3PathSql(a.text, b.text)]
+        if (expression.expression.getText() === 'deltaSessionJoinSql')
+          values = [deltaSessionJoinSql(a.text, b.text)]
+      }
+    }
+    const local = tagged && localValue(expression)
+    if (tagged && expression.getText().startsWith('versionManifestRowsWithSizeSql('))
+      values = [compileSql(versionManifestRowsWithSizeSql(1)).sql]
+    if (tagged && expression.getText() === 'planExpression' && local && ts.isCallExpression(local) && local.expression.getText() === 'buildPlanValidationExpression') {
+      const owner = local.arguments[1].getText() === 'sql`app_versions.owner_org`' ? pgSql`app_versions.owner_org` : pgSql`apps.owner_org`
+      values = [compileSql(buildPlanValidationExpression(['mau', 'storage'], owner)).sql]
+    }
+    if (tagged && expression.getText() === 'platformFilter(platform)')
+      values = ['ios', 'android', 'electron'].map(platform => compileSql(platformFilter(platform)).sql)
+    if (tagged && expression.getText() === 'defaultFilter(platform, channelName)')
+      values = [null, 'test'].map(name => compileSql(defaultFilter('ios', name)).sql)
+    if (!values.length || parts.length * values.length > 128)
+      return []
+    parts = parts.flatMap(part => values.map(value => part + value + tail.text))
+  }
+  return parts
+}
+
+// Reylo requires a unique slot for each occurrence. Renumber only the analysis
+// copy for dynamic templates. Static queries live in .sql files using named params.
+export function uniqueSlots(sql: string) {
+  let index = 0
+  return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|\$\d+/g,
+    token => token.startsWith('$') ? '$' + ++index : token)
+}
+
+export function extractQueries(file: string, text: string, templates?: DynamicTemplate[]) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  const queries: Query[] = []
+  const dynamic: string[] = []
+  const constants = new Map<string, string>()
+  if (file.includes('/public/webhooks/')) {
+    constants.set('webhookPublicSelect', webhookPublicSelect)
+    constants.set('webhookCreatedSelect', webhookCreatedSelect)
+  }
+  function visit(node: Node) {
+    // A const binding does not make a builder immutable. Refuse mutation
+    // through aliases too, even when it appears after the original template.
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const key = ts.isPropertyAccessExpression(node) ? node.name.text
+        : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined
+      if (key === 'append' && sqlFragment(node.expression)) {
+        const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1
+        throw new Error('Cannot infer a mutated SQL fragment at ' + file + ':' + line + '. Compose immutable templates instead.')
+      }
+    }
+
+    if (ts.isTemplateExpression(node) || ts.isStringLiteralLike(node)) {
+      const head = ts.isTemplateExpression(node) ? node.head.text : node.text
+      const parent = node.parent
+      const tag = ts.isTaggedTemplateExpression(parent) ? parent : undefined
+      const call = tag?.parent ?? parent
+      // Include statements assembled by appending clauses to a local SQL prefix.
+      const prefix = !head.trim() && ts.isTemplateExpression(node) ? localValue(node.templateSpans[0].expression) : null
+      const startsWithSql = prefix && ts.isStringLiteralLike(prefix) && statement.test(prefix.text)
+      const dynamicUpdate = ts.isTemplateExpression(node) && /^\s*update\s+(?:"?public"?\.)?$/i.test(head) && /\bset\s/i.test(node.getText())
+      if ((statement.test(head) || startsWithSql || dynamicUpdate) && (!tag || tag.tag.getText() === 'sql')
+        && !(ts.isCallExpression(call) && call.expression.getText().match(/(?:\.describe|simpleError|quickError)$/))) {
+        const location = file + ':' + (source.getLineAndCharacterOfPosition(node.getStart()).line + 1)
+        if (ts.isVariableDeclaration(call) && ((file.endsWith('/replication.ts') && call.name.getText() === 'slotsCte')
+          || (file.endsWith('/manifest_size.ts') && call.name.getText().startsWith('MANIFEST_SIZE_'))))
+          return
+        if (file.endsWith('/version_manifest_sql.ts') && head.includes('SELECT delta_file.file_name,'))
+          return
+        // The complete composed statements are analyzed in pluginQueries below.
+        if (file.endsWith('/pluginStateSelects.ts') && ts.isReturnStatement(call))
+          return
+        const sql = variants(node, !!tag, constants)
+        if (!sql.length) {
+          dynamic.push(location)
+          if (ts.isTemplateExpression(node))
+            templates?.push({ node, location })
+        }
+        for (const query of sql)
+          queries.push({ location, sql: uniqueSlots(query) })
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return { queries, dynamic }
+}
+
+// Exercise the actual composed queries, including both manifest implementations.
+async function manifestQueries() {
+  const api = await import('../supabase/functions/_backend/utils/manifest_size.ts')
+  const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts')
+  const queries: Record<string, string[]> = {
+    'utils/version_manifest_sql.ts': [compileSql(versionManifestRowsSql(1)).sql],
+    'plugin_runtime/utils/version_manifest_sql.ts': [pluginManifestRows, versionManifestRowsWithSizeSql].map(build => compileSql(build(1)).sql),
+    'utils/manifest_size.ts': [],
+    'plugin_runtime/utils/manifest_size.ts': [plugin.buildManifestVersionSizesQuery('com.example.test', [1]).text],
+  }
+  const file = { file_name: null, file_hash: 'example', download_url: null, version_id: null }
+  for (const [path, { buildManifestSizeLookupQuery: build }] of [['utils/manifest_size.ts', api], ['plugin_runtime/utils/manifest_size.ts', plugin]] as const) {
+    for (const files of [[file], [{ ...file, version_id: 1 }], [file, { ...file, version_id: 1 }]]) {
+      for (const versionId of [1, undefined]) {
+        const query = build('com.example.test', '1.0', versionId, files)
+        if (query)
+          queries[path].push(query.text)
+      }
+    }
+  }
+  return queries
+}
+
+export function checkConsoleRpcs(names: Iterable<string>, functions: readonly { name: string }[]) {
+  const available = new Set(functions.map(fn => fn.name))
+  const missing = [...names].filter(name => !available.has(name))
+  if (missing.length)
+    throw new Error('Missing console RPCs in the migrated catalog: ' + missing.join(', '))
+}
+
+export function isNonPostgresSqlModule(file: string): boolean {
+  // These modules use Analytics Engine, D1, or Durable Object SQLite, not PostgreSQL.
+  return (
+    file.startsWith('cloudflare_workers/translation/')
+    || file === 'cloudflare_workers/plugin/plugin_state_region_do.ts'
+    || file.endsWith('/utils/cloudflare.ts')
+    || file.endsWith('/utils/nativeNotifications.ts')
+  )
+}
+
+export function checkSqlModuleCoverage(sqlFiles: readonly string[], modules: readonly QueryModule[] = QUERY_MODULES) {
+  const uncovered = sqlFiles.filter(file => !modules.some(module => file.startsWith(module.dir + '/')))
+  if (uncovered.length) {
+    throw new Error(
+      'SQL files outside registered QUERY_MODULES in scripts/reylo.ts:\n'
+      + uncovered.join('\n'),
+    )
+  }
+}
+
+export function stripReyloExplainNotes(text: string): string {
+  // Reylo embeds advisory `EXPLAIN` sequential-scan notes in JSDoc comments.
+  // On empty/seeded databases, Postgres planner tie-breakers and background
+  // autovacuum ANALYZE can vary which scan note appears without changing any
+  // generated SQL, parameters, row types, or error types.
+  return text.replace(/(?:\n \*)*\n \* Postgres reads every row of [^\n]*/g, '')
+}
+
+export function checkGeneratedModule(path: string, committed: string, generated: string) {
+  const normalizedCommitted = stripReyloExplainNotes(committed)
+  const normalizedGenerated = stripReyloExplainNotes(generated)
+  if (normalizedCommitted === normalizedGenerated)
+    return
+  const before = normalizedCommitted.split('\n')
+  const after = normalizedGenerated.split('\n')
+  let index = 0
+  while (before[index] === after[index])
+    index++
+  throw new Error([
+    path + ':' + (index + 1) + ' native Reylo generated module is out of date',
+    'Committed: ' + (before[index] ?? '<end of file>'),
+    'Generated: ' + (after[index] ?? '<end of file>'),
+    'Run bun run db:generate-queries and commit the result.',
+  ].join('\n'))
+}
+
+// Feed the real console compiler the migrated catalog. Analyze the generated
+// SQL only. Never run these requests against user data.
+async function consoleQueries(database: string) {
+  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+  const { readConsoleQueryCatalog } = await import('../supabase/functions/_backend/private/console_query_run.ts')
+  const { compileConsoleQuery } = await import('../supabase/functions/_backend/private/console_query_sql.ts')
+  const { CONSOLE_TABLES, CONSOLE_RPCS } = await import('../supabase/functions/_backend/utils/console_query_allowlist.ts')
+  const client = new Client({ connectionString: database })
+  await client.connect()
+  try {
+    const catalog = await readConsoleQueryCatalog(client)
+    const queries: Query[] = []
+    for (const name of CONSOLE_TABLES) {
+      const operations = [{ method: 'select', args: ['*', { count: 'exact' }] }]
+      const { text } = compileConsoleQuery(catalog, { kind: 'table', name, args: [], operations })
+      queries.push({ location: 'console table ' + name, sql: uniqueSlots(text) })
+    }
+    const row = { id: '00000000-0000-4000-8000-000000000001', email: 'fixture@example.com' }
+    for (const method of ['select', 'insert', 'upsert', 'update', 'delete']) {
+      const args: unknown[] = method === 'delete' ? [] : [row, { onConflict: 'id' }]
+      for (const options of [null, {}, { count: 'exact' }, { head: true, count: 'exact' }]) {
+        const operations = method === 'select' ? [] : [{ method, args }]
+        if (options)
+          operations.push({ method: 'select', args: ['*', options] })
+        if (!operations.length)
+          continue
+        const { text } = compileConsoleQuery(catalog, { kind: 'table', name: 'users', args: [], operations })
+        queries.push({ location: 'console ' + method, sql: uniqueSlots(text) })
+      }
+    }
+    checkConsoleRpcs(CONSOLE_RPCS, catalog.functions)
+    for (const fn of catalog.functions) {
+      if (!CONSOLE_RPCS.has(fn.name))
+        continue
+      const args = [Object.fromEntries(fn.argNames.map(key => [key, null]))]
+      const { text } = compileConsoleQuery(catalog, { kind: 'rpc', name: fn.name, args, operations: [] })
+      queries.push({ location: 'console RPC ' + fn.name, sql: uniqueSlots(text) })
+    }
+    // No console RPC currently returns SETOF scalar. Exercise that compiler
+    // branch with an existing SETOF uuid function, without changing permissions.
+    const scalar = { name: 'long_canceled_org_ids', argNames: [], argTypes: [], returnsSet: true, returnsComposite: false, defaultCount: 0 }
+    const compiled = compileConsoleQuery({ ...catalog, functions: [scalar] }, { kind: 'rpc', name: scalar.name, args: [{}], operations: [] })
+    queries.push({ location: 'scalar set RPC', sql: compiled.text })
+    const queues = await client.query<{ queue_name: string }>('SELECT queue_name FROM pgmq.list_queues()')
+    const queueNames = queues.rows.map(row => row.queue_name)
+    if (!queueNames.length || queueNames.some(name => !/^[a-z0-9_]+$/i.test(name)))
+      throw new Error('Expected valid pgmq queue names in the migrated catalog')
+    return { queries, queueNames }
+  }
+  finally {
+    await client.end()
+  }
+}
+
+function pluginQueries(): Query[] {
+  const app = 'com.example.test'
+  const lookups: Parameters<typeof channelSql>[1][] = [
+    { kind: 'device', deviceId: 'test' },
+    { kind: 'id', channelId: 1 },
+    ...['ios', 'android', 'electron'].flatMap(platform => ['', 'test'].map(name => ({ kind: 'default' as const, platform, name }))),
+  ]
+  const plan = buildPlanValidationExpression(['mau', 'storage'], pgSql`apps.owner_org`)
+  const statements = [ownerSql(app), ownerSql(app, plan, undefined, false), ownerSql(app, plan, pgSql`NULL`), channelSql(app, { kind: 'snapshot' }, true, true, false)]
+  for (const lookup of lookups) {
+    for (const metadata of [false, true]) {
+      statements.push(channelSql(app, lookup, true, metadata, false))
+      for (const manifest of [false, true])
+        statements.push(channelSql(app, lookup, false, metadata, manifest))
+    }
+  }
+  return statements.map((statement, index) => ({ location: 'pluginStateSelects:' + index, sql: compileSql(statement).sql }))
+}
+
+function runReyloGenerate(dir: string, out: string, database: string) {
+  const result = spawnSync('./node_modules/.bin/reylo', ['generate', 'typescript', dir, '--out', out], {
+    env: { ...process.env, DATABASE_URL: database },
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  if (result.error)
+    throw result.error
+  if (result.status !== 0)
+    throw new Error(`reylo generate typescript ${dir} failed:\n${result.stderr || result.stdout}`)
+}
+
+export const REYLO_DENO_RUNTIME_OUT = 'supabase/functions/_backend/utils/reylo_module.generated.js'
+
+export function buildReyloDenoRuntime(): string {
+  const result = buildSync({
+    entryPoints: ['./node_modules/reylo/src/module.js'],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    minify: true,
+    target: 'es2022',
+    write: false,
+    banner: {
+      js: '// @ts-nocheck\n// Generated from reylo/module by `bun run db:generate-queries` for Supabase Edge Functions (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
+    },
+  })
+  const output = result.outputFiles?.[0]?.text
+  if (!output)
+    throw new Error('esbuild produced no output while bundling reylo/module for Supabase Edge Functions')
+  return output
+}
+
+async function assertCleanReyloDatabase(database: string) {
+  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+  const client = new Client({ connectionString: database })
+  await client.connect()
+  try {
+    const result = await client.query<{ nspname: string }>(
+      `SELECT nspname FROM pg_namespace WHERE nspname = 'test_overrides'`,
+    )
+    if (result.rows.length > 0) {
+      throw new Error(
+        'Local Postgres has the pgTAP `test_overrides` schema installed (from `bun run db:test`), '
+        + 'which shadows pg_catalog.now() and changes Reylo query analysis. '
+        + 'Run against a clean provisioned DB (`bun run db:down && bun run db:up && bun run db:provision`).',
+      )
+    }
+  }
+  finally {
+    await client.end()
+  }
+}
+
+async function main() {
+  const writeMode = process.argv.includes('--write')
+  const lintMode = process.argv.includes('--lint')
+  const database = localDbUrl(getLocalDbConfig())
+  await assertCleanReyloDatabase(database)
+
+  const trackedSqlFiles = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions/_backend', 'cloudflare_workers'], { encoding: 'utf8' })
+    .split('\0').filter(file =>
+      file.endsWith('.sql')
+      && !file.startsWith('cloudflare_workers/migrations_moved/')
+      && !file.startsWith('cloudflare_workers/translation/')
+      && existsSync(file),
+    ).sort()
+  checkSqlModuleCoverage(trackedSqlFiles)
+
+  // 1. Native Reylo codegen / drift check for every `.sql` query module.
+  // Place each check output next to its target file so Reylo's header relative path
+  // and `.reylo.yaml` / `package.json` driver resolution match `--write` byte-for-byte.
+  const tempFiles: string[] = []
+  try {
+    for (const module of QUERY_MODULES) {
+      if (writeMode) {
+        runReyloGenerate(module.dir, module.out, database)
+      }
+      else {
+        const expectedOut = join(dirname(module.out), `.reylo-check.${process.pid}.${basename(module.out)}`)
+        tempFiles.push(expectedOut)
+        runReyloGenerate(module.dir, expectedOut, database)
+        if (!existsSync(module.out))
+          throw new Error(`Missing generated Reylo module ${module.out}. Run bun run db:generate-queries.`)
+        checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), readFileSync(expectedOut, 'utf8'))
+        rmSync(expectedOut, { force: true })
+      }
+    }
+    if (writeMode) {
+      writeFileSync(REYLO_DENO_RUNTIME_OUT, buildReyloDenoRuntime())
+    }
+    else {
+      if (!existsSync(REYLO_DENO_RUNTIME_OUT))
+        throw new Error(`Missing generated Reylo Deno runtime ${REYLO_DENO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
+      const expectedRuntime = buildReyloDenoRuntime()
+      const committedRuntime = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
+      if (committedRuntime !== expectedRuntime)
+        throw new Error(`${REYLO_DENO_RUNTIME_OUT} is out of date with reylo/module. Run bun run db:generate-queries and commit the result.`)
+    }
+    if (lintMode) {
+      for (const module of QUERY_MODULES) {
+        const res = spawnSync('./node_modules/.bin/reylo', ['lint', module.dir], {
+          env: { ...process.env, DATABASE_URL: database },
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024 * 1024,
+        })
+        console.log(`=== reylo lint ${module.dir} ===`)
+        if (res.stdout)
+          process.stdout.write(res.stdout)
+        if (res.stderr)
+          process.stderr.write(res.stderr)
+      }
+    }
+  }
+  finally {
+    for (const file of tempFiles)
+      rmSync(file, { force: true })
+  }
+
+  // 2. Ensure no untracked inline static PostgreSQL queries creep back in, and validate dynamic builders.
+  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'supabase/functions', 'cloudflare_workers'], { encoding: 'utf8' })
+    .split('\0').filter(file => file.endsWith('.ts') && !GENERATED_FILES.has(file) && existsSync(file)).sort()
+  const queries: Query[] = []
+  const templates: DynamicTemplate[] = []
+  const unexpectedInline: string[] = []
+  for (const file of files) {
+    if (isNonPostgresSqlModule(file))
+      continue
+    const before = templates.length
+    const extracted = extractQueries(file, readFileSync(file, 'utf8'), templates)
+    if (extracted.queries.length && !ALLOWED_INLINE_STATIC_FILES.has(file)) {
+      for (const q of extracted.queries)
+        unexpectedInline.push(q.location)
+    }
+    queries.push(...extracted.queries)
+    if (extracted.dynamic.length !== templates.length - before)
+      throw new Error('Unclassified SQL in ' + file)
+  }
+  if (unexpectedInline.length) {
+    throw new Error(
+      'Inline static PostgreSQL queries must live in .sql files (generated with bun run db:generate-queries):\n'
+      + unexpectedInline.join('\n'),
+    )
+  }
+
+  const { traceBuilders } = await import('./reylo-trace')
+  const observed = traceBuilders(templates)
+  const { DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL } = await import('../supabase/functions/_backend/utils/deploy_report.ts')
+  const { occupiedBuilderSlotsSql } = await import('../supabase/functions/_backend/public/build/concurrency.ts')
+  const { buildChannelInsertOrExistingSql } = await import('../supabase/functions/_backend/utils/channel_insert.ts')
+  const { buildReplicationQuery } = await import('../supabase/functions/_backend/public/replication.ts')
+  for (const mode of ['slots_only', 'wal_stats'] as const)
+    queries.push({ location: 'replication ' + mode, sql: compileSql(buildReplicationQuery(mode)).sql })
+  const consoleSql = await consoleQueries(database)
+  const builders: Record<string, string[]> = {
+    ...await builderStatements(),
+    'private/console_query_sql.ts': consoleSql.queries.map(q => q.sql),
+    ...await manifestQueries(),
+    'utils/deploy_report.ts': [DEPLOY_REPORT_SELECT_SQL, DEPLOY_REPORT_CONSUME_SQL],
+    'public/build/concurrency.ts': [occupiedBuilderSlotsSql(), occupiedBuilderSlotsSql('example')],
+    'utils/channel_insert.ts': [buildChannelInsertOrExistingSql(['app_id', 'name'], ['app', 'test'], 'app', 'test').text],
+  }
+  queries.push(...pluginQueries())
+  for (const [file, statements] of Object.entries(builders)) {
+    for (const text of statements) {
+      // Only our fixed session fixtures contain a pipeline, with no user input.
+      const parts = file === 'private/console_query_run.ts' ? text.split(';\n') : [text]
+      for (const part of parts)
+        queries.push({ location: file, sql: uniqueSlots(part) })
+    }
+  }
+  const coverage = coverTemplates(templates, builders, await analyticsStatements(), await coverageCases(consoleSql.queueNames), observed)
+  for (const { location, sql } of coverage.cases)
+    queries.push({ location, sql: uniqueSlots(sql) })
+
+  const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-dyn-'))
+  try {
+    queries.forEach(({ sql }, index) => writeFileSync(join(dir, index + '.sql'), sql))
+    const result = spawnSync('./node_modules/.bin/reylo', ['analyze', dir], {
+      env: { ...process.env, DATABASE_URL: database },
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    })
+    if (result.error)
+      throw result.error
+    if (!result.stdout.trim())
+      throw new Error(result.stderr || 'Reylo produced no descriptors for dynamic queries')
+    const seen = new Set<number>()
+    for (const line of result.stdout.trim().split('\n').filter(Boolean)) {
+      const descriptor = JSON.parse(line)
+      const index = Number(basename(descriptor.file, '.sql'))
+      const { location } = queries[index]
+      seen.add(index)
+      for (const diagnostic of descriptor.diagnostics ?? []) {
+        if (diagnostic.severity !== 'warning')
+          console.error(location, diagnostic.message)
+      }
+    }
+    if (result.status !== 0 || seen.size !== queries.length)
+      throw new Error(result.stderr || 'Incomplete Reylo analysis of dynamic queries')
+    if (process.argv.includes('--verbose'))
+      console.log('Dynamic SQL templates:', coverage.report.join('\n'))
+    console.log(
+      `Reylo ${writeMode ? 'generated' : 'verified'} ${trackedSqlFiles.length} native .sql files across ${QUERY_MODULES.length} modules, plus ${seen.size} dynamic/builder statements (${coverage.postgres} PostgreSQL templates covered, ${coverage.composed} via builders, ${coverage.cloudflare} Analytics Engine templates). Zero uncovered.`,
+    )
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+if (import.meta.main)
+  await main()

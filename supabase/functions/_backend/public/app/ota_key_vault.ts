@@ -11,13 +11,22 @@
  * Console sessions need verified MFA to write. Writes use compare-and-swap on "revision".
  */
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { quickError } from '../../utils/hono.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { queryJson } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import {
+  deleteOtaKeyVault as deleteOtaKeyVaultQuery,
+  deleteOtaKeyVaultCas,
+  getOtaKeyVault as getOtaKeyVaultQuery,
+  insertOtaKeyVaultAuditLog,
+  insertOtaKeyVaultOrNoop,
+  touchOtaKeyVaultCurrent,
+  updateOtaKeyVaultCas,
+} from '../app_queries.generated.ts'
 
 export const OTA_KEY_VAULT_MAX_BODY_BYTES = 64 * 1024
 const MIN_ITERATIONS = 600_000
@@ -245,40 +254,43 @@ async function writePg<T>(c: VaultContext, appId: string, run: (pg: Awaited<Retu
   }
 }
 
+function toVaultRow(row: getOtaKeyVaultQuery.Row): VaultRow {
+  return {
+    app_id: row.app_id,
+    envelope: row.envelope as unknown as OtaKeyVaultEnvelope,
+    public_key: row.public_key,
+    public_key_sha256: row.public_key_sha256,
+    revision: Number(row.revision),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  }
+}
+
 async function loadRow(c: VaultContext, appId: string): Promise<VaultRow | null> {
-  const rows = await withAdminPg(c, pg => queryJson<VaultRow>(
-    pg,
-    `SELECT app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at
-    FROM public.app_ota_key_vault WHERE app_id = $1`,
-    [appId],
-  ))
-  return rows[0] ?? null
+  const row = await withAdminPg(c, pg => getOtaKeyVaultQuery.run(pg, { appId }))
+  return row ? toVaultRow(row) : null
 }
 
 /** Metadata-only audit row: never the envelope. */
 async function writeAuditLog(c: VaultContext, auth: AuthInfo, input: { orgId: string, appId: string, operation: 'INSERT' | 'UPDATE' | 'DELETE', oldRow: Pick<VaultRow, 'public_key_sha256' | 'revision'> | null, newRow: Pick<VaultRow, 'public_key_sha256' | 'revision'> | null }) {
-  const record = (row: typeof input.oldRow) => row ? JSON.stringify({ app_id: input.appId, public_key_sha256: row.public_key_sha256, revision: row.revision }) : null
+  const record = (row: typeof input.oldRow): JsonInput | null => row
+    ? { app_id: input.appId, public_key_sha256: row.public_key_sha256, revision: row.revision }
+    : null
   try {
-    await withAdminPg(c, pg => pg.query(
-      `INSERT INTO public.audit_logs (
-        table_name, record_id, operation, org_id, user_id, actor_type, actor_user_id,
-        actor_apikey_id, actor_apikey_name, old_record, new_record, changed_fields
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::text[])`,
-      [
-        'app_ota_key_vault',
-        input.appId,
-        input.operation,
-        input.orgId,
-        auth.userId,
-        auth.authType === 'apikey' ? 'apikey' : 'user',
-        auth.userId,
-        auth.apikey?.id ?? null,
-        auth.apikey?.name ?? null,
-        record(input.oldRow),
-        record(input.newRow),
-        input.operation === 'UPDATE' ? ['envelope'] : null,
-      ],
-    ))
+    await withAdminPg(c, pg => insertOtaKeyVaultAuditLog.run(pg, {
+      tableName: 'app_ota_key_vault',
+      recordId: input.appId,
+      operation: input.operation,
+      orgId: input.orgId,
+      userId: auth.userId,
+      actorType: auth.authType === 'apikey' ? 'apikey' : 'user',
+      actorUserId: auth.userId,
+      actorApikeyId: auth.apikey?.id ?? null,
+      actorApikeyName: auth.apikey?.name ?? null,
+      oldRecord: record(input.oldRow),
+      newRecord: record(input.newRow),
+      changedFields: input.operation === 'UPDATE' ? ['envelope'] : null,
+    }))
   }
   catch {
     // withAdminPg already logged; an audit failure must not undo the write the caller saw.
@@ -324,36 +336,41 @@ export async function putOtaKeyVault(c: VaultContext, rawAppId: string | undefin
   // Every check below runs inside the write itself: reads go through the Hyperdrive cache and
   // could report a stale revision (or a stale "no row"), so they are never authoritative here.
   const expected = expectedRevision ?? 0
-  const params = [appId, JSON.stringify(envelope), publicKey, fingerprint, auth.userId]
-  type WriteRow = { row: VaultRow & Record<string, unknown>, owner_org: string | null, inserted?: boolean, old_public_key_sha256?: string }
-  const result = await writePg(c, appId, async (pg) => {
+  type WriteRow = { row: VaultRow, owner_org: string | null, inserted?: boolean, old_public_key_sha256?: string }
+  const result = await writePg<WriteRow | { conflict: VaultRow | null } | null>(c, appId, async (pg) => {
     if (expected === 0) {
       // A conflicting upsert is a no-op update that returns the real stored row.
-      return (await pg.query<WriteRow>(`INSERT INTO public.app_ota_key_vault
-          (app_id, envelope, public_key, public_key_sha256, created_by, updated_by)
-        VALUES ($1, $2::jsonb, $3, $4, $5, $5)
-        ON CONFLICT (app_id) DO UPDATE SET app_id = EXCLUDED.app_id
-        RETURNING to_json(app_ota_key_vault.*) AS row, (xmax = 0) AS inserted,
-          (SELECT owner_org FROM public.apps WHERE app_id = $1) AS owner_org`, params)).rows[0] ?? null
+      const res = await insertOtaKeyVaultOrNoop.run(pg, {
+        appId,
+        envelope: envelope as unknown as JsonInput,
+        publicKey,
+        publicKeySha256: fingerprint,
+        userId: auth.userId,
+      })
+      return {
+        row: toVaultRow(res),
+        inserted: res.inserted,
+        owner_org: res.owner_org,
+      }
     }
-    const updated = (await pg.query<WriteRow>(`WITH old AS (
-          SELECT public_key_sha256, revision FROM public.app_ota_key_vault
-          WHERE app_id = $1 AND revision = $6::bigint FOR UPDATE
-        )
-        UPDATE public.app_ota_key_vault v SET
-          envelope = $2::jsonb, public_key = $3, public_key_sha256 = $4,
-          updated_by = $5, updated_at = now(), revision = nextval('public.app_ota_key_vault_revision_seq')
-        FROM old WHERE v.app_id = $1 AND v.revision = old.revision
-        RETURNING to_json(v.*) AS row, old.public_key_sha256 AS old_public_key_sha256,
-          (SELECT owner_org FROM public.apps WHERE app_id = $1) AS owner_org`, [...params, expected])).rows[0]
-    if (updated)
-      return updated
+    const updated = await updateOtaKeyVaultCas.run(pg, {
+      appId,
+      expectedRevision: expected,
+      envelope: envelope as unknown as JsonInput,
+      publicKey,
+      publicKeySha256: fingerprint,
+      userId: auth.userId,
+    })
+    if (updated) {
+      return {
+        row: toVaultRow(updated),
+        old_public_key_sha256: updated.old_public_key_sha256,
+        owner_org: updated.owner_org,
+      }
+    }
     // Conflict: read the current key on the write path too (never from the read cache).
-    const current = (await pg.query<{ row: VaultRow }>(
-      'UPDATE public.app_ota_key_vault SET revision = revision WHERE app_id = $1 RETURNING to_json(app_ota_key_vault.*) AS row',
-      [appId],
-    )).rows[0]
-    return { conflict: current?.row ?? null }
+    const current = await touchOtaKeyVaultCurrent.run(pg, { appId })
+    return { conflict: current ? toVaultRow(current) : null }
   })
 
   // The 409 carries the authoritative current key metadata, so clients show the key they must review.
@@ -385,20 +402,16 @@ export async function deleteOtaKeyVault(c: VaultContext, rawAppId: string | unde
   const auth = await requireWriter(c, appId)
   const query = c.req.query('expected_revision')
   const expectedRevision = query === undefined || query === '' ? undefined : parseExpectedRevision(Number(query))
-  const rows = await withAdminPg(c, pg => queryJson<Pick<VaultRow, 'public_key_sha256' | 'revision'> & { owner_org: string }>(
-    pg,
-    `DELETE FROM public.app_ota_key_vault v USING public.apps a
-    WHERE v.app_id = $1 AND a.app_id = v.app_id AND ($2::bigint IS NULL OR v.revision = $2)
-    RETURNING a.owner_org, v.public_key_sha256, v.revision`,
-    [appId, expectedRevision ?? null],
-  ))
-  const deleted = rows[0]
+  const deletedRaw = await withAdminPg(c, pg => expectedRevision === undefined
+    ? deleteOtaKeyVaultQuery.run(pg, { appId })
+    : deleteOtaKeyVaultCas.run(pg, { appId, expectedRevision }))
+  const deleted = deletedRaw
+    ? { owner_org: deletedRaw.owner_org, public_key_sha256: deletedRaw.public_key_sha256, revision: Number(deletedRaw.revision) }
+    : undefined
   if (!deleted && expectedRevision !== undefined) {
     // Revision mismatch: report the current key, read on the write path (never the read cache).
-    const current = (await writePg(c, appId, pg => pg.query<{ row: VaultRow }>(
-      'UPDATE public.app_ota_key_vault SET revision = revision WHERE app_id = $1 RETURNING to_json(app_ota_key_vault.*) AS row',
-      [appId],
-    ))).rows[0]?.row
+    const currentRaw = await writePg(c, appId, pg => touchOtaKeyVaultCurrent.run(pg, { appId }))
+    const current = currentRaw ? toVaultRow(currentRaw) : undefined
     if (current) {
       quickError(409, 'ota_key_vault_conflict', `The stored key changed (now revision ${current.revision}). Review it, then delete again with expected_revision ${current.revision}.`, {
         app_id: appId,

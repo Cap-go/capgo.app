@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { readOrgNativeBuildQueuePriority } from '../supabase/functions/_backend/public/build/queue_priority.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function makePgClient(row: {
   plan_name: string | null
   native_build_queue_priority: number | string | null
 }) {
-  return {
-    query: async <T extends Record<string, unknown>>() => ({ rows: [row as unknown as T] }),
-  }
+  return mockPgClient(async () => ({ rows: [row] })) as any
 }
 
 describe('plan row to org native build queue priority', () => {

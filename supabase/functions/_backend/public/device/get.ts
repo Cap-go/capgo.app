@@ -2,14 +2,22 @@ import type { Context } from 'hono'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { DeviceRes } from '../../utils/types.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
+import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsTransaction } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { MAX_QUERY_LIMIT } from '../../utils/privateAnalyticsValidation.ts'
 import { readDevices } from '../../utils/stats.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
+import {
+  listBundleByAppAndName,
+  listBundlesByAppAndIds,
+  listBundlesByAppAndNames,
+  listDeviceChannelOverride,
+  listDevicesChannelOverrides,
+} from '../app_queries.generated.ts'
 
 interface GetDevice {
   app_id: string
@@ -111,16 +119,16 @@ export function parseCustomIdFilter(customId: string | null | undefined): string
   return trimmed
 }
 
-type CallerRead = <T>(text: string, values: unknown[]) => Promise<T[] | null>
+type CallerRead = <R>(run: (client: PgQueryClient) => Promise<R>) => Promise<R | null>
 
 // Each read is its own RLS transaction on one connection (like one PostgREST request each), so a
 // failed lookup is ignored on its own instead of aborting the next one.
 async function withCallerReads<T>(c: Context, principal: RlsPrincipal, run: (read: CallerRead) => Promise<T>): Promise<T> {
   const pg = await getPgClient(c)
   try {
-    return await run(async <R>(text: string, values: unknown[]) => {
+    return await run(async <R>(fn: (client: PgQueryClient) => Promise<R>) => {
       try {
-        return await withRlsTransaction(pg, principal, client => queryJson<R>(client, text, values))
+        return await withRlsTransaction(pg, principal, fn)
       }
       catch (error) {
         cloudlog({ requestId: c.get('requestId'), message: 'device lookup failed', error })
@@ -222,25 +230,18 @@ export async function get(c: Context, body: GetDevice, apikey: Database['public'
     const deviceId = body.device_id.toLowerCase()
     await withCallerReads(c, apikeyPrincipal(c, apikey.key), async (read) => {
       if (dataDevice.version_name && !res.data[0].version) {
-        const dataVersion = await read<{ id: number, name: string }>(
-          'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND name = $2 LIMIT 2',
-          [body.app_id, dataDevice.version_name],
-        )
-        if (dataVersion?.length === 1)
-          dataDevice.version = dataVersion[0].id
+        const dataVersion = await read(client =>
+          listBundleByAppAndName.run(client, { appId: body.app_id, name: dataDevice.version_name! }))
+        if (dataVersion)
+          dataDevice.version = Number(dataVersion.id)
       }
 
       // Check for channel override
-      const channelOverride = await read<{ channel_id: number, channels: { name: string } | null }>(
-        `SELECT cd.channel_id, (SELECT pg_catalog.json_build_object('name', ch.name) FROM public.channels ch WHERE ch.id = cd.channel_id) AS channels
-         FROM public.channel_devices cd
-         WHERE cd.device_id = $1 AND cd.app_id = $2
-         LIMIT 2`,
-        [deviceId, body.app_id],
-      )
+      const channelOverride = await read(client =>
+        listDeviceChannelOverride.run(client, { deviceId, appId: body.app_id }))
 
-      if (channelOverride?.length === 1 && channelOverride[0].channels) {
-        dataDevice.channel = channelOverride[0].channels.name
+      if (channelOverride?.channel_name) {
+        dataDevice.channel = channelOverride.channel_name
       }
     })
 
@@ -271,26 +272,22 @@ export async function get(c: Context, body: GetDevice, apikey: Database['public'
     await withCallerReads(c, apikeyPrincipal(c, apikey.key), async (read) => {
       let versionMap: Record<string, { id: number, name: string }> = {}
       if (versionNames.length) {
-        const dataVersions = await read<{ id: number, name: string }>(
-          'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND name = ANY($2::text[])',
-          [body.app_id, versionNames],
-        )
+        const dataVersions = await read(client =>
+          listBundlesByAppAndNames.run(client, { appId: body.app_id, versionNames: versionNames as string[] }))
         if (dataVersions?.length) {
           versionMap = dataVersions.reduce((acc, version) => {
-            acc[version.name] = version
+            acc[version.name] = { id: Number(version.id), name: version.name }
             return acc
           }, {} as Record<string, { id: number, name: string }>)
         }
       }
       const missingVersionIds = findMissingVersionIds(versionIds, versionMap)
       if (missingVersionIds.length) {
-        const dataVersions = await read<{ id: number, name: string }>(
-          'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND id = ANY($2::bigint[])',
-          [body.app_id, missingVersionIds],
-        )
+        const dataVersions = await read(client =>
+          listBundlesByAppAndIds.run(client, { appId: body.app_id, versionIds: missingVersionIds }))
         if (dataVersions?.length) {
           versionMap = dataVersions.reduce((acc, version) => {
-            acc[version.name] = version
+            acc[version.name] = { id: Number(version.id), name: version.name }
             return acc
           }, versionMap)
         }
@@ -304,16 +301,19 @@ export async function get(c: Context, body: GetDevice, apikey: Database['public'
 
       // Get channel overrides for all devices
       const deviceIds = dataDevices.map(device => device.device_id.toLowerCase())
-      const channelOverrides = await read<{ device_id: string, channel_id: number, channels: { name: string } | null }>(
-        `SELECT cd.device_id, cd.channel_id, (SELECT pg_catalog.json_build_object('name', ch.name) FROM public.channels ch WHERE ch.id = cd.channel_id) AS channels
-         FROM public.channel_devices cd
-         WHERE cd.device_id = ANY($1::text[]) AND cd.app_id = $2`,
-        [deviceIds, body.app_id],
-      )
+      const channelOverrides = await read(client =>
+        listDevicesChannelOverrides.run(client, { deviceIds, appId: body.app_id }))
 
       // Add channel override to each device that has one
-      if (channelOverrides?.length)
-        applyChannelOverrides(dataDevices, channelOverrides)
+      if (channelOverrides?.length) {
+        applyChannelOverrides(
+          dataDevices,
+          channelOverrides.map(override => ({
+            device_id: override.device_id,
+            channels: override.channel_name !== null ? { name: override.channel_name } : null,
+          })),
+        )
+      }
     })
 
     return c.json({

@@ -3,6 +3,11 @@ import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
+import {
+  deleteEmailIdentityAndClearPassword,
+  getSsoProviderForPrelink,
+  listOrgPrelinkCandidates,
+} from '../auth_queries.generated.ts'
 
 export interface PrelinkUsersRequest {
   provider_id: string
@@ -10,11 +15,7 @@ export interface PrelinkUsersRequest {
   domain: string
 }
 
-interface PrelinkCandidate {
-  user_id: string
-  email: string | null
-  email_identity_id: string
-}
+type PrelinkCandidate = listOrgPrelinkCandidates.Row
 
 export const PUBLIC_EMAIL_DOMAINS = new Set([
   'gmail.com',
@@ -71,30 +72,12 @@ async function deleteEmailIdentity(
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<{ deleted_identity_id: string }>(
-      `
-        with deleted_identity as (
-          delete from auth_cf.identities
-          where id = $1
-            and user_id = $2
-            and provider = 'email'
-          returning user_id, id as deleted_identity_id
-        ),
-        updated_user as (
-          update auth_cf.users
-          set encrypted_password = null,
-              updated_at = now()
-          where id in (select user_id from deleted_identity)
-          returning id
-        )
-        select deleted_identity_id
-        from deleted_identity
-        where exists (select 1 from updated_user)
-      `,
-      [identityId, userId],
-    )
+    const rows = await deleteEmailIdentityAndClearPassword.run(pgClient, {
+      identityId,
+      userId,
+    })
 
-    if ((result.rowCount ?? 0) === 0) {
+    if (rows.length === 0) {
       return { error: 'Identity unlink did not modify any rows' }
     }
 
@@ -116,27 +99,7 @@ async function getOrgPrelinkCandidates(
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<PrelinkCandidate>(
-      `
-        select distinct on (ou.user_id)
-          ou.user_id,
-          au.email,
-          ai.id as email_identity_id
-        from public.org_users ou
-        inner join auth_cf.users au
-          on au.id = ou.user_id
-        inner join auth_cf.identities ai
-          on ai.user_id = au.id
-         and ai.provider = 'email'
-        where ou.org_id = $1
-          and au.email is not null
-          and lower(split_part(au.email, '@', 2)) = $2
-        order by ou.user_id, ai.created_at desc nulls last, ai.id
-      `,
-      [orgId, domain],
-    )
-
-    return result.rows
+    return await listOrgPrelinkCandidates.run(pgClient, { orgId, domain })
   }
   finally {
     await closeClient(c, pgClient)
@@ -161,15 +124,11 @@ export async function runPrelinkUsers(
     quickError(400, 'public_domain_blocked', 'Cannot prelink users on public email domains')
   }
 
-  let providerCheck: { id: string, org_id: string, domain: string | null, status: string } | undefined
+  let providerCheck: getSsoProviderForPrelink.Row | null = null
   let providerCheckError: unknown = null
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ id: string, org_id: string, domain: string | null, status: string }>(
-      'SELECT id, org_id, domain, status FROM public.sso_providers WHERE id = $1',
-      [provider_id],
-    )
-    providerCheck = result.rows[0]
+    providerCheck = await getSsoProviderForPrelink.run(pgClient, { providerId: provider_id })
   }
   catch (error) {
     providerCheckError = error
@@ -205,6 +164,11 @@ export async function runPrelinkUsers(
 
   for (const candidate of candidates) {
     try {
+      if (!candidate.email_identity_id) {
+        cloudlogErr({ requestId, message: 'Failed to unlink password identity', userId: candidate.user_id, error: 'Missing email identity id' })
+        errorCount++
+        continue
+      }
       const { error: deleteError } = await deleteEmailIdentity(
         c,
         candidate.user_id,

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   closeClientMock,
@@ -49,20 +50,18 @@ describe('updateOrCreateChannelDevice', () => {
 
   it('retries once on a fresh pg client when the pre-check SELECT hits a dead connection', async () => {
     const deadConnectionError = new Error('Client has encountered a connection error and is not queryable')
-    const deadClient = {
-      query: vi.fn(async () => {
-        throw deadConnectionError
-      }),
-    }
-    const freshClient = {
-      query: vi.fn(async (sql: string) => {
-        if (sql.includes('FROM public.channel_devices'))
-          return { rows: [] }
-        if (sql.startsWith('INSERT INTO public.channel_devices'))
-          return { rows: [] }
-        throw new Error(`Unexpected SQL: ${sql}`)
-      }),
-    }
+    const deadQuery = vi.fn(async () => {
+      throw deadConnectionError
+    })
+    const deadClient = mockPgClient(deadQuery)
+    const freshQuery = vi.fn(async (sql: string) => {
+      if (sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      if (sql.startsWith('INSERT INTO public.channel_devices'))
+        return { rows: [] }
+      throw new Error(`Unexpected SQL: ${sql}`)
+    })
+    const freshClient = mockPgClient(freshQuery)
     getPgClientMock
       .mockResolvedValueOnce(deadClient)
       .mockResolvedValueOnce(freshClient)
@@ -72,8 +71,8 @@ describe('updateOrCreateChannelDevice', () => {
 
     expect(result).toEqual({ error: null })
     // Must not swallow the SELECT failure and attempt an upsert on the broken client.
-    expect(deadClient.query).toHaveBeenCalledTimes(1)
-    expect(freshClient.query).toHaveBeenCalledTimes(2)
+    expect(deadQuery).toHaveBeenCalledTimes(1)
+    expect(freshQuery).toHaveBeenCalledTimes(2)
     expect(closeClientMock).toHaveBeenCalledTimes(2)
     expect(closeClientMock).toHaveBeenNthCalledWith(1, expect.anything(), deadClient)
     expect(closeClientMock).toHaveBeenNthCalledWith(2, expect.anything(), freshClient)
@@ -81,16 +80,12 @@ describe('updateOrCreateChannelDevice', () => {
 
   it('retries once on a fresh pg client when the upsert hits a transient connection termination', async () => {
     const terminatedError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
-    const firstClient = {
-      query: vi.fn(async (sql: string) => {
-        if (sql.includes('FROM public.channel_devices'))
-          return { rows: [] }
-        throw terminatedError
-      }),
-    }
-    const freshClient = {
-      query: vi.fn(async () => ({ rows: [] })),
-    }
+    const firstClient = mockPgClient(vi.fn(async (sql: string) => {
+      if (sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      throw terminatedError
+    }))
+    const freshClient = mockPgClient(vi.fn(async () => ({ rows: [] })))
     getPgClientMock
       .mockResolvedValueOnce(firstClient)
       .mockResolvedValueOnce(freshClient)
@@ -107,13 +102,11 @@ describe('updateOrCreateChannelDevice', () => {
     const fkError = Object.assign(new Error('insert or update on table "channel_devices" violates foreign key constraint'), {
       code: '23503',
     })
-    const client = {
-      query: vi.fn(async (sql: string) => {
-        if (sql.includes('FROM public.channel_devices'))
-          return { rows: [] }
-        throw fkError
-      }),
-    }
+    const client = mockPgClient(vi.fn(async (sql: string) => {
+      if (sql.includes('FROM public.channel_devices'))
+        return { rows: [] }
+      throw fkError
+    }))
     getPgClientMock.mockResolvedValueOnce(client)
 
     const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
@@ -127,8 +120,8 @@ describe('updateOrCreateChannelDevice', () => {
   it('returns the last error when both attempts fail with transient connection errors', async () => {
     const firstError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
     const secondError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '08006' })
-    const client1 = { query: vi.fn(async () => { throw firstError }) }
-    const client2 = { query: vi.fn(async () => { throw secondError }) }
+    const client1 = mockPgClient(vi.fn(async () => { throw firstError }))
+    const client2 = mockPgClient(vi.fn(async () => { throw secondError }))
     getPgClientMock
       .mockResolvedValueOnce(client1)
       .mockResolvedValueOnce(client2)
@@ -142,32 +135,29 @@ describe('updateOrCreateChannelDevice', () => {
   })
 
   it('skips upsert when the existing row already matches all fields', async () => {
-    const client = {
-      query: vi.fn(async (sql: string) => {
-        if (sql.includes('FROM public.channel_devices'))
-          return { rows: [{ row: { ...sampleOverride, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' } }] }
-        throw new Error(`Unexpected upsert: ${sql}`)
-      }),
-    }
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes('FROM public.channel_devices'))
+        return { rows: [{ id: 1, ...sampleOverride, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' }] }
+      throw new Error(`Unexpected upsert: ${sql}`)
+    })
+    const client = mockPgClient(query)
     getPgClientMock.mockResolvedValueOnce(client)
 
     const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
 
     expect(result).toEqual({ error: null })
-    expect(client.query).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenCalledTimes(1)
   })
 
   it('runs caller-RLS DELETE and atomic conditional upsert in one transaction and rolls back on legacy conflict', async () => {
     const queries: string[] = []
-    const txClient = {
-      query: vi.fn(async (sql: string) => {
-        queries.push(sql)
-        if (sql.includes('WITH remaining_legacy AS'))
-          return { rows: [{ has_legacy_conflict: true }] }
-        return { rows: [] }
-      }),
-    }
+    const txClient = mockPgClient(vi.fn(async (sql: string) => {
+      queries.push(sql)
+      if (sql.includes('remaining_legacy AS'))
+        return { rows: [{ has_legacy_conflict: true }] }
+      return { rows: [] }
+    }))
     let rolledBack = false
     withPgTransactionMock.mockImplementationOnce(async (_pg: unknown, run: (client: unknown) => Promise<unknown>, options?: { appendSql?: string }) => {
       expect(options?.appendSql).toContain('request.headers')
@@ -179,7 +169,7 @@ describe('updateOrCreateChannelDevice', () => {
         throw error
       }
     })
-    getPgClientMock.mockResolvedValueOnce({ query: vi.fn() })
+    getPgClientMock.mockResolvedValueOnce(mockPgClient(vi.fn()))
 
     const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride, {
@@ -191,18 +181,16 @@ describe('updateOrCreateChannelDevice', () => {
     expect(rolledBack).toBe(true)
     expect(queries[0]).toContain('DELETE FROM public.channel_devices')
     expect(queries[1]).toBe('RESET ROLE')
-    expect(queries[2]).toContain('WITH remaining_legacy AS')
+    expect(queries[2]).toContain('remaining_legacy AS')
   })
 
   it('rolls back legacy DELETE when the canonical upsert fails inside the shared transaction', async () => {
     const fkError = Object.assign(new Error('violates foreign key constraint'), { code: '23503' })
-    const txClient = {
-      query: vi.fn(async (sql: string) => {
-        if (sql.includes('WITH remaining_legacy AS'))
-          throw fkError
-        return { rows: [] }
-      }),
-    }
+    const txClient = mockPgClient(vi.fn(async (sql: string) => {
+      if (sql.includes('remaining_legacy AS'))
+        throw fkError
+      return { rows: [] }
+    }))
     let rolledBack = false
     withPgTransactionMock.mockImplementationOnce(async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => {
       try {
@@ -213,7 +201,7 @@ describe('updateOrCreateChannelDevice', () => {
         throw error
       }
     })
-    getPgClientMock.mockResolvedValueOnce({ query: vi.fn() })
+    getPgClientMock.mockResolvedValueOnce(mockPgClient(vi.fn()))
 
     const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride, {

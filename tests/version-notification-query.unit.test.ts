@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { createPgliteEngine } from 'tinbase'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), getPgClient: vi.fn(), closeClient: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
@@ -43,7 +44,7 @@ afterAll(async () => database?.close())
 beforeEach(async () => {
   vi.clearAllMocks()
   mocks.query.mockImplementation((sql: string, params: unknown[]) => database.query(sql, params))
-  mocks.getPgClient.mockResolvedValue({ query: mocks.query })
+  mocks.getPgClient.mockResolvedValue(mockPgClient(mocks.query))
   await database.exec('TRUNCATE public.app_versions, public.manifest, public.delta_files, public.version_files, public.onboarding_demo_data, public.deploy_history')
   await database.query('INSERT INTO public.app_versions(id, app_id) VALUES (123, $1)', [appId])
   await database.query('INSERT INTO public.deploy_history VALUES (456, $1, 123)', [appId])
