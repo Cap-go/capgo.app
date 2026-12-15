@@ -208,6 +208,35 @@ function database(
       })
       rows = [merged]
     }
+    else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
+      const eventOccurredAtIso = String(values[0])
+      const subscriptionId = String(values[2])
+      const eventOccurredAtMs = new Date(eventOccurredAtIso).getTime()
+      const needsRecoveryValidation = Boolean(values[3])
+      const pastDueMs = payment.past_due_at ? new Date(payment.past_due_at).getTime() : null
+      if (payment.subscription_id === subscriptionId && payment.status === 'failed') {
+        rows = [{ status: 'failed', cleared_past_due: false }]
+      }
+      else if (
+        payment.subscription_id === subscriptionId
+        && payment.status === 'succeeded'
+        && (pastDueMs === null || pastDueMs <= eventOccurredAtMs)
+        && (needsRecoveryValidation || pastDueMs !== null)
+      ) {
+        let clearedPastDue = false
+        if (pastDueMs !== null && pastDueMs <= eventOccurredAtMs) {
+          clearedPastDue = true
+          payment.past_due_at = null
+          const storedMs = payment.last_stripe_event_at ? new Date(payment.last_stripe_event_at).getTime() : -Infinity
+          if (eventOccurredAtMs > storedMs)
+            payment.last_stripe_event_at = eventOccurredAtIso
+        }
+        rows = [{ status: 'succeeded', cleared_past_due: clearedPastDue }]
+      }
+      else {
+        rows = []
+      }
+    }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
       if (payment) {
         if (text.includes('subscription_anchor_end')) {
@@ -230,33 +259,6 @@ function database(
             paid_at: payment.paid_at ?? null,
           }]
         }
-      }
-      else {
-        rows = []
-      }
-    }
-    else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
-      const eventOccurredAtIso = String(values[0])
-      const subscriptionId = String(values[2])
-      const eventOccurredAtMs = new Date(eventOccurredAtIso).getTime()
-      const needsRecoveryValidation = Boolean(values[3])
-      const pastDueMs = payment.past_due_at ? new Date(payment.past_due_at).getTime() : null
-      if (payment.subscription_id === subscriptionId && payment.status === 'failed') {
-        rows = [{ status: 'failed' }]
-      }
-      else if (
-        payment.subscription_id === subscriptionId
-        && payment.status === 'succeeded'
-        && (pastDueMs === null || pastDueMs <= eventOccurredAtMs)
-        && (needsRecoveryValidation || pastDueMs !== null)
-      ) {
-        if (pastDueMs !== null && pastDueMs <= eventOccurredAtMs) {
-          payment.past_due_at = null
-          const storedMs = payment.last_stripe_event_at ? new Date(payment.last_stripe_event_at).getTime() : -Infinity
-          if (eventOccurredAtMs > storedMs)
-            payment.last_stripe_event_at = eventOccurredAtIso
-        }
-        rows = [{ status: 'succeeded' }]
       }
       else {
         rows = []
@@ -1549,6 +1551,67 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
     expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
     expect(sentEvents.map(e => e.email)).toContain('replacement-sub@example.com')
+  })
+
+  it('refreshes plan status when clearing past_due_at on invoice.paid but skips refresh on normal on-time card renewal', async () => {
+    const recoveryPayment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_past_due_refresh',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, recoveryPayment)
+    const pastDueCardInvoiceEvent = {
+      id: 'evt_synthetic_card_past_due_refresh',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_card_past_due_refresh',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-12',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 9900,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: recoveryPayment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, pastDueCardInvoiceEvent)).status).toBe(200)
+    expect(recoveryPayment.past_due_at).toBeNull()
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SET past_due_at = CASE') && sql.includes('build_time_exceeded = CASE'))).toBe(true)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('org_stats_refresh_state'))).toBe(true)
+
+    const onTimePayment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_ontime_renewal',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: null as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, onTimePayment)
+    mocks.query.mockClear()
+
+    expect((await deliver(account, {
+      ...pastDueCardInvoiceEvent,
+      id: 'evt_synthetic_card_ontime_renewal',
+      data: {
+        object: {
+          ...pastDueCardInvoiceEvent.data.object,
+          parent: { type: 'subscription_details', subscription_details: { subscription: onTimePayment.subscription_id } },
+        },
+      },
+    })).status).toBe(200)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('org_stats_refresh_state'))).toBe(false)
   })
 
   it.each(['void', 'uncollectible'] as const)('skips failed-payment dunning when the invoice is already %s', async (invoiceStatus) => {

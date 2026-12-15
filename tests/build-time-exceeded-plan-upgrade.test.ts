@@ -656,3 +656,221 @@ describe('build_time_exceeded after Solo trial converts to paid Solo monthly', (
     expect(await isBuildTimeAllowed(SOLO_ORG_ID)).toBe(true)
   })
 })
+
+describe('build_time_exceeded after past_due renewal recovers without plan change', () => {
+  const PAST_DUE_RUN_ID = randomUUID()
+  const PAST_DUE_ORG_ID = PAST_DUE_RUN_ID
+  const PAST_DUE_SUBSCRIPTION_ID = `sub_past_due_recover_${PAST_DUE_RUN_ID.slice(0, 8)}`
+  const PAST_DUE_STRIPE_CUSTOMER_ID = `cus_past_due_recover_${PAST_DUE_RUN_ID.slice(0, 8)}`
+  const PAST_DUE_APPNAME = `com.pastdue.recover.${PAST_DUE_RUN_ID.slice(0, 8)}`
+
+  beforeAll(async () => {
+    const supabase = getSupabaseClient()
+    const nowMs = Date.now()
+    const thirtyDaysAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000
+    const twoDaysAgoMs = nowMs - 2 * 24 * 60 * 60 * 1000
+    const twoDaysAgoDate = new Date(twoDaysAgoMs).toISOString().split('T')[0]!
+
+    const { error: stripeError } = await supabase.from('stripe_info').insert({
+      bandwidth_exceeded: false,
+      build_time_exceeded: true,
+      customer_id: PAST_DUE_STRIPE_CUSTOMER_ID,
+      extra_mau: 0,
+      is_good_plan: false,
+      mau_exceeded: false,
+      paid_at: new Date(thirtyDaysAgoMs).toISOString(),
+      price_id: SOLO_MONTHLY_PRICE_ID,
+      product_id: SOLO_PRODUCT_ID,
+      status: 'succeeded',
+      storage_exceeded: false,
+      subscription_anchor_end: new Date(nowMs - 60_000).toISOString(),
+      subscription_anchor_start: new Date(thirtyDaysAgoMs).toISOString(),
+      subscription_id: PAST_DUE_SUBSCRIPTION_ID,
+      terminal_time_exceeded: true,
+      trial_at: new Date(0).toISOString(),
+    })
+    if (stripeError)
+      throw stripeError
+
+    const { error: orgError } = await supabase.from('orgs').insert({
+      created_by: USER_ID,
+      customer_id: PAST_DUE_STRIPE_CUSTOMER_ID,
+      id: PAST_DUE_ORG_ID,
+      management_email: TEST_EMAIL,
+      name: `Past due recover org ${PAST_DUE_RUN_ID.slice(0, 8)}`,
+    })
+    if (orgError)
+      throw orgError
+
+    const { error: orgUserError } = await supabase.from('org_users').insert({
+      org_id: PAST_DUE_ORG_ID,
+      rbac_role_name: 'org_super_admin',
+      user_id: USER_ID,
+    })
+    if (orgUserError)
+      throw orgUserError
+
+    const { error: appError } = await supabase.from('apps').insert({
+      app_id: PAST_DUE_APPNAME,
+      icon_url: 'https://example.com/icon.png',
+      name: 'Past due recover app',
+      owner_org: PAST_DUE_ORG_ID,
+    })
+    if (appError)
+      throw appError
+
+    const { error: buildTimeError } = await supabase.from('daily_build_time').insert({
+      app_id: PAST_DUE_APPNAME,
+      build_count: 2,
+      build_time_unit: USAGE_OVER_SOLO,
+      date: twoDaysAgoDate,
+    })
+    if (buildTimeError)
+      throw buildTimeError
+  })
+
+  afterAll(async () => {
+    const supabase = getSupabaseClient()
+    const errors: unknown[] = []
+    const track = (error: unknown) => {
+      if (error)
+        errors.push(error)
+    }
+    track((await supabase.from('processed_stripe_events').delete().eq('customer_id', PAST_DUE_STRIPE_CUSTOMER_ID)).error)
+    track((await supabase.from('app_metrics_cache').delete().eq('org_id', PAST_DUE_ORG_ID)).error)
+    track((await supabase.from('daily_build_time').delete().eq('app_id', PAST_DUE_APPNAME)).error)
+    track((await supabase.from('apps').delete().eq('app_id', PAST_DUE_APPNAME)).error)
+    track((await supabase.from('org_users').delete().eq('org_id', PAST_DUE_ORG_ID)).error)
+    track((await supabase.from('orgs').delete().eq('id', PAST_DUE_ORG_ID)).error)
+    track((await supabase.from('stripe_info').delete().eq('customer_id', PAST_DUE_STRIPE_CUSTOMER_ID)).error)
+    if (errors.length)
+      throw new AggregateError(errors, 'build-time-exceeded-past-due-recovery teardown failed')
+  })
+
+  it('keeps exceeded flags on past_due renewal and clears them when payment recovers', async () => {
+    expect(await isBuildTimeAllowed(PAST_DUE_ORG_ID)).toBe(false)
+    const supabase = getSupabaseClient()
+    const { data: org, error: orgError } = await supabase.from('orgs').select('*').eq('id', PAST_DUE_ORG_ID).single()
+    if (orgError)
+      throw orgError
+
+    const nowSec = Math.floor(Date.now() / 1000)
+    const newStartSec = nowSec - 60
+    const newEndSec = nowSec + 30 * 24 * 60 * 60
+
+    // Step A: subscription renews into past_due -> stores new anchors and past_due_at, keeps exceeded flags.
+    const pastDueEventId = `evt_${randomUUID()}`
+    const pastDueCtx = createBackendContext(pastDueEventId, 'customer.subscription.updated')
+    const pastDueEvent = {
+      id: pastDueEventId,
+      data: {
+        object: {
+          customer: PAST_DUE_STRIPE_CUSTOMER_ID,
+          id: PAST_DUE_SUBSCRIPTION_ID,
+          items: {
+            data: [{
+              current_period_end: newEndSec,
+              current_period_start: newStartSec,
+              plan: {
+                id: SOLO_MONTHLY_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+          status: 'past_due',
+        },
+      },
+      type: 'customer.subscription.updated',
+    } as Stripe.CustomerSubscriptionUpdatedEvent
+    pastDueCtx.set('stripeEvent', pastDueEvent)
+
+    const { data: beforePastDueInfo, error: beforeErr } = await supabase
+      .from('stripe_info')
+      .select('*')
+      .eq('customer_id', PAST_DUE_STRIPE_CUSTOMER_ID)
+      .single()
+    if (beforeErr)
+      throw beforeErr
+
+    const pastDueData = extractDataEvent(pastDueCtx, pastDueEvent)
+    const pastDueOriginalStatus = pastDueData.data.status
+    pastDueData.data.status = resolveActiveSubscriptionStatus(
+      pastDueOriginalStatus!,
+      beforePastDueInfo,
+      pastDueData.data.subscription_id,
+      'unpaid',
+    )
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(pastDueData, beforePastDueInfo, pastDueOriginalStatus)).toBe(false)
+    await createdOrUpdated(pastDueCtx, pastDueData, org!, beforePastDueInfo, new Date(nowSec * 1000).toISOString(), pastDueOriginalStatus)
+
+    const { data: afterPastDueInfo, error: afterPastDueErr } = await supabase
+      .from('stripe_info')
+      .select('*')
+      .eq('customer_id', PAST_DUE_STRIPE_CUSTOMER_ID)
+      .single()
+    if (afterPastDueErr)
+      throw afterPastDueErr
+    expect(afterPastDueInfo.past_due_at).not.toBeNull()
+    expect(afterPastDueInfo.build_time_exceeded).toBe(true)
+    expect(afterPastDueInfo.is_good_plan).toBe(false)
+    expect(await isBuildTimeAllowed(PAST_DUE_ORG_ID)).toBe(false)
+
+    // Step B: payment succeeds and subscription recovers -> clears past_due_at, exceeded flags, and recomputes plan status.
+    const recoveryEventId = `evt_${randomUUID()}`
+    const recoveryCtx = createBackendContext(recoveryEventId, 'customer.subscription.updated')
+    const recoveryEvent = {
+      id: recoveryEventId,
+      data: {
+        object: {
+          customer: PAST_DUE_STRIPE_CUSTOMER_ID,
+          id: PAST_DUE_SUBSCRIPTION_ID,
+          items: {
+            data: [{
+              current_period_end: newEndSec,
+              current_period_start: newStartSec,
+              plan: {
+                id: SOLO_MONTHLY_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+          status: 'active',
+        },
+      },
+      type: 'customer.subscription.updated',
+    } as Stripe.CustomerSubscriptionUpdatedEvent
+    recoveryCtx.set('stripeEvent', recoveryEvent)
+
+    const recoveryData = extractDataEvent(recoveryCtx, recoveryEvent)
+    const recoveryOriginalStatus = recoveryData.data.status
+    recoveryData.data.status = resolveActiveSubscriptionStatus(
+      recoveryOriginalStatus!,
+      afterPastDueInfo,
+      recoveryData.data.subscription_id,
+      'paid',
+    )
+    expect(recoveryData.data.status).toBe('succeeded')
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(recoveryData, afterPastDueInfo, recoveryOriginalStatus)).toBe(true)
+    await createdOrUpdated(recoveryCtx, recoveryData, org!, afterPastDueInfo, new Date((nowSec + 10) * 1000).toISOString(), recoveryOriginalStatus)
+
+    const { data: recoveredInfo, error: recoveredErr } = await supabase
+      .from('stripe_info')
+      .select('past_due_at, status, build_time_exceeded, terminal_time_exceeded, is_good_plan')
+      .eq('customer_id', PAST_DUE_STRIPE_CUSTOMER_ID)
+      .single()
+    if (recoveredErr)
+      throw recoveredErr
+    expect(recoveredInfo).toEqual({
+      past_due_at: null,
+      status: 'succeeded',
+      build_time_exceeded: false,
+      terminal_time_exceeded: false,
+      is_good_plan: true,
+    })
+    expect(await isBuildTimeAllowed(PAST_DUE_ORG_ID)).toBe(true)
+  })
+})

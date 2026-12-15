@@ -431,7 +431,7 @@ export function shouldRecomputePlanStatusAfterStripeSubscriptionChange(
 }
 
 type PriorStripeInfoForPlanRefresh = {
-  [K in 'product_id' | 'price_id' | 'status' | 'subscription_id' | 'subscription_anchor_start' | 'subscription_anchor_end' | 'extra_mau']?: StripeInfoRow[K] | null
+  [K in 'product_id' | 'price_id' | 'status' | 'subscription_id' | 'subscription_anchor_start' | 'subscription_anchor_end' | 'extra_mau' | 'past_due_at']?: StripeInfoRow[K] | null
 }
 
 const NON_REFRESHABLE_SUBSCRIPTION_STATUSES = new Set<StripeWebhookStatus>([
@@ -496,11 +496,14 @@ function hasStoredBillingFieldChanged(
   const statusBecameSucceeded = nextData.status === 'succeeded'
     && priorStripeInfo.status !== undefined
     && priorStripeInfo.status !== 'succeeded'
+  const recoveredFromPastDue = nextData.status === 'succeeded'
+    && Boolean(priorStripeInfo.past_due_at)
   const extraMauChanged = nextData.extra_mau !== undefined
     && priorStripeInfo.extra_mau !== undefined
     && Number(priorStripeInfo.extra_mau ?? 0) !== Number(nextData.extra_mau ?? 0)
 
   return statusBecameSucceeded
+    || recoveredFromPastDue
     || hasTimestampChanged(nextData.subscription_anchor_start, priorStripeInfo.subscription_anchor_start)
     || hasTimestampChanged(nextData.subscription_anchor_end, priorStripeInfo.subscription_anchor_end)
     || extraMauChanged
@@ -1338,6 +1341,7 @@ interface InvoicePaymentResult {
   status: 'applied' | 'already_succeeded' | 'skipped' | 'missing'
   /** Set only when this write moved paid_at from null: the org's first payment. */
   firstPaidAt: string | null
+  clearedPastDue?: boolean
 }
 
 function hasNewerPastDueFailure(
@@ -1347,7 +1351,10 @@ function hasNewerPastDueFailure(
   return Boolean(current.past_due_at && new Date(current.past_due_at).getTime() > new Date(eventOccurredAtIso).getTime())
 }
 
-type LivePaidRenewalCheck = 'eligible' | 'fallback_to_persist' | 'ineligible'
+interface LivePaidRenewalCheck {
+  state: 'eligible' | 'fallback_to_persist' | 'ineligible'
+  clearedPastDue: boolean
+}
 
 // Validates live subscription/status/failure-timestamp on the renewal fast path and
 // clears past_due_at when eligible, via an uncached write-returning query so a stale
@@ -1362,17 +1369,18 @@ async function validateAndClearPastDueOnPaidInvoice(
   eventOccurredAtIso: string,
   needsRecoveryValidation: boolean,
 ): Promise<LivePaidRenewalCheck> {
-  const row = await withAdminPg(c, pg => validateAndClearPastDueOnPaidInvoiceQuery.run(pg, {
+  const rows = await withAdminPg(c, pg => validateAndClearPastDueOnPaidInvoiceQuery.run(pg, {
     occurredAt: eventOccurredAtIso,
     customerId,
     subscriptionId,
     needsRecoveryValidation,
   }))
+  const row = rows[0]
   if (!row)
-    return 'ineligible'
+    return { state: 'ineligible', clearedPastDue: false }
   if (row.status === 'failed')
-    return 'fallback_to_persist'
-  return 'eligible'
+    return { state: 'fallback_to_persist', clearedPastDue: false }
+  return { state: 'eligible', clearedPastDue: Boolean(row.cleared_past_due) }
 }
 
 /**
@@ -1416,7 +1424,7 @@ async function persistInvoicePayment(
           customerId,
         })
         await pgClient.query('COMMIT')
-        return { status: 'already_succeeded', firstPaidAt: null }
+        return { status: 'already_succeeded', firstPaidAt: null, clearedPastDue: true }
       }
       await pgClient.query('ROLLBACK')
       return { status: canRecoverAlreadySucceeded ? 'already_succeeded' : 'skipped', firstPaidAt: null }
@@ -2555,10 +2563,12 @@ async function handlePaidSubscriptionRenewal(
   const { paidInvoice, customerId, subscriptionId, eventOccurredAtIso } = renewal
   if (!isPaidSubscriptionUpdate(customer, subscriptionId))
     return null
+  let bankTransferRefreshed = false
   if (paidInvoice) {
-    const { eligible: settledCurrentPlan } = await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
+    const { eligible: settledCurrentPlan, refreshedPlanStatus } = await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
     if (!settledCurrentPlan)
       return { response: c.json(BRES), canRecoverDunning: false }
+    bankTransferRefreshed = refreshedPlanStatus
   }
   const needsRecoveryValidation = stripeEvent.type === 'invoice.paid'
     && Boolean(paidInvoice && invoiceSettledWithoutCardCharge(paidInvoice))
@@ -2570,11 +2580,18 @@ async function handlePaidSubscriptionRenewal(
     needsRecoveryValidation,
   )
   // Live row moved to failed since the cached SELECT *: run the locked persistInvoicePayment path.
-  if (liveCheck === 'fallback_to_persist')
+  if (liveCheck.state === 'fallback_to_persist')
     return null
+  if (liveCheck.clearedPastDue && !bankTransferRefreshed) {
+    await refreshOrgPlanStatusNow(c, org.id, customerId)
+    await backgroundTask(c, Promise.all([
+      purgePlanCacheForOrg(c, org.id),
+      purgeOnPremCacheForOrg(c, org.id),
+    ]))
+  }
   return {
     response: c.json(BRES),
-    canRecoverDunning: needsRecoveryValidation && liveCheck === 'eligible',
+    canRecoverDunning: needsRecoveryValidation && liveCheck.state === 'eligible',
   }
 }
 
@@ -2615,22 +2632,35 @@ async function invoicePaid(
     invoicePlanPriceIds = resolved.invoicePlanPriceIds
     invoiceExtraMau = resolved.invoiceExtraMau
   }
-  const { status, firstPaidAt } = await persistInvoicePayment(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso, invoicePlanPriceIds, invoiceExtraMau)
+  const { status, firstPaidAt, clearedPastDue } = await persistInvoicePayment(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso, invoicePlanPriceIds, invoiceExtraMau)
   if (status === 'missing')
     return { response: quickError(404, 'succeeded_customer_id_not_found', 'succeeded: customer_id not found', { stripeData }), canRecoverDunning: false }
   if (status === 'skipped') {
     cloudlog({ requestId: c.get('requestId'), message: 'Paid invoice does not change the stored subscription', orgId: org.id, subscriptionId, storedSubscriptionId: customer.subscription_id, storedStatus: customer.status })
     return { response: c.json(BRES), canRecoverDunning: false }
   }
-  if (status === 'already_succeeded')
+  if (status === 'already_succeeded') {
+    if (clearedPastDue) {
+      await refreshOrgPlanStatusNow(c, org.id, stripeData.data.customer_id)
+      await backgroundTask(c, Promise.all([
+        purgePlanCacheForOrg(c, org.id),
+        purgeOnPremCacheForOrg(c, org.id),
+      ]))
+    }
     return { response: c.json(BRES), canRecoverDunning: true }
+  }
 
   // Sync can zero extra MAU while the first invoice is unpaid. Restore it once that invoice is paid.
-  const bankTransferResult = paidInvoice
-    ? await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
-    : null
-  if (!bankTransferResult?.refreshedPlanStatus)
-    await refreshOrgPlanStatusNow(c, org.id, stripeData.data.customer_id)
+  let bankTransferResult: { eligible: boolean, refreshedPlanStatus: boolean } | null = null
+  try {
+    bankTransferResult = paidInvoice
+      ? await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
+      : null
+  }
+  finally {
+    if (!bankTransferResult?.refreshedPlanStatus)
+      await refreshOrgPlanStatusNow(c, org.id, stripeData.data.customer_id)
+  }
 
   cloudlog({ requestId: c.get('requestId'), message: 'Paid subscription invoice granted paid access', orgId: org.id, subscriptionId })
   const plans = await getBillingPlans(c)

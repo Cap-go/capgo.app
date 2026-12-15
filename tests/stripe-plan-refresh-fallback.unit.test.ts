@@ -607,6 +607,103 @@ describe('createdOrUpdated plan refresh fallback', () => {
     assertNoQuotaReset(pastDueUpdates[0]!.sql)
     expect(checkPlanStatusOnly).not.toHaveBeenCalled()
   })
+
+  it('refreshes and resets exceeded flags when a past_due renewal recovers via active subscription update', async () => {
+    checkPlanStatusOnly.mockResolvedValue(undefined)
+    const oldStartIso = '2026-05-03 00:00:00+00'
+    const oldEndIso = '2026-06-03 00:00:00+00'
+    const newStartSec = Math.floor(Date.parse('2026-06-03T00:00:00.000Z') / 1000)
+    const newEndSec = Math.floor(Date.parse('2026-07-03T00:00:00.000Z') / 1000)
+
+    // Step A: renewal enters past_due with new cycle anchors -> must NOT reset flags or recompute.
+    const pastDueUpdates: Array<{ sql: string, params: unknown[] }> = []
+    setupPgMock({ processedStripeEventInserts: 1, stripeUpdates: pastDueUpdates })
+    const cPastDue = makeContext('evt_past_due_renewal')
+    const pastDueData = extractDataEvent(cPastDue, {
+      data: {
+        object: {
+          customer: CUSTOMER_ID,
+          id: SUBSCRIPTION_ID,
+          status: 'past_due',
+          items: {
+            data: [{
+              current_period_start: newStartSec,
+              current_period_end: newEndSec,
+              plan: {
+                id: SOLO_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+        },
+      },
+      type: 'customer.subscription.updated',
+    } as any)
+    const beforeRenewalInfo = {
+      customer_id: CUSTOMER_ID,
+      product_id: SOLO_PRODUCT_ID,
+      price_id: SOLO_PRICE_ID,
+      status: 'succeeded',
+      subscription_id: SUBSCRIPTION_ID,
+      subscription_anchor_start: oldStartIso,
+      subscription_anchor_end: oldEndIso,
+      extra_mau: 0,
+      past_due_at: null,
+      build_time_exceeded: true,
+      is_good_plan: false,
+      last_stripe_event_at: null,
+    }
+    pastDueData.data.status = resolveActiveSubscriptionStatus('past_due', beforeRenewalInfo as any, SUBSCRIPTION_ID, 'unpaid')
+    const pastDueOccurredAt = '2026-06-03T00:05:00.000Z'
+    await createdOrUpdated(cPastDue, pastDueData, { id: ORG_ID, name: 'Test org' } as any, beforeRenewalInfo as any, pastDueOccurredAt, 'past_due')
+    expect(pastDueUpdates).toHaveLength(1)
+    expect(pastDueUpdates[0]!.sql).not.toContain('"build_time_exceeded"')
+    expect(checkPlanStatusOnly).not.toHaveBeenCalled()
+
+    // Step B: payment succeeds and subscription.updated becomes active with the same anchors -> must reset and recompute.
+    const recoveryUpdates: Array<{ sql: string, params: unknown[] }> = []
+    setupPgMock({ processedStripeEventInserts: 1, stripeUpdates: recoveryUpdates })
+    const cRecovery = makeContext('evt_past_due_recovery')
+    const recoveryData = extractDataEvent(cRecovery, {
+      data: {
+        object: {
+          customer: CUSTOMER_ID,
+          id: SUBSCRIPTION_ID,
+          status: 'active',
+          items: {
+            data: [{
+              current_period_start: newStartSec,
+              current_period_end: newEndSec,
+              plan: {
+                id: SOLO_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+        },
+      },
+      type: 'customer.subscription.updated',
+    } as any)
+    const duringPastDueInfo = {
+      ...beforeRenewalInfo,
+      subscription_anchor_start: '2026-06-03 00:00:00+00',
+      subscription_anchor_end: '2026-07-03 00:00:00+00',
+      past_due_at: pastDueOccurredAt,
+      last_stripe_event_at: pastDueOccurredAt,
+    }
+    recoveryData.data.status = resolveActiveSubscriptionStatus('updated', duringPastDueInfo as any, SUBSCRIPTION_ID, 'paid')
+    await createdOrUpdated(cRecovery, recoveryData, { id: ORG_ID, name: 'Test org' } as any, duringPastDueInfo as any, '2026-06-04T00:00:00.000Z', 'updated')
+
+    const subscriptionUpdate = recoveryUpdates.find(update => update.sql.includes('"is_good_plan" ='))
+    expect(subscriptionUpdate).toBeDefined()
+    expect(subscriptionUpdate!.sql).toContain('"build_time_exceeded" =')
+    expect(subscriptionUpdate!.sql).toContain('"terminal_time_exceeded" =')
+    expect(checkPlanStatusOnly).toHaveBeenCalledOnce()
+  })
 })
 
 describe('refreshPlanStatusAfterStripeSubscriptionChange duplicate and stale', () => {

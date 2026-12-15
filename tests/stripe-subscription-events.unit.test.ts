@@ -347,6 +347,64 @@ describe('stripe subscription event classification', () => {
     )).toBe(false)
   })
 
+  it.concurrent('refreshes on recovery from past_due_at without plan or anchor changes', () => {
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_solo',
+          price_id: 'price_solo_m',
+          customer_id: 'cus_past_due_recovery',
+          status: 'succeeded',
+          subscription_id: 'sub_grace',
+          subscription_anchor_start: '2026-07-01T00:00:00.000Z',
+          subscription_anchor_end: '2026-08-01T00:00:00.000Z',
+          extra_mau: 0,
+        } as StripeData['data'],
+        previousProductId: undefined,
+        previousPriceId: undefined,
+      },
+      {
+        product_id: 'prod_solo',
+        price_id: 'price_solo_m',
+        status: 'succeeded',
+        subscription_id: 'sub_grace',
+        subscription_anchor_start: '2026-07-01 00:00:00+00',
+        subscription_anchor_end: '2026-08-01 00:00:00+00',
+        extra_mau: 0,
+        past_due_at: '2026-07-01 00:00:00+00',
+      },
+      'updated',
+    )).toBe(true)
+
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_solo',
+          price_id: 'price_solo_m',
+          customer_id: 'cus_past_due_still',
+          status: 'past_due',
+          subscription_id: 'sub_grace',
+          subscription_anchor_start: '2026-07-01T00:00:00.000Z',
+          subscription_anchor_end: '2026-08-01T00:00:00.000Z',
+          extra_mau: 0,
+        } as StripeData['data'],
+        previousProductId: undefined,
+        previousPriceId: undefined,
+      },
+      {
+        product_id: 'prod_solo',
+        price_id: 'price_solo_m',
+        status: 'succeeded',
+        subscription_id: 'sub_grace',
+        subscription_anchor_start: '2026-06-01 00:00:00+00',
+        subscription_anchor_end: '2026-07-01 00:00:00+00',
+        extra_mau: 0,
+        past_due_at: null,
+      },
+      'past_due',
+    )).toBe(false)
+  })
+
   it.concurrent('does not populate quota or exceeded flags in extractDataEvent', () => {
     const stripeData = extractDataEvent(mockContext, {
       data: {
