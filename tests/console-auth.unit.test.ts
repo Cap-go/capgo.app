@@ -654,4 +654,60 @@ describe('console auth client', () => {
     expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
     auth.dispose()
   })
+
+  it('still clears the session when a newer install fails during the logout', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1')))
+    const logout = deferred<Response>()
+    fetchMock.mockImplementation((url) => {
+      if (String(url).includes('logout'))
+        return logout.promise
+      return Promise.resolve(json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400))
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const signingOut = auth.signOut()
+    await flush()
+    // A newer install starts and fails: it must not cancel the sign-out.
+    const failed = await auth.refreshSession({ refresh_token: 'refresh-user-2' })
+    expect(failed.error).toMatchObject({ name: 'AuthApiError' })
+    logout.resolve(json({}))
+
+    expect((await signingOut).error).toBeNull()
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    expect((await auth.getSession()).data.session).toBeNull()
+    auth.dispose()
+  })
+
+  it('installs an older setSession when a newer one fails, and the newest success wins', async () => {
+    const u2 = userSession('user-2', 5)
+    const u3 = userSession('user-3', 5)
+    const refreshes = new Map([['refresh-user-2', deferred<Response>()], ['refresh-user-3', deferred<Response>()]])
+    fetchMock.mockImplementation((_url, init) => refreshes.get(JSON.parse(init.body).refresh_token)!.promise)
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const older = auth.setSession({ access_token: u2.access_token, refresh_token: u2.refresh_token })
+    await flush()
+    const newer = auth.setSession({ access_token: u3.access_token, refresh_token: u3.refresh_token })
+    await flush()
+    refreshes.get('refresh-user-3')!.resolve(json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400))
+    expect((await newer).error).toMatchObject({ name: 'AuthApiError' })
+    refreshes.get('refresh-user-2')!.resolve(json(userSession('user-2')))
+    expect((await older).error).toBeNull()
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+
+    // Once a newer attempt has applied, an older one that lands later is superseded.
+    refreshes.set('refresh-user-2-b', deferred<Response>())
+    refreshes.set('refresh-user-3', deferred<Response>())
+    const again = userSession('user-2', 5)
+    const olderAgain = auth.setSession({ access_token: again.access_token, refresh_token: 'refresh-user-2-b' })
+    await flush()
+    const newerAgain = auth.setSession({ access_token: u3.access_token, refresh_token: 'refresh-user-3' })
+    await flush()
+    refreshes.get('refresh-user-3')!.resolve(json(userSession('user-3')))
+    expect((await newerAgain).error).toBeNull()
+    refreshes.get('refresh-user-2-b')!.resolve(json(userSession('user-2')))
+    expect((await olderAgain).error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-3')
+    auth.dispose()
+  })
 })
