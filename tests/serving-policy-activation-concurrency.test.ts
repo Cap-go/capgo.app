@@ -1,6 +1,6 @@
 import { runSqlScript } from '../scripts/run-sql-script.ts'
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { env } from 'node:process'
 import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -36,11 +36,7 @@ beforeAll(async () => {
     CREATE SEQUENCE public.plugin_state_sync_generation;
     CREATE FUNCTION public.plugin_state_sync_enabled() RETURNS boolean LANGUAGE sql SET search_path = '' AS $$ SELECT false $$;
     CREATE FUNCTION public.wake_plugin_state_sync() RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$ BEGIN RETURN; END $$;`)
-  const migrationsUrl = new URL('../supabase/migrations/', import.meta.url)
-  const matches = (await readdir(migrationsUrl)).filter(name => name.endsWith('_app_serving_regions.sql'))
-  if (matches.length !== 1)
-    throw new Error('Expected one serving-regions migration')
-  await runSqlScript(pool, await readFile(new URL(matches[0], migrationsUrl), 'utf8'))
+  await runSqlScript(pool, await readFile(new URL('./fixtures/migrations/20261116225724_app_serving_regions.sql', import.meta.url), 'utf8'))
   await runSqlScript(pool, `CREATE TRIGGER activation_fixture_insert AFTER INSERT ON public.apps
     REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.enqueue_plugin_state_sync();
     CREATE TRIGGER activation_fixture_update AFTER UPDATE ON public.apps

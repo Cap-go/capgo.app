@@ -107,16 +107,16 @@ beforeAll(async () => {
     INSERT INTO public.app_versions (id, app_id) VALUES (999, 'com.test.legacy.restore');
     INSERT INTO public.manifest_trash_restore_pending (app_version_id, s3_path) VALUES (999, 'delta/legacy');`)
   // Apply the actual migration to existing recovery state as well as fresh schemas.
-  await runSqlScript(pool, await readFile(new URL('../supabase/migrations/20261014101115_retain_manifest_delta_objects.sql', import.meta.url), 'utf8'))
+  await runSqlScript(pool, await readFile(new URL('./fixtures/migrations/20261014101115_retain_manifest_delta_objects.sql', import.meta.url), 'utf8'))
   // Real delta storage key helpers (step 1 of the delta storage migration).
-  const deltaStorage = await readFile(new URL('../supabase/migrations/20261027220500_delta_storage_backfill.sql', import.meta.url), 'utf8')
+  const deltaStorage = await readFile(new URL('./fixtures/migrations/20261027220500_delta_storage_backfill.sql', import.meta.url), 'utf8')
   for (const name of ['delta_entry_key', 'delta_canonical_path', 'delta_path_key']) {
     const definition = deltaStorage.match(new RegExp(`CREATE FUNCTION public\\.${name}\\([\\s\\S]*?\\n\\$\\$;\\n`))?.[0]
     if (!definition)
       throw new Error(`Missing ${name} in delta storage migration`)
     await pool.query(definition)
   }
-  const cutover = await readFile(new URL('../supabase/migrations/20261027220501_delta_storage_v2.sql', import.meta.url), 'utf8')
+  const cutover = await readFile(new URL('./fixtures/migrations/20261027220501_delta_storage_v2.sql', import.meta.url), 'utf8')
   const lockKey = cutover.match(/CREATE FUNCTION public\.delta_gc_lock_key\([\s\S]*?\n\$\$;\n/)?.[0]
   if (!lockKey)
     throw new Error('Missing delta_gc_lock_key in delta storage migration')
@@ -233,7 +233,7 @@ describe('manifest deletion Postgres effects', () => {
   })
 
   it('requires a concurrent index prebuild on large databases and accepts that prebuilt index', async () => {
-    const migration = await readFile(new URL('../supabase/migrations/20261014101115_retain_manifest_delta_objects.sql', import.meta.url), 'utf8')
+    const migration = await readFile(new URL('./fixtures/migrations/20261014101115_retain_manifest_delta_objects.sql', import.meta.url), 'utf8')
     await pool.query('INSERT INTO public.app_versions (id, app_id) SELECT i, $1 FROM generate_series(1,10001) i', [appId])
     await pool.query('DROP INDEX public.idx_app_versions_deleted_manifest_pending')
     try {

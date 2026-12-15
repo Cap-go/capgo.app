@@ -21,7 +21,6 @@ const weights: Record<string, number> = {
   'app-onboarding-progress-integration': 1700,
   'product-rules-round7': 1600,
   'version-notification-query': 1400,
-  'restore-pg-net-migration': 1300,
   'statistics-retries': 1300,
   'retry-transient-ci-run': 1200,
   'resend-email-page': 1200,
@@ -40,7 +39,6 @@ const weights: Record<string, number> = {
   'release-recommendation-flow': 700,
   'notification-claim-precision': 700,
   'release-usage-db': 700,
-  'restore-edge-queue-wakeups-migration': 700,
   'delta-files-compact': 500,
   'read-replica-commit-marker-privileges': 300,
 }

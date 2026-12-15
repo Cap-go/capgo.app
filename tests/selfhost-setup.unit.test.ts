@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { readdirSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { psqlFailure } from '../scripts/local-db'
-import { checkInitEnv, GOTRUE_ROLE_MIGRATION, goTruePasswordSql, INIT_SQL, readPhase, readSetupUrls, scramSha256Verifier } from '../scripts/selfhost-setup'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { bootstrapAndMigrate, psqlFailure } from '../scripts/local-db'
+import { checkInitEnv, goTruePasswordSql, INIT_SQL, readPhase, readSetupUrls, scramSha256Verifier } from '../scripts/selfhost-setup'
 
 const DATABASE_URL = 'postgresql://postgres:secret@db:5432/postgres'
 const SUPABASE_ADMIN_URL = 'postgres://supabase_admin:secret@db:5432/postgres'
@@ -99,10 +100,33 @@ describe('INIT_SQL', () => {
   })
 })
 
-describe('GOTRUE_ROLE_MIGRATION', () => {
-  it('is the migration that creates gotrue_cf and auth_cf', () => {
-    const files = readdirSync(resolve(import.meta.dirname, '../supabase/migrations'))
-    expect(files).toContain(`${GOTRUE_ROLE_MIGRATION}_gotrue_cf_role_auth_cf_schema.sql`)
+describe('setup-db before GoTrue', () => {
+  it('bootstrap.sql creates the role gotrue_cf and the schema auth_cf', () => {
+    const bootstrap = readFileSync(resolve(import.meta.dirname, '../supabase/bootstrap.sql'), 'utf8')
+    expect(bootstrap).toContain('CREATE ROLE gotrue_cf WITH LOGIN PASSWORD')
+    expect(bootstrap).toContain('CREATE SCHEMA auth_cf AUTHORIZATION gotrue_cf')
+  })
+
+  it('runs bootstrap.sql and no migration when migrate is false', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'selfhost-setup-'))
+    try {
+      mkdirSync(join(dir, 'migrations'))
+      writeFileSync(join(dir, 'bootstrap.sql'), 'select 1;\n')
+      writeFileSync(join(dir, 'migrations', '20260101000000_baseline.sql'), 'select 2;\n')
+      const labels: string[] = []
+      const run = (_user: string, _sql: string, label: string) => {
+        labels.push(label)
+        return ''
+      }
+      expect(bootstrapAndMigrate(run, dir, false)).toMatchObject({ applied: 0, total: 1 })
+      expect(labels).toEqual(['bootstrap.sql', 'migration history'])
+      labels.length = 0
+      expect(bootstrapAndMigrate(run, dir)).toMatchObject({ applied: 1, total: 1 })
+      expect(labels).toEqual(['bootstrap.sql', 'migration history', 'migrations'])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

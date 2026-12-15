@@ -9,7 +9,6 @@ tests/app-versions-rls-dos.test.ts
 tests/apps-derived-counter-guard.test.ts
 tests/billing-profile-storage.test.ts
 tests/build-time-exceeded-plan-upgrade.test.ts
-tests/bundle-list-index-migration.test.ts
 tests/bundle-list-order.test.ts
 tests/cancel-save-offer-credits-postgres.test.ts
 tests/canceled-org-retention-cleanup.test.ts
@@ -54,7 +53,6 @@ tests/org-tombstone-lock.test.ts
 tests/orgs-rls-dos.test.ts
 tests/overage-tracking.test.ts
 tests/pg-transaction-mode.test.ts
-tests/pgmq-plain-sql-prod-bodies.test.ts
 tests/plan-check-appid-passthrough.test.ts
 tests/plan-usage-org-rpc-access.test.ts
 tests/plan-status-writes.test.ts
