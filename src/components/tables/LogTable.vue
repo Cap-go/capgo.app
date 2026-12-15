@@ -293,6 +293,7 @@ columns.value = [
     mobile: true,
     sortable: true,
     head: true,
+    to: (elem: Element) => (!props.deviceId && props.appId ? `/app/${props.appId}/device/${elem.device_id}` : null),
     onClick: (elem: Element) => openOne(elem),
   },
   {
@@ -309,6 +310,7 @@ columns.value = [
         'data-test': 'log-row-version',
       }, version)
     },
+    to: (elem: Element) => (!props.deviceId && props.appId && elem.version ? `/app/${props.appId}/bundle/${elem.version}` : null),
     onClick: (elem: Element) => openOneVersion(elem),
   },
   {

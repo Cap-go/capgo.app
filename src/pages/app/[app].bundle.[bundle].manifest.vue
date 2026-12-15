@@ -18,6 +18,7 @@ import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatBytes } from '~/services/conversion'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type ManifestViewRow = Database['public']['Views']['version_manifest']['Row']
 // View columns are typed nullable; every row the view returns is complete.
@@ -778,9 +779,13 @@ watch(
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/bundles`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/bundles`))"
+        >
           {{ t('back-to-bundles') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
   </div>

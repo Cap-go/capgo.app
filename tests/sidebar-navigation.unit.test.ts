@@ -221,11 +221,12 @@ describe('Sidebar selectable zones & settings hierarchy', () => {
     expect(nav.className).toContain('sidebar-nav-scroll')
     expect(nav.className).toContain('pl-3 pr-3.5')
 
-    const navButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-test="sidebar-nav"] button'))
-    expect(navButtons.length).toBeGreaterThan(5)
-    for (const button of navButtons) {
-      expect(button.className).not.toContain('d-btn')
-      expect(button.className).not.toContain('d-btn-ghost')
+    const navLinks = Array.from(root.querySelectorAll<HTMLAnchorElement>('[data-test="sidebar-nav"] a'))
+    expect(navLinks.length).toBeGreaterThan(5)
+    for (const link of navLinks) {
+      expect(link.getAttribute('href')).toBeTruthy()
+      expect(link.className).not.toContain('d-btn')
+      expect(link.className).not.toContain('d-btn-ghost')
     }
 
     const toggles = [
@@ -283,8 +284,9 @@ describe('Sidebar selectable zones & settings hierarchy', () => {
     const root = mountSidebar(false)
     const settingsNav = root.querySelector('[data-test="settings-navigation"]')!
     const orgToggle = settingsNav.querySelector<HTMLButtonElement>('[data-test="sidebar-toggle-settings-organization"]')!
-    const orgMain = settingsNav.querySelector<HTMLButtonElement>('button[aria-label="Organization"]')!
+    const orgMain = settingsNav.querySelector<HTMLAnchorElement>('a[aria-label="Organization"]')!
 
+    expect(orgMain.getAttribute('href')).toBe('/settings/organization')
     orgToggle.click()
     await nextTick()
 
@@ -300,8 +302,8 @@ describe('Sidebar selectable zones & settings hierarchy', () => {
 
   it('renders Level-3 icons on App Settings matching Organization Settings and unifies Level-2 Builds pill', async () => {
     const root = mountSidebar(false)
-    const orgGeneralIconHtml = root.querySelector('[data-test="settings-navigation"] button[aria-label="General"] svg')?.innerHTML
-    const orgUsageIconHtml = root.querySelector('[data-test="settings-navigation"] button[aria-label="Usage"] svg')?.innerHTML
+    const orgGeneralIconHtml = root.querySelector('[data-test="settings-navigation"] a[aria-label="General"] svg')?.innerHTML
+    const orgUsageIconHtml = root.querySelector('[data-test="settings-navigation"] a[aria-label="Usage"] svg')?.innerHTML
     expect(orgGeneralIconHtml).toBeTruthy()
     expect(orgUsageIconHtml).toBeTruthy()
 
@@ -310,24 +312,58 @@ describe('Sidebar selectable zones & settings hierarchy', () => {
     const appNav = root.querySelector('[data-test="app-sidebar-nav"]')!
     const subNav = appNav.querySelector('[data-test="app-section-subnav"]')!
 
-    const subButtons = Array.from(subNav.querySelectorAll<HTMLButtonElement>('button'))
-    expect(subButtons.map(b => b.textContent?.trim())).toEqual(['General', 'Usage', 'Access'])
-    expect(subButtons[0].querySelector('svg')?.innerHTML).toBe(orgGeneralIconHtml)
-    expect(subButtons[1].querySelector('svg')?.innerHTML).toBe(orgUsageIconHtml)
-    for (const btn of subButtons) {
-      expect(btn.querySelector('svg')).toBeTruthy()
-      expect(btn.className).toContain('min-h-7')
-      expect(btn.className).toContain('text-xs')
+    const subLinks = Array.from(subNav.querySelectorAll<HTMLAnchorElement>('a'))
+    expect(subLinks.map(l => l.textContent?.trim())).toEqual(['General', 'Usage', 'Access'])
+    expect(subLinks.map(l => l.getAttribute('href'))).toEqual([
+      '/app/com.demo.app/settings',
+      '/app/com.demo.app/settings/usage',
+      '/app/com.demo.app/settings/access',
+    ])
+    expect(subLinks[0].querySelector('svg')?.innerHTML).toBe(orgGeneralIconHtml)
+    expect(subLinks[1].querySelector('svg')?.innerHTML).toBe(orgUsageIconHtml)
+    for (const link of subLinks) {
+      expect(link.querySelector('svg')).toBeTruthy()
+      expect(link.className).toContain('min-h-7')
+      expect(link.className).toContain('text-xs')
     }
 
     // Switching to Builds and collapsing Builds highlights the full outer Level-2 pill cleanly.
     applyLocation('/app/com.demo.app/builds')
     await nextTick()
-    const buildsMain = appNav.querySelector<HTMLButtonElement>('button[aria-label="Builds"]')!
-    const buildsToggle = buildsMain.closest('div')!.querySelectorAll('button')[1]
+    const buildsMain = appNav.querySelector<HTMLAnchorElement>('a[aria-label="Builds"]')!
+    const buildsToggle = buildsMain.closest('div')!.querySelector<HTMLButtonElement>('button')!
     buildsToggle.click()
     await nextTick()
     expect(buildsMain.getAttribute('aria-current')).toBe('page')
     expect(buildsMain.closest('div')!.className).toContain('bg-slate-700')
+  })
+
+  it('renders real href links across sidebar routes and lets modifier or middle clicks open natively', async () => {
+    applyLocation('/dashboard')
+    const root = mountSidebar(false)
+
+    const appsLink = root.querySelector<HTMLAnchorElement>('[data-test="sidebar-nav"] a[aria-label="Apps"]')!
+    const dashboardNotificationsLink = root.querySelector<HTMLAnchorElement>('[data-test="dashboard-navigation"] a[aria-label="Notifications"]')!
+    expect(appsLink.getAttribute('href')).toBe('/apps')
+    expect(dashboardNotificationsLink.getAttribute('href')).toBe('/dashboard?tab=notifications')
+
+    // Command/Ctrl/Shift/middle clicks must not call preventDefault or SPA push, so the browser can open a new tab.
+    for (const init of [
+      { metaKey: true, button: 0 },
+      { ctrlKey: true, button: 0 },
+      { shiftKey: true, button: 0 },
+      { button: 1 },
+    ]) {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...init })
+      appsLink.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(mocks.routerPush).not.toHaveBeenCalled()
+    }
+
+    // Plain left click intercepts native navigation and uses SPA push.
+    const plainEvent = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    appsLink.dispatchEvent(plainEvent)
+    expect(plainEvent.defaultPrevented).toBe(true)
+    expect(mocks.routerPush).toHaveBeenCalledWith('/apps')
   })
 })

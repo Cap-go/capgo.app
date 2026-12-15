@@ -179,6 +179,7 @@ const columns = ref<TableColumn[]>([
     mobile: true,
     sortable: true,
     head: true,
+    to: item => `/app/${item.app_id}`,
     onClick: item => openPackage(item),
     renderFunction: (item) => {
       const avatar = renderAvatar(item)
@@ -244,6 +245,7 @@ const columns = ref<TableColumn[]>([
       {
         icon: IconSettings,
         title: () => t('settings'),
+        to: item => `/app/${item.app_id}/settings`,
         onClick: item => openSettings(item),
       },
     ],
@@ -354,6 +356,7 @@ const filteredApps = computed(() => {
         v-model:search="internalSearch"
         :show-add="!isMobile"
         :add-disabled="props.addDisabled"
+        add-to="/app/new"
         :add-tooltip="props.addTooltip"
         :total="props.total ?? filteredApps.length"
         :offset="props.offset"

@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { computed, reactive, ref, watch } from 'vue'
+import { getOptionalRouter, handleNavigationClick, pushNavigationTarget, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   label: string
   value?: string
   editable?: boolean
   isLink?: boolean
+  to?: NavigationTarget
   labelClass?: string
   readonly?: boolean
   placeholder?: string
@@ -17,6 +20,9 @@ const emit = defineEmits<{
   (event: 'update:value', value: string | undefined): void
   (event: 'delete', key: string): void
 }>()
+
+const router = getOptionalRouter()
+const linkHref = computed(() => (props.to && !props.editable ? resolveRouterHref(router, props.to) : undefined))
 
 const computedValue = reactive({ value: props.value })
 // Sentence-like values (descriptions) read badly right-aligned next to the label on
@@ -77,7 +83,22 @@ defineExpose({ reset })
         'text-gray-600 dark:text-gray-200': !props.isLink,
       }"
     >
-      <div class="flex flex-row items-center gap-x-2 sm:flex-nowrap sm:justify-start sm:gap-x-0" :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'">
+      <a
+        v-if="linkHref"
+        :href="linkHref"
+        class="flex w-full flex-row items-center gap-x-2 text-inherit sm:flex-nowrap sm:justify-start sm:gap-x-0"
+        :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'"
+        @click="handleNavigationClick($event, () => pushNavigationTarget(router, props.to!))"
+      >
+        <span> {{ computedValue.value }} </span>
+        <div style="margin-left: 0">
+          <slot name="start" />
+        </div>
+        <div style="margin-left: auto" class="min-w-0 sm:max-w-1/2">
+          <slot />
+        </div>
+      </a>
+      <div v-else class="flex flex-row items-center gap-x-2 sm:flex-nowrap sm:justify-start sm:gap-x-0" :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'">
         <input
           v-if="editable"
           id="inforow-input"

@@ -32,7 +32,7 @@ function isCoarsePointer() {
  */
 export function useDropdownMenu(options: UseDropdownMenuOptions) {
   const isOpen = ref(false)
-  const activeSelector = options.activeItemSelector ?? 'button[aria-current="page"]'
+  const activeSelector = options.activeItemSelector ?? '[role="menuitem"][aria-current="page"]'
 
   const { style: menuStyle, update: updatePosition } = useAnchorPlacement({
     anchor: () => options.triggerRef.value,

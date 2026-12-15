@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { TableColumn } from './comp_def'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { useDebounceFn, useTimeoutFn } from '@vueuse/core'
 import {
   computed,
@@ -29,6 +30,7 @@ import plusOutline from '~/icons/plus.svg?component'
 import IconSearch from '~/icons/search.svg?component'
 import IconFilter from '~/icons/sliders.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
+import { getOptionalRouter, handleNavigationClick, isPlainNavigationClick, pushNavigationTarget, resolveRouterHref } from '~/utils/navigationLink'
 
 interface Props {
   isLoading?: boolean
@@ -39,6 +41,7 @@ interface Props {
   extraFilterCount?: number
   searchPlaceholder?: string
   showAdd?: boolean
+  addTo?: NavigationTarget
   addDisabled?: boolean
   addTooltip?: string
   addButtonTestId?: string
@@ -132,6 +135,7 @@ watch(() => props.exportLoading, (loading, wasLoading) => {
 })
 const slots = useSlots()
 const { t } = useI18n()
+const router = getOptionalRouter()
 const searchVal = ref(props.search ?? '')
 const searchAriaLabel = computed(() => props.searchPlaceholder || t('search'))
 const pendingReset = ref(false)
@@ -448,6 +452,51 @@ function isActionDisabled(action: NonNullable<TableColumn['actions']>[number], e
   return Boolean(action.disabled && action.disabled(elem))
 }
 
+function resolveActionTarget(action: NonNullable<TableColumn['actions']>[number], elem: any): NavigationTarget | null {
+  const target = typeof action.to === 'function' ? action.to(elem) : action.to
+  return target ?? null
+}
+
+function actionLinkHref(action: NonNullable<TableColumn['actions']>[number], elem: any): string | undefined {
+  if (isActionDisabled(action, elem))
+    return undefined
+  const target = resolveActionTarget(action, elem)
+  return target ? resolveRouterHref(router, target) : undefined
+}
+
+function triggerAction(action: NonNullable<TableColumn['actions']>[number], elem: any) {
+  if (action.onClick) {
+    action.onClick(elem)
+    return
+  }
+  const target = resolveActionTarget(action, elem)
+  if (target)
+    pushNavigationTarget(router, target)
+}
+
+function resolveColumnTarget(col: TableColumn, elem: any): NavigationTarget | null {
+  return col.to ? (col.to(elem) ?? null) : null
+}
+
+function columnLinkHref(col: TableColumn, elem: any): string | undefined {
+  const target = resolveColumnTarget(col, elem)
+  return target ? resolveRouterHref(router, target) : undefined
+}
+
+function triggerColumn(col: TableColumn, elem: any) {
+  if (col.onClick) {
+    col.onClick(elem)
+    return
+  }
+  const target = resolveColumnTarget(col, elem)
+  if (target)
+    pushNavigationTarget(router, target)
+}
+
+function resolveHref(to: NavigationTarget): string {
+  return resolveRouterHref(router, to)
+}
+
 const displayElemRange = computed(() => {
   if (props.elementList.length === 0)
     return '0'
@@ -631,7 +680,21 @@ const paginationClass = computed(() => props.mobileFixedPagination
           </ul>
         </div>
         <div v-if="showAdd">
+          <a
+            v-if="addTo && !addDisabled"
+            :href="resolveHref(addTo)"
+            :data-test="addButtonTestId"
+            :title="t('add-one')"
+            class="d-btn d-btn-primary h-9 min-h-9 gap-2 px-3 text-sm font-semibold rounded-lg"
+            @click="handleNavigationClick($event, handleAddClick)"
+          >
+            <plusOutline v-if="!isAdding" class="w-4 h-4" />
+            <Spinner v-else size="w-4 h-4" color="fill-white text-white/30" />
+            <!-- The primary action keeps its label on mobile: a lone "+" is easy to miss. -->
+            <span class="text-sm">{{ t("add-one") }}</span>
+          </a>
           <button
+            v-else
             :data-test="addButtonTestId"
             :aria-describedby="addDisabled && addTooltip ? addTooltipId : undefined"
             :aria-disabled="addDisabled"
@@ -793,15 +856,28 @@ const paginationClass = computed(() => props.mobileFixedPagination
               <template v-for="(col, _y) in columns" :key="`${i}_${_y}`">
                 <th
                   v-if="col.head" :class="`${col.class ?? ''}${!col.mobile ? ' hidden md:table-cell' : ''
-                  } ${col.onClick
+                  } ${(col.onClick || columnLinkHref(col, elem))
                     ? 'cursor-pointer hover:underline clickable-cell'
                     : ''
                   }`" scope="row" class="px-4 py-3 font-medium text-slate-900 break-words md:whitespace-nowrap md:py-3.5 md:px-6 dark:text-white"
-                  @click.stop="col.onClick ? col.onClick(elem) : () => { }"
+                  @click.stop="columnLinkHref(col, elem) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
                 >
-                  <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                  <a
+                    v-if="columnLinkHref(col, elem)"
+                    :href="columnLinkHref(col, elem)"
+                    class="block w-full overflow-hidden text-ellipsis text-inherit"
+                    @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
+                  >
+                    <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                    <template v-else>
+                      {{ displayValueKey(elem, col) }}
+                    </template>
+                  </a>
                   <template v-else>
-                    {{ displayValueKey(elem, col) }}
+                    <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                    <template v-else>
+                      {{ displayValueKey(elem, col) }}
+                    </template>
                   </template>
                 </th>
                 <td
@@ -817,13 +893,24 @@ const paginationClass = computed(() => props.mobileFixedPagination
                         <div
                           class="relative inline-flex group"
                         >
+                          <a
+                            v-if="actionLinkHref(action, elem)"
+                            :href="actionLinkHref(action, elem)"
+                            :aria-label="getActionTitle(action, elem)"
+                            :data-test="action.testId ? (typeof action.testId === 'function' ? action.testId(elem) : action.testId) : undefined"
+                            class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+                            @click.stop="handleNavigationClick($event, () => triggerAction(action, elem))"
+                          >
+                            <component :is="action.icon" />
+                          </a>
                           <button
+                            v-else
                             type="button"
                             :disabled="isActionDisabled(action, elem)"
                             :aria-label="getActionTitle(action, elem)"
                             :data-test="action.testId ? (typeof action.testId === 'function' ? action.testId(elem) : action.testId) : undefined"
                             class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
-                            @click.stop="action.onClick(elem)"
+                            @click.stop="triggerAction(action, elem)"
                           >
                             <component :is="action.icon" />
                           </button>
@@ -838,11 +925,21 @@ const paginationClass = computed(() => props.mobileFixedPagination
                       </div>
                     </template>
                     <template v-else-if="col.icon">
+                      <a
+                        v-if="columnLinkHref(col, elem)"
+                        :href="columnLinkHref(col, elem)"
+                        class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+                        :aria-label="col.label"
+                        @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
+                      >
+                        <component :is="col.icon" />
+                      </a>
                       <button
+                        v-else
                         type="button"
                         class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
                         :aria-label="col.label"
-                        @click.stop="col.onClick ? col.onClick(elem) : () => { }"
+                        @click.stop="triggerColumn(col, elem)"
                       >
                         <component :is="col.icon" />
                       </button>
@@ -853,15 +950,28 @@ const paginationClass = computed(() => props.mobileFixedPagination
                   v-else
                   class="break-words md:overflow-hidden md:text-ellipsis md:whitespace-nowrap px-4 py-3 md:py-3.5 md:px-6"
                   :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''
-                  } ${col.onClick
+                  } ${(col.onClick || columnLinkHref(col, elem))
                     ? 'cursor-pointer hover:underline clickable-cell'
                     : ''
                   }`"
-                  @click.stop="col.onClick ? col.onClick(elem) : () => { }"
+                  @click.stop="columnLinkHref(col, elem) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
                 >
-                  <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                  <a
+                    v-if="columnLinkHref(col, elem)"
+                    :href="columnLinkHref(col, elem)"
+                    class="block w-full md:overflow-hidden md:text-ellipsis text-inherit"
+                    @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
+                  >
+                    <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                    <template v-else>
+                      {{ displayValueKey(elem, col) }}
+                    </template>
+                  </a>
                   <template v-else>
-                    {{ displayValueKey(elem, col) }}
+                    <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                    <template v-else>
+                      {{ displayValueKey(elem, col) }}
+                    </template>
                   </template>
                 </td>
               </template>

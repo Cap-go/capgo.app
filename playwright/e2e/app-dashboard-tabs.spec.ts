@@ -16,12 +16,12 @@ test.describe('App overview', () => {
 
     await expect(page.locator('[data-testid="app-overview"]')).toBeVisible()
     // Live release is the landing sub-tab under the expanded Observe section.
-    await expect(page.getByRole('button', { name: 'Observe', exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Live release', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByRole('link', { name: 'Observe', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Live release', exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('[data-testid="overview-kpis"] a')).toHaveCount(3)
     await expect(page.locator('[data-testid="release-live"]')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Installs', exact: true })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Active bundle', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Installs', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Active bundle', exact: true })).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Update offers by bundle' })).toBeVisible()
 
     // The whole summary fits above the fold.
@@ -54,7 +54,7 @@ test.describe('App overview', () => {
     await expect(page.getByRole('heading', { name: 'Native build by platform' })).toBeVisible()
 
     await page.goto('/app/com.demo.app/settings/usage')
-    await expect(page.getByRole('button', { name: 'Usage', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByRole('link', { name: 'Usage', exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('#mau-stat')).toBeVisible()
   })
 

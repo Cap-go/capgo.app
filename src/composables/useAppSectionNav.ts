@@ -1,5 +1,5 @@
-import type { RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
@@ -231,8 +231,24 @@ export function useAppSectionNav() {
     return match?.key ?? secondaryTabBasePath.value
   })
 
-  function navigateSibling(location: RouteLocationRaw) {
+  function navigateSibling(location: NavigationTarget) {
     void (isNativeChromeEnabled ? router.replace(location) : router.push(location))
+  }
+
+  function getSecondaryTabLocation(key: string): NavigationTarget {
+    if (appSectionType.value === 'observe' && route.query.days)
+      return { path: key, query: { days: route.query.days } }
+    return key
+  }
+
+  function getSwitchAppLocation(targetAppId: string): NavigationTarget {
+    const encoded = encodeURIComponent(targetAppId)
+    if (resourceType.value)
+      return `/app/${encoded}/${RESOURCE_PARENT_TAB[resourceType.value]}`
+    const prefix = `/app/${appRouteSegment.value}`
+    const rest = route.path.startsWith(prefix) ? route.path.slice(prefix.length) : ''
+    const query = appSectionType.value === 'observe' && route.query.days ? { days: route.query.days } : undefined
+    return query ? { path: `/app/${encoded}${rest}`, query } : `/app/${encoded}${rest}`
   }
 
   function handleTab(key: string) {
@@ -240,24 +256,13 @@ export function useAppSectionNav() {
   }
 
   function handleSecondaryTab(key: string) {
-    if (appSectionType.value === 'observe' && route.query.days)
-      navigateSibling({ path: key, query: { days: route.query.days } })
-    else
-      navigateSibling(key)
+    navigateSibling(getSecondaryTabLocation(key))
   }
 
   // Switch to another app while keeping the current app section (e.g. /observe/errors or /bundles).
   // Resource-specific detail routes (/bundle/123, /channel/42, /device/uuid) fall back to the parent list.
   function switchToApp(targetAppId: string) {
-    const encoded = encodeURIComponent(targetAppId)
-    if (resourceType.value) {
-      navigateSibling(`/app/${encoded}/${RESOURCE_PARENT_TAB[resourceType.value]}`)
-      return
-    }
-    const prefix = `/app/${appRouteSegment.value}`
-    const rest = route.path.startsWith(prefix) ? route.path.slice(prefix.length) : ''
-    const query = appSectionType.value === 'observe' && route.query.days ? { days: route.query.days } : undefined
-    navigateSibling(query ? { path: `/app/${encoded}${rest}`, query } : `/app/${encoded}${rest}`)
+    navigateSibling(getSwitchAppLocation(targetAppId))
   }
 
   return {
@@ -277,6 +282,8 @@ export function useAppSectionNav() {
     activeSecondaryTab,
     getSubTabsForSection,
     getSubTabsForAppTab,
+    getSecondaryTabLocation,
+    getSwitchAppLocation,
     handleTab,
     handleSecondaryTab,
     switchToApp,

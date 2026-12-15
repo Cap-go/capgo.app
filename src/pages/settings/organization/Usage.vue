@@ -21,6 +21,7 @@ import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { billableStorageBytes, includedStorageGbHours } from '~/services/storageUsage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { isCreditsOnlyOrg, NEAR_PLAN_LIMIT_PERCENT } from '~/utils/organizationBilling'
 
 type PlanUsageDetailed = Database['public']['Functions']['get_plan_usage_percent_detailed']['Returns'][number]
@@ -608,9 +609,13 @@ function nextRunDate() {
             </span>
           </div>
         </div>
-        <button type="button" class="d-btn d-btn-primary d-btn-sm shrink-0" @click="goToPlans">
+        <a
+          :href="resolveRouterHref(router, '/settings/organization/plans')"
+          class="d-btn d-btn-primary d-btn-sm shrink-0"
+          @click="handleNavigationClick($event, goToPlans)"
+        >
           {{ t('plan-upgrade-v2') }}
-        </button>
+        </a>
       </div>
 
       <!-- Credits CTA -->
