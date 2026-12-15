@@ -362,6 +362,23 @@ describe('private analytics route validation', () => {
     }), false)
   })
 
+  it('rejects an empty incomplete console page when the continuation cap is reached', async () => {
+    const maxContinuations = 2
+    readDevicesMock.mockResolvedValueOnce({ data: [], nextCursor: 'scan-0', hasMore: true })
+    for (let i = 1; i <= maxContinuations; i++)
+      readDevicesMock.mockResolvedValueOnce({ data: [], nextCursor: `scan-${i}`, hasMore: true })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      versionName: '1.0.0',
+      versionNameOp: 'lte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(503)
+    expect(readDevicesMock).toHaveBeenCalledTimes(maxContinuations + 1)
+  })
+
   it.each([
     { cursors: ['scan-1', 'scan-2', 'scan-3'], reason: 'exhausted budget' },
     { cursors: ['scan-1', 'scan-1'], reason: 'repeated cursor' },
