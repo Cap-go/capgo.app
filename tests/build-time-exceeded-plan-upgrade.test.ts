@@ -25,8 +25,11 @@ const {
   createdOrUpdated,
   resolveActiveSubscriptionStatus,
   shouldRecomputePlanStatusAfterStripeSubscriptionChange,
+  shouldRefreshPlanStatusAfterStripeSubscriptionChange,
 } = stripeEventTestUtils
 
+const SOLO_PRODUCT_ID = 'prod_LQIregjtNduh4q'
+const SOLO_MONTHLY_PRICE_ID = 'price_1LVvuZGH46eYKnWwuGKOf4DK'
 const MAKER_PRODUCT_ID = 'prod_LQIs1Yucml9ChU'
 const TEAM_PRODUCT_ID = 'prod_LQIugvJcPrxhda'
 const MAKER_MONTHLY_PRICE_ID = 'price_1KjSGyGH46eYKnWwL4h14DsK'
@@ -34,6 +37,7 @@ const TEAM_MONTHLY_PRICE_ID = 'price_1KjSIUGH46eYKnWwWHvg8XYs'
 const MAKER_BUILD_LIMIT = 7_200
 const TEAM_BUILD_LIMIT = 36_000
 const USAGE_OVER_MAKER_UNDER_TEAM = 8_000
+const USAGE_OVER_SOLO = 4_800
 
 const testRunId = randomUUID()
 const ORG_ID = testRunId
@@ -56,10 +60,13 @@ function resolveBackendDbUrl(): string {
 
 const BACKEND_DB_URL = resolveBackendDbUrl()
 
-function createBackendContext(stripeEventId: string): Context {
+function createBackendContext(
+  stripeEventId: string,
+  stripeEventType: Stripe.Event['type'] = 'customer.subscription.updated',
+): Context {
   const variables = new Map<string, unknown>([
     ['requestId', 'build-time-exceeded-plan-upgrade'],
-    ['stripeEvent', { id: stripeEventId, type: 'customer.subscription.updated' }],
+    ['stripeEvent', { id: stripeEventId, type: stripeEventType }],
   ])
   return {
     env: {
@@ -486,5 +493,166 @@ describe('build_time_exceeded after Stripe createdOrUpdated (builder-only org)',
     expect(stripeInfo?.build_time_exceeded).toBe(false)
     expect(stripeInfo?.is_good_plan).toBe(true)
     expect(await isBuildTimeAllowed(BUILDER_ORG_ID)).toBe(true)
+  })
+})
+
+describe('build_time_exceeded after Solo trial converts to paid Solo monthly', () => {
+  const SOLO_TEST_RUN_ID = randomUUID()
+  const SOLO_ORG_ID = SOLO_TEST_RUN_ID
+  const SOLO_SUBSCRIPTION_ID = `sub_solo_convert_${SOLO_TEST_RUN_ID.slice(0, 8)}`
+  const SOLO_STRIPE_CUSTOMER_ID = `cus_solo_convert_${SOLO_TEST_RUN_ID.slice(0, 8)}`
+  const SOLO_APPNAME = `com.solo.convert.${SOLO_TEST_RUN_ID.slice(0, 8)}`
+
+  beforeAll(async () => {
+    const supabase = getSupabaseClient()
+    const nowMs = Date.now()
+    const twoDaysAgoMs = nowMs - 2 * 24 * 60 * 60 * 1000
+    const twoDaysAgoDate = new Date(twoDaysAgoMs).toISOString().split('T')[0]!
+
+    const { error: stripeError } = await supabase.from('stripe_info').insert({
+      bandwidth_exceeded: false,
+      build_time_exceeded: true,
+      customer_id: SOLO_STRIPE_CUSTOMER_ID,
+      extra_mau: 0,
+      is_good_plan: false,
+      mau_exceeded: false,
+      price_id: null,
+      product_id: SOLO_PRODUCT_ID,
+      status: null,
+      storage_exceeded: false,
+      subscription_anchor_end: new Date(twoDaysAgoMs + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      subscription_anchor_start: new Date(twoDaysAgoMs).toISOString(),
+      subscription_id: null,
+      terminal_time_exceeded: true,
+      trial_at: new Date(nowMs + 13 * 24 * 60 * 60 * 1000).toISOString(),
+    })
+    if (stripeError)
+      throw stripeError
+
+    const { error: orgError } = await supabase.from('orgs').insert({
+      created_by: USER_ID,
+      customer_id: SOLO_STRIPE_CUSTOMER_ID,
+      id: SOLO_ORG_ID,
+      management_email: TEST_EMAIL,
+      name: `Solo conversion org ${SOLO_TEST_RUN_ID.slice(0, 8)}`,
+    })
+    if (orgError)
+      throw orgError
+
+    const { error: orgUserError } = await supabase.from('org_users').insert({
+      org_id: SOLO_ORG_ID,
+      rbac_role_name: 'org_super_admin',
+      user_id: USER_ID,
+    })
+    if (orgUserError)
+      throw orgUserError
+
+    const { error: appError } = await supabase.from('apps').insert({
+      app_id: SOLO_APPNAME,
+      icon_url: 'https://example.com/icon.png',
+      name: 'Solo conversion app',
+      owner_org: SOLO_ORG_ID,
+    })
+    if (appError)
+      throw appError
+
+    const { error: buildTimeError } = await supabase.from('daily_build_time').insert({
+      app_id: SOLO_APPNAME,
+      build_count: 2,
+      build_time_unit: USAGE_OVER_SOLO,
+      date: twoDaysAgoDate,
+    })
+    if (buildTimeError)
+      throw buildTimeError
+  })
+
+  afterAll(async () => {
+    const supabase = getSupabaseClient()
+    const errors: unknown[] = []
+    const track = (error: unknown) => {
+      if (error)
+        errors.push(error)
+    }
+    track((await supabase.from('processed_stripe_events').delete().eq('customer_id', SOLO_STRIPE_CUSTOMER_ID)).error)
+    track((await supabase.from('app_metrics_cache').delete().eq('org_id', SOLO_ORG_ID)).error)
+    track((await supabase.from('daily_build_time').delete().eq('app_id', SOLO_APPNAME)).error)
+    track((await supabase.from('apps').delete().eq('app_id', SOLO_APPNAME)).error)
+    track((await supabase.from('org_users').delete().eq('org_id', SOLO_ORG_ID)).error)
+    track((await supabase.from('orgs').delete().eq('id', SOLO_ORG_ID)).error)
+    track((await supabase.from('stripe_info').delete().eq('customer_id', SOLO_STRIPE_CUSTOMER_ID)).error)
+    if (errors.length)
+      throw new AggregateError(errors, 'build-time-exceeded-solo-conversion teardown failed')
+  })
+
+  it('clears build_time_exceeded and terminal_time_exceeded immediately on same-product trial-to-paid conversion', async () => {
+    expect(await isBuildTimeAllowed(SOLO_ORG_ID)).toBe(false)
+
+    const nowSec = Math.floor(Date.now() / 1000)
+    const c = createBackendContext(`evt_${randomUUID()}`, 'customer.subscription.created')
+    const stripeEvent = {
+      data: {
+        object: {
+          customer: SOLO_STRIPE_CUSTOMER_ID,
+          id: SOLO_SUBSCRIPTION_ID,
+          items: {
+            data: [{
+              current_period_end: nowSec + 30 * 24 * 60 * 60,
+              current_period_start: nowSec,
+              plan: {
+                id: SOLO_MONTHLY_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+          status: 'active',
+        },
+      },
+      type: 'customer.subscription.created',
+    } as Stripe.CustomerSubscriptionCreatedEvent
+
+    const stripeData = extractDataEvent(c, stripeEvent)
+    const supabase = getSupabaseClient()
+    const { data: org, error: orgError } = await supabase.from('orgs').select('*').eq('id', SOLO_ORG_ID).single()
+    if (orgError)
+      throw orgError
+    const { data: currentStripeInfo, error: stripeInfoError } = await supabase
+      .from('stripe_info')
+      .select('*')
+      .eq('customer_id', SOLO_STRIPE_CUSTOMER_ID)
+      .single()
+    if (stripeInfoError)
+      throw stripeInfoError
+
+    const originalStatus = stripeData.data.status
+    expect(originalStatus).toBe('created')
+    stripeData.data.status = resolveActiveSubscriptionStatus(
+      originalStatus!,
+      currentStripeInfo,
+      stripeData.data.subscription_id,
+      'paid',
+    )
+    expect(stripeData.data.status).toBe('succeeded')
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, currentStripeInfo, originalStatus)).toBe(true)
+
+    await createdOrUpdated(c, stripeData, org!, currentStripeInfo, new Date().toISOString(), originalStatus)
+
+    const { data: updatedStripeInfo, error: updatedError } = await supabase
+      .from('stripe_info')
+      .select('product_id, price_id, status, build_time_exceeded, terminal_time_exceeded, is_good_plan')
+      .eq('customer_id', SOLO_STRIPE_CUSTOMER_ID)
+      .single()
+    if (updatedError)
+      throw updatedError
+    expect(updatedStripeInfo).toEqual({
+      product_id: SOLO_PRODUCT_ID,
+      price_id: SOLO_MONTHLY_PRICE_ID,
+      status: 'succeeded',
+      build_time_exceeded: false,
+      terminal_time_exceeded: false,
+      is_good_plan: true,
+    })
+    expect(await isBuildTimeAllowed(SOLO_ORG_ID)).toBe(true)
   })
 })

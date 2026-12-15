@@ -150,12 +150,230 @@ describe('stripe subscription event classification', () => {
           product_id: 'prod_team',
           price_id: 'price_team',
           customer_id: 'cus_same',
+          status: 'succeeded',
+          subscription_id: 'sub_same',
+          subscription_anchor_start: '2026-06-01T00:00:00.000Z',
+          subscription_anchor_end: '2026-07-01T00:00:00.000Z',
+          extra_mau: 0,
         } as StripeData['data'],
         previousProductId: undefined,
         previousPriceId: undefined,
       } satisfies Pick<StripeData, 'data' | 'previousPriceId' | 'previousProductId'>,
-      { product_id: 'prod_team', price_id: 'price_team' },
+      {
+        product_id: 'prod_team',
+        price_id: 'price_team',
+        status: 'succeeded',
+        subscription_id: 'sub_same',
+        subscription_anchor_start: '2026-06-01 00:00:00+00',
+        subscription_anchor_end: '2026-07-01 00:00:00+00',
+        extra_mau: 0,
+      },
+      'updated',
     )).toBe(false)
+  })
+
+  it.concurrent('refreshes on trial-to-paid conversion on the same product', () => {
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_solo',
+          price_id: 'price_solo_m',
+          customer_id: 'cus_trial_convert',
+          status: 'succeeded',
+          subscription_id: 'sub_1',
+          subscription_anchor_start: '2026-06-01T00:00:00.000Z',
+          subscription_anchor_end: '2026-07-01T00:00:00.000Z',
+        } as StripeData['data'],
+        previousProductId: undefined,
+        previousPriceId: undefined,
+      },
+      {
+        product_id: 'prod_solo',
+        price_id: null,
+        status: null,
+        subscription_id: null,
+        subscription_anchor_start: null,
+        subscription_anchor_end: null,
+      },
+      'created',
+    )).toBe(true)
+  })
+
+  it.concurrent('refreshes on retry of a newly created paid subscription', () => {
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_solo',
+          price_id: 'price_solo_m',
+          customer_id: 'cus_created_retry',
+          status: 'succeeded',
+          subscription_id: 'sub_1',
+          subscription_anchor_start: '2026-06-01T00:00:00.000Z',
+          subscription_anchor_end: '2026-07-01T00:00:00.000Z',
+        } as StripeData['data'],
+        previousProductId: undefined,
+        previousPriceId: undefined,
+      },
+      {
+        product_id: 'prod_solo',
+        price_id: 'price_solo_m',
+        status: 'succeeded',
+        subscription_id: 'sub_1',
+        subscription_anchor_start: '2026-06-01 00:00:00+00',
+        subscription_anchor_end: '2026-07-01 00:00:00+00',
+      },
+      'created',
+    )).toBe(true)
+  })
+
+  it.concurrent('refreshes on billing cycle renewal and extra MAU changes on the same plan', () => {
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_solo',
+          price_id: 'price_solo_m',
+          customer_id: 'cus_renewal',
+          status: 'succeeded',
+          subscription_id: 'sub_1',
+          subscription_anchor_start: '2026-07-01T00:00:00.000Z',
+          subscription_anchor_end: '2026-08-01T00:00:00.000Z',
+          extra_mau: 0,
+        } as StripeData['data'],
+        previousProductId: undefined,
+        previousPriceId: undefined,
+      },
+      {
+        product_id: 'prod_solo',
+        price_id: 'price_solo_m',
+        status: 'succeeded',
+        subscription_id: 'sub_1',
+        subscription_anchor_start: '2026-06-01 00:00:00+00',
+        subscription_anchor_end: '2026-07-01 00:00:00+00',
+        extra_mau: 0,
+      },
+      'updated',
+    )).toBe(true)
+
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_enterprise',
+          price_id: 'price_enterprise_m',
+          customer_id: 'cus_extra_mau',
+          status: 'succeeded',
+          subscription_id: 'sub_ent',
+          subscription_anchor_start: '2026-06-01T00:00:00.000Z',
+          subscription_anchor_end: '2026-07-01T00:00:00.000Z',
+          extra_mau: 2_000_000,
+        } as StripeData['data'],
+        previousProductId: undefined,
+        previousPriceId: undefined,
+      },
+      {
+        product_id: 'prod_enterprise',
+        price_id: 'price_enterprise_m',
+        status: 'succeeded',
+        subscription_id: 'sub_ent',
+        subscription_anchor_start: '2026-06-01 00:00:00+00',
+        subscription_anchor_end: '2026-07-01 00:00:00+00',
+        extra_mau: 1_000_000,
+      },
+      'updated',
+    )).toBe(true)
+  })
+
+  it.concurrent('skips refresh on unpaid created, unpaid updated, and past_due events even when plan fields differ', () => {
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_solo',
+          price_id: 'price_solo_m',
+          customer_id: 'cus_unpaid_created',
+          status: 'created',
+          subscription_id: 'sub_new',
+        } as StripeData['data'],
+        previousProductId: undefined,
+        previousPriceId: undefined,
+      },
+      {
+        product_id: 'prod_solo',
+        price_id: null,
+        status: null,
+        subscription_id: null,
+      },
+      'created',
+    )).toBe(false)
+
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_team',
+          price_id: 'price_team',
+          customer_id: 'cus_unpaid_updated',
+          status: 'updated',
+          subscription_id: 'sub_new',
+        } as StripeData['data'],
+        previousProductId: 'prod_maker',
+        previousPriceId: 'price_maker',
+      },
+      {
+        product_id: 'prod_maker',
+        price_id: 'price_maker',
+        status: 'failed',
+        subscription_id: 'sub_old',
+      },
+      'updated',
+    )).toBe(false)
+
+    expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      {
+        data: {
+          product_id: 'prod_team',
+          price_id: 'price_team',
+          customer_id: 'cus_past_due',
+          status: 'succeeded',
+          subscription_id: 'sub_grace',
+        } as StripeData['data'],
+        previousProductId: 'prod_maker',
+        previousPriceId: 'price_maker',
+      },
+      {
+        product_id: 'prod_maker',
+        price_id: 'price_maker',
+        status: 'succeeded',
+        subscription_id: 'sub_grace',
+      },
+      'past_due',
+    )).toBe(false)
+  })
+
+  it.concurrent('does not populate quota or exceeded flags in extractDataEvent', () => {
+    const stripeData = extractDataEvent(mockContext, {
+      data: {
+        object: {
+          customer: 'cus_no_flags',
+          id: 'sub_no_flags',
+          status: 'active',
+          items: {
+            data: [
+              makeSubscriptionItem({
+                interval: 'month',
+                priceId: 'price_solo_m',
+                productId: 'prod_solo',
+              }),
+            ],
+          },
+        },
+      },
+      type: 'customer.subscription.created',
+    } as any)
+
+    expect(stripeData.data.is_good_plan).toBeUndefined()
+    expect(stripeData.data.mau_exceeded).toBeUndefined()
+    expect(stripeData.data.storage_exceeded).toBeUndefined()
+    expect(stripeData.data.bandwidth_exceeded).toBeUndefined()
+    expect(stripeData.data.build_time_exceeded).toBeUndefined()
+    expect(stripeData.data.terminal_time_exceeded).toBeUndefined()
   })
 
   it.concurrent('marks monthly to yearly cadence changes as upgraded without a plan change', () => {

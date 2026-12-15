@@ -10,8 +10,25 @@ const SUBSCRIPTION_ID = 'sub_created_or_updated_fallback'
 
 const TEAM_PRODUCT_ID = 'prod_team'
 const MAKER_PRODUCT_ID = 'prod_maker'
+const SOLO_PRODUCT_ID = 'prod_solo'
 const TEAM_PRICE_ID = 'price_team'
 const MAKER_PRICE_ID = 'price_maker'
+const SOLO_PRICE_ID = 'price_solo'
+
+const SOLO_PLAN = {
+  name: 'Solo',
+  stripe_id: SOLO_PRODUCT_ID,
+  stripe_id_us: null,
+  price_m: 14,
+  price_y: 146,
+  price_m_id: SOLO_PRICE_ID,
+  price_y_id: 'price_solo_y',
+  price_m_id_us: null,
+  price_y_id_us: null,
+  alt_price_m_ids: [],
+  alt_price_y_ids: [],
+  regional_price_ids: null,
+}
 
 const TEAM_PLAN = {
   name: 'Team',
@@ -43,7 +60,7 @@ const MAKER_PLAN = {
   regional_price_ids: null,
 }
 
-const REVENUE_PLANS = [MAKER_PLAN, TEAM_PLAN]
+const REVENUE_PLANS = [SOLO_PLAN, MAKER_PLAN, TEAM_PLAN]
 
 const checkPlanStatusOnly = vi.hoisted(() => vi.fn())
 const queueCalls = vi.hoisted(() => [] as unknown[][])
@@ -61,7 +78,13 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importO
   const mod = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
   return {
     ...mod,
-    queryPlanByProductId: vi.fn(async () => TEAM_PLAN),
+    queryPlanByProductId: vi.fn(async (_pg: unknown, productId: string) => {
+      if (productId === SOLO_PRODUCT_ID)
+        return SOLO_PLAN
+      if (productId === MAKER_PRODUCT_ID)
+        return MAKER_PLAN
+      return TEAM_PLAN
+    }),
   }
 })
 
@@ -104,7 +127,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
     beginWriteTransaction: vi.fn(async () => {}),
     releasePgClient: vi.fn(),
     withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
-    getPgExecutor: vi.fn(() => ({ execute: vi.fn() })),
+    getPgExecutor: vi.fn((pg: unknown) => pg ?? makeClient()),
   }
 })
 
@@ -167,22 +190,29 @@ function makeContext(stripeEventId: string) {
   } as any
 }
 
-function setupPgMock(options?: { processedStripeEventInserts?: number, touchThrows?: boolean }) {
+function setupPgMock(options?: {
+  processedStripeEventInserts?: number
+  touchThrows?: boolean
+  lockedStatus?: string | null
+  stripeUpdates?: Array<{ sql: string, params: unknown[] }>
+}) {
   let statsTouchCalls = 0
   pgClientQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
     const normalized = sql.replace(/\s+/g, ' ').trim()
     if (normalized.includes('FROM public.plans')) {
-      const plans = sql.includes('name = ANY') ? REVENUE_PLANS : [TEAM_PLAN, MAKER_PLAN]
+      const plans = sql.includes('name = ANY') ? REVENUE_PLANS : [SOLO_PLAN, MAKER_PLAN, TEAM_PLAN]
       return { rows: sql.includes('pg_catalog.to_json') ? plans.map(row => ({ row })) : plans }
     }
     if (normalized.includes('SELECT last_stripe_event_at'))
-      return { rows: [{ last_stripe_event_at: null, past_due_at: null, status: 'succeeded', paid_at: null }], rowCount: 1 }
+      return { rows: [{ last_stripe_event_at: null, past_due_at: null, status: options && 'lockedStatus' in options ? options.lockedStatus : 'succeeded', paid_at: null }], rowCount: 1 }
     if (normalized.includes('INSERT INTO public.processed_stripe_events')) {
       const inserted = options?.processedStripeEventInserts ?? 0
       return { rows: inserted > 0 ? [{ ok: 1 }] : [], rowCount: inserted }
     }
-    if (normalized.includes('UPDATE public.stripe_info'))
+    if (normalized.includes('UPDATE public.stripe_info')) {
+      options?.stripeUpdates?.push({ sql: normalized, params: params ?? [] })
       return { rows: [], rowCount: 1 }
+    }
     if (normalized.includes('queue_cron_stat_org_for_org')) {
       queueCalls.push(params ?? [])
       return { rows: [{ ok: null }], rowCount: 1 }
@@ -310,6 +340,272 @@ describe('createdOrUpdated plan refresh fallback', () => {
     expect(markerIndex).toBeGreaterThanOrEqual(0)
     expect(queueIndex).toBeGreaterThanOrEqual(0)
     expect(markerIndex).toBeLessThan(queueIndex)
+  })
+
+  it('resets exceeded flags and recomputes plan status on Solo trial to Solo monthly conversion', async () => {
+    checkPlanStatusOnly.mockResolvedValue(undefined)
+    const stripeUpdates: Array<{ sql: string, params: unknown[] }> = []
+    setupPgMock({ processedStripeEventInserts: 1, lockedStatus: null, stripeUpdates })
+
+    const c = makeContext('evt_solo_trial_convert')
+    const periodStart = Math.floor(Date.now() / 1000)
+    const periodEnd = periodStart + 30 * 24 * 60 * 60
+    const stripeData = extractDataEvent(c, {
+      data: {
+        object: {
+          customer: CUSTOMER_ID,
+          id: SUBSCRIPTION_ID,
+          status: 'active',
+          items: {
+            data: [{
+              current_period_start: periodStart,
+              current_period_end: periodEnd,
+              plan: {
+                id: SOLO_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+        },
+      },
+      type: 'customer.subscription.created',
+    } as any)
+    const currentStripeInfo = {
+      customer_id: CUSTOMER_ID,
+      product_id: SOLO_PRODUCT_ID,
+      price_id: null,
+      status: null,
+      subscription_id: null,
+      subscription_anchor_start: '2026-06-01 00:00:00+00',
+      subscription_anchor_end: '2026-07-01 00:00:00+00',
+      build_time_exceeded: true,
+      is_good_plan: false,
+      last_stripe_event_at: null,
+    }
+    const originalStatus = stripeData.data.status
+    stripeData.data.status = resolveActiveSubscriptionStatus(
+      originalStatus!,
+      currentStripeInfo as any,
+      stripeData.data.subscription_id,
+      'paid',
+    )
+
+    await expect(createdOrUpdated(
+      c,
+      stripeData,
+      { id: ORG_ID, name: 'Test org' } as any,
+      currentStripeInfo as any,
+      new Date().toISOString(),
+      originalStatus,
+    )).resolves.toBeUndefined()
+
+    const subscriptionUpdate = stripeUpdates.find(update => update.sql.includes('"product_id" ='))
+    expect(subscriptionUpdate).toBeDefined()
+    expect(subscriptionUpdate!.sql).toContain('"is_good_plan" =')
+    expect(subscriptionUpdate!.sql).toContain('"mau_exceeded" =')
+    expect(subscriptionUpdate!.sql).toContain('"storage_exceeded" =')
+    expect(subscriptionUpdate!.sql).toContain('"bandwidth_exceeded" =')
+    expect(subscriptionUpdate!.sql).toContain('"build_time_exceeded" =')
+    expect(subscriptionUpdate!.sql).toContain('"terminal_time_exceeded" =')
+    expect(checkPlanStatusOnly).toHaveBeenCalledOnce()
+  })
+
+  it('queues cron_stat_org fallback on Solo trial conversion when recompute fails', async () => {
+    checkPlanStatusOnly.mockRejectedValueOnce(new Error('recompute failed'))
+    const stripeUpdates: Array<{ sql: string, params: unknown[] }> = []
+    setupPgMock({ processedStripeEventInserts: 1, lockedStatus: null, stripeUpdates })
+
+    const c = makeContext('evt_solo_trial_convert_fallback')
+    const periodStart = Math.floor(Date.now() / 1000)
+    const periodEnd = periodStart + 30 * 24 * 60 * 60
+    const stripeData = extractDataEvent(c, {
+      data: {
+        object: {
+          customer: CUSTOMER_ID,
+          id: SUBSCRIPTION_ID,
+          status: 'active',
+          items: {
+            data: [{
+              current_period_start: periodStart,
+              current_period_end: periodEnd,
+              plan: {
+                id: SOLO_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+        },
+      },
+      type: 'customer.subscription.created',
+    } as any)
+    const currentStripeInfo = {
+      customer_id: CUSTOMER_ID,
+      product_id: SOLO_PRODUCT_ID,
+      price_id: null,
+      status: null,
+      subscription_id: null,
+      subscription_anchor_start: '2026-06-01 00:00:00+00',
+      subscription_anchor_end: '2026-07-01 00:00:00+00',
+      build_time_exceeded: true,
+      is_good_plan: false,
+      last_stripe_event_at: null,
+    }
+    const originalStatus = stripeData.data.status
+    stripeData.data.status = resolveActiveSubscriptionStatus(
+      originalStatus!,
+      currentStripeInfo as any,
+      stripeData.data.subscription_id,
+      'paid',
+    )
+
+    await expect(createdOrUpdated(
+      c,
+      stripeData,
+      { id: ORG_ID, name: 'Test org' } as any,
+      currentStripeInfo as any,
+      new Date().toISOString(),
+      originalStatus,
+    )).resolves.toBeUndefined()
+
+    const subscriptionUpdate = stripeUpdates.find(update => update.sql.includes('"product_id" ='))
+    expect(subscriptionUpdate).toBeDefined()
+    expect(subscriptionUpdate!.sql).toContain('"build_time_exceeded" =')
+    expect(checkPlanStatusOnly).toHaveBeenCalledOnce()
+    expect(queueCalls).toContainEqual([ORG_ID, CUSTOMER_ID])
+  })
+
+  it('does not reset quota flags on metadata-only, unpaid created, or past_due updates', async () => {
+    checkPlanStatusOnly.mockResolvedValue(undefined)
+    const assertNoQuotaReset = (sql: string) => {
+      expect(sql).not.toContain('"build_time_exceeded"')
+      expect(sql).not.toContain('"terminal_time_exceeded"')
+      expect(sql).not.toContain('"mau_exceeded"')
+      expect(sql).not.toContain('"storage_exceeded"')
+      expect(sql).not.toContain('"bandwidth_exceeded"')
+      expect(sql).not.toContain('"is_good_plan"')
+    }
+
+    const periodStartSec = Math.floor(Date.parse('2026-06-03T00:00:00.000Z') / 1000)
+    const periodEndSec = Math.floor(Date.parse('2026-07-03T00:00:00.000Z') / 1000)
+
+    // 1. Metadata-only customer.subscription.updated (unchanged plan, price, anchors, status succeeded)
+    const metadataUpdates: Array<{ sql: string, params: unknown[] }> = []
+    setupPgMock({ processedStripeEventInserts: 1, stripeUpdates: metadataUpdates })
+    const cMeta = makeContext('evt_metadata_only')
+    const metaData = extractDataEvent(cMeta, {
+      data: {
+        object: {
+          customer: CUSTOMER_ID,
+          id: SUBSCRIPTION_ID,
+          status: 'active',
+          items: {
+            data: [{
+              current_period_start: periodStartSec,
+              current_period_end: periodEndSec,
+              plan: {
+                id: SOLO_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+        },
+      },
+      type: 'customer.subscription.updated',
+    } as any)
+    const metaStripeInfo = {
+      customer_id: CUSTOMER_ID,
+      product_id: SOLO_PRODUCT_ID,
+      price_id: SOLO_PRICE_ID,
+      status: 'succeeded',
+      subscription_id: SUBSCRIPTION_ID,
+      subscription_anchor_start: '2026-06-03 00:00:00+00',
+      subscription_anchor_end: '2026-07-03 00:00:00+00',
+      extra_mau: 0,
+      last_stripe_event_at: null,
+    }
+    metaData.data.status = resolveActiveSubscriptionStatus('updated', metaStripeInfo as any, SUBSCRIPTION_ID, 'paid')
+    await createdOrUpdated(cMeta, metaData, { id: ORG_ID, name: 'Test org' } as any, metaStripeInfo as any, new Date().toISOString(), 'updated')
+    expect(metadataUpdates).toHaveLength(1)
+    assertNoQuotaReset(metadataUpdates[0]!.sql)
+    expect(checkPlanStatusOnly).not.toHaveBeenCalled()
+
+    // 2. Unpaid customer.subscription.created (processing payment)
+    const unpaidUpdates: Array<{ sql: string, params: unknown[] }> = []
+    setupPgMock({ processedStripeEventInserts: 1, lockedStatus: null, stripeUpdates: unpaidUpdates })
+    const cUnpaid = makeContext('evt_unpaid_created')
+    const unpaidData = extractDataEvent(cUnpaid, {
+      data: {
+        object: {
+          customer: CUSTOMER_ID,
+          id: SUBSCRIPTION_ID,
+          status: 'active',
+          items: {
+            data: [{
+              current_period_start: periodStartSec,
+              current_period_end: periodEndSec,
+              plan: {
+                id: SOLO_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+        },
+      },
+      type: 'customer.subscription.created',
+    } as any)
+    const unpaidStripeInfo = {
+      customer_id: CUSTOMER_ID,
+      product_id: SOLO_PRODUCT_ID,
+      price_id: null,
+      status: null,
+      subscription_id: null,
+      last_stripe_event_at: null,
+    }
+    unpaidData.data.status = resolveActiveSubscriptionStatus('created', unpaidStripeInfo as any, SUBSCRIPTION_ID, 'unpaid')
+    await createdOrUpdated(cUnpaid, unpaidData, { id: ORG_ID, name: 'Test org' } as any, unpaidStripeInfo as any, new Date().toISOString(), 'created')
+    expect(unpaidUpdates).toHaveLength(1)
+    assertNoQuotaReset(unpaidUpdates[0]!.sql)
+    expect(checkPlanStatusOnly).not.toHaveBeenCalled()
+
+    // 3. past_due subscription update
+    const pastDueUpdates: Array<{ sql: string, params: unknown[] }> = []
+    setupPgMock({ processedStripeEventInserts: 1, stripeUpdates: pastDueUpdates })
+    const cPastDue = makeContext('evt_past_due')
+    const pastDueData = extractDataEvent(cPastDue, {
+      data: {
+        object: {
+          customer: CUSTOMER_ID,
+          id: SUBSCRIPTION_ID,
+          status: 'past_due',
+          items: {
+            data: [{
+              current_period_start: periodStartSec,
+              current_period_end: periodEndSec,
+              plan: {
+                id: SOLO_PRICE_ID,
+                interval: 'month',
+                product: SOLO_PRODUCT_ID,
+                usage_type: 'licensed',
+              },
+            }],
+          },
+        },
+      },
+      type: 'customer.subscription.updated',
+    } as any)
+    pastDueData.data.status = resolveActiveSubscriptionStatus('past_due', metaStripeInfo as any, SUBSCRIPTION_ID, 'unpaid')
+    await createdOrUpdated(cPastDue, pastDueData, { id: ORG_ID, name: 'Test org' } as any, metaStripeInfo as any, new Date().toISOString(), 'past_due')
+    expect(pastDueUpdates).toHaveLength(1)
+    assertNoQuotaReset(pastDueUpdates[0]!.sql)
+    expect(checkPlanStatusOnly).not.toHaveBeenCalled()
   })
 })
 

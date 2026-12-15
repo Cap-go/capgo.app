@@ -103,12 +103,12 @@ export declare namespace ackUpdatesCachePurge {
 }
 
 export const applyStripeInfoInvoicePayment = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  extra_mau = COALESCE(:invoiceExtraMau::nullable(integer), extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = :customerId\n",
+  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  is_good_plan = true,\n  mau_exceeded = false,\n  storage_exceeded = false,\n  bandwidth_exceeded = false,\n  build_time_exceeded = false,\n  terminal_time_exceeded = false,\n  extra_mau = COALESCE(:invoiceExtraMau::nullable(integer), extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = :customerId\n",
   params: ["occurredAt","invoiceExtraMau","customerId"],
   cardinality: "none",
-  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  extra_mau = COALESCE($2::integer, extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = $3",
+  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  is_good_plan = true,\n  mau_exceeded = false,\n  storage_exceeded = false,\n  bandwidth_exceeded = false,\n  build_time_exceeded = false,\n  terminal_time_exceeded = false,\n  extra_mau = COALESCE($2::integer, extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = $3",
   order: ["occurredAt","invoiceExtraMau","customerId"],
-  marks: [[25,27],[228,230],[388,390]],
+  marks: [[25,27],[398,400],[558,560]],
   inputs: {"occurredAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"invoiceExtraMau":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
