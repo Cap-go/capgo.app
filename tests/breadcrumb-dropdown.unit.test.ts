@@ -216,4 +216,57 @@ describe('BreadcrumbDropdown', () => {
     expect(onAddApp).not.toHaveBeenCalled()
     expect(document.body.querySelector('[data-test="breadcrumb-dropdown-menu"]')).toBeNull()
   })
+
+  it('renders anchor links with href when options, option actions, and footerActions provide `to`', async () => {
+    const onSelect = vi.fn()
+    const onAction = vi.fn()
+    const onFooter = vi.fn()
+    const root = mountDropdown({
+      id: 'app:demo',
+      label: 'Demo App',
+      testId: 'breadcrumb-app',
+      options: [
+        {
+          id: 'com.demo.app',
+          label: 'Demo App',
+          active: true,
+          to: '/app/com.demo.app',
+          onSelect,
+          action: {
+            label: 'Demo App Settings',
+            icon: { template: '<svg />' },
+            to: '/app/com.demo.app/settings',
+            onClick: onAction,
+          },
+        },
+      ],
+      footerActions: [
+        {
+          id: 'all-apps',
+          label: 'View all apps',
+          testId: 'breadcrumb-all-apps',
+          to: '/apps',
+          onSelect: onFooter,
+        },
+      ],
+    })
+
+    root.querySelector<HTMLButtonElement>('[data-test="breadcrumb-app"]')?.click()
+    await nextTick()
+
+    const optionLink = document.body.querySelector<HTMLAnchorElement>('[role="menuitem"][aria-label="Demo App"]')!
+    const actionLink = document.body.querySelector<HTMLAnchorElement>('a[aria-label="Demo App Settings"]')!
+    const footerLink = document.body.querySelector<HTMLAnchorElement>('a[data-test="breadcrumb-all-apps"]')!
+    expect(optionLink.tagName).toBe('A')
+    expect(optionLink.getAttribute('href')).toBe('/app/com.demo.app')
+    expect(actionLink.tagName).toBe('A')
+    expect(actionLink.getAttribute('href')).toBe('/app/com.demo.app/settings')
+    expect(footerLink.tagName).toBe('A')
+    expect(footerLink.getAttribute('href')).toBe('/apps')
+
+    const cmdClick = new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })
+    optionLink.dispatchEvent(cmdClick)
+    expect(cmdClick.defaultPrevented).toBe(false)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
 })

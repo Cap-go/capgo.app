@@ -21,6 +21,7 @@ import { comparePackages, hasPlatformChecksumMetadataDrift, summarizeCompatibili
 import { fetchPlugins } from '~/services/changelog'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type VersionRow = Pick<Database['public']['Tables']['app_versions']['Row'], 'id' | 'name' | 'created_at' | 'manifest_count' | 'app_id'>
 
@@ -839,9 +840,13 @@ watch(bundleRouteKey, async (key) => {
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/bundles`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/bundles`))"
+        >
           {{ t('back-to-bundles') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
   </div>

@@ -173,6 +173,7 @@ const columns = computed<TableColumn[]>({
         mobile: true,
         head: true,
         sortable: false,
+        to: (elem: Device) => `/app/${props.appId}/device/${elem.device_id}`,
         onClick: (elem: Device) => openOne(elem),
         renderFunction: (item) => {
           const customId = item.custom_id?.trim()
@@ -209,6 +210,7 @@ const columns = computed<TableColumn[]>({
       head: true,
       sortable: false,
       displayFunction: (elem: Device) => elem.version_name ?? elem.version ?? t('unknown'),
+      to: (elem: Device) => (props.appId && elem.version ? `/app/${props.appId}/bundle/${elem.version}` : null),
       onClick: (elem: Device) => openOneVersion(elem),
     })
     return cols.map(col => ({

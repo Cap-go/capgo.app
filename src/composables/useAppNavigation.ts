@@ -347,15 +347,15 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
   const menuTabs = computed<Tab[]>(() => [
     // In-console page: release notes of the console, CLI, updater and plugins.
     { label: 'changelog-whats-new', icon: IconSparkles, key: '/changelog', group: 'help' },
-    { label: 'documentation', icon: IconDoc, key: '#documentation', group: 'help', onClick: () => openExternalUrl('https://capgo.app/docs'), redirect: true },
-    { label: 'discord', icon: IconDiscord, key: '#discord', group: 'help', onClick: () => openExternalUrl('https://discord.capgo.app'), redirect: true },
-    { label: 'support', icon: IconHeadset, key: '#support', group: 'help', onClick: () => openExternalUrl('https://support.capgo.app'), redirect: true },
+    { label: 'documentation', icon: IconDoc, key: '#documentation', href: 'https://capgo.app/docs', group: 'help', onClick: () => openExternalUrl('https://capgo.app/docs'), redirect: true },
+    { label: 'discord', icon: IconDiscord, key: '#discord', href: 'https://discord.capgo.app', group: 'help', onClick: () => openExternalUrl('https://discord.capgo.app'), redirect: true },
+    { label: 'support', icon: IconHeadset, key: '#support', href: 'https://support.capgo.app', group: 'help', onClick: () => openExternalUrl('https://support.capgo.app'), redirect: true },
     // Referral program is web only: no affiliate links in the store app.
     ...(isNativePlatform
       ? []
-      : [{ label: 'refer-and-earn', icon: IconGift, key: '#refer-and-earn', group: 'help', onClick: () => openExternalUrl('https://capgo.affonso.io'), redirect: true }]),
+      : [{ label: 'refer-and-earn', icon: IconGift, key: '#refer-and-earn', href: 'https://capgo.affonso.io', group: 'help', onClick: () => openExternalUrl('https://capgo.affonso.io'), redirect: true }]),
     ...(main.isAdmin
-      ? [{ label: 'admin-dashboard', icon: IconShield, key: '#admin-dashboard', group: 'admin', onClick: () => openExternalUrl(ADMIN_DASHBOARD_URL), redirect: true }]
+      ? [{ label: 'admin-dashboard', icon: IconShield, key: '#admin-dashboard', href: ADMIN_DASHBOARD_URL, group: 'admin', onClick: () => openExternalUrl(ADMIN_DASHBOARD_URL), redirect: true }]
       : []),
     ...(main.isAdmin && !spoofed.value
       ? [{ label: 'log-as', icon: IconVenetianMask, key: '#log-as', group: 'admin', onClick: () => void openLogAsDialog() }]

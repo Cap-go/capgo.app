@@ -75,6 +75,7 @@ import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { useBeforeUnloadWarning } from '~/utils/beforeUnloadWarning'
 import { hasDualOnboardingChecklists } from '~/utils/dualOnboardingChecklists'
 import { decodeImageDataUrlToFile } from '~/utils/imageDataUrl'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import {
   hasNewChannelTreatment,
   hasWebNativeDevelopmentEnvironmentTreatment,
@@ -3788,9 +3789,14 @@ defineExpose({
                         <p class="break-words">
                           {{ t('app-id-conflict-owner', { organization: accessibleApp.organization }) }}
                         </p>
-                        <button type="button" class="d-btn d-btn-primary d-btn-sm" data-test="open-existing-app" @click="router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`)">
+                        <a
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(accessibleApp.appId)}`)"
+                          class="d-btn d-btn-primary d-btn-sm"
+                          data-test="open-existing-app"
+                          @click="handleNavigationClick($event, () => accessibleApp && router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`))"
+                        >
                           {{ t('app-id-conflict-open') }}
-                        </button>
+                        </a>
                         <p v-if="accessibleApp.transfer === 'denied'">
                           {{ t('app-id-conflict-permission') }}
                         </p>

@@ -29,6 +29,7 @@ import { isDirectOfferMetadata, onboardingPlanSubtitleKey } from '~/services/pay
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
 import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
@@ -392,10 +393,16 @@ function onInviteSuccess(invite: { email: string }) {
           </ul>
 
           <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
-            <button type="button" class="d-btn min-h-12" :class="invitedEmails.length ? onboardingPrimaryButtonClass : onboardingSecondaryButtonClass" data-test="onboarding-invite-dashboard" @click="router.replace('/dashboard')">
+            <a
+              :href="resolveRouterHref(router, '/dashboard')"
+              class="d-btn min-h-12"
+              :class="invitedEmails.length ? onboardingPrimaryButtonClass : onboardingSecondaryButtonClass"
+              data-test="onboarding-invite-dashboard"
+              @click="handleNavigationClick($event, () => router.replace('/dashboard'))"
+            >
               {{ t('app-onboarding-explore-dashboard') }}
               <IconArrowRight v-if="invitedEmails.length" class="h-4 w-4" />
-            </button>
+            </a>
             <button type="button" class="d-btn min-h-12" :class="invitedEmails.length ? onboardingSecondaryButtonClass : onboardingPrimaryButtonClass" data-test="onboarding-invite-open" @click="openInviteDialog">
               <IconUserPlus class="h-4 w-4" aria-hidden="true" />
               {{ invitedEmails.length ? t('invite-onboarding-invite-another') : t('onboarding-invite-option-cta') }}
