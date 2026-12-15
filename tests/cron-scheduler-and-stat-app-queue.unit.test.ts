@@ -70,6 +70,10 @@ describe('cron scheduler watermark and pgmq.read vt ordering', () => {
     const { database } = await createMigratedPgliteDatabase()
     try {
       const procSql = extractProcessAllCronTasksSql(migrationSql)
+      const lockIndex = procSql.indexOf('FOR UPDATE;')
+      const clockReadIndex = procSql.indexOf("pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp())")
+      expect(lockIndex).toBeGreaterThan(-1)
+      expect(clockReadIndex).toBeGreaterThan(lockIndex)
       const tempProcSql = procSql
         .replaceAll('public.process_all_cron_tasks()', 'pg_temp.process_all_cron_tasks()')
         .replaceAll('public.cron_scheduler_state', 'pg_temp.cron_scheduler_state')
