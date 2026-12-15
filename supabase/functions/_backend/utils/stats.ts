@@ -601,7 +601,7 @@ export function countInstallSources(c: Context, app_id: string) {
   return countInstallSourcesSB(c, app_id)
 }
 
-export async function readDevices(c: Context, params: ReadDevicesParams, customIdMode: boolean): Promise<ReadDevicesResponse> {
+export async function readDevices(c: Context, params: ReadDevicesParams, customIdMode: boolean, options?: { requireCompletePage?: boolean }): Promise<ReadDevicesResponse> {
   let results: DeviceRes[]
   // Use Analytics Engine DEVICE_INFO when available in Cloudflare Workers.
   // In local Cloudflare testing these bindings are often absent, so fall back
@@ -613,7 +613,8 @@ export async function readDevices(c: Context, params: ReadDevicesParams, customI
       results = await readDevicesSB(c, params, customIdMode)
   }
   catch (error) {
-    if (error instanceof ReadDevicesIncompleteScanError) {
+    // Exports discard cursors, and a raw scan cursor cannot encode an unfinished offset.
+    if (!options?.requireCompletePage && !params.offset && error instanceof ReadDevicesIncompleteScanError) {
       const limit = params.limit ?? DEFAULT_LIMIT
       const data = error.devices.slice(0, limit)
       return {

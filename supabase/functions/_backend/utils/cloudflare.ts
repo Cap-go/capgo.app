@@ -1408,19 +1408,29 @@ function deviceVersionMatcher(bundle: ReadDevicesParams['version_name_compare'],
     return undefined
   // Skip whole rejected version groups on subsequent pages. Only exclude a
   // value that independently failed its own comparison, never its paired value.
+  const maxRejected = 128
+  let saturated = false
   const rejectedBundles = new Set<string>()
   const rejectedOs = new Set<string>()
   function matches(value: string, filter: typeof bundle, rejected: Set<string>) {
     if (!filter || compareVersionPrefix(value, filter))
       return true
     // Bound the extra SQL even for high-cardinality or malformed versions.
-    if (value != null && value.length <= 64 && rejected.size < 128)
-      rejected.add(value)
+    if (value == null || value.length > 64) {
+      saturated = true
+      return false
+    }
+    if (!rejected.has(value) && rejected.size === maxRejected) {
+      saturated = true
+      rejected.delete(rejected.values().next().value!)
+    }
+    rejected.add(value)
     return false
   }
   return {
     matchesRow: (row: Pick<DeviceInfoCF, 'version_name' | 'os_version'>) =>
       matches(row.version_name, bundle, rejectedBundles) && matches(row.os_version, os, rejectedOs),
+    get saturated() { return saturated },
     exclusions() {
       const conditions: string[] = []
       if (rejectedBundles.size)
@@ -1719,7 +1729,7 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
   return buildDevicePageQuery(params, customIdMode, [])
 }
 
-function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, versionExclusions: string[]) {
+function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, versionConditions: string[], groupVersions = false) {
   const limit = normalizeAnalyticsLimit(params.limit)
   const conditions: string[] = [`index1 = '${escapeSqlString(params.app_id)}'`]
 
@@ -1738,7 +1748,7 @@ function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, 
 
   const devicesOrder = getReadDevicesCFOrder(params)
   const outerConditions = buildReadDevicesCFOuterConditions(params, devicesOrder, customIdMode)
-  outerConditions.push(...versionExclusions)
+  outerConditions.push(...versionConditions)
   const includeCountryCode = !!params.deviceIds?.length
   const outerFilter = outerConditions.length ? `WHERE ${outerConditions.join(' AND ')}` : ''
   let orderBy = 'device_id ASC'
@@ -1747,8 +1757,8 @@ function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, 
     orderBy = `updated_at ${updatedAtDirection}, device_id ASC`
   }
 
-  return [
-    'SELECT *',
+  const query = [
+    groupVersions ? 'SELECT version_name, os_version' : 'SELECT *',
     'FROM (',
     '  SELECT',
     '    argMax(blob1, timestamp) AS device_id,',
@@ -1770,10 +1780,34 @@ function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, 
     '  GROUP BY blob1',
     ')',
     outerFilter,
+  ]
+  if (groupVersions)
+    return [...query, 'GROUP BY version_name, os_version', `LIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`].filter(Boolean).join('\n')
+
+  return [
+    ...query,
     `ORDER BY ${orderBy}`,
     `LIMIT ${limit + 1}`,
     devicesOffsetClause(params.offset),
   ].filter(Boolean).join('\n')
+}
+
+// Once simple exclusions fill up, resolve the remaining matching groups once.
+// Never whitelist a truncated result or produce an unbounded IN expression.
+function matchingVersionConditions(groups: Pick<DeviceInfoCF, 'version_name' | 'os_version'>[], params: ReadDevicesParams) {
+  if (groups.length >= MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE)
+    return undefined
+  const conditions: string[] = []
+  for (const field of ['version_name', 'os_version'] as const) {
+    const filter = field === 'version_name' ? params.version_name_compare : params.os_version_compare
+    if (!filter)
+      continue
+    const values = [...new Set(groups.map(row => row[field]))].filter(value => compareVersionPrefix(value, filter))
+    const condition = buildAnalyticsEngineSqlIn(field, values)
+    if (condition.length <= 8192)
+      conditions.push(condition)
+  }
+  return conditions.length ? conditions : undefined
 }
 
 /**
@@ -1818,12 +1852,14 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
   const needsPostFilter = !!versionMatcher || needsAnalyticsEngineSearchPostFilter(readParams.search)
   const requestedLimit = normalizeAnalyticsLimit(readParams.limit)
   const candidatePageSize = Math.min(MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, Math.max((requestedLimit + 1) * 4, 500))
+  let checkedGroups = false
+  let matchingGroups: string[] | undefined
   const buildPageQuery = (cursor?: string) => buildDevicePageQuery(
     needsPostFilter
       ? { ...readParams, cursor, limit: candidatePageSize - 1, offset: undefined }
       : readParams,
     customIdMode,
-    versionMatcher?.exclusions() ?? [],
+    matchingGroups ?? versionMatcher?.exclusions() ?? [],
   )
   let lastQuery = buildPageQuery(readParams.cursor)
 
@@ -1841,6 +1877,12 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
           candidatePageSize,
           getCursor: row => `${formatDateCF(row.updated_at)}|${row.device_id}`,
           fetchPage: async (cursor) => {
+            if (versionMatcher?.saturated && !checkedGroups) {
+              checkedGroups = true
+              lastQuery = buildDevicePageQuery({ ...readParams, cursor }, customIdMode, [], true)
+              const groups = await runQueryToCFA<Pick<DeviceInfoCF, 'version_name' | 'os_version'>>(c, lastQuery)
+              matchingGroups = matchingVersionConditions(groups, readParams)
+            }
             lastQuery = buildPageQuery(cursor)
             return await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
           },
@@ -1851,7 +1893,7 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
     return mapDeviceInfoCFRowsToDeviceRes(params.app_id, res)
   }
   catch (e) {
-    if (e instanceof AnalyticsEngineSearchBudgetExceededError && needsPostFilter) {
+    if (e instanceof AnalyticsEngineSearchBudgetExceededError && versionMatcher) {
       const partialRows = e.partialResults as DeviceInfoCF[]
       throw new ReadDevicesIncompleteScanError(
         mapDeviceInfoCFRowsToDeviceRes(params.app_id, partialRows),

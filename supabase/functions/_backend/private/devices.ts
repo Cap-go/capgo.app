@@ -280,7 +280,7 @@ app.post('/export', middlewareAuth(), async (c) => {
   // An override filter that matches nothing exports nothing rather than every device.
   const rows = overrideIds?.length === 0
     ? []
-    : (await readDevices(c, { ...params, cursor: undefined, offset: undefined }, customIdMode)).data
+    : (await readDevices(c, { ...params, cursor: undefined, offset: undefined }, customIdMode, { requireCompletePage: true })).data
 
   if (format === 'json') {
     return c.json({

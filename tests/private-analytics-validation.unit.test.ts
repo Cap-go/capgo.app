@@ -336,7 +336,7 @@ describe('private analytics route validation', () => {
     expect(payload.csv.startsWith('device_id,custom_id,platform,os_version,version_name,version_build,plugin_version,updated_at,is_prod,is_emulator,install_source,country_code\n')).toBe(true)
     expect(readDevicesMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       os_version_compare: { op: 'gte', value: '14' },
-    }), false)
+    }), false, { requireCompletePage: true })
   })
 
   it('exports devices as json on /private/devices/export', async () => {

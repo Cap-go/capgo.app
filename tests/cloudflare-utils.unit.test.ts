@@ -338,6 +338,12 @@ describe('buildReadDevicesCFQuery', () => {
     expect(firstPage.data).toEqual([])
     expect(firstPage.hasMore).toBe(true)
     expect(firstPage.nextCursor).toBe(scanResumeCursor)
+    collectCalls = 0
+    await expect(readDevices(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: versionNameCompare,
+      limit: 10,
+    }, false, { requireCompletePage: true })).rejects.toThrow()
 
     const secondPage = await readDevices(ctx, {
       app_id: 'com.example.app',
@@ -352,7 +358,6 @@ describe('buildReadDevicesCFQuery', () => {
   })
 
   it('maps scan budget overflow to ReadDevicesIncompleteScanError in readDevicesCF', async () => {
-    const originalCollect = analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage
     const scanResumeCursor = '2026-04-04 03:05:59|d499'
     vi.spyOn(analyticsEngineSqlString, 'collectExactAnalyticsEngineSearchPage').mockImplementation(async () => {
       throw new AnalyticsEngineSearchBudgetExceededError(scanResumeCursor, [])
@@ -367,7 +372,39 @@ describe('buildReadDevicesCFQuery', () => {
       limit: 10,
     }, false)).rejects.toBeInstanceOf(ReadDevicesIncompleteScanError)
     vi.mocked(analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage).mockRestore()
-    void originalCollect
+  })
+
+  it('narrows a saturated version scan by remaining groups without trusting truncated groups', async () => {
+    const row = (index: number, version_name: string) => ({
+      device_id: String(index).padStart(5, '0'), version_name, os_version: '15', updated_at: '2026-04-04 03:05:59',
+    })
+    const fleet = Array.from({ length: 20_128 }, (_, i) => row(i, i < 128 ? `1.${i}` : '1.128'))
+    fleet.push(row(20_128, '2'))
+    for (const truncated of [false, true]) {
+      const queries: string[] = []
+      vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+        const sql = String(init?.body)
+        queries.push(sql)
+        const cursor = sql.match(/device_id > '([0-9]+)'/)?.[1] ?? ''
+        if (sql.includes('GROUP BY version_name, os_version')) {
+          const data = truncated ? Array.from({ length: 5000 }, (_, i) => row(i, `1.${i}`)) : [row(128, '1.128'), row(20_128, '2')]
+          return Response.json({ meta: [{ name: 'version_name', type: 'String' }, { name: 'os_version', type: 'String' }], data })
+        }
+        const narrowed = sql.includes("version_name = '2'") || (sql.includes('NOT (version_name IN') && sql.includes("'1.128'"))
+        const data = fleet.filter(device => device.device_id > cursor && (!narrowed || device.version_name === '2')).slice(0, 500)
+        return Response.json({ meta: Object.keys(fleet[0]!).map(name => ({ name, type: 'String' })), data })
+      }))
+      const devices = await readDevicesCF(createContextMock() as unknown as Context, {
+        app_id: 'com.example.app',
+        version_name_compare: { op: 'gte', value: '2' },
+        limit: 10,
+      }, false)
+      expect(devices.map(device => device.device_id)).toEqual(['20128'])
+      expect(queries).toHaveLength(3)
+      expect(queries[1]).toContain("device_id > '00499'")
+      expect(queries[1]).toContain('GROUP BY version_name, os_version')
+      expect(queries[2]).toContain(truncated ? 'NOT (version_name IN' : "version_name = '2'")
+    }
   })
 
   it.concurrent('filters devices by multiple version names after grouping', () => {
