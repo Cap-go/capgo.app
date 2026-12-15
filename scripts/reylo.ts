@@ -334,7 +334,7 @@ const EXTENDABLE_BASE = /_(?:ref|full|billing|onboarding)\.sql$/
 function hasWildcardProjection(text: string): boolean {
   const tokens = text.match(/"(?:""|[^"])*"|\b[a-z_]\w*\b|\d+(?:\.\d+)?|[(),.*+\-/]/gi) ?? []
   let depth = 0
-  const selectStack: { depth: number, justClosedDistinctOn: boolean }[] = []
+  const selectStack: { depth: number, distinctOnState: 'idle' | 'in_paren' | 'closed' }[] = []
 
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
@@ -342,6 +342,8 @@ function hasWildcardProjection(text: string): boolean {
     const top = selectStack[selectStack.length - 1]
 
     if (token === '(') {
+      if (top && depth === top.depth && top.distinctOnState === 'closed')
+        top.distinctOnState = 'idle'
       depth += 1
       continue
     }
@@ -349,28 +351,35 @@ function hasWildcardProjection(text: string): boolean {
       depth = Math.max(0, depth - 1)
       while (selectStack.length && selectStack[selectStack.length - 1].depth > depth)
         selectStack.pop()
+      const currentTop = selectStack[selectStack.length - 1]
+      if (currentTop && depth === currentTop.depth && currentTop.distinctOnState === 'in_paren')
+        currentTop.distinctOnState = 'closed'
       continue
     }
     if (lower === 'select') {
-      selectStack.push({ depth, justClosedDistinctOn: false })
+      selectStack.push({ depth, distinctOnState: 'idle' })
       continue
     }
     if (!top || depth !== top.depth)
       continue
+    if (lower === 'from' && tokens[i - 1]?.toLowerCase() === 'distinct') {
+      top.distinctOnState = 'idle'
+      continue
+    }
     if (lower === 'from' || lower === 'into' || lower === 'where' || lower === 'union' || lower === 'intersect' || lower === 'except') {
       selectStack.pop()
       continue
     }
     if (lower === 'on' && tokens[i - 1]?.toLowerCase() === 'distinct') {
-      top.justClosedDistinctOn = true
+      top.distinctOnState = 'in_paren'
       continue
     }
     if (token === '*') {
       const prev = tokens[i - 1]?.toLowerCase()
-      if (prev === '.' || prev === ',' || prev === 'select' || prev === 'all' || prev === 'distinct' || (prev === ')' && top.justClosedDistinctOn))
+      if (prev === '.' || prev === ',' || prev === 'select' || prev === 'all' || prev === 'distinct' || (prev === ')' && top.distinctOnState === 'closed'))
         return true
     }
-    top.justClosedDistinctOn = false
+    top.distinctOnState = 'idle'
   }
   return false
 }

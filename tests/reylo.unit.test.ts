@@ -377,10 +377,16 @@ describe('shared query bases', () => {
       'SELECT DISTINCT ON (v.id) v.* FROM public.app_versions v',
       'SELECT DISTINCT ON (v.id) * FROM public.app_versions v',
       'SELECT (v).* FROM public.app_versions v',
+      'SELECT v.id IS DISTINCT FROM 1 AS changed, v.* FROM public.app_versions v',
+      'SELECT v.id IS NOT DISTINCT FROM 1 AS same, * FROM public.app_versions v',
     ])
       expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_list.sql', sql: text }]), text).toThrow('(G4)')
-    expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_count.sql', sql: 'SELECT app_id, COUNT(*) AS total, 2 * manifest_count AS doubled FROM public.app_versions GROUP BY app_id, manifest_count' }]))
-      .not.toThrow()
+    for (const text of [
+      'SELECT app_id, COUNT(*) AS total, 2 * manifest_count AS doubled FROM public.app_versions GROUP BY app_id, manifest_count',
+      'SELECT v.id IS DISTINCT FROM 1 AS changed, v.id IS NOT DISTINCT FROM 2 AS same FROM public.app_versions v',
+      'SELECT DISTINCT ON (v.id) (1 + 2) * v.manifest_count FROM public.app_versions v',
+    ])
+      expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_count.sql', sql: text }]), text).not.toThrow()
     expect(() => checkSharedBaseGuardrails([{ file: dir + 'tenancy/app_versions_full.sql', sql: 'SELECT * FROM public.app_versions' }]))
       .toThrow('(G4)')
     expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/bundle_manifest.sql', sql: 'SELECT v.manifest FROM public.app_versions v WHERE v.id = :id' }]))
