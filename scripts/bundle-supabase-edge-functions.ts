@@ -3,6 +3,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, wr
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { REYLO_RUNTIME_ENTRY } from './reylo-runtime-entry'
 
 /**
  * Supabase `functions deploy --use-api` rejects raw source uploads above 5 MB.
@@ -31,21 +32,25 @@ export interface BundleSupabaseFunctionsResult {
   functions: BundledFunctionReport[]
 }
 
-const dropDuplicateGeneratedReyloPlugin: Plugin = {
-  name: 'drop-duplicate-reylo-generated',
-  setup(build) {
-    // Unbundled Deno (`supabase functions serve`) imports `_backend/utils/reylo_module.generated.js`
-    // directly, whereas esbuild bundles & tree-shakes `reylo/module` from `node_modules/reylo`.
-    // Stubbing the generated runtime here avoids shipping two copies of Reylo in the bundle.
-    build.onResolve({ filter: /reylo_module\.generated\.js$/ }, () => ({
-      path: 'reylo-module-generated-stub',
-      namespace: 'reylo-stub',
-    }))
-    build.onLoad({ filter: /.*/, namespace: 'reylo-stub' }, () => ({
-      contents: '',
-      loader: 'js',
-    }))
-  },
+function shareReyloRuntimePlugin(rootDir: string): Plugin {
+  return {
+    name: 'share-reylo-runtime',
+    setup(build) {
+      // Unbundled Deno (`supabase functions serve`) imports `_backend/utils/reylo_module.generated.js`
+      // directly, whereas esbuild bundles & tree-shakes `reylo/module` from `node_modules/reylo`.
+      // Pointing the generated runtime at the source files it was built from (REYLO_RUNTIME_ENTRY)
+      // keeps one tree-shaken copy of Reylo shared by `reylo/module` and `utils/reylo_clauses.ts`.
+      build.onResolve({ filter: /reylo_module\.generated\.js$/ }, () => ({
+        path: 'reylo-module-generated',
+        namespace: 'reylo-runtime',
+      }))
+      build.onLoad({ filter: /.*/, namespace: 'reylo-runtime' }, () => ({
+        contents: REYLO_RUNTIME_ENTRY,
+        resolveDir: rootDir,
+        loader: 'js',
+      }))
+    },
+  }
 }
 
 export async function bundleSupabaseEdgeFunctions(options: BundleSupabaseFunctionsOptions): Promise<BundleSupabaseFunctionsResult> {
@@ -70,7 +75,7 @@ export async function bundleSupabaseEdgeFunctions(options: BundleSupabaseFunctio
 
   // Keep every external npm:/jsr: import in deno.json so Supabase's remote bundler
   // resolves them natively; strip local relative `./` mappings (e.g. reylo_module.generated.js)
-  // because esbuild bundles all local code + tree-shaken `reylo/module` into `index.ts`.
+  // because esbuild bundles all local code + tree-shaken `reylo/module` and Reylo clauses into `index.ts`.
   const stagedImports: Record<string, string> = {}
   const external: string[] = ['node:*', 'npm:*', 'jsr:*']
   for (const [specifier, target] of Object.entries(srcImports)) {
@@ -127,7 +132,7 @@ export async function bundleSupabaseEdgeFunctions(options: BundleSupabaseFunctio
       minify: true,
       keepNames: true,
       external,
-      plugins: [dropDuplicateGeneratedReyloPlugin],
+      plugins: [shareReyloRuntimePlugin(rootDir)],
       outfile: outFile,
       absWorkingDir: rootDir,
       banner: {

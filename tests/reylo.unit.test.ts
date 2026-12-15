@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
+import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, compactGeneratedModule, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
+import { listChannelsByApp } from '../supabase/functions/_backend/plugin_runtime/queries.generated.ts'
+import { count, limit, offset, orderBy, sql, where } from '../supabase/functions/_backend/utils/reylo_clauses.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 describe('Reylo query verification', () => {
   it('bundles reylo/module for Supabase Edge Functions without npm:reylo native engine binaries', () => {
@@ -209,5 +212,125 @@ describe('Reylo query verification', () => {
     ].join('\n'))
     expect(queries).toEqual([])
     expect(dynamic).toEqual(['example.ts:1'])
+  })
+})
+
+// One query as `reylo generate -g typescript` (0.12) writes it, with a multi-line error type.
+const RAW_QUERY = [
+  '/**',
+  ' * ```sql',
+  ' * INSERT INTO public.version_usage (app_id) VALUES (:appId)',
+  ' * ```',
+  ' *',
+  ' * Postgres reads every row of version_usage: no index serves its filter.',
+  ' */',
+  'export const insertVersionUsage = reylo.definePostgresQuery({',
+  '  sql: "INSERT INTO public.version_usage (app_id) VALUES (:appId)\\n",',
+  '  cardinality: "none",',
+  '  outer: {},',
+  '}) as Query<{ appId: string; tag: "a, b" | "c>d" }, never, "none", "postgres", import("reylo").PostgresQueryError<{',
+  '  "23502": { column: "app_id"; table: "version_usage" };',
+  '}>> & QueryColumns<insertVersionUsage.Row> & {',
+  '  readonly source: string;',
+  '  readonly "~standard": insertVersionUsage.StandardQuery;',
+  '};',
+  'export declare namespace insertVersionUsage {',
+  '  type Params = { appId: string; tag: "a, b" | "c>d" };',
+  '  type Row = never;',
+  '  type QueryError = import("reylo").PostgresQueryError<{',
+  '    "23502": { column: "app_id"; table: "version_usage" };',
+  '  }>;',
+  '  interface StandardQuery { readonly query: { readonly columns: readonly [] } }',
+  '}',
+  '',
+].join('\n')
+
+const COMPACT_QUERY = [
+  'export const insertVersionUsage = /*#__PURE__*/ reylo.definePostgresQuery({',
+  '  sql: "INSERT INTO public.version_usage (app_id) VALUES (:appId)\\n",',
+  '  cardinality: "none",',
+  '  outer: {},',
+  '}) as Query<insertVersionUsage.Params, insertVersionUsage.Row, "none", "postgres", insertVersionUsage.QueryError> & QueryColumns<insertVersionUsage.Row> & {',
+  ...RAW_QUERY.split('\n').slice(14),
+].join('\n')
+
+describe('compactGeneratedModule', () => {
+  const header = '// Written by `reylo generate typescript` from queries.\nimport * as reylo from "reylo/module";\nimport type { Query, QueryColumns } from "reylo";\n\n'
+
+  it('drops the SQL echo, marks definitions pure, and points type arguments at the namespace', () => {
+    expect(compactGeneratedModule(header + RAW_QUERY)).toBe(header + COMPACT_QUERY)
+    const twice = `${header}${RAW_QUERY}\n${RAW_QUERY.replaceAll('insertVersionUsage', 'insertOther')}`
+    expect(compactGeneratedModule(twice)).toBe(`${header}${COMPACT_QUERY}\n${COMPACT_QUERY.replaceAll('insertVersionUsage', 'insertOther')}`)
+  })
+
+  it('is idempotent', () => {
+    const once = compactGeneratedModule(header + RAW_QUERY)
+    expect(compactGeneratedModule(once)).toBe(once)
+  })
+
+  it('leaves every committed generated module unchanged', () => {
+    for (const module of QUERY_MODULES) {
+      const committed = readFileSync(module.out, 'utf8')
+      expect(compactGeneratedModule(committed), module.out).toBe(committed)
+      expect(committed, module.out).not.toContain(' * ```sql')
+      expect(committed.match(/reylo\.define\w+Query\(/g)?.length, module.out)
+        .toBe(committed.match(/\/\*#__PURE__\*\/ reylo\.define\w+Query\(/g)?.length)
+    }
+  })
+
+  it('refuses to compact a query whose inline types differ from its namespace', () => {
+    expect(() => compactGeneratedModule(header + RAW_QUERY.replace('type Params = { appId: string;', 'type Params = { appId: number;')))
+      .toThrow('insertVersionUsage: inline Params type differs from `insertVersionUsage.Params`')
+    expect(() => compactGeneratedModule(header + RAW_QUERY.replace('export declare namespace insertVersionUsage', 'export declare namespace other')))
+      .toThrow('no `export declare namespace insertVersionUsage`')
+    expect(() => compactGeneratedModule(header + RAW_QUERY.replace('}) as Query<', '}) as Other<')))
+      .toThrow('no `}) as Query<...>` cast')
+    expect(() => compactGeneratedModule(`${header}const hidden = reylo.definePostgresQuery({})\n`))
+      .toThrow('found 1 reylo.define*Query calls but 0')
+  })
+})
+
+describe('Reylo clause runtime', () => {
+  it('bundles the clause builders into the lean generated runtime', async () => {
+    const runtime = buildReyloDenoRuntime()
+    const exported = runtime.slice(runtime.lastIndexOf('export{'))
+    for (const name of ['where', 'orderBy', 'limit', 'offset', 'count', 'sql', 'definePostgresQuery', 'drizzlePostgresDriver'])
+      expect(exported, name).toMatch(new RegExp(`\\bas ${name}\\b`))
+    // `reylo/module` + clauses only: the root `reylo` entry (analyzer, ~1.6 MB) must never be pulled in.
+    expect(runtime.length).toBeLessThan(300_000)
+    expect(runtime.replace(/^(?:\/\/[^\n]*\n)+/, '')).not.toContain('@reylosql/engine')
+    const module = await import('../supabase/functions/_backend/utils/reylo_module.generated.js')
+    for (const name of ['where', 'orderBy', 'limit', 'offset', 'count', 'sql'] as const)
+      expect(typeof module[name], name).toBe('function')
+  })
+
+  it('runs extend() with clauses from reylo_clauses.ts', async () => {
+    const calls: { text: string, values?: readonly unknown[] }[] = []
+    const client = mockPgClient(async (text, values) => {
+      calls.push({ text, values })
+      return text.includes('count(*)')
+        ? { rows: [{ count: 2.5 }] }
+        : { rows: [{ id: 1.5, name: 'production', ios: true, android: false, electron: false, public: true }] }
+    }) as unknown as Parameters<typeof listChannelsByApp.run>[0]
+
+    const isPublic = sql`${listChannelsByApp.$public} = ${true}`
+    const page = listChannelsByApp.extend(where`${isPublic}`, orderBy`${listChannelsByApp.$name} desc`, limit(1), offset(0))
+    const rows: listChannelsByApp.Row[] = await page.run(client, { appId: 'com.demo.app' })
+    expect(rows).toEqual([{ id: 1.5, name: 'production', ios: true, android: false, electron: false, public: true }])
+
+    const counted = listChannelsByApp.extend(where`${listChannelsByApp.$ios}`, count())
+    const total: number = await counted.run(client, { appId: 'com.demo.app' })
+    expect(total).toBe(2.5)
+
+    expect(calls).toEqual([
+      {
+        text: 'select * from (\nSELECT id::float8 AS id, name, ios, android, electron, public\nFROM public.channels\nWHERE app_id = $1\n) reylo_query where (reylo_query."public" = $2) order by reylo_query."name" desc limit $3 offset $4',
+        values: ['com.demo.app', true, 1, 0],
+      },
+      {
+        text: 'select count(*)::float8 as count from (\nSELECT id::float8 AS id, name, ios, android, electron, public\nFROM public.channels\nWHERE app_id = $1\n) reylo_query where (reylo_query."ios")',
+        values: ['com.demo.app'],
+      },
+    ])
   })
 })
