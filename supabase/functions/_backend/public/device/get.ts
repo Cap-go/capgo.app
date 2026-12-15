@@ -10,7 +10,7 @@ import { apikeyPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { MAX_QUERY_LIMIT } from '../../utils/privateAnalyticsValidation.ts'
 import { readDevices } from '../../utils/stats.ts'
-import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
+import { fetchLimit, isValidAppIdFormat } from '../../utils/utils.ts'
 import {
   listBundleByAppAndName,
   listBundlesByAppAndIds,
@@ -205,7 +205,7 @@ export async function get(c: Context, body: GetDevice, apikey: Database['public'
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (!isValidAppIdFormat(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 

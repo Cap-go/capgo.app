@@ -7,7 +7,7 @@ import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, numberLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
 import { BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
-import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
+import { fetchLimit, isValidAppIdFormat } from '../../utils/utils.ts'
 import { checkAppExistsForBundle } from '../app_queries.generated.ts'
 
 export { BUNDLE_SUMMARY_COLUMNS }
@@ -61,7 +61,7 @@ export async function get(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (!isValidAppIdFormat(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 

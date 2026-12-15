@@ -9,7 +9,7 @@ import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { isValidAppId } from '../../utils/utils.ts'
+import { isValidAppIdFormat } from '../../utils/utils.ts'
 import {
   checkBundleIsActive,
   findActiveBundleIdsByName,
@@ -168,7 +168,7 @@ export async function deleteBundle(c: Context<MiddlewareKeyVariables>, body: Get
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (!isValidAppIdFormat(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
   // Auth context is already set by middlewareKey

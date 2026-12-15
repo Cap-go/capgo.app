@@ -6,7 +6,7 @@ import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_
 import { simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermissionPg } from '../../utils/rbac.ts'
-import { isValidAppId } from '../../utils/utils.ts'
+import { isValidAppIdFormat } from '../../utils/utils.ts'
 import {
   acquireBundleAdvisoryXactLock,
   lockActiveBundleName,
@@ -37,7 +37,7 @@ function validateSetChannelBody(body: SetChannelBody) {
     throw simpleError('missing_required_fields', 'Missing required fields', { app_id: body.app_id, version_id: body.version_id, channel_id: body.channel_id })
   }
 
-  if (!isValidAppId(body.app_id)) {
+  if (!isValidAppIdFormat(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 }

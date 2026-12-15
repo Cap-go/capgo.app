@@ -10,7 +10,7 @@ import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { requirePaidPlan } from '../../utils/plan-gating.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { getEnv, isValidAppId } from '../../utils/utils.ts'
+import { getEnv, isValidAppIdFormat } from '../../utils/utils.ts'
 import { extractAiText, parseJsonObjectFromAiText } from '../../utils/workers_ai.ts'
 import {
   checkBundleVersionOccupied,
@@ -25,7 +25,7 @@ import {
 export const DEFAULT_RELEASE_MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1017'
 const versionName = z.string().min(1).max(128).regex(/^\w[\w.+-]*$/)
 export const recommendationInput = z.object({
-  appId: z.string().max(200).refine(isValidAppId),
+  appId: z.string().max(200).refine(isValidAppIdFormat),
   baseVersion: versionName.optional(),
   changelog: z.boolean().default(false),
   context: z.object({

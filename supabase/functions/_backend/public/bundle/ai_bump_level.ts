@@ -6,7 +6,7 @@ import { HTTPException } from 'hono/http-exception'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { getEnv, isValidAppId } from '../../utils/utils.ts'
+import { getEnv, isValidAppIdFormat } from '../../utils/utils.ts'
 import { disableThinkingOptions, extractAiText, parseJsonObjectFromAiText } from '../../utils/workers_ai.ts'
 
 // Workers AI catalog: created 2026-08-17, no planned deprecation. Override with BUMP_LEVEL_MODEL.
@@ -83,7 +83,7 @@ export async function aiBumpLevel(
   const appId = body.appId
   if (!appId)
     throw simpleError('missing_app_id', 'Missing required fields: appId', { appId })
-  if (!isValidAppId(appId))
+  if (!isValidAppIdFormat(appId))
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { appId })
   if (!body.baseVersion || typeof body.baseVersion !== 'string')
     throw simpleError('missing_base_version', 'Missing required fields: baseVersion', { baseVersion: body.baseVersion })

@@ -5,7 +5,7 @@ import { simpleError } from '../../utils/hono.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { isValidAppId, isValidSemver } from '../../utils/utils.ts'
+import { isValidAppIdFormat, isValidSemver } from '../../utils/utils.ts'
 import { findActiveBundleIdsByName } from '../app_queries.generated.ts'
 import { checkEncryptedBundleEnforcement, getAppOrganization } from './encryption_policy.ts'
 import { writeAppVersionRow } from './upsert.ts'
@@ -182,7 +182,7 @@ export async function createBundle(c: Context<MiddlewareKeyVariables>, body: Cre
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing required fields: app_id', { app_id: body.app_id })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (!isValidAppIdFormat(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
   if (!body.version) {
