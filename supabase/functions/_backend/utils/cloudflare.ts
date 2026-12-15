@@ -1470,12 +1470,17 @@ export async function countDevicesCF(
       const pageConditions = cursorDeviceId
         ? [...outerConditions, buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)]
         : outerConditions
-      const selectClause = groupVersions
-        ? 'SELECT version_name, os_version, COUNT() AS total'
-        : needsPostFilter ? 'SELECT device_id, version_name, custom_id, os_version' : 'SELECT COUNT() AS total'
-      const tailClause = groupVersions
-        ? `\nGROUP BY version_name, os_version\nLIMIT ${candidatePageSize}`
-        : needsPostFilter ? `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}` : ''
+      const whereClause = pageConditions.length ? `WHERE ${pageConditions.join(' AND ')}` : ''
+      let selectClause = 'SELECT COUNT() AS total'
+      let tailClause = ''
+      if (groupVersions) {
+        selectClause = 'SELECT version_name, os_version, COUNT() AS total'
+        tailClause = `\nGROUP BY version_name, os_version\nLIMIT ${candidatePageSize}`
+      }
+      else if (needsPostFilter) {
+        selectClause = 'SELECT device_id, version_name, custom_id, os_version'
+        tailClause = `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}`
+      }
       return `${selectClause}
 FROM (
   SELECT
@@ -1489,7 +1494,7 @@ FROM (
   WHERE ${conditions.join(' AND ')}
   GROUP BY blob1
 )
-${pageConditions.length ? `WHERE ${pageConditions.join(' AND ')}` : ''}${tailClause}`
+${whereClause}${tailClause}`
     }
 
     // Count version pairs in SQL so large fleets with few versions need one query.

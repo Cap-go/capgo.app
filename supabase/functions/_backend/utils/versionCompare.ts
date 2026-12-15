@@ -91,25 +91,21 @@ export function buildVersionCompareSql(
   if (!parts?.length)
     return '1 = 0'
 
-  const lastOp = filter.op === 'gt' || filter.op === 'lt'
-    ? (filter.op === 'gt' ? '>' : '<')
-    : (filter.op === 'eq' ? '=' : filter.op === 'gte' ? '>=' : '<=')
-
   if (filter.op === 'eq') {
     return parts
       .map((part, i) => `${pgPartExpr(column, i + 1)} = ${part}`)
       .join(' AND ')
   }
 
+  const prefixOp = filter.op === 'gt' || filter.op === 'gte' ? '>' : '<'
+  const lastOp = filter.op === 'gte' || filter.op === 'lte' ? `${prefixOp}=` : prefixOp
   const branches: string[] = []
   for (let i = 0; i < parts.length; i++) {
     const equalPrefix = parts
       .slice(0, i)
       .map((part, prefixIndex) => `${pgPartExpr(column, prefixIndex + 1)} = ${part}`)
-    const isLast = i === parts.length - 1
-    const cmp = isLast
-      ? `${pgPartExpr(column, i + 1)} ${lastOp} ${parts[i]}`
-      : `${pgPartExpr(column, i + 1)} ${filter.op === 'gt' || filter.op === 'gte' ? '>' : '<'} ${parts[i]}`
+    const operator = i === parts.length - 1 ? lastOp : prefixOp
+    const cmp = `${pgPartExpr(column, i + 1)} ${operator} ${parts[i]}`
     const branch = [...equalPrefix, cmp].join(' AND ')
     branches.push(equalPrefix.length ? `(${branch})` : branch)
   }
