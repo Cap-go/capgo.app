@@ -9,7 +9,7 @@
 #
 # Optional:
 #   --db-url 'postgresql://...'   # instead of --linked
-#   --baseline 20260708000000     # default: sole local migration version
+#   --baseline 20261215120000     # default: the version of the only *_baseline.sql
 #   --batch-size 80
 
 set -euo pipefail
@@ -70,14 +70,15 @@ for file in "${LOCAL_FILES[@]}"; do
   fi
 done
 
+# Migrations added after the squash stay as normal files next to the baseline.
 if [[ -z "$BASELINE_VERSION" ]]; then
-  if [[ ${#LOCAL_VERSIONS[@]} -ne 1 ]]; then
-    echo "Expected exactly one local migration for a squash repair, found ${#LOCAL_VERSIONS[@]}." >&2
-    echo "Pass --baseline <version> explicitly if this is intentional." >&2
-    printf '  %s\n' "${!LOCAL_VERSIONS[@]}" | sort >&2
+  mapfile -t BASELINE_FILES < <(find "$MIGRATIONS_DIR" -maxdepth 1 -type f -name '[0-9]*_baseline.sql' | sort)
+  if [[ ${#BASELINE_FILES[@]} -ne 1 ]]; then
+    echo "Expected exactly one local *_baseline.sql for a squash repair, found ${#BASELINE_FILES[@]}." >&2
+    echo "Pass --baseline <version> explicitly." >&2
     exit 1
   fi
-  BASELINE_VERSION="$(printf '%s\n' "${!LOCAL_VERSIONS[@]}" | head -1)"
+  BASELINE_VERSION="$(basename "${BASELINE_FILES[0]}" | cut -c1-14)"
 fi
 
 if [[ -z "${LOCAL_VERSIONS[$BASELINE_VERSION]+x}" ]]; then
@@ -202,5 +203,6 @@ if ! printf '%s\n' "${REMOTE_AFTER[@]}" | grep -qxF "$BASELINE_VERSION"; then
 fi
 echo "Remote history: ${#REMOTE_AFTER[@]} version(s), baseline $BASELINE_VERSION applied."
 echo
-echo "Confirm db push would apply nothing before merging/deploying:"
+echo "Check what db push would apply: never the baseline, only migrations newer than it"
+echo "that this database has not run yet (none if it is up to date):"
 echo "  bunx supabase db push ${DB_TARGET[*]} --dry-run"
