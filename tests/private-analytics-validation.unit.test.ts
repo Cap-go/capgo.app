@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app as devicesApp } from '../supabase/functions/_backend/private/devices.ts'
 import { app as statsApp } from '../supabase/functions/_backend/private/stats.ts'
+import { MAX_ANALYTICS_ENGINE_INDEX_BYTES } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { MAX_DEVICE_ID_FILTER } from '../supabase/functions/_backend/utils/privateAnalyticsValidation.ts'
 
 const checkPermissionMock = vi.fn()
@@ -98,7 +99,49 @@ beforeEach(() => {
   })
 })
 
+function reverseDomainAppIdOfByteLength(byteLength: number): string {
+  const suffix = '.app'
+  const prefix = 'com.'
+  const middleLen = byteLength - prefix.length - suffix.length
+  expect(middleLen).toBeGreaterThan(0)
+  const appId = `${prefix}${'a'.repeat(middleLen)}${suffix}`
+  expect(new TextEncoder().encode(appId).length).toBe(byteLength)
+  return appId
+}
+
 describe('private analytics route validation', () => {
+  it('accepts a 96-byte app id on /private/stats when the analytics index is the app id', async () => {
+    const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES)
+    const response = await statsApp.request(postJson('http://local/', { appId }))
+
+    expect(response.status).toBe(200)
+    expect(readStatsMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_id: appId }))
+  })
+
+  it('accepts 94-byte app ids on /private/stats (plugin path parity)', async () => {
+    const appId = reverseDomainAppIdOfByteLength(94)
+    const response = await statsApp.request(postJson('http://local/', { appId }))
+
+    expect(response.status).toBe(200)
+    expect(readStatsMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_id: appId }))
+  })
+
+  it('rejects a 97-byte app id on /private/stats', async () => {
+    const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES + 1)
+    const response = await statsApp.request(postJson('http://local/', { appId }))
+
+    await expectInvalidBody(response)
+    expect(readStatsMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a 97-byte app id on /private/devices', async () => {
+    const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES + 1)
+    const response = await devicesApp.request(postJson('http://local/', { appId }))
+
+    await expectInvalidBody(response)
+    expect(readDevicesMock).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['malformed deviceIds', { devicesId: ['1) OR 1=1 --'] }],
     ['malformed actions', { actions: ['get', '\' OR 1=1 --'] }],

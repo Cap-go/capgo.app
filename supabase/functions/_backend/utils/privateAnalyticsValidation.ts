@@ -1,14 +1,14 @@
 import { z } from 'zod'
 import { MAX_DEVICES_PAGE_OFFSET } from './devicesPageOffset.ts'
 import { Constants } from './supabase.types.ts'
-import { isValidAppIdByteLength } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
-import { deviceIdRegex, INVALID_STRING_APP_ID, INVALID_STRING_APP_ID_TOO_LONG, INVALID_STRING_DEVICE_ID, reverseDomainRegex } from './utils.ts'
+import { isAnalyticsEngineIndexValid } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
+import { deviceIdRegex, INVALID_STRING_APP_ID, INVALID_STRING_APP_ID_INDEX_TOO_LONG, INVALID_STRING_DEVICE_ID, reverseDomainRegex } from './utils.ts'
 
 export const MAX_QUERY_TEXT_LENGTH = 512
 export const MAX_QUERY_LIMIT = 50_000
 
 export const appIdSchema = z.string()
-  .refine(value => isValidAppIdByteLength(value), { message: INVALID_STRING_APP_ID_TOO_LONG })
+  .refine(value => isAnalyticsEngineIndexValid(value), { message: INVALID_STRING_APP_ID_INDEX_TOO_LONG })
   .refine(value => reverseDomainRegex.test(value), { message: INVALID_STRING_APP_ID })
 
 export const deviceIdSchema = z.string().max(36).refine(
