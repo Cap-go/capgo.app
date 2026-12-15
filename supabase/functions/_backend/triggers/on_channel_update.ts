@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { NativePackage } from '../utils/bundle_compatibility.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
@@ -17,19 +18,26 @@ import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJson, queryJsonOne } from '../utils/pg_rls.ts'
+import { queryJsonOne } from '../utils/pg_rls.ts'
 import { retryWithBackoff } from '../utils/retry.ts'
 import {
   COMPATIBILITY_PLATFORMS,
   decideAutoResolves,
   decideCompatibilityEvents,
 } from './compatibility_events.ts'
+import {
+  autoResolveCompatibilityEvent,
+  getCompatibilityBundleById,
+  getCurrentChannelById,
+  listUnresolvedCompatibilityEventsForApp,
+  listUnresolvedCompatibilityEventsForChannel,
+  upsertCompatibilityEvent as upsertCompatibilityEventQuery,
+} from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
 const UPDATE_RETRY_ATTEMPTS = 3
 const UPDATE_RETRY_DELAY_MS = 300
-const COMPATIBILITY_DEDUP_CONFLICT = 'app_id, channel_id, platform, current_version_id, previous_version_id, change_occurred_at'
 // Upper bound on unresolved events scanned per auto-resolve pass: bounds the
 // in-memory result set and the per-row UPDATE blast radius for busy apps. Far
 // above any realistic count of distinct unresolved (version × platform) events;
@@ -63,11 +71,8 @@ async function getCurrentChannel(
   channelId: number,
 ): Promise<Pick<ChannelRow, 'id' | 'app_id' | 'public' | 'ios' | 'android' | 'electron' | 'updated_at' | 'created_at'> | null> {
   try {
-    return await queryJsonOne<Pick<ChannelRow, 'id' | 'app_id' | 'public' | 'ios' | 'android' | 'electron' | 'updated_at' | 'created_at'>>(
-      pg,
-      'SELECT id, app_id, public, ios, android, electron, updated_at, created_at FROM public.channels WHERE id = $1',
-      [channelId],
-    )
+    const row = await getCurrentChannelById.run(pg, { channelId })
+    return row ? { ...row, id: Number(row.id) } : null
   }
   catch (error) {
     cloudlogErr({
@@ -134,11 +139,8 @@ async function loadCompatibilityBundle(
 
   let data: { id: number, name: string, native_packages: unknown } | null
   try {
-    data = await queryJsonOne<{ id: number, name: string, native_packages: unknown }>(
-      pg,
-      'SELECT id, name, native_packages FROM public.app_versions WHERE id = $1',
-      [versionId],
-    )
+    const row = await getCompatibilityBundleById.run(pg, { versionId })
+    data = row ? { id: Number(row.id), name: row.name, native_packages: row.native_packages } : null
   }
   catch (error) {
     cloudlogErr({
@@ -282,15 +284,18 @@ async function persistCompatibilityEvents(
     // revert to a known baseline and skip raising a mirror event for it.
     let channelUnresolved: UnresolvedCompatibilityEvent[] | null = null
     try {
-      channelUnresolved = await queryJson<UnresolvedCompatibilityEvent>(
-        db,
-        `SELECT id, platform, channel_id, previous_version_id, previous_version_name, current_version_id
-        FROM public.compatibility_events
-        WHERE app_id = $1 AND channel_id = $2 AND resolved_at IS NULL
-        ORDER BY id DESC
-        LIMIT $3`,
-        [record.app_id, record.id, COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT],
-      )
+      const rows = await listUnresolvedCompatibilityEventsForChannel.run(db, {
+        appId: record.app_id,
+        channelId: record.id,
+        scanLimit: COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT,
+      })
+      channelUnresolved = rows.map(row => ({
+        ...row,
+        id: Number(row.id),
+        channel_id: row.channel_id === null ? null : Number(row.channel_id),
+        previous_version_id: row.previous_version_id === null ? null : Number(row.previous_version_id),
+        current_version_id: row.current_version_id === null ? null : Number(row.current_version_id),
+      })) as UnresolvedCompatibilityEvent[]
     }
     catch (channelUnresolvedError) {
       cloudlogErr({
@@ -336,34 +341,20 @@ async function persistCompatibilityEvents(
 }
 
 function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert) {
-  return pg.query(
-    `INSERT INTO public.compatibility_events (
-      org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
-      previous_version_id, previous_version_name, offenders, change_occurred_at
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
-    ON CONFLICT (${COMPATIBILITY_DEDUP_CONFLICT}) DO UPDATE SET
-      org_id = EXCLUDED.org_id,
-      source = EXCLUDED.source,
-      channel_name = EXCLUDED.channel_name,
-      current_version_name = EXCLUDED.current_version_name,
-      previous_version_name = EXCLUDED.previous_version_name,
-      offenders = EXCLUDED.offenders`,
-    [
-      event.org_id,
-      event.app_id,
-      event.source,
-      event.platform,
-      event.channel_id,
-      event.channel_name,
-      event.current_version_id,
-      event.current_version_name,
-      event.previous_version_id,
-      event.previous_version_name,
-      JSON.stringify(event.offenders),
-      event.change_occurred_at,
-    ],
-  )
+  return upsertCompatibilityEventQuery.run(pg, {
+    orgId: event.org_id,
+    appId: event.app_id,
+    source: event.source,
+    platform: event.platform,
+    channelId: event.channel_id,
+    channelName: event.channel_name,
+    currentVersionId: event.current_version_id,
+    currentVersionName: event.current_version_name,
+    previousVersionId: event.previous_version_id,
+    previousVersionName: event.previous_version_name,
+    offenders: event.offenders as unknown as JsonInput,
+    changeOccurredAt: event.change_occurred_at,
+  })
 }
 
 /**
@@ -391,15 +382,17 @@ async function autoResolveCompatibilityEvents(
 
   let unresolved: UnresolvedCompatibilityEvent[]
   try {
-    unresolved = await queryJson<UnresolvedCompatibilityEvent>(
-      pg,
-      `SELECT id, platform, channel_id, previous_version_id, previous_version_name, current_version_id
-      FROM public.compatibility_events
-      WHERE app_id = $1 AND resolved_at IS NULL
-      ORDER BY id DESC
-      LIMIT $2`,
-      [record.app_id, COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT],
-    )
+    const rows = await listUnresolvedCompatibilityEventsForApp.run(pg, {
+      appId: record.app_id,
+      scanLimit: COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT,
+    })
+    unresolved = rows.map(row => ({
+      ...row,
+      id: Number(row.id),
+      channel_id: row.channel_id === null ? null : Number(row.channel_id),
+      previous_version_id: row.previous_version_id === null ? null : Number(row.previous_version_id),
+      current_version_id: row.current_version_id === null ? null : Number(row.current_version_id),
+    })) as UnresolvedCompatibilityEvent[]
   }
   catch (error) {
     cloudlogErr({
@@ -435,12 +428,11 @@ async function autoResolveCompatibilityEvents(
   for (const resolve of resolves) {
     await updateChannelsWithRetry(
       c,
-      async () => await pg.query(
-        `UPDATE public.compatibility_events
-        SET resolved_at = $1, resolved_by = NULL, resolution_kind = 'auto_compatible', resolution_note = $2
-        WHERE id = $3 AND resolved_at IS NULL`,
-        [new Date().toISOString(), resolve.note, resolve.id],
-      ),
+      async () => await autoResolveCompatibilityEvent.run(pg, {
+        resolvedAt: new Date().toISOString(),
+        resolutionNote: resolve.note,
+        eventId: resolve.id,
+      }),
       { event_id: resolve.id, op: 'compatibility_event_auto_resolve' },
     )
   }

@@ -5,10 +5,11 @@ import { z } from 'zod'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 import { quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../../utils/pg_rls.ts'
 import { checkPermission } from '../../../utils/rbac.ts'
 import { createSignedImageUrl } from '../../../utils/storage.ts'
 import { apikeyHasOrgRightWithPolicy } from '../../../utils/supabase.ts'
+import { getOrgMembersRpc } from '../../queries.generated.ts'
 
 export const MAX_MEMBERS_PAGE_SIZE = 1000
 
@@ -71,11 +72,8 @@ export async function get(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   let data: unknown[] | null = null
   let error: unknown = null
   try {
-    data = await withRlsContext(c, principal, client => queryJson(
-      client,
-      'SELECT * FROM public.get_org_members(guild_id => $1::uuid)',
-      [body.orgId],
-    ))
+    const rows = await withRlsContext(c, principal, client => getOrgMembersRpc.run(client, { orgId: body.orgId }))
+    data = rows.map(row => ({ ...row, aid: row.aid === null ? null : Number(row.aid) }))
   }
   catch (rpcError) {
     error = rpcError

@@ -1,5 +1,5 @@
-import type { Pool } from 'pg'
-import { Pool as PgPool } from 'pg'
+import type { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool as PgPool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { POSTGRES_URL } from './test-utils.ts'
 

@@ -37,8 +37,8 @@ Use `cloudflare_workers/{api,plugin,files}/index.ts` to see routing. All routes 
 ### Database Layer: Postgres
 
 Primary data stays in Postgres via Supabase, with read paths using region replicas and Cloudflare bindings.
-- **functions**: `pg.ts` - `getPgClient()`, `getDrizzleClient()` using `postgres` package
-- Schema defined in `utils/postgress_schema.ts` with Drizzle ORM
+- **functions**: `pg.ts` - `getPgClient()`, `getPgExecutor()` using Drizzle's standalone PostgreSQL driver (`plugin_runtime/utils/pg_driver.ts`, `pg_sql.ts`, `pg_executor.ts`)
+- Static PostgreSQL queries live in `.sql` files compiled with Reylo (`bun run db:generate-queries`, `bun run db:check-queries`; see `docs/reylo.md`)
 
 **Never edit committed migrations** in `supabase/migrations/`. Create new migrations with `supabase migration new <feature_slug>`.
 
@@ -135,19 +135,14 @@ bun types         # Generate Supabase types (after migrations)
 - Seed data should support current tests, not historical states
 - Run `bun types` after schema changes to regenerate TypeScript types
 
-### Drizzle ORM Patterns
+### PostgreSQL Query Patterns
 
-Schema in `postgress_schema.ts` mirrors SQL tables:
+Put static PostgreSQL queries in `.sql` files in your domain's `queries/` directory, generate typed bindings with `bun run db:generate-queries` (`reylo generate typescript`), and execute them with `.run(client, params)` on `getPgClient()` or `getPgExecutor()` (checked in CI via `bun run db:check-queries`; see `docs/reylo.md`):
 ```typescript
-import { schema } from './postgress_schema.ts'
-const data = await drizzleClient
-  .select({ id: schema.apps.id, name: schema.apps.name })
-  .from(schema.apps)
-  .where(eq(schema.apps.owner_org, orgId))
-  .limit(1)
-```
+import { getAppPreviewById } from './queries.generated.ts'
 
-Use `aliasV2()` for self-joins or multiple table references in same query.
+const app = await getAppPreviewById.run(pgClient, { appId })
+```
 
 ## Frontend Conventions
 

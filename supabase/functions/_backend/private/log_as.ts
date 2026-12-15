@@ -3,14 +3,20 @@ import type { GotrueAdmin } from '../utils/gotrue_admin.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
-import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { gotrueAuth } from '../utils/gotrue_auth.ts'
+import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { safeParseSchema } from '../utils/schema_validation.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import { safeParseSchema } from '../utils/schema_validation.ts'
+import {
+  checkIsPlatformAdmin,
+  findAuthUserEmailByEmail,
+  findOrgOwnerSuperAdmin,
+  upsertPlatformImpersonationSession,
+} from './auth_queries.generated.ts'
 
 export const bodySchema = z.object({
   user_id: z.string().optional(),
@@ -102,19 +108,9 @@ async function getUserEmailByAuthEmail(c: Context<MiddlewareKeyVariables>, email
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<{ email: string | null }>(
-      `
-        SELECT email
-        FROM auth_cf.users
-        WHERE email IS NOT NULL
-          AND lower(email) = lower($1)
-        ORDER BY created_at ASC, id ASC
-        LIMIT 1
-      `,
-      [email],
-    )
+    const row = await findAuthUserEmailByEmail.run(pgClient, { email })
 
-    return result.rows[0]?.email ?? null
+    return row?.email ?? null
   }
   catch (error) {
     throw simpleError('user_lookup_error', 'User lookup error', { email, error })
@@ -128,45 +124,8 @@ async function getOrgOwner(c: Context<MiddlewareKeyVariables>, orgId: string): P
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<{ user_id: string, email: string }>(
-      `
-        WITH target_org AS (
-          SELECT id, created_by
-          FROM public.orgs
-          WHERE id = $1
-        ),
-        current_admins AS (
-          SELECT
-            role_bindings.principal_id AS user_id,
-            auth_cf.users.email,
-            role_bindings.granted_at
-          FROM target_org
-          JOIN public.role_bindings
-            ON role_bindings.org_id = target_org.id
-            AND role_bindings.principal_type = public.rbac_principal_user()
-            AND role_bindings.scope_type = public.rbac_scope_org()
-            AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-          JOIN public.roles
-            ON roles.id = role_bindings.role_id
-            AND roles.name = public.rbac_role_org_super_admin()
-            AND roles.scope_type = public.rbac_scope_org()
-          JOIN auth_cf.users
-            ON auth_cf.users.id = role_bindings.principal_id
-            AND auth_cf.users.email IS NOT NULL
-        )
-        SELECT current_admins.user_id, current_admins.email
-        FROM target_org
-        JOIN current_admins ON true
-        ORDER BY
-          (current_admins.user_id = target_org.created_by) DESC,
-          current_admins.granted_at ASC,
-          current_admins.user_id ASC
-        LIMIT 1
-      `,
-      [orgId],
-    )
+    const owner = await findOrgOwnerSuperAdmin.run(pgClient, { orgId })
 
-    const owner = result.rows[0]
     return owner ? { userId: owner.user_id, email: owner.email } : null
   }
   catch (error) {
@@ -234,8 +193,8 @@ app.post('/', middlewareAuth, async (c) => {
   let isAdmin: boolean | null = null
   try {
     isAdmin = await withRlsContext(c, authPrincipal(c), async (client) => {
-      const { rows } = await client.query<{ is_admin: boolean | null }>('SELECT public.is_platform_admin() AS is_admin')
-      return rows[0]?.is_admin ?? null
+      const { is_admin } = await checkIsPlatformAdmin.run(client)
+      return is_admin ?? null
     })
   }
   catch (adminError) {
@@ -307,18 +266,12 @@ app.post('/', middlewareAuth, async (c) => {
   const expiresAt = new Date(Math.max(jwtExpMs, Date.now() + IMPERSONATION_SESSION_TTL_MS))
   const pgClient = await getPgClient(c)
   try {
-    await pgClient.query(
-      `
-          INSERT INTO public.platform_impersonation_sessions
-            (session_id, target_user_id, admin_user_id, expires_at)
-          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)
-          ON CONFLICT (session_id) DO UPDATE SET
-            target_user_id = EXCLUDED.target_user_id,
-            admin_user_id = EXCLUDED.admin_user_id,
-            expires_at = EXCLUDED.expires_at
-        `,
-      [sessionId, targetUserId, adminUserId, expiresAt.toISOString()],
-    )
+    await upsertPlatformImpersonationSession.run(pgClient, {
+      sessionId,
+      targetUserId,
+      adminUserId,
+      expiresAt: expiresAt.toISOString(),
+    })
   }
   catch (error) {
     cloudlogErr({

@@ -21,6 +21,15 @@ import {
   syncPendingTrialPlanScheduleWithTrialAt,
   syncTrialPlanScheduleForCustomer,
 } from '../supabase/functions/_backend/utils/stripe_trial_plan.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const USER_ID = '00000000-0000-4000-8000-000000000002'
+const CREATOR_ID = '00000000-0000-4000-8000-000000000003'
+const ATTEMPT_COMMITTED = '00000000-0000-4000-8000-000000000010'
+const ATTEMPT_LOST = '00000000-0000-4000-8000-000000000011'
+const ATTEMPT_ACCEPTED = '00000000-0000-4000-8000-000000000012'
+const ATTEMPT_NEW = '00000000-0000-4000-8000-000000000013'
 
 const effects = vi.hoisted(() => ({
   logError: vi.fn(),
@@ -67,13 +76,14 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
-  const client = {
-    query: vi.fn(async (text: string) => {
-      if (text.startsWith('BEGIN') || text.includes('pg_advisory') || text === 'COMMIT' || text === 'ROLLBACK' || text === 'SELECT 1')
-        return { rows: [] }
-      return { rows: [] }
-    }),
-  }
+  const { mockPgClient: createMockPgClient } = await import('./support/reylo-mock-client.ts')
+  const client = createMockPgClient(vi.fn(async (text: string) => {
+    if (text.includes('pg_advisory'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
+    if (text.trim() === 'SELECT 1 AS ok')
+      return { rows: [{ ok: 1 }] }
+    return { rows: [] }
+  }))
   return {
     ...original,
     getPgClient: vi.fn(async () => ({})),
@@ -84,10 +94,112 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
 })
 
 // When set, answers the direct-Postgres reads (as the rows of each statement).
-const adminRows = vi.hoisted(() => ({ transactions: [] as string[][], override: null as null | ((text: string, params?: unknown[]) => unknown[]) }))
+const adminRows = vi.hoisted(() => ({ transactions: [] as string[][], override: null as null | ((text: string, params?: readonly unknown[]) => unknown[]) }))
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+  const { mockPgClient: createMockPgClient } = await import('./support/reylo-mock-client.ts')
+  const normalizeAdminRows = (text: string, rawRows: unknown[]): Record<string, unknown>[] => {
+    if (rawRows.length === 0) {
+      if (text.includes('pg_advisory'))
+        return [{ pg_advisory_xact_lock: '' }]
+      if (text.trim() === 'SELECT 1 AS ok')
+        return [{ ok: 1 }]
+      return []
+    }
+    const rows = rawRows.map((entry) => {
+      const obj = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+      return 'row' in obj && obj.row && typeof obj.row === 'object' ? obj.row as Record<string, unknown> : obj
+    })
+    if (text.includes('SELECT o.created_at, s.trial_at')) {
+      return rows.map(r => ({
+        created_at: r.created_at ?? null,
+        trial_at: r.trial_at ?? null,
+        paid_at: r.paid_at ?? null,
+        canceled_at: r.canceled_at ?? null,
+        subscription_id: r.subscription_id ?? null,
+        status: r.status ?? null,
+        created_by: r.created_by ?? null,
+        provisioned_at: r.provisioned_at ?? null,
+      }))
+    }
+    if (text.includes('SELECT r.activation, r.attempt_id')) {
+      return rows.map(r => ({
+        activation: r.activation ?? null,
+        attempt_id: r.attempt_id ?? '00000000-0000-4000-8000-000000000010',
+        active_product: r.active_product ?? null,
+      }))
+    }
+    if (text.includes('SELECT p.*') && text.includes('FROM public.plans')) {
+      return rows.map(r => ({
+        created_at: r.created_at ?? '2025-01-01T00:00:00.000Z',
+        updated_at: r.updated_at ?? '2025-01-01T00:00:00.000Z',
+        name: r.name ?? 'Solo',
+        description: r.description ?? '',
+        price_m: r.price_m ?? 14,
+        price_y: r.price_y ?? 140,
+        stripe_id: r.stripe_id ?? 'prod_solo',
+        id: r.id ?? 'plan_solo',
+        price_m_id: r.price_m_id ?? null,
+        price_y_id: r.price_y_id ?? null,
+        storage: r.storage ?? 0,
+        bandwidth: r.bandwidth ?? 0,
+        mau: r.mau ?? 0,
+        market_desc: r.market_desc ?? null,
+        build_time_unit: r.build_time_unit ?? 0,
+        credit_id: r.credit_id ?? null,
+        native_build_concurrency: r.native_build_concurrency ?? 1,
+        stripe_id_us: r.stripe_id_us ?? null,
+        price_m_id_us: r.price_m_id_us ?? null,
+        price_y_id_us: r.price_y_id_us ?? null,
+        credit_id_us: r.credit_id_us ?? null,
+        alt_price_m_ids: r.alt_price_m_ids ?? [],
+        alt_price_y_ids: r.alt_price_y_ids ?? [],
+        regional_price_ids: r.regional_price_ids ?? null,
+        native_build_queue_priority: r.native_build_queue_priority ?? 0,
+        observe_events: r.observe_events ?? 0,
+        price_amounts: r.price_amounts ?? null,
+        terminal_time_unit: r.terminal_time_unit ?? 0,
+        terminal_concurrency: r.terminal_concurrency ?? 0,
+        terminal_max_session_minutes: r.terminal_max_session_minutes ?? 0,
+      }))
+    }
+    if (text.includes('SELECT name, price_m, stripe_id') && text.includes('FROM public.plans')) {
+      return rows.map(r => ({
+        name: r.name ?? 'Maker',
+        price_m: r.price_m ?? 39,
+        stripe_id: r.stripe_id ?? 'prod_maker',
+        price_m_id: r.price_m_id ?? 'price_maker_m',
+        price_y_id: r.price_y_id ?? 'price_maker_y',
+        stripe_id_us: r.stripe_id_us ?? null,
+        price_m_id_us: r.price_m_id_us ?? null,
+        price_y_id_us: r.price_y_id_us ?? null,
+        regional_price_ids: r.regional_price_ids ?? null,
+      }))
+    }
+    if (text.includes('SELECT regional_price_ids FROM public.plans')) {
+      return rows.map(r => ({ regional_price_ids: r.regional_price_ids ?? null }))
+    }
+    if (text.includes('SELECT 1 AS found')) {
+      return rows.map(() => ({ found: 1 }))
+    }
+    if (text.includes('RETURNING deleted_at, billing_account')) {
+      return rows.map(r => ({
+        deleted_at: r.deleted_at ?? null,
+        billing_account: r.billing_account ?? 'ee',
+      }))
+    }
+    if (text.includes('wake_sync_trial_plan_schedule')) {
+      return rows.map(r => ({
+        customer_id: r.customer_id ?? 'cus_1',
+        wake_sync_trial_plan_schedule: r.wake_sync_trial_plan_schedule ?? null,
+      }))
+    }
+    if (text.includes('SELECT trial_at FROM public.stripe_info')) {
+      return rows.map(r => ({ trial_at: r.trial_at ?? null }))
+    }
+    return rows
+  }
   return {
     ...original,
     withRlsContext: ((...args: Parameters<typeof original.withRlsContext>) => {
@@ -97,10 +209,10 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
       const [, , run] = args
       const statements: string[] = []
       adminRows.transactions.push(statements)
-      return run({ query: async (text: string, params?: unknown[]) => {
+      return run(createMockPgClient(async (text, params) => {
         statements.push(text.includes('pg_advisory_xact_lock') ? String(params?.[0]) : text)
-        return { rows: override(text, params) }
-      } } as any, {} as any)
+        return { rows: normalizeAdminRows(text, override(text, params)) }
+      }) as any, {} as any)
     }) as typeof original.withRlsContext,
   }
 })
@@ -230,7 +342,7 @@ describe('trial plan schedules', () => {
 describe('trial plan first invoice', () => {
   it.each(['ee', 'us'] as const)('serializes card trial collection with deletion on %s', async (account) => {
     const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
-    const live = { ...trialSubscription, customer: 'cus_1', status: 'active', metadata: { capgo_trial_plan: 'true', trial_activation_id: 'accepted' } } as Stripe.Subscription
+    const live = { ...trialSubscription, customer: 'cus_1', status: 'active', metadata: { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_ACCEPTED } } as Stripe.Subscription
     const retrieve = vi.mocked(stripe.subscriptions.retrieve)
     retrieve.mockResolvedValue(live as any)
     let exists = false
@@ -367,24 +479,27 @@ describe('cancel trial plan', () => {
     const { checkoutPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
     const acquired = Promise.withResolvers<void>()
     const waiting = Promise.withResolvers<void>()
-    const query = vi.fn(async (sql: string, params?: unknown[]) => {
+    const query = vi.fn(async (sql: string, params?: readonly unknown[]) => {
       if (sql.includes('pg_advisory_xact_lock')) {
         expect(params).toEqual(['trial_plan:cus_1'])
         waiting.resolve()
         await acquired.promise
+        return { rows: [{ pg_advisory_xact_lock: '' }] }
       }
+      if (sql.startsWith('SELECT 1'))
+        return { rows: [{ ok: 1 }] }
       return { rows: [] }
     })
-    vi.mocked(checkoutPgClient).mockResolvedValueOnce({ query } as any)
+    vi.mocked(checkoutPgClient).mockResolvedValueOnce(mockPgClient(query) as any)
     const { stripe, cancel, list } = fakeStripe([{ id: 'pending', status: 'not_started', created: 1, metadata: { capgo_trial_plan: 'true' }, phases: [] }])
-    const pending = cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, 'org_1')
+    const pending = cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, ORG_ID)
     await waiting.promise
     expect(list).not.toHaveBeenCalled()
     expect(cancel).not.toHaveBeenCalled()
     acquired.resolve()
     await pending
     expect(cancel).toHaveBeenCalledOnce()
-    expect(query).toHaveBeenLastCalledWith('COMMIT')
+    expect(query).toHaveBeenLastCalledWith('COMMIT', undefined)
   })
 
 
@@ -406,7 +521,7 @@ describe('cancel trial plan', () => {
       prices: { retrieve },
     } as unknown as Stripe
     const ctx = { stripe, customerId: 'cus_1' } as any
-    const result = await cancelTrialPlan(context, ctx, 'org_1')
+    const result = await cancelTrialPlan(context, ctx, ORG_ID)
     expect(cancel).toHaveBeenCalledWith('sub_sched_trial', {}, expect.anything())
     expect(retrieve).toHaveBeenCalled()
     expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(retrieve.mock.invocationCallOrder[0])
@@ -551,21 +666,25 @@ describe('trial plan lock', () => {
       queries.push(text)
       if (failOn && text.startsWith(failOn))
         throw new Error('connection terminated')
+      if (text.includes('pg_advisory'))
+        return { rows: [{ pg_advisory_xact_lock: '' }] }
+      if (text.startsWith('SELECT 1'))
+        return { rows: [{ ok: 1 }] }
       return { rows: [] }
     })
-    return { client: { query }, queries }
+    return { client: mockPgClient(query), query, queries }
   }
 
   it('locks per customer and keeps the transaction busy while Stripe is slow', async () => {
     vi.useFakeTimers()
     try {
-      const { client, queries } = fakeLockClient()
+      const { client, query, queries } = fakeLockClient()
       const run = vi.fn(() => new Promise<string>(resolve => setTimeout(() => resolve('sub_now'), 40_000)))
       const held = holdTrialPlanLock(context, client, 'cus_1', run, 5_000)
       await vi.advanceTimersByTimeAsync(40_000)
       await expect(held).resolves.toEqual({ result: 'sub_now', connectionLost: false })
-      expect(client.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['trial_plan:cus_1'])
-      expect(queries.filter(text => text === 'SELECT 1').length).toBeGreaterThanOrEqual(7)
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['trial_plan:cus_1'])
+      expect(queries.filter(text => text.startsWith('SELECT 1')).length).toBeGreaterThanOrEqual(7)
       expect(queries.at(-1)).toBe('COMMIT')
     }
     finally {
@@ -582,7 +701,7 @@ describe('trial plan lock', () => {
       await vi.advanceTimersByTimeAsync(20_000)
       await expect(held).resolves.toEqual({ result: 'sub_now', connectionLost: true })
       // The heartbeat stops after the first failure.
-      expect(queries.filter(text => text === 'SELECT 1')).toHaveLength(1)
+      expect(queries.filter(text => text.startsWith('SELECT 1'))).toHaveLength(1)
     }
     finally {
       vi.useRealTimers()
@@ -635,29 +754,29 @@ describe('sync pending trial plan schedule with trial end', () => {
       id: 'sub_sched_trial',
       status: 'not_started',
       created: 1,
-      metadata: { capgo_trial_plan: 'true', org_id: 'org_1' },
-      phases: [{ currency: 'eur', start_date: startUnix, items: [{ price: 'price_solo_m' }], metadata: { capgo_trial_plan: 'true', org_id: 'org_1' } }],
+      metadata: { capgo_trial_plan: 'true', org_id: ORG_ID },
+      phases: [{ currency: 'eur', start_date: startUnix, items: [{ price: 'price_solo_m' }], metadata: { capgo_trial_plan: 'true', org_id: ORG_ID } }],
     } as unknown as Stripe.SubscriptionSchedule
   }
 
   it.each([false, true])('keeps ordinary renewals readable during extension sync and verifies card activation dates (activation: %s)', async (activation) => {
     const schedule = pendingSchedule()
     if (activation)
-      schedule.metadata!.trial_activation_id = 'committed'
+      schedule.metadata!.trial_activation_id = ATTEMPT_COMMITTED
     const { stripe } = fakeStripe([schedule])
     stripe.prices = { retrieve: async () => ({ product: 'prod_solo', currency: 'eur', unit_amount: 1400 }) } as unknown as Stripe['prices']
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
     let trialAt = new Date(newStartUnix * 1000)
     adminRows.override = (sql) => {
       if (sql.includes('trial_activation_receipts'))
-        return [{ attempt_id: 'committed', committed: true }]
+        return [{ attempt_id: ATTEMPT_COMMITTED, committed: true }]
       if (sql.includes('FROM public.orgs'))
         return [{ created_at: new Date(fixedNow).toISOString(), trial_at: trialAt, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
       return []
     }
     const plan = await getTrialPlanSummary(context, ctx)
     expect(plan?.startsAt).toBe(new Date(oldStartUnix * 1000).toISOString())
-    const lookup = () => isOrgRequiringCardForTrial(context, ctx, 'org_1', plan)
+    const lookup = () => isOrgRequiringCardForTrial(context, ctx, ORG_ID, plan)
     if (activation) {
       await expect(lookup()).rejects.toThrow('still being verified')
       trialAt = new Date(fixedNow)
@@ -678,7 +797,7 @@ describe('sync pending trial plan schedule with trial end', () => {
         currency: 'eur',
         items: [{ price: 'price_solo_m', quantity: 1 }],
         start_date: newStartUnix,
-        metadata: { capgo_trial_plan: 'true', org_id: 'org_1' },
+        metadata: { capgo_trial_plan: 'true', org_id: ORG_ID },
       }],
     })
   })
@@ -725,7 +844,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     const schedule = pendingSchedule(newStartUnix)
     const { stripe } = fakeStripe([schedule])
     let currentPlan = 'Solo'
-    const activation = { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' }, purgeAfter: undefined as unknown }
+    const activation = { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' }, purgeAfter: undefined as unknown }
     const deleted = vi.fn()
     adminRows.override = (sql, params) => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
@@ -739,7 +858,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
       if (sql.includes('SET activation = (activation -'))
-        activation.purgeAfter = params?.[2]
+        activation.purgeAfter = params?.[0]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         deleted()
       return []
@@ -782,17 +901,17 @@ describe('sync pending trial plan schedule with trial end', () => {
     vi.clearAllMocks()
     const { stripe } = fakeStripe([])
     vi.mocked(stripe.subscriptions.list).mockResolvedValue({ data: [{ status: 'active' }] } as any)
-    const activation = { orgId: 'org_1', scheduleId: 'old_schedule', summary: { planName: 'Maker' }, purgeAfter: undefined as unknown }
+    const activation = { orgId: ORG_ID, scheduleId: 'old_schedule', summary: { planName: 'Maker' }, purgeAfter: undefined as unknown }
     const deleted = vi.fn()
     adminRows.override = (sql, params) => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation, active_product: 'prod_maker' }]
-      if (sql.includes('SELECT app_id FROM public.apps'))
+      if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SET activation = (activation -'))
-        activation.purgeAfter = params?.[2]
+        activation.purgeAfter = params?.[0]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         deleted()
       return []
@@ -825,8 +944,8 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo' } } }]
-      if (sql.includes('SELECT app_id FROM public.apps'))
+        return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo' } } }]
+      if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
@@ -838,7 +957,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     const sync = syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')
     await started.promise
     expect(releasePgClient).toHaveBeenCalledOnce()
-    await cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, 'org_1')
+    await cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, ORG_ID)
     expect(cancel).toHaveBeenCalledOnce()
     schedules.length = 0
     effects.event.mockClear()
@@ -857,11 +976,11 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: { purgedThrough: cursor, orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
-      if (sql.includes('SELECT app_id FROM public.apps'))
+        return [{ activation: { purgedThrough: cursor, orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+      if (sql.includes('FROM public.apps'))
         return ids.filter(id => id > String(params?.[1])).slice(0, 101).map(app_id => ({ app_id }))
       if (sql.includes("'{purgedThrough}'"))
-        cursor = String(params?.[2])
+        cursor = String(params?.[0])
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
       if (sql.includes('SELECT management_email'))
@@ -899,12 +1018,12 @@ describe('sync pending trial plan schedule with trial end', () => {
     const { stripe, cancel } = fakeStripe([pendingSchedule(newStartUnix)])
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT app_id FROM public.apps'))
+      if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+        return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
       if (sql.includes('SET activation = (activation -'))
         acknowledged()
       return []
@@ -916,7 +1035,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     await vi.advanceTimersByTimeAsync(2100)
     expect(await sync).toBe('failed')
     expect(acknowledged).not.toHaveBeenCalled()
-    await cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, 'org_1')
+    await cancelTrialPlan(context, { customerId: 'cus_1', stripe } as any, ORG_ID)
     expect(cancel).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   })
@@ -926,15 +1045,15 @@ describe('sync pending trial plan schedule with trial end', () => {
     const { stripe } = fakeStripe([pendingSchedule(newStartUnix)])
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT app_id FROM public.apps'))
+      if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', userId: 'user_1', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+        return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', userId: USER_ID, summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
-      if (sql.includes('SELECT email FROM public.users'))
+      if (sql.includes('FROM public.users'))
         return [{ email: 'admin@example.com' }]
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
@@ -976,24 +1095,26 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', userId: 'user_1', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+        return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', userId: USER_ID, summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
-      if (sql.includes('SELECT email FROM public.users'))
+      if (sql.includes('FROM public.users'))
         return [{ email: 'admin@example.com' }]
       if (sql.includes('jsonb_set')) {
-        expect(params?.slice(0, 2)).toEqual(['cus_1', 'sub_sched_trial'])
-        expect(params?.[2]).toMatch(/^[a-f0-9]{64}$/)
-        const recipient = String(params?.[2])
-        if (sql.includes('- $3::text')) {
+        const isRelease = sql.includes('- input.recipient')
+        expect(params?.[0]).toMatch(/^[a-f0-9]{64}$/)
+        const recipient = String(params?.[0])
+        if (isRelease) {
+          expect(params?.slice(1, 3)).toEqual(['cus_1', 'sub_sched_trial'])
           if (++releases <= failures)
             throw new Error('claim release failed before commit')
           claimed.delete(recipient)
           return []
         }
+        expect(params?.slice(2, 4)).toEqual(['cus_1', 'sub_sched_trial'])
         if (claimed.has(recipient) && claimed.get(recipient) !== params?.[4])
           return []
-        claimed.set(recipient, String(params?.[3]))
+        claimed.set(recipient, String(params?.[1]))
         return [{ customer_id: 'cus_1' }]
       }
       if (sql.includes('SET activation = (activation -') && ++checkpoints === 1)
@@ -1031,7 +1152,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: { orgId: 'org_1', scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
+        return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
       if (sql.includes('SELECT management_email'))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('jsonb_set')) {
@@ -1061,12 +1182,12 @@ describe('sync pending trial plan schedule with trial end', () => {
     const { stripe } = fakeStripe(state === 'canceled' ? [] : [pendingSchedule(newStartUnix)])
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT app_id FROM public.apps'))
+      if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: { orgId: 'org_1', scheduleId: 'old_schedule', summary: { planName: 'Maker' } }, active_product: 'prod_solo' }]
+        return [{ activation: { orgId: ORG_ID, scheduleId: 'old_schedule', summary: { planName: 'Maker' } }, active_product: 'prod_solo' }]
       if (sql.includes('FROM public.plans'))
         return [{ row: { name: 'Solo' } }]
       if (sql.includes('SELECT management_email'))
@@ -1090,9 +1211,9 @@ describe('sync pending trial plan schedule with trial end', () => {
   it.each([0, 60000])('preserves a committed renewal when Stripe is still pending %i ms after the boundary', async (delay) => {
     vi.setSystemTime(newStartUnix * 1000 + delay)
     const schedule = pendingSchedule(newStartUnix)
-    schedule.metadata!.trial_activation_id = 'committed'
+    schedule.metadata!.trial_activation_id = ATTEMPT_COMMITTED
     const { stripe, cancel } = fakeStripe([schedule])
-    const activation = { orgId: 'org_1', scheduleId: schedule.id, purgeAfter: fixedNow, summary: { planName: 'Solo' } }
+    const activation = { orgId: ORG_ID, scheduleId: schedule.id, purgeAfter: fixedNow, summary: { planName: 'Solo' } }
     const cleaned = vi.fn()
     adminRows.override = (sql) => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
@@ -1100,7 +1221,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('SELECT r.activation'))
         return [{ activation }]
       if (sql.includes('trial_activation_receipts'))
-        return [{ attempt_id: 'committed', committed: true }]
+        return [{ attempt_id: ATTEMPT_COMMITTED, committed: true }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         cleaned()
       return []
@@ -1110,10 +1231,10 @@ describe('sync pending trial plan schedule with trial end', () => {
     expect(cleaned).toHaveBeenCalledOnce()
     stripe.prices = { retrieve: async () => ({ product: 'prod_solo', currency: 'eur', unit_amount: 1400 }) } as unknown as Stripe['prices']
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{ attempt_id: 'committed', committed: true }] : [{ created_at: new Date(fixedNow).toISOString(), trial_at: newTrialAt }]
+    adminRows.override = sql => sql.includes('trial_activation_receipts') ? [{ attempt_id: ATTEMPT_COMMITTED, committed: true }] : [{ created_at: new Date(fixedNow).toISOString(), trial_at: newTrialAt }]
     const plan = await getTrialPlanSummary(context, ctx)
     expect(plan?.scheduled).toBe(true)
-    await expect(isOrgRequiringCardForTrial(context, ctx, 'org_1', plan)).resolves.toBe(false)
+    await expect(isOrgRequiringCardForTrial(context, ctx, ORG_ID, plan)).resolves.toBe(false)
     expect(hasActiveCardTrial(plan)).toBe(false)
   })
 
@@ -1139,17 +1260,17 @@ describe('sync pending trial plan schedule with trial end', () => {
 
   it('never promotes an older abandoned schedule over the confirmed renewal, even on a duplicate re-list', async () => {
     const abandoned = pendingSchedule()
-    abandoned.metadata!.trial_activation_id = 'lost'
+    abandoned.metadata!.trial_activation_id = ATTEMPT_LOST
     const valid = { ...pendingSchedule(newStartUnix), id: 'renewal', created: 2 }
-    valid.metadata!.trial_activation_id = 'committed'
+    valid.metadata!.trial_activation_id = ATTEMPT_COMMITTED
     const { stripe, cancel } = fakeStripe([abandoned, valid])
     adminRows.override = (sql) => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT attempt_id, committed'))
-        return [{ attempt_id: 'lost', committed: false }, { attempt_id: 'committed', committed: true }]
+        return [{ attempt_id: ATTEMPT_LOST, committed: false }, { attempt_id: ATTEMPT_COMMITTED, committed: true }]
       if (sql.includes('UPDATE public.trial_activation_receipts'))
-        return [{ attempt_id: 'lost' }]
+        return [{ deleted_at: null, billing_account: 'ee' }]
       return []
     }
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('unchanged')
@@ -1160,7 +1281,7 @@ describe('sync pending trial plan schedule with trial end', () => {
   it('rejects an orphan schedule even when an independent extension matches its date', async () => {
     const end = Math.ceil(Date.now() / 86400000 + 14) * 86400
     const schedule = pendingSchedule(end)
-    schedule.metadata!.trial_activation_id = 'lost'
+    schedule.metadata!.trial_activation_id = ATTEMPT_LOST
     const { stripe } = fakeStripe([schedule])
     adminRows.override = sql => sql.includes('trial_activation_receipts') ? [] : [{ trial_at: new Date(end * 1000) }]
     await expect(getTrialPlanSummary(context, { customerId: 'cus_1', stripe, billingAccount: 'ee', publishableKey: 'pk_test_1' })).rejects.toThrow('still being verified')
@@ -1168,7 +1289,7 @@ describe('sync pending trial plan schedule with trial end', () => {
 
   it.each(['charge.failed', 'payment_intent.payment_failed', 'invoice.payment_action_required', 'invoice.paid'])('gates %s before billing side effects', async (type) => {
     const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST }
     const invoice = { object: 'invoice', parent: { subscription_details: { subscription: 'sub_1', metadata } } }
     const { stripe, pay } = fakeInvoiceStripe(invoice as any, 'paid')
     stripeClientMock.stripe = stripe
@@ -1181,7 +1302,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     const late = { ...pendingSchedule(), id: 'late', metadata, status: 'active', subscription: 'sub_1' }
     Object.assign(stripe.subscriptionSchedules, { list: async () => ({ data: [late, pendingSchedule()] }), cancel })
     vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({ customer: 'cus_1', metadata, status: 'canceled' } as any)
-    adminRows.override = sql => sql.includes('NOT committed') ? [{}] : sql.includes('SELECT r.activation') ? [{ attempt_id: 'new' }] : []
+    adminRows.override = sql => /NOT (?:t\.)?committed/.test(sql) ? [{}] : sql.includes('SELECT r.activation') ? [{ attempt_id: ATTEMPT_NEW }] : []
     await expect(handle()).resolves.toEqual({ status: 'ok' })
     expect(cancel).toHaveBeenCalledExactlyOnceWith('late', expect.anything(), expect.anything())
     expect(pay).not.toHaveBeenCalled()
@@ -1190,7 +1311,7 @@ describe('sync pending trial plan schedule with trial end', () => {
   })
 
   it.each(['us', 'ee'] as const)('recovers a deleted committed trial on %s without reversing earlier invoices', async (account) => {
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'accepted' }
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_ACCEPTED }
     const { stripe } = fakeStripe([{ id: 'late', metadata, status: 'released', released_subscription: 'sub_old' }])
     const cancel = vi.fn(async () => ({}))
     const voidInvoice = vi.fn()
@@ -1218,10 +1339,10 @@ describe('sync pending trial plan schedule with trial end', () => {
     stripeClientMock.stripe = stripe
     let acknowledged = false
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT billing_account FROM public.trial_schedule_recovery'))
+      if (sql.includes('trial_schedule_recovery') && sql.includes('billing_account'))
         return [{ billing_account: account }]
-      if (sql.includes('SELECT attempt_id FROM public.trial_activation_receipts'))
-        return [{ attempt_id: 'accepted' }]
+      if (sql.includes('SELECT attempt_id') && sql.includes('FROM public.trial_activation_receipts'))
+        return [{ attempt_id: ATTEMPT_ACCEPTED }]
       if (sql.includes('UPDATE public.trial_activation_receipts')) {
         acknowledged = sql.includes('SET retry_at = NULL')
         return [{ deleted_at: new Date(100500).toISOString(), billing_account: account }]
@@ -1250,7 +1371,7 @@ describe('sync pending trial plan schedule with trial end', () => {
   })
 
   it('retries a late abandoned subscription after webhook retries end, independently of newer attempts', async () => {
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST }
     const { stripe } = fakeStripe([{ id: 'late', metadata, status: 'released', released_subscription: 'sub_old' }])
     const cancel = vi.fn().mockRejectedValueOnce(new Error('outage')).mockResolvedValue({})
     Object.assign(stripe, {
@@ -1261,15 +1382,15 @@ describe('sync pending trial plan schedule with trial end', () => {
     let retry = false
     billingAccountMock.account = 'ee'
     adminRows.override = (sql, params) => {
-      if (sql.includes('SELECT billing_account FROM public.trial_schedule_recovery'))
+      if (sql.includes('trial_schedule_recovery') && sql.includes('billing_account'))
         return [{ billing_account: 'us' }]
       if (sql.includes('UPDATE public.trial_activation_receipts')) {
-        expect(params).toEqual(['lost', 'cus_1'])
+        expect(params).toEqual([ATTEMPT_LOST, 'cus_1'])
         retry = !sql.includes('SET retry_at = NULL')
-        return [{ attempt_id: 'lost' }]
+        return [{ deleted_at: null, billing_account: 'us' }]
       }
-      if (sql.includes('SELECT attempt_id FROM public.trial_activation_receipts'))
-        return retry ? [{ attempt_id: 'lost' }] : []
+      if (sql.includes('SELECT attempt_id') && sql.includes('FROM public.trial_activation_receipts'))
+        return retry ? [{ attempt_id: ATTEMPT_LOST }] : []
       return []
     }
     const { reconcileOrphanTrial } = await import('../supabase/functions/_backend/utils/stripe_trial_plan.ts')
@@ -1282,13 +1403,13 @@ describe('sync pending trial plan schedule with trial end', () => {
   })
 
   it('reverses initial and renewal charges on a released orphan subscription', async () => {
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST }
     const { stripe } = fakeStripe([{ id: 'sched_1', metadata, status: 'released', released_subscription: 'sub_1' }])
     const create = vi.fn(async () => ({ status: 'succeeded' }))
     const invoices = ['subscription_create', 'subscription_cycle'].map((reason, index) => ({
       id: `in_${index}`, status: 'paid', billing_reason: reason, currency: 'eur', amount_paid: 1400,
     }))
-    adminRows.override = sql => sql.includes('SELECT r.activation') ? [{ activation: null, attempt_id: 'lost' }] : []
+    adminRows.override = sql => sql.includes('SELECT r.activation') ? [{ activation: null, attempt_id: ATTEMPT_LOST }] : []
     Object.assign(stripe, {
       subscriptions: { retrieve: async () => ({ metadata, status: 'canceled' }) },
       invoices: { list: async () => ({ data: invoices }) },
@@ -1311,11 +1432,11 @@ describe('sync pending trial plan schedule with trial end', () => {
   })
 
   it('discovers a subscription during cancellation and verifies the orphan refund after a lost response', async () => {
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST }
     const deleted = vi.fn()
     adminRows.override = (sql) => {
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: null, attempt_id: 'lost' }]
+        return [{ activation: null, attempt_id: ATTEMPT_LOST }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         deleted()
       return []
@@ -1354,13 +1475,13 @@ describe('sync pending trial plan schedule with trial end', () => {
 
   it.each(['active', 'released'] as const)('reconciles an uncommitted %s schedule before collecting its first invoice', async (status) => {
     const { stripe, finalizeInvoice, pay } = fakeInvoiceStripe({ id: 'in_1', status: 'draft', billing_reason: 'subscription_create' }, 'paid')
-    const metadata = { capgo_trial_plan: 'true', trial_activation_id: 'lost' }
+    const metadata = { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST }
     const deleted = vi.fn()
     adminRows.override = (sql) => {
-      if (sql.includes('billing_account = $3'))
+      if (sql.includes('$3::text AS billing_account'))
         return [{}]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: null, attempt_id: 'lost' }]
+        return [{ activation: null, attempt_id: ATTEMPT_LOST }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         deleted()
       return []
@@ -1384,7 +1505,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     await expect(webhook('customer.subscription.created')).rejects.toThrow('Uncommitted trial cancellation failed')
     expect(deleted).not.toHaveBeenCalled()
     await expect(webhook('customer.subscription.updated')).resolves.toEqual({ status: 'ok' })
-    adminRows.override = sql => sql.includes('NOT committed') ? [{}] : []
+    adminRows.override = sql => /NOT (?:t\.)?committed/.test(sql) ? [{}] : []
     Object.assign(schedule, { status: 'canceled' })
     vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({ id: 'sub_1', customer: 'cus_1', metadata, status: 'canceled' } as any)
     await expect(webhook('customer.subscription.deleted')).resolves.toEqual({ status: 'ok' })
@@ -1399,7 +1520,7 @@ describe('sync pending trial plan schedule with trial end', () => {
 
   it.each([false, true])('cancels a lost create after an independent trial extension (separate renewal %s)', async (separate) => {
     const orphan = pendingSchedule()
-    orphan.metadata!.trial_activation_id = 'lost'
+    orphan.metadata!.trial_activation_id = ATTEMPT_LOST
     const renewal = { ...pendingSchedule(newStartUnix), id: 'separate' }
     const cancel = vi.fn().mockResolvedValue({})
     const update = vi.fn()
@@ -1409,7 +1530,7 @@ describe('sync pending trial plan schedule with trial end', () => {
       if (sql.includes('SELECT trial_at FROM public.stripe_info'))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: null, attempt_id: 'lost' }]
+        return [{ activation: null, attempt_id: ATTEMPT_LOST }]
       return []
     }
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe(separate ? 'unchanged' : 'canceled')
@@ -1422,15 +1543,15 @@ describe('sync pending trial plan schedule with trial end', () => {
     let recoveryPending = true
     adminRows.override = (sql, params) => {
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: null, attempt_id: 'lost' }]
+        return [{ activation: null, attempt_id: ATTEMPT_LOST }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery')) {
         expect(sql).toContain('verify_empty_after <= pg_catalog.now()')
-        if (!params?.[1])
+        if (!params?.[2])
           recoveryPending = false
       }
       return []
     }
-    const list = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [{ ...pendingSchedule(), metadata: { capgo_trial_plan: 'true', trial_activation_id: 'lost' } }] })
+    const list = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [{ ...pendingSchedule(), metadata: { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST } }] })
     const cancel = vi.fn().mockResolvedValue({})
     const stripe = { subscriptionSchedules: { list, cancel } } as unknown as Stripe
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('no_schedule')
@@ -1448,13 +1569,13 @@ describe('sync pending trial plan schedule with trial end', () => {
     const acknowledged = vi.fn()
     adminRows.override = (sql) => {
       if (sql.includes('SELECT r.activation'))
-        return [{ activation: null, attempt_id: 'lost' }]
+        return [{ activation: null, attempt_id: ATTEMPT_LOST }]
       if (sql.includes('DELETE FROM public.trial_schedule_recovery'))
         acknowledged()
       return []
     }
     const cancel = vi.fn().mockRejectedValueOnce(new Error('Stripe unavailable')).mockResolvedValue({})
-    const stripe = { subscriptionSchedules: { list: async () => ({ data: [{ ...pendingSchedule(), metadata: { capgo_trial_plan: 'true', trial_activation_id: 'lost' } }], has_more: false }), cancel } } as unknown as Stripe
+    const stripe = { subscriptionSchedules: { list: async () => ({ data: [{ ...pendingSchedule(), metadata: { capgo_trial_plan: 'true', trial_activation_id: ATTEMPT_LOST } }], has_more: false }), cancel } } as unknown as Stripe
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('failed')
     expect(acknowledged).not.toHaveBeenCalled()
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
@@ -1518,7 +1639,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
 
   function cardTrialContext() {
     const reqCtx = {
-      get: (key: string) => (key === 'requestId' ? 'req-1' : key === 'auth' ? { userId: 'user-1' } : undefined),
+      get: (key: string) => (key === 'requestId' ? 'req-1' : key === 'auth' ? { userId: USER_ID } : undefined),
       req: { header: () => undefined },
     } as any
     return reqCtx
@@ -1580,9 +1701,9 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
   it('requires creator offer evidence when legacy provisioning ran two days late', async () => {
     const { stripe } = cardTrialStripe('month')
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    const row = { created_by: 'creator', created_at: '2026-01-01T00:00:00Z', trial_at: '2026-01-03T00:00:00Z', provisioned_at: '2026-01-03T00:00:02Z', paid_at: null, canceled_at: '2026-01-03T00:00:00Z', subscription_id: null, status: 'canceled' }
+    const row = { created_by: CREATOR_ID, created_at: '2026-01-01T00:00:00Z', trial_at: '2026-01-03T00:00:00Z', provisioned_at: '2026-01-03T00:00:02Z', paid_at: null, canceled_at: '2026-01-03T00:00:00Z', subscription_id: null, status: 'canceled' }
     adminRows.override = () => [row]
-    const lookup = () => isOrgRequiringCardForTrial(cardTrialContext(), ctx, 'org-1')
+    const lookup = () => isOrgRequiringCardForTrial(cardTrialContext(), ctx, ORG_ID)
     const getUserById = vi.fn()
     vi.spyOn(await import('../supabase/functions/_backend/utils/gotrue_admin.ts'), 'gotrueAdmin').mockReturnValue({ getUserById } as any)
     try {
@@ -1606,7 +1727,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
   it.each([0, 2])('blocks checkout until exactly one billing row is verified (found %i)', async (count) => {
     adminRows.override = () => Array.from({ length: count }, () => ({ trial_at: now }))
     for (const ctx of [null, { customerId: 'cus_1' }]) {
-      await expect(isOrgRequiringCardForTrial(cardTrialContext(), ctx, 'org-1')).rejects.toMatchObject({
+      await expect(isOrgRequiringCardForTrial(cardTrialContext(), ctx, ORG_ID)).rejects.toMatchObject({
         status: 503, cause: { error: 'trial_eligibility_unavailable' },
       })
     }
@@ -1615,10 +1736,10 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
   it('reads the current organization relationship after pending customer provisioning', async () => {
     adminRows.override = (sql, params) => {
       expect(sql).toContain('JOIN public.stripe_info s ON s.customer_id = o.customer_id')
-      expect(params).toEqual(['org-1', null])
+      expect(params).toEqual([null, ORG_ID])
       return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
     }
-    await expect(isOrgRequiringCardForTrial(cardTrialContext(), null, 'org-1')).resolves.toBe(true)
+    await expect(isOrgRequiringCardForTrial(cardTrialContext(), null, ORG_ID)).resolves.toBe(true)
   })
 
   it.each(['ee', 'us'] as const)('quotes a legacy attached card on %s without promoting it', async (billingAccount) => {
@@ -1650,7 +1771,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     expect(stripe.prices.retrieve).toHaveBeenNthCalledWith(1, billingAccount === 'us' ? planRow.price_m_id_us : planRow.price_m_id, expect.anything())
     expect(stripe.customers.update).not.toHaveBeenCalled()
     const option = options[0]!
-    await expect(startTrialWithCard(c, ctx, 'org-1', {}, option.productId, 'month', option)).resolves.toMatchObject({ plan: { scheduled: true } })
+    await expect(startTrialWithCard(c, ctx, ORG_ID, {}, option.productId, 'month', option)).resolves.toMatchObject({ plan: { scheduled: true } })
     expect(stripe.customers.update).toHaveBeenCalledWith('cus_1', { invoice_settings: { default_payment_method: 'pm_legacy' } }, expect.anything())
   })
 
@@ -1673,7 +1794,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       : [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
     await expect(getTrialPriceTier(c, ctx)).resolves.toBe('p100')
     const product = billingAccount === 'us' ? planRow.stripe_id_us : planRow.stripe_id
-    await expect(startTrialWithCard(c, ctx, 'org-1', {}, product, 'month', { currency: 'inr', amount: 1000 })).rejects.toThrow('latest price')
+    await expect(startTrialWithCard(c, ctx, ORG_ID, {}, product, 'month', { currency: 'inr', amount: 1000 })).rejects.toThrow('latest price')
     expect(stripe.prices.retrieve).toHaveBeenCalledWith(billingAccount === 'us' ? planRow.price_m_id_us : planRow.price_m_id, expect.anything())
     expect(createSchedule).not.toHaveBeenCalled()
   })
@@ -1696,7 +1817,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       queries(sql)
       return []
     }
-    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('Add a card')
+    await expect(startTrialWithCard(cardTrialContext(), ctx, ORG_ID, {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('Add a card')
     expect(createSchedule).not.toHaveBeenCalled()
     expect(stripe.customers.update).not.toHaveBeenCalled()
     expect(queries).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'))
@@ -1720,7 +1841,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('already has a subscription')
+    await expect(startTrialWithCard(cardTrialContext(), ctx, ORG_ID, {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('already has a subscription')
     expect(stripe.checkout.sessions.expire).toHaveBeenCalledExactlyOnceWith('cs_plan', {}, expect.anything())
     expect(createSchedule).not.toHaveBeenCalled()
   })
@@ -1729,7 +1850,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     const { stripe, createSchedule } = cardTrialStripe('month')
     const writes = vi.fn()
     adminRows.override = (sql) => {
-      if (sql === 'SELECT 1' && createSchedule.mock.calls.length)
+      if (sql.startsWith('SELECT 1') && createSchedule.mock.calls.length)
         throw new Error('billing lock lost')
       if (sql.includes('FROM public.plans'))
         return [{ row: planRow }]
@@ -1742,7 +1863,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('billing lock lost')
+    await expect(startTrialWithCard(cardTrialContext(), ctx, ORG_ID, {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('billing lock lost')
     expect(createSchedule).toHaveBeenCalledOnce()
     expect(writes).not.toHaveBeenCalled()
   })
@@ -1765,7 +1886,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    const activate = () => startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })
+    const activate = () => startTrialWithCard(cardTrialContext(), ctx, ORG_ID, {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })
     await expect(activate()).rejects.toThrow('stripe error')
     await expect(activate()).rejects.toThrow('still being verified')
     expect(createSchedule).toHaveBeenCalledOnce()
@@ -1778,7 +1899,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     adminRows.transactions.length = 0
     let persistedTrialEnd: unknown
     adminRows.override = (text, params) => {
-      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+      if (text.includes('FROM public.plans'))
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
@@ -1788,14 +1909,14 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       }
       if (text.includes('UPDATE public.stripe_info')) {
         expect(attemptId).toEqual(expect.any(String))
-        expect(params?.[7]).toBe(attemptId)
+        expect(params?.[2]).toBe(attemptId)
         expect(createSchedule.mock.calls[0][0].metadata.trial_activation_id).toBe(attemptId)
         expect(createSchedule.mock.calls[0][0].phases[0].metadata.trial_activation_id).toBe(attemptId)
-        persistedTrialEnd = params?.[2]
+        persistedTrialEnd = params?.[4]
         expect(text).toContain('INSERT INTO public.trial_activation_receipts')
         expect(text).toContain('UPDATE public.trial_schedule_recovery')
-        expect(JSON.parse(String(params?.[6]))).toMatchObject({
-          orgId: 'org-1',
+        expect(JSON.parse(String(params?.[8]))).toMatchObject({
+          orgId: ORG_ID,
           scheduleId: 'sub_sched_card_trial',
           summary: { startsAt: persistedTrialEnd, planName: 'Maker', interval: 'year' },
         })
@@ -1804,8 +1925,8 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    const result = await startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'year', { currency: 'usd', amount: 39600 })
-    const activationTx = adminRows.transactions.find(queries => queries.some(sql => sql.includes('WITH activated AS')))
+    const result = await startTrialWithCard(reqCtx, billingCtx, ORG_ID, {}, 'prod_maker', 'year', { currency: 'usd', amount: 39600 })
+    const activationTx = adminRows.transactions.find(queries => queries.some(sql => sql.includes('activated AS')))
     expect(activationTx?.slice(0, 2)).toEqual(['trial_plan:cus_1', 'billing-profile:ee:cus_1'])
     expect(activationTx?.some(sql => sql.includes('INSERT INTO public.trial_schedule_recovery'))).toBe(false)
     expect(persistedTrialEnd).toBe(result.trialEndsAt)
@@ -1847,7 +1968,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
         return [{ customer_id: 'cus_1' }]
       return []
     }
-    const activate = (amount: number) => startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker_us', 'month', { amount, currency: 'eur' })
+    const activate = (amount: number) => startTrialWithCard(cardTrialContext(), ctx, ORG_ID, {}, 'prod_maker_us', 'month', { amount, currency: 'eur' })
     await expect(activate(2500)).rejects.toMatchObject({ status: 400 })
     expect(createSchedule).not.toHaveBeenCalled()
     await expect(activate(3500)).resolves.toMatchObject({ plan: { amount: 3500, currency: 'eur' } })
@@ -1861,15 +1982,15 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     const oldCreated = '2026-01-01T00:00:00.000Z'
     const fifteenDayTrial = '2026-01-16T00:00:00.000Z'
     adminRows.override = (text: string) => {
-      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+      if (text.includes('FROM public.plans'))
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: oldCreated, trial_at: fifteenDayTrial, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
       return []
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    await expect(isOrgRequiringCardForTrial(reqCtx, billingCtx, 'org-1')).resolves.toBe(false)
-    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
+    await expect(isOrgRequiringCardForTrial(reqCtx, billingCtx, ORG_ID)).resolves.toBe(false)
+    await expect(startTrialWithCard(reqCtx, billingCtx, ORG_ID, {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
     expect(createSchedule).not.toHaveBeenCalled()
   })
 
@@ -1877,7 +1998,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     const { stripe, createSchedule, cancelSchedule } = cardTrialStripe('month')
     const writes: string[] = []
     adminRows.override = (text) => {
-      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+      if (text.includes('FROM public.plans'))
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
@@ -1892,7 +2013,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const ctx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    await expect(startTrialWithCard(cardTrialContext(), ctx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('lost COMMIT acknowledgement')
+    await expect(startTrialWithCard(cardTrialContext(), ctx, ORG_ID, {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toThrow('lost COMMIT acknowledgement')
     expect(writes).toEqual(['recovery', 'activation'])
     expect(createSchedule).toHaveBeenCalledOnce()
     expect(cancelSchedule).not.toHaveBeenCalled()
@@ -1902,7 +2023,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
     const reqCtx = cardTrialContext()
     const { stripe, cancelSchedule } = cardTrialStripe('month')
     adminRows.override = (text: string) => {
-      if (text.includes('WITH q AS') && text.includes('FROM public.plans'))
+      if (text.includes('FROM public.plans'))
         return [{ row: planRow }]
       if (text.includes('SELECT o.created_at, s.trial_at'))
         return [{ created_at: now, trial_at: now, paid_at: null, canceled_at: null, subscription_id: null, status: null }]
@@ -1913,7 +2034,7 @@ describe('startTrialWithCard (card-required 14-day trial)', () => {
       return []
     }
     const billingCtx = { customerId: 'cus_1', billingAccount: 'ee' as const, publishableKey: 'pk_test_1', stripe }
-    await expect(startTrialWithCard(reqCtx, billingCtx, 'org-1', {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
+    await expect(startTrialWithCard(reqCtx, billingCtx, ORG_ID, {}, 'prod_maker', 'month', { currency: 'usd', amount: 3900 })).rejects.toMatchObject({ status: 400 })
     expect(cancelSchedule).toHaveBeenCalledWith('sub_sched_card_trial', {}, expect.anything())
   })
 })

@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
   apikeyHasOrgRightWithPolicy: vi.fn(),
   createSignedImageUrl: vi.fn(),
-  queryJson: vi.fn(),
+  query: vi.fn(),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
@@ -17,8 +18,8 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({}),
-  queryJson: (_client: unknown, text: string, values: unknown[]) => mocks.queryJson(text, values),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) =>
+    run(mockPgClient((text, values) => mocks.query(text, values))),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({
@@ -57,7 +58,7 @@ function createContext() {
 }
 
 function mockOrgSelect(data: unknown) {
-  mocks.queryJson.mockResolvedValue([data])
+  mocks.query.mockResolvedValue({ rows: [data] })
 }
 
 describe('organization get security fields', () => {
@@ -78,12 +79,12 @@ describe('organization get security fields', () => {
     expect(body.max_apikey_expiration_days).toBe(90)
     expect(body.enforce_hashed_api_keys).toBe(false)
     expect(body.password_policy_config).toEqual(orgRow.password_policy_config)
-    expect(mocks.queryJson).toHaveBeenCalledWith('SELECT * FROM public.orgs WHERE id = $1', [orgRow.id])
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringMatching(/SELECT \*\s+FROM public\.orgs\s+WHERE id = \$1/), [orgRow.id])
     expect(mocks.apikeyHasOrgRightWithPolicy).toHaveBeenCalledWith(expect.anything(), { key: 'test-key' }, orgRow.id, { kind: 'apikey', apikey: 'test-key' })
   })
 
   it('reports an org hidden by RLS as not found', async () => {
-    mocks.queryJson.mockResolvedValue([])
+    mocks.query.mockResolvedValue({ rows: [] })
     await expect(get(createContext(), { orgId: orgRow.id }, { key: 'test-key' } as any)).rejects.toMatchObject({ status: 400 })
   })
 

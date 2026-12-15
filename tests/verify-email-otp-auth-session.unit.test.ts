@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   getClaimsFromJWT: vi.fn(),
@@ -32,7 +33,7 @@ describe('verifyEmailOtpAuthSession', () => {
     mocks.query.mockReset()
     mocks.withRlsContext.mockReset()
     mocks.getClaimsFromJWT.mockResolvedValue(OTP_CLAIMS)
-    mocks.withRlsContext.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mocks.query }))
+    mocks.withRlsContext.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mocks.query)))
   })
 
   it('checks the OTP access token with verify_email_otp_auth', async () => {
@@ -47,7 +48,7 @@ describe('verifyEmailOtpAuthSession', () => {
     expect(mocks.getClaimsFromJWT).toHaveBeenCalledWith(context, 'Bearer otp-access-token')
     // Runs as the OTP session itself, so auth.jwt() exposes that token's amr claims.
     expect(mocks.withRlsContext).toHaveBeenCalledWith(context, { kind: 'jwt', userId: 'user-123', claims: OTP_CLAIMS }, expect.any(Function))
-    expect(mocks.query).toHaveBeenCalledWith('SELECT public.verify_email_otp_auth() AS verified')
+    expect(mocks.query).toHaveBeenCalledWith('SELECT public.verify_email_otp_auth() AS verified', [])
   })
 
   it('rejects sessions without OTP authentication evidence', async () => {

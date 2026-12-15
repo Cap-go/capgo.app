@@ -9,7 +9,7 @@ import { createIfNotExistStoreInfo, DOWNLOAD_PROGRESS_SAMPLE_RATE, isIntermediat
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
 import { simpleError200 } from './hono.ts'
-import { cloudlog } from './logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { isStaleSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 import { logSkippedSupabaseWrite, shouldSkipSupabaseStatsFallback } from './supabase_write_guard.ts'
@@ -207,27 +207,37 @@ export function createStatsLogsExternal(c: Context, app_id: string, device_id: s
   return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, finalMetadata)))
 }
 
-export async function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
-  let forceUnsampled = false
-  if (isDroppedStatsLogAction(action, app_id, device_id, versionName, metadata?.attempt_id)) {
-    if (!(await isAppLogDebugDevice(c, app_id, device_id)))
-      return
-    forceUnsampled = true
-  }
-  const lowerDeviceId = device_id
-  const finalVersionName = versionName && versionName !== '' ? versionName : 'unknown'
-  const finalMetadata = normalizeStatsMetadata(metadata)
-  if (c.env?.APP_LOG) {
-    const logDimensions = forceUnsampled ? { ...dimensions, force_unsampled: true } : dimensions
-    return trackLogsCF(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata, logDimensions)
+export function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
+  const run = async () => {
+    try {
+      let forceUnsampled = false
+      if (isDroppedStatsLogAction(action, app_id, device_id, versionName, metadata?.attempt_id)) {
+        if (!(await isAppLogDebugDevice(c, app_id, device_id)))
+          return
+        forceUnsampled = true
+      }
+      const lowerDeviceId = device_id
+      const finalVersionName = versionName && versionName !== '' ? versionName : 'unknown'
+      const finalMetadata = normalizeStatsMetadata(metadata)
+      if (c.env?.APP_LOG) {
+        const logDimensions = forceUnsampled ? { ...dimensions, force_unsampled: true } : dimensions
+        await trackLogsCF(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata, logDimensions)
+        return
+      }
+
+      if (!canUseSupabaseFallback(c)) {
+        logSkippedSupabaseWrite(c, 'trackLogsSB')
+        return
+      }
+
+      await supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata)
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get?.('requestId'), message: 'createStatsLogs failed', app_id, action, error: serializeError(error) })
+    }
   }
 
-  if (!canUseSupabaseFallback(c)) {
-    logSkippedSupabaseWrite(c, 'trackLogsSB')
-    return
-  }
-
-  return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata)))
+  return backgroundTask(c, run())
 }
 
 export function createStatsDevices(c: Context, device: DeviceWithoutCreatedAt, collection: DeviceDataCollection = DEFAULT_DEVICE_DATA_COLLECTION) {

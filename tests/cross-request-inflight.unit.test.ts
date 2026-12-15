@@ -1,4 +1,6 @@
+import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 import { invalidIpInfo as pluginInvalidIpInfo } from '../supabase/functions/_backend/plugin_runtime/utils/invalids_ip.ts'
 import { setReplicationLagHeader as pluginSetReplicationLagHeader } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { invalidIpInfo } from '../supabase/functions/_backend/utils/invalids_ip.ts'
@@ -78,8 +80,10 @@ describe('cross-request in-flight dedup', () => {
     const source = `replica-inflight-${crypto.randomUUID()}`
     const pendingQueries: Array<() => void> = []
     const pool = {
-      query: vi.fn(() => new Promise((resolve) => {
-        pendingQueries.push(() => resolve({ rows: [{ upstream_lag_seconds: '1', primary_commit_lag_seconds: null }] }))
+      [DRIZZLE_CONNECTION_SYMBOL]: true,
+      isPooled: false,
+      query: vi.fn((_text: string, _values?: readonly unknown[], options?: PgQueryOptions) => new Promise((resolve) => {
+        pendingQueries.push(() => resolve(encodeMockQueryResult({ rows: [{ upstream_lag_seconds: 1, primary_commit_lag_seconds: null }] }, options)))
       })),
     }
 

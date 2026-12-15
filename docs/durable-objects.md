@@ -47,6 +47,7 @@ you have to assume that some handler leaves one behind.
 | `ConsoleEvents`                             | api (`cloudflare_workers/api/console_events.ts`)             | one per org                                  | Hibernatable WebSockets. The alarm only exists while sockets do, and every socket expires after 5 minutes |
 | `UploadHandler` / `AttachmentUploadHandler` | files (`supabase/functions/_backend/files/uploadHandler.ts`) | one per upload                               | One cleanup alarm per upload (1 day), which does not re-arm                                               |
 | `GoTrue`                                    | gotrue (`cloudflare_workers/gotrue/index.ts`)                | exactly one (`gotrue`)                       | Kept warm on purpose (`sleepAfter = '24h'`). It is a single container, not a fan-out                      |
+| `PluginStateRegion`                         | plugin (`cloudflare_workers/plugin/plugin_state_region_do.ts`) | 16 shards per non-EU regional prod plugin worker (`me`, `hk`, `jp`, `as`, `na`, `af`, `oc`, `sa`) plus `preprod`, `alpha`, and `local` (`ps-region:<region>:<0..15>`); omitted on `prod_eu` (deploys via Workers Versions next to WEUR R2/KV) and `selfhost` | Pure synchronous SQLite + bounded in-memory LRU (256 entries / 8 MiB), 24h entry TTL, bounded indexed maintenance (up to 64 expired/excess rows pruned per write, max 4096 rows per shard), single-pointer-verified reads before KV, and `app_id`-scoped invalidation via `/plugin_state/prewarm` and `/plugin_state/region_sync`. Zero timers, alarms, sockets, `waitUntil`, or Hyperdrive clients |
 
 The queue DOs are the dangerous ones, because the number of objects grows with
 traffic. Busy queues (`on_channel_update`, `webhook_dispatcher`) see around 1,000
@@ -206,3 +207,10 @@ pgmq queues have no other consumer than the Queue DOs: the per-queue switch
   Rolling the worker back without step 1 stops every queue: the previous claim
   SQL reads the dropped table and every claim fails. Then follow up in the repo
   with a revert plus a forward migration that recreates the table.
+
+- **`PluginStateRegion` regional cache:** set worker secret
+  `PLUGIN_STATE_REGION_DO_ENABLED=off` (separate from the
+  `PLUGIN_STATE_REGION_DO` DO binding name to avoid Cloudflare Workers
+  binding-name collisions; local/test environments also honor
+  `PLUGIN_STATE_REGION_DO=off`). Reads fail open directly to R2/KV and
+  background DO sync stops without a deploy.

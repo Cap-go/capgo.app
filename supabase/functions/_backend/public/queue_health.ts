@@ -2,6 +2,7 @@ import { honoFactory, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
 import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access.ts'
+import { checkPgmqTablesExist, listEnabledQueueCronTasks, listPgmqQueues } from './queries.generated.ts'
 
 type QueueStatus = 'ok' | 'ko'
 type SqlCountValue = string | number | null
@@ -293,37 +294,14 @@ function defaultThresholds(): QueueHealthThresholds {
 }
 
 async function listQueues(client: Awaited<ReturnType<typeof getPgClient>>): Promise<string[]> {
-  const { rows } = await client.query<{ queue_name: string }>(
-    'SELECT queue_name FROM pgmq.list_queues() ORDER BY queue_name',
-  )
+  const rows = await listPgmqQueues.run(client, {})
   return rows
     .map(row => row.queue_name)
     .filter((name): name is string => typeof name === 'string' && isSafeQueueName(name))
 }
 
 async function loadQueueIntervals(client: Awaited<ReturnType<typeof getPgClient>>): Promise<Map<string, number>> {
-  const { rows } = await client.query<{
-    task_type: string
-    target: unknown
-    second_interval: number | null
-    minute_interval: number | null
-    hour_interval: number | null
-    run_at_hour: number | null
-    run_on_dow: number | null
-    run_on_day: number | null
-  }>(`
-    SELECT task_type::text AS task_type,
-           target,
-           second_interval,
-           minute_interval,
-           hour_interval,
-           run_at_hour,
-           run_on_dow,
-           run_on_day
-    FROM public.cron_tasks
-    WHERE enabled = true
-      AND task_type IN ('function_queue', 'queue')
-  `)
+  const rows = await listEnabledQueueCronTasks.run(client, {})
 
   return buildQueueIntervalMap(rows)
 }
@@ -339,20 +317,13 @@ export async function fetchQueueMetrics(
 
   const neverReadStaleSeconds = resolveNeverReadStaleSeconds(expectedIntervalSeconds, thresholds)
 
-  const { rows: existenceRows } = await client.query<{
-    queue_table_exists: boolean
-    archive_table_exists: boolean
-  }>(
-    `
-    SELECT
-      to_regclass($1) IS NOT NULL AS queue_table_exists,
-      to_regclass($2) IS NOT NULL AS archive_table_exists
-    `,
-    [`pgmq.q_${queueName}`, `pgmq.a_${queueName}`],
-  )
+  const existence = await checkPgmqTablesExist.run(client, {
+    queueTable: `pgmq.q_${queueName}`,
+    archiveTable: `pgmq.a_${queueName}`,
+  })
 
-  const queueExists = Boolean(existenceRows[0]?.queue_table_exists)
-  const archiveExists = Boolean(existenceRows[0]?.archive_table_exists)
+  const queueExists = Boolean(existence.queue_table_exists)
+  const archiveExists = Boolean(existence.archive_table_exists)
 
   let queue_count = 0
   let never_read_count = 0

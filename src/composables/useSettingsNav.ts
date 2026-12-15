@@ -6,13 +6,26 @@ import { useRoute, useRouter } from 'vue-router'
 import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { accountTabs } from '~/constants/accountTabs'
 import { organizationTabs as baseOrgTabs } from '~/constants/organizationTabs'
+import IconBuilding from '~/icons/building.svg?component'
 import IconBilling from '~/icons/receipt.svg?component'
+import IconUserCircle from '~/icons/user-circle.svg?component'
 import { stripeEnabled } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { useOrganizationStore } from '~/stores/organization'
 import { useSettingsPermissionsStore } from '~/stores/settingsPermissions'
 import { findActiveTabKey } from '~/utils/organizationTabs'
 import { groupTabsBySection } from '~/utils/sectionSubNav'
+
+type SettingsScopeId = 'organization' | 'account'
+
+interface SettingsScopeSection {
+  id: SettingsScopeId
+  label: string
+  key: string
+  icon: Tab['icon']
+  groups: SectionSubNavGroup[]
+  switchTestId?: string
+}
 
 const RESTRICTED_PURCHASE_KEYS = new Set([
   '/billing',
@@ -127,6 +140,42 @@ export function useSettingsNav() {
     return groups
   })
 
+  const activeSettingsScope = computed<SettingsScopeId | null>(() => {
+    if (isOrganizationSettings.value)
+      return 'organization'
+    if (isAccountSettings.value)
+      return 'account'
+    return null
+  })
+
+  const settingsScopes = computed<SettingsScopeSection[]>(() => {
+    const scopes: SettingsScopeSection[] = []
+
+    if (canShowOrgSettingsNav.value) {
+      const orgGroups = groupTabsBySection(organizationTabs.value, { fallbackGroupId: 'organization', fallbackLabel: 'organization' })
+        .map(group => group.id === 'organization' ? { ...group, label: undefined } : group)
+      scopes.push({
+        id: 'organization',
+        label: 'organization',
+        key: '/settings/organization',
+        icon: IconBuilding,
+        switchTestId: isAccountSettings.value ? 'settings-switch-section' : undefined,
+        groups: orgGroups,
+      })
+    }
+
+    scopes.push({
+      id: 'account',
+      label: 'account',
+      key: '/settings/account',
+      icon: IconUserCircle,
+      switchTestId: isOrganizationSettings.value && canShowOrgSettingsNav.value ? 'settings-switch-section' : undefined,
+      groups: [{ id: 'account', items: accountTabs }],
+    })
+
+    return scopes
+  })
+
   const allVisibleSettingsTabs = computed(() => settingsGroups.value.flatMap(group => group.items))
 
   const activeSettingsKey = computed(() => {
@@ -197,6 +246,8 @@ export function useSettingsNav() {
     isInSettings,
     canShowOrgSettingsNav,
     settingsGroups,
+    activeSettingsScope,
+    settingsScopes,
     allVisibleSettingsTabs,
     activeSettingsKey,
     nativeScopeTabs,

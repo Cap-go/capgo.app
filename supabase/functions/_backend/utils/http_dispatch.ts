@@ -1,3 +1,5 @@
+import { claimHttpDispatchOutbox } from './queries.generated.ts'
+
 // Wakeups the database writes to public.http_dispatch_outbox (see
 // 20261027220420_durable_object_http_dispatch). The QueueDispatcher claims them:
 // pgmq queue wakeups run on their Queue Durable Object, the rest are HTTP calls.
@@ -27,15 +29,7 @@ export const HTTP_DISPATCH_MAX_CALLS_PER_ROW = 10
 
 // A top-level DELETE is never served from the Hyperdrive query cache, and
 // SKIP LOCKED lets an overlapping claim take the remaining rows.
-export const HTTP_DISPATCH_CLAIM_SQL = `
-DELETE FROM public.http_dispatch_outbox AS o
-WHERE o.id IN (
-  SELECT id FROM public.http_dispatch_outbox
-  ORDER BY id
-  LIMIT $1
-  FOR UPDATE SKIP LOCKED
-)
-RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls`
+export const HTTP_DISPATCH_CLAIM_SQL = claimHttpDispatchOutbox.sql
 
 /**
  * Identical wakeups add nothing over one: keep one row per request with the

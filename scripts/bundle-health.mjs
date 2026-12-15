@@ -20,7 +20,7 @@ import { config } from 'dotenv'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { writeFileSync } from 'fs'
-import pg from 'pg'
+import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { S3Client } from '@bradenmacdonald/s3-lite-client'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
-import pg from 'pg'
+import * as pg from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { getAuthHeaders, getSupabaseClient, ORG_ID } from '../../tests/test-utils.ts'
 
 // Runs the real Hono handler, JWT middleware and Postgres/RLS paths locally.

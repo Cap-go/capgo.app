@@ -4,7 +4,7 @@ import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { sendNotifOrg } from '../utils/notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import {
   deliverWebhook,
@@ -209,7 +209,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       // Send failure notification via Bento (webhook already fetched above)
       if (webhook) {
         const pgClient = await getPgClient(c, true)
-        const drizzleClient = getDrizzleClient(pgClient)
+        const pgDb = getPgExecutor(pgClient)
         try {
           await backgroundTask(c, sendNotifOrg(
             c,
@@ -227,7 +227,7 @@ app.post('/', middlewareAPISecret, async (c) => {
             `webhook_failure_${webhook.id}_${getWebhookPayloadEventId(deliveryData.payload)}`,
             '0 0 * * *', // Rate limit to once per day per webhook+event
             webhook.orgs.management_email,
-            drizzleClient,
+            pgDb,
           ))
 
           cloudlog({

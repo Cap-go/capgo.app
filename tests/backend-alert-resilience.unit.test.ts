@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { X_UPLOAD_HANDLER_RETRYABLE } from '../supabase/functions/_backend/files/util.ts'
 import { existInEnv, getEnv } from '../supabase/functions/_backend/utils/utils.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function createTestContext() {
   return {
@@ -476,9 +477,7 @@ describe('backend alert resilience helpers', () => {
       return {
         ...actual,
         closeClient: () => undefined,
-        getPgClient: async () => ({
-          query: async () => ({ rows: [] }),
-        }),
+        getPgClient: async () => mockPgClient(async () => ({ rows: [] })),
       }
     })
 

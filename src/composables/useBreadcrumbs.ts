@@ -285,7 +285,7 @@ export function useBreadcrumbs() {
               icon: item.icon,
               badge: item.badge ? t(item.badge) : undefined,
               active: item.key === settingsNav.activeSettingsKey.value,
-              groupLabel: scopeGroups.length > 1 && itemIndex === 0 && group.label ? formatLabel(t(group.label)) : undefined,
+              groupLabel: scopeGroups.length > 1 && itemIndex === 0 && group.label && group.id !== 'organization' ? formatLabel(t(group.label)) : undefined,
               dividerBefore: groupIndex > 0 && itemIndex === 0,
               onSelect: () => {
                 settingsNav.handleSettingsSelect(item.key)

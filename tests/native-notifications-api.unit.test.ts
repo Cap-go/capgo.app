@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   decryptProviderSecretWithSecretKey,
 } from '../supabase/functions/_backend/utils/nativeNotifications.ts'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const textEncoder = new TextEncoder()
 
@@ -20,13 +21,13 @@ const {
   checkPermissionMock,
   closeClientMock,
   executeMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
 } = vi.hoisted(() => ({
   checkPermissionMock: vi.fn(),
   closeClientMock: vi.fn(),
   executeMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
 }))
 
@@ -49,7 +50,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   return {
     ...actual,
     closeClient: closeClientMock,
-    getDrizzleClient: getDrizzleClientMock,
+    getPgExecutor: getPgExecutorMock,
     getPgClient: getPgClientMock,
   }
 })
@@ -91,9 +92,9 @@ describe('native notifications API', () => {
     vi.resetModules()
     checkPermissionMock.mockResolvedValue(true)
     closeClientMock.mockResolvedValue(undefined)
-    getPgClientMock.mockReturnValue({ id: 'pg-client' })
+    getPgClientMock.mockReturnValue(mockPgClient(executeMock))
     executeMock.mockReset()
-    getDrizzleClientMock.mockReturnValue({ execute: executeMock })
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(executeMock))
   })
 
   afterEach(() => {

@@ -6,10 +6,11 @@
  *
  *   bun scripts/bench_manifest_version_pk.ts
  */
+import { runSqlScript } from './run-sql-script.ts'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { buildManifestSizeLookupQuery } from '../supabase/functions/_backend/utils/manifest_size.ts'
 
 const DATABASE_URL = 'postgres://postgres:postgres@127.0.0.1:55433/manifest_size_bench'
@@ -85,7 +86,7 @@ async function main() {
   await client.query('DROP SCHEMA IF EXISTS pk_bench CASCADE')
   await client.query('CREATE SCHEMA pk_bench')
   await client.query('SET search_path = pk_bench, public')
-  await client.query(`
+  await runSqlScript(client, `
     CREATE TABLE pk_bench.app_versions (
       id bigint PRIMARY KEY,
       app_id text NOT NULL,
@@ -116,7 +117,7 @@ async function main() {
     SELECT 1, 'hash-' || f, f
     FROM generate_series(1, $1::int) AS f
   `, [FILES])
-  await client.query(`
+  await runSqlScript(client, `
     CREATE INDEX idx_manifest_app_version_id_file_hash
       ON pk_bench.manifest (app_version_id, file_hash) INCLUDE (file_size);
     ANALYZE pk_bench.manifest;

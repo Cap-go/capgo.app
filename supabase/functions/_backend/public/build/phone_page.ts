@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { downloadImage } from '../../utils/image_storage.ts'
 import { assertAllowedImagePath, getStorageAllowedOrigins, isSupabaseStorageImageUrl, normalizeImagePath } from '../../utils/storage.ts'
+import { getAppIconForPhonePage } from '../queries.generated.ts'
 import { withAdminPg } from './credentials.ts'
 
 /**
@@ -175,12 +176,9 @@ export async function servePhoneAppIcon(
   if (!expectedOwnerOrg)
     return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
 
-  let row: { icon_url: string | null, owner_org: string } | undefined
+  let row: { icon_url: string | null, owner_org: string } | null
   try {
-    row = await withAdminPg(c, async pg => (await pg.query<{ icon_url: string | null, owner_org: string }>(
-      'SELECT icon_url, owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )).rows[0])
+    row = await withAdminPg(c, pg => getAppIconForPhonePage.run(pg, { appId }))
   }
   catch {
     return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })

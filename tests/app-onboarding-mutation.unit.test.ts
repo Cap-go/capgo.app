@@ -1,32 +1,35 @@
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { markAppOnboardingLoginFromTracking } from '../supabase/functions/_backend/utils/app_onboarding_login.ts'
 import { persistAuthorizedOnboardingMutation, persistLockedAuthorizedOnboardingMutation } from '../supabase/functions/_backend/utils/appOnboardingMutation.ts'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   permission: vi.fn(),
   execute: vi.fn(),
   transaction: vi.fn(),
   getPool: vi.fn(),
-  getDrizzle: vi.fn(),
+  getPgSession: vi.fn(),
   close: vi.fn(),
   track: vi.fn(),
   log: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.getPool, getDrizzleClient: mocks.getDrizzle, closeClient: mocks.close }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: (error: unknown) => error }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
 
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const SECOND_ORG_ID = '00000000-0000-4000-8000-000000000002'
+const OTHER_ORG_ID = '00000000-0000-4000-8000-000000000003'
 const appId = 'com.test.mutation'
 const auth = { userId: 'fixture-user', authType: 'apikey', apikey: { key: 'fixture-key' }, jwt: null } as AuthInfo
 const context = (identity = auth) => ({ get: (key: string) => key === 'auth' ? identity : key === 'capgkey' ? 'fallback-key' : undefined }) as Context<MiddlewareKeyVariables>
-const tx = { execute: mocks.execute }
+const tx = mockPgClient((sql, params) => mocks.execute(sql, params))
 const pool = {}
-const dialect = new PgDialect()
+
 const overrides = { 'ota.login_cli_mcp': { permission: 'app.read' as const, authType: 'apikey' as const } }
 const buildPatch = () => ({ steps: { add_channel: { status: 'done' as const } } })
 let rows: Array<{ app_id: string, owner_org: string, onboarding: any }>
@@ -35,20 +38,27 @@ let order: string[]
 
 beforeEach(() => {
   vi.resetAllMocks()
-  rows = [{ app_id: appId, owner_org: 'fixture-org', onboarding: { setup: { todo_list_version: 3, source: 'manual', steps: {} } } }]
+  rows = [{ app_id: appId, owner_org: ORG_ID, onboarding: { setup: { todo_list_version: 3, source: 'manual', steps: {} } } }]
   statements = []
   order = []
   mocks.getPool.mockReturnValue(pool)
-  mocks.getDrizzle.mockReturnValue({ transaction: mocks.transaction, execute: mocks.execute })
+  mocks.getPgSession.mockReturnValue({
+    ...mockPgExecutor((sql, params) => mocks.execute(sql, params)),
+    transaction: mocks.transaction,
+  })
   mocks.transaction.mockImplementation(async (callback: (client: unknown) => Promise<unknown>) => {
     order.push('begin')
     const result = await callback(tx)
     order.push('commit')
     return result
   })
-  mocks.execute.mockImplementation(async (statement) => {
-    const query = dialect.sqlToQuery(statement)
+  mocks.execute.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    const query = { sql, params: [...params] }
     statements.push(query)
+    if (query.sql.includes('lock_rbac_orgs'))
+      return { rows: [{ lock_rbac_orgs: '' }] }
+    if (query.sql.includes('try_complete_pending_onboarding_if_setup_done'))
+      return { rows: [{ try_complete_pending_onboarding_if_setup_done: false }] }
     if (query.sql.includes('FOR UPDATE'))
       order.push('lock')
     if (query.sql.includes('UPDATE public.apps')) {
@@ -85,12 +95,12 @@ describe('authorized onboarding mutation', () => {
     const result = await persistAuthorizedOnboardingMutation(context(), appId, { requestedSteps: ['ota.add_channel', 'builder.some_step'], buildPatch: build, afterPersist })
     expect(build).toHaveBeenCalledOnce()
     expect(afterPersist).toHaveBeenCalledOnce()
-    expect(result).toMatchObject({ appId, orgId: 'fixture-org', historyChanges: [{ stepId: 'add_channel', status: 'done', historyLength: 1, historyFull: false }] })
+    expect(result).toMatchObject({ appId, orgId: ORG_ID, historyChanges: [{ stepId: 'add_channel', status: 'done', historyLength: 1, historyFull: false }] })
     const setup = result!.onboarding.setup as any
     expect(setup.updated_at).toBe(setup.steps.add_channel.at)
     expect(result!.historyChanges[0].at).toBe(setup.updated_at)
     expect(mocks.permission.mock.calls.map(call => call[1])).toEqual(permission === 'app.update_settings' ? ['app.update_settings'] : ['app.update_settings', 'org.create_app'])
-    expect(mocks.permission.mock.calls.at(-1)?.[2]).toEqual(permission === 'org.create_app' ? { orgId: 'fixture-org' } : { appId })
+    expect(mocks.permission.mock.calls.at(-1)?.[2]).toEqual(permission === 'org.create_app' ? { orgId: ORG_ID } : { appId })
     expect(mocks.close).toHaveBeenCalledExactlyOnceWith(expect.anything(), pool)
   })
 
@@ -122,7 +132,7 @@ describe('authorized onboarding mutation', () => {
     const client = {} as Parameters<typeof persistAuthorizedOnboardingMutation>[3]
     await persistAuthorizedOnboardingMutation(context(), appId, { requestedSteps: ['ota.add_channel'], buildPatch }, client)
     expect(mocks.getPool).not.toHaveBeenCalled()
-    expect(mocks.getDrizzle).toHaveBeenCalledWith(client, { logger: false })
+    expect(mocks.getPgSession).toHaveBeenCalledWith(client, { logger: false })
     expect(mocks.close).not.toHaveBeenCalled()
     expect(statements.some(query => query.sql.includes('try_complete'))).toBe(false)
   })
@@ -131,7 +141,7 @@ describe('authorized onboarding mutation', () => {
     order.push('lock')
     await persistLockedAuthorizedOnboardingMutation(context(), tx as any, appId, rows[0], { requestedSteps: ['ota.add_channel'], buildPatch })
     expect(mocks.getPool).not.toHaveBeenCalled()
-    expect(mocks.getDrizzle).not.toHaveBeenCalled()
+    expect(mocks.getPgSession).not.toHaveBeenCalled()
     expect(mocks.transaction).not.toHaveBeenCalled()
     expect(mocks.close).not.toHaveBeenCalled()
     expect(order).toEqual(['lock', 'write'])
@@ -147,7 +157,7 @@ describe('authorized onboarding mutation', () => {
       mocks.permission.mockRejectedValue(error)
     if (failure === 'write') {
       const original = mocks.execute.getMockImplementation()!
-      mocks.execute.mockImplementation(async statement => dialect.sqlToQuery(statement).sql.includes('UPDATE public.apps') ? Promise.reject(error) : original(statement))
+      mocks.execute.mockImplementation(async (sql, params) => sql.includes('UPDATE public.apps') ? Promise.reject(error) : original(sql, params))
     }
     if (failure === 'commit') {
       mocks.transaction.mockImplementation(async (callback) => {
@@ -171,9 +181,9 @@ describe('authorized onboarding mutation', () => {
   it('bounds repeated scope transfers to three rolled-back attempts before returning a conflict', async () => {
     mocks.execute.mockReset()
     for (let attempt = 0; attempt < 3; attempt++) {
-      mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: `org-${attempt}` }] })
-        .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ onboarding: rows[0].onboarding, owner_org: `org-${attempt + 1}` }] })
+      mocks.execute.mockResolvedValueOnce({ rows: [{ owner_org: `00000000-0000-4000-8000-00000000001${attempt}` }] })
+        .mockResolvedValueOnce({ rows: [{ lock_rbac_orgs: '' }] })
+        .mockResolvedValueOnce({ rows: [{ onboarding: rows[0].onboarding, owner_org: `00000000-0000-4000-8000-00000000001${attempt + 1}` }] })
     }
     await expect(persistAuthorizedOnboardingMutation(context(), appId, { requestedSteps: ['ota.add_channel'], buildPatch })).rejects.toMatchObject({ status: 409 })
     expect(mocks.transaction).toHaveBeenCalledTimes(3)
@@ -185,7 +195,7 @@ describe('authorized onboarding mutation', () => {
 
 describe('tracking CLI and MCP onboarding', () => {
   it.each([['user-login', 'User CLI login', 'cli'], ['cli-usage', 'CLI Command Invoked', 'cli'], ['mcp', 'MCP Tool Invoked', 'mcp']])('mutates %s apps in separate transactions and emits after each commit', async (channel, event, source) => {
-    rows.push({ app_id: 'com.test.second', owner_org: 'second-org', onboarding: { setup: { todo_list_version: 4, ota_todo_list_version: '1', steps: { ota: {} } } } })
+    rows.push({ app_id: 'com.test.second', owner_org: SECOND_ORG_ID, onboarding: { setup: { todo_list_version: 4, ota_todo_list_version: '1', steps: { ota: {} } } } })
     mocks.permission.mockImplementation(async (_c, permission) => permission === 'app.read')
     await markAppOnboardingLoginFromTracking(context(), channel, event)
     expect(mocks.transaction).toHaveBeenCalledTimes(2)
@@ -206,7 +216,7 @@ describe('tracking CLI and MCP onboarding', () => {
   })
 
   it('keeps already-emitted history when a later per-app commit fails', async () => {
-    rows.push({ app_id: 'com.test.second', owner_org: 'second-org', onboarding: { setup: { todo_list_version: 3, steps: {} } } })
+    rows.push({ app_id: 'com.test.second', owner_org: SECOND_ORG_ID, onboarding: { setup: { todo_list_version: 3, steps: {} } } })
     mocks.permission.mockImplementation(async (_c, permission) => permission === 'app.read')
     let commits = 0
     mocks.transaction.mockImplementation(async (callback) => {
@@ -230,7 +240,7 @@ describe('tracking CLI and MCP onboarding', () => {
     await markAppOnboardingLoginFromTracking(context({ ...auth, authType: 'jwt' }), 'mcp', 'MCP Tool Invoked')
     expect(mocks.getPool).not.toHaveBeenCalled()
     rows[0].onboarding = { setup: { todo_list_version: 4, builder_todo_list_version: '1', steps: { builder: {} } } }
-    rows.push({ app_id: 'com.test.done', owner_org: 'fixture-org', onboarding: { setup: { todo_list_version: 3, source: 'mcp', steps: { login_cli_mcp: { status: 'done' } } } } })
+    rows.push({ app_id: 'com.test.done', owner_org: ORG_ID, onboarding: { setup: { todo_list_version: 3, source: 'mcp', steps: { login_cli_mcp: { status: 'done' } } } } })
     await markAppOnboardingLoginFromTracking(context(), 'mcp', 'MCP Tool Invoked')
     expect(order).not.toContain('write')
     expect(mocks.track).not.toHaveBeenCalled()
@@ -252,7 +262,7 @@ describe('tracking CLI and MCP onboarding', () => {
 
   it('authorizes each candidate separately and retains legacy v2 tracking', async () => {
     rows[0].onboarding.setup.todo_list_version = 2
-    rows.push({ app_id: 'com.test.denied', owner_org: 'other-org', onboarding: rows[0].onboarding })
+    rows.push({ app_id: 'com.test.denied', owner_org: OTHER_ORG_ID, onboarding: rows[0].onboarding })
     mocks.permission.mockImplementation(async (_c, permission, scope) => permission === 'app.read' && scope.appId === appId)
     await markAppOnboardingLoginFromTracking(context({ ...auth, apikey: { ...auth.apikey!, key: null } }), 'cli-usage', 'CLI Command Invoked')
     expect(statements.filter(query => query.sql.includes('UPDATE public.apps'))).toHaveLength(1)

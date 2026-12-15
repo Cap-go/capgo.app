@@ -10,10 +10,17 @@ import { simpleError } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJson } from '../utils/pg_rls.ts'
 import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
 import { enforcePreviewServingPolicy, withFileServingHeaders } from './file_serving_policy.ts'
 import { applyPreviewXRobotsTag } from './preview-host-headers.ts'
+import {
+  findPreviewManifestEntry,
+  getAppPreviewById,
+  getAppPreviewByIdIlike,
+  getChannelPreviewVersion,
+  getPreviewBundleInfo,
+  getPreviewBundlePayload,
+} from './queries.generated.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
 
 export { PREVIEW_X_ROBOTS_TAG } from './preview-host-headers.ts'
@@ -254,23 +261,22 @@ function parsePreviewSubdomain(hostname: string): ParsedPreviewSubdomain | null 
   return parsed
 }
 
-type AdminRowsFn = <T>(text: string, values: unknown[]) => Promise<T[] | null>
+type AdminQueryFn = <T>(fn: (pg: PgClient) => Promise<T>) => Promise<{ ok: true, value: T } | { ok: false }>
 
 // Preview is public once allow_preview is on, so these lookups run on the connection role.
-// Rows come back as PostgREST JSON (bigint ids as numbers). Errors yield null, like the
-// supabase-js `{ error }` branches they replace.
+// Errors yield { ok: false }, like the supabase-js `{ error }` branches they replace.
 // Lazily opens at most one PG client per preview request and reuses it across sequential
 // lookups until `close()` runs in the caller's `finally` block.
-function createAdminRowsRunner(c: Context) {
+function createAdminQueryRunner(c: Context) {
   let pg: PgClient | null = null
-  const run: AdminRowsFn = async <T>(text: string, values: unknown[]): Promise<T[] | null> => {
+  const run: AdminQueryFn = async <T>(fn: (client: PgClient) => Promise<T>): Promise<{ ok: true, value: T } | { ok: false }> => {
     try {
       pg ??= await getPgClient(c)
-      return await queryJson<T>(pg, text, values)
+      return { ok: true, value: await fn(pg) }
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'preview lookup failed', error })
-      return null
+      return { ok: false }
     }
   }
   const close = async () => {
@@ -283,20 +289,16 @@ function createAdminRowsRunner(c: Context) {
   return { run, close }
 }
 
-/** supabase-js `.single()`: the row only when exactly one matched. */
-function exactlyOne<T>(rows: T[] | null): T | null {
-  return rows?.length === 1 ? rows[0] : null
-}
-
-async function getChannelPreviewVersionId(adminRows: AdminRowsFn, appId: string, channelId: number): Promise<number> {
-  const channel = exactlyOne(await adminRows<{ version: number | null }>('SELECT version FROM public.channels WHERE app_id = $1 AND id = $2', [appId, channelId]))
+async function getChannelPreviewVersionId(runQuery: AdminQueryFn, appId: string, channelId: number): Promise<number> {
+  const lookup = await runQuery(pg => getChannelPreviewVersion.run(pg, { appId, channelId }))
+  const channel = lookup.ok ? lookup.value : null
 
   if (!channel) {
     throw simpleError('channel_not_found', 'Channel not found', { channelId })
   }
 
-  const versionId = channel.version
-  if (!Number.isSafeInteger(versionId) || versionId === null || versionId <= 0) {
+  const versionId = channel.version === null ? null : Number(channel.version)
+  if (versionId === null || !Number.isSafeInteger(versionId) || versionId <= 0) {
     throw simpleError('bundle_not_found', 'Bundle not found', { channelId })
   }
 
@@ -334,7 +336,7 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
     filePath,
   })
 
-  const db = createAdminRowsRunner(c)
+  const db = createAdminQueryRunner(c)
   let bucket: NonNullable<Context<MiddlewareKeyVariables>['env']['ATTACHMENT_BUCKET']>
   let manifestEntry: { file_name: string, s3_path: string }
 
@@ -353,10 +355,10 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
       // Get app settings to check if preview is enabled.
       // Try exact match first (prevents wildcard collisions), then fallback to
       // case-insensitive match for preview URLs that were lowercased.
-      const exactLookup = await db.run<{ app_id: string, allow_preview: boolean | null }>('SELECT app_id, allow_preview FROM public.apps WHERE app_id = $1', [appId])
+      const exactLookup = await db.run(pg => getAppPreviewById.run(pg, { appId }))
 
-      let appData = exactLookup?.[0] ?? null
-      let appError = exactLookup === null
+      let appData = exactLookup.ok ? exactLookup.value : null
+      let appError = !exactLookup.ok
 
       if (!appData && !appError) {
         const escapedAppId = appId
@@ -365,10 +367,10 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
           .replace(/%/g, String.raw`\%`)
           .replace(/_/g, String.raw`\_`)
 
-        const fallbackLookup = await db.run<{ app_id: string, allow_preview: boolean | null }>('SELECT app_id, allow_preview FROM public.apps WHERE app_id ILIKE $1 LIMIT 1', [escapedAppId])
+        const fallbackLookup = await db.run(pg => getAppPreviewByIdIlike.run(pg, { pattern: escapedAppId }))
 
-        appData = fallbackLookup?.[0] ?? null
-        appError = fallbackLookup === null
+        appData = fallbackLookup.ok ? fallbackLookup.value : null
+        appError = !fallbackLookup.ok
       }
 
       if (appError || !appData) {
@@ -399,20 +401,38 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
     let payloadBundle: PreviewDownloadBundle | null = null
 
     if (isPayloadRequest || !bundleInfo) {
-      const columns = isPayloadRequest
-        ? 'id, name, checksum, session_key, manifest_count, r2_path, external_url'
-        : 'id, session_key, manifest_count'
-      const bundle = exactlyOne(await db.run<Pick<PreviewDownloadBundle, 'id' | 'session_key' | 'manifest_count'>>(
-        `SELECT ${columns} FROM public.app_versions WHERE app_id = $1 AND id = $2`,
-        [actualAppId, previewVersionId],
-      ))
+      let bundle: Pick<PreviewDownloadBundle, 'id' | 'session_key' | 'manifest_count'> | null = null
+      if (isPayloadRequest) {
+        const lookup = await db.run(pg => getPreviewBundlePayload.run(pg, { appId: actualAppId, versionId: previewVersionId }))
+        if (lookup.ok && lookup.value) {
+          const row = lookup.value
+          payloadBundle = {
+            id: Number(row.id),
+            name: row.name,
+            checksum: row.checksum,
+            session_key: row.session_key,
+            manifest_count: row.manifest_count,
+            r2_path: row.r2_path,
+            external_url: row.external_url,
+          }
+          bundle = payloadBundle
+        }
+      }
+      else {
+        const lookup = await db.run(pg => getPreviewBundleInfo.run(pg, { appId: actualAppId, versionId: previewVersionId }))
+        if (lookup.ok && lookup.value) {
+          const row = lookup.value
+          bundle = {
+            id: Number(row.id),
+            session_key: row.session_key,
+            manifest_count: row.manifest_count,
+          }
+        }
+      }
 
       if (!bundle) {
         throw simpleError('bundle_not_found', 'Bundle not found', { versionId: previewVersionId })
       }
-
-      if (isPayloadRequest)
-        payloadBundle = bundle as unknown as PreviewDownloadBundle
 
       bundleInfo = {
         hasManifest: (bundle.manifest_count ?? 0) > 0,
@@ -479,17 +499,14 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
       ...basePaths.map(p => `${p}.br`),
     ]
 
-    const manifestEntries = await db.run<{ s3_path: string | null, file_name: string | null }>(
-      'SELECT s3_path, file_name FROM public.version_manifest WHERE app_version_id = $1 AND file_name = ANY($2::text[]) LIMIT 1',
-      [previewVersionId, possiblePaths],
-    )
+    const manifestLookup = await db.run(pg => findPreviewManifestEntry.run(pg, { versionId: previewVersionId, fileNames: possiblePaths }))
+    const found = manifestLookup.ok ? manifestLookup.value : null
 
-    if (!manifestEntries || manifestEntries.length === 0) {
+    if (!found) {
       cloudlog({ requestId: c.get('requestId'), message: 'file not found in manifest', filePath, versionId: previewVersionId, possiblePaths })
       throw simpleError('file_not_found', 'File not found in bundle', { filePath })
     }
 
-    const found = manifestEntries[0]
     if (!found.file_name || !found.s3_path)
       throw simpleError('file_not_found', 'File not found in bundle', { filePath })
     manifestEntry = { file_name: found.file_name, s3_path: found.s3_path }

@@ -7,10 +7,9 @@ import { getLocalConfig, useConsole } from '~/services/console'
 import { setUser } from '~/services/posthog'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
-import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { allowsBlankOnboardingLastName, readOnboardingCompanyName } from '~/utils/onboardingProfile'
 
-const props = defineProps<{ disabled?: boolean, initial?: boolean }>()
+const props = defineProps<{ disabled?: boolean, initial?: boolean, fastMode?: boolean }>()
 const emit = defineEmits<{
   fieldInput: [field: 'first_name' | 'last_name' | 'company_name', value: string]
   saved: []
@@ -41,7 +40,7 @@ const FREE_EMAIL_DOMAINS = new Set([
   '126.com',
 ])
 
-const fastProfileMode = computed(() => Boolean(props.initial && hasFastFirstAppOnboardingTreatment(main.user) && !main.user?.last_name?.trim()))
+const fastProfileMode = computed(() => Boolean(props.initial && (props.fastMode || allowsBlankOnboardingLastName(main.user)) && !main.user?.last_name?.trim()))
 const needsProfileName = computed(() => props.initial || !main.user?.first_name?.trim() || (!fastProfileMode.value && !main.user?.last_name?.trim()))
 const companyNameTooShort = computed(() => props.initial && companyName.value.trim().length > 0 && companyName.value.trim().length < 3)
 const isValid = computed(() => {
@@ -192,7 +191,7 @@ onBeforeUnmount(() => {
   }
 })
 
-async function resetDraft(savedCompanyName?: string) {
+async function resetDraft(savedCompanyName?: string, options?: { fastMode?: boolean }) {
   draftGeneration++
   lastReconciledOnboarding = undefined
   clearTimeout(draftTimer)
@@ -214,6 +213,10 @@ async function resetDraft(savedCompanyName?: string) {
         const onboarding = { ...onboardingObject(current) }
         delete onboarding.profile_draft
         delete onboarding.profile_completed_at
+        if (options?.fastMode)
+          onboarding.profile_fast_mode = true
+        else
+          delete onboarding.profile_fast_mode
         if (savedCompanyName !== undefined)
           onboarding.org_name = savedCompanyName
         return onboarding
@@ -321,7 +324,7 @@ async function save() {
     draftGeneration++
     main.user = { ...main.user, ...data }
     // A saved profile has no unfinished draft. Use the same queue as wizard writes.
-    if (!await resetDraft(resolvedCompany))
+    if (!await resetDraft(resolvedCompany, { fastMode: wasFastProfile }))
       throw new Error('onboarding_profile_draft_reset_failed')
     try {
       setUser(userId, {
@@ -346,7 +349,7 @@ async function save() {
   }
 }
 
-defineExpose({ isValid, resetDraft, save })
+defineExpose({ isFastProfileMode: fastProfileMode, isValid, resetDraft, save })
 </script>
 
 <template>

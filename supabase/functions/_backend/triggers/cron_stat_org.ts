@@ -4,10 +4,11 @@ import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isFreshPgClientRetryError } from '../utils/pg_errors.ts'
 import { checkPlanStatusOnly } from '../utils/plans.ts'
 import { retryWithBackoff } from '../utils/retry.ts'
+import { markOrgStatsRefreshed } from './queries.generated.ts'
 
 interface OrgToGet {
   orgId?: string
@@ -73,7 +74,7 @@ app.post('/', middlewareAPISecret, async (c) => {
   try {
     try {
       await runStepWithFreshPgClientRetry(c, holder, client =>
-        checkPlanStatusOnly(c, body.orgId!, getDrizzleClient(client)))
+        checkPlanStatusOnly(c, body.orgId!, getPgExecutor(client)))
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'checkPlanStatusOnly failed', orgId: body.orgId, error })
@@ -83,10 +84,10 @@ app.post('/', middlewareAPISecret, async (c) => {
     // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
     // from its query cache without running it.
     await runStepWithFreshPgClientRetry(c, holder, client =>
-      withPgTransaction(client, tx => tx.query(
-        'SELECT public.mark_org_stats_refreshed($1, $2::timestamp without time zone)',
-        [body.orgId, body.statsTargetAt ?? null],
-      )).then(() => undefined))
+      withPgTransaction(client, tx => markOrgStatsRefreshed.run(tx, {
+        orgId: body.orgId!,
+        statsTargetAt: body.statsTargetAt ?? null,
+      })).then(() => undefined))
     cloudlog({
       requestId: c.get('requestId'),
       message: 'org stats refresh marked complete',

@@ -1,4 +1,6 @@
+import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
 import { getDatabaseURL, getPgClient, getReadReplicaBinding, refreshReplicationLag } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { combineReplicaLagSeconds, edgeCacheTtlForReplicaLag, isReadReplicaSource, getFreshReplicationLagMemoryEntry, READ_REPLICA_FALLBACK_LAG_SECONDS, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, replicationLagCacheRequest, resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
@@ -157,7 +159,10 @@ describe('replica freshness', () => {
     try {
       const client = await getPgClient(c, true)
       expect(databaseSource).toBe('HYPERDRIVE_CAPGO_READ_EU')
-      ;(client as any).query = vi.fn().mockResolvedValue({ rows: [{ upstream_lag_seconds: '1200', primary_commit_lag_seconds: null }] })
+      ;(client as any)[DRIZZLE_CONNECTION_SYMBOL] = true
+      ;(client as any).isPooled = false
+      ;(client as any).query = vi.fn((_text: string, _values?: readonly unknown[], options?: PgQueryOptions) =>
+        Promise.resolve(encodeMockQueryResult({ rows: [{ upstream_lag_seconds: 1200, primary_commit_lag_seconds: null }] }, options)))
       await refreshReplicationLag(c, client)
       expect(getFreshReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU')?.max_lag_seconds).toBe(1200)
       expect(getFreshReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_SA')).toBeNull()

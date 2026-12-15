@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { PgQueryClient } from './pg.ts'
 import type { BillingAccount } from './stripe_billing.ts'
+import { acquireAdvisoryXactLock, pingConnection } from './billing_queries.generated.ts'
 import { simpleError } from './hono.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 
@@ -11,17 +12,17 @@ export async function withBillingProfileLock<T>(c: Context, account: BillingAcco
   return withRlsContext(c, servicePrincipal, async (client) => {
     // Keep trial -> billing order, matching schedule changes and Start Now.
     if (options?.lockTrialPlan)
-      await client.query('SELECT pg_catalog.pg_advisory_xact_lock(hashtextextended($1, 0))', [`trial_plan:${customerId}`])
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`billing-profile:${account}:${customerId}`])
+      await acquireAdvisoryXactLock.run(client, { lockKey: `trial_plan:${customerId}` })
+    await acquireAdvisoryXactLock.run(client, { lockKey: `billing-profile:${account}:${customerId}` })
     const deadline = Date.now() + 120_000
     let lost = false
     const heartbeat = setInterval(() => {
-      client.query('SELECT 1').catch(() => { lost = true })
+      pingConnection.run(client).catch(() => { lost = true })
     }, 3000)
     const assertHeld = async () => {
       if (lost || Date.now() > deadline)
         throw simpleError('billing_busy', 'Billing settings changed. Please retry.')
-      await client.query('SELECT 1')
+      await pingConnection.run(client)
     }
     try {
       return await run(assertHeld, client)

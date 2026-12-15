@@ -7,6 +7,7 @@ import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { apikeyPrincipal } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { apikeyHasOrgRight, checkApikeyMeetsOrgPolicy } from '../../utils/supabase.ts'
+import { checkApikeyHasAppScopedBinding } from '../queries.generated.ts'
 import { deleteWebhook } from './delete.ts'
 import { getDeliveries, retryDelivery } from './deliveries.ts'
 import { get } from './get.ts'
@@ -25,21 +26,9 @@ async function apiKeyHasAppScopedBinding(
 
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ has_app_scope: boolean }>(
-      `
-      SELECT EXISTS (
-        SELECT 1
-        FROM public.role_bindings
-        WHERE principal_type = public.rbac_principal_apikey()
-          AND principal_id = $1::uuid
-          AND scope_type <> public.rbac_scope_org()
-          AND (expires_at IS NULL OR expires_at > now())
-      ) AS has_app_scope
-      `,
-      [apikey.rbac_id],
-    )
+    const row = await checkApikeyHasAppScopedBinding.run(pgClient, { rbacId: apikey.rbac_id })
 
-    return result.rows[0]?.has_app_scope ?? true
+    return row.has_app_scope ?? true
   }
   catch (error) {
     logPgError(c, 'apiKeyHasAppScopedBinding', error)

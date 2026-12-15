@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { statisticsTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
 import { readQuickErrorOriginalCause } from '../supabase/functions/_backend/utils/pg_errors.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const fakeContext = {
   get: vi.fn(() => undefined),
@@ -28,12 +29,13 @@ describe('statistics retry helpers', () => {
   })
 
   it('marks missing apps as not found when the lookup returns no rows', async () => {
-    const db = vi.fn(async () => []) as any
+    const query = vi.fn(async () => ({ rows: [] }))
+    const db = vi.fn((runQuery: (client: any) => Promise<unknown>) => runQuery(mockPgClient(query))) as any
 
     const result = await statisticsTestUtils.resolveAppOwnerOrg(fakeContext, 'com.demo.missing', db)
 
     expect(result).toEqual({ ownerOrg: null, error: null, notFound: true })
-    expect(db).toHaveBeenCalledWith('SELECT owner_org FROM public.apps WHERE app_id = $1', ['com.demo.missing'])
+    expect(query).toHaveBeenCalledWith('SELECT owner_org\nFROM public.apps\nWHERE app_id = $1', ['com.demo.missing'])
   })
 
   it('returns the lookup error without marking the app missing', async () => {

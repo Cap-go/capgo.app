@@ -2,7 +2,9 @@
  * validateApiKeyForApp: the terminal worker's own key check for sessions started directly on
  * the terminal worker. It must require app.build_native, like /build/terminal and native builds.
  */
+import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 const db = vi.hoisted(() => ({
   buildAllowed: true,
@@ -11,19 +13,21 @@ const db = vi.hoisted(() => ({
 
 vi.mock('drizzle-orm/postgres/client', () => ({
   connect: async () => ({
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     async end() {},
-    async query(sql: string, params: unknown[] = []) {
+    async query(sql: string, params: unknown[] = [], options?: PgQueryOptions) {
       db.queries.push({ sql, params })
       if (sql.includes('find_apikey_by_value'))
-        return { rowCount: 1, rows: [{ id: '7', user_id: USER, rbac_id: RBAC, expires_at: null }] }
+        return encodeMockQueryResult({ rowCount: 1, rows: [{ id: '7', user_id: USER, rbac_id: RBAC, expires_at: null }] }, options)
       if (sql.includes('is_allowed_capgkey'))
-        return { rowCount: 1, rows: [{ ok: true }] }
+        return encodeMockQueryResult({ rowCount: 1, rows: [{ ok: true }] }, options)
       if (sql.includes('rbac_check_permission_direct'))
-        return { rowCount: 1, rows: [{ ok: db.buildAllowed }] }
+        return encodeMockQueryResult({ rowCount: 1, rows: [{ ok: db.buildAllowed }] }, options)
       if (sql.includes('app_forever'))
-        return { rowCount: 1, rows: [{ app_forever: true, app_until_ms: null, org_forever: null, org_until_ms: null }] }
+        return encodeMockQueryResult({ rowCount: 1, rows: [{ app_forever: true, app_until_ms: null, org_forever: null, org_until_ms: null }] }, options)
       if (sql.includes('owner_org'))
-        return { rowCount: 1, rows: [{ owner_org: ORG }] }
+        return encodeMockQueryResult({ rowCount: 1, rows: [{ owner_org: ORG }] }, options)
       throw new Error(`unexpected query: ${sql}`)
     },
   }),
@@ -60,7 +64,8 @@ describe('validateApiKeyForApp', () => {
     const check = db.queries.find(query => query.sql.includes('rbac_check_permission_direct'))
     expect(check?.params).toEqual([USER, ORG, 'com.example.app', 'key'])
     const scope = db.queries.find(query => query.sql.includes('app_forever'))
-    expect(scope?.sql).toContain('rb.org_id = $3::uuid')
+    expect(scope?.sql).toContain('$3::uuid AS org_id')
+    expect(scope?.sql).toContain('rb.org_id = input.org_id')
     expect(scope?.params).toEqual([RBAC, 'com.example.app', ORG])
   })
 

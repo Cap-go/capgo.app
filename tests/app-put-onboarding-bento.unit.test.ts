@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { put } from '../supabase/functions/_backend/public/app/put.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
 
 const mocks = vi.hoisted(() => ({
   trackBentoEvent: vi.fn(async () => true),
@@ -33,18 +36,19 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: vi.fn(async (_c: unknown, _principal: unknown, run: (client: unknown, drizzle: unknown) => Promise<unknown>) => run({
-      query: async (text: string) => ({
-        rows: [{ row: {
-          app_id: 'com.example.pending',
-          owner_org: 'org-id',
-          name: 'Example app',
-          need_onboarding: !text.includes('UPDATE public.apps'),
-          icon_url: '',
-          onboarding: {},
-        } }],
-      }),
-    }, {})),
+    withRlsContext: vi.fn(async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => Promise<unknown>) => run(mockPgClient(async (text: string) => {
+      const row = {
+        app_id: 'com.example.pending',
+        owner_org: ORG_ID,
+        name: 'Example app',
+        need_onboarding: !text.includes('UPDATE public.apps'),
+        icon_url: '',
+        onboarding: {},
+      }
+      return {
+        rows: [text.includes('UPDATE public.apps') ? { row } : row],
+      }
+    }), {})),
   }
 })
 
@@ -54,18 +58,16 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   return {
     ...actual,
     closeClient: vi.fn(),
-    getPgClient: vi.fn(async () => ({
-      query: async (text: string) => {
-        mocks.orgSelect(text)
-        const org = {
-          management_email: 'owner@example.com',
-          name: 'Example org',
-          website: 'https://example.com',
-          onboarding: mocks.org.onboarding,
-        }
-        const columns = /SELECT (.+) FROM public\.orgs/.exec(text)?.[1].split(', ') ?? []
-        return { rows: [Object.fromEntries(columns.map(key => [key, org[key as keyof typeof org]]))] }
-      },
+    getPgClient: vi.fn(async () => mockPgClient(async (text: string) => {
+      mocks.orgSelect(text)
+      const org = {
+        management_email: 'owner@example.com',
+        name: 'Example org',
+        website: 'https://example.com',
+        onboarding: mocks.org.onboarding,
+      }
+      const columns = /SELECT\s+([\s\S]+?)\s+FROM public\.orgs/.exec(text)?.[1].split(',').map(col => col.trim()) ?? []
+      return { rows: [Object.fromEntries(columns.map(key => [key, org[key as keyof typeof org]]))] }
     })),
   }
 })
@@ -90,7 +92,7 @@ describe('pending onboarding Bento event', () => {
     expect(mocks.trackBentoEvent).toHaveBeenCalledWith(context, 'owner@example.com', expect.objectContaining({
       app_name: 'Example app',
       onboarding_intent: intent,
-      org_id: 'org-id',
+      org_id: ORG_ID,
       org_website: 'https://example.com',
     }), 'app:created')
   })

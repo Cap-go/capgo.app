@@ -2,14 +2,16 @@ import { readFile } from 'node:fs/promises'
 import { PGlite } from '@electric-sql/pglite'
 import { Hono } from 'hono'
 import { expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const state = vi.hoisted(() => ({ db: null as PGlite | null }))
+const wrapPglite = () => mockPgClient(async (text, values) => state.db!.query(text, values ? [...values] : []))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
 vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requirePaidPlan: async () => {} }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => state.db, closeClient: () => {} }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => wrapPglite(), closeClient: () => {} }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: () => ({}),
-  withRlsContext: async (_c: unknown, _p: unknown, fn: (db: PGlite) => unknown) => fn(state.db!),
+  withRlsContext: async (_c: unknown, _p: unknown, fn: (db: unknown) => unknown) => fn(wrapPglite()),
 }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => '', isValidAppId: (s: string) => s.includes('.') }))
 const { recommendRelease } = await import('../supabase/functions/_backend/public/bundle/recommend.ts')

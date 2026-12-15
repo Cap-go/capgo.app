@@ -1,5 +1,6 @@
 import type Stripe from 'stripe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   getActiveSubscriptionId: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
   return {
     ...actual,
-    getPgClient: vi.fn(async () => ({ query: mocks.pgQuery })),
+    getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
     closeClient: vi.fn(async () => undefined),
   }
 })

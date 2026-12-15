@@ -3,7 +3,7 @@
   "name": "app.capgo/capgo",
   "title": "Capgo",
   "description": "Build Capacitor apps, upload and deploy live update bundles, and manage releases with Capgo.",
-  "version": "30.3.3",
+  "version": "30.10.3",
   "websiteUrl": "https://capgo.app/docs/ai/mcp/",
   "icons": [
     {
@@ -15,7 +15,7 @@
     }
   ],
   "repository": {
-    "url": "https://github.com/Cap-go/capgo.app",
+    "url": "https://github.com/Cap-go/mcp",
     "source": "github"
   },
   "remotes": [

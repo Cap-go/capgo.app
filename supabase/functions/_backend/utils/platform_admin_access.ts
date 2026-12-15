@@ -4,6 +4,7 @@ import { middlewareAPISecret, quickError } from './hono.ts'
 import { getClaimsFromJWT } from './hono_jwt.ts'
 import { cloudlogErr } from './logging.ts'
 import { withRlsContext } from './pg_rls.ts'
+import { checkIsPlatformAdmin } from './queries.generated.ts'
 
 type PlatformAdminContext = Context<MiddlewareKeyVariables>
 
@@ -43,8 +44,8 @@ export async function validatePlatformAdminOrApiSecret(
   let isAdmin: boolean | null
   try {
     isAdmin = await withRlsContext(c, { kind: 'jwt', userId: claims.sub, claims }, async (client) => {
-      const result = await client.query<{ is_admin: boolean | null }>('SELECT public.is_platform_admin() AS is_admin')
-      return result.rows[0]?.is_admin ?? null
+      const row = await checkIsPlatformAdmin.run(client)
+      return row.is_admin ?? null
     })
   }
   catch (adminError) {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../supabase/functions/_backend/private/custom_domains.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   permission: vi.fn(),
@@ -13,9 +14,9 @@ vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({ middlewareA
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
 vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requireEnterprisePlan: mocks.enterprise }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: () => ({ query: mocks.query }),
+  getPgClient: () => mockPgClient(mocks.query),
   closeClient: vi.fn(),
-  withPgTransaction: async (_pool: unknown, run: (client: { query: typeof mocks.query }) => Promise<unknown>) => run({ query: mocks.query }),
+  withPgTransaction: async (_pool: unknown, run: (client: ReturnType<typeof mockPgClient>) => Promise<unknown>) => run(mockPgClient(mocks.query)),
 }))
 vi.mock('../supabase/functions/_backend/utils/custom-domains.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/custom-domains.ts')>(),
@@ -74,7 +75,7 @@ describe('private organization custom domain API', () => {
     expect(response.status).toBe(200)
     expect(mocks.enterprise).toHaveBeenCalledWith(expect.anything(), orgId, 'Custom domains', true)
     expect(mocks.provider).toHaveBeenCalledWith(expect.anything(), 'POST', '', 'updates.example.com')
-    expect(mocks.query).toHaveBeenLastCalledWith(expect.stringContaining('SET provider_id'), [orgId, 'provider-id', 'route-id'])
+    expect(mocks.query).toHaveBeenLastCalledWith(expect.stringContaining('SET provider_id'), ['provider-id', 'route-id', orgId])
   })
 
   it('never provisions a hostname reserved by another organization', async () => {
@@ -93,7 +94,7 @@ describe('private organization custom domain API', () => {
     mocks.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ provider_id: 'provider-id', provider_route_id: 'route-id' }] })
     expect((await app.request(`/${orgId}`, { method: 'DELETE' })).status).toBe(200)
     expect(mocks.provider).toHaveBeenCalledWith(expect.anything(), 'DELETE', 'provider-id', undefined, 'route-id')
-    expect(mocks.query).toHaveBeenLastCalledWith('DELETE FROM public.org_custom_domains WHERE org_id = $1', [orgId])
+    expect(mocks.query).toHaveBeenLastCalledWith('DELETE FROM public.org_custom_domains\nWHERE org_id = $1::uuid', [orgId])
   })
 
   it('allows deletion after a downgrade and keeps the row when provider deletion fails', async () => {

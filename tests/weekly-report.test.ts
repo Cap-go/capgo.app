@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, expect, it } from 'vitest'
 import { buildWeeklyEmailMetadata, computeWeeklyInstallStats, getWeeklyReportRange, WEEKLY_REPORT_SQL } from '../supabase/functions/_backend/utils/cron_email_stats.ts'
 import { POSTGRES_URL } from './test-utils.ts'
@@ -23,7 +23,7 @@ it.concurrent('reports one app across bundles over exactly seven completed UTC d
     const { rows } = await db.query(WEEKLY_REPORT_SQL, [appId, range.start, range.end])
     expect(rows).toEqual([{ all_updates: '60', failed_updates: '6', update_checks: '1500000' }])
     const metadata = buildWeeklyEmailMetadata(appId, computeWeeklyInstallStats(rows[0]), range)
-    expect(metadata).toMatchObject({ window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '60', weekly_fail: '6', weekly_update_checks_formatted: '1,500,000' })
+    expect(metadata).toMatchObject({ window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '60', weekly_fail: '6', weekly_check_requests_formatted: '1,500,000' })
     const empty = await db.query(WEEKLY_REPORT_SQL, [`${appId}.empty`, range.start, range.end])
     expect(computeWeeklyInstallStats(empty.rows[0])).toEqual({ successfulInstalls: 0, failedUpdates: 0, updateChecks: 0 })
   }

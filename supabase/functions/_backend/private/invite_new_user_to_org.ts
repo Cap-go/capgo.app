@@ -1,6 +1,5 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { Database } from '../utils/supabase.types.ts'
 import dayjs from 'dayjs'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
@@ -14,6 +13,13 @@ import { authPrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
 import { canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv } from '../utils/utils.ts'
+import {
+  countUsersByEmail,
+  findOrgIdByIdLimitTwo,
+  findTmpUserByEmailAndOrg,
+  insertTmpUserInvitation,
+  updateTmpUserInvitation,
+} from './auth_queries.generated.ts'
 
 // Define the schema for the invite user request
 const inviteUserSchema = z.object({
@@ -107,8 +113,8 @@ async function validateInvite(c: Context, rawBody: any) {
     // Check if the user already exists
     try {
       existingUserCount = await withRlsTransaction(pg, principal, async (client) => {
-        const { rows } = await client.query<{ count: number }>('SELECT count(*)::int AS count FROM public.users WHERE email = $1', [body.email])
-        return rows[0].count
+        const { count } = await countUsersByEmail.run(client, { email: body.email })
+        return count
       })
     }
     catch (error) {
@@ -122,12 +128,10 @@ async function validateInvite(c: Context, rawBody: any) {
 
     // Get org - RLS will block if user doesn't have access
     try {
-      const orgRows = await withRlsTransaction(pg, principal, async (client) => {
-        const { rows } = await client.query<{ id: string }>('SELECT id FROM public.orgs WHERE id = $1 LIMIT 2', [body.org_id])
-        return rows
-      })
-      if (orgRows.length === 1)
-        org = orgRows[0]
+      const orgRow = await withRlsTransaction(pg, principal, client =>
+        findOrgIdByIdLimitTwo.run(client, { orgId: body.org_id }))
+      if (orgRow)
+        org = orgRow
       else
         orgError = new Error(SINGLE_ROW_ERROR_MESSAGE)
     }
@@ -184,7 +188,7 @@ app.post('/', middlewareAuth, async (c) => {
   return c.json(BRES)
 })
 
-type TmpUser = Database['public']['Tables']['tmp_users']['Row']
+type TmpUser = findTmpUserByEmailAndOrg.Row
 
 async function upsertInvitation(
   pg: Awaited<ReturnType<typeof getPgClient>>,
@@ -192,12 +196,12 @@ async function upsertInvitation(
   rbacRoleName: RbacInviteRole,
   inviterId: string,
 ) {
-  let existingInvitation: TmpUser | undefined
+  let existingInvitation: TmpUser | null
   try {
-    ({ rows: [existingInvitation] } = await pg.query<TmpUser>(
-      'SELECT * FROM public.tmp_users WHERE email = $1 AND org_id = $2',
-      [body.email, body.org_id],
-    ))
+    existingInvitation = await findTmpUserByEmailAndOrg.run(pg, {
+      email: body.email,
+      orgId: body.org_id,
+    })
   }
   catch (existingInvitationError) {
     throw simpleError('failed_to_invite_user', 'Failed to invite user', {}, (existingInvitationError as Error).message)
@@ -225,13 +229,16 @@ async function upsertInvitation(
 
     let updatedCount = 0
     try {
-      const { rowCount } = await pg.query(
-        `UPDATE public.tmp_users
-        SET cancelled_at = NULL, first_name = $3, last_name = $4, rbac_role_name = $5, invited_by_user_id = $6, invite_magic_string = $7
-        WHERE email = $1 AND org_id = $2`,
-        [body.email, body.org_id, body.first_name, body.last_name, rbacRoleName, inviterId, generateInviteMagicString()],
-      )
-      updatedCount = rowCount ?? 0
+      const updated = await updateTmpUserInvitation.run(pg, {
+        email: body.email,
+        orgId: body.org_id,
+        firstName: body.first_name,
+        lastName: body.last_name,
+        rbacRoleName,
+        invitedByUserId: inviterId,
+        inviteMagicString: generateInviteMagicString(),
+      })
+      updatedCount = updated ? 1 : 0
     }
     catch (error) {
       const updateInvitationError = error as { code?: string, message: string }
@@ -248,11 +255,14 @@ async function upsertInvitation(
   }
   else {
     try {
-      await pg.query(
-        `INSERT INTO public.tmp_users (email, org_id, rbac_role_name, first_name, last_name, invited_by_user_id)
-        VALUES ($1, $2, $3, $4, $5, $6)`,
-        [body.email, body.org_id, rbacRoleName, body.first_name, body.last_name, inviterId],
-      )
+      await insertTmpUserInvitation.run(pg, {
+        email: body.email,
+        orgId: body.org_id,
+        rbacRoleName,
+        firstName: body.first_name,
+        lastName: body.last_name,
+        invitedByUserId: inviterId,
+      })
     }
     catch (createUserError) {
       throw simpleError('failed_to_invite_user', 'Failed to invite user', {}, (createUserError as Error).message)
