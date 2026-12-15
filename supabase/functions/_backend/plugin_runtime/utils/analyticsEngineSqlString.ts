@@ -29,11 +29,13 @@ const utf8Encoder = new TextEncoder()
 
 export class AnalyticsEngineSearchBudgetExceededError extends Error {
   readonly nextCursor: string
+  readonly partialResults: readonly unknown[]
 
-  constructor(nextCursor: string) {
+  constructor(nextCursor: string, partialResults: readonly unknown[] = []) {
     super('Analytics Engine exact search exceeded candidate scan budget')
     this.name = 'AnalyticsEngineSearchBudgetExceededError'
     this.nextCursor = nextCursor
+    this.partialResults = partialResults
   }
 }
 
@@ -222,7 +224,7 @@ export async function collectExactAnalyticsEngineSearchPage<T>(options: {
     if (!nextCursor)
       return collected
     if (page === maxPages - 1)
-      throw new AnalyticsEngineSearchBudgetExceededError(nextCursor)
+      throw new AnalyticsEngineSearchBudgetExceededError(nextCursor, collected)
     cursor = nextCursor
   }
 

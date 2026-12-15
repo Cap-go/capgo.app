@@ -1,9 +1,10 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as analyticsEngineSqlString from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, ReadDevicesIncompleteScanError, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
@@ -269,6 +270,104 @@ describe('buildReadDevicesCFQuery', () => {
     expect(queries).toHaveLength(2)
     expect(queries[1]).toContain("device_id > '00499'")
     expect(queries[1]!.indexOf('NOT (hex(version_name)')).toBeGreaterThan(queries[1]!.indexOf('GROUP BY blob1'))
+  })
+
+  it('resumes version-filtered device list when candidate scan budget is exhausted', async () => {
+    pgMocks.runtimeKey = 'workerd'
+    const deviceMeta = [
+      { name: 'device_id', type: 'String' },
+      { name: 'version_name', type: 'String' },
+      { name: 'plugin_version', type: 'String' },
+      { name: 'os_version', type: 'String' },
+      { name: 'custom_id', type: 'String' },
+      { name: 'version_build', type: 'String' },
+      { name: 'default_channel', type: 'String' },
+      { name: 'key_id', type: 'String' },
+      { name: 'install_source', type: 'String' },
+      { name: 'platform', type: 'Float64' },
+      { name: 'is_prod', type: 'Float64' },
+      { name: 'is_emulator', type: 'Float64' },
+      { name: 'updated_at', type: 'String' },
+    ]
+    const row = (device_id: string, version_name: string) => ({
+      device_id,
+      version_name,
+      os_version: '18',
+      updated_at: '2026-04-04 03:05:59',
+      custom_id: '',
+      plugin_version: '9.0.0',
+      version_build: '1',
+      default_channel: 'default',
+      key_id: '',
+      install_source: 'app_store',
+      platform: '1',
+      is_prod: '1',
+      is_emulator: '0',
+    })
+    const scanResumeCursor = '2026-04-04 03:05:59|last-scanned'
+    const originalCollect = analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage
+    let collectCalls = 0
+    const collectSpy = vi.spyOn(analyticsEngineSqlString, 'collectExactAnalyticsEngineSearchPage').mockImplementation(async (options) => {
+      collectCalls++
+      if (collectCalls === 1)
+        throw new AnalyticsEngineSearchBudgetExceededError(scanResumeCursor, [])
+      return originalCollect(options)
+    })
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      if (sql.startsWith('SELECT version_name, os_version, COUNT()'))
+        return Response.json({ meta: deviceMeta.slice(0, 3), data: [] })
+      const data = sql.includes('last-scanned')
+        ? [row('beyond-boundary', '1.2.0')]
+        : Array.from({ length: 500 }, (_, i) => row(`nomatch-${i}`, '9.0.0'))
+      return Response.json({ meta: deviceMeta, data })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: { ...createContextMock().env, DEVICE_INFO: {} },
+    } as unknown as Context
+    const versionNameCompare = { op: 'lte', value: '1.2.3' } as const
+
+    const firstPage = await readDevices(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: versionNameCompare,
+      limit: 10,
+    }, false)
+    expect(firstPage.data).toEqual([])
+    expect(firstPage.hasMore).toBe(true)
+    expect(firstPage.nextCursor).toBe(scanResumeCursor)
+
+    const secondPage = await readDevices(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: versionNameCompare,
+      limit: 10,
+      cursor: scanResumeCursor,
+    }, false)
+    expect(secondPage.data.map(device => device.device_id)).toEqual(['beyond-boundary'])
+    expect(secondPage.hasMore).toBe(false)
+
+    collectSpy.mockRestore()
+  })
+
+  it('maps scan budget overflow to ReadDevicesIncompleteScanError in readDevicesCF', async () => {
+    const originalCollect = analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage
+    const scanResumeCursor = '2026-04-04 03:05:59|d499'
+    vi.spyOn(analyticsEngineSqlString, 'collectExactAnalyticsEngineSearchPage').mockImplementation(async () => {
+      throw new AnalyticsEngineSearchBudgetExceededError(scanResumeCursor, [])
+    })
+    const ctx = {
+      ...createContextMock(),
+      env: { ...createContextMock().env, DEVICE_INFO: {} },
+    } as unknown as Context
+    await expect(readDevicesCF(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: { op: 'lte', value: '1.0.0' },
+      limit: 10,
+    }, false)).rejects.toBeInstanceOf(ReadDevicesIncompleteScanError)
+    vi.mocked(analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage).mockRestore()
+    void originalCollect
   })
 
   it.concurrent('filters devices by multiple version names after grouping', () => {
@@ -1408,7 +1507,11 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
         const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
         return dataset.slice(startIndex, startIndex + 2)
       },
-    })).rejects.toBeInstanceOf(AnalyticsEngineSearchBudgetExceededError)
+    })).rejects.toMatchObject({
+      name: 'AnalyticsEngineSearchBudgetExceededError',
+      nextCursor: 'd4',
+      partialResults: [{ id: 'd3', custom: 'bpbpbp\'' }],
+    })
 
     await expect(countExactAnalyticsEngineSearchMatches<{ id: string, custom: string }>({
       search: '\'',

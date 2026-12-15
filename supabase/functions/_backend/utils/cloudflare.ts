@@ -9,6 +9,7 @@ import {
   buildAnalyticsEngineSqlContainsLower,
   buildAnalyticsEngineSqlEquals,
   buildAnalyticsEngineSqlGt,
+  AnalyticsEngineSearchBudgetExceededError,
   buildAnalyticsEngineSqlIn,
   buildStatsPaginationOrderBy,
   collectExactAnalyticsEngineSearchPage,
@@ -1585,6 +1586,40 @@ interface DeviceInfoCF {
   updated_at: string
 }
 
+export class ReadDevicesIncompleteScanError extends Error {
+  readonly devices: DeviceRes[]
+  readonly scanCursor: string
+
+  constructor(devices: DeviceRes[], scanCursor: string) {
+    super('Device list scan budget exhausted before all candidates were scanned')
+    this.name = 'ReadDevicesIncompleteScanError'
+    this.devices = devices
+    this.scanCursor = scanCursor
+  }
+}
+
+function mapDeviceInfoCFRowsToDeviceRes(appId: string, rows: readonly DeviceInfoCF[]): DeviceRes[] {
+  return rows.map(row => ({
+    app_id: appId,
+    device_id: row.device_id,
+    version: null,
+    version_name: row.version_name || null,
+    platform: row.platform === 1 ? 'ios' : row.platform === 2 ? 'electron' : row.platform === 0 ? 'android' : null,
+    plugin_version: row.plugin_version,
+    os_version: row.os_version,
+    version_build: row.version_build,
+    is_prod: row.is_prod < 0 ? null : Boolean(row.is_prod),
+    is_emulator: row.is_emulator < 0 ? null : Boolean(row.is_emulator),
+    country_code: row.country_code || null,
+    install_source: row.install_source || null,
+    custom_id: row.custom_id,
+    updated_at: formatDateCF(row.updated_at),
+    default_channel: row.default_channel || null,
+    created_at: null,
+    key_id: row.key_id || null,
+  })) as DeviceRes[]
+}
+
 interface DevicesOrderCF {
   ascending: boolean
 }
@@ -1813,30 +1848,16 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
       : await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
     cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF res', resLength: res.length })
 
-    // Convert Analytics Engine results to Database device format
-    const results = res.map(row => ({
-      app_id: params.app_id,
-      device_id: row.device_id,
-      version: null, // version ID not stored in Analytics Engine
-      version_name: row.version_name || null,
-      platform: row.platform === 1 ? 'ios' : row.platform === 2 ? 'electron' : row.platform === 0 ? 'android' : null,
-      plugin_version: row.plugin_version,
-      os_version: row.os_version,
-      version_build: row.version_build,
-      is_prod: row.is_prod < 0 ? null : Boolean(row.is_prod),
-      is_emulator: row.is_emulator < 0 ? null : Boolean(row.is_emulator),
-      country_code: row.country_code || null,
-      install_source: row.install_source || null,
-      custom_id: row.custom_id,
-      updated_at: formatDateCF(row.updated_at),
-      default_channel: row.default_channel || null,
-      created_at: null, // Not stored in Analytics Engine
-      key_id: row.key_id || null,
-    })) as DeviceRes[]
-
-    return results
+    return mapDeviceInfoCFRowsToDeviceRes(params.app_id, res)
   }
   catch (e) {
+    if (e instanceof AnalyticsEngineSearchBudgetExceededError && needsPostFilter) {
+      const partialRows = e.partialResults as DeviceInfoCF[]
+      throw new ReadDevicesIncompleteScanError(
+        mapDeviceInfoCFRowsToDeviceRes(params.app_id, partialRows),
+        e.nextCursor,
+      )
+    }
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device list from Analytics Engine', error: serializeError(e), query: lastQuery })
     throw e
   }
