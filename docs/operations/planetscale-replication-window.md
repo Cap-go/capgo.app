@@ -86,8 +86,8 @@ What to do instead:
   the check. Don't call one from a migration during the window.
 - If a file only touches tables that are not published (an `UNLOGGED` table
   such as `http_dispatch_outbox`, or a schema outside the list), add
-  `-- replication-window: allow <reason>` to it. That skips the whole file, so
-  the reviewer must read it.
+  `-- replication-window: allow <reason>` to the comment lines at the top of
+  the file. That skips the whole file, so the reviewer must read it.
 
 ## Opening and closing the window
 

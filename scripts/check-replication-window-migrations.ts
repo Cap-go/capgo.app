@@ -30,6 +30,8 @@ type Node = Record<string, any>
 
 const MIGRATION_FILE = /^(\d{14})_.+\.sql$/
 const ALLOW_ANNOTATION = /^--\s*replication-window:\s*allow\b(.*)$/m
+// The annotation counts only in the comment block at the top of the file, never inside SQL.
+const HEADER_COMMENTS = /^(?:[ \t]*(?:--[^\n]*)?\n)*/
 
 const WAIT_FOR_SWITCH = 'Contract changes wait for the switch: keep the old shape and stop using it instead.'
 const DATA_CHANGE_REASON = 'A migration runs on PlanetScale and on Supabase, and replication then copies Supabase\'s rows to PlanetScale again (duplicate keys stop the subscription). Run the data change once on Supabase outside the migrations; replication carries it to PlanetScale.'
@@ -122,6 +124,10 @@ class StatementChecker {
       case 'DoStmt':
         await this.checkDoBlock(node)
         break
+      case 'ExplainStmt':
+        // EXPLAIN ANALYZE runs the statement; checking plain EXPLAIN too costs nothing.
+        await this.check(node.query)
+        break
     }
   }
 
@@ -193,11 +199,13 @@ class StatementChecker {
   }
 
   private checkEnumRename(node: Node) {
-    if (!node.oldVal)
+    // ADD VALUE always carries newValIsAfter or newValNeighbor; RENAME VALUE never does
+    // (and the parser drops oldVal when it is the empty label).
+    if (node.newValIsAfter === true || node.newValNeighbor !== undefined)
       return
     const { schema, name } = nameListParts(node.typeName ?? [])
     if (this.replicated(schema))
-      this.contractChange(`ALTER TYPE ${qualify(schema, name)} RENAME VALUE '${node.oldVal}'`, 'so it would reject the old value Supabase still sends')
+      this.contractChange(`ALTER TYPE ${qualify(schema, name)} RENAME VALUE '${node.oldVal ?? ''}'`, 'so it would reject the old value Supabase still sends')
   }
 
   private async checkDoBlock(node: Node) {
@@ -304,7 +312,7 @@ export async function runReplicationWindowCheck(configPath: string, migrationsDi
   for (const file of files) {
     const path = join(migrationsDir, file)
     const sql = readFileSync(path, 'utf8')
-    const allow = ALLOW_ANNOTATION.exec(sql)
+    const allow = ALLOW_ANNOTATION.exec(HEADER_COMMENTS.exec(sql)?.[0] ?? '')
     if (allow) {
       const reason = allow[1].trim()
       if (!reason) {

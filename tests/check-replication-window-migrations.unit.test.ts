@@ -18,6 +18,7 @@ describe('replication window migration rules', () => {
     ['ALTER TABLE public.apps DROP CONSTRAINT apps_note_check, ALTER COLUMN note DROP DEFAULT, ALTER COLUMN note DROP NOT NULL'],
     ['ALTER TABLE public.apps RENAME CONSTRAINT a TO b'],
     ['ALTER TYPE public.platform ADD VALUE IF NOT EXISTS \'web\''],
+    ['ALTER TYPE public.platform ADD VALUE \'web\' BEFORE \'ios\'; ALTER TYPE public.platform ADD VALUE \'tv\' AFTER \'web\''],
     ['DROP INDEX IF EXISTS public.apps_note_idx; DROP FUNCTION IF EXISTS public.old_fn(); DROP VIEW IF EXISTS public.v; DROP POLICY p ON public.apps'],
     ['CREATE OR REPLACE FUNCTION public.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN DELETE FROM public.apps; UPDATE public.orgs SET name = \'x\'; END $$'],
     ['CREATE FUNCTION public.g() RETURNS void LANGUAGE sql BEGIN ATOMIC INSERT INTO public.apps DEFAULT VALUES; END'],
@@ -46,6 +47,8 @@ describe('replication window migration rules', () => {
     ['ALTER TABLE public.apps SET SCHEMA archive', 'ALTER TABLE public.apps SET SCHEMA archive'],
     ['ALTER TABLE storage.things SET SCHEMA public', 'ALTER TABLE storage.things SET SCHEMA public'],
     ['ALTER TYPE public.platform RENAME VALUE \'ios\' TO \'iphone\'', 'ALTER TYPE public.platform RENAME VALUE \'ios\''],
+    ['ALTER TYPE public.platform RENAME VALUE \'\' TO \'unset\'', 'ALTER TYPE public.platform RENAME VALUE \'\''],
+    ['EXPLAIN ANALYZE CREATE TABLE public.snapshot AS SELECT 1 AS id', 'CREATE TABLE AS public.snapshot'],
     ['INSERT INTO public.plans (name) VALUES (\'pro\')', 'INSERT into public.plans'],
     ['INSERT INTO plans (name) VALUES (\'pro\') ON CONFLICT DO NOTHING', 'INSERT into public.plans'],
     ['UPDATE public.apps SET note = \'x\'', 'UPDATE of public.apps'],
@@ -172,6 +175,13 @@ describe('replication window check runner', () => {
     const missingReason = await runReplicationWindowCheck(bad.configPath, bad.migrationsDir)
     expect(missingReason.ok).toBe(false)
     expect(missingReason.output.join('\n')).toContain('needs a reason')
+  })
+
+  it('ignores an allow annotation that is not in the header comments', async () => {
+    const { configPath, migrationsDir } = setup(config, { '20261216000000_text.sql': `SELECT $txt$\n-- replication-window: allow example\n$txt$;\n${destructive}` })
+    const result = await runReplicationWindowCheck(configPath, migrationsDir)
+    expect(result.ok).toBe(false)
+    expect(result.output.join('\n')).toContain('DROP COLUMN public.apps.legacy')
   })
 
   it('fails on SQL that does not parse', async () => {
