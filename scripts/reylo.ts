@@ -40,6 +40,12 @@ export const QUERY_MODULES: readonly QueryModule[] = [
   { dir: 'supabase/functions/_backend/public/queries', out: 'supabase/functions/_backend/public/queries.generated.ts' },
   { dir: 'supabase/functions/_backend/utils/billing_queries', out: 'supabase/functions/_backend/utils/billing_queries.generated.ts' },
   { dir: 'supabase/functions/_backend/utils/queries', out: 'supabase/functions/_backend/utils/queries.generated.ts' },
+  // Shared cross-module bases (lean `SELECT <cols> FROM public.<table>`, extended per call site with
+  // `.extend(where/orderBy/limit/count)`) and exact-duplicate wrappers. See checkSharedBaseGuardrails.
+  { dir: 'supabase/functions/_backend/utils/shared_queries/tenancy', out: 'supabase/functions/_backend/utils/shared_queries/tenancy.generated.ts' },
+  { dir: 'supabase/functions/_backend/utils/shared_queries/billing', out: 'supabase/functions/_backend/utils/shared_queries/billing.generated.ts' },
+  { dir: 'supabase/functions/_backend/utils/shared_queries/identity', out: 'supabase/functions/_backend/utils/shared_queries/identity.generated.ts' },
+  { dir: 'supabase/functions/_backend/utils/shared_queries/ops', out: 'supabase/functions/_backend/utils/shared_queries/ops.generated.ts' },
 ] as const
 
 const GENERATED_FILES = new Set(QUERY_MODULES.map(module => module.out))
@@ -314,6 +320,45 @@ export function checkSqlModuleCoverage(sqlFiles: readonly string[], modules: rea
       + uncovered.join('\n'),
     )
   }
+}
+
+export const SHARED_QUERIES_DIR = 'supabase/functions/_backend/utils/shared_queries/'
+
+/** Shared bases call sites narrow with `.extend()`: they must leave filtering, sorting, paging and locking to it. */
+const EXTENDABLE_BASE = /_(?:ref|full|billing|onboarding)\.sql$/
+
+/**
+ * Static guardrails of the shared query modules (`utils/shared_queries/`):
+ * - G4: no statement reads `app_versions.manifest` (the large manifest array), nor `SELECT *` of `app_versions`.
+ * - G1/G3: an extendable base (`*_ref.sql`, `*_full.sql`, `*_billing.sql`, `*_onboarding.sql`) is a bare
+ *   `SELECT <cols> FROM public.<table>`: no `WHERE`, `ORDER BY`, `LIMIT`/`OFFSET`, row lock, or `public.*(...)` call
+ *   (which may be volatile and would stop Postgres from flattening `.extend()`'s wrapper onto the table's indexes).
+ * Throws with every violation, one per line.
+ */
+export function checkSharedBaseGuardrails(files: readonly { file: string, sql: string }[]) {
+  const violations: string[] = []
+  for (const { file, sql } of files) {
+    if (!file.startsWith(SHARED_QUERIES_DIR) || !file.endsWith('.sql'))
+      continue
+    const text = sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/'(?:''|[^'])*'/g, "''")
+    if (/\bapp_versions\b/i.test(text) && (/\bmanifest\b/i.test(text) || /\bselect\s+(?:\w+\.)?\*/i.test(text)))
+      violations.push(file + ': shared queries must never read app_versions.manifest (G4)')
+    if (!EXTENDABLE_BASE.test(file))
+      continue
+    const rules: [RegExp, string][] = [
+      [/\bwhere\b/i, 'WHERE'],
+      [/\border\s+by\b/i, 'ORDER BY'],
+      [/\b(?:limit|offset|fetch\s+first)\b/i, 'LIMIT/OFFSET'],
+      [/\bfor\s+(?:no\s+key\s+)?(?:update|share|key\s+share)\b/i, 'a row lock (FOR UPDATE/SHARE)'],
+      [/\bpublic\s*\.\s*"?\w+"?\s*\(/i, 'a public.*() function call'],
+    ]
+    for (const [pattern, what] of rules) {
+      if (pattern.test(text))
+        violations.push(file + ': extendable shared base must not contain ' + what + ' (narrow it with .extend() at the call site)')
+    }
+  }
+  if (violations.length)
+    throw new Error('Shared query guardrails failed:\n' + violations.join('\n'))
 }
 
 export function stripReyloExplainNotes(text: string): string {
@@ -700,6 +745,7 @@ async function main() {
       && existsSync(file),
     ).sort()
   checkSqlModuleCoverage(trackedSqlFiles)
+  checkSharedBaseGuardrails(trackedSqlFiles.filter(file => file.startsWith(SHARED_QUERIES_DIR)).map(file => ({ file, sql: readFileSync(file, 'utf8') })))
 
   // 1. Native Reylo codegen / drift check for every `.sql` query module.
   // Place each temporary output next to its target file so Reylo's header relative path
@@ -787,6 +833,10 @@ async function main() {
     'utils/channel_insert.ts': [buildChannelInsertOrExistingSql(['app_id', 'name'], ['app', 'test'], 'app', 'test').text],
   }
   queries.push(...pluginQueries())
+  // Every `.extend()` shape of the shared bases, as Postgres will run it.
+  const { sharedExtendProfiles } = await import('../supabase/functions/_backend/utils/shared_queries/extend_profiles.ts')
+  for (const { location, sql } of sharedExtendProfiles())
+    queries.push({ location, sql: uniqueSlots(sql) })
   for (const [file, statements] of Object.entries(builders)) {
     for (const text of statements) {
       // Only our fixed session fixtures contain a pipeline, with no user input.
