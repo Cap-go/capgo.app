@@ -12,8 +12,6 @@
  * 4) re-run `bun run bench:plugin-validation-cpu` to confirm parity
  */
 
-import { MAX_ANALYTICS_ENGINE_INDEX_BYTES } from '../analyticsEngineWrite.ts'
-
 const reverseDomainRegex = /^[a-z0-9]+(\.[\w-]+)+$/i
 const deviceIdRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const commonSemverRegex = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
@@ -23,7 +21,6 @@ export function isUpdateRequestBody(input: unknown): boolean {
     && input !== null
     && !Array.isArray(input)
     && typeof (input as Record<string, unknown>).app_id === 'string'
-    && ((input as Record<string, unknown>).app_id as string).length <= MAX_ANALYTICS_ENGINE_INDEX_BYTES
     && reverseDomainRegex.test((input as Record<string, unknown>).app_id as string)
     && typeof (input as Record<string, unknown>).device_id === 'string'
     && ((input as Record<string, unknown>).device_id as string).length <= 36

@@ -11,7 +11,7 @@ import {
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { getNotificationIndex } from '../supabase/functions/_backend/utils/nativeNotifications.ts'
 import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
-import { statsRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
+import { statsRequestSchema, updateRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
 import { trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { INVALID_STRING_APP_ID, INVALID_STRING_APP_ID_INDEX_TOO_LONG, invalidAppIdMessage, isValidAppId, isValidAppIdFormat } from '../supabase/functions/_backend/utils/utils.ts'
 
@@ -42,9 +42,10 @@ describe('analytics engine index limits', () => {
     expect(isValidAppId(nearLimitAppId)).toBe(true)
   })
 
-  it('rejects oversize app_id in /stats schema validation', () => {
-    const result = safeParseSchema(statsRequestSchema, {
-      app_id: oversizeReverseDomainAppId(),
+  it('accepts legacy oversize app_id on plugin endpoints but skips Analytics Engine writes', () => {
+    const legacyLong = oversizeReverseDomainAppId()
+    const statsBody = {
+      app_id: legacyLong,
       device_id: '9929AFAD-ECF1-4D7F-B0C1-A8CE463C6684',
       version_name: '1.0.0',
       version_build: '1.0.1',
@@ -53,11 +54,15 @@ describe('analytics engine index limits', () => {
       plugin_version: '5.2.18',
       is_prod: false,
       is_emulator: true,
-    })
-    expect(result.success).toBe(false)
-    if (result.success)
-      return
-    expect(result.error.issues.some(issue => issue.message.includes(INVALID_STRING_APP_ID_INDEX_TOO_LONG))).toBe(true)
+    }
+    expect(safeParseSchema(statsRequestSchema, statsBody).success).toBe(true)
+    expect(safeParseSchema(updateRequestSchema, { ...statsBody, is_emulator: true, is_prod: false, version_name: '1.0.0' }).success).toBe(true)
+    const writeDataPoint = vi.fn()
+    expect(writeAnalyticsDataPoint({ writeDataPoint }, {
+      blobs: ['device-1', '1.0.0', 'get', '', ''],
+      indexes: [legacyLong],
+    })).toBe(false)
+    expect(writeDataPoint).not.toHaveBeenCalled()
   })
 
   it('does not throw when trackBandwidthUsageCF gets an oversize app_id', () => {
