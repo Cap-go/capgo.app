@@ -27,6 +27,7 @@ describe('cron scheduler watermark and pgmq.read vt ordering', () => {
         service_insert: boolean
         service_update: boolean
         row_count: number
+        seeded_unprocessed: boolean
       }>(`
         SELECT
           c.relrowsecurity AS rls_enabled,
@@ -43,7 +44,8 @@ describe('cron scheduler watermark and pgmq.read vt ordering', () => {
           has_table_privilege('service_role', c.oid, 'SELECT') AS service_select,
           has_table_privilege('service_role', c.oid, 'INSERT') AS service_insert,
           has_table_privilege('service_role', c.oid, 'UPDATE') AS service_update,
-          (SELECT count(*)::int FROM public.cron_scheduler_state) AS row_count
+          (SELECT count(*)::int FROM public.cron_scheduler_state) AS row_count,
+          (SELECT last_minute_run = '-infinity'::timestamptz FROM public.cron_scheduler_state WHERE id = true) AS seeded_unprocessed
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relname = 'cron_scheduler_state'
@@ -58,6 +60,7 @@ describe('cron scheduler watermark and pgmq.read vt ordering', () => {
           service_insert: true,
           service_update: true,
           row_count: 1,
+          seeded_unprocessed: true,
         },
       ])
     }

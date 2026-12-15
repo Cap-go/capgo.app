@@ -21,7 +21,7 @@ CREATE TABLE public.cron_scheduler_state (
 );
 
 INSERT INTO public.cron_scheduler_state (id, last_minute_run)
-VALUES (true, pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp()))
+VALUES (true, '-infinity'::timestamptz)
 ON CONFLICT (id) DO NOTHING;
 
 ALTER TABLE public.cron_scheduler_state OWNER TO postgres;
