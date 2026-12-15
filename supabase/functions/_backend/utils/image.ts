@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { ImagePathScope } from './storage.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { downloadImage, importLegacySupabaseImage, uploadImage } from './image_storage.ts'
+import { downloadImage, uploadImage } from './image_storage.ts'
 import { assertAllowedImagePath, getStorageAllowedOrigins, normalizeImagePath } from './storage.ts'
 
 const JPEG_SIGNATURE = [0xFF, 0xD8]
@@ -187,9 +187,6 @@ export async function cleanStoredImageMetadata(
     })
     return
   }
-
-  // Pre-8.90.1 CLIs still write icons to Supabase Storage; move them into R2 first.
-  await importLegacySupabaseImage(c, normalizedPath)
 
   const response = await downloadImage(c, normalizedPath)
   if (!response) {
