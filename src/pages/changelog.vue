@@ -36,11 +36,6 @@ const displayStore = useDisplayStore()
 displayStore.NavTitle = t('changelog')
 displayStore.defaultBack = '/apps'
 
-const tabs = computed<Tab[]>(() => changelogTabs.map(tab => ({
-  ...tab,
-  to: { path: '/changelog', query: buildChangelogProductQuery(route.query, tab.key) },
-})))
-
 function queryString(key: string) {
   const value = route.query[key]
   if (Array.isArray(value))
@@ -52,6 +47,13 @@ const product = computed<ChangelogProduct>(() => {
   const value = queryString('product')
   return isChangelogProduct(value) ? value : 'console'
 })
+
+const tabs = computed<Tab[]>(() => changelogTabs.map(tab => ({
+  ...tab,
+  to: tab.key === product.value
+    ? { path: '/changelog', query: { ...route.query } }
+    : { path: '/changelog', query: buildChangelogProductQuery(route.query, tab.key) },
+})))
 
 watch(product, (current) => {
   const item = tabs.value.find(tab => tab.key === current)

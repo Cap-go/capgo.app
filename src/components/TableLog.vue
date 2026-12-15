@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { TableColumn } from './comp_def'
 import type { DateRangePreset } from '~/services/dateRange'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { useDebounceFn, useNow } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -19,6 +20,7 @@ import IconDownload from '~/icons/download.svg?component'
 import IconSearch from '~/icons/search.svg?component'
 import IconFilter from '~/icons/sliders.svg?component'
 import { clampDateRange, getDateRangeForPreset, inferDateRangePreset, TABLE_DATE_RANGE_DEFAULT } from '~/services/dateRange'
+import { getOptionalRouter, handleNavigationClick, isPlainNavigationClick, pushNavigationTarget, resolveRouterHref } from '~/utils/navigationLink'
 
 interface Props {
   isLoading?: boolean
@@ -55,6 +57,7 @@ const emit = defineEmits([
 ])
 
 const { t } = useI18n()
+const router = getOptionalRouter()
 const searchVal = ref(props.search ?? '')
 
 const filterSearchVal = ref('')
@@ -165,6 +168,41 @@ function displayValueKey(elem: any, col: TableColumn | undefined) {
   if (!col)
     return ''
   return col.displayFunction ? col.displayFunction(elem) : elem[col.key]
+}
+
+function resolveColumnTarget(col: TableColumn, elem: any): NavigationTarget | null {
+  return col.to ? (col.to(elem) ?? null) : null
+}
+
+function columnLinkHref(col: TableColumn, elem: any): string | undefined {
+  const target = resolveColumnTarget(col, elem)
+  return target ? resolveRouterHref(router, target) : undefined
+}
+
+const cellColumnLinkHrefs = computed(() => {
+  const map = new Map<string, string>()
+  props.elementList.forEach((elem, rowIndex) => {
+    props.columns.forEach((col, colIndex) => {
+      const href = columnLinkHref(col, elem)
+      if (href)
+        map.set(`${rowIndex}:${colIndex}`, href)
+    })
+  })
+  return map
+})
+
+function getCellColumnLinkHref(rowIndex: number, colIndex: number): string | undefined {
+  return cellColumnLinkHrefs.value.get(`${rowIndex}:${colIndex}`)
+}
+
+function triggerColumn(col: TableColumn, elem: any) {
+  if (col.onClick) {
+    col.onClick(elem)
+    return
+  }
+  const target = resolveColumnTarget(col, elem)
+  if (target)
+    pushNavigationTarget(router, target)
 }
 
 async function fastBackward() {
@@ -475,19 +513,56 @@ onMounted(() => {
             class="border-b border-slate-100 last:border-b-0 transition-colors hover:bg-slate-50 dark:border-white/5 dark:hover:bg-white/[0.03]"
           >
             <template v-for="(col, _y) in columns" :key="`${i}_${_y}`">
-              <th v-if="col.head" :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${col.onClick ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`" scope="row" class="px-1 py-1 font-medium text-gray-900 whitespace-nowrap md:py-4 md:px-6 dark:text-white" @click.stop="col.onClick ? col.onClick(elem) : () => {}">
-                <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+              <th
+                v-if="col.head"
+                :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${(col.onClick || getCellColumnLinkHref(i, _y)) ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`"
+                scope="row"
+                class="px-1 py-1 font-medium text-gray-900 whitespace-nowrap md:py-4 md:px-6 dark:text-white"
+                @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+              >
+                <a
+                  v-if="getCellColumnLinkHref(i, _y)"
+                  :href="getCellColumnLinkHref(i, _y)"
+                  class="block w-full text-inherit"
+                  @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
+                >
+                  <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                  <template v-else>
+                    {{ displayValueKey(elem, col) }}
+                  </template>
+                </a>
                 <template v-else>
-                  {{ displayValueKey(elem, col) }}
+                  <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                  <template v-else>
+                    {{ displayValueKey(elem, col) }}
+                  </template>
                 </template>
               </th>
               <td v-else-if="col.icon" :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''}`" class="px-1 py-1 cursor-pointer md:py-4 md:px-6" @click.stop="col.onClick ? col.onClick(elem) : () => {}">
                 <component :is="col.icon" />
               </td>
-              <td v-else :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${col.onClick ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`" class="px-1 py-1 md:py-4 md:px-6" @click.stop="col.onClick ? col.onClick(elem) : () => {}">
-                <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+              <td
+                v-else
+                :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${(col.onClick || getCellColumnLinkHref(i, _y)) ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`"
+                class="px-1 py-1 md:py-4 md:px-6"
+                @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+              >
+                <a
+                  v-if="getCellColumnLinkHref(i, _y)"
+                  :href="getCellColumnLinkHref(i, _y)"
+                  class="block w-full text-inherit"
+                  @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
+                >
+                  <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                  <template v-else>
+                    {{ displayValueKey(elem, col) }}
+                  </template>
+                </a>
                 <template v-else>
-                  {{ displayValueKey(elem, col) }}
+                  <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
+                  <template v-else>
+                    {{ displayValueKey(elem, col) }}
+                  </template>
                 </template>
               </td>
             </template>

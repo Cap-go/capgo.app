@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import EmptyState from '~/components/EmptyState.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceSubpage } from '~/composables/useDeviceSubpage'
 import IconAlertCircle from '~/icons/alert-circle.svg?component'
-import { getOptionalRouter, handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
-const router = getOptionalRouter()
+const router = useRouter()
 
 const { t } = useI18n()
 const {

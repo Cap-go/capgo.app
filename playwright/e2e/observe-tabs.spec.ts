@@ -24,6 +24,7 @@ test.describe('Observe sections', () => {
     await expect(compatibilityTab).toBeVisible()
     await expect(logsTab).toBeVisible()
     await expect(page.getByRole('link', { name: 'Plugins', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Plugins', exact: true })).toHaveCount(0)
     await expect(errorsTab).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('[data-test="observe-updater-version-filter"]')).toBeVisible()
 
