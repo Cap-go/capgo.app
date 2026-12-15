@@ -14,10 +14,6 @@ describe('cron task duration diagnostics', () => {
       await client.query('BEGIN')
       // Session-local fixtures: never mutate cron_tasks, cron_scheduler_state, or dispatch real queues.
       await runSqlScript(client, `
-        CREATE TEMP TABLE cron_scheduler_state (
-          id boolean PRIMARY KEY DEFAULT true CHECK (id),
-          last_minute_run timestamptz NOT NULL DEFAULT '-infinity'::timestamptz
-        );
         CREATE TEMP TABLE cron_tasks (
           id int, name text, enabled boolean DEFAULT true, task_type text,
           target text, payload jsonb, batch_size int, second_interval int,
