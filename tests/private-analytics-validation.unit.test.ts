@@ -307,7 +307,59 @@ describe('private analytics route validation', () => {
       limit: 10 - initial,
       offset: undefined,
       os_version_compare: { op: 'gte', value: '14' },
-    }), false, { requireCompletePage: true })
+    }), false)
+  })
+
+  it('merges a partial sparse scan chunk with the rest of the same console page', async () => {
+    readDevicesMock
+      .mockResolvedValueOnce({ data: [{ device_id: 'a' }, { device_id: 'b' }], nextCursor: 'scan-mid', hasMore: true })
+      .mockResolvedValueOnce({ data: [{ device_id: 'sole' }], hasMore: false })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      versionName: '1.0.0',
+      versionNameOp: 'lte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      data: [{ device_id: 'a' }, { device_id: 'b' }, { device_id: 'sole' }],
+      hasMore: false,
+    })
+    expect(readDevicesMock).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
+      cursor: 'scan-mid',
+      limit: 8,
+    }), false)
+  })
+
+  it('chains sparse scan continuations until the console page is filled or the scan ends', async () => {
+    const sole = { device_id: 'sole' }
+    readDevicesMock
+      .mockResolvedValueOnce({ data: [], nextCursor: 'scan-1', hasMore: true })
+      .mockResolvedValueOnce({ data: [], nextCursor: 'scan-2', hasMore: true })
+      .mockResolvedValueOnce({ data: [sole], hasMore: false })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      versionName: '1.0.0',
+      versionNameOp: 'lte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ data: [sole], hasMore: false })
+    expect(readDevicesMock).toHaveBeenCalledTimes(3)
+    expect(readDevicesMock).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
+      cursor: 'scan-1',
+      limit: 10,
+      offset: undefined,
+    }), false)
+    expect(readDevicesMock).toHaveBeenNthCalledWith(3, expect.anything(), expect.objectContaining({
+      cursor: 'scan-2',
+      limit: 10,
+      offset: undefined,
+    }), false)
   })
 
   it('passes osVersion compare filters to countDevices on /private/devices', async () => {

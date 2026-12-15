@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { Order, ReadDevicesParams } from '../utils/types.ts'
+import type { Order, ReadDevicesParams, ReadDevicesResponse } from '../utils/types.ts'
 import type { VersionCompareFilter, VersionCompareOp } from '../utils/versionCompare.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
@@ -206,6 +206,39 @@ async function resolveOverrideDeviceIds(c: Context<MiddlewareKeyVariables>, body
   return data.map(row => row.device_id)
 }
 
+/** Console pages are numbered; scan continuation cursors must not become the next page cursor. */
+const MAX_CONSOLE_SCAN_CONTINUATIONS = 64
+
+async function readConsoleDevicesPage(
+  c: Context,
+  params: ReadDevicesParams,
+  customIdMode: boolean,
+): Promise<ReadDevicesResponse> {
+  const pageLimit = params.limit ?? DEFAULT_LIMIT
+  let merged = await readDevices(c, params, customIdMode)
+  let continuations = 0
+  while (
+    merged.hasMore
+    && merged.nextCursor
+    && merged.data.length < pageLimit
+    && continuations < MAX_CONSOLE_SCAN_CONTINUATIONS
+  ) {
+    continuations++
+    const rest = await readDevices(c, {
+      ...params,
+      cursor: merged.nextCursor,
+      offset: undefined,
+      limit: pageLimit - merged.data.length,
+    }, customIdMode)
+    merged = {
+      data: [...merged.data, ...rest.data],
+      nextCursor: rest.nextCursor,
+      hasMore: rest.hasMore,
+    }
+  }
+  return merged
+}
+
 function toReadDevicesParams(body: z.infer<typeof devicesBodySchema>, limit?: number): { params: ReadDevicesParams, customIdMode: boolean } {
   const devicesIds = body.devicesId ?? body.deviceIds ?? []
   const { versionNameFilter, versionNameCompare, osVersionCompare } = resolveVersionCompares(body)
@@ -267,20 +300,7 @@ app.post('/', middlewareAuth(), async (c) => {
     })
   }
   const { params, customIdMode } = toReadDevicesParams(body, body.limit)
-  const page = await readDevices(c, params, customIdMode)
-  // The console caches one cursor per numbered page. A sparse scan cursor
-  // must be consumed here before it can shift the next logical page.
-  const remaining = (params.limit ?? DEFAULT_LIMIT) - page.data.length
-  if (page.hasMore && page.nextCursor && remaining > 0) {
-    const rest = await readDevices(c, {
-      ...params,
-      cursor: page.nextCursor,
-      offset: undefined,
-      limit: remaining,
-    }, customIdMode, { requireCompletePage: true })
-    return c.json({ ...rest, data: [...page.data, ...rest.data] })
-  }
-  return c.json(page)
+  return c.json(await readConsoleDevicesPage(c, params, customIdMode))
 })
 
 app.post('/export', middlewareAuth(), async (c) => {
