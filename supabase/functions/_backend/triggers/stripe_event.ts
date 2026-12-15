@@ -563,14 +563,65 @@ async function refreshPlanStatusAfterStripeSubscriptionChange(
   didPersist: StripeSubscriptionPersistOutcome,
   priorStripeInfo?: Pick<StripeInfoRow, 'product_id' | 'price_id'> | null,
   firstPaidAt?: string | null,
+  recoverStaleExceededFlags?: boolean,
 ): Promise<void> {
   const planChanged = shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, priorStripeInfo)
-  if (!planChanged && !firstPaidAt)
+  if (!planChanged && !firstPaidAt && !recoverStaleExceededFlags)
     return
   if (didPersist !== 'applied' && didPersist !== 'duplicate' && didPersist !== 'stale')
     return
 
   await recomputeOrgPlanStatusWithFallback(c, org, stripeData.data.customer_id)
+}
+
+function stripeInfoHasStaleExceededFlags(
+  stripeInfo: Pick<StripeInfoRow, 'mau_exceeded' | 'storage_exceeded' | 'bandwidth_exceeded' | 'build_time_exceeded' | 'terminal_time_exceeded'>,
+) {
+  return Boolean(
+    stripeInfo.mau_exceeded
+    || stripeInfo.storage_exceeded
+    || stripeInfo.bandwidth_exceeded
+    || stripeInfo.build_time_exceeded
+    || stripeInfo.terminal_time_exceeded,
+  )
+}
+
+function buildInvoicePlanRefreshStripeData(
+  customerId: string,
+  customer: Pick<StripeInfoRow, 'product_id' | 'price_id'>,
+): StripeData {
+  return {
+    data: {
+      customer_id: customerId,
+      product_id: customer.product_id ?? undefined,
+      price_id: customer.price_id ?? undefined,
+      status: 'succeeded',
+    },
+    isUpgrade: false,
+    previousPriceId: customer.price_id ?? undefined,
+    previousProductId: customer.product_id ?? undefined,
+  }
+}
+
+async function refreshPlanStatusAfterInvoicePayment(
+  c: Context,
+  org: Org,
+  customerId: string,
+  customer: Pick<StripeInfoRow, 'product_id' | 'price_id' | 'paid_at' | 'mau_exceeded' | 'storage_exceeded' | 'bandwidth_exceeded' | 'build_time_exceeded' | 'terminal_time_exceeded'>,
+  options: { firstPaidAt?: string | null, staleExceededFlags?: boolean },
+): Promise<void> {
+  const recoverStaleExceededFlags = options.staleExceededFlags === true && stripeInfoHasStaleExceededFlags(customer)
+  if (!options.firstPaidAt && !recoverStaleExceededFlags)
+    return
+  await refreshPlanStatusAfterStripeSubscriptionChange(
+    c,
+    org,
+    buildInvoicePlanRefreshStripeData(customerId, customer),
+    'applied',
+    customer,
+    options.firstPaidAt,
+    recoverStaleExceededFlags,
+  )
 }
 
 function getSubscriptionTrackingState(
@@ -2457,6 +2508,9 @@ async function handlePaidSubscriptionRenewal(
   // Live row moved to failed since the cached SELECT *: run the locked persistInvoicePayment path.
   if (liveCheck === 'fallback_to_persist')
     return null
+  if (stripeInfoHasStaleExceededFlags(customer)) {
+    await refreshPlanStatusAfterInvoicePayment(c, org, customerId, customer, { staleExceededFlags: true })
+  }
   return {
     response: c.json(BRES),
     canRecoverDunning: needsRecoveryValidation && liveCheck === 'eligible',
@@ -2507,30 +2561,22 @@ async function invoicePaid(
     cloudlog({ requestId: c.get('requestId'), message: 'Paid invoice does not change the stored subscription', orgId: org.id, subscriptionId, storedSubscriptionId: customer.subscription_id, storedStatus: customer.status })
     return { response: c.json(BRES), canRecoverDunning: false }
   }
-  if (status === 'already_succeeded')
+  if (status === 'already_succeeded') {
+    await refreshPlanStatusAfterInvoicePayment(c, org, stripeData.data.customer_id, customer, { staleExceededFlags: true })
     return { response: c.json(BRES), canRecoverDunning: true }
+  }
 
   // Sync can zero extra MAU while the first invoice is unpaid. Restore it once that invoice is paid.
   if (paidInvoice)
     await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
 
   cloudlog({ requestId: c.get('requestId'), message: 'Paid subscription invoice granted paid access', orgId: org.id, subscriptionId })
-  const plans = await getBillingPlans(c)
-  const plan = plans.find(candidate => candidate.stripe_id === customer.product_id || candidate.stripe_id_us === customer.product_id)
   if (firstPaidAt) {
+    await refreshPlanStatusAfterInvoicePayment(c, org, stripeData.data.customer_id, customer, { firstPaidAt })
+    const plans = await getBillingPlans(c)
+    const plan = plans.find(candidate => candidate.stripe_id === customer.product_id || candidate.stripe_id_us === customer.product_id)
     // Scheduled first, before any step that can fail the webhook (see createdOrUpdated).
     await scheduleOpenAIFirstPayment(c, org, firstPaidAt, plan?.name || customer.price_id)
-    await refreshPlanStatusAfterStripeSubscriptionChange(c, org, {
-      data: {
-        customer_id: stripeData.data.customer_id,
-        product_id: customer.product_id ?? undefined,
-        price_id: customer.price_id ?? undefined,
-        status: 'succeeded',
-      },
-      isUpgrade: false,
-      previousPriceId: customer.price_id ?? undefined,
-      previousProductId: customer.product_id ?? undefined,
-    }, 'applied', customer, firstPaidAt)
   }
   await syncBillingBentoTagsFromStoredStripeInfo(c, org, stripeData.data.customer_id)
   await backgroundTask(c, Promise.all([
