@@ -62,6 +62,7 @@ describe('replication window migration rules', () => {
     ['SELECT 1 AS id INTO public.snapshot UNION ALL SELECT 2', 'SELECT INTO public.snapshot'],
     ['SELECT INTO public.review_snapshot FROM public.review_source', 'SELECT INTO public.review_snapshot'],
     ['DO $$ DECLARE n boolean; BEGIN n := pgmq.create_non_partitioned(\'review_queue\') IS NULL; END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
+    ['DO $$ DECLARE "queue name" boolean; BEGIN "queue name" := pgmq.create_non_partitioned(\'new_queue\') IS NULL; END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
     ['DROP SCHEMA auth_cf CASCADE', 'DROP SCHEMA auth_cf'],
     ['DROP TYPE public.platform CASCADE', 'DROP TYPE public.platform CASCADE'],
     ['ALTER SCHEMA private RENAME TO archived', 'ALTER SCHEMA private RENAME TO archived'],

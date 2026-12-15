@@ -268,7 +268,7 @@ class StatementChecker {
     // Conditions and other expressions run too (IF pgmq.create(...) ...); only their calls matter.
     for (const expression of expressions) {
       // Assignments (parseMode 3+) keep their target: `n := expr` or `r.f[1] = expr`.
-      const select = `SELECT ${expression.replace(/^\s*[\w."$]+(?:\[[^\]]*\])*\s*:?=\s*/, '')}`
+      const select = `SELECT ${expression.replace(/^\s*(?:"(?:[^"]|"")*"|[\w$]+)(?:\s*\.\s*(?:"(?:[^"]|"")*"|[\w$]+))*(?:\[[^\]]*\])*\s*:?=\s*/, '')}`
       const stmts = await parse(select).then(result => result.stmts ?? [], () => [])
       for (const { stmt } of stmts) {
         if (stmt)
