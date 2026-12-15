@@ -363,4 +363,24 @@ describe('refreshPlanStatusAfterStripeSubscriptionChange duplicate and stale', (
     )
     expect(checkPlanStatusOnly).toHaveBeenCalledOnce()
   })
+
+  it('recomputes on first payment when product and price stay unchanged', async () => {
+    const unchangedPlanStripeData = {
+      data: {
+        customer_id: CUSTOMER_ID,
+        product_id: TEAM_PRODUCT_ID,
+        price_id: TEAM_PRICE_ID,
+      },
+    } as StripeData
+
+    await refreshPlanStatusAfterStripeSubscriptionChange(
+      makeContext('evt_first_paid'),
+      { id: ORG_ID, name: 'Test org' } as any,
+      unchangedPlanStripeData,
+      'applied',
+      { product_id: TEAM_PRODUCT_ID, price_id: TEAM_PRICE_ID },
+      '2026-12-15T00:00:00.000Z',
+    )
+    expect(checkPlanStatusOnly).toHaveBeenCalledOnce()
+  })
 })

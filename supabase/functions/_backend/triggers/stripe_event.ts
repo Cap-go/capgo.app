@@ -458,6 +458,40 @@ async function recomputeOrgPlanStatusAfterStripePlanChange(c: Context, orgId: st
   }
 }
 
+async function recomputeOrgPlanStatusWithFallback(
+  c: Context,
+  org: Pick<Org, 'id'>,
+  customerId: string | null | undefined,
+): Promise<void> {
+  try {
+    await touchOrgPlanStatsRefreshRequested(c, org.id)
+    await recomputeOrgPlanStatusAfterStripePlanChange(c, org.id)
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'plan status recompute after billing change failed',
+      orgId: org.id,
+      customerId,
+      error,
+    })
+    if (!customerId)
+      return
+    try {
+      await queueOrgPlanStatusRecompute(c, org.id, customerId)
+    }
+    catch (queueError) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'queue cron_stat_org after plan recompute failure failed',
+        orgId: org.id,
+        customerId,
+        error: queueError,
+      })
+    }
+  }
+}
+
 function toPlanRow(row: listAllBillingPlans.Row): PlanRow {
   return {
     ...row,
@@ -528,40 +562,66 @@ async function refreshPlanStatusAfterStripeSubscriptionChange(
   stripeData: StripeData,
   didPersist: StripeSubscriptionPersistOutcome,
   priorStripeInfo?: Pick<StripeInfoRow, 'product_id' | 'price_id'> | null,
+  firstPaidAt?: string | null,
+  recoverStaleExceededFlags?: boolean,
 ): Promise<void> {
-  if (!shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, priorStripeInfo))
+  const planChanged = shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, priorStripeInfo)
+  if (!planChanged && !firstPaidAt && !recoverStaleExceededFlags)
     return
   if (didPersist !== 'applied' && didPersist !== 'duplicate' && didPersist !== 'stale')
     return
 
-  try {
-    await touchOrgPlanStatsRefreshRequested(c, org.id)
-    await recomputeOrgPlanStatusAfterStripePlanChange(c, org.id)
+  await recomputeOrgPlanStatusWithFallback(c, org, stripeData.data.customer_id)
+}
+
+function stripeInfoHasStaleExceededFlags(
+  stripeInfo: Pick<StripeInfoRow, 'mau_exceeded' | 'storage_exceeded' | 'bandwidth_exceeded' | 'build_time_exceeded' | 'terminal_time_exceeded'>,
+) {
+  return Boolean(
+    stripeInfo.mau_exceeded
+    || stripeInfo.storage_exceeded
+    || stripeInfo.bandwidth_exceeded
+    || stripeInfo.build_time_exceeded
+    || stripeInfo.terminal_time_exceeded,
+  )
+}
+
+function buildInvoicePlanRefreshStripeData(
+  customerId: string,
+  customer: Pick<StripeInfoRow, 'product_id' | 'price_id'>,
+): StripeData {
+  return {
+    data: {
+      customer_id: customerId,
+      product_id: customer.product_id ?? undefined,
+      price_id: customer.price_id ?? undefined,
+      status: 'succeeded',
+    },
+    isUpgrade: false,
+    previousPriceId: customer.price_id ?? undefined,
+    previousProductId: customer.product_id ?? undefined,
   }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'plan status recompute after Stripe plan change failed',
-      orgId: org.id,
-      customerId: stripeData.data.customer_id,
-      error,
-    })
-    const customerId = stripeData.data.customer_id
-    if (!customerId)
-      return
-    try {
-      await queueOrgPlanStatusRecompute(c, org.id, customerId)
-    }
-    catch (queueError) {
-      cloudlogErr({
-        requestId: c.get('requestId'),
-        message: 'queue cron_stat_org after plan recompute failure failed',
-        orgId: org.id,
-        customerId,
-        error: queueError,
-      })
-    }
-  }
+}
+
+async function refreshPlanStatusAfterInvoicePayment(
+  c: Context,
+  org: Org,
+  customerId: string,
+  customer: Pick<StripeInfoRow, 'product_id' | 'price_id' | 'paid_at' | 'mau_exceeded' | 'storage_exceeded' | 'bandwidth_exceeded' | 'build_time_exceeded' | 'terminal_time_exceeded'>,
+  options: { firstPaidAt?: string | null, staleExceededFlags?: boolean },
+): Promise<void> {
+  const recoverStaleExceededFlags = options.staleExceededFlags === true && stripeInfoHasStaleExceededFlags(customer)
+  if (!options.firstPaidAt && !recoverStaleExceededFlags)
+    return
+  await refreshPlanStatusAfterStripeSubscriptionChange(
+    c,
+    org,
+    buildInvoicePlanRefreshStripeData(customerId, customer),
+    'applied',
+    customer,
+    options.firstPaidAt,
+    recoverStaleExceededFlags,
+  )
 }
 
 function getSubscriptionTrackingState(
@@ -1797,7 +1857,7 @@ async function createdOrUpdated(
           stripeEventId: c.get('stripeEvent')!.id,
           subscriptionId: stripeData.data.subscription_id,
         })
-        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, firstPaidAt)
         return
       }
       if (didPersist === 'stale') {
@@ -1808,7 +1868,7 @@ async function createdOrUpdated(
           eventOccurredAtIso,
           subscriptionId: stripeData.data.subscription_id,
         })
-        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, firstPaidAt)
         return
       }
       if (didPersist === 'missing')
@@ -1816,7 +1876,7 @@ async function createdOrUpdated(
     }
 
     try {
-      await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+      await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, firstPaidAt)
 
       const openAIFirstPaymentAt = getOpenAIFirstPaymentAt({
       firstPaidAt,
@@ -2448,6 +2508,9 @@ async function handlePaidSubscriptionRenewal(
   // Live row moved to failed since the cached SELECT *: run the locked persistInvoicePayment path.
   if (liveCheck === 'fallback_to_persist')
     return null
+  if (stripeInfoHasStaleExceededFlags(customer)) {
+    await refreshPlanStatusAfterInvoicePayment(c, org, customerId, customer, { staleExceededFlags: true })
+  }
   return {
     response: c.json(BRES),
     canRecoverDunning: needsRecoveryValidation && liveCheck === 'eligible',
@@ -2498,17 +2561,20 @@ async function invoicePaid(
     cloudlog({ requestId: c.get('requestId'), message: 'Paid invoice does not change the stored subscription', orgId: org.id, subscriptionId, storedSubscriptionId: customer.subscription_id, storedStatus: customer.status })
     return { response: c.json(BRES), canRecoverDunning: false }
   }
-  if (status === 'already_succeeded')
+  if (status === 'already_succeeded') {
+    await refreshPlanStatusAfterInvoicePayment(c, org, stripeData.data.customer_id, customer, { staleExceededFlags: true })
     return { response: c.json(BRES), canRecoverDunning: true }
+  }
 
   // Sync can zero extra MAU while the first invoice is unpaid. Restore it once that invoice is paid.
   if (paidInvoice)
     await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
 
   cloudlog({ requestId: c.get('requestId'), message: 'Paid subscription invoice granted paid access', orgId: org.id, subscriptionId })
-  const plans = await getBillingPlans(c)
-  const plan = plans.find(candidate => candidate.stripe_id === customer.product_id || candidate.stripe_id_us === customer.product_id)
   if (firstPaidAt) {
+    await refreshPlanStatusAfterInvoicePayment(c, org, stripeData.data.customer_id, customer, { firstPaidAt })
+    const plans = await getBillingPlans(c)
+    const plan = plans.find(candidate => candidate.stripe_id === customer.product_id || candidate.stripe_id_us === customer.product_id)
     // Scheduled first, before any step that can fail the webhook (see createdOrUpdated).
     await scheduleOpenAIFirstPayment(c, org, firstPaidAt, plan?.name || customer.price_id)
   }

@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
 import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
-import { cleanupPostgresClient, getSupabaseClient, POSTGRES_URL, TEST_EMAIL, USER_ID } from './test-utils.ts'
+import { cleanupPostgresClient, getSupabaseClient, POSTGRES_URL, PRODUCT_ID, TEST_EMAIL, USER_ID } from './test-utils.ts'
 
 vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: vi.fn().mockResolvedValue(undefined),
@@ -25,15 +25,20 @@ const {
   createdOrUpdated,
   resolveActiveSubscriptionStatus,
   shouldRecomputePlanStatusAfterStripeSubscriptionChange,
+  shouldRefreshPlanStatusAfterStripeSubscriptionChange,
 } = stripeEventTestUtils
 
 const MAKER_PRODUCT_ID = 'prod_LQIs1Yucml9ChU'
 const TEAM_PRODUCT_ID = 'prod_LQIugvJcPrxhda'
+const SOLO_PRODUCT_ID = PRODUCT_ID
 const MAKER_MONTHLY_PRICE_ID = 'price_1KjSGyGH46eYKnWwL4h14DsK'
 const TEAM_MONTHLY_PRICE_ID = 'price_1KjSIUGH46eYKnWwWHvg8XYs'
+const SOLO_MONTHLY_PRICE_ID = 'price_1LVvuZGH46eYKnWwuGKOf4DK'
 const MAKER_BUILD_LIMIT = 7_200
 const TEAM_BUILD_LIMIT = 36_000
+const SOLO_BUILD_LIMIT = 3_600
 const USAGE_OVER_MAKER_UNDER_TEAM = 8_000
+const USAGE_UNDER_SOLO_LIMIT = 2_000
 
 const testRunId = randomUUID()
 const ORG_ID = testRunId
@@ -150,6 +155,69 @@ async function invokeCreatedOrUpdated(
     .single()
   if (stripeInfoError)
     throw stripeInfoError
+  const eventOccurredAtIso = new Date().toISOString()
+  const originalStatus = stripeData.data.status
+  if (originalStatus) {
+    stripeData.data.status = resolveActiveSubscriptionStatus(
+      originalStatus,
+      currentStripeInfo,
+      stripeData.data.subscription_id,
+      'paid',
+    )
+  }
+  await createdOrUpdated(c, stripeData, org!, currentStripeInfo, eventOccurredAtIso, originalStatus)
+}
+
+function makeSubscriptionFirstPaymentEvent(
+  priceId: string,
+  productId: string,
+  stripeCustomerId: string,
+  subscriptionId: string,
+): Stripe.CustomerSubscriptionUpdatedEvent {
+  return {
+    data: {
+      object: {
+        customer: stripeCustomerId,
+        id: subscriptionId,
+        items: {
+          data: [makeSubscriptionItem(priceId, productId)],
+        },
+        status: 'active',
+      },
+      previous_attributes: {
+        status: 'incomplete',
+      },
+    },
+    type: 'customer.subscription.updated',
+  } as Stripe.CustomerSubscriptionUpdatedEvent
+}
+
+async function invokeCreatedOrUpdatedFirstPayment(
+  priceId: string,
+  productId: string,
+  orgId: string,
+  stripeCustomerId: string,
+  subscriptionId: string,
+  stripeEventId = `evt_${randomUUID()}`,
+) {
+  const c = createBackendContext(stripeEventId)
+  const stripeEvent = makeSubscriptionFirstPaymentEvent(priceId, productId, stripeCustomerId, subscriptionId)
+  const stripeData = extractDataEvent(c, stripeEvent)
+  expect(stripeData.data.product_id).toBe(productId)
+  expect(stripeData.data.price_id).toBe(priceId)
+  expect(shouldRecomputePlanStatusAfterStripeSubscriptionChange(stripeData)).toBe(false)
+  const supabase = getSupabaseClient()
+  const { data: org, error: orgError } = await supabase.from('orgs').select('*').eq('id', orgId).single()
+  if (orgError)
+    throw orgError
+  const { data: currentStripeInfo, error: stripeInfoError } = await supabase
+    .from('stripe_info')
+    .select('*')
+    .eq('customer_id', stripeCustomerId)
+    .single()
+  if (stripeInfoError)
+    throw stripeInfoError
+  expect(shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, currentStripeInfo)).toBe(false)
   const eventOccurredAtIso = new Date().toISOString()
   const originalStatus = stripeData.data.status
   if (originalStatus) {
@@ -486,5 +554,132 @@ describe('build_time_exceeded after Stripe createdOrUpdated (builder-only org)',
     expect(stripeInfo?.build_time_exceeded).toBe(false)
     expect(stripeInfo?.is_good_plan).toBe(true)
     expect(await isBuildTimeAllowed(BUILDER_ORG_ID)).toBe(true)
+  })
+})
+
+const trialFirstPaymentRunId = randomUUID()
+const TRIAL_FIRST_PAYMENT_ORG_ID = trialFirstPaymentRunId
+const TRIAL_FIRST_PAYMENT_CUSTOMER_ID = `cus_trial_first_pay_${trialFirstPaymentRunId.slice(0, 8)}`
+const TRIAL_FIRST_PAYMENT_SUBSCRIPTION_ID = `sub_trial_first_pay_${trialFirstPaymentRunId.slice(0, 8)}`
+const TRIAL_FIRST_PAYMENT_APPNAME = `com.build.trial.pay.${trialFirstPaymentRunId.slice(0, 8)}`
+
+describe('build_time_exceeded after trial first payment on the same plan', () => {
+  beforeAll(async () => {
+    const supabase = getSupabaseClient()
+    const trialAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+
+    const { error: stripeError } = await supabase.from('stripe_info').insert({
+      bandwidth_exceeded: false,
+      build_time_exceeded: false,
+      customer_id: TRIAL_FIRST_PAYMENT_CUSTOMER_ID,
+      is_good_plan: true,
+      mau_exceeded: false,
+      paid_at: null,
+      plan_usage: 50,
+      price_id: SOLO_MONTHLY_PRICE_ID,
+      product_id: SOLO_PRODUCT_ID,
+      status: 'created' as const,
+      storage_exceeded: false,
+      subscription_anchor_end: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
+      subscription_anchor_start: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString(),
+      subscription_id: TRIAL_FIRST_PAYMENT_SUBSCRIPTION_ID,
+      trial_at: trialAt,
+    })
+    if (stripeError)
+      throw stripeError
+
+    const { error: orgError } = await supabase.from('orgs').insert({
+      created_by: USER_ID,
+      customer_id: TRIAL_FIRST_PAYMENT_CUSTOMER_ID,
+      id: TRIAL_FIRST_PAYMENT_ORG_ID,
+      management_email: TEST_EMAIL,
+      name: `Trial first payment org ${trialFirstPaymentRunId.slice(0, 8)}`,
+    })
+    if (orgError)
+      throw orgError
+
+    const { error: appError } = await supabase.from('apps').insert({
+      app_id: TRIAL_FIRST_PAYMENT_APPNAME,
+      icon_url: 'https://example.com/icon.png',
+      name: 'Trial first payment app',
+      owner_org: TRIAL_FIRST_PAYMENT_ORG_ID,
+    })
+    if (appError)
+      throw appError
+  })
+
+  beforeEach(async () => {
+    const supabase = getSupabaseClient()
+    const today = new Date().toISOString().split('T')[0]
+
+    await supabase.from('daily_build_time').delete().eq('app_id', TRIAL_FIRST_PAYMENT_APPNAME)
+    await supabase.from('app_metrics_cache').delete().eq('org_id', TRIAL_FIRST_PAYMENT_ORG_ID)
+    await supabase.from('processed_stripe_events').delete().eq('customer_id', TRIAL_FIRST_PAYMENT_CUSTOMER_ID)
+
+    const { error: stripeError } = await supabase.from('stripe_info').update({
+      bandwidth_exceeded: false,
+      build_time_exceeded: true,
+      is_good_plan: false,
+      last_stripe_event_at: null,
+      mau_exceeded: false,
+      paid_at: null,
+      price_id: SOLO_MONTHLY_PRICE_ID,
+      product_id: SOLO_PRODUCT_ID,
+      status: 'created',
+      storage_exceeded: false,
+    }).eq('customer_id', TRIAL_FIRST_PAYMENT_CUSTOMER_ID)
+    if (stripeError)
+      throw stripeError
+
+    const { error: buildTimeError } = await supabase.from('daily_build_time').insert({
+      app_id: TRIAL_FIRST_PAYMENT_APPNAME,
+      build_count: 2,
+      build_time_unit: USAGE_UNDER_SOLO_LIMIT,
+      date: today,
+    })
+    if (buildTimeError)
+      throw buildTimeError
+  })
+
+  afterAll(async () => {
+    const supabase = getSupabaseClient()
+    const errors: unknown[] = []
+    const track = (error: unknown) => {
+      if (error)
+        errors.push(error)
+    }
+    track((await supabase.from('daily_build_time').delete().eq('app_id', TRIAL_FIRST_PAYMENT_APPNAME)).error)
+    track((await supabase.from('apps').delete().eq('app_id', TRIAL_FIRST_PAYMENT_APPNAME)).error)
+    track((await supabase.from('orgs').delete().eq('id', TRIAL_FIRST_PAYMENT_ORG_ID)).error)
+    track((await supabase.from('stripe_info').delete().eq('customer_id', TRIAL_FIRST_PAYMENT_CUSTOMER_ID)).error)
+    if (errors.length)
+      throw new AggregateError(errors, 'trial-first-payment teardown failed')
+  })
+
+  it('recomputes exceeded flags immediately when payment confirms without a plan change', async () => {
+    const supabase = getSupabaseClient()
+
+    expect(USAGE_UNDER_SOLO_LIMIT).toBeLessThan(SOLO_BUILD_LIMIT)
+    expect(await isBuildTimeAllowed(TRIAL_FIRST_PAYMENT_ORG_ID)).toBe(false)
+
+    await invokeCreatedOrUpdatedFirstPayment(
+      SOLO_MONTHLY_PRICE_ID,
+      SOLO_PRODUCT_ID,
+      TRIAL_FIRST_PAYMENT_ORG_ID,
+      TRIAL_FIRST_PAYMENT_CUSTOMER_ID,
+      TRIAL_FIRST_PAYMENT_SUBSCRIPTION_ID,
+    )
+
+    const { data: stripeInfo } = await supabase
+      .from('stripe_info')
+      .select('build_time_exceeded, is_good_plan, paid_at, product_id, status')
+      .eq('customer_id', TRIAL_FIRST_PAYMENT_CUSTOMER_ID)
+      .single()
+    expect(stripeInfo?.product_id).toBe(SOLO_PRODUCT_ID)
+    expect(stripeInfo?.status).toBe('succeeded')
+    expect(stripeInfo?.paid_at).toBeTruthy()
+    expect(stripeInfo?.build_time_exceeded).toBe(false)
+    expect(stripeInfo?.is_good_plan).toBe(true)
+    expect(await isBuildTimeAllowed(TRIAL_FIRST_PAYMENT_ORG_ID)).toBe(true)
   })
 })
