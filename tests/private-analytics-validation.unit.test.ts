@@ -362,6 +362,25 @@ describe('private analytics route validation', () => {
     }), false)
   })
 
+  it.each([
+    { cursors: ['scan-1', 'scan-2', 'scan-3'], reason: 'exhausted budget' },
+    { cursors: ['scan-1', 'scan-1'], reason: 'repeated cursor' },
+    { cursors: [undefined], reason: 'missing cursor' },
+  ])('rejects an incomplete console page on $reason', async ({ cursors }) => {
+    for (const nextCursor of cursors)
+      readDevicesMock.mockResolvedValueOnce({ data: [{ device_id: 'partial' }], nextCursor, hasMore: true })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      osVersion: '14',
+      osVersionOp: 'gte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(503)
+    expect(readDevicesMock).toHaveBeenCalledTimes(cursors.length)
+  })
+
   it('passes osVersion compare filters to countDevices on /private/devices', async () => {
     countDevicesMock.mockResolvedValue(3)
 

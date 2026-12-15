@@ -6,7 +6,7 @@ import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { normalizeAnalyticsEngineCursorTime } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { sanitizeFilename, toCsv } from '../utils/csv.ts'
-import { parseBody, simpleError, useCors } from '../utils/hono.ts'
+import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { appIdSchema, cursorSchema, deviceIdListSchema, devicesPageOffsetSchema, hasInvalidQueryLimitInput, MAX_DEVICE_ID_FILTER, hasUnsafeDevicesQueryText, queryLimitSchema, safeQueryTextSchema } from '../utils/privateAnalyticsValidation.ts'
@@ -207,7 +207,7 @@ async function resolveOverrideDeviceIds(c: Context<MiddlewareKeyVariables>, body
 }
 
 /** Console pages are numbered; scan continuation cursors must not become the next page cursor. */
-const MAX_CONSOLE_SCAN_CONTINUATIONS = 64
+const MAX_CONSOLE_SCAN_CONTINUATIONS = 2
 
 async function readConsoleDevicesPage(
   c: Context,
@@ -216,14 +216,13 @@ async function readConsoleDevicesPage(
 ): Promise<ReadDevicesResponse> {
   const pageLimit = params.limit ?? DEFAULT_LIMIT
   let merged = await readDevices(c, params, customIdMode)
-  let continuations = 0
-  while (
-    merged.hasMore
-    && merged.nextCursor
-    && merged.data.length < pageLimit
-    && continuations < MAX_CONSOLE_SCAN_CONTINUATIONS
-  ) {
-    continuations++
+  // Each read can already scan 40 candidate pages. Never return an unfinished
+  // scan as a successful numbered page, even if the provider stops advancing.
+  const seen = new Set([params.cursor])
+  while (merged.hasMore && merged.data.length < pageLimit) {
+    if (!merged.nextCursor || seen.has(merged.nextCursor) || seen.size > MAX_CONSOLE_SCAN_CONTINUATIONS)
+      throw quickError(503, 'cannot_load_devices', 'Cannot load devices')
+    seen.add(merged.nextCursor)
     const rest = await readDevices(c, {
       ...params,
       cursor: merged.nextCursor,
