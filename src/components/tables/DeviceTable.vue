@@ -436,10 +436,10 @@ async function recountDevices(loadId: number) {
   // date range change (or a filter set seen before) reuses it.
   const unfilteredKey = getUnfilteredCountKey()
   const cachedAllCount = unfilteredCountCache.get(unfilteredKey)
-  const [filteredCount, allCount] = await Promise.all([
-    countDevices(),
-    cachedAllCount ?? countDevices({ includeDateRange: false }),
-  ])
+  const filteredCount = await countDevices()
+  if (loadId !== activeLoadId.value)
+    return false
+  const allCount = cachedAllCount ?? await countDevices({ includeDateRange: false })
   if (loadId !== activeLoadId.value)
     return false
   // Cache successful counts only (a zero included), so a failure is retried.

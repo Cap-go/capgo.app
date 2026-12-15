@@ -219,6 +219,33 @@ describe('onError PostHog capture', () => {
     }))
   })
 
+  it('logs upstreamCause from quickError on 503 http_exception', async () => {
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { CloudflareAnalyticsHttpError } = await import('../supabase/functions/_backend/utils/cloudflare.ts')
+
+    const upstream = new CloudflareAnalyticsHttpError(503, 'upstream unavailable')
+    const error = new HTTPException(503, {
+      message: 'Cannot load devices',
+      cause: {
+        error: 'cannot_load_devices',
+        message: 'Cannot load devices',
+        moreInfo: { app_id: 'com.example.app' },
+        originalCause: upstream,
+      },
+    })
+
+    const response = await onError('api')(error, createContext(new Request('https://api.capgo.app/private/devices', { method: 'POST' })))
+
+    expect(response.status).toBe(503)
+    expect(cloudlogErrMock).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'http_exception',
+      upstreamCause: expect.objectContaining({
+        name: 'CloudflareAnalyticsHttpError',
+        status: 503,
+      }),
+    }))
+  })
+
   it('captures backend HTTP exceptions in PostHog', async () => {
     const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
 
