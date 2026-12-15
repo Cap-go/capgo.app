@@ -304,8 +304,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     const session = toSession(result.data!)
     if (install)
       appliedSeq = seq
-    // Another caller sharing this exchange already installed the same tokens.
-    if (current?.access_token === session.access_token)
+    // Another caller sharing this exchange already installed the same tokens (both of
+    // them: a response can keep the access token and still rotate the refresh token).
+    if (current?.access_token === session.access_token && current.refresh_token === session.refresh_token)
       return { data: { session: current }, error: null }
     save(session)
     verifiedToken = session.access_token

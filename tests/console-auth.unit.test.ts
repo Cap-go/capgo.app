@@ -778,4 +778,16 @@ describe('console auth client', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('grant_type=refresh_token'))).toHaveLength(1)
     auth.dispose()
   })
+
+  it('stores a rotated refresh token even when the access token is unchanged', async () => {
+    const u1 = userSession('user-1')
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(u1))
+    fetchMock.mockResolvedValueOnce(json({ ...u1, refresh_token: 'refresh-user-1-rotated' }))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const refreshed = await auth.refreshSession()
+    expect(refreshed.data.session?.refresh_token).toBe('refresh-user-1-rotated')
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).refresh_token).toBe('refresh-user-1-rotated')
+    auth.dispose()
+  })
 })
