@@ -20,14 +20,13 @@ interface Env {
   API_SELF?: { fetch: (input: string, init?: RequestInit) => Promise<Response> }
   // The object sees the Worker's bindings: without its own binding the
   // environment no longer runs a dispatcher, so an alarm armed earlier stops.
+  // Only environments that own their database bind it: alpha uses the prod
+  // database, so a dispatcher there would run prod queues on alpha code.
   QUEUE_DISPATCHER?: unknown
-  // Queue Durable Objects (queue_do.ts). Rows switched on in
-  // public.queue_do_targets run there instead of /triggers/queue_consumer/sync,
-  // but only where QUEUE_DO_ROUTING is "on" (prod, local): alpha uses the prod
-  // database, so its dispatcher also claims prod wakeups and must not run them
-  // on alpha code. The same switch sends the updates_cache_purge and
-  // plugin_state_sync wakeups to API_SELF instead of the Supabase Edge URL.
+  // Queue Durable Objects (queue_do.ts): every pgmq queue wakeup runs there.
   QUEUE_CONSUMER?: DurableObjectNamespace
+  // "on" (prod, local): send the updates_cache_purge and plugin_state_sync
+  // wakeups to API_SELF instead of the Supabase Edge URL.
   QUEUE_DO_ROUTING?: string
 }
 
@@ -62,8 +61,9 @@ function isSlow(request: HttpDispatchRequest) {
 // Never create more than one, and never copy this alarm loop into another DO.
 
 /**
- * Replaces pg_net for routed targets: every second, claim the wakeups the
- * database wrote to public.http_dispatch_outbox and send them.
+ * Every second, claim the wakeups the database wrote to
+ * public.http_dispatch_outbox: pgmq queue wakeups run on their QueueConsumer
+ * Durable Object, the other targets are sent as HTTP calls.
  *
  * Requests are not awaited by the alarm, matching pg_net's fire-and-forget
  * behavior: one slow consumer (onboarding waits up to 100s) must not hold back
@@ -88,9 +88,8 @@ export class QueueDispatcher {
   }
 
   async alarm(): Promise<void> {
-    // Routing itself is switched in SQL (public.http_dispatch_targets), so an
-    // enabled dispatcher with nothing routed just claims nothing. Removing the
-    // binding is what stops the loop.
+    // An enabled dispatcher with an empty outbox just claims nothing. Removing
+    // the binding is what stops the loop.
     if (!this.enabled()) {
       await this.ctx.storage.deleteAlarm()
       return
@@ -133,9 +132,8 @@ export class QueueDispatcher {
   }
 
   private dispatch(rows: HttpDispatchRow[]) {
-    const { runs, http } = this.queueDoRouting() ? splitQueueDoRows(rows) : { runs: [], http: rows }
-    for (const run of runs)
-      void this.runQueueDo(run)
+    const { runs, http } = splitQueueDoRows(rows)
+    this.runQueueDos(runs)
     const { requests, rejected } = buildHttpDispatchRequests(
       http,
       this.env.API_SECRET!,
@@ -171,17 +169,24 @@ export class QueueDispatcher {
     }
   }
 
-  private queueDoRouting() {
-    return this.env.QUEUE_DO_ROUTING === 'on' && Boolean(this.env.QUEUE_CONSUMER)
+  private runQueueDos(runs: QueueDoRun[]) {
+    const namespace = this.env.QUEUE_CONSUMER
+    if (!namespace) {
+      // Queues have no other consumer: the messages wait in pgmq until a
+      // Worker with the binding runs them.
+      for (const queueName of new Set(runs.map(run => run.queueName)))
+        logError('queue_dispatcher_queue_do_unavailable', new Error('QUEUE_CONSUMER binding is missing'), { target: queueName })
+      return
+    }
+    for (const run of runs)
+      void this.runQueueDo(namespace, run)
   }
 
   // DO NOT add a timeout or AbortSignal to this stub.fetch() call (reverted
   // from PR #4396). Reasons:
-  // 1. Outbox `timeout_ms` (8 s for most queues) is the HTTP `/triggers/queue_consumer/sync`
-  //    wakeup handshake timeout, where `/sync` returns 202 immediately via
-  //    backgroundTask(). QueueConsumer runs `runQueueBatch()` in `awaited` mode
-  //    and only responds after the entire batch finishes (minutes for slow or
-  //    version queues), so 8 s aborts healthy batches.
+  // 1. QueueConsumer responds only after the whole batch finishes (minutes for
+  //    slow or version queues), so the outbox `timeout_ms` (8 s for most queues)
+  //    would abort healthy batches.
   // 2. Aborting stub.fetch() from QueueDispatcher does NOT cancel QueueConsumer:
   //    the DO keeps processing in the background while Cloudflare records client-
   //    disconnect DO errors (masking real failures) and logs
@@ -191,9 +196,8 @@ export class QueueDispatcher {
   //    by per-message `withTimeout(timeoutMs + 30 s)` + `ctx.abort()` resets on
   //    QueueMessage (see `cloudflare_workers/api/queue_do.ts` and
   //    `docs/durable-objects.md`).
-  private async runQueueDo(run: QueueDoRun) {
+  private async runQueueDo(namespace: DurableObjectNamespace, run: QueueDoRun) {
     try {
-      const namespace = this.env.QUEUE_CONSUMER!
       const stub = namespace.get(namespace.idFromName(run.queueName))
       const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, { method: 'POST', body: JSON.stringify(run) })
       await response.arrayBuffer()
@@ -206,9 +210,8 @@ export class QueueDispatcher {
     }
   }
 
-  // Same gate as the Queue DOs: alpha and preprod read the prod database, so
-  // their dispatchers must not run prod purges or plugin state syncs on their
-  // own code. They, and self-host, keep the outbox URL.
+  // Only where QUEUE_DO_ROUTING is "on" (prod, local). Preprod and self-host
+  // keep the outbox URL.
   private selfTriggerUrl(request: HttpDispatchRequest) {
     return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(request.url) : null
   }

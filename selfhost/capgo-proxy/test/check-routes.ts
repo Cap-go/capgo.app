@@ -63,7 +63,7 @@ const ROUTES: Array<[string, string, string, string, string]> = [
   ['/auth/v1/verify?token=abc&type=signup&redirect_to=https%3A%2F%2Fx', 'GET', 'api', '/private/console/auth/verify', '?token=abc&type=signup&redirect_to=https%3A%2F%2Fx'],
   ['/auth/v1/sso/saml/acs', 'POST', 'api', '/private/console/auth/sso/saml/acs', ''],
   ['/functions/v1/triggers/cron_email', 'POST', 'api', '/triggers/cron_email', ''],
-  ['/functions/v1/triggers/queue_consumer/sync', 'POST', 'api', '/triggers/queue_consumer/sync', ''],
+  ['/functions/v1/triggers/http_dispatch/claim', 'POST', 'api', '/triggers/http_dispatch/claim', ''],
   ['/functions/v1/private/config', 'GET', 'api', '/private/config', ''],
   ['/functions/v1/app?page=2', 'GET', 'api', '/app', '?page=2'],
   ['/functions/v1/ok', 'GET', 'api', '/ok', ''],

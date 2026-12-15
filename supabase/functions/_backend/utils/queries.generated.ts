@@ -907,24 +907,23 @@ export declare namespace checkVersionFilesPresent {
  *   LIMIT :claimLimit
  *   FOR UPDATE SKIP LOCKED
  * )
- * RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls,
- *   EXISTS (SELECT 1 FROM public.queue_do_targets q WHERE q.queue_name = o.target) AS queue_do
+ * RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls
  * ```
  */
 export const claimHttpDispatchOutbox = reylo.definePostgresQuery({
-  sql: "DELETE FROM public.http_dispatch_outbox AS o\nWHERE o.id IN (\n  SELECT id FROM public.http_dispatch_outbox\n  ORDER BY id\n  LIMIT :claimLimit\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls,\n  EXISTS (SELECT 1 FROM public.queue_do_targets q WHERE q.queue_name = o.target) AS queue_do\n",
+  sql: "DELETE FROM public.http_dispatch_outbox AS o\nWHERE o.id IN (\n  SELECT id FROM public.http_dispatch_outbox\n  ORDER BY id\n  LIMIT :claimLimit\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls\n",
   params: ["claimLimit"],
   cardinality: "many",
-  text: "DELETE FROM public.http_dispatch_outbox AS o\nWHERE o.id IN (\n  SELECT id FROM public.http_dispatch_outbox\n  ORDER BY id\n  LIMIT $1\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls,\n  EXISTS (SELECT 1 FROM public.queue_do_targets q WHERE q.queue_name = o.target) AS queue_do",
+  text: "DELETE FROM public.http_dispatch_outbox AS o\nWHERE o.id IN (\n  SELECT id FROM public.http_dispatch_outbox\n  ORDER BY id\n  LIMIT $1\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls",
   order: ["claimLimit"],
   marks: [[128,130]],
   inputs: {"claimLimit":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
-  columns: [["id","text"],["target","text"],["url","text"],["body","json"],["timeout_ms","int"],["calls","int"],["queue_do","bool"]],
-  readers: { bool: reylo.readBool, int: reylo.readNumber, json: reylo.readJson },
-  row: (v) => ({ "id": v[0], "target": v[1], "url": v[2], "body": v[3], "timeout_ms": v[4], "calls": v[5], "queue_do": v[6] }),
+  columns: [["id","text"],["target","text"],["url","text"],["body","json"],["timeout_ms","int"],["calls","int"]],
+  readers: { int: reylo.readNumber, json: reylo.readJson },
+  row: (v) => ({ "id": v[0], "target": v[1], "url": v[2], "body": v[3], "timeout_ms": v[4], "calls": v[5] }),
   source: "supabase/functions/_backend/utils/queries/http_dispatch/claim_http_dispatch_outbox.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<{ claimLimit: number | bigint | string }, { id: string; target: string; url: string; body: Json; timeout_ms: number; calls: number; queue_do: boolean }, "many", "postgres", import("reylo").PostgresQueryError<{
+}) as Query<{ claimLimit: number | bigint | string }, { id: string; target: string; url: string; body: Json; timeout_ms: number; calls: number }, "many", "postgres", import("reylo").PostgresQueryError<{
   "23502": { column: "body" | "calls" | "created_at" | "id" | "target" | "timeout_ms" | "url"; table: "http_dispatch_outbox" };
   "23505": { constraint: "http_dispatch_outbox_pkey"; table: "http_dispatch_outbox" };
   "23514": { constraint: "http_dispatch_outbox_calls_check" | "http_dispatch_outbox_timeout_ms_check"; table: "http_dispatch_outbox" };
@@ -934,13 +933,13 @@ export const claimHttpDispatchOutbox = reylo.definePostgresQuery({
 };
 export declare namespace claimHttpDispatchOutbox {
   type Params = { claimLimit: number | bigint | string };
-  type Row = { id: string; target: string; url: string; body: Json; timeout_ms: number; calls: number; queue_do: boolean };
+  type Row = { id: string; target: string; url: string; body: Json; timeout_ms: number; calls: number };
   type QueryError = import("reylo").PostgresQueryError<{
     "23502": { column: "body" | "calls" | "created_at" | "id" | "target" | "timeout_ms" | "url"; table: "http_dispatch_outbox" };
     "23505": { constraint: "http_dispatch_outbox_pkey"; table: "http_dispatch_outbox" };
     "23514": { constraint: "http_dispatch_outbox_calls_check" | "http_dispatch_outbox_timeout_ms_check"; table: "http_dispatch_outbox" };
   }>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "target"; decode(value: string): string }, { readonly name: "url"; decode(value: string): string }, { readonly name: "body"; decode(value: string): Json }, { readonly name: "timeout_ms"; decode(value: string): number }, { readonly name: "calls"; decode(value: string): number }, { readonly name: "queue_do"; decode(value: string): boolean }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "target"; decode(value: string): string }, { readonly name: "url"; decode(value: string): string }, { readonly name: "body"; decode(value: string): Json }, { readonly name: "timeout_ms"; decode(value: string): number }, { readonly name: "calls"; decode(value: string): number }] } }
 }
 
 /**

@@ -9,8 +9,8 @@ const repoRoot = process.cwd()
 // Extra worker env for E2E (Stripe emulator, web app URL), appended last by
 // scripts/start-cloudflare-workers.sh so it overrides cloudflare_workers/.env.local.
 const generatedEnvPath = resolve(repoRoot, '.context/playwright/cloudflare-workers.playwright.env')
-// Env of the one Supabase Edge Function left (`triggers`), where the workers'
-// QueueDispatcher wakes the queue consumers: supabase/functions/.env plus the same overrides.
+// Env of the one Supabase Edge Function left (`triggers`), which serves the non-queue
+// wakeups the API worker does not take itself: supabase/functions/.env plus the same overrides.
 const sourceTriggersEnvPath = resolve(repoRoot, 'supabase/functions/.env')
 const generatedTriggersEnvPath = resolve(repoRoot, '.context/playwright/supabase-triggers.playwright.env')
 const workerPortOffset = Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')
@@ -124,6 +124,19 @@ async function ensureSupabaseStarted() {
   }
 }
 
+// The queue backlog seed.sql leaves would start running on the Queue DOs as soon as the
+// workers boot, and on direct connections that burst can use up Postgres' connection slots
+// while the tests start. CI empties it first (scripts/quiesce-test-scheduler.ts).
+function quiesceTestScheduler() {
+  const result = spawnSync('bun', ['scripts/supabase-worktree.ts', 'with-env', 'bun', 'scripts/quiesce-test-scheduler.ts'], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: process.env,
+  })
+  if ((result.status ?? 1) !== 0)
+    process.exit(result.status ?? 1)
+}
+
 async function waitForBackendReady(timeoutMs: number) {
   // The console's first paint goes through /private/config and the console
   // query routes, so warm them too instead of only the `ok` probe.
@@ -133,7 +146,7 @@ async function waitForBackendReady(timeoutMs: number) {
   const targetUrls = [
     `${apiWorkerUrl}/ok`,
     `${apiWorkerUrl}/private/config`,
-    `${supabaseApiUrl.replace(/\/$/, '')}/functions/v1/triggers/queue_consumer/health`,
+    `${supabaseApiUrl.replace(/\/$/, '')}/functions/v1/triggers/health`,
   ]
   const startedAt = Date.now()
 
@@ -197,6 +210,9 @@ if (!env.SKIP_SUPABASE_DB_RESET) {
   await resetSupabaseDb()
   await ensureSupabaseStarted()
 }
+
+if (env.PLAYWRIGHT_QUIESCE_SCHEDULER === 'true')
+  quiesceTestScheduler()
 
 const children = [
   spawn('./scripts/start-cloudflare-workers.sh', [], {

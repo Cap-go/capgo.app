@@ -24,14 +24,21 @@ function consoleEvents(worker: string) {
   return { CONSOLE_EVENTS: bindings.durableObject({ worker, exportName: 'ConsoleEvents' }) }
 }
 
-/** Durable Objects of the worker itself, plus the binding the QueueDispatcher calls the triggers through. */
-function selfBindings(worker: string) {
+/**
+ * Durable Objects of the worker itself, plus the QueueDispatcher and the binding it calls the
+ * triggers through. Without the dispatcher nothing claims queue wakeups from the outbox.
+ */
+function selfBindings(worker: string, dispatcher = true) {
   return {
     ...consoleEvents(worker),
-    QUEUE_DISPATCHER: bindings.durableObject({ worker, exportName: 'QueueDispatcher' }),
+    ...(dispatcher
+      ? {
+          QUEUE_DISPATCHER: bindings.durableObject({ worker, exportName: 'QueueDispatcher' }),
+          API_SELF: bindings.worker({ worker }),
+        }
+      : {}),
     QUEUE_CONSUMER: bindings.durableObject({ worker, exportName: 'QueueConsumer' }),
     QUEUE_MESSAGE: bindings.durableObject({ worker, exportName: 'QueueMessage' }),
-    API_SELF: bindings.worker({ worker }),
   }
 }
 
@@ -62,7 +69,9 @@ function cloud(environment: 'prod' | 'preprod' | 'alpha') {
       consume(`capgo-posthog-events-${environment}`),
     ],
     env: {
-      ...selfBindings(`capgo_api-${environment}`),
+      // No QUEUE_DISPATCHER on alpha: it uses the prod database (HYPERDRIVE_CAPGO_DIRECT_EU),
+      // so a dispatcher there would claim prod queue wakeups and run them on alpha code.
+      ...selfBindings(`capgo_api-${environment}`, environment !== 'alpha'),
       ...datasets(API_DATASETS, environment === 'prod' ? '' : `_${environment}`),
       ...pluginStores(environment),
       ...posthogQueue(environment),
@@ -89,8 +98,7 @@ export const modes = {
     triggers: [...route('capgo.app', 'api.capgo.com.cn/*'), ...prod.triggers],
     env: {
       ...prod.env,
-      // Lets the QueueDispatcher send queues listed in public.queue_do_targets to their Queue DO.
-      // Also sends the updates_cache_purge and plugin_state_sync wakeups to this worker (API_SELF) instead of Supabase Edge.
+      // Sends the updates_cache_purge and plugin_state_sync wakeups to this worker (API_SELF) instead of Supabase Edge.
       QUEUE_DO_ROUTING: bindings.text('on'),
       FILES_BANDWIDTH_ZONE_TAGS: bindings.text(FILES_BANDWIDTH_ZONE_TAGS),
       MCP_OAUTH_ISSUER: bindings.text('https://capgo.app'),
