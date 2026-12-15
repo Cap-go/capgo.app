@@ -92,6 +92,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     ...mcpCatalogMatchers,
     /^supabase\/config\.toml$/,
     /^supabase\/functions\//,
+    /^scripts\/bundle-supabase-edge-functions\.ts$/,
     /^supabase\/migrations\//,
     /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
     /^cloudflare_workers\/read-replica-schema-check\//,
