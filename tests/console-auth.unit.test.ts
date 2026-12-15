@@ -950,8 +950,9 @@ describe('console auth client', () => {
     await flush()
     refresh.resolve(json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400))
 
+    // The session ended on its own: that is a missing session, not a superseded one.
     const result = await verifying
-    expect(result.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(result.error).toMatchObject({ name: 'AuthSessionMissingError' })
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/verify'))).toBe(false)
     auth.dispose()
   })
@@ -977,5 +978,24 @@ describe('console auth client', () => {
     expect(result.error).toMatchObject({ name: 'AuthSessionSupersededError' })
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/verify'))).toBe(false)
     auth.dispose()
+  })
+
+  it('signs out without a logout request when the session already ended during the refresh', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1', 5)))
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token')
+      ? Promise.resolve(json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400))
+      : Promise.reject(new Error('unexpected')))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const updated = await auth.updateUser({ password: 'new-password' })
+    expect(updated.error).toMatchObject({ name: 'AuthSessionMissingError' })
+
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1', 5)))
+    const other = createConsoleAuthClient({ baseURL: BASE })
+    expect((await other.signOut()).error).toBeNull()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('logout'))).toBe(false)
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    auth.dispose()
+    other.dispose()
   })
 })

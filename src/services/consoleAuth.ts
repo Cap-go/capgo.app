@@ -334,14 +334,16 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
 
   /**
    * The access token to act on the account that was signed in when the call started
-   * (refreshed when expiring). `superseded` when that session was signed out or replaced
-   * by another user's while the token refreshed: acting with the new token would change
-   * the other account.
+   * (refreshed when expiring). `superseded` when a sign-out, another user's sign-in or
+   * another tab replaced that session while the token refreshed: acting with the new
+   * token would change the other account. A session that simply ended (its refresh
+   * token was rejected) is not superseded: `token` is then null, a missing session.
    */
   async function accessTokenForCaller() {
     const startedFrom = current
+    const startedApplied = appliedSeq
     const token = await accessToken()
-    const superseded = !!startedFrom && current?.user?.id !== startedFrom.user?.id
+    const superseded = !!startedFrom && current?.user?.id !== startedFrom.user?.id && appliedSeq !== startedApplied
     return { token: superseded ? null : token, superseded }
   }
 
