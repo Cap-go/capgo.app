@@ -124,7 +124,9 @@ echo 'Replication window: pushing migrations to Supabase'
 if ! push_migrations "$DATABASE_URL"; then
   echo '::error::Supabase migration push failed after PlanetScale succeeded. PlanetScale is ahead, which additive-only migrations tolerate; fix Supabase, then rerun the deploy.' >&2
   # Earlier migrations of this release may already have created tables; a rerun won't see them as new.
-  if partial="$(new_tables_since_start)" && [[ -n "$partial" ]]; then
+  if ! partial="$(new_tables_since_start)"; then
+    echo "::error::Could not check which tables this failed push already created. A rerun won't publish them: compare the replicated schemas with $SUPABASE_PUBLICATION afterwards and run $(recovery_sql)" >&2
+  elif [[ -n "$partial" ]]; then
     echo "::error::This failed push already created $partial on Supabase. After the rerun, run $(recovery_sql "$partial")" >&2
   fi
   exit 1

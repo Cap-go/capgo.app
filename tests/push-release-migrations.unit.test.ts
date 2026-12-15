@@ -27,6 +27,7 @@ esac
 echo "psql $1 $label" >> "$CALLS_FILE"
 [[ -n "\${FAIL_PSQL:-}" && "$sql" == *"$FAIL_PSQL"* ]] && exit 1
 if [[ "$label" == 'list tables' ]]; then
+  if [[ -e "$CALLS_FILE.listed" && -n "\${FAIL_LIST_AFTER:-}" ]]; then exit 1; fi
   if [[ -e "$CALLS_FILE.listed" ]]; then printf '%b\n' "\${TABLES_AFTER:-}"; else touch "$CALLS_FILE.listed"; printf '%b\n' "\${TABLES_BEFORE:-}"; fi
 elif [[ "$label" == 'publication exists' ]]; then
   echo "\${PUBLICATION_EXISTS:-1}"
@@ -130,6 +131,13 @@ describe('push-release-migrations.sh', () => {
     const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_URL: SUPABASE_URL, TABLES_AFTER: 'public.t' })
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('already created public.t on Supabase. After the rerun, run on Supabase: ALTER PUBLICATION capgo_ps_pub ADD TABLE public.t')
+  })
+
+  it('still prints publication guidance when the failed Supabase push also breaks the table listing', () => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_URL: SUPABASE_URL, FAIL_LIST_AFTER: '1' })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('Could not check which tables this failed push already created')
+    expect(result.stderr).toContain('ALTER PUBLICATION capgo_ps_pub ADD TABLE <new tables>')
   })
 
   it('lists tables only in the replicated schemas, and stops before any push if that fails', () => {
