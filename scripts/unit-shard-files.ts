@@ -43,7 +43,6 @@ const weights: Record<string, number> = {
   'restore-edge-queue-wakeups-migration': 700,
   'delta-files-compact': 500,
   'read-replica-commit-marker-privileges': 300,
-  'queue-do-targets': 300,
 }
 
 export function unitFileWeight(file: string) {
