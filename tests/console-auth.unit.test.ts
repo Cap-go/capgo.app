@@ -541,4 +541,117 @@ describe('console auth client', () => {
     expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
     auth.dispose()
   })
+
+  it('lets a setSession finish after the in-place refresh of the old session is rejected', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1', 5)))
+    const u1Refresh = deferred<Response>()
+    const u2Refresh = deferred<Response>()
+    fetchMock.mockImplementation((_url, init) => JSON.parse(init.body).refresh_token === 'refresh-user-1' ? u1Refresh.promise : u2Refresh.promise)
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const background = auth.getSession()
+    await flush()
+    const expiring = userSession('user-2', 5)
+    const installing = auth.setSession({ access_token: expiring.access_token, refresh_token: expiring.refresh_token })
+    await flush()
+
+    // User 1's token was revoked: that session ends, but the newer install goes ahead.
+    u1Refresh.resolve(json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400))
+    await background
+    u2Refresh.resolve(json(userSession('user-2')))
+    const installed = await installing
+    expect(installed.error).toBeNull()
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    auth.dispose()
+  })
+
+  it('logs out with its own token when another user signs in during the refresh', async () => {
+    const u1 = userSession('user-1', 5)
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(u1))
+    const u2 = userSession('user-2')
+    const u1Refresh = deferred<Response>()
+    fetchMock.mockImplementation((url) => {
+      const path = String(url)
+      if (path.includes('grant_type=refresh_token'))
+        return u1Refresh.promise
+      if (path.includes('logout'))
+        return Promise.resolve(json({}))
+      return Promise.resolve(json(u2))
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    // signOut needs a fresh token for user 1 first...
+    const signingOut = auth.signOut()
+    await flush()
+    // ...and user 2 signs in before that refresh lands.
+    await auth.signInWithPassword({ email: 'user-2@example.com', password: 'pw' })
+    u1Refresh.resolve(json(userSession('user-1')))
+    await signingOut
+
+    const logout = fetchMock.mock.calls.find(([url]) => String(url).includes('logout'))!
+    expect(new Headers(logout[1].headers).get('Authorization')).toBe(`Bearer ${u1.access_token}`)
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    auth.dispose()
+  })
+
+  it('keeps the same user signed in when they sign in again during a logout', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1')))
+    const fresh = session({
+      access_token: fakeJwt({ sub: 'user-1', email: 'user-1@example.com', fresh: true }, 3600),
+      refresh_token: 'refresh-user-1-fresh',
+      user: { id: 'user-1', email: 'user-1@example.com', factors: [] },
+    })
+    const logout = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('logout') ? logout.promise : Promise.resolve(json(fresh)))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const signingOut = auth.signOut()
+    await flush()
+    await auth.signInWithPassword({ email: 'user-1@example.com', password: 'pw' })
+    logout.resolve(json({}))
+    await signingOut
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).refresh_token).toBe('refresh-user-1-fresh')
+    auth.dispose()
+  })
+
+  it('reports a setSession that joined a dropped in-place refresh as superseded', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1')))
+    const u2 = userSession('user-2')
+    const u1Refresh = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? u1Refresh.promise : Promise.resolve(json(u2)))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const refreshing = auth.refreshSession()
+    await flush()
+    await auth.signInWithPassword({ email: 'user-2@example.com', password: 'pw' })
+    // User 1's tokens, handed in while their in-place refresh is still in flight.
+    const old = userSession('user-1', 5)
+    const installing = auth.setSession({ access_token: old.access_token, refresh_token: old.refresh_token })
+    await flush()
+    u1Refresh.resolve(json(userSession('user-1')))
+    await refreshing
+
+    const installed = await installing
+    expect(installed.data.session).toBeNull()
+    expect(installed.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    auth.dispose()
+  })
+
+  it('does not resurrect a session from a setSession that resolves after signOut', async () => {
+    const u2 = userSession('user-2')
+    const profile = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('logout') ? Promise.resolve(json({})) : profile.promise)
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const installing = auth.setSession({ access_token: u2.access_token, refresh_token: u2.refresh_token })
+    await flush()
+    await auth.signOut()
+    profile.resolve(json(u2.user))
+
+    const installed = await installing
+    expect(installed.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    auth.dispose()
+  })
 })

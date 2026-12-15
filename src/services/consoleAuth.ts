@@ -26,6 +26,10 @@ export class ConsoleAuthError extends Error {
   }
 }
 
+function sessionSuperseded() {
+  return new ConsoleAuthError('The session changed while it was being set', 409, 'session_superseded', 'AuthSessionSupersededError')
+}
+
 function sessionMissing() {
   return new ConsoleAuthError('Auth session missing!', 400, 'session_not_found', 'AuthSessionMissingError')
 }
@@ -246,13 +250,19 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   }
 
   async function refreshWith(refreshToken: string, event: AuthChangeEvent = 'TOKEN_REFRESHED'): Promise<Result<{ session: Session | null }>> {
-    const inFlight = refreshing.get(refreshToken)
-    if (inFlight)
-      return inFlight
     // Either the installed session is refreshed in place, or the caller handed in a
     // refresh token to install a session from (setSession, refreshSession).
     const startedFrom = current
     const explicit = startedFrom?.refresh_token !== refreshToken
+    const inFlight = refreshing.get(refreshToken)
+    if (inFlight) {
+      if (!explicit)
+        return inFlight
+      // A caller installing from this token must not read a dropped in-place refresh
+      // ({ session: null, error: null }) as success.
+      const shared = await inFlight
+      return shared.error || shared.data.session ? shared : { data: { session: null }, error: sessionSuperseded() }
+    }
     if (explicit)
       installGeneration += 1
     const startedAt = installGeneration
@@ -262,7 +272,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       // request was in flight: its outcome no longer describes the current session.
       if (explicit ? installGeneration !== startedAt : current?.refresh_token !== refreshToken) {
         if (explicit)
-          return { data: { session: null }, error: new ConsoleAuthError('The session changed while it was being refreshed', 409, 'session_superseded', 'AuthSessionSupersededError') }
+          return { data: { session: null }, error: sessionSuperseded() }
         // When the same user's session was replaced (another tab refreshed it, or
         // they signed in again), that newer session is the answer to this refresh.
         const latest = current
@@ -273,8 +283,8 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
         // The refresh token is gone (rotated elsewhere, revoked, expired): the session
         // it belongs to is over. A caller-supplied token that fails leaves the installed
         // session alone, and transient failures keep the current session.
+        // It ends nothing newer: an install that started meanwhile still goes ahead.
         if (result.error.name === 'AuthApiError' && !explicit) {
-          installGeneration += 1
           save(null)
           emit('SIGNED_OUT', null)
         }
@@ -381,7 +391,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
           return
         const previous = current
         current = readStoredSession(SESSION_STORAGE_KEY)
-        if (!current || previous?.user?.id !== current.user?.id)
+        if (previous?.user?.id !== current?.user?.id)
           installGeneration += 1
         if (!current) {
           verifiedToken = null
@@ -518,8 +528,16 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     },
     async signOut(params: { scope?: 'global' | 'local' | 'others' } = {}) {
       const scope = params.scope ?? 'global'
+      // Signing out locally is an install of "no session": it supersedes installs that
+      // started before it, and yields to sign-ins that start after it.
+      const local = scope !== 'others'
+      if (local)
+        installGeneration += 1
+      const ticket = installGeneration
       const startedFrom = current
-      const token = await accessToken()
+      const freshToken = await accessToken()
+      // Never log out a session that replaced ours while its token was refreshed.
+      const token = installGeneration === ticket ? freshToken : (startedFrom?.access_token ?? null)
       let error: ConsoleAuthError | null = null
       if (token) {
         const result = await request('POST', `logout?scope=${scope}`, { token, body: {} })
@@ -529,10 +547,8 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       }
       // Signing out is the user's decision: the local session goes even when the
       // provider could not be reached, so a reload never restores it.
-      // A different user who signed in while the logout was in flight keeps their session.
-      const replaced = !!current && current.user?.id !== startedFrom?.user?.id
-      if (scope !== 'others' && !replaced) {
-        installGeneration += 1
+      // A session installed while the logout was in flight (a new sign-in) stays.
+      if (local && installGeneration === ticket) {
         save(null)
         emit('SIGNED_OUT', null)
       }
@@ -546,9 +562,14 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
         const refreshed = await refreshWith(tokens.refresh_token, 'SIGNED_IN')
         return { data: { user: refreshed.data.session?.user ?? null, session: refreshed.data.session }, error: refreshed.error }
       }
+      installGeneration += 1
+      const ticket = installGeneration
       const { data, error } = await getUser(tokens.access_token)
       if (error || !data.user)
         return { data: { user: null, session: null }, error: error ?? sessionMissing() }
+      // A sign-in, sign-out or newer setSession while /user was in flight wins.
+      if (installGeneration !== ticket)
+        return { data: { user: null, session: null }, error: sessionSuperseded() }
       const session = installSession({ ...tokens, user: data.user, expires_in: typeof exp === 'number' ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined, expires_at: typeof exp === 'number' ? exp : undefined }, 'SIGNED_IN')
       return { data: { user: session.user, session }, error: null }
     },
