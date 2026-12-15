@@ -162,7 +162,6 @@ export const modes = {
       ...pluginStores('selfhost'),
       ...posthogQueue('prod'),
       ENV_NAME: bindings.text('capgo_api-prod'),
-      QUEUE_DO_ROUTING: bindings.text('on'),
       // The GoTrue container, an external service in the generated config.
       GOTRUE: bindings.worker({ worker: 'gotrue' }),
     },

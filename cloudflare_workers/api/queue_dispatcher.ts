@@ -25,7 +25,7 @@ interface Env {
   QUEUE_DISPATCHER?: unknown
   // Queue Durable Objects (queue_do.ts): every pgmq queue wakeup runs there.
   QUEUE_CONSUMER?: DurableObjectNamespace
-  // "on" (prod, preprod, local, selfhost): send the updates_cache_purge and
+  // "on" (prod, preprod, local): send the updates_cache_purge and
   // plugin_state_sync wakeups to API_SELF instead of the Supabase Edge URL.
   QUEUE_DO_ROUTING?: string
 }
