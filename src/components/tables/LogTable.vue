@@ -293,8 +293,6 @@ columns.value = [
     mobile: true,
     sortable: true,
     head: true,
-    to: (elem: Element) => (!props.deviceId && props.appId ? `/app/${props.appId}/device/${elem.device_id}` : null),
-    onClick: (elem: Element) => openOne(elem),
   },
   {
     label: t('version'),
@@ -310,8 +308,6 @@ columns.value = [
         'data-test': 'log-row-version',
       }, version)
     },
-    to: (elem: Element) => (!props.deviceId && props.appId && elem.version ? `/app/${props.appId}/bundle/${elem.version}` : null),
-    onClick: (elem: Element) => openOneVersion(elem),
   },
   {
     label: t('action'),
@@ -406,6 +402,34 @@ async function openOne(one: Element) {
     return
   router.push(`/app/${props.appId}/device/${one.device_id}`)
 }
+
+const resolvedColumns = computed<TableColumn[]>(() => {
+  const canNavigate = !props.deviceId && Boolean(props.appId)
+  return columns.value.map((col) => {
+    if (col.key === 'device_id') {
+      return {
+        ...col,
+        to: canNavigate ? (elem: Element) => `/app/${props.appId}/device/${elem.device_id}` : undefined,
+        onClick: canNavigate ? (elem: Element) => openOne(elem) : undefined,
+      }
+    }
+    if (col.key === 'version_name') {
+      return {
+        ...col,
+        to: canNavigate ? (elem: Element) => (elem.version ? `/app/${props.appId}/bundle/${elem.version}` : null) : undefined,
+        onClick: canNavigate ? (elem: Element) => openOneVersion(elem) : undefined,
+      }
+    }
+    return col
+  })
+})
+
+function onUpdateColumns(nextColumns: TableColumn[]) {
+  columns.value = columns.value.map((col, index) => ({
+    ...col,
+    sortable: nextColumns[index]?.sortable ?? col.sortable,
+  }))
+}
 onMounted(async () => {
   initializeActionFilters()
   await refreshData()
@@ -437,10 +461,10 @@ watch(range, async () => {
   <div>
     <TableLog
       v-model:filters="actionFilters"
-      v-model:columns="columns"
       v-model:current-page="currentPage"
       v-model:search="search"
       v-model:range="range"
+      :columns="resolvedColumns"
       :element-list="elements"
       filter-text="filter-actions"
       :filter-shortcuts="filterShortcuts"
@@ -451,6 +475,7 @@ watch(range, async () => {
       :fixed-layout="true"
       :app-id="props.appId ?? ''"
       :search-placeholder="deviceId ? t('search-by-device-id-0') : t('search-by-device-id-')"
+      @update:columns="onUpdateColumns"
       @reload="loadOlder()" @reset="refreshData()" @export="exportCsv()"
     />
   </div>

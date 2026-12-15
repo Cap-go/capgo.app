@@ -430,6 +430,11 @@ describe('router navigation anchor rendering', () => {
         to: (elem: { device_id?: string | null }) => (elem.device_id ? `/app/com.demo.app/device/${elem.device_id}` : null),
         onClick: onDeviceClick,
       },
+      {
+        key: 'action',
+        label: 'Action',
+        mobile: true,
+      },
     ]
 
     const root = mountComponent(TableLog, {
@@ -438,8 +443,8 @@ describe('router navigation anchor rendering', () => {
       autoReload: false,
       columns,
       elementList: [
-        { id: 1, version: 42, version_name: '1.2.3', device_id: 'dev-1' },
-        { id: 2, version: null, version_name: '1.2.4', device_id: null },
+        { id: 1, version: 42, version_name: '1.2.3', device_id: 'dev-1', action: 'update' },
+        { id: 2, version: null, version_name: '1.2.4', device_id: null, action: 'update' },
       ],
     })
 
@@ -447,9 +452,13 @@ describe('router navigation anchor rendering', () => {
     const linkedHead = rows[0]?.querySelector<HTMLTableCellElement>('th')
     const versionLink = rows[0]?.querySelector<HTMLAnchorElement>('th a')
     const deviceLink = rows[0]?.querySelector<HTMLAnchorElement>('td a')
+    const staticCell = rows[0]?.querySelectorAll<HTMLTableCellElement>('td')[1]
     expect(linkedHead?.getAttribute('tabindex')).toBeNull()
     expect(versionLink?.getAttribute('href')).toBe('/app/com.demo.app/bundle/42')
     expect(deviceLink?.getAttribute('href')).toBe('/app/com.demo.app/device/dev-1')
+    expect(staticCell?.querySelector('a')).toBeNull()
+    expect(staticCell?.getAttribute('tabindex')).toBeNull()
+    expect(staticCell?.className).not.toContain('clickable-cell')
 
     expect(rows[1]?.querySelector('th a')).toBeNull()
     expect(rows[1]?.querySelector('td a')).toBeNull()
