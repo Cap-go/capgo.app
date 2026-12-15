@@ -4,7 +4,7 @@ import type { PostHogGroups } from './posthog.ts'
 import type { PostHogCapturePayload } from './posthog_delivery.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 import { sendNotifToOrgMembers, sendNotifToOrgMembersOnceWithResult } from './org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { deliverPosthogEvent, trackPosthogEvent } from './posthog.ts'
 import { isPostHogSkippedEvent } from './posthog_event_filter.ts'
 import { backgroundTask } from './utils.ts'
@@ -198,7 +198,7 @@ async function executeBentoTracking(c: Context, payload: SendEventToTrackingPayl
           bento.data,
           orgId,
           bento.uniqId,
-          getDrizzleClient(pgClient),
+          getPgExecutor(pgClient),
           bento.audience,
           { recordDelivery: bento.recordDelivery === true },
         )
@@ -212,7 +212,7 @@ async function executeBentoTracking(c: Context, payload: SendEventToTrackingPayl
         orgId,
         bento.uniqId,
         bento.cron ?? '* * * * *',
-        getDrizzleClient(pgClient),
+        getPgExecutor(pgClient),
         bento.audience,
       )
     }

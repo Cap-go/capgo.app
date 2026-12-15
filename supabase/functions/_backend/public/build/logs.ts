@@ -5,9 +5,10 @@ import { z } from 'zod'
 import { generateLogStreamToken } from './start.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
+import { getBuildRequestAppByJob } from '../queries.generated.ts'
 
 async function cancelBuildOnDisconnect(
   builderUrl: string,
@@ -84,11 +85,7 @@ export async function streamBuildLogs(
   const principal = apikeyPrincipal(c, apikey.key)
   let buildRequest: { app_id: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string }>(
-      client,
-      'SELECT app_id FROM public.build_requests WHERE builder_job_id = $1 LIMIT 2',
-      [jobId],
-    ))
+    const rows = await withRlsContext(c, principal, client => getBuildRequestAppByJob.run(client, { jobId }))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')

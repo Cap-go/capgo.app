@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getBuildStatus } from '../supabase/functions/_backend/public/build/status.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   adminQuery: vi.fn(),
@@ -17,14 +18,14 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   recordBuildTime: mocks.recordBuildTime,
 }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({ query: mocks.adminQuery }),
+  getPgClient: async () => mockPgClient(mocks.adminQuery),
   closeClient: () => {},
 }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mocks.rlsQuery }),
+    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mocks.rlsQuery)),
   }
 })
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
@@ -62,8 +63,8 @@ beforeEach(() => {
   }
   mocks.rlsQuery.mockImplementation(async (text: string) => {
     if (text.includes('FROM public.build_requests'))
-      return { rows: [{ row: buildRequest }] }
-    return { rows: [{ row: { build_timeout_seconds: 900, build_timeout_updated_at: new Date().toISOString() } }] }
+      return { rows: [buildRequest] }
+    return { rows: [{ build_timeout_seconds: 900, build_timeout_updated_at: new Date().toISOString() }] }
   })
   configureCas([{ id: 'row-id' }])
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
@@ -155,16 +156,16 @@ describe('build status Builder checklist persistence', () => {
     const completedAt = Date.now() - 3_000_000
     mocks.rlsQuery.mockImplementation(async (text: string) => {
       if (text.includes('FROM public.build_requests')) {
-        return { rows: [{ row: {
+        return { rows: [{
           app_id: appId,
           owner_org: '11111111-1111-4111-8111-111111111111',
           requested_by: '22222222-2222-4222-8222-222222222222',
           platform: 'ios',
           status: 'running',
           build_mode: 'release',
-        } }] }
+        }] }
       }
-      return { rows: [{ row: { build_timeout_seconds: 60, build_timeout_updated_at: new Date(0).toISOString() } }] }
+      return { rows: [{ build_timeout_seconds: 60, build_timeout_updated_at: new Date(0).toISOString() }] }
     })
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
       job: { status: 'succeeded', started_at: startedAt, completed_at: completedAt, error: null },

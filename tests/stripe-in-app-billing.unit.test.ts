@@ -1,5 +1,16 @@
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ servicePrincipal: {}, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({ query: async () => ({ rows: [] }) }) }))
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+  servicePrincipal: {},
+  withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string) => {
+    if (sql.includes('pg_advisory'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
+    if (sql.startsWith('SELECT 1'))
+      return { rows: [{ ok: 1 }] }
+    return { rows: [] }
+  })),
+}))
 
 const mocks = vi.hoisted(() => ({
   findLatestOpenSubscriptionInvoice: vi.fn(),

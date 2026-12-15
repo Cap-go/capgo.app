@@ -7,6 +7,13 @@ import { isBentoConfigured, trackBentoEvents, updateBentoFields } from '../../..
 import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../../supabase/functions/_backend/utils/pg.ts'
 import { escapeHtml } from '../email_templates/render.ts'
+import {
+  listOpenOrgInvitationsForBento,
+  listOpenOrgInvitationsForBentoEnrollment,
+  lockBentoSubscriber as lockBentoSubscriberQuery,
+  markOrgInvitationBentoSynced,
+  setOrgInvitationBentoEmail,
+} from '../queries.generated.ts'
 import { orgInvitationLink, selectOrgInvitation, selectOrgInvitationForUpdate } from './org_invitation_email.ts'
 
 // Bento owns reminder timing: the flow triggered by this event waits, then
@@ -14,32 +21,19 @@ import { orgInvitationLink, selectOrgInvitation, selectOrgInvitationForUpdate } 
 export const INVITE_SENT_EVENT = 'org:invite_sent'
 export const OPEN_INVITES_FIELD = 'capgo_open_invites'
 
-// Open invitations Bento tracks for one subscriber address, plus the
-// generation being enrolled now. Bounded by the partial bento_email index
-// and the request primary key; each join is by primary key.
-const OPEN_INVITES_SQL = `
-  SELECT r.id::text AS id
-  FROM public.org_invitation_email_requests r
-  LEFT JOIN public.tmp_users t ON t.id = r.tmp_user_id
-  LEFT JOIN public.org_users ou ON ou.id = r.org_user_id
-  WHERE (r.bento_email = $1 OR r.id = $2::uuid) AND r.sent_at IS NOT NULL
-    AND CASE WHEN r.tmp_user_id IS NOT NULL THEN
-      t.id IS NOT NULL AND t.cancelled_at IS NULL
-        AND GREATEST(t.updated_at, t.created_at) > CURRENT_TIMESTAMP - INTERVAL '7 days'
-    ELSE
-      ou.id IS NOT NULL AND ou.is_invite AND ou.app_id IS NULL AND ou.channel_id IS NULL
-    END
-  ORDER BY r.id
-`
-
 // Serializes every Bento field write for one subscriber so a stale list can
 // never land after a newer one. Each caller reads the open list after this.
 async function lockBentoSubscriber(client: PgQueryClient, email: string) {
-  await client.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(pg_catalog.lower($1), 0))', [email])
+  await lockBentoSubscriberQuery.run(client, { email })
 }
 
+// Open invitations Bento tracks for one subscriber address, plus the
+// generation being enrolled now. Bounded by the partial bento_email index
+// and the request primary key; each join is by primary key.
 async function readOpenInvites(client: PgQueryClient, email: string, enrollingId: string | null): Promise<string[]> {
-  const { rows } = await client.query<{ id: string }>(OPEN_INVITES_SQL, [email, enrollingId])
+  const rows = enrollingId === null
+    ? await listOpenOrgInvitationsForBento.run(client, { email })
+    : await listOpenOrgInvitationsForBentoEnrollment.run(client, { email, enrollingId })
   return rows.map(row => row.id)
 }
 
@@ -81,7 +75,7 @@ export async function startOrgInvitationBentoFlow(c: Context<MiddlewareKeyVariab
       if (!invitation?.sent_at || invitation.bento_synced_at || !invitation.is_pending)
         return null
       const email = (invitation.bento_email ?? invitation.email).trim().toLowerCase()
-      await client.query('UPDATE public.org_invitation_email_requests SET bento_email = $2 WHERE id = $1', [invitationId, email])
+      await setOrgInvitationBentoEmail.run(client, { email, invitationId })
       return email
     })
     if (!email)
@@ -89,7 +83,8 @@ export async function startOrgInvitationBentoFlow(c: Context<MiddlewareKeyVariab
     await withPgTransaction(pgPool, async (client) => {
       // Serialize subscriber writes and confirmed retries without locking the
       // request row while the provider is processing the event.
-      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = 60000')
+      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      await client.query('SET LOCAL idle_in_transaction_session_timeout = 60000')
       await lockBentoSubscriber(client, email)
       const invitation = await selectOrgInvitation(client, invitationId)
       if (!invitation?.sent_at || invitation.bento_synced_at || !invitation.is_pending) {
@@ -110,11 +105,7 @@ export async function startOrgInvitationBentoFlow(c: Context<MiddlewareKeyVariab
       // Without Bento configured there is no flow to start; leave it unmarked.
       if (accepted === undefined)
         return
-      await client.query(`
-        UPDATE public.org_invitation_email_requests
-        SET bento_synced_at = pg_catalog.clock_timestamp(), bento_email = $2
-        WHERE id = $1 AND bento_email = $2
-      `, [invitationId, email])
+      await markOrgInvitationBentoSynced.run(client, { email, invitationId })
     })
   }
   finally {
@@ -129,7 +120,8 @@ export async function syncOrgInvitationBentoField(c: Context<MiddlewareKeyVariab
   const pgPool = await getPgClient(c)
   try {
     await withPgTransaction(pgPool, async (client) => {
-      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = 60000')
+      await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      await client.query('SET LOCAL idle_in_transaction_session_timeout = 60000')
       await lockBentoSubscriber(client, email)
       const openInvites = await readOpenInvites(client, email, null)
       const accepted = await updateBentoFields(c, email, { [OPEN_INVITES_FIELD]: openInvites.join(' ') }, AbortSignal.timeout(10_000))

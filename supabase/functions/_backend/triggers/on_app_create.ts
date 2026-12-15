@@ -2,7 +2,6 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import type { BentoTrackingPayload } from '../utils/tracking.ts'
-import { eq, or } from 'drizzle-orm'
 import { Hono } from 'hono/tiny'
 import { buildAppCreatedTrackingIdentity, buildAppCreatorEventDetails } from '../utils/app_creator.ts'
 import { createIfNotExistStoreInfo } from '../utils/cloudflare.ts'
@@ -11,10 +10,10 @@ import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../uti
 import { cleanStoredImageMetadata } from '../utils/image.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '../utils/org_onboarding_intent.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import * as schema from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
+import { findAppOwnerOrg, getOrgOnboardingById } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -27,8 +26,8 @@ interface OrgRow {
 async function getOrg(c: Context<MiddlewareKeyVariables>, orgId: string): Promise<{ data: OrgRow | null, error: unknown }> {
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<OrgRow>('SELECT name, website, onboarding FROM public.orgs WHERE id = $1', [orgId])
-    return { data: rows[0] ?? null, error: null }
+    const row = await getOrgOnboardingById.run(pg, { orgId })
+    return { data: row as OrgRow | null, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -51,17 +50,13 @@ app.post('/', middlewareAPISecret, triggerValidator('apps', 'INSERT'), async (c)
   // from apps.app_id. If the app is deleted before this async trigger runs, inserting default
   // versions will fail with a NOT NULL violation. Always re-check that the app still exists.
   const pg = await getPgClient(c, true)
-  const drizzleClient = getDrizzleClient(pg)
+  const pgDb = getPgExecutor(pg)
   let appExists = false
   let ownerOrg: string | undefined
   try {
-    const rows = await drizzleClient
-      .select({ owner_org: schema.apps.owner_org })
-      .from(schema.apps)
-      .where(or(eq(schema.apps.id, record.id), eq(schema.apps.app_id, record.app_id)))
-      .limit(1)
-    appExists = rows.length > 0
-    ownerOrg = rows[0]?.owner_org ?? undefined
+    const row = await findAppOwnerOrg.run(pgDb, { id: record.id, appId: record.app_id })
+    appExists = row !== null
+    ownerOrg = row?.owner_org ?? undefined
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'Error fetching app owner_org', error, appId: record.id, app_id: record.app_id })

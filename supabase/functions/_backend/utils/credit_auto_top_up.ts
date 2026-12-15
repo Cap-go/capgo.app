@@ -2,23 +2,28 @@ import { getCreditQuote } from './credit_currency.ts'
 import type { Context } from 'hono'
 import type { PgQueryClient } from './pg.ts'
 import type { BillingAccount } from './stripe.ts'
-import type { Database } from './supabase.types.ts'
 import Stripe from 'stripe'
+import {
+  getCreditAutoTopUpMonthTotal,
+  getOrgAutoTopUpLimit,
+  getOrgAutoTopUpSettings,
+  getOrgCustomerId,
+  getOrgUsageCreditBalance,
+  getPlanByName,
+  getStripeInfoProductId,
+  topUpUsageCreditsAuto,
+  tryClaimCreditAutoTopUp,
+  updateOrgAutoTopUpSettings,
+  updateOrgAutoTopUpSettingsWithLimit,
+} from './billing_queries.generated.ts'
 import { getFallbackCreditProductId } from './credits.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { getBillingAccountForCustomer, getOneTimePriceId, getStripe, isStripeConfiguredForAccount, planProductIdOrFilter, resolvePlanCreditProductId } from './stripe.ts'
 import { isAutomaticTaxEnabled, queryPlanByProductId, singleRowOrNull } from './stripe_billing.ts'
 
-type PlanRow = Database['public']['Tables']['plans']['Row']
-
 function adminQuery<T>(c: Context, run: (client: PgQueryClient) => Promise<T>) {
   return withRlsContext(c, servicePrincipal, run)
-}
-
-/** `.maybeSingle()` read of the first matching row as PostgREST JSON. */
-async function adminMaybeSingle<T>(c: Context, text: string, values: unknown[]): Promise<T | null> {
-  return singleRowOrNull(await adminQuery(c, client => queryJson<T>(client, text, values)))
 }
 
 export const MIN_AUTO_TOP_UP_THRESHOLD = 10
@@ -94,8 +99,8 @@ export function normalizeAutoTopUpMonthlyLimit(value: unknown, threshold: number
 
 async function getMonthlyAutoTopUpTotal(c: Context, orgId: string): Promise<number | null> {
   try {
-    const row = await adminMaybeSingle<{ total: number | null }>(c, 'SELECT public.get_credit_auto_top_up_month_total(p_org_id => $1) AS total', [orgId])
-    return Number(row?.total ?? 0)
+    const row = await adminQuery(c, client => getCreditAutoTopUpMonthTotal.run(client, { orgId }))
+    return Number(row.total ?? 0)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_month_total_failed', orgId, error })
@@ -106,7 +111,7 @@ async function getMonthlyAutoTopUpTotal(c: Context, orgId: string): Promise<numb
 
 async function getAvailableCredits(c: Context, orgId: string): Promise<number> {
   try {
-    const data = await adminMaybeSingle<{ available_credits: number | null }>(c, 'SELECT available_credits FROM public.usage_credit_balances WHERE org_id = $1 LIMIT 2', [orgId])
+    const data = await adminQuery(c, client => getOrgUsageCreditBalance.run(client, { orgId }))
     return Number(data?.available_credits ?? 0)
   }
   catch (error) {
@@ -163,11 +168,11 @@ async function getCreditProductIdForCustomer(
 ): Promise<string> {
   const billingAccount = billingAccountOverride ?? await getBillingAccountForCustomer(c, customerId)
   const loadSoloPlan = async () => {
-    const data = await adminMaybeSingle<PlanRow>(c, 'SELECT * FROM public.plans WHERE name = $1 LIMIT 2', ['Solo'])
+    const data = singleRowOrNull(await adminQuery(c, client => getPlanByName.run(client, { planName: 'Solo' })))
     return data ? { credit_id: resolvePlanCreditProductId(data, billingAccount) } : null
   }
 
-  const stripeInfo = await adminMaybeSingle<{ product_id: string | null }>(c, 'SELECT product_id FROM public.stripe_info WHERE customer_id = $1 LIMIT 2', [customerId])
+  const stripeInfo = await adminQuery(c, client => getStripeInfoProductId.run(client, { customerId }))
     .catch(() => null)
 
   if (!stripeInfo?.product_id)
@@ -201,18 +206,15 @@ export async function grantCreditsFromAutoTopUpPayment(
   }
   let error: unknown = null
   try {
-    const result = await adminQuery(c, client => client.query(
-      `SELECT * FROM public.top_up_usage_credits(
-        p_org_id => $1,
-        p_amount => $2,
-        p_source => $3,
-        p_notes => $4,
-        p_source_ref => $5::jsonb
-      )`,
-      [orgId, quantity, AUTO_TOP_UP_SOURCE, 'Automatic credit top-up', JSON.stringify(sourceRef)],
-    ))
+    const rows = await adminQuery(c, client => topUpUsageCreditsAuto.run(client, {
+      orgId,
+      amount: String(quantity),
+      source: AUTO_TOP_UP_SOURCE,
+      notes: 'Automatic credit top-up',
+      sourceRef,
+    }))
     // `.single()` also failed when the function returned no row.
-    if (result.rowCount !== 1)
+    if (rows.length !== 1)
       error = Object.assign(new Error('JSON object requested, multiple (or no) rows returned'), { code: 'PGRST116' })
   }
   catch (topUpError) {
@@ -359,10 +361,10 @@ async function chargeOffSessionCredits(
 }
 
 export async function getAutoTopUpSettings(c: Context, orgId: string): Promise<AutoTopUpSettings> {
-  let org: Pick<Database['public']['Tables']['orgs']['Row'], 'auto_top_up_enabled' | 'auto_top_up_threshold' | 'auto_top_up_monthly_limit' | 'customer_id'> | null = null
+  let org: getOrgAutoTopUpSettings.Row | null = null
   let error: unknown = null
   try {
-    org = await adminMaybeSingle(c, 'SELECT auto_top_up_enabled, auto_top_up_threshold, auto_top_up_monthly_limit, customer_id FROM public.orgs WHERE id = $1 LIMIT 2', [orgId])
+    org = await adminQuery(c, client => getOrgAutoTopUpSettings.run(client, { orgId }))
   }
   catch (lookupError) {
     error = lookupError
@@ -401,11 +403,7 @@ export async function saveAutoTopUpSettings(
   threshold: number,
   monthlyLimit?: number,
 ): Promise<AutoTopUpSettings> {
-  const org = await adminMaybeSingle<Pick<Database['public']['Tables']['orgs']['Row'], 'customer_id' | 'auto_top_up_monthly_limit'>>(
-    c,
-    'SELECT customer_id, auto_top_up_monthly_limit FROM public.orgs WHERE id = $1 LIMIT 2',
-    [orgId],
-  )
+  const org = await adminQuery(c, client => getOrgAutoTopUpLimit.run(client, { orgId }))
 
   if (!org)
     throw new Error('stripe_customer_missing')
@@ -425,8 +423,8 @@ export async function saveAutoTopUpSettings(
   let updateError: { code?: string, message?: string } | null = null
   try {
     await adminQuery(c, client => monthlyLimit === undefined
-      ? client.query('UPDATE public.orgs SET auto_top_up_enabled = $2, auto_top_up_threshold = $3 WHERE id = $1', [orgId, enabled, threshold])
-      : client.query('UPDATE public.orgs SET auto_top_up_enabled = $2, auto_top_up_threshold = $3, auto_top_up_monthly_limit = $4 WHERE id = $1', [orgId, enabled, threshold, monthlyLimit]))
+      ? updateOrgAutoTopUpSettings.run(client, { orgId, enabled, threshold: String(threshold) })
+      : updateOrgAutoTopUpSettingsWithLimit.run(client, { orgId, enabled, threshold: String(threshold), monthlyLimit: String(monthlyLimit) }))
   }
   catch (error) {
     updateError = error as { code?: string, message?: string }
@@ -447,7 +445,7 @@ export async function saveAutoTopUpSettings(
 
 /** Returns true when credits were granted, so the caller can re-apply them to the overage. */
 export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<boolean> {
-  const org = await adminMaybeSingle<{ customer_id: string | null }>(c, 'SELECT customer_id FROM public.orgs WHERE id = $1 LIMIT 2', [orgId])
+  const org = await adminQuery(c, client => getOrgCustomerId.run(client, { orgId }))
     .catch(() => null)
 
   if (!org?.customer_id)
@@ -467,9 +465,9 @@ export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<
     return false
   }
 
-  let claim: { claimed: boolean | null, auto_top_up_threshold: number | null, customer_id: string | null } | null
+  let claim: tryClaimCreditAutoTopUp.Row | null
   try {
-    claim = await adminMaybeSingle(c, 'SELECT * FROM public.try_claim_credit_auto_top_up(p_org_id => $1)', [orgId])
+    claim = singleRowOrNull(await adminQuery(c, client => tryClaimCreditAutoTopUp.run(client, { orgId })))
   }
   catch (claimError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_claim_failed', orgId, error: claimError })

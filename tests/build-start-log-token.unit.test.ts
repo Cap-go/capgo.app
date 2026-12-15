@@ -1,6 +1,7 @@
 import { jwtVerify } from 'jose'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startBuild } from '../supabase/functions/_backend/public/build/start.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockAdminQuery, mockRlsQuery, mockCheckPermission, mockGetEnv, mockPersistBuilderBuildOutcome, mockReserveNativeBuildSlot, mockSendEventToTracking } = vi.hoisted(() => ({
   mockAdminQuery: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock('../supabase/functions/_backend/utils/builder_onboarding_checklist.ts', 
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({ query: mockAdminQuery }),
+  getPgClient: async () => mockPgClient(mockAdminQuery),
   closeClient: () => {},
 }))
 
@@ -25,7 +26,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mockRlsQuery }),
+    withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mockRlsQuery)),
   }
 })
 
@@ -78,15 +79,15 @@ describe('build start direct log token', () => {
   function configureAdmin(opts: { prefetchRow?: Record<string, unknown> | null, prefetchError?: Error, updateRows?: Array<Record<string, unknown>> } = {}) {
     const updates: Array<{ text: string, params: unknown[] }> = []
     mockAdminQuery.mockImplementation(async (text: string, params: unknown[]) => {
-      if (text.startsWith('WITH q AS')) {
+      if (text.trimStart().startsWith('SELECT')) {
         if (opts.prefetchError)
           throw opts.prefetchError
         const row = opts.prefetchRow === undefined ? failedRow : opts.prefetchRow
-        return { rows: row ? [{ row }] : [] }
+        return { rows: row ? [row] : [] }
       }
       expect(text).toContain('UPDATE public.build_requests')
       updates.push({ text, params })
-      const rows = opts.updateRows ?? [{ id: 'row-1' }]
+      const rows = opts.updateRows ?? [{ id: 'row-1', platform: 'ios' }]
       return { rows, rowCount: rows.length }
     })
     return updates
@@ -107,15 +108,13 @@ describe('build start direct log token', () => {
       expect(text).toContain('FROM public.build_requests')
       return {
         rows: [{
-          row: {
-            id: '3eb4f870-720d-46b9-843f-2e6d57d54000',
-            app_id: appId,
-            owner_org: '3eb4f870-720d-46b9-843f-2e6d57d54001',
-            requested_by: userId,
-            status: 'pending',
-            platform: 'ios',
-            build_mode: 'release',
-          },
+          id: '3eb4f870-720d-46b9-843f-2e6d57d54000',
+          app_id: appId,
+          owner_org: '3eb4f870-720d-46b9-843f-2e6d57d54001',
+          requested_by: userId,
+          status: 'pending',
+          platform: 'ios',
+          build_mode: 'release',
         }],
       }
     })
@@ -345,9 +344,9 @@ describe('build start direct log token', () => {
 
       expect(fetchMock).not.toHaveBeenCalled()
       expect(updates).toHaveLength(1)
-      expect(updates[0].text).toContain('SET status = \'failed\', last_error = $3')
+      expect(updates[0].text).toContain('SET status = \'failed\', last_error = $1')
       expect(updates[0].text).toContain('RETURNING id')
-      expect(updates[0].params[2]).toBe(concurrencyMessage)
+      expect(updates[0].params[0]).toBe(concurrencyMessage)
       expect(mockSendEventToTracking).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
@@ -392,7 +391,7 @@ describe('build start direct log token', () => {
       await expect(startBuild(context as any, jobId, appId, { key: 'cli-api-key', user_id: userId } as any)).rejects.toThrow()
       expect(updates).toHaveLength(1)
       expect(updates[0].text).toContain('NOT (status = ANY($5::text[]))')
-      expect(updates[0].params[4]).toEqual(['succeeded', 'failed', 'expired', 'released', 'cancelled'])
+      expect(updates[0].params[4]).toBe('{"succeeded","failed","expired","released","cancelled"}')
       expect(mockPersistBuilderBuildOutcome).not.toHaveBeenCalled()
     }
     finally {

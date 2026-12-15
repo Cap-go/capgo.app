@@ -5,10 +5,10 @@ import { z } from 'zod'
 import { getBodyOrQuery, honoFactory, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
-import { queryJsonOne } from '../../utils/pg_rls.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { emailPreferencesPatchSchema, USER_SETTINGS_EMAIL_PREFERENCE_KEYS } from '../../utils/settings_email_preferences.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
+import { getUserProfileById } from '../queries.generated.ts'
 
 /**
  * Account settings of the caller (Settings > Account).
@@ -17,7 +17,7 @@ import { createSignedImageUrl } from '../../utils/storage.ts'
  * they require an interactive, re-authenticated session, and an API key must never be able to take
  * over or delete the account that owns it.
  */
-const PROFILE_COLUMNS = 'id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at'
+export const PROFILE_COLUMNS = 'id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at'
 
 const updateBodySchema = z.object({
   first_name: z.string().trim().min(1).max(100).optional(),
@@ -33,7 +33,7 @@ const updateBodySchema = z.object({
 type ProfileRow = Record<string, unknown> & { id: string, image_url: string | null }
 
 // Column names come from this fixed list only, never from the request.
-const UPDATABLE_COLUMNS = ['first_name', 'last_name', 'country', 'discord_username', 'format_locale', 'enable_notifications', 'opt_for_newsletters'] as const
+export const UPDATABLE_COLUMNS = ['first_name', 'last_name', 'country', 'discord_username', 'format_locale', 'enable_notifications', 'opt_for_newsletters'] as const
 
 function getCallerId(c: Context<MiddlewareKeyVariables>) {
   const userId = c.get('auth')?.userId
@@ -47,7 +47,7 @@ async function loadProfile(c: Context<MiddlewareKeyVariables>, userId: string) {
   let data: ProfileRow | null = null
   let error: unknown = null
   try {
-    data = await queryJsonOne<ProfileRow>(pgPool, `SELECT ${PROFILE_COLUMNS} FROM public.users WHERE id = $1`, [userId])
+    data = (await getUserProfileById.run(pgPool, { userId })) as ProfileRow | null
   }
   catch (lookupError) {
     error = lookupError

@@ -1,11 +1,10 @@
 import type { Context } from 'hono'
 import { greaterOrEqual, tryParse } from '@std/semver'
-import { asc, desc, eq, sql } from 'drizzle-orm'
 import { isBentoConfigured } from './bento.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
-import * as schema from './postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
+import { getLegacyCliNoticeTarget } from './queries.generated.ts'
 import { checkKey } from './supabase.ts'
 
 /** Bento event: the email asking to upgrade the CLI lives in Bento. */
@@ -43,15 +42,9 @@ export async function notifyLegacyCliUpgrade(c: Context, input: { capgkey: strin
       return
 
     pgClient = await getPgClient(c, true)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
     // notifications rows are keyed by org: use the user's oldest org, preferring one they administer.
-    const [target] = await drizzle
-      .select({ email: schema.users.email, orgId: schema.org_users.org_id })
-      .from(schema.users)
-      .innerJoin(schema.org_users, eq(schema.org_users.user_id, schema.users.id))
-      .where(sql`${schema.users.id} = ${apikey.user_id} AND ${schema.org_users.is_invite} = false`)
-      .orderBy(desc(sql`${schema.org_users.rbac_role_name} IN ('org_super_admin', 'org_admin')`), asc(schema.org_users.id))
-      .limit(1)
+    const target = await getLegacyCliNoticeTarget.run(pgSession, { userId: apikey.user_id })
     if (!target)
       return
 
@@ -61,7 +54,7 @@ export async function notifyLegacyCliUpgrade(c: Context, input: { capgkey: strin
       cutoff_date: LEGACY_CLI_CUTOFF,
       upgrade_command: UPGRADE_COMMAND,
       changelog_url: CHANGELOG_URL,
-    }, target.orgId, `user:${apikey.user_id}`, REMINDER_CRON, target.email, drizzle)
+    }, target.orgId, `user:${apikey.user_id}`, REMINDER_CRON, target.email, pgSession)
     if (sent)
       cloudlog({ requestId: c.get('requestId'), message: 'Legacy CLI upgrade email sent', user_id: apikey.user_id, cli_version: input.cliVersion })
   }

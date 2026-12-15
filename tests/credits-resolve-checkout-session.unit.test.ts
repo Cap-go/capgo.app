@@ -1,6 +1,17 @@
 import type Stripe from 'stripe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CHECKOUT_SESSION_LOOKBACK_SECONDS, resolveCheckoutSession } from '../supabase/functions/_backend/private/credits.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value.map(String)
+  if (typeof value === 'string') {
+    const inner = value.replace(/^\{|\}$/g, '')
+    return inner ? inner.split(',').map(v => v.replace(/^"|"$/g, '')) : []
+  }
+  return []
+}
 
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const CUSTOMER_ID = 'cus_123'
@@ -12,7 +23,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsTransaction: async (_pg: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({}),
+  withRlsTransaction: async (_pg: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text, values = []) => {
+    mocks.queries.push({ text, values: [...values] })
+    return { rows: mocks.processedRows }
+  })),
   queryJson: async (_client: unknown, text: string, values: unknown[] = []) => {
     mocks.queries.push({ text, values })
     return mocks.processedRows
@@ -75,11 +89,9 @@ describe('resolveCheckoutSession without sessionId', () => {
     expect(list).toHaveBeenCalledTimes(2)
     expect(mocks.queries).toHaveLength(1)
     expect(mocks.queries[0].text).toContain('= ANY($2::text[])')
-    expect(mocks.queries[0].values).toEqual([
-      ORG_ID,
-      ['cs_test_a', 'cs_test_b', 'cs_test_c'],
-      ['pi_cs_test_a', 'pi_cs_test_b'],
-    ])
+    expect(mocks.queries[0].values[0]).toBe(ORG_ID)
+    expect(parsePgTextArray(mocks.queries[0].values[1])).toEqual(['cs_test_a', 'cs_test_b', 'cs_test_c'])
+    expect(parsePgTextArray(mocks.queries[0].values[2])).toEqual(['pi_cs_test_a', 'pi_cs_test_b'])
   })
 
   it('still refuses to guess between several unprocessed sessions', async () => {

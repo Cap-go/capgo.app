@@ -44,6 +44,7 @@ const mcpCatalogMatchers = [
 // and fails when a reached file is missing here.
 const apiPluginRuntimeFiles = [
   'plugins/stats_actions.ts',
+  'queries.generated.ts',
   'utils/alert_webhook.ts',
   'utils/analyticsEngineSqlString.ts',
   'utils/analyticsWriteDedup.ts',
@@ -55,13 +56,18 @@ const apiPluginRuntimeFiles = [
   'utils/deviceDataCollection.ts',
   'utils/hyperdriveFreshRead.ts',
   'utils/logging.ts',
+  'utils/pg_driver.ts',
   'utils/pg_errors.ts',
+  'utils/pg_executor.ts',
+  'utils/pg_sql.ts',
   'utils/pg_transaction_mode.ts',
+  'utils/plan_sql.ts',
   'utils/pluginRegionTargets.ts',
   'utils/pluginRouteHosts.generated.ts',
   'utils/pluginStateFormat.ts',
   'utils/pluginStatePrewarmLimits.ts',
   'utils/pluginStatePushPrewarm.ts',
+  'utils/pluginStateSelects.ts',
   'utils/pluginStateSwitch.ts',
   'utils/pluginStateValidation.ts',
   'utils/plugin_compatibility.ts',
@@ -74,6 +80,7 @@ const apiPluginRuntimeFiles = [
   'utils/updatesCacheTag.ts',
   'utils/updatesEdgeCache.ts',
   'utils/utils.ts',
+  'utils/version_manifest_sql.ts',
   'utils/zoneBandwidthConfig.ts',
 ]
 
@@ -85,6 +92,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     ...mcpCatalogMatchers,
     /^supabase\/config\.toml$/,
     /^supabase\/functions\//,
+    /^scripts\/bundle-supabase-edge-functions\.ts$/,
     /^supabase\/migrations\//,
     /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
     /^cloudflare_workers\/read-replica-schema-check\//,

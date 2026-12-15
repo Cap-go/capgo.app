@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
@@ -39,13 +40,12 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const APP_ID = 'com.example.app'
 
 // Direct Postgres: the owner_org lookup returns the org, every delete succeeds.
-const pgClient = {
-  query: vi.fn(async (_text: string): Promise<{ rows: { row: { owner_org: string } }[] }> => ({ rows: [] })),
-}
+const pgQuery = vi.fn(async (_text: string, _values?: readonly unknown[]): Promise<{ rows: Record<string, unknown>[] }> => ({ rows: [] }))
+const pgClient = mockPgClient(pgQuery)
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   getPgClient: vi.fn(async () => pgClient),
   withPgTransaction: async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => run(pgClient),
 }))
@@ -84,7 +84,7 @@ function file(name: string) {
 describe('app delete storage cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    pgClient.query.mockImplementation(async text => ({ rows: text.includes('SELECT owner_org FROM public.apps') ? [{ row: { owner_org: ORG_ID } }] : [] }))
+    pgQuery.mockImplementation(async text => ({ rows: /SELECT owner_org\s+FROM public\.apps/.test(text) ? [{ owner_org: ORG_ID }] : [] }))
     mocks.checkPermission.mockResolvedValue(true)
     mocks.deleteObjectsWithPrefix.mockResolvedValue(0)
     mocks.remove.mockImplementation(async () => Response.json([]))
@@ -128,7 +128,7 @@ describe('app delete storage cleanup', () => {
       headers: expect.objectContaining({ Authorization: 'Bearer service-key', apikey: 'service-key' }),
     }))
     expect(mocks.cloudlogErr).not.toHaveBeenCalled()
-    expect(pgClient.query).toHaveBeenCalledWith('DELETE FROM public.apps WHERE app_id = $1', [APP_ID])
+    expect(pgQuery).toHaveBeenCalledWith(expect.stringMatching(/^DELETE FROM public\.apps\s+WHERE app_id = \$1$/), [APP_ID])
   })
 
   it('pages through the legacy apps bucket and removes in batches of 1000', async () => {
@@ -161,7 +161,7 @@ describe('app delete storage cleanup', () => {
     expect(response.status).toBe(200)
     expect(mocks.remove).not.toHaveBeenCalled()
     expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'error deleting legacy user-scoped app storage' }))
-    expect(pgClient.query).toHaveBeenCalledWith('DELETE FROM public.apps WHERE app_id = $1', [APP_ID])
+    expect(pgQuery).toHaveBeenCalledWith(expect.stringMatching(/^DELETE FROM public\.apps\s+WHERE app_id = \$1$/), [APP_ID])
   })
 
   it('logs a failed legacy apps bucket remove', async () => {
@@ -180,9 +180,9 @@ describe('app delete storage cleanup', () => {
     mocks.expireSimulatorSessions.mockImplementation(async () => {
       order.push('settle')
     })
-    pgClient.query.mockImplementation(async (text: string) => {
-      if (text.includes('SELECT owner_org FROM public.apps'))
-        return { rows: [{ row: { owner_org: ORG_ID } }] }
+    pgQuery.mockImplementation(async (text: string) => {
+      if (/SELECT owner_org\s+FROM public\.apps/.test(text))
+        return { rows: [{ owner_org: ORG_ID }] }
       if (text.startsWith('DELETE FROM public.apps'))
         order.push('delete app')
       return { rows: [] }
@@ -193,12 +193,12 @@ describe('app delete storage cleanup', () => {
     expect(response.status).toBe(200)
     expect(mocks.expireSimulatorSessions).toHaveBeenCalledWith(expect.anything(), ORG_ID)
     expect(order).toEqual(['settle', 'delete app'])
-    expect(pgClient.query.mock.calls.filter(([text]) => text.includes('SELECT owner_org FROM public.apps'))).toHaveLength(1)
+    expect(pgQuery.mock.calls.filter(([text]) => /SELECT owner_org\s+FROM public\.apps/.test(text))).toHaveLength(1)
   })
 
   it('still deletes the app when the simulator owner lookup fails', async () => {
-    pgClient.query.mockImplementation(async (text) => {
-      if (text.includes('SELECT owner_org FROM public.apps'))
+    pgQuery.mockImplementation(async (text) => {
+      if (/SELECT owner_org\s+FROM public\.apps/.test(text))
         throw new Error('temporary lookup failure')
       return { rows: [] }
     })
@@ -206,7 +206,7 @@ describe('app delete storage cleanup', () => {
     expect(response.status).toBe(200)
     expect(mocks.expireSimulatorSessions).not.toHaveBeenCalled()
     expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'error settling simulator sessions' }))
-    expect(pgClient.query).toHaveBeenCalledWith('DELETE FROM public.apps WHERE app_id = $1', [APP_ID])
+    expect(pgQuery).toHaveBeenCalledWith(expect.stringMatching(/^DELETE FROM public\.apps\s+WHERE app_id = \$1$/), [APP_ID])
   })
 
   it('still deletes the app when simulator settlement fails', async () => {
@@ -216,6 +216,6 @@ describe('app delete storage cleanup', () => {
 
     expect(response.status).toBe(200)
     expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'error settling simulator sessions' }))
-    expect(pgClient.query).toHaveBeenCalledWith('DELETE FROM public.apps WHERE app_id = $1', [APP_ID])
+    expect(pgQuery).toHaveBeenCalledWith(expect.stringMatching(/^DELETE FROM public\.apps\s+WHERE app_id = \$1$/), [APP_ID])
   })
 })

@@ -1,14 +1,15 @@
-import type { getDrizzleClient } from './pg.ts'
-import { sql } from 'drizzle-orm'
+import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
+import type { getPgExecutor } from './pg.ts'
+import { getAppOwnerOrg, lockAppOnboardingForUpdate, lockRbacOrgs } from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
 
-type Transaction = Parameters<Parameters<ReturnType<typeof getDrizzleClient>['transaction']>[0]>[0]
+type Transaction = Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0]
 class AppOnboardingScopeChanged extends Error {}
 
 // Retry only after the transaction rolls back, releasing the old org and app
 // locks. Taking a second org lock while holding the app row can deadlock.
 export async function retryAppOnboardingWrite<T>(
-  database: Pick<ReturnType<typeof getDrizzleClient>, 'transaction'>,
+  database: Pick<ReturnType<typeof getPgExecutor>, 'transaction'>,
   operation: (tx: Transaction) => Promise<T>,
 ) {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -28,18 +29,14 @@ export async function retryAppOnboardingWrite<T>(
 // Match membership/role revocation's org -> app lock order. Both reads are
 // exact app_id primary-key lookups; the org advisory lock lasts until commit.
 export async function lockAppOnboardingForWrite(
-  tx: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
+  tx: PgExecutor | PgTransaction,
   appId: string,
 ) {
-  const scope = (await tx.execute<{ owner_org: string }>(sql`
-    SELECT owner_org FROM public.apps WHERE app_id = ${appId}
-  `)).rows[0]
+  const scope = await getAppOwnerOrg.run(tx, { appId })
   if (!scope)
     return null
-  await tx.execute(sql`SELECT public.lock_rbac_orgs(${scope.owner_org}::uuid)`)
-  const current = (await tx.execute<{ onboarding: unknown, owner_org: string, need_onboarding: boolean }>(sql`
-    SELECT onboarding, owner_org, need_onboarding FROM public.apps WHERE app_id = ${appId} FOR UPDATE
-  `)).rows[0]
+  await lockRbacOrgs.run(tx, { orgId: scope.owner_org })
+  const current = await lockAppOnboardingForUpdate.run(tx, { appId })
   // A concurrent organization transfer must be retried under its new lock.
   if (current && current.owner_org !== scope.owner_org)
     throw new AppOnboardingScopeChanged()

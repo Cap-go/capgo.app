@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 import {
   canChooseUsBillingAccount,
@@ -123,9 +124,10 @@ describe('stripe billing account helpers', () => {
 
   it('rejects US checkout for products missing from plans', async () => {
     const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
-    const spy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run({
-      query: async () => ({ rows: [] }),
-    } as any, {} as any))
+    const spy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run(
+      mockPgClient(async () => ({ rows: [] })) as any,
+      {} as any,
+    ))
     try {
       await expect(resolveCheckoutPlanProductId(createContext(), 'prod_unknown', 'us')).rejects.toBeInstanceOf(IncompleteUsPlanConfigError)
       await expect(resolveCheckoutPlanProductId(createContext(), 'prod_unknown', 'ee')).resolves.toBe('prod_unknown')

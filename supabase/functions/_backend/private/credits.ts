@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { MetricBreakdown } from '../utils/credits.ts'
 import type { AuthInfo, MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { PgClient } from '../utils/pg.ts'
+import type { PgClient, PgQueryClient } from '../utils/pg.ts'
 import type { RlsPrincipal } from '../utils/pg_rls.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
@@ -20,11 +20,24 @@ import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { authPrincipal, queryJson, servicePrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
+import { authPrincipal, servicePrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
 import { refreshPlanStatusAfterCreditGrant } from '../utils/plans.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { createOneTimeCheckout, getBillingAccountForCustomer, getCreditCheckoutDetails, getOneTimePriceId, getStripe, isStripeEmulatorEnabled, planProductIdOrFilter, resolvePlanCreditProductId } from '../utils/stripe.ts'
 import { getEnv } from '../utils/utils.ts'
+import {
+  findProcessedCreditTopUps as findProcessedCreditTopUpsQuery,
+  findTopUpTxBySession,
+  findTopUpTxBySessionOrPi,
+  getOrgCustomerId,
+  getPlanByName,
+  getPlanByStripeProductId,
+  getStripeInfoProductId,
+  getUsageCreditBalance,
+  listGlobalCreditSteps,
+  listOrgCreditSteps,
+  topUpUsageCredits,
+} from './queries.generated.ts'
 
 interface CreditStep {
   id: number
@@ -87,13 +100,22 @@ const DEFAULT_TOP_UP_QUANTITY = 100
 const MAX_TOP_UP_QUANTITY = 100000
 
 type AppContext = Context<MiddlewareKeyVariables>
-type PlanRow = Database['public']['Tables']['plans']['Row']
 
 // One connection per request; each read runs in its own transaction as `principal`.
 interface CallerDb { pg: PgClient, principal: RlsPrincipal }
 
-function callerQuery<T>(db: CallerDb, text: string, values: unknown[] = []): Promise<T[]> {
-  return withRlsTransaction(db.pg, db.principal, client => queryJson<T>(client, text, values))
+function callerRun<T>(db: CallerDb, run: (client: PgQueryClient) => Promise<T>): Promise<T> {
+  return withRlsTransaction(db.pg, db.principal, run)
+}
+
+function toCreditStep(row: listGlobalCreditSteps.Row): CreditStep {
+  return {
+    ...row,
+    id: Number(row.id),
+    step_min: Number(row.step_min),
+    step_max: Number(row.step_max),
+    unit_factor: Number(row.unit_factor),
+  }
 }
 
 // `.single()`: exactly one row, otherwise PostgREST's PGRST116 error.
@@ -233,9 +255,9 @@ async function getScopedCreditSteps(c: AppContext, orgId?: string): Promise<Cred
   const pg = await getPgClient(c)
   try {
     await withRlsTransaction(pg, principal, async (client) => {
-      globalCredits = await queryJson<CreditStep>(client, 'SELECT * FROM public.capgo_credits_steps WHERE org_id IS NULL LIMIT 1000')
+      globalCredits = (await listGlobalCreditSteps.run(client, {})).map(toCreditStep)
       if (orgId)
-        orgCredits = await queryJson<CreditStep>(client, 'SELECT * FROM public.capgo_credits_steps WHERE org_id = $1 LIMIT 1000', [orgId])
+        orgCredits = (await listOrgCreditSteps.run(client, { orgId })).map(toCreditStep)
     })
   }
   catch {
@@ -254,14 +276,17 @@ async function getScopedCreditSteps(c: AppContext, orgId?: string): Promise<Cred
 async function getCreditTopUpProductId(c: AppContext, db: CallerDb, customerId: string): Promise<{ productId: string }> {
   const billingAccount = await getBillingAccountForCustomer(c, customerId)
   const fetchSoloPlan = async () => {
-    const data = singleRow(await callerQuery<PlanRow>(db, 'SELECT * FROM public.plans WHERE name = $1 LIMIT 2', ['Solo']))
+    const data = singleRow(await callerRun(db, client => getPlanByName.run(client, { name: 'Solo' })))
     return data ? { credit_id: resolvePlanCreditProductId(data, billingAccount) } : null
   }
 
   let stripeInfo: { product_id: string | null } | null = null
   let stripeInfoError: unknown = null
   try {
-    stripeInfo = singleRow(await callerQuery<{ product_id: string | null }>(db, 'SELECT product_id FROM public.stripe_info WHERE customer_id = $1 LIMIT 2', [customerId]))
+    const row = await callerRun(db, client => getStripeInfoProductId.run(client, { customerId }))
+    if (!row)
+      throw Object.assign(new Error('JSON object requested, multiple (or no) rows returned'), { code: 'PGRST116' })
+    stripeInfo = row
   }
   catch (error) {
     stripeInfoError = error
@@ -280,10 +305,10 @@ async function getCreditTopUpProductId(c: AppContext, db: CallerDb, customerId: 
   }
 
   planProductIdOrFilter(stripeInfo.product_id)
-  let plan: PlanRow | null = null
+  let plan: getPlanByStripeProductId.Row | null = null
   let planError: unknown = null
   try {
-    plan = singleRow(await callerQuery<PlanRow>(db, 'SELECT * FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 2', [stripeInfo.product_id]))
+    plan = singleRow(await callerRun(db, client => getPlanByStripeProductId.run(client, { productId: stripeInfo.product_id! })))
   }
   catch (error) {
     planError = error
@@ -322,10 +347,9 @@ async function resolveOrgStripeContext(c: AppContext, db: CallerDb, orgId: strin
     throw simpleError('not_authorized', 'Not authorized')
 
   // Run as the caller - RLS will block if user doesn't have access to the org
-  let org: { customer_id: string | null } | undefined
+  let org: { customer_id: string | null } | null = null
   try {
-    const rows = await callerQuery<{ customer_id: string | null }>(db, 'SELECT customer_id FROM public.orgs WHERE id = $1', [orgId])
-    org = rows.length === 1 ? rows[0] : undefined
+    org = await callerRun(db, client => getOrgCustomerId.run(client, { orgId }))
   }
   catch {}
 
@@ -336,15 +360,17 @@ async function resolveOrgStripeContext(c: AppContext, db: CallerDb, orgId: strin
 }
 
 // `source_ref->>sessionId = $3 OR source_ref->>paymentIntentId = $4` for this org's purchases.
-function findTopUpTransactions<T>(db: CallerDb, columns: string, orgId: string, sessionId: string, paymentIntentId?: string | null) {
-  return callerQuery<T>(
-    db,
-    `SELECT ${columns} FROM public.usage_credit_transactions
-    WHERE org_id = $1 AND transaction_type = $2
-      AND (source_ref->>'sessionId' = $3${paymentIntentId ? ' OR source_ref->>\'paymentIntentId\' = $4' : ''})
-    LIMIT 1`,
-    paymentIntentId ? [orgId, 'purchase', sessionId, paymentIntentId] : [orgId, 'purchase', sessionId],
-  )
+async function findTopUpTransaction(db: CallerDb, orgId: string, sessionId: string, paymentIntentId?: string | null) {
+  const row = await callerRun(db, client => paymentIntentId
+    ? findTopUpTxBySessionOrPi.run(client, { orgId, sessionId, paymentIntentId })
+    : findTopUpTxBySession.run(client, { orgId, sessionId }))
+  if (!row)
+    return null
+  return {
+    id: Number(row.id),
+    grant_id: row.grant_id,
+    balance_after: row.balance_after === null ? null : Number(row.balance_after),
+  }
 }
 
 /**
@@ -360,14 +386,11 @@ async function findProcessedCreditTopUps(
   let data: { session_id: string | null, payment_intent_id: string | null }[] = []
   try {
     // The 'purchase' literal lets the planner use the partial unique indexes on both refs.
-    data = await callerQuery(
-      db,
-      `SELECT source_ref->>'sessionId' AS session_id, source_ref->>'paymentIntentId' AS payment_intent_id
-      FROM public.usage_credit_transactions
-      WHERE org_id = $1 AND transaction_type = 'purchase'
-        AND (source_ref->>'sessionId' = ANY($2::text[]) OR source_ref->>'paymentIntentId' = ANY($3::text[]))`,
-      [orgId, sessionIds, paymentIntentIds],
-    )
+    data = await callerRun(db, client => findProcessedCreditTopUpsQuery.run(client, {
+      orgId,
+      sessionIds,
+      paymentIntentIds,
+    }))
   }
   catch (error) {
     cloudlogErr({
@@ -658,9 +681,9 @@ async function completeTopUp(c: AppContext, db: CallerDb, body: CompleteTopUpReq
   if (creditQuantity <= 0)
     throw simpleError('credit_product_not_found', 'Checkout session does not include the credit product')
 
-  let existingTx: { id: number, grant_id: string | null, balance_after: number | null }[] = []
+  let matchedTx: { id: number, grant_id: string | null, balance_after: number | null } | null = null
   try {
-    existingTx = await findTopUpTransactions(db, 'id, grant_id, balance_after', body.orgId, resolvedSessionId, paymentIntentId)
+    matchedTx = await findTopUpTransaction(db, body.orgId, resolvedSessionId, paymentIntentId)
   }
   catch (existingTxError) {
     cloudlogErr({
@@ -674,16 +697,17 @@ async function completeTopUp(c: AppContext, db: CallerDb, body: CompleteTopUpReq
     throw simpleError('idempotency_check_failed', 'Failed to verify top-up status', { error: existingTxError })
   }
 
-  const matchedTx = existingTx[0]
-
   if (matchedTx) {
     let balance: { total_credits: number | null, available_credits: number | null, next_expiration: string | null } | null = null
     try {
-      balance = singleRow(await callerQuery<{ total_credits: number | null, available_credits: number | null, next_expiration: string | null }>(
-        db,
-        'SELECT total_credits, available_credits, next_expiration FROM public.usage_credit_balances WHERE org_id = $1 LIMIT 2',
-        [body.orgId],
-      ))
+      const row = await callerRun(db, client => getUsageCreditBalance.run(client, { orgId: body.orgId }))
+      if (row) {
+        balance = {
+          total_credits: Number(row.total_credits),
+          available_credits: Number(row.available_credits),
+          next_expiration: row.next_expiration,
+        }
+      }
     }
     catch {}
 
@@ -725,13 +749,23 @@ async function completeTopUp(c: AppContext, db: CallerDb, body: CompleteTopUpReq
   // top_up_usage_credits. Auth enforced above (JWT + RBAC + Stripe verification).
   let grant: Database['public']['Functions']['top_up_usage_credits']['Returns'][number]
   try {
-    grant = singleRow(await callerQuery<Database['public']['Functions']['top_up_usage_credits']['Returns'][number]>(
+    const rawGrant = singleRow(await callerRun(
       { pg: db.pg, principal: servicePrincipal },
-      `SELECT * FROM public.top_up_usage_credits(
-        p_org_id => $1, p_amount => $2, p_source => $3, p_notes => $4, p_source_ref => $5::jsonb
-      ) LIMIT 2`,
-      [body.orgId, creditQuantity, 'stripe_top_up', 'Stripe Checkout credit top-up', JSON.stringify(sourceRef)],
+      client => topUpUsageCredits.run(client, {
+        orgId: body.orgId,
+        amount: String(creditQuantity),
+        source: 'stripe_top_up',
+        notes: 'Stripe Checkout credit top-up',
+        sourceRef,
+      }),
     ))
+    grant = {
+      grant_id: rawGrant.grant_id ?? '',
+      transaction_id: rawGrant.transaction_id === null ? 0 : Number(rawGrant.transaction_id),
+      available_credits: rawGrant.available_credits === null ? 0 : Number(rawGrant.available_credits),
+      total_credits: rawGrant.total_credits === null ? 0 : Number(rawGrant.total_credits),
+      next_expiration: rawGrant.next_expiration ?? '',
+    }
   }
   catch (error) {
     const rpcError = error as { code?: string, message?: string, detail?: string, hint?: string }

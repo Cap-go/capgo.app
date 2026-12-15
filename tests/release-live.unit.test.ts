@@ -120,9 +120,9 @@ describe('release live helpers', () => {
     expect(sb).toContain('max(date_trunc(\'second\', s.created_at)) FILTER (WHERE s.action = \'set\') AS last_set')
     expect(sb).toContain('count(*) FILTER (WHERE d.last_set >= d.first_fail) AS recovered')
     expect(sb).toContain('count(*) FILTER (WHERE d.last_set IS NULL OR d.last_set < d.first_fail) AS stuck')
-    expect(sb).toContain('(s.action::text LIKE \'%\\_fail\' OR s.action::text = ANY($6::text[]))')
+    expect(sb).toContain('(s.action::text LIKE \'%\\_fail\' OR s.action::text = ANY($5::text[]))')
     // Channel scope sits inside the failure branch only.
-    expect(sb.indexOf('EXISTS')).toBeGreaterThan(sb.indexOf('ANY($6::text[])'))
+    expect(sb.indexOf('EXISTS')).toBeGreaterThan(sb.indexOf('ANY($5::text[])'))
     expect(sb).toContain('s.action = \'set\'\n      OR (')
     expect(sb).toContain('WHERE d.first_fail IS NOT NULL')
     expect(releaseLiveTestUtils.EXTRA_FAILURE_ACTIONS).toEqual(['insufficient_disk_space', 'cannotGetBundle', 'blocked_by_server_url', 'backend_refusal'])

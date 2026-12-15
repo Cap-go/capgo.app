@@ -1,6 +1,6 @@
-import type { Client } from 'pg'
+import type { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { recoverBundle, repairPage, storageEndpoint } from '../scripts/repair_bundle_sizes.ts'
+import { configureRepairSession, recoverBundle, repairPage, storageEndpoint } from '../scripts/repair_bundle_sizes.ts'
 
 const bundle = {
   id: 1,
@@ -161,5 +161,16 @@ describe('historical repair transactions', () => {
       .rejects.toThrow('existing-history-mismatch 2025-01-31')
     expect(query).toHaveBeenLastCalledWith('ROLLBACK')
     expect(query.mock.calls.map(([sql]) => sql).join(' ')).not.toMatch(/INSERT INTO|replace_app_storage_hourly|upsert_version_meta/)
+  })
+
+  it('sends each repair session SET command as a single extended-protocol query', async () => {
+    const query = vi.fn(async (_sql: string) => ({ rows: [] }))
+    await configureRepairSession({ query } as unknown as Client)
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      "SET timezone='UTC'",
+      "SET statement_timeout='15s'",
+      "SET lock_timeout='2s'",
+    ])
+    expect(query.mock.calls.every(([sql]) => !sql.includes(';'))).toBe(true)
   })
 })

@@ -1182,7 +1182,7 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
           c.res.headers.set('X-Serving-Regions', opts.servingRegions.join(','))
         const session = new PluginStateSession(c, store, 'com.edge.app', doc)
         markPluginStateServed(c)
-        const { drizzle } = createPluginStateDatabase(c, session)
+        const { pgSession } = createPluginStateDatabase(c, session)
         return updateWithPG(c, {
           app_id: 'com.edge.app',
           device_id: '00000000-0000-4000-8000-000000000001',
@@ -1195,7 +1195,7 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
           is_prod: true,
           defaultChannel: 'production',
           ...bodyOverrides,
-        } as any, drizzle, {
+        } as any, pgSession, {
           status: 'cloud',
           allow_device_custom_id: true,
           block_provider_infra_requests: Boolean(doc.owner?.block_provider_infra_requests),
