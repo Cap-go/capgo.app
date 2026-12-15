@@ -265,15 +265,16 @@ class StatementChecker {
           await this.check(stmt, query)
       }
     }
-    // Conditions and other expressions run too (IF pgmq.create(...) ...); only their calls matter.
+    // Conditions and assignments run too (IF pgmq.create(...) ...). Only calls matter there,
+    // so look for the pgmq.create* call in the tokens instead of parsing the expression.
     for (const expression of expressions) {
-      // Assignments (parseMode 3+) keep their target: `n := expr` or `r.f[1] = expr`.
-      const select = `SELECT ${expression.replace(/^\s*(?:"(?:[^"]|"")*"|[\w$]+)(?:\s*\.\s*(?:"(?:[^"]|"")*"|[\w$]+))*(?:\[[^\]]*\])*\s*:?=\s*/, '')}`
-      const stmts = await parse(select).then(result => result.stmts ?? [], () => [])
-      for (const { stmt } of stmts) {
-        if (stmt)
-          await this.check(stmt, select)
-      }
+      const words = (await scan(expression)).tokens
+        .filter(token => token.tokenName !== 'SQL_COMMENT' && token.tokenName !== 'C_COMMENT')
+        .map(token => token.tokenName === 'IDENT' && token.text.startsWith('"') ? token.text.slice(1, -1).replaceAll('""', '"') : token.text.toLowerCase())
+      words.forEach((word, i) => {
+        if (word === 'pgmq' && words[i + 1] === '.' && words[i + 2]?.startsWith('create'))
+          this.checkQueueCreate({ funcname: [{ String: { sval: 'pgmq' } }, { String: { sval: words[i + 2] } }] })
+      })
     }
   }
 

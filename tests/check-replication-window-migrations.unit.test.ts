@@ -34,6 +34,7 @@ describe('replication window migration rules', () => {
     ['ALTER VIEW public.v RENAME COLUMN a TO b; ALTER VIEW public.v RENAME TO v2'],
     ['DROP TYPE public.unused_enum; DROP SCHEMA IF EXISTS scratch CASCADE; ALTER SCHEMA scratch RENAME TO scratch2'],
     ['DO $$ DECLARE n int := 1; BEGIN IF n > 0 THEN n := n + 1; END IF; END $$'],
+    ['DO $$ DECLARE t text; BEGIN t := \'pgmq.create(\'\'x\'\')\'; IF t = \'pgmq.create\' THEN NULL; END IF; END $$'],
   ])('allows additive or unreplicated SQL: %s', async (sql) => {
     expect(await messages(sql)).toEqual([])
   })
@@ -63,6 +64,8 @@ describe('replication window migration rules', () => {
     ['SELECT INTO public.review_snapshot FROM public.review_source', 'SELECT INTO public.review_snapshot'],
     ['DO $$ DECLARE n boolean; BEGIN n := pgmq.create_non_partitioned(\'review_queue\') IS NULL; END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
     ['DO $$ DECLARE "queue name" boolean; BEGIN "queue name" := pgmq.create_non_partitioned(\'new_queue\') IS NULL; END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
+    ['DO $$ DECLARE "queue name" boolean; BEGIN IF "queue name" = ANY (ARRAY[pgmq.create_non_partitioned(\'new_queue\') IS NULL]) THEN NULL; END IF; END $$', 'pgmq.create_non_partitioned() inserts into pgmq.meta'],
+    ['DO $$ DECLARE ok boolean; BEGIN ok := "pgmq" . "create"(\'q\') IS NULL; END $$', 'pgmq.create() inserts into pgmq.meta'],
     ['DROP SCHEMA auth_cf CASCADE', 'DROP SCHEMA auth_cf'],
     ['DROP TYPE public.platform CASCADE', 'DROP TYPE public.platform CASCADE'],
     ['ALTER SCHEMA private RENAME TO archived', 'ALTER SCHEMA private RENAME TO archived'],
