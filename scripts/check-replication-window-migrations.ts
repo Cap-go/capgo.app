@@ -272,7 +272,7 @@ class StatementChecker {
         .filter(token => token.tokenName !== 'SQL_COMMENT' && token.tokenName !== 'C_COMMENT')
         .map(token => token.tokenName === 'IDENT' && token.text.startsWith('"') ? token.text.slice(1, -1).replaceAll('""', '"') : token.text.toLowerCase())
       words.forEach((word, i) => {
-        if (word === 'pgmq' && words[i + 1] === '.' && words[i + 2]?.startsWith('create'))
+        if (word === 'pgmq' && words[i + 1] === '.' && words[i + 2]?.startsWith('create') && words[i + 3] === '(')
           this.checkQueueCreate({ funcname: [{ String: { sval: 'pgmq' } }, { String: { sval: words[i + 2] } }] })
       })
     }

@@ -35,6 +35,7 @@ describe('replication window migration rules', () => {
     ['DROP TYPE public.unused_enum; DROP SCHEMA IF EXISTS scratch CASCADE; ALTER SCHEMA scratch RENAME TO scratch2'],
     ['DO $$ DECLARE n int := 1; BEGIN IF n > 0 THEN n := n + 1; END IF; END $$'],
     ['DO $$ DECLARE t text; BEGIN t := \'pgmq.create(\'\'x\'\')\'; IF t = \'pgmq.create\' THEN NULL; END IF; END $$'],
+    ['DO $$ DECLARE pgmq record; BEGIN SELECT now() AS created_at INTO pgmq; IF pgmq.created_at IS NULL THEN RAISE NOTICE \'%\', pgmq.created_at; END IF; END $$'],
   ])('allows additive or unreplicated SQL: %s', async (sql) => {
     expect(await messages(sql)).toEqual([])
   })
