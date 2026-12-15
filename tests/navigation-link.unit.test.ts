@@ -11,6 +11,7 @@ import DataTable from '../src/components/DataTable.vue'
 import InfoRow from '../src/components/package/InfoRow.vue'
 import Tabs from '../src/components/Tabs.vue'
 import {
+  handleNavigationAuxClick,
   handleNavigationClick,
   isPlainNavigationClick,
   isRoutePath,
@@ -180,21 +181,37 @@ describe('navigationLink utilities', () => {
 
   it('intercepts plain clicks and allows modifier/middle clicks to pass through natively', () => {
     const navigate = vi.fn()
+    const onIntent = vi.fn()
 
     const modified = new MouseEvent('click', { button: 0, metaKey: true, cancelable: true })
-    handleNavigationClick(modified, navigate)
+    handleNavigationClick(modified, navigate, onIntent)
     expect(modified.defaultPrevented).toBe(false)
     expect(navigate).not.toHaveBeenCalled()
+    expect(onIntent).toHaveBeenCalledTimes(1)
 
+    onIntent.mockClear()
     const middle = new MouseEvent('click', { button: 1, cancelable: true })
-    handleNavigationClick(middle, navigate)
+    handleNavigationClick(middle, navigate, onIntent)
     expect(middle.defaultPrevented).toBe(false)
     expect(navigate).not.toHaveBeenCalled()
+    expect(onIntent).toHaveBeenCalledTimes(1)
 
     const plain = new MouseEvent('click', { button: 0, cancelable: true })
     handleNavigationClick(plain, navigate)
     expect(plain.defaultPrevented).toBe(true)
     expect(navigate).toHaveBeenCalledTimes(1)
+  })
+
+  it('dedupes navigation intent between auxclick and click for middle-button opens', () => {
+    const onIntent = vi.fn()
+    const stamp = 4242
+    const aux = new MouseEvent('auxclick', { button: 1, cancelable: true })
+    Object.defineProperty(aux, 'timeStamp', { value: stamp })
+    handleNavigationAuxClick(aux, onIntent)
+    const click = new MouseEvent('click', { button: 1, cancelable: true })
+    Object.defineProperty(click, 'timeStamp', { value: stamp })
+    handleNavigationClick(click, vi.fn(), onIntent)
+    expect(onIntent).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -283,7 +300,7 @@ describe('router navigation anchor rendering', () => {
     const link = root.querySelector<HTMLAnchorElement>('a')!
     expect(link).toBeTruthy()
     expect(link.getAttribute('href')).toBe('/app/com.demo.app/bundle/1/manifest')
-    expect(link.className).toContain('w-full')
+    expect(link.parentElement?.className).toContain('w-full')
 
     const cmdClick = new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })
     link.dispatchEvent(cmdClick)

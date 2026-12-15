@@ -102,12 +102,37 @@ export function pushNavigationTarget(
   void router?.push?.(to as RouteLocationRaw)
 }
 
+/** Middle-click `auxclick` timeStamp; paired `click` (button 1) shares it and must not re-fire intent. */
+let middleNavigationAuxIntentStamp = -1
+
+/**
+ * Tracks middle-click intent when `@click` does not run or is not wired on the anchor.
+ */
+export function handleNavigationAuxClick(event: MouseEvent, onIntent?: () => void): void {
+  if (event.button !== 1)
+    return
+  middleNavigationAuxIntentStamp = event.timeStamp
+  onIntent?.()
+}
+
 /**
  * Intercepts unmodified primary clicks on real `<a href>` links so left-click
  * keeps SPA routing and side effects, while right-click / middle-click /
  * Cmd-click / Ctrl-click keep native browser link behavior.
  */
-export function handleNavigationClick(event: MouseEvent, navigate: () => void): void {
+export function handleNavigationClick(
+  event: MouseEvent,
+  navigate: () => void,
+  onIntent?: () => void,
+): void {
+  if (event.button === 1) {
+    if (event.timeStamp !== middleNavigationAuxIntentStamp)
+      onIntent?.()
+  }
+  else {
+    onIntent?.()
+  }
+  middleNavigationAuxIntentStamp = -1
   if (!isPlainNavigationClick(event))
     return
   event.preventDefault()

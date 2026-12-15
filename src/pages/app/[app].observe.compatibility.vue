@@ -25,7 +25,7 @@ import { pushEvent } from '~/services/posthog'
 import { createSignedImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
-import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
+import { handleNavigationAuxClick, handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 // The router does not yet generate a typed route for this new page, so use the
@@ -145,17 +145,12 @@ const compatDocsUrl = 'https://capgo.app/docs/live-updates/compatibility/'
 
 // Send the user to the in-app native build flow (Builds tab), tracking the click
 // so this Builder entry point can be compared with the banner / upload CTAs.
-function onOpenBuilderClick(event: MouseEvent) {
-  if (event.button !== 0)
-    return
+function trackOpenBuilder() {
   pushEvent('builder_cta_compatibility_clicked', config.apiHost, { app_id: id.value })
-  handleNavigationClick(event, () => router.push(`/app/${encodeURIComponent(id.value)}/builds`))
 }
 
-function onOpenBuilderAuxClick(event: MouseEvent) {
-  if (event.button !== 1)
-    return
-  pushEvent('builder_cta_compatibility_clicked', config.apiHost, { app_id: id.value })
+function openBuilder() {
+  router.push(`/app/${encodeURIComponent(id.value)}/builds`)
 }
 
 // One rollback per affected channel: the most recent unresolved event per channel
@@ -725,8 +720,8 @@ watchEffect(async () => {
                       :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/builds`)"
                       data-test="compatibility-rebuild-cta"
                       class="self-start mt-4 text-white d-btn d-btn-primary d-btn-sm"
-                      @click="onOpenBuilderClick"
-                      @auxclick="onOpenBuilderAuxClick"
+                      @click="handleNavigationClick($event, openBuilder, trackOpenBuilder)"
+                      @auxclick="handleNavigationAuxClick($event, trackOpenBuilder)"
                     >
                       {{ t('compat-fix-rebuild-cta') }}
                       <IconArrowRight class="w-4 h-4" />

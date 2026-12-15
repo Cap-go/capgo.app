@@ -83,22 +83,24 @@ defineExpose({ reset })
         'text-gray-600 dark:text-gray-200': !props.isLink,
       }"
     >
-      <!-- With `to`, both default slots render inside this anchor: keep them text-only (no nested links or buttons). -->
-      <a
+      <!-- With `to`, only plain value/slot text is linked; do not pass buttons or links in slots. -->
+      <div
         v-if="linkHref"
-        :href="linkHref"
-        class="flex w-full flex-row items-center gap-x-2 text-inherit sm:flex-nowrap sm:justify-start sm:gap-x-0"
+        class="flex w-full flex-row items-center gap-x-2 sm:flex-nowrap sm:justify-start sm:gap-x-0"
         :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'"
-        @click="handleNavigationClick($event, () => pushNavigationTarget(router, props.to!))"
       >
-        <span> {{ computedValue.value }} </span>
+        <a
+          :href="linkHref"
+          class="min-w-0 text-inherit"
+          @click="handleNavigationClick($event, () => pushNavigationTarget(router, props.to!))"
+        >
+          <span v-if="computedValue.value"> {{ computedValue.value }} </span>
+          <slot v-else />
+        </a>
         <div style="margin-left: 0">
           <slot name="start" />
         </div>
-        <div style="margin-left: auto" class="min-w-0 sm:max-w-1/2">
-          <slot />
-        </div>
-      </a>
+      </div>
       <div v-else class="flex flex-row items-center gap-x-2 sm:flex-nowrap sm:justify-start sm:gap-x-0" :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'">
         <input
           v-if="editable"
