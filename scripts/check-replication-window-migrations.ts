@@ -13,7 +13,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
-import { parse, parsePlPgSQL } from 'libpg-query'
+import { parse, parsePlPgSQL, scan } from 'libpg-query'
 
 interface ReplicationWindowConfig {
   active: boolean
@@ -86,7 +86,8 @@ class StatementChecker {
     this.report(`${what}: PlanetScale gets each migration before Supabase, ${why}. ${WAIT_FOR_SWITCH}`)
   }
 
-  async check(stmt: Node) {
+  // `source` is the statement's SQL text, for the few cases the AST alone can't tell apart.
+  async check(stmt: Node, source: string) {
     this.findDml(stmt)
     const [type, node] = Object.entries(stmt)[0] ?? []
     switch (type) {
@@ -119,14 +120,14 @@ class StatementChecker {
         this.checkSetSchema(node)
         break
       case 'AlterEnumStmt':
-        this.checkEnumRename(node)
+        await this.checkEnumRename(node, source)
         break
       case 'DoStmt':
         await this.checkDoBlock(node)
         break
       case 'ExplainStmt':
         // EXPLAIN ANALYZE runs the statement; checking plain EXPLAIN too costs nothing.
-        await this.check(node.query)
+        await this.check(node.query, source)
         break
     }
   }
@@ -198,10 +199,13 @@ class StatementChecker {
       this.contractChange(`ALTER TABLE ${rangeVarName(node.relation)} SET SCHEMA ${node.newschema}`, 'so the table would move while Supabase still sends it under its old name')
   }
 
-  private checkEnumRename(node: Node) {
-    // ADD VALUE always carries newValIsAfter or newValNeighbor; RENAME VALUE never does
-    // (and the parser drops oldVal when it is the empty label).
-    if (node.newValIsAfter === true || node.newValNeighbor !== undefined)
+  // ADD VALUE and RENAME VALUE can parse to the same node (the parser drops empty
+  // labels), so read the RENAME VALUE keywords from the statement's tokens.
+  private async checkEnumRename(node: Node, source: string) {
+    const words = (await scan(source)).tokens
+      .filter(token => token.tokenName !== 'SCONST' && token.tokenName !== 'IDENT')
+      .map(token => token.text.toUpperCase())
+    if (!words.some((word, i) => word === 'RENAME' && words[i + 1] === 'VALUE'))
       return
     const { schema, name } = nameListParts(node.typeName ?? [])
     if (this.replicated(schema))
@@ -226,7 +230,7 @@ class StatementChecker {
     for (const query of queries) {
       for (const { stmt } of (await parse(query)).stmts ?? []) {
         if (stmt)
-          await this.check(stmt)
+          await this.check(stmt, query)
       }
     }
   }
@@ -263,13 +267,14 @@ export async function checkMigrationSql(sql: string, replicatedSchemas: string[]
   const bytes = new TextEncoder().encode(sql)
   const schemas = new Set(replicatedSchemas)
   const findings: Finding[] = []
-  for (const { stmt, stmt_location: location = 0 } of (await parse(sql)).stmts ?? []) {
+  for (const { stmt, stmt_location: location = 0, stmt_len: length = 0 } of (await parse(sql)).stmts ?? []) {
     // stmt_location points just after the previous ';', so skip leading whitespace and comments.
     if (!stmt)
       continue
     const leading = /^(?:\s|--[^\n]*\n)*/.exec(utf8.decode(bytes.subarray(location)))?.[0] ?? ''
     const checker = new StatementChecker(schemas, lineAt(bytes, location + new TextEncoder().encode(leading).length))
-    await checker.check(stmt)
+    const source = utf8.decode(length ? bytes.subarray(location, location + length) : bytes.subarray(location))
+    await checker.check(stmt, source)
     findings.push(...checker.findings)
   }
   return findings
