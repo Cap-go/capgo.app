@@ -21,7 +21,7 @@ CREATE TABLE public.cron_scheduler_state (
 );
 
 INSERT INTO public.cron_scheduler_state (id, last_minute_run)
-VALUES (true, pg_catalog.date_trunc('minute', pg_catalog.now()))
+VALUES (true, pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp()))
 ON CONFLICT (id) DO NOTHING;
 
 ALTER TABLE public.cron_scheduler_state OWNER TO postgres;
@@ -61,8 +61,6 @@ BEGIN
   END IF;
 
   BEGIN
-    current_minute_ts := pg_catalog.date_trunc('minute', pg_catalog.now());
-
     INSERT INTO public.cron_scheduler_state (id, last_minute_run)
     VALUES (true, '-infinity'::timestamptz)
     ON CONFLICT (id) DO NOTHING;
@@ -72,6 +70,8 @@ BEGIN
     FROM public.cron_scheduler_state
     WHERE id = true
     FOR UPDATE;
+
+    current_minute_ts := pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp());
 
     IF prev_minute_ts <> '-infinity'::timestamptz THEN
       prev_minute_ts := pg_catalog.date_trunc('minute', prev_minute_ts);

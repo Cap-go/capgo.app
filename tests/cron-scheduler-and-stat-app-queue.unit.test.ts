@@ -76,7 +76,10 @@ describe('cron scheduler watermark and pgmq.read vt ordering', () => {
         .replaceAll('public.cron_tasks', 'pg_temp.cron_tasks')
         .replaceAll('public.enqueue_cron_tick', 'pg_temp.enqueue_cron_tick')
         .replaceAll('public.process_function_queue', 'pg_temp.process_function_queue')
-        .replaceAll('pg_catalog.now()', 'pg_temp.test_now()')
+        .replaceAll(
+          `pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp())`,
+          `pg_catalog.date_trunc('minute', pg_temp.test_now())`,
+        )
         .replaceAll('pg_catalog.pg_try_advisory_lock(1)', 'pg_catalog.pg_try_advisory_lock(76318431)')
         .replaceAll('pg_catalog.pg_advisory_unlock(1)', 'pg_catalog.pg_advisory_unlock(76318431)')
 
@@ -135,6 +138,7 @@ describe('cron scheduler watermark and pgmq.read vt ordering', () => {
           (8, 'failing_task', 'function', 'pg_temp.fail_fn()', NULL, 1, NULL, NULL, NULL, NULL, NULL),
           (9, 'stat_app_queue', 'function_queue', '["cron_stat_app"]', NULL, 1, NULL, NULL, NULL, NULL, NULL);
       `)
+      expect(tempProcSql).toContain("pg_catalog.date_trunc('minute', pg_temp.test_now())")
       await database.exec(tempProcSql)
 
       const runTick = async (tag: string, isoTime: string) => {
