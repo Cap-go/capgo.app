@@ -27,11 +27,35 @@ The workflow sets `PLANETSCALE_DB_URL` from the `PLANETSCALE_DB_URL_PROD`
 secret, on PROD only. Without that secret, only Supabase is pushed, exactly as
 before. `PLANETSCALE_SUBSCRIPTION` overrides the subscription name.
 
+### TLS certificate path
+
+The Supabase CLI needs an actual CA-bundle file in `sslrootcert`; it cannot
+use PlanetScale's `sslrootcert=system` shortcut. Set `PLANETSCALE_DB_URL_PROD`
+with `sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt` on
+the Linux deploy runner. For a local macOS push, use
+`sslmode=verify-full&sslrootcert=/etc/ssl/cert.pem` instead.
+
+If the URL still contains `sslrootcert=system`, the push script replaces it
+with the first readable file from those two paths and sets
+`sslmode=verify-full` to preserve the shortcut's certificate and hostname
+verification. Both `supabase db push` and the `psql` subscription refresh use
+that resolved URL, so neither needs libpq 16's `system` support. An explicit
+CA file path is passed through unchanged. If neither system CA file exists,
+the script stops before pushing either database; provide a readable file path
+in the URL.
+
+### Migration history
+
 Each database keeps its own migration history in
 `supabase_migrations.schema_migrations`. That schema stays out of the
 publication. Before the secret is set, PlanetScale's history must already list
 every migration its loaded schema contains (the baseline and anything after
 it), or `db push` would try to apply them again.
+
+As of the 2026-12-15 schema load, `capgo_prod` already records migrations
+through `20261215180000` in its own `supabase_migrations`. Do not replay those
+migrations on PlanetScale. When opening the window, set `checkAfter` to the
+latest migration confirmed as applied on both databases.
 
 ## Which role must own the subscription
 
@@ -88,6 +112,14 @@ What to do instead:
   such as `http_dispatch_outbox`, or a schema outside the list), add
   `-- replication-window: allow <reason>` to the comment lines at the top of
   the file. That skips the whole file, so the reviewer must read it.
+
+For a real seed example, `20261215180000_fix_cron_scheduler_and_stat_app_queue.sql`
+inserts the singleton row in `public.cron_scheduler_state`. With the window
+active and `checkAfter` before that migration, the guard rejects its `INSERT`,
+even though it uses `ON CONFLICT DO NOTHING`: replication's initial copy can
+still collide with the row seeded on PlanetScale. This is a replicated table,
+so it must not receive an allow annotation. Future migrations must create the
+table empty and seed it once on Supabase, outside the migration.
 
 ## Opening and closing the window
 

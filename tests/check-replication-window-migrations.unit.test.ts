@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -151,6 +151,16 @@ describe('replication window check runner', () => {
     expect(output).toContain('checking 2 migration(s)')
     expect(output).toMatch(/20261216000001_drop\.sql:2: DROP COLUMN public\.apps\.legacy/)
     expect(output).toContain('migrations must be additive only')
+  })
+
+  it('rejects the real cron scheduler singleton seed during the window', async () => {
+    const file = '20261215180000_fix_cron_scheduler_and_stat_app_queue.sql'
+    const sql = readFileSync(new URL(`../supabase/migrations/${file}`, import.meta.url), 'utf8')
+    const { configPath, migrationsDir } = setup(config, { [file]: sql })
+    const result = await runReplicationWindowCheck(configPath, migrationsDir)
+    expect(result.ok).toBe(false)
+    expect(result.output.join('\n')).toMatch(/20261215180000_fix_cron_scheduler_and_stat_app_queue\.sql:\d+: INSERT into public\.cron_scheduler_state/)
+    expect(result.output.join('\n')).toContain('duplicate keys stop the subscription')
   })
 
   it('ignores migrations at or before checkAfter', async () => {

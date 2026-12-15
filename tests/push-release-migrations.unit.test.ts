@@ -73,6 +73,32 @@ describe('push-release-migrations.sh', () => {
     ])
   })
 
+  it.each([
+    ['sslrootcert=system', 'sslrootcert=CA_BUNDLE&sslmode=verify-full'],
+    ['sslmode=verify-full&sslrootcert=system', 'sslmode=verify-full&sslrootcert=CA_BUNDLE'],
+    ['sslmode=require&sslrootcert=system&application_name=migrations', 'sslmode=verify-full&sslrootcert=CA_BUNDLE&application_name=migrations'],
+  ])('uses the OS CA file for both clients when the URL has %s', (query, expectedQuery) => {
+    const caBundle = process.platform === 'darwin' ? '/etc/ssl/cert.pem' : '/etc/ssl/certs/ca-certificates.crt'
+    const normalizedUrl = `${PLANETSCALE_URL}?${expectedQuery.replace('CA_BUNDLE', caBundle)}`
+    const result = push({ PLANETSCALE_DB_URL: `${PLANETSCALE_URL}?${query}` })
+    expect(result.status).toBe(0)
+    expect(result.calls).toEqual([
+      `supabase ${normalizedUrl} db push --dry-run`,
+      `supabase ${normalizedUrl} db push --yes`,
+      `supabase ${SUPABASE_URL} db push --dry-run`,
+      `supabase ${SUPABASE_URL} db push --yes`,
+      `psql ${normalizedUrl} ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION`,
+    ])
+  })
+
+  it('preserves an explicit PlanetScale CA file path', () => {
+    const url = `${PLANETSCALE_URL}?sslmode=verify-full&sslrootcert=/custom/ca.pem`
+    const result = push({ PLANETSCALE_DB_URL: url })
+    expect(result.status).toBe(0)
+    expect(result.calls[0]).toBe(`supabase ${url} db push --dry-run`)
+    expect(result.calls.at(-1)).toBe(`psql ${url} ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION`)
+  })
+
   it('stops before Supabase when the PlanetScale push fails', () => {
     const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_URL: PLANETSCALE_URL })
     expect(result.status).toBe(1)

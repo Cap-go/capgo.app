@@ -57,6 +57,25 @@ if ! command -v psql >/dev/null 2>&1; then
   exit 1
 fi
 
+# The Supabase CLI reads sslrootcert as a filename, not libpq's "system"
+# shortcut. Use the same CA file for both clients, including older psql builds.
+if [[ "$PLANETSCALE_DB_URL" =~ ([\?\&])sslrootcert=system(\&|$) ]]; then
+  for ca_bundle in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem; do
+    [[ -r "$ca_bundle" ]] && break
+  done
+  if [[ ! -r "$ca_bundle" ]]; then
+    echo '::error::No system CA bundle found; set sslrootcert in PLANETSCALE_DB_URL to a readable CA file. No migration was pushed.' >&2
+    exit 1
+  fi
+  PLANETSCALE_DB_URL="${PLANETSCALE_DB_URL/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}sslrootcert=$ca_bundle${BASH_REMATCH[2]}"}"
+  # sslrootcert=system implies verify-full in libpq; preserve that protection.
+  if [[ "$PLANETSCALE_DB_URL" =~ ([\?\&])sslmode=[^\&]*(\&|$) ]]; then
+    PLANETSCALE_DB_URL="${PLANETSCALE_DB_URL/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}sslmode=verify-full${BASH_REMATCH[2]}"}"
+  else
+    PLANETSCALE_DB_URL+='&sslmode=verify-full'
+  fi
+fi
+
 echo 'Replication window: pushing migrations to PlanetScale first'
 if ! push_migrations "$PLANETSCALE_DB_URL"; then
   echo '::error::PlanetScale migration push failed; Supabase was not touched. Fix PlanetScale, then rerun the deploy.' >&2
