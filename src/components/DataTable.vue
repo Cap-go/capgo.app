@@ -30,7 +30,7 @@ import plusOutline from '~/icons/plus.svg?component'
 import IconSearch from '~/icons/search.svg?component'
 import IconFilter from '~/icons/sliders.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
-import { getOptionalRouter, handleNavigationClick, isPlainNavigationClick, pushNavigationTarget, resolveRouterHref } from '~/utils/navigationLink'
+import { buildTableColumnLinkMap, getOptionalRouter, handleNavigationClick, isPlainNavigationClick, pushNavigationTarget, resolveRouterHref, triggerTableColumn } from '~/utils/navigationLink'
 
 interface Props {
   isLoading?: boolean
@@ -474,39 +474,16 @@ function triggerAction(action: NonNullable<TableColumn['actions']>[number], elem
     pushNavigationTarget(router, target)
 }
 
-function resolveColumnTarget(col: TableColumn, elem: any): NavigationTarget | null {
-  return col.to ? (col.to(elem) ?? null) : null
-}
-
-function columnLinkHref(col: TableColumn, elem: any): string | undefined {
-  const target = resolveColumnTarget(col, elem)
-  return target ? resolveRouterHref(router, target) : undefined
-}
-
-const cellColumnLinkHrefs = computed(() => {
-  const map = new Map<string, string>()
-  props.elementList.forEach((elem, rowIndex) => {
-    props.columns.forEach((col, colIndex) => {
-      const href = columnLinkHref(col, elem)
-      if (href)
-        map.set(`${rowIndex}:${colIndex}`, href)
-    })
-  })
-  return map
-})
+const cellColumnLinkHrefs = computed(() =>
+  buildTableColumnLinkMap(router, props.elementList, props.columns),
+)
 
 function getCellColumnLinkHref(rowIndex: number, colIndex: number): string | undefined {
   return cellColumnLinkHrefs.value.get(`${rowIndex}:${colIndex}`)
 }
 
 function triggerColumn(col: TableColumn, elem: any) {
-  if (col.onClick) {
-    col.onClick(elem)
-    return
-  }
-  const target = resolveColumnTarget(col, elem)
-  if (target)
-    pushNavigationTarget(router, target)
+  triggerTableColumn(router, col, elem)
 }
 
 function resolveHref(to: NavigationTarget): string {

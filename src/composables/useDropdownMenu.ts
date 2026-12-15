@@ -2,6 +2,7 @@ import type { Ref } from 'vue'
 import { onClickOutside, onKeyStroke } from '@vueuse/core'
 import { nextTick, ref } from 'vue'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import { handleMenuLinkSpaceKeydown } from '~/utils/navigationLink'
 
 interface Focusable {
   focus: () => void
@@ -78,20 +79,8 @@ export function useDropdownMenu(options: UseDropdownMenuOptions) {
   }
 
   function onMenuKeydown(event: KeyboardEvent) {
-    if (event.key === ' ' || event.key === 'Spacebar') {
-      if (event.repeat)
-        return
-      const active = document.activeElement
-      if (
-        active instanceof HTMLAnchorElement
-        && active.getAttribute('role') === 'menuitem'
-        && options.panelRef.value?.contains(active)
-      ) {
-        event.preventDefault()
-        active.click()
-      }
+    if (handleMenuLinkSpaceKeydown(event, options.panelRef.value))
       return
-    }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
       return
     const items = Array.from(options.panelRef.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])

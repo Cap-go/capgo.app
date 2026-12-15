@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { TableColumn } from './comp_def'
 import type { DateRangePreset } from '~/services/dateRange'
-import type { NavigationTarget } from '~/utils/navigationLink'
 import { useDebounceFn, useNow } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -20,7 +19,7 @@ import IconDownload from '~/icons/download.svg?component'
 import IconSearch from '~/icons/search.svg?component'
 import IconFilter from '~/icons/sliders.svg?component'
 import { clampDateRange, getDateRangeForPreset, inferDateRangePreset, TABLE_DATE_RANGE_DEFAULT } from '~/services/dateRange'
-import { getOptionalRouter, handleNavigationClick, isPlainNavigationClick, pushNavigationTarget, resolveRouterHref } from '~/utils/navigationLink'
+import { buildTableColumnLinkMap, getOptionalRouter, handleNavigationClick, isPlainNavigationClick, triggerTableColumn } from '~/utils/navigationLink'
 
 interface Props {
   isLoading?: boolean
@@ -170,39 +169,36 @@ function displayValueKey(elem: any, col: TableColumn | undefined) {
   return col.displayFunction ? col.displayFunction(elem) : elem[col.key]
 }
 
-function resolveColumnTarget(col: TableColumn, elem: any): NavigationTarget | null {
-  return col.to ? (col.to(elem) ?? null) : null
-}
-
-function columnLinkHref(col: TableColumn, elem: any): string | undefined {
-  const target = resolveColumnTarget(col, elem)
-  return target ? resolveRouterHref(router, target) : undefined
-}
-
-const cellColumnLinkHrefs = computed(() => {
-  const map = new Map<string, string>()
-  props.elementList.forEach((elem, rowIndex) => {
-    props.columns.forEach((col, colIndex) => {
-      const href = columnLinkHref(col, elem)
-      if (href)
-        map.set(`${rowIndex}:${colIndex}`, href)
-    })
-  })
-  return map
-})
+const cellColumnLinkHrefs = computed(() =>
+  buildTableColumnLinkMap(router, props.elementList, props.columns),
+)
 
 function getCellColumnLinkHref(rowIndex: number, colIndex: number): string | undefined {
   return cellColumnLinkHrefs.value.get(`${rowIndex}:${colIndex}`)
 }
 
 function triggerColumn(col: TableColumn, elem: any) {
-  if (col.onClick) {
-    col.onClick(elem)
+  triggerTableColumn(router, col, elem)
+}
+
+function onCellClick(event: MouseEvent, col: TableColumn, elem: any, rowIndex: number, colIndex: number) {
+  if (getCellColumnLinkHref(rowIndex, colIndex)) {
+    if (isPlainNavigationClick(event))
+      triggerColumn(col, elem)
     return
   }
-  const target = resolveColumnTarget(col, elem)
-  if (target)
-    pushNavigationTarget(router, target)
+  col.onClick?.(elem)
+}
+
+function onCellKeydown(event: KeyboardEvent, col: TableColumn, elem: any) {
+  if (event.target !== event.currentTarget)
+    return
+  if (event.key !== 'Enter' && event.key !== ' ')
+    return
+  if (!col.onClick && !col.to)
+    return
+  event.preventDefault()
+  triggerColumn(col, elem)
 }
 
 async function fastBackward() {
@@ -518,7 +514,8 @@ onMounted(() => {
                 :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${(col.onClick || getCellColumnLinkHref(i, _y)) ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`"
                 scope="row"
                 class="px-1 py-1 font-medium text-gray-900 whitespace-nowrap md:py-4 md:px-6 dark:text-white"
-                @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+                @click.stop="onCellClick($event, col, elem, i, _y)"
+                @keydown.stop="onCellKeydown($event, col, elem)"
               >
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"
@@ -542,7 +539,8 @@ onMounted(() => {
                 v-else-if="col.icon"
                 :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''}`"
                 class="px-1 py-1 cursor-pointer md:py-4 md:px-6"
-                @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+                @click.stop="onCellClick($event, col, elem, i, _y)"
+                @keydown.stop="onCellKeydown($event, col, elem)"
               >
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"
@@ -559,7 +557,8 @@ onMounted(() => {
                 v-else
                 :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''} ${(col.onClick || getCellColumnLinkHref(i, _y)) ? 'cursor-pointer hover:underline clickable-cell' : ''} ${fixedLayout ? 'overflow-hidden' : ''}`"
                 class="px-1 py-1 md:py-4 md:px-6"
-                @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+                @click.stop="onCellClick($event, col, elem, i, _y)"
+                @keydown.stop="onCellKeydown($event, col, elem)"
               >
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"

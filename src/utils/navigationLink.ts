@@ -42,20 +42,48 @@ export function getOptionalRouter(): OptionalNavigationRouter | undefined {
   return router as OptionalNavigationRouter | undefined
 }
 
+function stringifyQueryValue(value: unknown): string | null {
+  if (typeof value === 'string')
+    return value
+  if (typeof value === 'number' || typeof value === 'boolean')
+    return String(value)
+  return null
+}
+
+function appendQueryEntry(params: URLSearchParams, key: string, value: unknown): void {
+  const serialized = stringifyQueryValue(value)
+  if (serialized !== null)
+    params.append(key, serialized)
+}
+
 function serializeQuery(query: Record<string, unknown>): string {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query)) {
     if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item !== undefined && item !== null)
-          params.append(key, String(item))
-      }
+      for (const item of value)
+        appendQueryEntry(params, key, item)
     }
-    else if (value !== undefined && value !== null) {
-      params.set(key, String(value))
+    else {
+      appendQueryEntry(params, key, value)
     }
   }
   return params.toString()
+}
+
+function normalizeHash(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0)
+    return ''
+  return raw.startsWith('#') ? raw : `#${raw}`
+}
+
+function serializeNavigationObject(to: RouteLocationAsPathGeneric): string {
+  const path = typeof to.path === 'string' ? to.path : ''
+  const query = to.query && typeof to.query === 'object'
+    ? serializeQuery(to.query as Record<string, unknown>)
+    : ''
+  const queryPart = query ? `?${query}` : ''
+  const hashPart = normalizeHash(to.hash)
+  return `${path}${queryPart}${hashPart}`
 }
 
 /**
@@ -77,20 +105,10 @@ export function resolveRouterHref(
       // Fall back to direct string serialization when a mock router cannot resolve.
     }
   }
-
   if (typeof to === 'string')
     return to
-
-  if (to && typeof to === 'object') {
-    const path = 'path' in to && typeof to.path === 'string' ? to.path : ''
-    const query = 'query' in to && to.query && typeof to.query === 'object'
-      ? serializeQuery(to.query as Record<string, unknown>)
-      : ''
-    const rawHash = 'hash' in to && typeof to.hash === 'string' ? to.hash : ''
-    const hash = rawHash ? (rawHash.startsWith('#') ? rawHash : `#${rawHash}`) : ''
-    return `${path}${query ? `?${query}` : ''}${hash}`
-  }
-
+  if (to && typeof to === 'object')
+    return serializeNavigationObject(to)
   return '#'
 }
 
@@ -137,4 +155,70 @@ export function handleNavigationClick(
     return
   event.preventDefault()
   navigate()
+}
+
+interface TableLinkColumn<T = any> {
+  to?: (item: T) => NavigationTarget | null | undefined
+  onClick?: (item: T) => void
+}
+
+function resolveTableColumnTarget<T>(col: TableLinkColumn<T>, elem: T): NavigationTarget | null {
+  return col.to ? (col.to(elem) ?? null) : null
+}
+
+/** Precomputes resolved hrefs for every linked cell in a table once per render. */
+export function buildTableColumnLinkMap<T>(
+  router: Pick<OptionalNavigationRouter, 'resolve'> | null | undefined,
+  rows: readonly T[],
+  columns: readonly TableLinkColumn<T>[],
+): Map<string, string> {
+  const map = new Map<string, string>()
+  rows.forEach((elem, rowIndex) => {
+    columns.forEach((col, colIndex) => {
+      const target = resolveTableColumnTarget(col, elem)
+      if (target)
+        map.set(`${rowIndex}:${colIndex}`, resolveRouterHref(router, target))
+    })
+  })
+  return map
+}
+
+/** Runs a table column's explicit `onClick` handler or navigates to its `to` target. */
+export function triggerTableColumn<T>(
+  router: Pick<OptionalNavigationRouter, 'push'> | null | undefined,
+  col: TableLinkColumn<T>,
+  elem: T,
+): void {
+  if (col.onClick) {
+    col.onClick(elem)
+    return
+  }
+  const target = resolveTableColumnTarget(col, elem)
+  if (target)
+    pushNavigationTarget(router, target)
+}
+
+/**
+ * Activates a focused `role="menuitem"` anchor on Space, preventing page scroll
+ * while leaving `<button>` and `<input>` elements untouched.
+ * Returns `true` when the key was Space (handled or ignored).
+ */
+export function handleMenuLinkSpaceKeydown(
+  event: KeyboardEvent,
+  container: HTMLElement | null | undefined,
+): boolean {
+  if (event.key !== ' ' && event.key !== 'Spacebar')
+    return false
+  if (event.repeat)
+    return true
+  const active = document.activeElement
+  if (
+    active instanceof HTMLAnchorElement
+    && active.getAttribute('role') === 'menuitem'
+    && container?.contains(active)
+  ) {
+    event.preventDefault()
+    active.click()
+  }
+  return true
 }

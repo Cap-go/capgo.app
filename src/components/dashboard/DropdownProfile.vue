@@ -13,7 +13,7 @@ import IconExternal from '~/icons/external-link.svg?component'
 import IconLogout from '~/icons/log-out.svg?component'
 import IconUser from '~/icons/user-round-cog.svg?component'
 import { useMainStore } from '~/stores/main'
-import { handleNavigationClick, isRoutePath, resolveRouterHref } from '~/utils/navigationLink'
+import { handleMenuLinkSpaceKeydown, handleNavigationClick, isRoutePath, resolveRouterHref } from '~/utils/navigationLink'
 import { allowOnboardingDashboardExploration } from '~/utils/onboardingRedirect'
 
 const props = withDefaults(defineProps<{
@@ -115,20 +115,8 @@ function onMenuKeydown(event: KeyboardEvent) {
     close(true)
     return
   }
-  if (event.key === ' ' || event.key === 'Spacebar') {
-    if (event.repeat)
-      return
-    const active = document.activeElement
-    if (
-      active instanceof HTMLAnchorElement
-      && active.getAttribute('role') === 'menuitem'
-      && menu.value?.contains(active)
-    ) {
-      event.preventDefault()
-      active.click()
-    }
+  if (handleMenuLinkSpaceKeydown(event, menu.value))
     return
-  }
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
     return
   const items = Array.from(menu.value?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [])
