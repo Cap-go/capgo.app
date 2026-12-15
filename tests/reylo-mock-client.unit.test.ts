@@ -32,10 +32,11 @@ it('distinguishes projected float ids from int4 and int8 ids', () => {
 })
 
 it('keeps jsonb documents distinct from PostgreSQL arrays of JSON values', () => {
-  const values = [{ name: 'one' }]
+  const values = [{ name: 'one' }, 'a"b\\c']
+  const expectedJsonArray = Buffer.from('{"{\\"name\\":\\"one\\"}","\\"a\\\\\\"b\\\\\\\\c\\""}')
   expect(encodeMockQueryResult({ rows: [{ native_packages: values, payload: values, abtests_enrolled: [] }] }, { mode: 'buffer' }))
     .toMatchObject({
       debug: { columns: [{ oid: 3807 }, { oid: 3802 }, { oid: 3802 }] },
-      rows: [[expect.any(Buffer), Buffer.from(JSON.stringify(values)), Buffer.from('[]')]],
+      rows: [[expectedJsonArray, Buffer.from(JSON.stringify(values)), Buffer.from('[]')]],
     })
 })
