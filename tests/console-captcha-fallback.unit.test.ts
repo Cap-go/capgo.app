@@ -277,6 +277,24 @@ describe('console captcha fallback', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('returns ok for GoTrue otp_disabled when magic link targets a missing user', async () => {
+    goTrueFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      code: 422,
+      error_code: 'otp_disabled',
+      msg: 'Signups not allowed for otp',
+    }), {
+      status: 422,
+      headers: { 'x-sb-error-code': 'otp_disabled' },
+    }))
+    const response = await postCaptchaFallback(
+      { email: 'unknown@example.com', purpose: 'magic_link' },
+      { bindings: goTrueBindings },
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ status: 'ok' })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('returns 502 for email_provider_disabled instead of faking ok', async () => {
     goTrueFetch.mockResolvedValueOnce(new Response(JSON.stringify({
       code: 400,
@@ -319,6 +337,7 @@ describe('console captcha fallback', () => {
   it('classifies unknown-user upstream error codes for anti-enumeration', () => {
     expect(isCaptchaFallbackUnknownUserUpstream(404, 'user_not_found')).toBe(true)
     expect(isCaptchaFallbackUnknownUserUpstream(422, 'signup_disabled')).toBe(true)
+    expect(isCaptchaFallbackUnknownUserUpstream(422, 'otp_disabled')).toBe(true)
     expect(isCaptchaFallbackUnknownUserUpstream(400, 'email_provider_disabled')).toBe(false)
     expect(isCaptchaFallbackUnknownUserUpstream(422, undefined)).toBe(false)
   })

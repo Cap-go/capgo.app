@@ -19,6 +19,7 @@ const BRES = { status: 'ok' as const }
 const CAPTCHA_FALLBACK_UNKNOWN_USER_ERROR_CODES = new Set([
   'user_not_found',
   'signup_disabled',
+  'otp_disabled',
 ])
 
 interface GoTrueBinding {
