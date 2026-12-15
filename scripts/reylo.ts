@@ -618,7 +618,10 @@ async function main() {
   const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-dyn-'))
   try {
     // Reylo does not cache these, so split them between processes, round-robin to even out the work.
-    const shards = Array.from({ length: REYLO_CONCURRENCY }, (_, shard) => join(dir, 'shard-' + shard))
+    const shardCount = Math.min(REYLO_CONCURRENCY, queries.length)
+    if (shardCount === 0)
+      throw new Error('No dynamic queries collected for Reylo analysis')
+    const shards = Array.from({ length: shardCount }, (_, shard) => join(dir, 'shard-' + shard))
     for (const shard of shards)
       mkdirSync(shard)
     queries.forEach(({ sql }, index) => writeFileSync(join(shards[index % shards.length], index + '.sql'), sql))
@@ -627,8 +630,14 @@ async function main() {
     const descriptors = results
       .flatMap(result => result.stdout.trim().split('\n').filter(Boolean))
       .map((line) => {
-        const descriptor = JSON.parse(line)
-        return { index: Number(basename(descriptor.file, '.sql')), diagnostics: descriptor.diagnostics ?? [] }
+        try {
+          const descriptor = JSON.parse(line)
+          return { index: Number(basename(descriptor.file, '.sql')), diagnostics: descriptor.diagnostics ?? [] }
+        }
+        catch (cause) {
+          const detail = stderr || line
+          throw new Error(`Reylo emitted non-JSON output while analyzing dynamic queries: ${detail}`, { cause })
+        }
       })
       .sort((a, b) => a.index - b.index)
     if (!descriptors.length)

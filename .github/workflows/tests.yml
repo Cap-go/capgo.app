@@ -559,8 +559,8 @@ jobs:
       - name: Provision again (must be a no-op)
         run: bun run db:provision
       - name: Cache Reylo query analyses
-        # Reylo reuses an entry only when the statement, engine and live schema fingerprint all
-        # match, so a restored older cache re-analyzes changed queries and cannot hide drift.
+        # Reylo keys cache entries by statement, engine and live schema fingerprint, so a restored
+        # cache re-analyzes changed queries against the live database checked upfront in scripts/reylo.ts.
         uses: actions/cache@v5
         with:
           path: reylo/.cache
