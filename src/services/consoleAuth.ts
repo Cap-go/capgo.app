@@ -326,10 +326,12 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     return (await getSession()).data.session?.access_token ?? null
   }
 
-  function installSession(response: TokenResponse, event: AuthChangeEvent) {
+  function installSession(response: TokenResponse, event: AuthChangeEvent, seq?: number) {
     const session = toSession(response)
     // A completed sign-in is the newest intent: it supersedes every attempt in flight.
-    appliedSeq = beginAttempt()
+    // An attempt that already checked canApply (setSession) keeps its own number, so it
+    // never outranks a newer attempt that is still in flight.
+    appliedSeq = seq ?? beginAttempt()
     save(session)
     // Tokens freshly issued by the provider are already confirmed.
     verifiedToken = session.access_token
@@ -575,7 +577,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       // A sign-in, sign-out or newer setSession applied while /user was in flight wins.
       if (!canApply(seq))
         return { data: { user: null, session: null }, error: sessionSuperseded() }
-      const session = installSession({ ...tokens, user: data.user, expires_in: typeof exp === 'number' ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined, expires_at: typeof exp === 'number' ? exp : undefined }, 'SIGNED_IN')
+      const session = installSession({ ...tokens, user: data.user, expires_in: typeof exp === 'number' ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined, expires_at: typeof exp === 'number' ? exp : undefined }, 'SIGNED_IN', seq)
       return { data: { user: session.user, session }, error: null }
     },
     async refreshSession(tokens?: { refresh_token: string }) {

@@ -710,4 +710,24 @@ describe('console auth client', () => {
     expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-3')
     auth.dispose()
   })
+
+  it('installs the newer of two overlapping setSession calls when the older finishes first', async () => {
+    const u2 = userSession('user-2')
+    const u3 = userSession('user-3')
+    const profiles = [deferred<Response>(), deferred<Response>()]
+    let call = 0
+    fetchMock.mockImplementation(() => profiles[call++].promise)
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const older = auth.setSession({ access_token: u2.access_token, refresh_token: u2.refresh_token })
+    await flush()
+    const newer = auth.setSession({ access_token: u3.access_token, refresh_token: u3.refresh_token })
+    await flush()
+    profiles[0].resolve(json(u2.user))
+    expect((await older).error).toBeNull()
+    profiles[1].resolve(json(u3.user))
+    expect((await newer).error).toBeNull()
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-3')
+    auth.dispose()
+  })
 })
