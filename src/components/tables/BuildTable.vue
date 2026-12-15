@@ -635,9 +635,9 @@ function nextStepSimulator() {
     void openSavedBuild(jobId)
 }
 
-function nextStepLiveUpdates() {
+function onNextStepLiveUpdatesClick(event: MouseEvent) {
   track('Build Next Step Clicked', { action: 'live_updates' })
-  router.push({ path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } })
+  handleNavigationClick(event, () => router.push({ path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } }))
 }
 
 function dismissNextSteps() {
@@ -899,7 +899,7 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
               :href="resolveRouterHref(router, { path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } })"
               class="mt-auto d-btn d-btn-sm d-btn-outline gap-2"
               data-test="build-next-steps-live-updates"
-              @click="handleNavigationClick($event, nextStepLiveUpdates)"
+              @click="onNextStepLiveUpdatesClick"
             >
               <IconRocket class="w-4 h-4" />
               {{ t('build-next-steps-live-updates') }}

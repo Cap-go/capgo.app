@@ -483,6 +483,22 @@ function columnLinkHref(col: TableColumn, elem: any): string | undefined {
   return target ? resolveRouterHref(router, target) : undefined
 }
 
+const cellColumnLinkHrefs = computed(() => {
+  const map = new Map<string, string>()
+  props.elementList.forEach((elem, rowIndex) => {
+    props.columns.forEach((col, colIndex) => {
+      const href = columnLinkHref(col, elem)
+      if (href)
+        map.set(`${rowIndex}:${colIndex}`, href)
+    })
+  })
+  return map
+})
+
+function getCellColumnLinkHref(rowIndex: number, colIndex: number): string | undefined {
+  return cellColumnLinkHrefs.value.get(`${rowIndex}:${colIndex}`)
+}
+
 function triggerColumn(col: TableColumn, elem: any) {
   if (col.onClick) {
     col.onClick(elem)
@@ -856,15 +872,15 @@ const paginationClass = computed(() => props.mobileFixedPagination
               <template v-for="(col, _y) in columns" :key="`${i}_${_y}`">
                 <th
                   v-if="col.head" :class="`${col.class ?? ''}${!col.mobile ? ' hidden md:table-cell' : ''
-                  } ${(col.onClick || columnLinkHref(col, elem))
+                  } ${(col.onClick || getCellColumnLinkHref(i, _y))
                     ? 'cursor-pointer hover:underline clickable-cell'
                     : ''
                   }`" scope="row" class="px-4 py-3 font-medium text-slate-900 break-words md:whitespace-nowrap md:py-3.5 md:px-6 dark:text-white"
-                  @click.stop="columnLinkHref(col, elem) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+                  @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
                 >
                   <a
-                    v-if="columnLinkHref(col, elem)"
-                    :href="columnLinkHref(col, elem)"
+                    v-if="getCellColumnLinkHref(i, _y)"
+                    :href="getCellColumnLinkHref(i, _y)"
                     class="block w-full overflow-hidden text-ellipsis text-inherit"
                     @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
                   >
@@ -926,8 +942,8 @@ const paginationClass = computed(() => props.mobileFixedPagination
                     </template>
                     <template v-else-if="col.icon">
                       <a
-                        v-if="columnLinkHref(col, elem)"
-                        :href="columnLinkHref(col, elem)"
+                        v-if="getCellColumnLinkHref(i, _y)"
+                        :href="getCellColumnLinkHref(i, _y)"
                         class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
                         :aria-label="col.label"
                         @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
@@ -950,15 +966,15 @@ const paginationClass = computed(() => props.mobileFixedPagination
                   v-else
                   class="break-words md:overflow-hidden md:text-ellipsis md:whitespace-nowrap px-4 py-3 md:py-3.5 md:px-6"
                   :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''
-                  } ${(col.onClick || columnLinkHref(col, elem))
+                  } ${(col.onClick || getCellColumnLinkHref(i, _y))
                     ? 'cursor-pointer hover:underline clickable-cell'
                     : ''
                   }`"
-                  @click.stop="columnLinkHref(col, elem) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+                  @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
                 >
                   <a
-                    v-if="columnLinkHref(col, elem)"
-                    :href="columnLinkHref(col, elem)"
+                    v-if="getCellColumnLinkHref(i, _y)"
+                    :href="getCellColumnLinkHref(i, _y)"
                     class="block w-full md:overflow-hidden md:text-ellipsis text-inherit"
                     @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
                   >

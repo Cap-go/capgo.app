@@ -83,6 +83,7 @@ defineExpose({ reset })
         'text-gray-600 dark:text-gray-200': !props.isLink,
       }"
     >
+      <!-- With `to`, both default slots render inside this anchor: keep them text-only (no nested links or buttons). -->
       <a
         v-if="linkHref"
         :href="linkHref"
