@@ -333,6 +333,19 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   }
 
   /**
+   * The access token to act on the account that was signed in when the call started
+   * (refreshed when expiring). `superseded` when that session was signed out or replaced
+   * by another user's while the token refreshed: acting with the new token would change
+   * the other account.
+   */
+  async function accessTokenForCaller() {
+    const startedFrom = current
+    const token = await accessToken()
+    const superseded = !!startedFrom && current?.user?.id !== startedFrom.user?.id
+    return { token: superseded ? null : token, superseded }
+  }
+
+  /**
    * Installs a session issued for the attempt `seq` (numbered when that sign-in, MFA
    * verification, code exchange or setSession started). Returns null, installing
    * nothing, when an attempt that started later has already applied.
@@ -431,8 +444,11 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
 
   const mfa = {
     async enroll(params: { factorType: 'totp', friendlyName?: string, issuer?: string }) {
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
       const result = await request<{ id: string, type: string, friendly_name?: string, totp: { qr_code: string, secret: string, uri: string } }>('POST', 'factors', {
-        token: await accessToken(),
+        token,
         body: { factor_type: params.factorType, friendly_name: params.friendlyName, issuer: params.issuer },
       })
       if (result.error || !result.data)
@@ -444,13 +460,21 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data, error: null }
     },
     async challenge(params: { factorId: string }) {
-      const result = await request<{ id: string, type: string, expires_at: number }>('POST', `factors/${encodeURIComponent(params.factorId)}/challenge`, { token: await accessToken(), body: {} })
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
+      const result = await request<{ id: string, type: string, expires_at: number }>('POST', `factors/${encodeURIComponent(params.factorId)}/challenge`, { token, body: {} })
       return result.error ? { data: null, error: result.error } : { data: result.data!, error: null }
     },
     async verify(params: { factorId: string, challengeId: string, code: string }) {
       const seq = beginAttempt()
+      const { token, superseded } = await accessTokenForCaller()
+      // Signed out, or another session applied, while the token refreshed: verifying now
+      // would spend the code on a session this call can no longer install.
+      if (superseded || !canApply(seq))
+        return { data: null, error: sessionSuperseded() }
       const result = await request<MfaVerifyResult>('POST', `factors/${encodeURIComponent(params.factorId)}/verify`, {
-        token: await accessToken(),
+        token,
         body: { challenge_id: params.challengeId, code: params.code },
       })
       if (result.error || !result.data)
@@ -460,7 +484,10 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data: result.data, error: null }
     },
     async unenroll(params: { factorId: string }) {
-      const result = await request<{ id: string }>('DELETE', `factors/${encodeURIComponent(params.factorId)}`, { token: await accessToken() })
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
+      const result = await request<{ id: string }>('DELETE', `factors/${encodeURIComponent(params.factorId)}`, { token })
       return result.error ? { data: null, error: result.error } : { data: result.data!, error: null }
     },
     async listFactors() {
@@ -621,7 +648,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data: { user: session.user, session }, error: null }
     },
     async updateUser(attributes: { email?: string, password?: string, current_password?: string, data?: Record<string, unknown>, nonce?: string }, options: { emailRedirectTo?: string } = {}) {
-      const token = await accessToken()
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: { user: null }, error: sessionSuperseded() }
       if (!token)
         return { data: { user: null }, error: sessionMissing() }
       const result = await request<User>('PUT', withRedirect('user', options.emailRedirectTo), { token, body: attributes })

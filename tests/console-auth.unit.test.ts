@@ -850,4 +850,59 @@ describe('console auth client', () => {
     expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
     auth.dispose()
   })
+
+  it('does not update another account when it replaces the session during the token refresh', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1', 5)))
+    const u2 = userSession('user-2')
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation((url) => {
+      const path = String(url)
+      if (path.includes('grant_type=refresh_token'))
+        return refresh.promise
+      if (path.includes('grant_type=password'))
+        return Promise.resolve(json(u2))
+      throw new Error(`unexpected auth request ${path}`)
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    // User 1 changes their password while their expiring token refreshes...
+    const updating = auth.updateUser({ password: 'new-password' })
+    await flush()
+    // ...and user 2 signs in before the refresh lands.
+    await auth.signInWithPassword({ email: 'user-2@example.com', password: 'pw' })
+    refresh.resolve(json(userSession('user-1')))
+
+    const updated = await updating
+    expect(updated.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    // No PUT /user went out with user 2's token.
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    auth.dispose()
+  })
+
+  it('does not enroll or verify MFA once another account replaced the session during the token refresh', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1', 5)))
+    const u2 = userSession('user-2')
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation((url) => {
+      const path = String(url)
+      if (path.includes('grant_type=refresh_token'))
+        return refresh.promise
+      if (path.includes('grant_type=password'))
+        return Promise.resolve(json(u2))
+      throw new Error(`unexpected auth request ${path}`)
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const enrolling = auth.mfa.enroll({ factorType: 'totp' })
+    const verifying = auth.mfa.verify({ factorId: 'factor-1', challengeId: 'challenge-1', code: '123456' })
+    await flush()
+    await auth.signInWithPassword({ email: 'user-2@example.com', password: 'pw' })
+    refresh.resolve(json(userSession('user-1')))
+
+    expect((await enrolling).error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect((await verifying).error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('factors'))).toBe(false)
+    auth.dispose()
+  })
 })
