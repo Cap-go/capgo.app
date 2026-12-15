@@ -1,0 +1,6 @@
+{
+  "$comment": "Supabase -> PlanetScale replication window. While active, migrations newer than checkAfter must be additive; see the Replication window section of AGENTS.md. Checked by scripts/check-replication-window-migrations.ts.",
+  "active": false,
+  "checkAfter": "20261215170000",
+  "replicatedSchemas": ["public", "private", "auth_cf", "rbac_internal", "pgmq"]
+}
