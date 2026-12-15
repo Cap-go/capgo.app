@@ -332,13 +332,6 @@ function resolveHref(to: NavigationTarget): string {
   return resolveRouterHref(router, to)
 }
 
-function onMenuitemSpace(event: KeyboardEvent, action: () => void | Promise<void>) {
-  if (event.key !== ' ')
-    return
-  event.preventDefault()
-  void action()
-}
-
 async function openOrganizationSettings(org: Organization, e: MouseEvent) {
   e.preventDefault()
   e.stopPropagation()
@@ -548,7 +541,6 @@ watch(
           data-test="org-switcher-all"
           class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
           @click="handleNavigationClick($event, openAllOrganizations)"
-          @keydown="onMenuitemSpace($event, openAllOrganizations)"
         >
           <span class="flex min-w-0 items-center gap-2">
             <IconLayoutGrid class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
@@ -565,7 +557,6 @@ watch(
           data-test="org-switcher-add"
           class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-start gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
           @click="handleNavigationClick($event, createNewOrg)"
-          @keydown="onMenuitemSpace($event, createNewOrg)"
         >
           <IconPlus class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
           <span class="truncate">{{ t('add-organization') }}</span>

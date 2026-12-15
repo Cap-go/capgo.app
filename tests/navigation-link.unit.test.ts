@@ -4,12 +4,15 @@ import type { App, FunctionalComponent } from 'vue'
 import type { Router } from 'vue-router'
 import type { Tab, TableColumn } from '../src/components/comp_def'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, ref, shallowRef } from 'vue'
 import { createI18n } from 'vue-i18n'
 import DropdownProfile from '../src/components/dashboard/DropdownProfile.vue'
 import DataTable from '../src/components/DataTable.vue'
 import InfoRow from '../src/components/package/InfoRow.vue'
+import TableLog from '../src/components/TableLog.vue'
 import Tabs from '../src/components/Tabs.vue'
+import { useAnchorPopover } from '../src/composables/useAnchorPopover'
+import { useDropdownMenu } from '../src/composables/useDropdownMenu'
 import {
   handleNavigationAuxClick,
   handleNavigationClick,
@@ -300,7 +303,8 @@ describe('router navigation anchor rendering', () => {
     const link = root.querySelector<HTMLAnchorElement>('a')!
     expect(link).toBeTruthy()
     expect(link.getAttribute('href')).toBe('/app/com.demo.app/bundle/1/manifest')
-    expect(link.parentElement?.className).toContain('w-full')
+    expect(link.closest('.w-full')).toBeTruthy()
+    expect(root.querySelector('dd > div > div[style*="margin-left: auto"]')).toBeTruthy()
 
     const cmdClick = new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })
     link.dispatchEvent(cmdClick)
@@ -311,6 +315,28 @@ describe('router navigation anchor rendering', () => {
     link.dispatchEvent(plainClick)
     expect(plainClick.defaultPrevented).toBe(true)
     expect(mocks.push).toHaveBeenCalledWith('/app/com.demo.app/bundle/1/manifest')
+
+    const SlotWrapper = defineComponent({
+      render() {
+        return h(InfoRow, {
+          label: 'Version',
+          isLink: true,
+          to: '/app/com.demo.app/bundle/2',
+        }, {
+          start: () => h('button', { type: 'button', 'data-test': 'start-btn' }, 'Copy'),
+          default: () => '1.2.3',
+        })
+      },
+    })
+    mounted?.unmount()
+    mounted = undefined
+    host?.remove()
+    host = undefined
+    const slotRoot = mountComponent(SlotWrapper, {})
+    const slotLink = slotRoot.querySelector<HTMLAnchorElement>('a')!
+    expect(slotLink.getAttribute('href')).toBe('/app/com.demo.app/bundle/2')
+    expect(slotLink.parentElement?.getAttribute('style')).toContain('margin-left: auto')
+    expect(slotLink.querySelector('[data-test="start-btn"]')).toBeNull()
   })
 
   it('renders DataTable addTo, column.to, and action.to as native links', () => {
@@ -383,5 +409,168 @@ describe('router navigation anchor rendering', () => {
     cellLink.dispatchEvent(plainClick)
     expect(plainClick.defaultPrevented).toBe(true)
     expect(onCellClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders TableLog columns with `to` as native links and falls back to onClick when `to` returns null', () => {
+    const onVersionClick = vi.fn()
+    const onDeviceClick = vi.fn()
+    const columns: TableColumn[] = [
+      {
+        key: 'version_name',
+        label: 'Version',
+        head: true,
+        mobile: true,
+        to: (elem: { version?: number | null }) => (elem.version ? `/app/com.demo.app/bundle/${elem.version}` : null),
+        onClick: onVersionClick,
+      },
+      {
+        key: 'device_id',
+        label: 'Device',
+        mobile: true,
+        to: (elem: { device_id?: string | null }) => (elem.device_id ? `/app/com.demo.app/device/${elem.device_id}` : null),
+        onClick: onDeviceClick,
+      },
+    ]
+
+    const root = mountComponent(TableLog, {
+      appId: 'com.demo.app',
+      currentPage: 1,
+      autoReload: false,
+      columns,
+      elementList: [
+        { id: 1, version: 42, version_name: '1.2.3', device_id: 'dev-1' },
+        { id: 2, version: null, version_name: '1.2.4', device_id: null },
+      ],
+    })
+
+    const rows = Array.from(root.querySelectorAll('tbody tr'))
+    const versionLink = rows[0]?.querySelector<HTMLAnchorElement>('th a')
+    const deviceLink = rows[0]?.querySelector<HTMLAnchorElement>('td a')
+    expect(versionLink?.getAttribute('href')).toBe('/app/com.demo.app/bundle/42')
+    expect(deviceLink?.getAttribute('href')).toBe('/app/com.demo.app/device/dev-1')
+
+    expect(rows[1]?.querySelector('th a')).toBeNull()
+    expect(rows[1]?.querySelector('td a')).toBeNull()
+
+    const ctrlClick = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })
+    versionLink?.dispatchEvent(ctrlClick)
+    expect(ctrlClick.defaultPrevented).toBe(false)
+    expect(onVersionClick).not.toHaveBeenCalled()
+
+    const plainClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    versionLink?.dispatchEvent(plainClick)
+    expect(plainClick.defaultPrevented).toBe(true)
+    expect(onVersionClick).toHaveBeenCalledTimes(1)
+
+    const fallbackHead = rows[1]?.querySelector<HTMLTableCellElement>('th')
+    fallbackHead?.click()
+    expect(onVersionClick).toHaveBeenCalledTimes(2)
+  })
+
+  it('activates focused menuitem links on Space in DropdownProfile without double-activating buttons', async () => {
+    const root = mountComponent(DropdownProfile, { collapsed: false })
+    root.querySelector<HTMLButtonElement>('[data-test="sidebar-account"]')?.click()
+    await nextTick()
+    await nextTick()
+
+    const menu = document.body.querySelector<HTMLElement>('[data-test="sidebar-account-menu"]')!
+    const whatsNew = menu.querySelector<HTMLAnchorElement>('[data-test="sidebar-menu-whats-new"]')!
+    const logAs = menu.querySelector<HTMLButtonElement>('[data-test="sidebar-menu-log-as"]')!
+
+    whatsNew.focus()
+    expect(document.activeElement).toBe(whatsNew)
+
+    const spaceOnLink = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    whatsNew.dispatchEvent(spaceOnLink)
+    expect(spaceOnLink.defaultPrevented).toBe(true)
+    expect(mocks.openTab).toHaveBeenCalledTimes(1)
+
+    logAs.focus()
+    expect(document.activeElement).toBe(logAs)
+
+    const spaceOnButton = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    logAs.dispatchEvent(spaceOnButton)
+    expect(spaceOnButton.defaultPrevented).toBe(false)
+  })
+
+  it('activates focused menuitem links on Space in useDropdownMenu without affecting inputs or buttons', () => {
+    const onLinkClick = vi.fn((event: MouseEvent) => event.preventDefault())
+    const onBtnClick = vi.fn()
+
+    const MenuHarness = defineComponent({
+      setup() {
+        const triggerRef = ref<HTMLElement | null>(null)
+        const panelRef = ref<HTMLElement | null>(null)
+        const { open, onMenuKeydown } = useDropdownMenu({ triggerRef, panelRef })
+        return { triggerRef, panelRef, open, onMenuKeydown }
+      },
+      render() {
+        return h('div', [
+          h('button', { ref: 'triggerRef', type: 'button', onClick: () => void this.open() }, 'Open'),
+          h('div', { ref: 'panelRef', role: 'menu', onKeydown: this.onMenuKeydown }, [
+            h('input', { type: 'text', 'data-test': 'menu-search' }),
+            h('a', { role: 'menuitem', href: '/organizations', 'data-test': 'menu-link', onClick: onLinkClick }, 'All orgs'),
+            h('button', { type: 'button', role: 'menuitem', 'data-test': 'menu-button', onClick: onBtnClick }, 'Org item'),
+          ]),
+        ])
+      },
+    })
+
+    const root = mountComponent(MenuHarness, {})
+    const link = root.querySelector<HTMLAnchorElement>('[data-test="menu-link"]')!
+    const input = root.querySelector<HTMLInputElement>('[data-test="menu-search"]')!
+    const btn = root.querySelector<HTMLButtonElement>('[data-test="menu-button"]')!
+
+    link.focus()
+    const spaceOnLink = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    link.dispatchEvent(spaceOnLink)
+    expect(spaceOnLink.defaultPrevented).toBe(true)
+    expect(onLinkClick).toHaveBeenCalledTimes(1)
+
+    input.focus()
+    const spaceInInput = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    input.dispatchEvent(spaceInInput)
+    expect(spaceInInput.defaultPrevented).toBe(false)
+
+    btn.focus()
+    const spaceOnBtn = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    btn.dispatchEvent(spaceOnBtn)
+    expect(spaceOnBtn.defaultPrevented).toBe(false)
+    expect(onBtnClick).not.toHaveBeenCalled()
+  })
+
+  it('focuses an anchor link inside useAnchorPopover when opened by keyboard', async () => {
+    const PopoverHarness = defineComponent({
+      setup() {
+        const triggerRef = shallowRef<HTMLButtonElement | null>(null)
+        const popoverRef = shallowRef<HTMLElement | null>(null)
+        const { isOpen, togglePanel } = useAnchorPopover({ triggerRef, popoverRef })
+        return { triggerRef, popoverRef, isOpen, togglePanel }
+      },
+      render() {
+        return h('div', [
+          h('button', {
+            'ref': 'triggerRef',
+            'type': 'button',
+            'data-test': 'popover-trigger',
+            'onClick': () => this.togglePanel(true),
+          }, '+2'),
+          this.isOpen
+            ? h('div', { ref: 'popoverRef' }, [
+                h('a', { href: '/app/com.demo.app/channel/prod', 'data-test': 'popover-link' }, 'prod'),
+              ])
+            : null,
+        ])
+      },
+    })
+
+    const root = mountComponent(PopoverHarness, {})
+    root.querySelector<HTMLButtonElement>('[data-test="popover-trigger"]')?.click()
+    await nextTick()
+    await nextTick()
+
+    const link = root.querySelector<HTMLAnchorElement>('[data-test="popover-link"]')
+    expect(link).toBeTruthy()
+    expect(document.activeElement).toBe(link)
   })
 })

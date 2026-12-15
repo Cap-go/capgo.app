@@ -78,6 +78,20 @@ export function useDropdownMenu(options: UseDropdownMenuOptions) {
   }
 
   function onMenuKeydown(event: KeyboardEvent) {
+    if (event.key === ' ' || event.key === 'Spacebar') {
+      if (event.repeat)
+        return
+      const active = document.activeElement
+      if (
+        active instanceof HTMLAnchorElement
+        && active.getAttribute('role') === 'menuitem'
+        && options.panelRef.value?.contains(active)
+      ) {
+        event.preventDefault()
+        active.click()
+      }
+      return
+    }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
       return
     const items = Array.from(options.panelRef.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])

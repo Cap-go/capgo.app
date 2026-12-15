@@ -523,7 +523,7 @@ onMounted(() => {
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"
                   :href="getCellColumnLinkHref(i, _y)"
-                  class="block w-full text-inherit"
+                  class="block w-full overflow-hidden text-ellipsis text-inherit"
                   @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
                 >
                   <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />
@@ -538,8 +538,22 @@ onMounted(() => {
                   </template>
                 </template>
               </th>
-              <td v-else-if="col.icon" :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''}`" class="px-1 py-1 cursor-pointer md:py-4 md:px-6" @click.stop="col.onClick ? col.onClick(elem) : () => {}">
-                <component :is="col.icon" />
+              <td
+                v-else-if="col.icon"
+                :class="`${col.class ?? ''} ${!col.mobile ? 'hidden md:table-cell' : ''}`"
+                class="px-1 py-1 cursor-pointer md:py-4 md:px-6"
+                @click.stop="getCellColumnLinkHref(i, _y) ? (isPlainNavigationClick($event) && triggerColumn(col, elem)) : (col.onClick ? col.onClick(elem) : undefined)"
+              >
+                <a
+                  v-if="getCellColumnLinkHref(i, _y)"
+                  :href="getCellColumnLinkHref(i, _y)"
+                  :aria-label="col.label"
+                  class="inline-flex items-center justify-center text-inherit"
+                  @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
+                >
+                  <component :is="col.icon" />
+                </a>
+                <component :is="col.icon" v-else />
               </td>
               <td
                 v-else
@@ -550,7 +564,7 @@ onMounted(() => {
                 <a
                   v-if="getCellColumnLinkHref(i, _y)"
                   :href="getCellColumnLinkHref(i, _y)"
-                  class="block w-full text-inherit"
+                  class="block w-full overflow-hidden text-ellipsis text-inherit"
                   @click.stop="handleNavigationClick($event, () => triggerColumn(col, elem))"
                 >
                   <RenderCell v-if="col.renderFunction" :renderer="col.renderFunction" :item="elem" />

@@ -113,7 +113,10 @@ img {
   }
 
   button,
-  [role="button"] {
+  [role="button"],
+  a.d-btn,
+  a[role="menuitem"],
+  .native-chrome-content a[href] {
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
