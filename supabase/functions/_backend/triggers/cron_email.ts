@@ -1,7 +1,8 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { MonthlyCreateStatsBatchRow, WeeklyInstallStatsBatchRow, WeeklyInstallStatsInput } from '../utils/cron_email_stats.ts'
-import { atMostOneRow, plansNamed } from '../utils/billing_rows.ts'
+import { plansNamed } from '../utils/billing_rows.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
 import type { DeployReportState } from '../utils/deploy_report.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
@@ -45,7 +46,7 @@ async function getOrgIdForApp(c: Context, appId: string, pg?: PgClient): Promise
   let appData: { owner_org: string | null } | null = null
   let appError: unknown = null
   try {
-    const row = atMostOneRow(await appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(2)).run(client))
+    const row = atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(2)).run(client))
     if (row)
       appData = row
     else

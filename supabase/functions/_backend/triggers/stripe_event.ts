@@ -12,7 +12,8 @@ import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../utils/bento.ts'
-import { atMostOneRow, findStripeInfoRow, plansNamed } from '../utils/billing_rows.ts'
+import { findStripeInfoRow, plansNamed } from '../utils/billing_rows.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from '../utils/cloudflare_cache_purge.ts'
 import { handleAutoTopUpInvoicePaid, handleAutoTopUpPaymentIntent } from '../utils/credit_auto_top_up.ts'
 import { getFallbackCreditProductId } from '../utils/credits.ts'
@@ -2025,7 +2026,7 @@ async function didCancel(c: Context, org: Org, customerId: string) {
 
 async function getOrgForCustomerId(c: Context, customerId: string): Promise<Org | null> {
   try {
-    return await withAdminPg(c, async pg => atMostOneRow(await orgsRef.extend(where`${orgsRef.$customer_id} = ${customerId}`, limit(2)).run(pg)))
+    return await withAdminPg(c, async pg => atMostOne(await orgsRef.extend(where`${orgsRef.$customer_id} = ${customerId}`, limit(2)).run(pg)))
   }
   catch (dbError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getOrgForCustomerId error', customerId, error: dbError })
@@ -2207,7 +2208,7 @@ async function loadStripeCustomer(c: Context<MiddlewareKeyVariablesStripe>, stri
   let customerError: unknown = null
   try {
     customer = await withAdminPg(c, async (pg) => {
-      const row = atMostOneRow(await stripeInfoFull.extend(where`${stripeInfoFull.$customer_id} = ${stripeData.data.customer_id}`, limit(2)).run(pg))
+      const row = atMostOne(await stripeInfoFull.extend(where`${stripeInfoFull.$customer_id} = ${stripeData.data.customer_id}`, limit(2)).run(pg))
       return toStripeInfoRow(exactlyOneRow(row ? [row] : []))
     })
   }
