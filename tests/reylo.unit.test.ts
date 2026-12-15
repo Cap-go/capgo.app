@@ -369,9 +369,17 @@ describe('shared query bases', () => {
       .toThrow('tenancy/app_versions_ref.sql: shared queries must never read app_versions.manifest or native_packages (G4)')
     expect(() => checkSharedBaseGuardrails([{ file: dir + 'tenancy/app_versions_ref.sql', sql: 'SELECT id, native_packages FROM public.app_versions' }]))
       .toThrow('(G4)')
-    for (const text of ['SELECT v.id, v.* FROM public.app_versions v', 'SELECT "v".* FROM public.app_versions v', 'SELECT DISTINCT * FROM public.app_versions'])
+    for (const text of [
+      'SELECT v.id, v.* FROM public.app_versions v',
+      'SELECT "v".* FROM public.app_versions v',
+      'SELECT DISTINCT * FROM public.app_versions',
+      'SELECT ALL * FROM public.app_versions',
+      'SELECT DISTINCT ON (v.id) v.* FROM public.app_versions v',
+      'SELECT DISTINCT ON (v.id) * FROM public.app_versions v',
+      'SELECT (v).* FROM public.app_versions v',
+    ])
       expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_list.sql', sql: text }]), text).toThrow('(G4)')
-    expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_count.sql', sql: 'SELECT app_id, COUNT(*) AS total FROM public.app_versions GROUP BY app_id' }]))
+    expect(() => checkSharedBaseGuardrails([{ file: dir + 'ops/versions_count.sql', sql: 'SELECT app_id, COUNT(*) AS total, 2 * manifest_count AS doubled FROM public.app_versions GROUP BY app_id, manifest_count' }]))
       .not.toThrow()
     expect(() => checkSharedBaseGuardrails([{ file: dir + 'tenancy/app_versions_full.sql', sql: 'SELECT * FROM public.app_versions' }]))
       .toThrow('(G4)')
@@ -408,7 +416,8 @@ describe('shared query bases', () => {
     expect(ref).not.toMatch(/\bnative_packages\b/)
     expect(ref).not.toMatch(/\bmanifest\b/)
     const deviceGet = readFileSync('supabase/functions/_backend/public/device/get.ts', 'utf8')
-    expect(deviceGet).toMatch(/appVersionsRef\.extend\(/)
+    expect(deviceGet).toMatch(/appVersionsRef\.extend\(\s*where`\$\{appVersionsRef\.\$app_id\} = \$\{body\.app_id\}`,\s*where`\$\{appVersionsRef\.\$name\} = ANY\(/s)
+    expect(deviceGet).toMatch(/appVersionsRef\.extend\(\s*where`\$\{appVersionsRef\.\$app_id\} = \$\{body\.app_id\}`,\s*where`\$\{appVersionsRef\.\$id\} = ANY\(/s)
     expect(deviceGet).not.toMatch(/\bnative_packages\b/)
   })
 

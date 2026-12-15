@@ -327,9 +327,52 @@ export const SHARED_QUERIES_DIR = 'supabase/functions/_backend/utils/shared_quer
 /** Shared bases call sites narrow with `.extend()`: they must leave filtering, sorting, paging and locking to it. */
 const EXTENDABLE_BASE = /_(?:ref|full|billing|onboarding)\.sql$/
 
-/** A `*` projection anywhere in a SELECT list (`*`, `v.*`, `"v".*`), but not an aggregate argument like `COUNT(*)`. */
+/**
+ * Detects a wildcard projection (`*`, `v.*`, `"v".*`, `(v).*`, `SELECT ALL *`, `SELECT DISTINCT ON (...) *`)
+ * inside any `SELECT ... FROM` target list, without matching `COUNT(*)` or multiplication (`2 * id`).
+ */
 function hasWildcardProjection(text: string): boolean {
-  return /(?:\bselect\s+(?:distinct\s+)?|,\s*)(?:(?:"[^"]+"|\w+)\s*\.\s*)?\*/i.test(text)
+  const tokens = text.match(/"(?:""|[^"])*"|\b[a-z_]\w*\b|\d+(?:\.\d+)?|[(),.*+\-/]/gi) ?? []
+  let depth = 0
+  const selectStack: { depth: number, justClosedDistinctOn: boolean }[] = []
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    const lower = token.toLowerCase()
+    const top = selectStack[selectStack.length - 1]
+
+    if (token === '(') {
+      depth += 1
+      continue
+    }
+    if (token === ')') {
+      depth = Math.max(0, depth - 1)
+      while (selectStack.length && selectStack[selectStack.length - 1].depth > depth)
+        selectStack.pop()
+      continue
+    }
+    if (lower === 'select') {
+      selectStack.push({ depth, justClosedDistinctOn: false })
+      continue
+    }
+    if (!top || depth !== top.depth)
+      continue
+    if (lower === 'from' || lower === 'into' || lower === 'where' || lower === 'union' || lower === 'intersect' || lower === 'except') {
+      selectStack.pop()
+      continue
+    }
+    if (lower === 'on' && tokens[i - 1]?.toLowerCase() === 'distinct') {
+      top.justClosedDistinctOn = true
+      continue
+    }
+    if (token === '*') {
+      const prev = tokens[i - 1]?.toLowerCase()
+      if (prev === '.' || prev === ',' || prev === 'select' || prev === 'all' || prev === 'distinct' || (prev === ')' && top.justClosedDistinctOn))
+        return true
+    }
+    top.justClosedDistinctOn = false
+  }
+  return false
 }
 
 /**
