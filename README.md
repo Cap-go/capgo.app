@@ -538,15 +538,13 @@ or run `bunx cf auth login` first), and upload its secrets with
 Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 `BENTO_SECRET_KEY`, `BENTO_SITE_UUID` in the API worker secrets).
 
-### Deploy the `triggers` Supabase function (Capgo cloud)
+### Supabase Edge Functions (retired on Capgo cloud)
 
-Capgo cloud (prod / preprod / alpha) publishes one Supabase Edge Function,
-`triggers` (`scripts/supabase-cloud-functions.ts`): the `QueueDispatcher` wakes
-the queue consumers there while the Queue DO rollout finishes.
-
-```bash
-bun run deploy:supabase:prod
-```
+Capgo cloud no longer deploys Supabase Edge Functions (`scripts/supabase-cloud-functions.ts`
+is empty). Every endpoint runs on the Cloudflare Workers, pgmq queues run on
+Queue Durable Objects, trigger wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`),
+and the `legacy_cli_manifest_warning` snippet redirects every
+`sb.capgo.app/functions/v1/*` request to the matching Cloudflare Worker.
 
 Self-hosted installs run the Docker Compose stack instead: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 

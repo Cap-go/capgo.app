@@ -218,11 +218,13 @@ backfill code, design for this scale:
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
   removed in Capgo 25 (`20261208100000_drop_pg_net_major`); do not add it back.
-  Outside prod and local, the dispatcher still calls the non-queue wakeups at
-  `<db_url>/functions/v1/triggers/...` (prod and local set `QUEUE_DO_ROUTING=on`
-  and send them to the API worker itself through `API_SELF`), so `triggers` is
-  the one Supabase Edge Function left (Capgo Cloud deploys only it; the compose
-  stack's proxy sends that path to the Workers). Locally and in
+  Every mode that runs the dispatcher (`prod`, `preprod`, `local`, `selfhost`)
+  sets `QUEUE_DO_ROUTING=on` and sends the non-queue wakeups
+  (`/functions/v1/triggers/...`) straight to the API worker itself through
+  `API_SELF`. Capgo Cloud no longer deploys Supabase Edge Functions, and the
+  `legacy_cli_manifest_warning` snippet forwards every remaining
+  `sb.capgo.app/functions/v1/*` request to the Cloudflare Workers (the compose
+  stack's proxy does the same). Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
   `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Every pgmq queue runs on

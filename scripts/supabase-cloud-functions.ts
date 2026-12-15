@@ -4,18 +4,12 @@ import process from 'node:process'
 
 /**
  * The Supabase Edge Functions Capgo cloud (prod/preprod/alpha) publishes on
- * sb.capgo.app. Every other endpoint runs on the Cloudflare Workers.
- *
- * - `triggers`: still serves the plugin_state_sync and updates_cache_purge wakeups
- *   outside prod (prod's API worker takes them itself). pgmq queues run on the
- *   Queue Durable Objects.
- *
- * The deploy deletes every other local function name (skip-list); with only
- * `triggers` left under supabase/functions/, that list is empty.
+ * sb.capgo.app. Empty: every endpoint runs on the Cloudflare Workers, pgmq queues
+ * run on Queue Durable Objects, trigger wakeups route via API_SELF, and the
+ * `legacy_cli_manifest_warning` snippet redirects every `/functions/v1/*` call on
+ * `sb.capgo.app` to Cloudflare Workers.
  */
-export const CAPGO_CLOUD_SUPABASE_FUNCTIONS = [
-  'triggers',
-] as const
+export const CAPGO_CLOUD_SUPABASE_FUNCTIONS: readonly string[] = [] as const
 
 export type CapgoCloudSupabaseFunction = typeof CAPGO_CLOUD_SUPABASE_FUNCTIONS[number]
 

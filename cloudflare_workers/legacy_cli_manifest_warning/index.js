@@ -20,9 +20,9 @@ function usesLegacyManifestUpload(cliVersion) {
   return major < 8 || (major === 8 && minor < 30)
 }
 
-// Old CLIs (up to 8.32.7) call Supabase Edge Functions on sb.capgo.app. Serve those calls
-// from the Cloudflare Workers, which run the same backend routes. Every route of the old
-// `private` function has a Worker route: download_link on files, the rest on the API.
+// Capgo Cloud no longer runs Supabase Edge Functions. Serve every /functions/v1/* call
+// on sb.capgo.app (old CLIs, old plugin clients, and legacy trigger/webhook callers) from
+// the Cloudflare Workers that implement the same routes (mirrors selfhost/capgo-proxy).
 const LEGACY_FUNCTIONS_PREFIX = '/functions/v1'
 const LEGACY_UPLOAD_LINK_PATH = `${LEGACY_FUNCTIONS_PREFIX}/private/upload_link`
 const LEGACY_CLI_UNSUPPORTED = {
@@ -30,15 +30,21 @@ const LEGACY_CLI_UNSUPPORTED = {
   message: 'This CLI version is no longer supported. Upgrade to the latest CLI by running the same command with npx @capgo/cli@latest.',
 }
 
+function matchesRoute(path, prefix) {
+  return path === prefix || path.startsWith(`${prefix}/`)
+}
+
 function legacyFunctionTarget(url) {
   if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(`${LEGACY_FUNCTIONS_PREFIX}/`))
     return null
   const path = url.pathname.slice(LEGACY_FUNCTIONS_PREFIX.length)
-  if (path.startsWith('/files/') || path === '/private/download_link')
+  if (matchesRoute(path, '/updates') || matchesRoute(path, '/stats') || matchesRoute(path, '/channel_self'))
+    return `https://plugin.capgo.app${path}${url.search}`
+  if (matchesRoute(path, '/updates_debug'))
+    return `https://plugin.capgo.app/updates${path.slice('/updates_debug'.length)}${url.search}`
+  if (matchesRoute(path, '/files') || matchesRoute(path, '/private/files') || matchesRoute(path, '/private/download_link'))
     return `https://files.capgo.app${path}${url.search}`
-  if (path === '/bundle' || path.startsWith('/bundle/') || path.startsWith('/private/'))
-    return `https://api.capgo.app${path}${url.search}`
-  return null
+  return `https://api.capgo.app${path}${url.search}`
 }
 
 // Auth cutover: Supabase Auth's public URL (email links, SAML ACS and metadata) goes to

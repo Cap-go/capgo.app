@@ -25,8 +25,8 @@ interface Env {
   QUEUE_DISPATCHER?: unknown
   // Queue Durable Objects (queue_do.ts): every pgmq queue wakeup runs there.
   QUEUE_CONSUMER?: DurableObjectNamespace
-  // "on" (prod, local): send the updates_cache_purge and plugin_state_sync
-  // wakeups to API_SELF instead of the Supabase Edge URL.
+  // "on" (prod, preprod, local, selfhost): send the updates_cache_purge and
+  // plugin_state_sync wakeups to API_SELF instead of the Supabase Edge URL.
   QUEUE_DO_ROUTING?: string
 }
 
@@ -210,8 +210,7 @@ export class QueueDispatcher {
     }
   }
 
-  // Only where QUEUE_DO_ROUTING is "on" (prod, local). Preprod and self-host
-  // keep the outbox URL.
+  // Enabled in every environment with a QueueDispatcher (prod, preprod, local, selfhost).
   private selfTriggerUrl(request: HttpDispatchRequest) {
     return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(request.url) : null
   }

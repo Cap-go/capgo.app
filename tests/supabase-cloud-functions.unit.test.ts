@@ -7,21 +7,21 @@ import {
 } from '../scripts/supabase-cloud-functions'
 
 describe('supabase cloud function allowlist', () => {
-  it.concurrent('deploys only the triggers function by default', () => {
-    expect(buildCapgoCloudSupabaseDeployArgs()).toEqual(['triggers'])
+  it.concurrent('deploys no Supabase Edge Functions on Capgo cloud by default', () => {
+    expect(CAPGO_CLOUD_SUPABASE_FUNCTIONS).toEqual([])
+    expect(() => buildCapgoCloudSupabaseDeployArgs()).toThrow('CAPGO_CLOUD_SUPABASE_FUNCTIONS must not be empty')
   })
 
   it.concurrent('keeps triggers as the only local function', () => {
     expect(listLocalSupabaseFunctions()).toEqual(['triggers'])
   })
 
-  it.concurrent('deletes no function on Capgo cloud Supabase', () => {
-    expect(listCapgoCloudSkippedSupabaseFunctions()).toEqual([])
-    expect(CAPGO_CLOUD_SUPABASE_FUNCTIONS).toEqual(['triggers'])
+  it.concurrent('skips all local functions on Capgo cloud Supabase', () => {
+    expect(listCapgoCloudSkippedSupabaseFunctions()).toEqual(['triggers'])
   })
 
   it.concurrent('skips local functions that are not allowlisted', () => {
-    expect(listCapgoCloudSkippedSupabaseFunctions(['ok', 'triggers'])).toEqual(['ok'])
+    expect(listCapgoCloudSkippedSupabaseFunctions(['ok', 'triggers'])).toEqual(['ok', 'triggers'])
   })
 
   it.concurrent('builds deploy args from an explicit list', () => {

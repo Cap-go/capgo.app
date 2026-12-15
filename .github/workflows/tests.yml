@@ -43,9 +43,7 @@ env:
   # Keep Supabase ports below Linux's ephemeral range (32768-60999). The runner's own
   # outbound sockets can already hold a port in it, and `docker` then fails to bind it.
   SUPABASE_WORKTREE_PORT_BASE: '20321'
-  DENO_DIR: my_cache_directory
   CLICOLOR: '1'
-  # Intentionally pin Docker Hub: functions serve does not implement registry fallback.
   # Hosted public-image policy: https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions
   SUPABASE_INTERNAL_IMAGE_REGISTRY: docker.io
 
@@ -103,7 +101,6 @@ jobs:
       run_plugin: ${{ steps.set.outputs.plugin }}
       run_frontend: ${{ steps.set.outputs.frontend }}
       run_playwright_e2e: ${{ steps.set.outputs.playwright_e2e }}
-      run_deno_smoke: ${{ steps.set.outputs.deno_smoke }}
       run_cli: ${{ steps.set.outputs.cli }}
       run_cli_integration: ${{ steps.set.outputs.cli_integration }}
       run_notifications: ${{ steps.set.outputs.notifications }}
@@ -266,12 +263,6 @@ jobs:
               - 'tests/*.test.ts'
               - '!tests/*.unit.test.ts'
               - '!tests/cli*.test.ts'
-            deno_entrypoints:
-              - 'supabase/functions/**'
-              - 'scripts/supabase-cloud-functions.ts'
-              - 'scripts/supabase-worktree.ts'
-              - 'scripts/supabase-worktree-config.ts'
-              - 'scripts/quiesce-test-scheduler.ts'
             cli_integration_tests:
               - 'tests/cli*.test.ts'
               - 'tests/cli-sdk-utils.ts'
@@ -301,7 +292,6 @@ jobs:
           FILTER_DB: ${{ steps.filter.outputs.db }}
           FILTER_PLUGIN: ${{ steps.filter.outputs.plugin }}
           FILTER_BACKEND: ${{ steps.filter.outputs.backend }}
-          FILTER_DENO: ${{ steps.filter.outputs.deno_entrypoints }}
           FILTER_CLI_INT: ${{ steps.filter.outputs.cli_integration_tests }}
           FILTER_TESTS_UNIT: ${{ steps.filter.outputs.tests_unit }}
         run: |
@@ -327,7 +317,6 @@ jobs:
             echo "plugin=$run_capgo" >> "$GITHUB_OUTPUT"
             echo "frontend=$run_capgo" >> "$GITHUB_OUTPUT"
             echo "playwright_e2e=$run_capgo" >> "$GITHUB_OUTPUT"
-            echo "deno_smoke=$run_capgo" >> "$GITHUB_OUTPUT"
             echo "cli=$run_cli" >> "$GITHUB_OUTPUT"
             cli_int=false
             if [ "$run_cli" = "true" ] || [ "$run_capgo" = "true" ]; then
@@ -339,7 +328,7 @@ jobs:
           fi
 
           if ! is_true "$is_workflow_call" && { [ "$EVENT_NAME" = "merge_group" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; }; then
-            for out in capgo capgo_full unit db backend plugin frontend playwright_e2e deno_smoke cli cli_integration notifications; do
+            for out in capgo capgo_full unit db backend plugin frontend playwright_e2e cli cli_integration notifications; do
               echo "${out}=true" >> "$GITHUB_OUTPUT"
             done
             exit 0
@@ -351,7 +340,6 @@ jobs:
           run_backend=false
           run_plugin=false
           run_playwright_e2e=false
-          run_deno_smoke=false
           run_unit=false
           run_capgo=false
           run_cli=false
@@ -373,13 +361,7 @@ jobs:
           if is_true "$run_shared" || is_true "$FILTER_FRONTEND" || is_true "$FILTER_CONSOLE_API" || is_true "$FILTER_DB"; then
             run_playwright_e2e=true
           fi
-          if is_true "$run_shared" || is_true "$FILTER_DENO"; then
-            run_deno_smoke=true
-          fi
-          # Deno smoke runs inside test_cloudflare shard 2/2; plugin DB tests run inside test_local_db.
-          if is_true "$run_deno_smoke"; then
-            run_backend=true
-          fi
+          # Plugin DB tests run inside test_local_db.
           if is_true "$run_plugin"; then
             run_db=true
           fi
@@ -391,7 +373,7 @@ jobs:
             if is_true "$run_cli" || is_true "$run_backend" || is_true "$run_db" || is_true "$FILTER_CLI_INT"; then
               run_cli_integration=true
             fi
-            if is_true "$run_frontend" || is_true "$run_db" || is_true "$run_backend" || is_true "$run_plugin" || is_true "$run_playwright_e2e" || is_true "$run_deno_smoke"; then
+            if is_true "$run_frontend" || is_true "$run_db" || is_true "$run_backend" || is_true "$run_plugin" || is_true "$run_playwright_e2e"; then
               # Mirrors PR path-filtering semantics: mixed diffs run every suite matching
               # their filters; only diffs matching no runtime filter fall back to the full suite.
               run_unit=true
@@ -404,11 +386,10 @@ jobs:
               run_plugin=true
               run_frontend=true
               run_playwright_e2e=true
-              run_deno_smoke=true
               run_cli_integration=true
             fi
           else
-            if is_true "$run_frontend" || is_true "$run_db" || is_true "$run_backend" || is_true "$run_plugin" || is_true "$run_deno_smoke" || is_true "$FILTER_TESTS_UNIT"; then
+            if is_true "$run_frontend" || is_true "$run_db" || is_true "$run_backend" || is_true "$run_plugin" || is_true "$FILTER_TESTS_UNIT"; then
               run_unit=true
               run_capgo=true
             fi
@@ -424,7 +405,7 @@ jobs:
           fi
 
           run_capgo_full=false
-          if is_true "$run_unit" && is_true "$run_db" && is_true "$run_backend" && is_true "$run_plugin" && is_true "$run_frontend" && is_true "$run_playwright_e2e" && is_true "$run_deno_smoke" && is_true "$run_cli_integration"; then
+          if is_true "$run_unit" && is_true "$run_db" && is_true "$run_backend" && is_true "$run_plugin" && is_true "$run_frontend" && is_true "$run_playwright_e2e" && is_true "$run_cli_integration"; then
             run_capgo_full=true
           fi
 
@@ -436,7 +417,6 @@ jobs:
           echo "plugin=$run_plugin" >> "$GITHUB_OUTPUT"
           echo "frontend=$run_frontend" >> "$GITHUB_OUTPUT"
           echo "playwright_e2e=$run_playwright_e2e" >> "$GITHUB_OUTPUT"
-          echo "deno_smoke=$run_deno_smoke" >> "$GITHUB_OUTPUT"
           echo "cli=$run_cli" >> "$GITHUB_OUTPUT"
           echo "cli_integration=$run_cli_integration" >> "$GITHUB_OUTPUT"
           echo "notifications=$run_notifications" >> "$GITHUB_OUTPUT"
@@ -489,8 +469,8 @@ jobs:
             continue-on-error: true
             run: |
               supabase services --workdir . -o json \
-                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
-                | xargs -P 4 -n 1 docker pull -q
+                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
+                | xargs -P 5 -n 1 docker pull -q
           - name: Setup bun and install dependencies
             run: |
               bash scripts/setup-bun.sh
@@ -534,7 +514,7 @@ jobs:
           nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/gha-backend.ready \
             SKIP_SUPABASE_DB_RESET=true \
             PLAYWRIGHT_QUIESCE_SCHEDULER=true \
-            PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
+            PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime \
             ENV=local \
             STRIPE_SECRET_KEY=sk_test_emulator \
             STRIPE_API_BASE_URL=http://127.0.0.1:${stripe_port} \
@@ -928,10 +908,8 @@ jobs:
             bun run db:down || true
           fi
 
-  # Primary API integration suite on Cloudflare Workers, plus consolidated checks that share
-  # the same isolated Supabase stack:
-  # - Shard 1/2 runs CRITICAL published CLI contract & CLI integration when run_cli_integration=true.
-  # - Shard 2/2 runs the Deno triggers Edge Function smoke check when run_deno_smoke=true.
+  # Primary API integration suite on Cloudflare Workers (no unused Deno edge-runtime).
+  # Shard 1/2 also runs CRITICAL published CLI contract & CLI integration when run_cli_integration=true.
   # Shards are balanced by measured file duration via scripts/cloudflare-shard-files.ts.
   test_cloudflare:
     needs: changes
@@ -983,19 +961,10 @@ jobs:
       - parallel:
           - name: Pre-pull Supabase images
             continue-on-error: true
-            env:
-              INCLUDE_EDGE_RUNTIME: ${{ matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true' }}
             run: |
-              if [ "$INCLUDE_EDGE_RUNTIME" = "true" ]; then
-                pattern='/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$'
-                parallelism=6
-              else
-                pattern='/(postgres|gotrue|postgrest|storage-api|kong)$'
-                parallelism=5
-              fi
               supabase services --workdir . -o json \
-                | jq -r --arg pattern "$pattern" '.[] | select(.name | test($pattern)) | "\(.name):\(.local)"' \
-                | xargs -P "$parallelism" -n 1 docker pull -q
+                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
+                | xargs -P 5 -n 1 docker pull -q
           - name: Setup bun and install dependencies
             env:
               BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
@@ -1020,13 +989,7 @@ jobs:
       - name: Run Supabase Start
         env:
           SUPABASE_CLI_BIN: supabase
-          INCLUDE_EDGE_RUNTIME: ${{ matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true' }}
-        run: |
-          if [ "$INCLUDE_EDGE_RUNTIME" = "true" ]; then
-            bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector
-          else
-            bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
-          fi
+        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
       - name: Diagnose bootstrap resource failures
         if: failure()
         run: |
@@ -1034,77 +997,13 @@ jobs:
           df -h
           sudo dmesg --ctime | tail -n 120 || true
       - name: Export isolated test endpoints
-        env:
-          INCLUDE_EDGE_RUNTIME: ${{ matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true' }}
         run: |
           {
-            bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`); if (process.env.INCLUDE_EDGE_RUNTIME === "true") console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/triggers/health`);'
+            bun scripts/supabase-worktree.ts with-env bun -e 'const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!dbUrl) throw new Error("Isolated Supabase status is missing DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`);'
             printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
           } >> "$GITHUB_ENV"
       - name: Quiesce test scheduler
         run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
-      # The only Supabase Edge Function left is `triggers` (the QueueDispatcher still wakes
-      # queue consumers there). Boot it under Deno, verify its health route, then shut it down
-      # before starting Cloudflare Workers on shard 2/2.
-      - id: bootstrap_edge_server
-        name: Bootstrap Edge server (Deno smoke)
-        if: matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true'
-        env:
-          CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true'
-          BACKGROUND_SERVICE_NAME: Bootstrap Edge server
-          BACKGROUND_RUN_COMMAND: exec bun scripts/supabase-worktree.ts functions serve
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/deno-smoke-edge-server.log
-          BACKGROUND_READY_LOG_TEXT: Serving functions on http
-          BACKGROUND_WAIT_TIMEOUT_MS: 60000
-        run: |
-          export BACKGROUND_WAIT_ON="${SUPABASE_FUNCTIONS_HEALTH_URL:?Missing isolated Supabase health URL}"
-          bash .github/scripts/start-background-service.sh
-      - name: Smoke test the triggers Edge Function (Deno)
-        if: matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true'
-        run: |
-          health_url="http://${SUPABASE_FUNCTIONS_HEALTH_URL#http-get://}"
-          test "$(curl -fsS "${health_url}")" = OK
-          # The outbox claim refuses calls without the API secret (the route exists and runs).
-          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${health_url%/health}/http_dispatch/claim")"
-          test "${status}" = 400 || test "${status}" = 401 || { echo "unexpected status ${status}"; exit 1; }
-      - name: Show Edge server logs after failure
-        if: failure() && steps.bootstrap_edge_server.outputs.log_path != ''
-        run: |
-          echo "::group::Deno smoke Edge server log"
-          tail -n 200 "${{ steps.bootstrap_edge_server.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Stop Edge server (Deno smoke)
-        if: always() && steps.bootstrap_edge_server.outputs.pid != ''
-        run: |
-          collect_descendants() {
-            local parent="$1" child
-            for child in $(pgrep -P "$parent" 2>/dev/null || true); do
-              collect_descendants "$child"
-              printf '%s\n' "$child"
-            done
-          }
-          pid="${{ steps.bootstrap_edge_server.outputs.pid }}"
-          if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-            descendants="$(collect_descendants "${pid}")"
-            kill "${pid}" 2>/dev/null || true
-            for _ in $(seq 1 20); do
-              kill -0 "${pid}" 2>/dev/null || break
-              sleep 0.5
-            done
-            if kill -0 "${pid}" 2>/dev/null; then
-              descendants="$(printf '%s\n%s\n' "$descendants" "$(collect_descendants "${pid}")" | sort -u)"
-              for child in $descendants; do
-                kill -9 "${child}" 2>/dev/null || true
-              done
-              kill -9 "${pid}" 2>/dev/null || true
-            else
-              for child in $descendants; do
-                if kill -0 "${child}" 2>/dev/null; then
-                  kill -9 "${child}" 2>/dev/null || true
-                fi
-              done
-            fi
-          fi
       - id: start_cloudflare_workers
         name: Start Cloudflare Workers for testing
         env:
@@ -1153,7 +1052,7 @@ jobs:
       - name: Stop background services
         if: always()
         run: |
-          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}" "${{ steps.bootstrap_edge_server.outputs.pid }}"; do
+          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
             if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
               kill "${pid}" 2>/dev/null || true
             fi
@@ -1698,7 +1597,6 @@ jobs:
           RUN_PLUGIN: ${{ needs.changes.outputs.run_plugin }}
           RUN_FRONTEND: ${{ needs.changes.outputs.run_frontend }}
           RUN_PLAYWRIGHT_E2E: ${{ needs.changes.outputs.run_playwright_e2e }}
-          RUN_DENO_SMOKE: ${{ needs.changes.outputs.run_deno_smoke }}
           RUN_CLI: ${{ needs.changes.outputs.run_cli }}
           RUN_CLI_INT: ${{ needs.changes.outputs.run_cli_integration }}
           RUN_NOTIFICATIONS: ${{ needs.changes.outputs.run_notifications }}
@@ -1720,9 +1618,8 @@ jobs:
           scope_ok() { [ "$1" != "true" ] || [ "$2" = "success" ]; }
 
           # When run_backend=true, published CLI contract & CLI integration run inside
-          # test_cloudflare shard 1/2 (and Deno smoke runs inside shard 2/2). Coupling the
-          # CLI release marker to RES_CLOUDFLARE intentionally errs on the safe side when
-          # backend and CLI changes land together.
+          # test_cloudflare shard 1/2. Coupling the CLI release marker to RES_CLOUDFLARE
+          # intentionally errs on the safe side when backend and CLI changes land together.
           cli_int_res="$RES_CLI_INT"
           if [ "$RUN_BACKEND" = "true" ]; then
             cli_int_res="$RES_CLOUDFLARE"
@@ -1752,7 +1649,6 @@ jobs:
             && scope_ok "$RUN_DB" "$RES_LOCAL_DB" \
             && scope_ok "$RUN_BACKEND" "$RES_CLOUDFLARE" \
             && scope_ok "$RUN_PLUGIN" "$RES_CLOUDFLARE_PLUGIN" \
-            && scope_ok "$RUN_DENO_SMOKE" "$RES_CLOUDFLARE" \
             && scope_ok "$RUN_FRONTEND" "$RES_PLAYWRIGHT_STATIC" \
             && scope_ok "$RUN_PLAYWRIGHT_E2E" "$RES_PLAYWRIGHT" \
             && scope_ok "$RUN_CLI_INT" "$cli_int_res"; then

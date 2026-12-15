@@ -32,4 +32,11 @@ describe('cloudflare api worker route mounting', () => {
     expect(response.status).toBe(expected.status)
     await expect(response.json()).resolves.toMatchObject({ error: expected.error })
   })
+
+  it.concurrent('answers GET /triggers/health with 200 OK', async () => {
+    const response = await apiWorker.fetch(new Request('https://api.capgo.app/triggers/health'))
+
+    expect(response.status).toBe(200)
+    await expect(response.text()).resolves.toBe('OK')
+  })
 })

@@ -88,19 +88,15 @@ const apiPluginRuntimeFiles = [
 const apiPluginRuntimeMatchers = apiPluginRuntimeFiles.map(file => new RegExp('^supabase/functions/_backend/plugin_runtime/' + file.replaceAll('.', '\\.') + '$'))
 
 export const deployMatchers: Record<DeployTarget, RegExp[]> = {
+  // Database migrations and read-replica schema sync only — Capgo Cloud no longer deploys
+  // Supabase Edge Functions (all backend routes run on Cloudflare Workers).
   supabase: [
-    ...backendDependencyMatchers,
-    ...mcpCatalogMatchers,
     /^supabase\/config\.toml$/,
-    /^supabase\/functions\//,
-    /^scripts\/bundle-supabase-edge-functions\.ts$/,
     /^supabase\/migrations\//,
-    /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
     /^cloudflare_workers\/read-replica-schema-check\//,
     /^read_replicate\//,
     /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^scripts\/push-release-migrations\.sh$/,
-    /^scripts\/supabase-cloud-functions\.ts$/,
   ],
   api: [
     ...workerDependencyMatchers,
@@ -136,7 +132,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     ...workerDependencyMatchers,
     ...backendDependencyMatchers,
     // Isolated plugin tree only — do not match shared _backend/utils (API dual-use).
-    // Deno-only shared/plugin_deno_stats_fallbacks.ts is supabase-scoped, not CF plugin.
+    // Self-host-only shared/plugin_deno_stats_fallbacks.ts is not deployed by CF Cloud plugin or Supabase.
     /^cloudflare_workers\/plugin\//,
     /^supabase\/functions\/_backend\/plugin_runtime\//,
     /^supabase\/functions\/(updates|stats|channel_self|updates_debug)\//,
