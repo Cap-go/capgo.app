@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { HTTPException } from 'hono/http-exception'
 import { createHono, parseBody, quickError, useCors } from '../../utils/hono.ts'
@@ -6,6 +7,12 @@ import { getClaimsFromJWT, middlewareAuth } from '../../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { authPrincipal } from '../../utils/pg_rls.ts'
 import { version } from '../../utils/version.ts'
+import {
+  checkDomainSso,
+  checkIsPlatformAdmin,
+  checkRbacPermissionForOrg,
+  getSsoEnforcementByDomain,
+} from '../auth_queries.generated.ts'
 import { querySsoRpcWithRetry } from './domain-enforcement.ts'
 
 const SPOOF_ADMIN_AUTHORIZATION_HEADER = 'x-capgo-spoof-admin-authorization'
@@ -15,8 +22,8 @@ function toBearerAuthorization(authorization: string) {
 }
 
 // supabase-js style result: a failed query becomes `error` so each lookup keeps its own error branch.
-async function callAsPrincipal(c: Context, principal: RlsPrincipal, text: string, values: unknown[] = []): Promise<{ data: Record<string, any>[], error: null } | { data: null, error: Error }> {
-  return querySsoRpcWithRetry<Record<string, any>>(c, principal, text, values, 'check_enforcement')
+async function callAsPrincipal<T>(c: Context, principal: RlsPrincipal, runQuery: (client: PgQueryClient) => Promise<T>): Promise<{ data: T, error: null } | { data: null, error: Error }> {
+  return querySsoRpcWithRetry(c, principal, runQuery, 'check_enforcement')
 }
 
 export const app = createHono('', version)
@@ -70,30 +77,30 @@ app.post('/', middlewareAuth, async (c) => {
   const principal = authPrincipal(c, auth)
 
   try {
-    const { data: providerData, error: providerError } = await callAsPrincipal(c, principal, 'SELECT * FROM public.check_domain_sso(p_domain => $1)', [domain])
+    const { data: providerData, error: providerError } = await callAsPrincipal(c, principal, client => checkDomainSso.run(client, { domain }))
     if (providerError) {
       cloudlogErr({ requestId, context: 'check_enforcement - provider query error', error: providerError.message, domain })
       return quickError(500, 'query_error', 'Failed to check SSO enforcement', {}, providerError)
     }
 
-    if (!providerData || (Array.isArray(providerData) && providerData.length === 0)) {
+    if (!providerData || providerData.length === 0) {
       cloudlog({ requestId, context: 'check_enforcement - no SSO provider found', domain })
       return c.json({ allowed: true })
     }
 
-    const { data: enforcementData, error: enforcementError } = await callAsPrincipal(c, principal, 'SELECT * FROM public.get_sso_enforcement_by_domain(p_domain => $1)', [domain])
+    const { data: enforcementData, error: enforcementError } = await callAsPrincipal(c, principal, client => getSsoEnforcementByDomain.run(client, { domain }))
 
     if (enforcementError) {
       cloudlogErr({ requestId, context: 'check_enforcement - enforcement query error', error: enforcementError.message, domain })
       return quickError(500, 'query_error', 'Failed to check SSO enforcement', {}, enforcementError)
     }
 
-    if (!enforcementData || (Array.isArray(enforcementData) && enforcementData.length === 0)) {
+    if (!enforcementData || enforcementData.length === 0) {
       cloudlog({ requestId, context: 'check_enforcement - no SSO enforcement data found', domain })
       return c.json({ allowed: true })
     }
 
-    const enforcementRow = enforcementData[0] as { org_id: string, enforce_sso: boolean }
+    const enforcementRow = enforcementData[0]
     const orgId = enforcementRow.org_id
 
     // If enforcement is not enabled, allow password auth
@@ -116,8 +123,12 @@ app.post('/', middlewareAuth, async (c) => {
         cloudlog({ requestId, context: 'check_enforcement - spoof admin token matches target user', orgId, userId })
       }
       else {
-        const { data: platformAdminRows, error: platformAdminError } = await callAsPrincipal(c, { kind: 'jwt', userId: adminUserId, claims: adminClaims }, 'SELECT public.is_platform_admin() AS result')
-        const isPlatformAdmin = platformAdminRows?.[0]?.result
+        const { data: platformAdminRow, error: platformAdminError } = await callAsPrincipal(
+          c,
+          { kind: 'jwt', userId: adminUserId, claims: adminClaims },
+          client => checkIsPlatformAdmin.run(client),
+        )
+        const isPlatformAdmin = platformAdminRow?.is_admin
 
         if (platformAdminError) {
           cloudlog({ requestId, context: 'check_enforcement - spoof admin check error', error: platformAdminError.message, orgId, userId, adminUserId })
@@ -130,8 +141,12 @@ app.post('/', middlewareAuth, async (c) => {
     }
 
     // SSO is enforced - check RBAC super-admin-only permission for break-glass bypass
-    const { data: superAdminRows, error: roleError } = await callAsPrincipal(c, principal, 'SELECT public.rbac_check_permission(p_permission_key => $1, p_org_id => $2::uuid) AS result', ['org.update_billing', orgId])
-    const isSuperAdmin = superAdminRows?.[0]?.result
+    const { data: superAdminRow, error: roleError } = await callAsPrincipal(
+      c,
+      principal,
+      client => checkRbacPermissionForOrg.run(client, { permissionKey: 'org.update_billing', orgId }),
+    )
+    const isSuperAdmin = superAdminRow?.result
 
     if (roleError) {
       cloudlogErr({ requestId, context: 'check_enforcement - role query error', error: roleError.message, orgId, userId })

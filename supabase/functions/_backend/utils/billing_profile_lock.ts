@@ -1,26 +1,31 @@
 import type { Context } from 'hono'
 import type Stripe from 'stripe'
+import type { PgQueryClient } from './pg.ts'
 import type { BillingAccount } from './stripe_billing.ts'
+import { acquireAdvisoryXactLock, pingConnection } from './billing_queries.generated.ts'
 import { simpleError } from './hono.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 
 // Bound contention and keep the transaction alive during Stripe requests. Check the
 // connection again before each mutation; never continue after losing serialization.
-export async function withBillingProfileLock<T>(c: Context, account: BillingAccount, customerId: string, run: (assertHeld: () => Promise<void>) => Promise<T>) {
+export async function withBillingProfileLock<T>(c: Context, account: BillingAccount, customerId: string, run: (assertHeld: () => Promise<void>, client: PgQueryClient) => Promise<T>, options?: { lockTrialPlan: boolean }) {
   return withRlsContext(c, servicePrincipal, async (client) => {
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`billing-profile:${account}:${customerId}`])
+    // Keep trial -> billing order, matching schedule changes and Start Now.
+    if (options?.lockTrialPlan)
+      await acquireAdvisoryXactLock.run(client, { lockKey: `trial_plan:${customerId}` })
+    await acquireAdvisoryXactLock.run(client, { lockKey: `billing-profile:${account}:${customerId}` })
     const deadline = Date.now() + 120_000
     let lost = false
     const heartbeat = setInterval(() => {
-      client.query('SELECT 1').catch(() => { lost = true })
+      pingConnection.run(client).catch(() => { lost = true })
     }, 3000)
     const assertHeld = async () => {
       if (lost || Date.now() > deadline)
         throw simpleError('billing_busy', 'Billing settings changed. Please retry.')
-      await client.query('SELECT 1')
+      await pingConnection.run(client)
     }
     try {
-      return await run(assertHeld)
+      return await run(assertHeld, client)
     }
     finally {
       clearInterval(heartbeat)

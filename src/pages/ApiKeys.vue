@@ -7,20 +7,24 @@ import dayjs from 'dayjs'
 import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconArrowPath from '~icons/heroicons/arrow-path'
-import IconCalendar from '~icons/heroicons/calendar'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconCommandLine from '~icons/heroicons/command-line'
-import IconLockClosed from '~icons/heroicons/lock-closed'
-import IconPencil from '~icons/heroicons/pencil'
-import IconShield from '~icons/heroicons/shield-check'
-import IconTrash from '~icons/heroicons/trash'
-import IconXMark from '~icons/heroicons/x-mark'
 import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
+import { datePickerIcons } from '~/constants/datePickerIcons'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCalendar from '~/icons/calendar.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconLockClosed from '~/icons/lock.svg?component'
+import IconPencil from '~/icons/pencil.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconArrowPath from '~/icons/refresh.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconCommandLine from '~/icons/terminal.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconXMark from '~/icons/x.svg?component'
 import {
   clearApiKeyScopeFilters,
   confirmApiKeyDeletion,
@@ -1793,7 +1797,7 @@ getKeys()
                     {{ t(cliLoginGuidanceDescriptionKey) }}
                   </p>
                   <RouterLink to="/mcp" data-test="cli-login-guidance-mcp-link" class="mt-2 inline-block text-sm font-medium text-primary-500 hover:underline dark:text-primary-400">
-                    {{ t('cli-login-guidance-mcp-link') }}
+                    {{ t('cli-login-guidance-mcp-link') }} <IconArrowRight class="inline size-4" />
                   </RouterLink>
                 </div>
               </div>
@@ -2006,9 +2010,7 @@ getKeys()
                   <span class="flex-1 truncate" :class="selectedOrgsForCreation.length ? 'text-slate-800 dark:text-white' : 'text-slate-500'">
                     {{ selectedOrgNamesForCreation || t('select-organization') }}
                   </span>
-                  <svg class="w-4 h-4 text-slate-500 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
-                  </svg>
+                  <IconChevronDown class="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
                 </button>
                 <div v-if="showOrgDropdown" class="fixed inset-0 z-10" @click="showOrgDropdown = false" />
                 <div
@@ -2115,9 +2117,7 @@ getKeys()
                     type="button"
                     @click="showAppDropdown = !showAppDropdown"
                   >
-                    <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                      <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
-                    </svg>
+                    <IconPlus class="w-4 h-4" />
                     {{ t('add-app') }}
                   </button>
                   <div v-if="showAppDropdown" class="fixed inset-0 z-10" @click="showAppDropdown = false" />
@@ -2251,6 +2251,9 @@ getKeys()
                     {{ expirationDate ? formatLocalDate(expirationDate) : t('select-expiration-date') }}
                   </span>
                 </button>
+              </template>
+              <template v-for="(icon, slot) in datePickerIcons" #[slot] :key="slot">
+                <component :is="icon" class="size-4" />
               </template>
             </VueDatePicker>
           </div>

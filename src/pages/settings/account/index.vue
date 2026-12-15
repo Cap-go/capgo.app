@@ -6,14 +6,14 @@ import { computed, onMounted, ref, unref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconVersion from '~icons/heroicons/arrow-path'
-import IconEmail from '~icons/heroicons/envelope'
-import IconFlag from '~icons/heroicons/flag'
-import IconName from '~icons/heroicons/user'
 import GitHubProfileDialog from '~/components/dashboard/GitHubProfileDialog.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconFlag from '~/icons/flag.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
+import IconVersion from '~/icons/refresh.svg?component'
+import IconName from '~/icons/user.svg?component'
 import { getCurrentPlanNameOrg, isPayingOrg, useConsole } from '~/services/console'
 import { getRecentEmailOtpVerification } from '~/services/emailOtp'
 import { getFormatLocaleOptions, resolveFormatLocale } from '~/services/formatLocale'
@@ -24,7 +24,7 @@ import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { isSuperAdminRole, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
-import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
+import { allowsBlankAccountFirstName, allowsBlankAccountLastName } from '~/utils/onboardingProfile'
 import { safeResetTurnstile } from '~/utils/turnstile'
 // tabs handled by settings layout
 
@@ -70,8 +70,11 @@ seedAccountForm()
 // The profile can load after the page mounts.
 watch(() => main.user?.id, seedAccountForm)
 
-const firstNameErrors = computed(() => validateField(firstName.value, [rules.required(t('first-name'), { trim: true })]))
-const allowsBlankLastName = computed(() => hasFastFirstAppOnboardingTreatment(main.user) && !main.user?.last_name?.trim())
+const allowsBlankFirstName = computed(() => allowsBlankAccountFirstName(main.user))
+const firstNameErrors = computed(() => allowsBlankFirstName.value
+  ? []
+  : validateField(firstName.value, [rules.required(t('first-name'), { trim: true })]))
+const allowsBlankLastName = computed(() => allowsBlankAccountLastName(main.user))
 const lastNameErrors = computed(() => allowsBlankLastName.value
   ? []
   : validateField(lastName.value, [rules.required(t('last-name'), { trim: true })]))
@@ -446,6 +449,8 @@ const acronym = computed(() => {
     res = main.user?.first_name[0]
   else if (main.user?.last_name)
     res = main.user?.last_name[0]
+  else if (main.user?.email?.trim())
+    res = main.user.email.trim()[0]
   return res.toUpperCase()
 })
 
@@ -825,7 +830,7 @@ onMounted(async () => {
           :aria-busy="isPreparingDelete ? 'true' : 'false'"
           @click="deleteAccount()"
         >
-          <span v-if="isPreparingDelete" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+          <Spinner v-if="isPreparingDelete" inline class="size-4" aria-hidden="true" />
           {{ t('delete-account') }}
         </button>
       </div>

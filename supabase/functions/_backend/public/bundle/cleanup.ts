@@ -9,8 +9,12 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import {
+  listActiveBundlesForCleanup,
+  listChannelLinkedVersions,
+} from '../app_queries.generated.ts'
 
 const booleanLikeSchema = z.union([z.boolean(), z.enum(['true', 'false', '1', '0']).transform(value => value === 'true' || value === '1')])
 
@@ -93,9 +97,8 @@ async function fetchVersionsAndLinks(c: Context<MiddlewareKeyVariables>, apikey:
   return withRlsContext(c, apikeyPrincipal(c, apikey.key), async (client) => {
     let versions: { id: number, name: string, created_at: string | null }[] = []
     try {
-      versions = await queryJson(client, `SELECT id, name, created_at FROM public.app_versions
-        WHERE app_id = $1 AND deleted = false
-        ORDER BY created_at DESC, id DESC`, [appId])
+      const rows = await listActiveBundlesForCleanup.run(client, { appId })
+      versions = rows.map(row => ({ id: Number(row.id), name: row.name, created_at: row.created_at }))
     }
     catch (error) {
       quickError(500, 'cannot_get_bundle', 'Cannot list bundles', { supabaseError: error })
@@ -103,13 +106,12 @@ async function fetchVersionsAndLinks(c: Context<MiddlewareKeyVariables>, apikey:
 
     const linked = new Set<number>()
     try {
-      const channels = await queryJson<{ version: number | null, rollout_version: number | null }>(client, `SELECT version, rollout_version FROM public.channels
-        WHERE app_id = $1`, [appId])
+      const channels = await listChannelLinkedVersions.run(client, { appId })
       for (const channel of channels) {
-        if (typeof channel.version === 'number')
-          linked.add(channel.version)
-        if (typeof channel.rollout_version === 'number')
-          linked.add(channel.rollout_version)
+        if (channel.version !== null)
+          linked.add(Number(channel.version))
+        if (channel.rollout_version !== null)
+          linked.add(Number(channel.rollout_version))
       }
     }
     catch (error) {

@@ -3,16 +3,16 @@ import type { ConnectApp } from '~/components/connect/ConnectAppPicker.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconArrowLeft from '~icons/heroicons/arrow-left-20-solid'
-import IconCheck from '~icons/heroicons/check'
-import IconCheckCircle from '~icons/heroicons/check-circle'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconKey from '~icons/heroicons/key'
-import IconLock from '~icons/heroicons/lock-closed'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import ConnectAppPicker from '~/components/connect/ConnectAppPicker.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import Spinner from '~/components/Spinner.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconKey from '~/icons/key.svg?component'
+import IconLock from '~/icons/lock.svg?component'
 import { createAiApiKey } from '~/services/apikeys'
 import { useConsole } from '~/services/console'
 import { createSignedImageUrl, resolveImagePath } from '~/services/storage'
@@ -406,7 +406,7 @@ function back(): void {
                     class="flex h-8 w-8 shrink-0 items-center justify-center bg-gray-700 d-mask d-mask-squircle"
                     :aria-label="t('loading')"
                   >
-                    <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-blue-400 border-t-transparent" />
+                    <Spinner inline class="h-3.5 w-3.5 text-blue-400" />
                   </div>
                   <div
                     v-else
@@ -437,7 +437,7 @@ function back(): void {
             <select
               id="connect-role-select"
               v-model="role"
-              class="w-full appearance-none rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none focus:border-azure-500 focus:ring-2 focus:ring-azure-500/25 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+              class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none focus:border-azure-500 focus:ring-2 focus:ring-azure-500/25 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
             >
               <option value="member">
                 {{ t('connect-role-member') }}

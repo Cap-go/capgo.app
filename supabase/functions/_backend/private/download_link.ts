@@ -1,12 +1,12 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { getBundleUrl, getManifestUrl } from '../utils/downloadUrl.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
-import { authPrincipal, queryJson, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import { getDownloadBundle, listDownloadManifest } from './queries.generated.ts'
 
 interface DataDownload {
   app_id: string
@@ -39,27 +39,22 @@ app.post('/', middlewareAuth, async (c) => {
     throw simpleError('app_access_denied', 'You can\'t access this app', { app_id: body.app_id })
 
   // Authenticated context - RLS will enforce access based on JWT
-  type BundleRow = Omit<Database['public']['Tables']['app_versions']['Row'], 'owner_org'> & { owner_org: { created_by: string } }
-  let bundle: BundleRow | null = null
+  let bundle: { id: number, r2_path: string | null, checksum: string | null, owner_created_by: string | null } | null = null
   let getBundleError: unknown = null
   try {
-    const rows = await withRlsContext(c, authPrincipal(c), client => queryJson<BundleRow>(
-      client,
-      `SELECT av.*, (SELECT pg_catalog.json_build_object('created_by', o.created_by) FROM public.orgs o WHERE o.id = av.owner_org) AS owner_org
-      FROM public.app_versions av
-      WHERE av.app_id = $1 AND av.id = $2
-      LIMIT 2`,
-      [body.app_id, body.id],
-    ))
-    if (rows.length !== 1)
+    const row = await withRlsContext(c, authPrincipal(c), client => getDownloadBundle.run(client, {
+      appId: body.app_id,
+      versionId: body.id,
+    }))
+    if (!row)
       throw Object.assign(new Error('JSON object requested, multiple (or no) rows returned'), { code: 'PGRST116' })
-    bundle = rows[0]
+    bundle = { ...row, id: Number(row.id) }
   }
   catch (error) {
     getBundleError = error
   }
 
-  const ownerOrg = bundle?.owner_org.created_by
+  const ownerOrg = bundle?.owner_created_by
 
   if (getBundleError) {
     throw simpleError('cannot_get_bundle', 'Cannot get bundle', { getBundleError })
@@ -74,11 +69,14 @@ app.post('/', middlewareAuth, async (c) => {
     let getManifestError: unknown = null
     try {
       // PostgREST capped this read at max_rows (1000).
-      manifest = await withRlsContext(c, authPrincipal(c), client => queryJson<{ file_name: string, file_hash: string, s3_path: string }>(
-        client,
-        'SELECT file_name, file_hash, s3_path FROM public.version_manifest WHERE app_version_id = $1 LIMIT 1000',
-        [bundle.id],
-      ))
+      const rows = await withRlsContext(c, authPrincipal(c), client => listDownloadManifest.run(client, {
+        appVersionId: bundle.id,
+      }))
+      manifest = rows.map(row => ({
+        file_name: row.file_name,
+        file_hash: row.file_hash ?? '',
+        s3_path: row.s3_path ?? '',
+      }))
     }
     catch (error) {
       getManifestError = error

@@ -5,14 +5,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCheckCircle from '~icons/heroicons/check-circle'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconEye from '~icons/heroicons/eye'
-import IconEyeSlash from '~icons/heroicons/eye-slash'
-import IconInformationCircle from '~icons/heroicons/information-circle'
-import IconKey from '~icons/heroicons/key'
-import IconSparkles from '~icons/heroicons/sparkles'
 import CliLoginSkippedOrganizations from '~/components/CliLoginSkippedOrganizations.vue'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconEyeSlash from '~/icons/eye-off.svg?component'
+import IconEye from '~/icons/eye.svg?component'
+import IconInformationCircle from '~/icons/info.svg?component'
+import IconKey from '~/icons/key.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
 import { parseAppOnboarding } from '~/services/appOnboarding'
 import { buildCliAiSetupPrompt } from '~/services/cliAiPrompt'
 import {
@@ -371,7 +371,7 @@ onBeforeUnmount(() => {
       </header>
 
       <div v-if="state === 'preparing'" role="status" class="flex items-center gap-3 text-slate-600 dark:text-slate-300">
-        <span class="d-loading d-loading-spinner d-loading-md text-primary" aria-hidden="true" />
+        <Spinner inline class="size-6 text-primary" aria-hidden="true" />
         <span>{{ t('cli-login-preparing') }}</span>
       </div>
 
@@ -465,7 +465,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <span>{{ t('cli-login-waiting') }}</span>
-            <span class="d-loading d-loading-dots d-loading-xs ml-1" aria-hidden="true" />
+            <Spinner inline class="size-4 ml-1" aria-hidden="true" />
           </template>
         </output>
         <p v-if="reused" class="flex items-start gap-1.5 pt-1 text-xs text-slate-400 dark:text-slate-500">

@@ -2,6 +2,31 @@ import type { Context } from 'hono'
 import type { CancelFeedback, InAppBillingContext } from './stripe_in_app.ts'
 import Stripe from 'stripe'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
+import {
+  completeCreditsSaveOfferAfterCancel as completeCreditsSaveOfferAfterCancelQuery,
+  declineCancelSaveOffer as declineCancelSaveOfferQuery,
+  findPlanDowngradeTargetByName,
+  findPlanNameByProductId,
+  findPlanPricingByProductIds,
+  getCancelSaveOfferForAccept,
+  getOrgAvailableCredits,
+  getUnfinishedCreditSaveOffer,
+  hasAcceptedOrAcceptingSaveOffer,
+  insertCancelSaveCreditGrant,
+  insertCancelSaveCreditTransaction,
+  insertCancelSaveOffer,
+  linkSaveOfferCreditGrant,
+  listStaleAcceptingSaveOffers,
+  lockSaveOfferForCreditGrant,
+  markCreditsSaveOfferAccepted,
+  markSaveOfferDiscountAccepted,
+  recordAcceptedDiscountSaveOffer,
+  releaseAcceptingSaveOffer,
+  releaseStaleSaveOffers,
+  renewAcceptingSaveOffer,
+  reserveOfferedSaveOffer,
+  reuseCancelSaveOffer,
+} from './billing_queries.generated.ts'
 import { FULL_PRICE_TIER, isPriceTier, tierPricePercent } from './country_price_tier.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
@@ -82,17 +107,15 @@ export type CancelSaveOffer = DiscountOffer | CreditsOffer
 interface OfferRow {
   id: string
   subscription_id: string
-  reason: CancelFeedback
+  reason: string
   offer_type: CancelSaveOfferType
-  monthly_amount: string | number
+  monthly_amount: string | number | bigint
   currency: string
   coupon_id: string | null
   percent_off: number | null
   duration_months: number | null
   credits: string | number | null
 }
-
-const OFFER_COLUMNS = 'id::text, subscription_id, reason, offer_type, monthly_amount, currency, coupon_id, percent_off, duration_months, credits'
 
 function toOffer(row: OfferRow): CancelSaveOffer {
   const monthlyAmount = Number(row.monthly_amount)
@@ -329,21 +352,18 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
     // Credits granted on this subscription while it still renews (saveable above:
     // active, not canceling) mean the switch never finished. Offer it again so
     // accepting completes the cancellation, without a second grant.
-    const { rows: unfinished } = await pg.query<OfferRow>(
-      `SELECT ${OFFER_COLUMNS} FROM public.cancel_save_offers
-       WHERE customer_id = $1 AND subscription_id = $2 AND credit_grant_id IS NOT NULL
-         AND outcome IN ('offered', 'accepting')
-       ORDER BY created_at DESC LIMIT 1`,
-      [ctx.customerId, subscriptionId],
-    )
-    if (unfinished[0])
-      return toOffer(unfinished[0])
+    const unfinished = await getUnfinishedCreditSaveOffer.run(pg, {
+      customerId: ctx.customerId,
+      subscriptionId,
+    })
+    if (unfinished)
+      return toOffer(unfinished)
 
-    const planRow = products.length > 0
-      ? (await pg.query<{ price_m: string | number, price_amounts: unknown, regional_price_ids: unknown }>(
-          'SELECT price_m, price_amounts, regional_price_ids FROM public.plans WHERE stripe_id = ANY($1::text[]) OR stripe_id_us = ANY($1::text[]) ORDER BY price_m DESC LIMIT 1',
-          [products],
-        )).rows[0]
+    const rawPlanRow = products.length > 0
+      ? await findPlanPricingByProductIds.run(pg, { productIds: products })
+      : null
+    const planRow = rawPlanRow
+      ? { ...rawPlanRow, price_m: Number(rawPlanRow.price_m) }
       : undefined
 
     const actualMonthlyUsd = actualMonthlyUsdForSubscription(subscription, planRow)
@@ -354,11 +374,8 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
 
     // Only skip save offers when leftover credits already cover at least one full month of the plan.
     // Orgs with small leftover balances (e.g. $1) still receive a save offer.
-    const { rows: balanceRows } = await pg.query<{ available_credits: string | number | null }>(
-      'SELECT COALESCE((SELECT available_credits FROM public.usage_credit_balances WHERE org_id = $1), 0) AS available_credits',
-      [orgId],
-    )
-    if (hasSufficientUsageCredits(balanceRows[0]?.available_credits, effectiveMonthlyUsd))
+    const balanceRow = await getOrgAvailableCredits.run(pg, { orgId })
+    if (hasSufficientUsageCredits(balanceRow.available_credits, effectiveMonthlyUsd))
       return null
 
     let planCredits: number | null = null
@@ -375,12 +392,10 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
     // its own subscription now (not trusted from the read above): found, it is recorded
     // as accepted; unreadable, it waits. Every accept attempt restarts the stale clock,
     // so no attempt still applying its discount is this old.
-    const { rows: stale } = await pg.query<{ id: string, subscription_id: string, offer_type: CancelSaveOfferType, duration_months: number | null }>(
-      `SELECT id::text, subscription_id, offer_type, duration_months FROM public.cancel_save_offers
-       WHERE customer_id = $1 AND outcome = 'accepting' AND discount_start IS NULL AND credit_grant_id IS NULL
-         AND responded_at < now() - make_interval(mins => $2::int)`,
-      [ctx.customerId, STALE_ACCEPTING_MINUTES],
-    )
+    const stale = await listStaleAcceptingSaveOffers.run(pg, {
+      customerId: ctx.customerId,
+      staleMinutes: STALE_ACCEPTING_MINUTES,
+    })
     const releasable: string[] = []
     for (const row of stale) {
       if (row.offer_type !== 'discount') {
@@ -394,68 +409,55 @@ export async function prepareCancelSaveOffer(c: Context, ctx: InAppBillingContex
         releasable.push(row.id)
         continue
       }
-      await pg.query(
-        `UPDATE public.cancel_save_offers SET outcome = 'accepted', discount_start = $2, discount_end = $3
-         WHERE id = $1 AND outcome = 'accepting' AND discount_start IS NULL`,
-        [row.id, new Date(discount.start * 1000).toISOString(), discount.end ? new Date(discount.end * 1000).toISOString() : addMonths(discount.start, row.duration_months ?? CANCEL_SAVE_OFFER_DURATION_MONTHS)],
-      )
+      await markSaveOfferDiscountAccepted.run(pg, {
+        offerId: row.id,
+        discountStart: new Date(discount.start * 1000).toISOString(),
+        discountEnd: discount.end ? new Date(discount.end * 1000).toISOString() : addMonths(discount.start, row.duration_months ?? CANCEL_SAVE_OFFER_DURATION_MONTHS),
+      })
     }
     if (releasable.length > 0) {
-      await pg.query(
-        // Still stale: an accept retry that renewed the row since the select keeps it.
-        `UPDATE public.cancel_save_offers SET outcome = 'offered', responded_at = NULL
-         WHERE id = ANY($1::uuid[]) AND outcome = 'accepting' AND discount_start IS NULL AND credit_grant_id IS NULL
-           AND responded_at < now() - make_interval(mins => $2::int)`,
-        [releasable, STALE_ACCEPTING_MINUTES],
-      )
+      // Still stale: an accept retry that renewed the row since the select keeps it.
+      await releaseStaleSaveOffers.run(pg, {
+        offerIds: releasable,
+        staleMinutes: STALE_ACCEPTING_MINUTES,
+      })
     }
 
-    const { rows: accepted } = await pg.query(
-      `SELECT 1 FROM public.cancel_save_offers WHERE customer_id = $1 AND outcome IN ('accepting', 'accepted') LIMIT 1`,
-      [ctx.customerId],
-    )
-    if (accepted.length > 0)
+    const accepted = await hasAcceptedOrAcceptingSaveOffer.run(pg, { customerId: ctx.customerId })
+    if (accepted)
       return null
 
-    const { rows: reused } = await pg.query<OfferRow>(
-      `UPDATE public.cancel_save_offers SET reason = $3, monthly_amount = $4, currency = $5, credits = $8
-       WHERE id = (
-         SELECT id FROM public.cancel_save_offers
-         WHERE customer_id = $1 AND subscription_id = $2 AND outcome = 'offered' AND offer_type = $7
-           AND COALESCE(coupon_id, '') = COALESCE($9, '')
-           AND created_at > now() - make_interval(hours => $6::int)
-         ORDER BY created_at DESC LIMIT 1
-       )
-         AND outcome = 'offered'
-       RETURNING ${OFFER_COLUMNS}`,
-      [ctx.customerId, subscriptionId, reason, saveable.amount, saveable.currency, OFFER_REUSE_HOURS, offerType, credits, offerType === 'discount' ? couponId : null],
-    )
-    if (reused[0])
-      return toOffer(reused[0])
+    const reused = await reuseCancelSaveOffer.run(pg, {
+      customerId: ctx.customerId,
+      subscriptionId,
+      reason,
+      monthlyAmount: saveable.amount,
+      currency: saveable.currency,
+      reuseHours: OFFER_REUSE_HOURS,
+      offerType,
+      credits: credits !== null ? String(credits) : null,
+      couponId: offerType === 'discount' ? couponId : null,
+    })
+    if (reused)
+      return toOffer(reused)
 
     const discount = offerType === 'discount'
-    const { rows } = await pg.query<OfferRow>(
-      `INSERT INTO public.cancel_save_offers
-         (org_id, customer_id, subscription_id, billing_account, reason, monthly_amount, currency, offer_type, coupon_id, percent_off, duration_months, credits)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       RETURNING ${OFFER_COLUMNS}`,
-      [
-        orgId,
-        ctx.customerId,
-        subscriptionId,
-        ctx.billingAccount,
-        reason,
-        saveable.amount,
-        saveable.currency,
-        offerType,
-        discount ? couponId : null,
-        discount ? CANCEL_SAVE_OFFER_PERCENT_OFF : null,
-        discount ? durationMonths : null,
-        credits,
-      ],
-    )
+    const inserted = await insertCancelSaveOffer.run(pg, {
+      orgId,
+      customerId: ctx.customerId,
+      subscriptionId,
+      billingAccount: ctx.billingAccount,
+      reason,
+      monthlyAmount: saveable.amount,
+      currency: saveable.currency,
+      offerType,
+      couponId: discount ? couponId : null,
+      percentOff: discount ? CANCEL_SAVE_OFFER_PERCENT_OFF : null,
+      durationMonths: discount ? durationMonths : null,
+      credits: credits !== null ? String(credits) : null,
+    })
     cloudlog({ requestId: c.get('requestId'), message: 'cancel save offer shown', customerId: ctx.customerId, subscriptionId, reason, offerType })
-    return toOffer(rows[0])
+    return toOffer(inserted)
   })
 }
 
@@ -511,27 +513,11 @@ export async function getCancelSaveAlternatives(c: Context, ctx: InAppBillingCon
     return { pauseAvailable, downgradeOption: null }
 
   const targetPlan = await withPg(c, async (pg) => {
-    const { rows: currentRows } = await pg.query<{ name: string }>(
-      'SELECT name FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 1',
-      [currentProductId],
-    )
-    const targetName = currentRows[0]?.name ? DOWNGRADE_PLAN_TARGET[currentRows[0].name] : undefined
+    const currentRow = await findPlanNameByProductId.run(pg, { productId: currentProductId })
+    const targetName = currentRow?.name ? DOWNGRADE_PLAN_TARGET[currentRow.name] : undefined
     if (!targetName)
       return null
-    const { rows: targetRows } = await pg.query<{
-      name: string
-      stripe_id: string
-      price_m_id: string
-      price_y_id: string
-      stripe_id_us: string | null
-      price_m_id_us: string | null
-      price_y_id_us: string | null
-      regional_price_ids: unknown
-    }>(
-      'SELECT name, stripe_id, price_m_id, price_y_id, stripe_id_us, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans WHERE name = $1 LIMIT 1',
-      [targetName],
-    )
-    return targetRows[0] ?? null
+    return await findPlanDowngradeTargetByName.run(pg, { planName: targetName })
   })
 
   if (!targetPlan)
@@ -588,35 +574,23 @@ interface AcceptRow extends OfferRow {
  */
 async function reserveOffer(c: Context, customerId: string, offerId: string): Promise<AcceptRow | null> {
   return await withPg(c, async (pg) => {
-    const select = () => pg.query<AcceptRow>(
-      `SELECT ${OFFER_COLUMNS}, org_id::text, outcome, credit_grant_id::text,
-         to_char(discount_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS discount_end
-       FROM public.cancel_save_offers WHERE id = $1 AND customer_id = $2`,
-      [offerId, customerId],
-    )
-    let row = (await select()).rows[0]
+    const select = () => getCancelSaveOfferForAccept.run(pg, { offerId, customerId })
+    let row = await select()
     if (row?.outcome === 'accepting') {
       // A retry rejoins the reservation: restart its stale clock, so the cleanup never
       // frees it while this attempt is still talking to Stripe. Both updates lock the row
       // and check its state: if the cleanup freed it first, reserve it again below.
-      const renewed = await pg.query(
-        `UPDATE public.cancel_save_offers SET responded_at = now() WHERE id = $1 AND customer_id = $2 AND outcome = 'accepting'`,
-        [offerId, customerId],
-      )
+      const renewed = await renewAcceptingSaveOffer.run(pg, { offerId, customerId })
       // Reread: the cleanup may have freed it and another accept reserved it again since
       // the first read, with the amounts of a newer offer. Reserved, the row no longer changes.
-      if (renewed.rowCount)
-        return (await select()).rows[0] ?? null
-      row = (await select()).rows[0]
+      if (renewed)
+        return await select()
+      row = await select()
     }
     if (row?.outcome !== 'offered')
       return row ?? null
     try {
-      await pg.query(
-        `UPDATE public.cancel_save_offers SET outcome = 'accepting', responded_at = now()
-         WHERE id = $1 AND customer_id = $2 AND outcome = 'offered'`,
-        [offerId, customerId],
-      )
+      await reserveOfferedSaveOffer.run(pg, { offerId, customerId })
     }
     catch (error) {
       // The customer already took (or is taking) a save with another offer.
@@ -625,17 +599,12 @@ async function reserveOffer(c: Context, customerId: string, offerId: string): Pr
       throw error
     }
     // A concurrent request may have moved it on; report what is stored now.
-    return (await select()).rows[0] ?? null
+    return await select()
   })
 }
 
 async function releaseOffer(c: Context, customerId: string, offerId: string) {
-  await withPg(c, pg => pg.query(
-    // Never once credits are granted: that save stays reserved until it completes.
-    `UPDATE public.cancel_save_offers SET outcome = 'offered', responded_at = NULL
-     WHERE id = $1 AND customer_id = $2 AND outcome = 'accepting' AND credit_grant_id IS NULL`,
-    [offerId, customerId],
-  )).catch((error) => {
+  await withPg(c, pg => releaseAcceptingSaveOffer.run(pg, { offerId, customerId })).catch((error) => {
     // prepareCancelSaveOffer frees it later once it is stale.
     cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save offer release failed', customerId, offerId, error })
   })
@@ -684,13 +653,13 @@ async function acceptDiscount(c: Context, ctx: InAppBillingContext, offer: Accep
 
   // The discount is on the subscription, so record it even if a concurrent attempt on
   // this offer failed and released the reservation in the meantime.
-  const { rowCount } = await withPg(c, pg => pg.query(
-    `UPDATE public.cancel_save_offers
-     SET outcome = 'accepted', responded_at = COALESCE(responded_at, now()), discount_start = $3, discount_end = $4
-     WHERE id = $1 AND customer_id = $2 AND outcome IN ('offered', 'accepting', 'accepted')`,
-    [offer.id, ctx.customerId, discountStart, discountEnd],
-  ))
-  if (!rowCount)
+  const recorded = await withPg(c, pg => recordAcceptedDiscountSaveOffer.run(pg, {
+    offerId: offer.id,
+    customerId: ctx.customerId,
+    discountStart,
+    discountEnd,
+  }))
+  if (!recorded)
     cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save offer applied but not recorded', customerId: ctx.customerId, offerId: offer.id })
   cloudlog({ requestId: c.get('requestId'), message: 'cancel save offer accepted', customerId: ctx.customerId, subscriptionId, discountEnd })
   await syncSubscriptionData(c, ctx.customerId, subscriptionId)
@@ -708,37 +677,32 @@ async function acceptDiscount(c: Context, ctx: InAppBillingContext, offer: Accep
  */
 async function grantOfferCredits(c: Context, offer: AcceptRow): Promise<number> {
   return await withPg(c, pg => withPgTransaction(pg, async (tx) => {
-    const { rows } = await tx.query<{ credit_grant_id: string | null, outcome: string, credits: string | number | null, granted: string | number | null }>(
-      `SELECT o.credit_grant_id::text, o.outcome, o.credits, g.credits_total AS granted
-       FROM public.cancel_save_offers AS o
-       LEFT JOIN public.usage_credit_grants AS g ON g.id = o.credit_grant_id
-       WHERE o.id = $1 FOR UPDATE OF o`,
-      [offer.id],
-    )
-    if (rows[0]?.credit_grant_id)
-      return Number(rows[0].granted ?? rows[0].credits)
+    const locked = await lockSaveOfferForCreditGrant.run(tx, { offerId: offer.id })
+    if (locked?.credit_grant_id)
+      return Number(locked.granted ?? locked.credits)
     // Grant only while this accept still holds the customer's one save: a concurrent
     // cancel may have declined or released the offer since it was reserved.
-    if (rows[0]?.outcome !== 'accepting')
+    if (locked?.outcome !== 'accepting')
       throw simpleError('cancel_offer_unavailable', 'This offer is no longer available')
-    const credits = Number(rows[0].credits)
+    const credits = Number(locked.credits)
     const notes = 'Cancel flow: credits instead of the monthly plan'
-    const sourceRef = JSON.stringify({ cancelSaveOfferId: offer.id })
-    const { rows: grant } = await tx.query<{ id: string }>(
-      `INSERT INTO public.usage_credit_grants (org_id, credits_total, credits_consumed, granted_at, expires_at, source, source_ref, notes)
-       VALUES ($1, $2, 0, now(), now() + make_interval(months => $3::int), 'cancel_save_offer', $4::jsonb, $5)
-       RETURNING id::text`,
-      [offer.org_id, credits, CANCEL_SAVE_CREDITS_EXPIRY_MONTHS, sourceRef, notes],
-    )
-    const grantId = grant[0].id
-    await tx.query(
-      `INSERT INTO public.usage_credit_transactions (org_id, grant_id, transaction_type, amount, balance_after, description, source_ref)
-       SELECT $1, $2, 'manual_grant', $3,
-         COALESCE((SELECT available_credits FROM public.usage_credit_balances WHERE org_id = $1), 0),
-         $4, $5::jsonb`,
-      [offer.org_id, grantId, credits, notes, sourceRef],
-    )
-    await tx.query('UPDATE public.cancel_save_offers SET credit_grant_id = $2 WHERE id = $1', [offer.id, grantId])
+    const sourceRef = { cancelSaveOfferId: offer.id }
+    const grant = await insertCancelSaveCreditGrant.run(tx, {
+      orgId: offer.org_id,
+      credits: String(credits),
+      expiryMonths: CANCEL_SAVE_CREDITS_EXPIRY_MONTHS,
+      sourceRef,
+      notes,
+    })
+    const grantId = grant.id
+    await insertCancelSaveCreditTransaction.run(tx, {
+      orgId: offer.org_id,
+      grantId,
+      amount: String(credits),
+      description: notes,
+      sourceRef,
+    })
+    await linkSaveOfferCreditGrant.run(tx, { offerId: offer.id, grantId })
     return credits
   }))
 }
@@ -753,7 +717,7 @@ async function acceptCredits(c: Context, ctx: InAppBillingContext, offer: Accept
       throw simpleError('cancel_offer_unavailable', 'This offer is no longer available')
     credits = await grantOfferCredits(c, offer)
     // The monthly plan stops at period end; the credits take over from there.
-    await scheduleSubscriptionCancel(c, ctx, offer.reason, comment, offer.subscription_id)
+    await scheduleSubscriptionCancel(c, ctx, offer.reason as CancelFeedback, comment, offer.subscription_id)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save credits failed', customerId: ctx.customerId, offerId: offer.id, error })
@@ -764,11 +728,10 @@ async function acceptCredits(c: Context, ctx: InAppBillingContext, offer: Accept
     await releaseOffer(c, ctx.customerId, offer.id)
     throw error
   }
-  await withPg(c, pg => pg.query(
-    `UPDATE public.cancel_save_offers SET outcome = 'accepted', responded_at = COALESCE(responded_at, now())
-     WHERE id = $1 AND customer_id = $2 AND credit_grant_id IS NOT NULL`,
-    [offer.id, ctx.customerId],
-  ))
+  await withPg(c, pg => markCreditsSaveOfferAccepted.run(pg, {
+    offerId: offer.id,
+    customerId: ctx.customerId,
+  }))
   cloudlog({ requestId: c.get('requestId'), message: 'cancel save credits accepted', customerId: ctx.customerId, offerId: offer.id, credits })
   return { credits }
 }
@@ -828,11 +791,10 @@ export async function acceptCancelSaveOffer(c: Context, ctx: InAppBillingContext
  */
 export async function declineCancelSaveOffer(c: Context, ctx: InAppBillingContext, offerId: string) {
   try {
-    await withPg(c, pg => pg.query(
-      `UPDATE public.cancel_save_offers SET outcome = 'declined', responded_at = COALESCE(responded_at, now())
-       WHERE id = $1 AND customer_id = $2 AND outcome = 'offered'`,
-      [offerId, ctx.customerId],
-    ))
+    await withPg(c, pg => declineCancelSaveOfferQuery.run(pg, {
+      offerId,
+      customerId: ctx.customerId,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save offer decline not recorded', customerId: ctx.customerId, error })
@@ -845,11 +807,10 @@ export async function declineCancelSaveOffer(c: Context, ctx: InAppBillingContex
  */
 export async function completeCreditsOfferAfterCancel(c: Context, ctx: InAppBillingContext, offerId: string) {
   try {
-    await withPg(c, pg => pg.query(
-      `UPDATE public.cancel_save_offers SET outcome = 'accepted', responded_at = COALESCE(responded_at, now())
-       WHERE id = $1 AND customer_id = $2 AND credit_grant_id IS NOT NULL AND outcome IN ('offered', 'accepting')`,
-      [offerId, ctx.customerId],
-    ))
+    await withPg(c, pg => completeCreditsSaveOfferAfterCancelQuery.run(pg, {
+      offerId,
+      customerId: ctx.customerId,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'cancel save credits completion not recorded', customerId: ctx.customerId, offerId, error })

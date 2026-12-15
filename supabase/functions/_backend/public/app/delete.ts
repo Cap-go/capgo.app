@@ -6,9 +6,10 @@ import { listStorageObjects, removeStorageObjects } from '../../utils/bundle_sto
 import { BRES, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJsonOne, withRlsTransaction } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { deleteAppByAppId, getAppOwnerOrg } from '../app_queries.generated.ts'
 import { expireSimulatorSessions } from '../build/concurrency.ts'
 
 const STORAGE_LIST_PAGE_SIZE = 100
@@ -61,7 +62,7 @@ async function removeSupabaseStorageFolder(
 }
 
 // Version-related and app-related user-facing tables (have RLS)
-const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels', 'devices'] as const
+export const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels', 'devices'] as const
 
 // Internal tables that need the service connection. Keep daily_mau / daily_bandwidth /
 // daily_build_time / daily_storage_hourly: they stay billable through deleted_apps for the rest of the cycle
@@ -70,7 +71,7 @@ const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels'
 // An app_id recreated in that window, even by another org, shares these rows on purpose;
 // see docs/billing-usage-retention.md. App deletion is already authorized, so app-scoped
 // org_users cleanup is internal; deploy_history has a "Deny delete" policy.
-const ADMIN_DELETE_TABLES = ['daily_version', 'version_usage', 'bandwidth_usage', 'storage_usage', 'device_usage', 'stats', 'org_users', 'deploy_history'] as const
+export const ADMIN_DELETE_TABLES = ['daily_version', 'version_usage', 'bandwidth_usage', 'storage_usage', 'device_usage', 'stats', 'org_users', 'deploy_history'] as const
 
 // Each delete used to be its own PostgREST request whose error was ignored; a savepoint
 // keeps that isolation for statements sharing the API-key transaction.
@@ -97,11 +98,9 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // The app's org, read before any row is deleted: simulator sessions of a device that
     // stopped by itself are settled for this org below, before the apps row goes away.
-    const app = await withRlsTransaction(pg, apikeyRls, client => queryJsonOne<{ owner_org: string }>(
-      client,
-      'SELECT owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )).catch((error) => {
+    const app = await withRlsTransaction(pg, apikeyRls, client =>
+      getAppOwnerOrg.run(client, { appId }),
+    ).catch((error) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'error settling simulator sessions', error, app_id: appId })
       return null
     })
@@ -136,7 +135,7 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // Finally delete the app - needs admin because no DELETE policy for anon role
     try {
-      await pg.query('DELETE FROM public.apps WHERE app_id = $1', [appId])
+      await deleteAppByAppId.run(pg, { appId })
     }
     catch (dbError) {
       throw simpleError('cannot_delete_app', 'Cannot delete app', { supabaseError: dbError })

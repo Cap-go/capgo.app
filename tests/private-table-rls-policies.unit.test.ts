@@ -1,14 +1,11 @@
-import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 import { describe, expect, it } from 'vitest'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 describe('public table RLS protection', () => {
   it('enables RLS and defines a policy on every migration-owned public table', async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    const database = await Database.create(await createPgliteEngine())
+    const { database } = await createMigratedPgliteDatabase()
 
     try {
-      await database.runMigrations(project.migrations)
       const missingRlsProtection = await database.query(`
         SELECT
           c.relname AS table_name,
@@ -62,6 +59,8 @@ describe('public table RLS protection', () => {
             ('serving_policy_sync_failed'),
             ('serving_policy_sync_pending'),
             ('serving_policy_sync_progress'),
+            ('trial_activation_receipts'),
+            ('trial_schedule_recovery'),
             ('updates_cache_purge_pending'),
             ('updates_cache_purge_state')
         )
@@ -109,6 +108,8 @@ describe('public table RLS protection', () => {
         { table_name: 'serving_policy_sync_failed', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'serving_policy_sync_pending', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'serving_policy_sync_progress', policy_count: 1, denies_all_direct_access: true },
+        { table_name: 'trial_activation_receipts', policy_count: 1, denies_all_direct_access: true },
+        { table_name: 'trial_schedule_recovery', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'updates_cache_purge_pending', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'updates_cache_purge_state', policy_count: 1, denies_all_direct_access: true },
       ])

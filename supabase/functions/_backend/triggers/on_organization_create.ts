@@ -5,19 +5,19 @@ import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { parseSignupAttributionRecord, signupAttributionEventTags } from '../../shared/signup-attribution.ts'
 import { syncBentoSubscriberTags } from '../utils/bento.ts'
-import { applyDirectOfferBentoTags, buildBillingPlanBentoTags } from '../utils/billing_bento_tags.ts'
-import { getDirectOfferStatus } from '../utils/direct_offer.ts'
+import { applyDirectOfferBentoTags, buildBillingPlanBentoTags, hasProvisionedCardTrial } from '../utils/billing_bento_tags.ts'
+import { DIRECT_OFFER_BENTO_TAG, getDirectOfferStatus } from '../utils/direct_offer.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent, syncOrgOnboardingIntentForOrg } from '../utils/org_onboarding_intent.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJsonOne } from '../utils/pg_rls.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
 import { resolveSignupAttributionForOrg, resolveSignupAttributionForUser } from '../utils/signup_attribution.ts'
 import { createStripeCustomer, finalizePendingStripeCustomer, isPendingStripeCustomerId, resolveTrialPlanNameForCustomer } from '../utils/stripe_org.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
+import { getOrgById, getUserEmailById, updateOrgSignupPlugin } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -49,7 +49,7 @@ async function processOrgCreate(c: Context<MiddlewareKeyVariables>, pg: PgClient
   let orgRow: Database['public']['Tables']['orgs']['Row'] | null = null
   let orgLoadError: unknown
   try {
-    orgRow = await queryJsonOne<Database['public']['Tables']['orgs']['Row']>(pg, 'SELECT * FROM public.orgs WHERE id = $1', [queuedRecord.id])
+    orgRow = await getOrgById.run(pg, { orgId: queuedRecord.id }) as Database['public']['Tables']['orgs']['Row'] | null
   }
   catch (error) {
     orgLoadError = error
@@ -75,7 +75,7 @@ async function processOrgCreate(c: Context<MiddlewareKeyVariables>, pg: PgClient
       signupPlugin = creatorAttribution.signup_plugin ?? null
       if (signupPlugin) {
         try {
-          await pg.query('UPDATE public.orgs SET signup_plugin = $1 WHERE id = $2', [signupPlugin, org.id])
+          await updateOrgSignupPlugin.run(pg, { signupPlugin, orgId: org.id })
         }
         catch (signupPluginUpdateError) {
           cloudlog({
@@ -109,21 +109,22 @@ async function processOrgCreate(c: Context<MiddlewareKeyVariables>, pg: PgClient
     trialPlanName = await resolveTrialPlanNameForCustomer(c, org.customer_id)
   }
 
-  // Direct-offer (paid ads) creators never had a trial: tag offer=direct, no trial tags.
+  // A delayed signup must not overwrite a card trial activated on demand.
   // An unknown offer (lookup failed) only skips the trial tag; later syncs reconcile it.
   const directOffer = await getDirectOfferStatus(c, gotrueAdmin(c), org.created_by)
   if (trialPlanName || directOffer === true) {
     let creator: { email: string } | undefined
     try {
-      creator = (await pg.query<{ email: string }>('SELECT email FROM public.users WHERE id = $1', [org.created_by])).rows[0]
+      creator = await getUserEmailById.run(pg, { userId: org.created_by }) ?? undefined
     }
     catch (creatorError) {
       cloudlog({ requestId: c.get('requestId'), message: 'trial plan Bento creator lookup failed', userId: org.created_by, error: creatorError })
     }
     if (creator?.email) {
+      const activated = directOffer && await hasProvisionedCardTrial(pg, org.created_by)
       await backgroundTask(c, syncBentoSubscriberTags(c, {
         email: creator.email.trim().toLowerCase(),
-        ...applyDirectOfferBentoTags(buildBillingPlanBentoTags(trialPlanName, 'trial'), directOffer),
+        ...activated ? { segments: [DIRECT_OFFER_BENTO_TAG], deleteSegments: [] } : applyDirectOfferBentoTags(buildBillingPlanBentoTags(trialPlanName, 'trial'), directOffer),
       }))
     }
   }

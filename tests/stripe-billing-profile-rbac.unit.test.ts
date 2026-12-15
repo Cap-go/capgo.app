@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   userId: 'user_example' as string | null,
@@ -14,8 +15,13 @@ vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
   },
 }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
-  authPrincipal: vi.fn(), queryJsonOne: mocks.org,
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({}),
+  authPrincipal: vi.fn(),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
+    mockPgClient(async () => {
+      const row = await mocks.org()
+      return { rows: row ? [row] : [] }
+    }),
+  ),
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
 vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({ getInAppBillingContext: mocks.context }))
@@ -44,8 +50,9 @@ const operations = [
   { path: 'tax-id/add', permission: 'org.update_billing', action: mocks.add },
   { path: 'tax-id/remove', permission: 'org.update_billing', action: mocks.remove },
 ]
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
 function request(path: string, body: Record<string, unknown> = {}) {
-  return app.request(`/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ orgId: 'org_example', ...body }) })
+  return app.request(`/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ orgId: ORG_ID, ...body }) })
 }
 beforeEach(() => {
   vi.resetAllMocks()
@@ -60,7 +67,7 @@ describe.each(operations)('$path authorization', ({ path, permission, action }) 
   it('requires organization billing permission before accessing Stripe', async () => {
     mocks.permission.mockResolvedValue(false)
     expect((await request(path)).status).toBe(400)
-    expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), permission, { orgId: 'org_example' })
+    expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), permission, { orgId: ORG_ID })
     expect(mocks.context).not.toHaveBeenCalled()
     expect(action).not.toHaveBeenCalled()
   })
@@ -78,7 +85,7 @@ describe.each(operations)('$path authorization', ({ path, permission, action }) 
     expect((await request(path, { customerId: 'cus_other', billingAccount: 'ee', taxIdId: 'txi_example' })).status).toBe(200)
     expect(mocks.context).toHaveBeenCalledWith(expect.anything(), 'cus_resolved')
     if (path.startsWith('invoice-email')) {
-      expect(action.mock.calls[0][1]).toBe('org_example')
+      expect(action.mock.calls[0][1]).toBe(ORG_ID)
       return
     }
     expect(action.mock.calls[0][['discounts', 'currency', 'currency/update', 'currency/preview'].includes(path) ? 1 : 0]).toEqual({ customerId: 'cus_resolved', billingAccount: 'us' })
@@ -98,7 +105,7 @@ it('marks invoice data private and uncacheable', async () => {
 it('requires current billing read permission in addition to invoice read permission for every invoice download', async () => {
   mocks.permission.mockImplementation((_c, permission) => permission === 'org.read_invoices')
   expect((await request('invoice-document', { invoiceId: 'in_example' })).status).toBe(400)
-  expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), 'org.read_billing', { orgId: 'org_example' })
+  expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), 'org.read_billing', { orgId: ORG_ID })
   expect(mocks.invoice).not.toHaveBeenCalled()
 })
 it('ignores caller-supplied addresses, tax IDs, country and customer replacements', async () => {

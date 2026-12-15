@@ -2,13 +2,13 @@ import type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconLayoutGrid from '~icons/lucide/layout-grid'
-import IconPlus from '~icons/lucide/plus'
-import IconSettings from '~icons/lucide/settings'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
 import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~/constants/dashboardTabs'
+import IconLayoutGrid from '~/icons/layout-grid.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconSettings from '~/icons/settings.svg?component'
 import { isChangelogProduct } from '~/services/changelog'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
@@ -285,7 +285,7 @@ export function useBreadcrumbs() {
               icon: item.icon,
               badge: item.badge ? t(item.badge) : undefined,
               active: item.key === settingsNav.activeSettingsKey.value,
-              groupLabel: scopeGroups.length > 1 && itemIndex === 0 && group.label ? formatLabel(t(group.label)) : undefined,
+              groupLabel: scopeGroups.length > 1 && itemIndex === 0 && group.label && group.id !== 'organization' ? formatLabel(t(group.label)) : undefined,
               dividerBefore: groupIndex > 0 && itemIndex === 0,
               onSelect: () => {
                 settingsNav.handleSettingsSelect(item.key)

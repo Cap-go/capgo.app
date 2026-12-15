@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import { getUserEmailById } from './queries.generated.ts'
 import { dispatchMcpBuildEvent } from './mcp_events.ts'
 import { TERMINAL_BUILD_STATUSES } from './build_timeout.ts'
 import { sendDiscordAlert } from './discord.ts'
@@ -95,8 +96,8 @@ async function sendFastBuildFailureAlert(c: Context, input: EmitBuildTransitionI
     try {
       const pg = await getPgClient(c)
       try {
-        const result = await pg.query<{ email: string | null }>('SELECT email FROM public.users WHERE id = $1 LIMIT 1', [input.build.requested_by])
-        email = result.rows[0]?.email ?? null
+        const row = await getUserEmailById.run(pg, { userId: input.build.requested_by })
+        email = row?.email ?? null
       }
       finally {
         closeClient(c, pg)

@@ -17,7 +17,6 @@ import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import type { BuildCredentialsUploadClaims, BuildCredentialsWriteMode } from '../../utils/build_credentials_crypto.ts'
 import type { BuildCredentialsSummary, BuildPlatform, CredentialRecord } from '../../utils/build_credentials_validation.ts'
 import type { Database, Json } from '../../utils/supabase.types.ts'
-import { sql } from 'drizzle-orm'
 import {
   BUILD_CREDENTIALS_UPLOAD_TTL_SECONDS,
   createBuildCredentialsUploadToken,
@@ -37,10 +36,23 @@ import {
 } from '../../utils/build_credentials_validation.ts'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
-import { queryJson } from '../../utils/pg_rls.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import {
+  casUpdateAppBuildCredentials,
+  checkBuildCredentialsUploadTokenAuth,
+  consumeBuildCredentialsUploadToken,
+  deleteAppBuildCredentials,
+  getAppBuildCredentialsBeforeWrite,
+  getAppOwnerOrgForBuild,
+  insertAppBuildCredentials,
+  insertBuildCredentialsAuditLog,
+  listAppBuildCredentials,
+  lockAppOwnerForUpdate,
+  resealAppBuildCredentials,
+  upsertAppBuildCredentials,
+} from '../queries.generated.ts'
 
 type ApikeyRow = Database['public']['Tables']['apikeys']['Row']
 
@@ -175,7 +187,7 @@ export async function getAppOwnerOrg(c: Context, appId: string): Promise<string>
   let data: { owner_org: string } | null = null
   let error: unknown = null
   try {
-    data = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).rows[0] ?? null)
+    data = await withAdminPg(c, pg => getAppOwnerOrgForBuild.run(pg, { appId }))
   }
   catch (err) {
     error = err
@@ -194,17 +206,11 @@ type StoredRow = Pick<Database['public']['Tables']['app_build_credentials']['Row
 /**
  * Hyperdrive caches every SELECT by (query text, params) for about 60s, and the AGENTS.md hard rule
  * forbids bypassing that cache. Reads that run right before a credentials write (the write itself,
- * the signing setups) therefore use their own query text: the pre-write state they see (often "no
- * row yet") must never be cached under the key that /build/request, the install link and the status
- * route read, or a build started right after `build credentials push` gets that stale "not found".
+ * the signing setups) therefore use their own query text (`getAppBuildCredentialsBeforeWrite`): the
+ * pre-write state they see (often "no row yet") must never be cached under the key that
+ * /build/request, the install link and the status route read (`listAppBuildCredentials`), or a build
+ * started right after `build credentials push` gets that stale "not found".
  */
-const STORED_ROWS_SQL = `SELECT id, platform, ciphertext, key_version, summary, created_at, updated_at, created_by
-      FROM public.app_build_credentials
-      WHERE app_id = $1 AND ($2::text IS NULL OR platform = $2)`
-const STORED_ROWS_BEFORE_WRITE_SQL = `SELECT id, platform, ciphertext, key_version, summary, created_at, updated_at, created_by
-      FROM public.app_build_credentials
-      WHERE app_id = $1 AND platform = $2`
-
 interface LoadStoredBuildCredentialsOptions {
   /** True when the caller reads to decide what to write next: uses the write path's cache key. */
   beforeWrite?: boolean
@@ -215,11 +221,13 @@ async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatfor
   let error: unknown = null
   const beforeWrite = options.beforeWrite === true && platform !== undefined
   try {
-    data = await withAdminPg(c, pg => queryJson<StoredRow>(
-      pg,
-      beforeWrite ? STORED_ROWS_BEFORE_WRITE_SQL : STORED_ROWS_SQL,
-      beforeWrite ? [appId, platform] : [appId, platform ?? null],
-    ))
+    data = await withAdminPg(c, async (pg) => {
+      if (beforeWrite) {
+        const row = await getAppBuildCredentialsBeforeWrite.run(pg, { appId, platform })
+        return row ? [row as StoredRow] : []
+      }
+      return (await listAppBuildCredentials.run(pg, { appId, platform: platform ?? null })) as StoredRow[]
+    })
   }
   catch (err) {
     error = err
@@ -240,11 +248,14 @@ async function resealWithCurrentKey(c: Context, secret: string, appId: string, p
   try {
     const sealed = await sealBuildCredentials({ secret, appId, platform, credentials })
     try {
-      const updated = await withAdminPg(c, pg => pg.query<{ ciphertext: string }>(
-        'UPDATE public.app_build_credentials SET ciphertext = $3, key_version = $4 WHERE id = $1 AND key_version = $2 AND ciphertext = $5 RETURNING ciphertext',
-        [row.id, row.key_version, sealed.ciphertext, sealed.keyVersion, row.ciphertext],
-      ))
-      if (updated.rows.length > 0)
+      const updated = await withAdminPg(c, pg => resealAppBuildCredentials.run(pg, {
+        id: row.id,
+        expectedKeyVersion: row.key_version,
+        ciphertext: sealed.ciphertext,
+        keyVersion: sealed.keyVersion,
+        expectedCiphertext: row.ciphertext,
+      }))
+      if (updated)
         return sealed.ciphertext
     }
     catch (error) {
@@ -308,26 +319,18 @@ async function writeAuditLog(c: Context, input: {
   const oldRecord = input.oldSummary === null ? null : { app_id: input.appId, platform: input.platform, summary: input.oldSummary }
   const newRecord = input.newSummary === null ? null : { app_id: input.appId, platform: input.platform, summary: input.newSummary }
   try {
-    await withAdminPg(c, pg => pg.query(
-      `INSERT INTO public.audit_logs (
-        table_name, record_id, operation, org_id, user_id, actor_type, actor_user_id,
-        actor_apikey_id, actor_apikey_name, old_record, new_record, changed_fields
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::text[])`,
-      [
-        'app_build_credentials',
-        input.recordId,
-        input.operation,
-        input.orgId,
-        input.actor.userId,
-        input.actor.apikeyId ? 'apikey' : 'user',
-        input.actor.userId,
-        input.actor.apikeyId,
-        input.actor.apikeyName,
-        oldRecord === null ? null : JSON.stringify(oldRecord),
-        newRecord === null ? null : JSON.stringify(newRecord),
-        input.operation === 'UPDATE' ? ['credentials'] : null,
-      ],
-    ))
+    await withAdminPg(c, pg => insertBuildCredentialsAuditLog.run(pg, {
+      recordId: input.recordId,
+      operation: input.operation,
+      orgId: input.orgId,
+      userId: input.actor.userId,
+      actorType: input.actor.apikeyId ? 'apikey' : 'user',
+      actorApikeyId: input.actor.apikeyId ?? null,
+      actorApikeyName: input.actor.apikeyName ?? null,
+      oldRecord,
+      newRecord,
+      changedFields: input.operation === 'UPDATE' ? ['credentials'] : null,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials audit log insert failed', app_id: input.appId, platform: input.platform, error })
@@ -446,59 +449,42 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
   // past, and a stale cached read can only fail safely as a conflict. A first merge (no version)
   // inserts only, so a concurrent first write is a conflict, not lost.
   const casVersion = known ? known.version : (existing?.ciphertext ?? null)
-  const params = [
-    values.app_id,
-    values.owner_org,
-    values.platform,
-    values.ciphertext,
-    values.key_version,
-    JSON.stringify(values.summary),
-    values.created_by,
-    values.updated_by,
-    values.updated_at,
-  ]
-  const insertSql = `INSERT INTO public.app_build_credentials
-      (app_id, owner_org, platform, ciphertext, key_version, summary, created_by, updated_by, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)`
-  // `inserted` comes from the write itself, so the audit operation stays right even when the
-  // cached pre-read above is up to 60s old. xmax = 0 tells an upsert's insert from its conflict
-  // update; a plain UPDATE also leaves xmax = 0 on the new row, so the merge paths state it.
-  const returning = 'RETURNING id, updated_at, (xmax = 0) AS inserted'
-  const returningUpdated = 'RETURNING id, updated_at, false AS inserted'
-  const returningInserted = 'RETURNING id, updated_at, true AS inserted'
+  const writeParams = {
+    appId: values.app_id,
+    ownerOrg: values.owner_org,
+    platform: values.platform,
+    ciphertext: values.ciphertext,
+    keyVersion: values.key_version,
+    summary: values.summary,
+    createdBy: values.created_by ?? null,
+    updatedBy: values.updated_by,
+    updatedAt: values.updated_at,
+  }
   let row: { id: string, updated_at: string, inserted: boolean } | null = null
   let error: { code?: string } | null = null
   try {
     const executeWrite = async (queryClient: PgClient | PgQueryClient) => {
-      return mode !== 'merge'
+      if (mode !== 'merge') {
         // created_by is kept from the stored row on conflict (the pre-read may be stale).
-        ? queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `${insertSql}
-      ON CONFLICT (app_id, platform) DO UPDATE SET
-        owner_org = EXCLUDED.owner_org,
-        ciphertext = EXCLUDED.ciphertext,
-        key_version = EXCLUDED.key_version,
-        summary = EXCLUDED.summary,
-        updated_by = EXCLUDED.updated_by,
-        updated_at = EXCLUDED.updated_at
-      ${returning}`, params)
-        : casVersion
-          ? queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `UPDATE public.app_build_credentials SET
-          owner_org = $2, ciphertext = $4, key_version = $5, summary = $6::jsonb,
-          created_by = COALESCE(created_by, $7::uuid), updated_by = $8, updated_at = $9
-        WHERE app_id = $1 AND platform = $3 AND ciphertext = $10
-        ${returningUpdated}`, [...params, casVersion])
-          : queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `${insertSql} ${returningInserted}`, params)
+        return upsertAppBuildCredentials.run(queryClient, writeParams)
+      }
+      if (casVersion) {
+        return casUpdateAppBuildCredentials.run(queryClient, {
+          ...writeParams,
+          expectedCiphertext: casVersion,
+        })
+      }
+      return insertAppBuildCredentials.run(queryClient, writeParams)
     }
-    const rows = await withAdminPg(c, pg => input.verifyInTx
+    row = await withAdminPg(c, pg => input.verifyInTx
       ? withPgTransaction(pg, async (txClient) => {
-          const locked = await txClient.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE', [appId])
-          if (locked.rows[0]?.owner_org !== ownerOrg)
+          const locked = await lockAppOwnerForUpdate.run(txClient, { appId })
+          if (locked?.owner_org !== ownerOrg)
             quickError(409, 'build_credentials_conflict', 'The app moved to another organization while its credentials were saving; retry the save.', { app_id: appId, platform }, undefined, { alert: false })
           await input.verifyInTx!(txClient)
           return executeWrite(txClient)
         })
       : executeWrite(pg))
-    row = rows[0] ?? null
   }
   catch (err) {
     if (err && typeof err === 'object' && 'status' in err)
@@ -598,16 +584,11 @@ export async function deleteBuildCredentials(c: Context, apikey?: ApikeyRow): Pr
   const actor = resolveWriteActor(c, apikey)
 
   type DeletedRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'owner_org' | 'summary' | 'updated_at'>
-  let data: DeletedRow[] | null = null
+  let deleted: DeletedRow | null = null
   let error: unknown = null
   try {
-    data = await withAdminPg(c, pg => queryJson<DeletedRow>(
-      pg,
-      // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
-      `DELETE FROM public.app_build_credentials AS cred WHERE cred.app_id = $1 AND cred.platform = $2
-       RETURNING cred.id, COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cred.app_id), cred.owner_org) AS owner_org, cred.summary, cred.updated_at`,
-      [appId, platform],
-    ))
+    // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
+    deleted = (await withAdminPg(c, pg => deleteAppBuildCredentials.run(pg, { appId, platform }))) as DeletedRow | null
   }
   catch (err) {
     error = err
@@ -616,7 +597,6 @@ export async function deleteBuildCredentials(c: Context, apikey?: ApikeyRow): Pr
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials delete failed', app_id: appId, platform, error })
     quickError(503, 'database_unavailable', 'Cannot delete build credentials')
   }
-  const deleted = data?.[0]
   if (!deleted)
     quickError(404, 'build_credentials_not_found', 'No stored build credentials for this app and platform', { app_id: appId, platform }, undefined, { alert: false })
 
@@ -679,25 +659,11 @@ async function assertUploadTokenStillAuthorized(c: Context, claims: BuildCredent
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<{ user_id?: string, name?: string, expired?: boolean, allowed?: boolean }>(sql`
-      SELECT
-        k.user_id::text AS user_id,
-        k.name AS name,
-        public.is_apikey_expired(k.expires_at) AS expired,
-        public.rbac_has_permission(
-          public.rbac_principal_apikey(),
-          k.rbac_id,
-          ${WRITE_PERMISSION},
-          a.owner_org,
-          a.app_id,
-          NULL::bigint
-        ) AS allowed
-      FROM public.apikeys AS k
-      JOIN public.apps AS a ON a.app_id = ${claims.app_id}
-      WHERE k.id = ${claims.apikey_id}
-      LIMIT 1
-    `)
-    const row = result.rows[0]
+    const row = await checkBuildCredentialsUploadTokenAuth.run(pgClient, {
+      permission: WRITE_PERMISSION,
+      appId: claims.app_id,
+      apikeyId: claims.apikey_id,
+    })
     if (!row || row.user_id !== claims.user_id || row.expired === true || row.allowed !== true) {
       cloudlog({ requestId: c.get('requestId'), message: 'Build credentials upload token no longer authorized', app_id: claims.app_id, platform: claims.platform })
       quickError(403, 'permission_denied', `Capgo permission denied: you do not have ${WRITE_PERMISSION} for this app.`, { app_id: claims.app_id }, undefined, { alert: false })
@@ -726,22 +692,12 @@ async function consumeUploadToken(c: Context, claims: BuildCredentialsUploadClai
   let consumed = false
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<{ nonce: string }>(sql`
-      WITH pruned AS (
-        DELETE FROM public.build_credentials_upload_token_uses
-        WHERE nonce IN (
-          SELECT nonce FROM public.build_credentials_upload_token_uses
-          WHERE expires_at < now()
-          ORDER BY expires_at
-          LIMIT 100
-        )
-      )
-      INSERT INTO public.build_credentials_upload_token_uses (nonce, app_id, expires_at)
-      VALUES (${claims.nonce}, ${claims.app_id}, to_timestamp(${claims.exp}))
-      ON CONFLICT (nonce) DO NOTHING
-      RETURNING nonce
-    `)
-    consumed = result.rows.length === 1
+    const row = await consumeBuildCredentialsUploadToken.run(pgClient, {
+      nonce: claims.nonce,
+      appId: claims.app_id,
+      expSeconds: claims.exp,
+    })
+    consumed = row !== null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials upload token consume failed', app_id: claims.app_id, error: serializeError(error) })

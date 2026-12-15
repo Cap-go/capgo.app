@@ -2,9 +2,9 @@
 import type { AppAdvisoryMatch } from '~/services/securityUpdates'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconExternalLink from '~icons/lucide/external-link'
 import SecurityAdvisoryFixSteps from '~/components/security/SecurityAdvisoryFixSteps.vue'
 import SecurityAdvisorySeverityBadge from '~/components/security/SecurityAdvisorySeverityBadge.vue'
+import IconExternalLink from '~/icons/external-link.svg?component'
 import { sanitizeHttpUrl } from '~/utils/sanitize'
 
 const props = defineProps<{

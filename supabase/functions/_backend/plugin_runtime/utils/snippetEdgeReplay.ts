@@ -34,8 +34,9 @@ import { isSnippetBlockedAction, markSnippetEdgeReplay, SNIPPET_EDGE_REPLAY_DEVI
  * Delivery is at least once, without a dedupe store: a file is deleted once
  * all its chunks are queued (a repeated notification then finds nothing), a
  * failed send resumes from the failed group, and only the records that failed
- * a replay are queued again. A packed message whose chunk relay fails queues
- * the chunks not yet replayed again and is acked.
+ * a replay are queued again. A packed message whose chunk relays fail queues
+ * the failed chunks still under `MAX_REPLAY_ATTEMPTS`, plus any unstarted
+ * chunks held back when the first wave fails completely, and is acked.
  */
 export const SNIPPET_EDGE_STAT_HEADER = 'x-capgo-edge-stat'
 export const ONPREM_CACHED_HEADER = 'x-onprem-cached'
@@ -65,6 +66,10 @@ const MAX_PACKED_BYTES = 60_000
 export const MAX_RAW_BYTES_PER_PACKED_CHUNK = 59_000
 /** Each chunk of a packed message is relayed through a service binding: 32 per invocation at most. */
 const MAX_CHUNKS_PER_PACKED = 24
+/** Bounds concurrent chunk relays to Cloudflare Workers' 6 simultaneous outbound connection limit. */
+export const SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY = 6
+/** Bounds concurrent queue batch messages under Workers' 6-connection limit (leaving headroom for alerts/retries). */
+export const SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY = 5
 const REPLAY_CONCURRENCY = 8
 /** Replays of a record that failed (5xx or a throw), including the first one. */
 export const MAX_REPLAY_ATTEMPTS = 3
@@ -85,10 +90,16 @@ export interface SnippetEdgeStatRecord {
   e: 'updates' | 'stats' | 'channel_self'
   /** Raw request body. */
   b: string
-  /** /updates answer: the bundle the snippet said is current. */
+  /** /updates answer: the bundle the snippet said is current (or offered when `k === 'offer'`). */
   n?: string
   /** /updates v7 answer: the auto-update strategy block's stats action (else up to date). */
   a?: SnippetBlockedAction
+  /** /updates v9 answer: 'offer' when the snippet served a positive bundle offer. */
+  k?: 'offer'
+  /** /updates v9 offer answer: channel id that served the offer. */
+  ci?: number
+  /** /updates v9 offer answer: channel name that served the offer. */
+  cn?: string
   ip?: string
   colo?: string
   country?: string
@@ -105,7 +116,7 @@ function base64UrlDecode(value: string) {
   return new TextDecoder().decode(bytes)
 }
 
-/** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n?, a? }), written by the snippet. */
+/** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n?, a?, k?, ci?, cn? }), written by the snippet. */
 export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | null {
   try {
     const parsed = JSON.parse(base64UrlDecode(value)) as Partial<SnippetEdgeStatRecord>
@@ -115,11 +126,21 @@ export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | nu
       return null
     if (parsed.a !== undefined && (parsed.e !== 'updates' || !isSnippetBlockedAction(parsed.a)))
       return null
+    if (parsed.k !== undefined && (parsed.k !== 'offer' || parsed.e !== 'updates' || parsed.a !== undefined || parsed.n === 'builtin'))
+      return null
+    const hasCi = parsed.ci !== undefined
+    const hasCn = parsed.cn !== undefined
+    if (hasCi !== hasCn)
+      return null
+    if (hasCi && (parsed.k !== 'offer' || typeof parsed.ci !== 'number' || !Number.isSafeInteger(parsed.ci) || parsed.ci <= 0 || typeof parsed.cn !== 'string' || !parsed.cn || parsed.cn.length > 128))
+      return null
     return {
       e: parsed.e,
       b: parsed.b,
       ...(parsed.e === 'updates' ? { n: parsed.n } : {}),
       ...(parsed.a !== undefined ? { a: parsed.a } : {}),
+      ...(parsed.k === 'offer' ? { k: 'offer' as const } : {}),
+      ...(hasCi ? { ci: parsed.ci, cn: parsed.cn } : {}),
     }
   }
   catch {
@@ -526,6 +547,8 @@ export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord, i
   if (record.e === 'updates') {
     if (record.n === 'builtin')
       return 1 // already_on_builtin writes DEVICE_USAGE only
+    if (record.k === 'offer')
+      return 4 // offer: DEVICE_USAGE + VERSION_USAGE + APP_LOG + DEVICE_INFO
     if (record.a)
       return 3 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO
     return isDebugDeviceKey && recordMatchesDebugDevice(record, isDebugDeviceKey) ? 3 : 2
@@ -575,7 +598,7 @@ function recordDeviceIdentity(body: Record<string, unknown>): { deviceKey: strin
 function isCoalescableRecord(record: SnippetEdgeStatRecord): boolean {
   if (record.e === 'channel_self')
     return true
-  return record.e === 'updates' && !record.a
+  return record.e === 'updates' && !record.a && record.k !== 'offer'
 }
 
 function isValidCoalescableBody(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
@@ -961,8 +984,8 @@ export function recordIndexOfLegacyGroup(records: SnippetEdgeStatRecord[], group
 export function getR2NotificationObjectKey(body: unknown): string | null {
   if (!body || typeof body !== 'object')
     return null
-  const { action, object } = body as { action?: string, object?: { key?: unknown } }
-  if (action && !action.startsWith('PutObject') && !action.startsWith('CompleteMultipartUpload') && !action.startsWith('CopyObject'))
+  const { action, object } = body as { action?: unknown, object?: { key?: unknown } }
+  if (action !== undefined && (typeof action !== 'string' || (!action.startsWith('PutObject') && !action.startsWith('CompleteMultipartUpload') && !action.startsWith('CopyObject'))))
     return null
   return typeof object?.key === 'string' ? object.key : null
 }
@@ -983,7 +1006,15 @@ export function buildReplayRequest(record: SnippetEdgeStatRecord) {
   if ((request as { cf?: unknown }).cf === undefined)
     Object.defineProperty(request, 'cf', { value: cf, configurable: true })
   const replay: SnippetEdgeReplay = record.e === 'updates'
-    ? { endpoint: 'updates', updates: { versionName: record.n!, ...(isSnippetBlockedAction(record.a) ? { action: record.a } : {}) }, eventTime: record.t }
+    ? {
+        endpoint: 'updates',
+        updates: {
+          versionName: record.n!,
+          ...(isSnippetBlockedAction(record.a) ? { action: record.a } : {}),
+          ...(record.k === 'offer' ? { kind: 'offer' as const, ...(record.ci !== undefined && record.cn ? { channelId: record.ci, channelName: record.cn } : {}) } : {}),
+        },
+        eventTime: record.t,
+      }
     : { endpoint: record.e, eventTime: record.t }
   markSnippetEdgeReplay(request, replay)
   return request
@@ -1047,7 +1078,7 @@ export interface SnippetEdgeStatsEnv {
 export const SNIPPET_EDGE_STATS_CONSUME_PATH = '/snippet_edge_stats/consume'
 export const SNIPPET_EDGE_FILES_QUEUE = 'capgo-snippet-edge-stats-files'
 export const SNIPPET_EDGE_REPLAY_QUEUE = 'capgo-snippet-edge-stats-replay'
-/** Cloudflare Queues delivers 1 initial attempt + max_retries retries (wrangler.jsonc: files=3, replay=2). */
+/** Cloudflare Queues delivers 1 initial attempt + max_retries retries (cloudflare.config.ts: files=3, replay=2). */
 export const SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS = 4
 export const SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS = 3
 
@@ -1371,9 +1402,12 @@ export interface SnippetEdgeDeliveryRetryInfo {
 /**
  * Queue handler entry for one message of either queue. A packed message is
  * unpacked in the queue invocation and every chunk is delivered on its own
- * (its own placed fetch invocation, so its own Analytics Engine budget). When
- * a chunk's delivery fails, the chunks not yet delivered are queued again as
- * one packed message and the message is acked: retrying it would replay the
+ * (its own placed fetch invocation, so its own Analytics Engine budget) with
+ * bounded concurrency (`SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY`). When one or
+ * more chunk deliveries fail, the failed chunks still under
+ * `MAX_REPLAY_ATTEMPTS` and any chunks not started because the first wave
+ * failed completely are queued again as one packed message and the
+ * original message is acked: retrying the whole message would replay the
  * chunks already delivered twice. Throws only when the message itself must be
  * retried (any other message failing, or that re-send failing).
  */
@@ -1388,34 +1422,105 @@ export async function consumeSnippetEdgeStatsMessage(
     return
   }
   const parts = body.snippetEdgeStatsPacked
-  for (let index = 0; index < parts.length; index++) {
-    let records: SnippetEdgeStatRecord[]
+  const previousAttempts = body.attempts
+  if (parts.length === 0)
+    return
+
+  const unpacked = await Promise.all(parts.map(async (part, index) => {
     try {
-      records = await unpackSnippetEdgeChunk(parts[index]!)
+      return await unpackSnippetEdgeChunk(part)
     }
     catch (error) {
       // Corrupt bytes fail every retry: drop this chunk only.
       cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped', chunk: index, error })
-      continue
+      return null
     }
+  }))
+
+  const validChunkCount = unpacked.filter(records => records !== null).length
+  if (validChunkCount === 0)
+    return
+
+  const failed: Array<{ index: number, part: Uint8Array, attempt: number, error: unknown } | undefined> = Array.from({ length: parts.length })
+  const unstarted: Array<{ index: number, part: Uint8Array, attempt: number } | undefined> = Array.from({ length: parts.length })
+  const exhausted: Array<{ index: number, attempt: number, error: unknown }> = []
+  let succeededCount = 0
+
+  async function deliverOne(index: number) {
+    const records = unpacked[index]
+    unpacked[index] = null
+    if (!records)
+      return
     // Attempts are counted per chunk: only the chunk that failed spends one.
-    const attempt = (body.attempts?.[index] ?? 0) + 1
+    const attempt = (previousAttempts?.[index] ?? 0) + 1
     try {
       const chunk: SnippetEdgeReplayMessage = { snippetEdgeStats: records }
       await deliver(`${requestId}:${index}`, chunk, { attempt, maxAttempts: MAX_REPLAY_ATTEMPTS })
+      succeededCount++
     }
     catch (error) {
-      // Bounded like the record replays: a chunk that failed MAX_REPLAY_ATTEMPTS times is dropped (logged).
-      if (attempt >= MAX_REPLAY_ATTEMPTS) {
-        cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped after relay failures', chunk: index, attempt, error })
-        continue
-      }
-      const rest = parts.slice(index)
-      const attempts = [attempt, ...rest.slice(1).map((_, offset) => body.attempts?.[index + 1 + offset] ?? 0)]
-      cloudlog({ requestId, message: 'snippet edge stats packed chunk failed, queued again', chunk: index, remaining: rest.length, attempt, error })
-      const request = packedSendRequest(rest, attempts)
-      await retryTransientSnippetEdgeIo(() => env.SNIPPET_EDGE_STATS_REPLAY!.send(request.body, { contentType: request.contentType, delaySeconds: REPLAY_RETRY_DELAY_SECONDS }))
-      return
+      if (attempt >= MAX_REPLAY_ATTEMPTS)
+        exhausted.push({ index, attempt, error })
+      else
+        failed[index] = { index, part: parts[index]!, attempt, error }
     }
+  }
+
+  // Run the first wave before deciding whether the relay is healthy: if zero
+  // chunks succeed, hold back later chunks without burning their attempts; if
+  // at least one succeeds, run all remaining chunks at full bounded concurrency.
+  const firstWaveIndices: number[] = []
+  let next = 0
+  while (next < parts.length && firstWaveIndices.length < SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY) {
+    const index = next++
+    if (unpacked[index] !== null)
+      firstWaveIndices.push(index)
+  }
+  await Promise.all(firstWaveIndices.map(deliverOne))
+
+  if (succeededCount > 0 && next < parts.length) {
+    const workerCount = Math.min(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, parts.length - next)
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (next < parts.length) {
+        const index = next++
+        await deliverOne(index)
+      }
+    }))
+  }
+
+  // If a wave-1 failure paused launching later chunks before any succeeded,
+  // preserve those unstarted chunks with their previous attempt counts intact
+  // while still advancing/dropping the chunks that were attempted.
+  for (let index = next; index < parts.length; index++) {
+    if (unpacked[index] !== null)
+      unstarted[index] = { index, part: parts[index]!, attempt: previousAttempts?.[index] ?? 0 }
+  }
+
+  for (const dropped of exhausted) {
+    cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped after relay failures', chunk: dropped.index, attempt: dropped.attempt, error: dropped.error })
+  }
+
+  const retryEntries: Array<{ index: number, part: Uint8Array, attempt: number, error?: unknown }> = []
+  for (let index = 0; index < parts.length; index++) {
+    const entry = failed[index] ?? unstarted[index]
+    if (entry)
+      retryEntries.push(entry)
+  }
+  if (retryEntries.length > 0) {
+    const retryParts = retryEntries.map(entry => entry.part)
+    const retryAttempts = retryEntries.map(entry => entry.attempt)
+    const failedChunks = retryEntries.filter(entry => 'error' in entry).map(entry => entry.index)
+    const first = retryEntries.find(entry => 'error' in entry) ?? retryEntries[0]!
+    cloudlog({
+      requestId,
+      message: 'snippet edge stats packed chunk failed, queued again',
+      chunk: first.index,
+      failedChunks,
+      remaining: retryParts.length,
+      attempt: first.attempt,
+      error: first.error,
+    })
+    const request = packedSendRequest(retryParts, retryAttempts)
+    await retryTransientSnippetEdgeIo(() => env.SNIPPET_EDGE_STATS_REPLAY!.send(request.body, { contentType: request.contentType, delaySeconds: REPLAY_RETRY_DELAY_SECONDS }))
   }
 }

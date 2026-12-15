@@ -4,6 +4,12 @@ Capgo exposes a remote MCP server at `https://api.capgo.app/mcp`. You can add it
 
 The local server (`npx @capgo/cli@latest mcp`) still exists. Use it for tasks that need the local project, such as uploading bundle files, requesting native builds, `doctor` and `probe`.
 
+## Dedicated host (mcp.capgo.app)
+
+The `cloudflare_workers/mcp` worker (`capgo_mcp-prod`) serves the same MCP backend on `https://mcp.capgo.app/mcp`. On that host the MCP resource, OAuth endpoints and OAuth issuer are all `https://mcp.capgo.app`, and the authorization server metadata is served at `https://mcp.capgo.app/.well-known/oauth-authorization-server`. Tools replay public API requests on `capgo_api` through a service binding, with the caller's API key.
+
+`https://api.capgo.app/mcp` stays available on `capgo_api` as an alias. Each host advertises its own resource URL in its protected resource metadata, so a client validates the metadata against the URL it connected to. Tokens are Capgo API keys, so they work on both hosts.
+
 ## Connecting a client
 
 | Client supports | What to enter |

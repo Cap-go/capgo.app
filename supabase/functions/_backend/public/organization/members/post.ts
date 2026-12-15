@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../../utils/hono.ts'
+import type { PgQueryClient } from '../../../utils/pg.ts'
 import type { Database } from '../../../utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
@@ -9,6 +10,7 @@ import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, rele
 import { setRequestApikeyHeader } from '../../../utils/pg_rls.ts'
 import { checkPermission } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
+import { callInviteUserToOrgRbac } from '../../queries.generated.ts'
 
 const rbacInviteRoles = ['org_member', 'org_billing_admin', 'org_admin', 'org_super_admin'] as const
 
@@ -33,14 +35,10 @@ const rbacInviteRoleSet = new Set<string>(rbacInviteRoles)
 export const inviteTypeSchema = z.enum(allowedInviteRoles as [string, ...string[]])
 
 const inviteBodySchema = z.object({
-  orgId: z.string(),
-  email: z.email(),
-  invite_type: inviteTypeSchema,
+  orgId: z.string().trim().uuid(),
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  invite_type: z.string().trim().pipe(inviteTypeSchema),
 })
-
-interface PgTransactionClient {
-  query: <TRow = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<{ rowCount?: number | null, rows: TRow[] }>
-}
 
 export function normalizeInviteRole(inviteType: string): RbacInviteRole | null {
   if (!allowedInviteRoleSet.has(inviteType))
@@ -79,18 +77,19 @@ export async function post(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
   // revoking anon execute. Mirrors organization/post.ts: BEGIN before
   // set_config(..., true) so capgkey survives until the RPC runs.
   const pgPool = await getPgClient(c)
-  let dbClient: PgTransactionClient | null = null
+  let dbClient: PgQueryClient | null = null
   let transactionStarted = false
   try {
-    dbClient = await checkoutPgClient(pgPool) as PgTransactionClient
+    dbClient = await checkoutPgClient(pgPool)
     await beginWriteTransaction(dbClient)
     transactionStarted = true
     await setRequestApikeyHeader(dbClient, effectiveApikey)
-    const result = await dbClient.query<{ invite_user_to_org_rbac: string }>(
-      'SELECT public.invite_user_to_org_rbac($1::varchar, $2::uuid, $3::text) AS invite_user_to_org_rbac',
-      [body.email, body.orgId, rbacRoleName],
-    )
-    const data = result.rows[0]?.invite_user_to_org_rbac
+    const result = await callInviteUserToOrgRbac.run(dbClient, {
+      email: body.email,
+      orgId: body.orgId,
+      roleName: rbacRoleName,
+    })
+    const data = result.invite_user_to_org_rbac
     if (!data || data !== 'OK') {
       throw simpleError('error_inviting_user_to_organization', 'Error inviting user to organization', { data })
     }
@@ -107,7 +106,7 @@ export async function post(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
   }
   finally {
     releasePgClient(pgPool, dbClient)
-    closeClient(c, pgPool)
+    await closeClient(c, pgPool)
   }
 
   cloudlog({ requestId: c.get('requestId'), message: 'User invited to organization', data: { email: body.email, org_id: body.orgId } })

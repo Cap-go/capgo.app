@@ -9,8 +9,8 @@ import type { BillingCard, TrialPlan } from '~/services/stripe'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconBolt from '~icons/heroicons/bolt'
 import BillingModal from '~/components/billing/BillingModal.vue'
+import IconBolt from '~/icons/bolt.svg?component'
 import { getCapgoApiErrorName } from '~/services/capgoApi'
 import { getLocalConfig } from '~/services/console'
 import { pushEvent } from '~/services/posthog'
@@ -32,7 +32,7 @@ const emit = defineEmits<{
 }>()
 
 // Backend refusals that mean the offer is out of date, not that the card failed.
-const STALE_ERROR_CODES = new Set(['trial_plan_unavailable', 'trial_plan_already_subscribed', 'missing_payment_method'])
+const STALE_ERROR_CODES = new Set(['trial_plan_unavailable', 'trial_plan_already_subscribed', 'missing_payment_method', 'trial_price_changed', 'billing_currency_quote_changed'])
 
 const { t } = useI18n()
 const config = getLocalConfig()
@@ -77,7 +77,7 @@ async function startNow() {
   isStarting.value = true
   track('trial_plan_start_now_confirmed')
   try {
-    const result = await startTrialPlanNow(startOrgId, props.plan.productId || undefined, props.plan.interval)
+    const result = await startTrialPlanNow(startOrgId, props.plan)
     track('trial_plan_started_now')
     if (props.orgId === startOrgId)
       toast.success(t('trial-plan-started-now', { plan: result.plan.planName }))
@@ -130,7 +130,7 @@ async function startNow() {
         {{ t('trial-plan-start-now-keep-trial') }}
       </button>
       <button type="button" class="d-btn d-btn-primary" :disabled="isStarting" data-test="trial-plan-start-now-confirm" @click="startNow">
-        <span v-if="isStarting" class="d-loading d-loading-spinner d-loading-sm" />
+        <Spinner v-if="isStarting" inline class="size-5" />
         {{ t('trial-plan-start-now-confirm') }}
       </button>
     </div>

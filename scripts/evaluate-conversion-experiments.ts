@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import process from 'node:process'
 import { parse } from 'dotenv'
-import pg from 'pg'
+import * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 export const ACTIVATION_OBSERVATION_WINDOW_DAYS = 1
 export const PAID_OBSERVATION_WINDOW_DAYS = 16

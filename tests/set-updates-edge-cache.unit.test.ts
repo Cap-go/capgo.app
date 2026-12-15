@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { parseJsonc, WRANGLER_PATH } from '../scripts/generate-plugin-route-hosts.ts'
-import { assertNoPluginStateBulkSettings, normalizeEdgeCacheValue, pluginEnvs, purgeSnippetEdgeAnswers, resolveSecretName, resolveTargetEnvs, SNIPPET_EDGE_ANSWERS_TAG } from '../scripts/set-updates-edge-cache.ts'
+import { readWorkerConfigs, workerModes } from '../scripts/lib/cloudflare-config.ts'
+import { assertNoPluginStateBulkSettings, normalizeEdgeCacheValue, purgeSnippetEdgeAnswers, resolveSecretName, resolveTargetEnvs, SNIPPET_EDGE_ANSWERS_TAG } from '../scripts/set-updates-edge-cache.ts'
 
 describe('updates-edge-cache:set', () => {
   it('sets the edge cache switch unless the snippet answers switch is named', () => {
@@ -26,8 +25,8 @@ describe('updates-edge-cache:set', () => {
     expect(normalizeEdgeCacheValue('yes')).toBeNull()
   })
 
-  it('targets every prod plugin env by default and rejects unknown envs', () => {
-    const envs = pluginEnvs(parseJsonc(readFileSync(WRANGLER_PATH, 'utf8')))
+  it('targets every prod plugin env by default and rejects unknown envs', async () => {
+    const envs = await workerModes('plugin')
     const prod = resolveTargetEnvs([], envs)
     expect(prod.length).toBeGreaterThan(0)
     expect(prod.every(env => env.startsWith('prod_'))).toBe(true)
@@ -35,8 +34,9 @@ describe('updates-edge-cache:set', () => {
     expect(() => resolveTargetEnvs(['prod_nope'], envs)).toThrow('Unknown plugin env')
   })
 
-  it('leaves UPDATES_EDGE_CACHE out of wrangler vars (a var would block the secret)', () => {
-    expect(readFileSync(WRANGLER_PATH, 'utf8')).not.toMatch(/"UPDATES_EDGE_CACHE"\s*:/)
+  it('leaves UPDATES_EDGE_CACHE out of the config vars (a var would block the secret)', async () => {
+    for (const config of Object.values(await readWorkerConfigs('plugin')))
+      expect(config.vars ?? {}).not.toHaveProperty('UPDATES_EDGE_CACHE')
   })
 
   it.each(['PLUGIN_STATE_KV', 'PLUGIN_STATE_TIMING'] as const)('requires explicit regional targets for %s', (secret) => {

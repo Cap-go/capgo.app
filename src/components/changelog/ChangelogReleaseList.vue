@@ -2,9 +2,9 @@
 import type { ChangelogRelease } from '~/services/changelog'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconExternalLink from '~icons/lucide/external-link'
 import ChangelogItemText from '~/components/changelog/ChangelogItemText.vue'
 import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
+import IconExternalLink from '~/icons/external-link.svg?component'
 import { isNewerVersion } from '~/services/changelog'
 
 const props = defineProps<{

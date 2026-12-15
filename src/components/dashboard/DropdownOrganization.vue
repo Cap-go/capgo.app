@@ -4,14 +4,14 @@ import { storeToRefs } from 'pinia'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconLayoutGrid from '~icons/lucide/layout-grid'
-import IconPlus from '~icons/lucide/plus'
-import IconSettings from '~icons/lucide/settings'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import Spinner from '~/components/Spinner.vue'
 import { useDropdownMenu } from '~/composables/useDropdownMenu'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconLayoutGrid from '~/icons/layout-grid.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconSettings from '~/icons/settings.svg?component'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
@@ -19,6 +19,8 @@ import { resolveImagePath } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { isCurrentBrowserPhone } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 
 type OrganizationInvitationTarget = Pick<Organization, 'gid' | 'name' | 'role' | 'is_invite'>
 
@@ -142,6 +144,10 @@ async function handleOrganizationInvitation(org: OrganizationInvitationTarget) {
         role: 'primary',
         id: 'confirm-button',
         handler: async () => {
+          if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+            toast.error(t('alert-unknown-error'))
+            return
+          }
           const { data, error } = await capgo.rpc('accept_invitation_to_org', {
             org_id: org.gid,
           })

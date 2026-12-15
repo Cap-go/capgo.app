@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   createStripeCustomerMock,
@@ -27,7 +28,7 @@ const {
   resolveSignupAttributionForUserMock: vi.fn(async () => ({})),
   resolveSignupAttributionForOrgMock: vi.fn(async () => ({})),
   orgSignupPluginUpdateMock: vi.fn(),
-  pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: unknown[], rowCount?: number }> => ({ rows: [] })),
+  pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]): Promise<{ rows: Record<string, unknown>[], rowCount?: number }> => ({ rows: [] })),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/stripe_org.ts', () => ({
@@ -42,7 +43,7 @@ vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: pgQueryMock })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQueryMock(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 
@@ -103,20 +104,22 @@ function createOrg(customerId: string | null) {
   }
 }
 
-function mockOrgReload(customerId: string | null) {
+function mockOrgReload(customerId: string | null, activated = false) {
   gotrueAdminMock.mockImplementation(() => ({
     getUserById: async () => creatorMetadata.value instanceof Error
       ? { data: { user: null }, error: creatorMetadata.value }
       : { data: { user: { app_metadata: creatorMetadata.value } }, error: null },
   }))
   pgQueryMock.mockImplementation(async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('FROM public.orgs WHERE id = $1'))
-      return { rows: [{ row: createOrg(customerId) }] }
-    if (sql.startsWith('UPDATE public.orgs SET signup_plugin')) {
+    if (sql.includes('trial_activation_receipts'))
+      return { rows: activated ? [{ found: 1 }] : [] }
+    if (sql.includes('FROM public.orgs') && sql.includes('WHERE id = $1'))
+      return { rows: [createOrg(customerId)] }
+    if (sql.startsWith('UPDATE public.orgs') && sql.includes('signup_plugin')) {
       orgSignupPluginUpdateMock({ signup_plugin: params[0] })
       return { rows: [], rowCount: 1 }
     }
-    if (sql.includes('FROM public.users WHERE id = $1'))
+    if (sql.includes('FROM public.users') && sql.includes('WHERE id = $1'))
       return { rows: [{ email: 'owner@example.com' }] }
     throw new Error(`unexpected query ${sql}`)
   })
@@ -149,6 +152,21 @@ describe('on_organization_create stripe bootstrap', () => {
       email: 'owner@example.com',
       segments: ['trial-plan:Solo'],
       deleteSegments: [],
+    })
+  })
+
+  it('leaves current trial and card tags intact when provisioning follows activation', async () => {
+    creatorMetadata.value = { offer: 'trial_card' }
+    mockOrgReload('cus_active', true)
+    const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
+    const response = await app.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ table: 'orgs', type: 'INSERT', record: createOrg(null) }),
+    })
+    expect(response.status).toBe(200)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(expect.anything(), {
+      email: 'owner@example.com', segments: ['offer=direct'], deleteSegments: [],
     })
   })
 

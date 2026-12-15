@@ -4,6 +4,7 @@ import { quickError } from '../../utils/hono.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
 import { getEnv, trimTrailingSlashes } from '../../utils/utils.ts'
+import { listActiveOrgSimulatorSessions, recordSimulatorDeviceStop } from '../queries.generated.ts'
 
 // A simulator stops on its own after SIMULATOR_IDLE_MINUTES without input (taps, typing,
 // installs, agent commands), and after SIMULATOR_MAX_MINUTES in any case.
@@ -79,16 +80,16 @@ export function simulatorMaxSessionStopIso(
   return new Date(capAt).toISOString()
 }
 
-export async function queryWrite<T extends object>(c: Context, sql: string, params: unknown[]): Promise<T[]> {
+export async function withSimulatorWrite<T>(c: Context, run: (client: PgQueryClient) => Promise<T>): Promise<T> {
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
   let client: PgQueryClient | null = null
   try {
     pgPool = await getPgClient(c)
     client = await checkoutPgClient(pgPool)
     await beginWriteTransaction(client)
-    const result = await client.query(sql, params)
+    const result = await run(client)
     await client.query('COMMIT')
-    return result.rows as T[]
+    return result
   }
   catch (error) {
     if (client) {
@@ -108,14 +109,13 @@ export async function queryWrite<T extends object>(c: Context, sql: string, para
   }
 }
 
-export async function queryRead<T extends object>(c: Context, sql: string, params: unknown[]): Promise<T[]> {
+export async function withSimulatorRead<T>(c: Context, run: (client: PgQueryClient) => Promise<T>): Promise<T> {
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
   let client: PgQueryClient | null = null
   try {
     pgPool = await getPgClient(c, true)
     client = await checkoutPgClient(pgPool)
-    const result = await client.query(sql, params)
-    return result.rows as T[]
+    return await run(client)
   }
   finally {
     releasePgClient(pgPool, client)
@@ -125,14 +125,8 @@ export async function queryRead<T extends object>(c: Context, sql: string, param
 }
 
 export async function rememberDeviceStop(c: Context, id: string, stoppedAt: string) {
-  const rows = await queryWrite<{ device_stopped_at: string }>(c, `
-    UPDATE public.simulator_sessions
-    SET device_stopped_at = COALESCE(device_stopped_at, $2::timestamptz),
-        updated_at = now()
-    WHERE id = $1::uuid
-    RETURNING device_stopped_at
-  `, [id, stoppedAt])
-  return rows[0]?.device_stopped_at ?? stoppedAt
+  const row = await withSimulatorWrite(c, client => recordSimulatorDeviceStop.run(client, { id, stoppedAt }))
+  return row?.device_stopped_at ?? stoppedAt
 }
 
 // The device host stops an unused session by itself. Copy its stop time here, so
@@ -147,21 +141,10 @@ export async function recordStoppedSimulatorDevices(c: Context, orgId: string): 
   try {
     // Bounded by simulator_sessions_owner_active_idx: at most the org's builder slots. A cached
     // read: a stale row only costs one host lookup, and rememberDeviceStop keeps the first stop.
-    const running = await queryRead<{
-      id: string
-      emulator_id: string
-      started_at: Date | null
-      created_at: Date
-      max_duration_minutes: number
-    }>(c, `
-      SELECT id, emulator_id, started_at, created_at, max_duration_minutes
-      FROM public.simulator_sessions
-      WHERE owner_org = $1
-        AND status IN ('new', 'queued', 'starting', 'in-progress')
-        AND emulator_id IS NOT NULL
-        AND device_stopped_at IS NULL
-    `, [orgId])
+    const running = await withSimulatorRead(c, client => listActiveOrgSimulatorSessions.run(client, { orgId }))
     await Promise.all(running.map(async (row) => {
+      if (!row.emulator_id)
+        return
       let stopAt: string | undefined
       try {
         const maxMinutes = Number(row.max_duration_minutes) || SIMULATOR_MAX_MINUTES

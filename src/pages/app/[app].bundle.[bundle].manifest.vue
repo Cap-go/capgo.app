@@ -1,13 +1,19 @@
+<script lang="ts">
+const MANIFEST_PAGE_SIZE = 1000
+const MANIFEST_TABLE_PAGE_SIZE = 100
+const manifestStringCollator = new Intl.Collator()
+</script>
+
 <script setup lang="ts">
 import type { TableColumn } from '~/components/comp_def'
 import type { BundleSummaryRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import EmptyState from '~/components/EmptyState.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatBytes } from '~/services/conversion'
@@ -54,7 +60,7 @@ const diffDownloadSizeRequestId = ref(0)
 const pageLoadRequestId = ref(0)
 const search = ref('')
 const currentPage = ref(1)
-const MANIFEST_PAGE_SIZE = 1000
+let isTableHydrating = true
 const compareRequestId = ref(0)
 const compareVersionId = computed(() => selectedCompareVersion.value?.id ?? null)
 const deltaUploadCommand = 'npx @capgo/cli@latest bundle upload --delta'
@@ -117,19 +123,26 @@ const columns = ref<TableColumn[]>([
   },
 ])
 
+const compareEntriesByName = computed(() => {
+  const map = new Map<string, string>()
+  for (const entry of compareManifestEntries.value)
+    map.set(entry.file_name, entry.file_hash)
+  return map
+})
+
 const diffEntries = computed(() => {
   if (!compareVersionId.value)
     return manifestEntries.value
   if (compareLoadError.value)
     return []
-  const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
+  const compareMap = compareEntriesByName.value
   return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) !== entry.file_hash)
 })
 
 const unchangedEntries = computed(() => {
   if (!compareVersionId.value || compareLoadError.value)
     return []
-  const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
+  const compareMap = compareEntriesByName.value
   return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) === entry.file_hash)
 })
 
@@ -142,20 +155,100 @@ const displayEntries = computed(() => {
   return summaryEntries.value.filter(entry => entry.file_name.toLowerCase().includes(searchLower.value) || entry.file_hash.toLowerCase().includes(searchLower.value))
 })
 
-const sortedEntries = computed(() => {
+const activeSort = computed(() => {
   const sortColumn = columns.value.find(col => col.sortable === 'asc' || col.sortable === 'desc')
   if (!sortColumn)
+    return null
+  return {
+    key: sortColumn.key as 'file_name' | 'file_size' | 'file_hash',
+    direction: sortColumn.sortable as 'asc' | 'desc',
+  }
+})
+
+const activeSortKey = computed(() => (activeSort.value ? `${activeSort.value.key}:${activeSort.value.direction}` : ''))
+
+const sortedEntries = computed(() => {
+  const sort = activeSort.value
+  if (!sort)
     return displayEntries.value
-  const direction = sortColumn.sortable === 'asc' ? 1 : -1
-  const key = sortColumn.key as 'file_name' | 'file_size' | 'file_hash'
+  const direction = sort.direction === 'asc' ? 1 : -1
+  const key = sort.key
   return [...displayEntries.value].sort((a, b) => {
     if (key === 'file_size')
       return ((a.file_size ?? 0) - (b.file_size ?? 0)) * direction
-    return a[key].localeCompare(b[key]) * direction
+    return manifestStringCollator.compare(a[key], b[key]) * direction
   })
 })
 
 const total = computed(() => sortedEntries.value.length)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / MANIFEST_TABLE_PAGE_SIZE)))
+
+function clampPage(page: number, maxPage: number): number {
+  const normalized = Number.isFinite(page) ? Math.trunc(page) : 1
+  return Math.min(Math.max(1, normalized), maxPage)
+}
+
+const paginatedEntries = computed(() => {
+  const page = clampPage(currentPage.value, totalPages.value)
+  const start = (page - 1) * MANIFEST_TABLE_PAGE_SIZE
+  return sortedEntries.value.slice(start, start + MANIFEST_TABLE_PAGE_SIZE)
+})
+
+const isTableVisible = computed(() =>
+  !loading.value
+  && Boolean(version.value)
+  && !manifestLoadError.value
+  && manifestEntries.value.length > 0
+  && !compareLoadError.value,
+)
+let tableMountToken = 0
+let pendingComparePageReset = false
+
+watch(isTableVisible, (visible) => {
+  if (!visible) {
+    tableMountToken += 1
+    isTableHydrating = true
+  }
+}, { flush: 'sync' })
+
+watch(isTableVisible, async (visible) => {
+  if (!visible)
+    return
+  const mountToken = ++tableMountToken
+  // Let DataTable mount and hydrate search/sort/page from URL params before enabling
+  // interactive page-reset watchers so bookmarked ?page=N&sort_* / ?search= URLs survive.
+  await nextTick()
+  await nextTick()
+  if (mountToken === tableMountToken && isTableVisible.value)
+    isTableHydrating = false
+}, { flush: 'post' })
+
+watch(
+  [isTableVisible, tableLoading, compareLoadError],
+  async ([visible, isLoading, hasCompareError]) => {
+    if (!visible || isLoading || hasCompareError || !pendingComparePageReset)
+      return
+    const mountToken = tableMountToken
+    await nextTick()
+    if (mountToken !== tableMountToken || !isTableVisible.value || tableLoading.value || compareLoadError.value)
+      return
+    currentPage.value = 1
+    pendingComparePageReset = false
+  },
+  { flush: 'post' },
+)
+
+watch([searchLower, activeSortKey], () => {
+  if (isTableHydrating)
+    return
+  currentPage.value = 1
+})
+
+watch([totalPages, currentPage], ([maxPage, page]) => {
+  const clamped = clampPage(page, maxPage)
+  if (clamped !== page)
+    currentPage.value = clamped
+})
 
 function formatSizeLabel(entries: ManifestEntry[]): string {
   if (entries.length === 0)
@@ -374,6 +467,7 @@ async function loadCompareManifest(versionId: number, options: { bypassCache?: b
       return
     compareManifestEntries.value = []
     compareLoadError.value = t('error-loading-data')
+    pendingComparePageReset = true
   }
   finally {
     if (requestId === compareRequestId.value)
@@ -421,6 +515,8 @@ function resetCompareSelection() {
 
 watch(compareVersionId, async (value) => {
   currentPage.value = 1
+  if (!loading.value && !isTableVisible.value)
+    pendingComparePageReset = true
   if (!value) {
     compareRequestId.value += 1
     compareLoadError.value = null
@@ -471,12 +567,15 @@ watch(
   async ([appParam, bundleParam]) => {
     const requestId = ++pageLoadRequestId.value
     loading.value = true
+    isTableHydrating = true
     packageId.value = getRouteParam(appParam)
     id.value = Number(getRouteParam(bundleParam))
     version.value = undefined
     manifestEntries.value = []
     manifestLoadError.value = null
     isLoadingManifest.value = false
+    currentPage.value = 1
+    pendingComparePageReset = false
     compareManifestCache.value = {}
     resetCompareSelection()
     await Promise.all([getVersion(), loadManifest(requestId)])
@@ -654,7 +753,7 @@ watch(
           <div v-if="!compareLoadError" class="relative overflow-hidden bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <DataTable
               v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
-              :total="total" :element-list="sortedEntries"
+              :total="total" :offset="MANIFEST_TABLE_PAGE_SIZE" :element-list="paginatedEntries"
               :is-loading="tableLoading"
               :auto-reload="false"
               :search-placeholder="t('search-by-name')"

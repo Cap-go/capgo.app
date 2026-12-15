@@ -8,7 +8,7 @@ import { formatAgentUploadTrialNote, isAgentInvocation, printAgentText } from '.
 import { formatPlanRequiredMessage } from '../shared/direct-offer'
 import { CliUserError } from '../shared/cli-user-error'
 import { isTransientNetworkError } from '../shared/network-error'
-import { normalizePlansUrl } from '../shared/plan-url'
+import { normalizePlansUrl, withTrialCardPrompt } from '../shared/plan-url'
 import {
   callTwoFactorComplianceRpcWithRetry,
   throwTwoFactorComplianceRpcError,
@@ -228,8 +228,8 @@ export async function runCliPreflight(
   // Agents get the trial in the end-of-command notice; a start-of-command box is cut off or ignored.
   if (result.trialDaysLeft !== null && options.warnTrial !== false && shouldPrintNotice(options) && !isAgentInvocation()) {
     const orgId = result.orgId ?? request.orgId
-    const url = await plansUrl(orgId)
-    const message = `WARNING !!\nTrial expires in ${result.trialDaysLeft} days, upgrade here: ${url}\n`
+    const url = withTrialCardPrompt(await plansUrl(orgId))
+    const message = `WARNING !!\nTrial expires in ${result.trialDaysLeft} days. Review your renewal settings: ${url}\n`
     if (!renderGitHubNotice(message))
       log.warn(message)
     if (orgId)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { BundlePickerRow } from '~/services/bundleColumns'
 /**
  * DeploymentBanner Component
  *
@@ -23,12 +24,12 @@
  * <DeploymentBanner :app-id="appId" @deployed="refreshData" />
  */
 
-import type { BundlePickerRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconInfo from '~icons/lucide/info'
+import IconInfo from '~/icons/info.svg?component'
+import IconRocket from '~/icons/rocket.svg?component'
 import { BUNDLE_PICKER_COLUMNS } from '~/services/bundleColumns'
 import { useConsole } from '~/services/console'
 import { checkPermissionsBatch } from '~/services/permissions'
@@ -528,7 +529,7 @@ defineExpose({
       class="d-btn d-btn-sm d-btn-primary shrink-0"
       @click="handleDeploy"
     >
-      <!-- Button text changes during deployment -->
+      <IconRocket v-if="!deploying" class="size-4" />
       <span>{{ deploying ? t('deploying') : t('deploy-now-button') }}</span>
     </button>
   </div>

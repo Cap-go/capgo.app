@@ -3,11 +3,11 @@ import type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from
 import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import Spinner from '~/components/Spinner.vue'
 import { useDropdownMenu } from '~/composables/useDropdownMenu'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
 import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
 
 const props = defineProps<{

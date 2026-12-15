@@ -104,6 +104,7 @@ jobs:
       run_cli_integration: ${{ steps.set.outputs.cli_integration }}
       run_notifications: ${{ steps.set.outputs.notifications }}
       release_fingerprint: ${{ steps.fingerprint.outputs.value }}
+      release_base_fingerprint: ${{ steps.fingerprint.outputs.base }}
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -120,7 +121,13 @@ jobs:
       - name: Fingerprint tested source for release reuse
         id: fingerprint
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: echo "value=$(node scripts/release-test-fingerprint.ts)" >> "$GITHUB_OUTPUT"
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          echo "value=$(node scripts/release-test-fingerprint.ts)" >> "$GITHUB_OUTPUT"
+          if [ "$PR_BASE_REF" = "main" ] && git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo "base=$(node scripts/release-test-fingerprint.ts HEAD^1)" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Detect changed paths
         if: github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == ''
@@ -147,6 +154,9 @@ jobs:
               - 'tests/sql-data-client.ts'
               - 'tests/local-stack-http.ts'
               - 'tests/sql-rest-request.ts'
+              - 'internal/**'
+              - 'jean.json'
+              - 'scriptable/**'
             cli:
               - 'cli/**'
             notifications:
@@ -159,39 +169,57 @@ jobs:
               - 'playwright/**'
               - 'playwright.config.ts'
               - 'messages/**'
-              - 'project.inlang'
+              - 'project.inlang/**'
               - 'assets/**'
               - 'icons/**'
               - 'configs.json'
               - 'capacitor.config.ts'
               - 'ionic.config.json'
-              - 'wrangler.jsonc'
+              - 'cloudflare_workers/console/**'
               - 'eslint.config.js'
               - 'android/**'
               - 'ios/**'
+              - 'scripts/console-*.ts'
+              - 'scripts/utils.mjs'
+              - 'scripts/serving-policy-status-url.ts'
               - 'scripts/playwright-*.ts'
               - 'scripts/serve-backend-playwright.ts'
               - 'scripts/serve-stripe-emulator.ts'
+              - 'scripts/supabase-worktree-*.ts'
+              - 'scripts/supabase-worktree.ts'
+              - 'scripts/start-cloudflare-workers.sh'
+              - 'scripts/local-cloudflare-*.ts'
+              - 'scripts/local-s3-r2.ts'
+              - 'scripts/local-queue-dispatcher.ts'
+              - 'scripts/lib/cloudflare-config.ts'
+              - 'scripts/quiesce-test-scheduler.ts'
               - 'scripts/visual-diff*.ts'
+              - 'shared/**'
+              - 'supabase/functions/shared/**'
+              - 'supabase/functions/_backend/utils/**'
+              - 'supabase/functions/_backend/plugin_runtime/utils/**'
+              - 'cli/src/key/vault-envelope.ts'
             console_api:
-              - 'supabase/functions/_backend/private/console*'
-              - 'supabase/functions/_backend/private/stripe*'
-              - 'supabase/functions/_backend/private/apikey*'
-              - 'supabase/functions/_backend/private/organization*'
-              - 'supabase/functions/_backend/private/sso/**'
-              - 'supabase/functions/_backend/public/auth/**'
-              - 'cloudflare_workers/api/index.ts'
+              - 'supabase/functions/**'
+              - 'cloudflare_workers/api/**'
               - 'cloudflare_workers/console/**'
+              - 'cloudflare_workers/.env.local'
             db:
+              - '.reylo.yaml'
               - 'supabase/migrations/**'
               - 'supabase/bootstrap.sql'
               - 'supabase/seed.sql'
               - 'supabase/config.toml'
               - 'supabase/local-db.compose.yml'
+              - 'supabase/schemas/**'
+              - 'supabase/templates/**'
               - 'supabase/tests/**'
+              - 'supabase/functions/_backend/**/*.sql'
+              - 'cloudflare_workers/**/*.sql'
               - 'sql/**'
               - 'read_replicate/**'
               - 'scripts/local-db.ts'
+              - 'scripts/reylo*.ts'
               - 'scripts/test-local-db-sql.sh'
               - 'scripts/check-read-replica-schema.sh'
               - 'scripts/write-read-replica-schema-catalog.ts'
@@ -212,7 +240,7 @@ jobs:
               - 'tests/channel-rate-limit.test.ts'
               - 'tests/plugin-kv-state*'
             backend:
-              - 'supabase/functions/_backend/**'
+              - 'supabase/functions/**'
               - 'cloudflare_workers/**'
               - 'aliproxy/**'
               - 'shared/**'
@@ -221,17 +249,23 @@ jobs:
               - 'vendor/capgo-skills/**'
               - 'cli/src/mcp/skill-catalog.ts'
               - 'cli/src/mcp/skills.generated.json'
+              - 'src/utils/appOnboardingProgress.ts'
+              - 'src/utils/cicdSetupState.ts'
+              - 'src/utils/cicdSetupGuide.ts'
+              - 'src/utils/dualOnboardingChecklists.ts'
+              - 'src/services/appOnboarding.ts'
+              - 'src/services/builderOnboardingChecklist.ts'
               - 'deno-env.d.ts'
               - 'deno.lock'
               - 'tests/*.test.ts'
               - '!tests/*.unit.test.ts'
               - '!tests/cli*.test.ts'
             deno_entrypoints:
-              - 'supabase/functions/*/index.ts'
-              - 'supabase/functions/deno.json'
-              - 'supabase/functions/deno.lock'
-              - 'supabase/functions/shared/**'
+              - 'supabase/functions/**'
               - 'scripts/supabase-cloud-functions.ts'
+              - 'scripts/supabase-worktree.ts'
+              - 'scripts/supabase-worktree-config.ts'
+              - 'scripts/quiesce-test-scheduler.ts'
             cli_integration_tests:
               - 'tests/cli*.test.ts'
               - 'tests/cli-sdk-utils.ts'
@@ -242,6 +276,7 @@ jobs:
             tests_unit:
               - 'tests/*.unit.test.ts'
               - 'tests/happy-dom-storage.setup.ts'
+              - 'tests/pglite-migrated-snapshot.ts'
               - 'tests/stubs/**'
 
       - name: Resolve workflow scope
@@ -480,9 +515,18 @@ jobs:
         run: bash scripts/setup-bun.sh
       - name: Install dependencies
         run: bun install
+      - name: Cache PGlite migration snapshots
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/capgo-pglite-snapshots
+          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
+          restore-keys: |
+            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-
       - name: Run unit tests
-        # vitest.config.unit.ts splits pure-Node (isolate:false), mocked-Node, and Vue/DOM
-        # projects so 90%+ of files skip Vue/Icons plugins and DOM setup.
+        # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
+        # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
+        env:
+          CAPGO_PGLITE_CACHE_DIR: ${{ runner.temp }}/capgo-pglite-snapshots
         run: bun run test:unit --shard=${{ matrix.shard }}
 
   # Local Postgres 17 container (no full Supabase stack): runs migrations + idempotency,
@@ -505,18 +549,21 @@ jobs:
           node-version: 24.x
       - name: Setup bun
         run: bash scripts/setup-bun.sh
-      - name: Start local Postgres
-        run: bun run db:up
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up
+          - name: Install dependencies
+            run: bun install
       - name: Provision (bootstrap, migrations, seed)
         run: bun run db:provision
       - name: Provision again (must be a no-op)
         run: bun run db:provision
+      - name: Check raw PostgreSQL queries with Reylo
+        run: bun run db:check-queries
       - name: Run pgTAP tests (supabase/tests)
         run: bun run db:test
       - name: Lint SQL (plpgsql_check)
         run: bun run db:lint
-      - name: Install dependencies
-        run: bun install
       - name: Check read-replica schema snapshot
         # Reuse the already-pulled supabase/postgres:17.6.1.143 image for exact PG 17
         # psql/pg_dump/pg_restore binaries instead of apt-get installing postgresql-client-17.
@@ -575,30 +622,33 @@ jobs:
         uses: actions/checkout@v6 # v6
         with:
           fetch-depth: 2
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2 # v2.0.0
-        with:
-          version: 2.109.1
+      - parallel:
+          - name: Install Supabase CLI
+            uses: supabase/setup-cli@v2 # v2.0.0
+            with:
+              version: 2.109.1
+          - name: Setup Node.js
+            uses: actions/setup-node@v6 # v6
+            with:
+              node-version: 24.x
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - name: Pre-pull Supabase images
-        continue-on-error: true
-        run: |
-          supabase services --workdir . -o json \
-            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api)$")) | "\(.name):\(.local)"' \
-            | xargs -P 4 -n 1 docker pull -q
-      - name: Setup Node.js
-        uses: actions/setup-node@v6 # v6
-        with:
-          node-version: 24.x
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Pre-pull Supabase images
+            continue-on-error: true
+            run: |
+              supabase services --workdir . -o json \
+                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
+                | xargs -P 5 -n 1 docker pull -q
+          - name: Setup bun and install dependencies
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
       - name: Link Supabase templates
         run: ln -sfn supabase/templates templates
       - name: Stop this job's Supabase stack
         run: bun scripts/supabase-worktree.ts stop --no-backup || true
-      - name: Install dependencies
-        run: bun install
       - name: Run Supabase Start
         env:
           SUPABASE_CLI_BIN: supabase
@@ -665,7 +715,8 @@ jobs:
           fi
 
   # Serial plugin hot-path suite (/updates, /stats, /channel_self) on Cloudflare Workers
-  # in both DB and authoritative/strict KV modes (no unused Deno edge-runtime).
+  # in both DB and authoritative/strict KV modes. Uses lightweight local Postgres (`local-db`)
+  # instead of full `supabase start` (plugin routes never call GoTrue, PostgREST, or Storage API).
   test_cloudflare_plugin:
     needs: changes
     if: needs.changes.outputs.run_plugin == 'true'
@@ -698,42 +749,34 @@ jobs:
         uses: actions/checkout@v6 # v6
         with:
           fetch-depth: 2
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2 # v2.0.0
-        with:
-          version: 2.109.1
-      - name: Use Docker Hub for Supabase images
-        run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - name: Pre-pull Supabase images
-        continue-on-error: true
-        run: |
-          supabase services --workdir . -o json \
-            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api)$")) | "\(.name):\(.local)"' \
-            | xargs -P 4 -n 1 docker pull -q
-      - name: Setup Node.js
-        uses: actions/setup-node@v6 # v6
-        with:
-          node-version: 24.x
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
-      - name: Stop this job's Supabase stack
-        run: bun scripts/supabase-worktree.ts stop --no-backup || true
-      - name: Install dependencies
-        run: bun install
-      - name: Run Supabase Start
-        env:
-          SUPABASE_CLI_BIN: supabase
-        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6 # v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up
+          - name: Install dependencies
+            run: bun install
+      - name: Provision local Postgres (bootstrap, migrations, seed)
+        run: bun run db:provision
       - name: Export isolated test endpoints
         run: |
+          DB_URL="$(bun scripts/local-db.ts url)"
           {
-            bun scripts/supabase-worktree.ts with-env bun -e 'const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!dbUrl) throw new Error("Isolated Supabase status is missing DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)'
+            printf 'SUPABASE_URL=http://127.0.0.1:9\n'
+            printf 'SUPABASE_ANON_KEY=sb_publishable_local_db_no_api\n'
+            printf 'SUPABASE_SERVICE_KEY=sb_secret_local_db_no_api\n'
+            printf 'SUPABASE_SERVICE_ROLE_KEY=sb_secret_local_db_no_api\n'
+            printf 'SUPABASE_DB_URL=%s\n' "$DB_URL"
+            printf 'MAIN_SUPABASE_DB_URL=%s\n' "$DB_URL"
             printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
           } >> "$GITHUB_ENV"
       - name: Quiesce test scheduler
-        run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
+        run: bun scripts/quiesce-test-scheduler.ts
       - id: start_cloudflare_workers
         name: Start Cloudflare Workers for testing
         env:
@@ -766,9 +809,9 @@ jobs:
       - name: Run Cloudflare plugin integration tests (serial)
         run: |
           if [ "${{ matrix.state }}" = "kv" ]; then
-            bun run supabase:with-env -- bun run test:cloudflare:plugin:kv
+            bun run test:cloudflare:plugin:kv
           else
-            bun run supabase:with-env -- bun run test:cloudflare:plugin
+            bun run test:cloudflare:plugin
           fi
       - name: Show Cloudflare Worker logs after plugin test failure
         if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
@@ -793,7 +836,7 @@ jobs:
             fi
           done
           if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun scripts/supabase-worktree.ts stop --no-backup || true
+            bun run db:down || true
           fi
 
   # The only Supabase Edge Function left is `triggers` (the QueueDispatcher still wakes
@@ -813,41 +856,37 @@ jobs:
       SUPABASE_WORKTREE_INSTANCE: deno-smoke-${{ github.run_id }}-${{ github.run_attempt }}
       SUPABASE_WORKTREE_PORT_OFFSET: 2800
     steps:
-      - name: Cache Deno dependencies
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.DENO_DIR }}
-          key: deno-${{ runner.os }}-${{ hashFiles('supabase/functions/deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
           fetch-depth: 2
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2
-        with:
-          version: 2.109.1
+      - parallel:
+          - name: Install Supabase CLI
+            uses: supabase/setup-cli@v2
+            with:
+              version: 2.109.1
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - name: Pre-pull Supabase images
-        continue-on-error: true
-        run: |
-          supabase services --workdir . -o json \
-            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|edge-runtime)$")) | "\(.name):\(.local)"' \
-            | xargs -P 5 -n 1 docker pull -q
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Pre-pull Supabase images
+            continue-on-error: true
+            run: |
+              supabase services --workdir . -o json \
+                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
+                | xargs -P 6 -n 1 docker pull -q
+          - name: Setup bun and install dependencies
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
       - name: Link Supabase templates
         run: ln -sfn supabase/templates templates
       - name: Stop this job's Supabase stack
         run: bun scripts/supabase-worktree.ts stop --no-backup || true
-      - name: Install dependencies
-        run: bun install
       - name: Run Supabase Start
         env:
           SUPABASE_CLI_BIN: supabase
@@ -941,7 +980,7 @@ jobs:
           SKIP_STRIPE_EMULATOR_START: 'true'
           SKIP_BACKEND_START: 'true'
           SKIP_FRONTEND_START: 'true'
-          PLAYWRIGHT_WORKERS: '3'
+          PLAYWRIGHT_WORKERS: '4'
           PLAYWRIGHT_FULLY_PARALLEL: 'true'
         run: |
           specs="$(bun scripts/playwright-shard-files.ts 1/1 --mode=static)"
@@ -965,7 +1004,7 @@ jobs:
             kill "${pid}" 2>/dev/null || true
           fi
 
-  # Authenticated/backend Playwright E2E specs (21 specs across 2 shards, down from 6).
+  # Authenticated/backend Playwright E2E specs (21 specs across 3 shards).
   test_playwright:
     needs: changes
     if: needs.changes.outputs.run_playwright_e2e == 'true'
@@ -981,46 +1020,43 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: 1/2
+          - shard: 1/3
             supabase_port_offset: 5000
-          - shard: 2/2
+          - shard: 2/3
             supabase_port_offset: 5100
+          - shard: 3/3
+            supabase_port_offset: 5200
     env:
       SUPABASE_WORKTREE_INSTANCE: playwright-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
       SUPABASE_WORKTREE_PORT_OFFSET: ${{ matrix.supabase_port_offset }}
     steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Cache Deno dependencies
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.DENO_DIR }}
-          key: deno-${{ runner.os }}-${{ hashFiles('supabase/functions/deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
       - name: Checkout repository
         uses: actions/checkout@v6 # v6
         with:
           fetch-depth: 2
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2 # v2.0.0
-        with:
-          version: 2.109.1
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Install Supabase CLI
+            uses: supabase/setup-cli@v2 # v2.0.0
+            with:
+              version: 2.109.1
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - name: Pre-pull Supabase images
-        background: true
-        continue-on-error: true
-        run: |
-          supabase services --workdir . -o json \
-            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|edge-runtime)$")) | "\(.name):\(.local)"' \
-            | xargs -P 5 -n 1 docker pull -q
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install
+      - parallel:
+          - name: Pre-pull Supabase images
+            continue-on-error: true
+            run: |
+              supabase services --workdir . -o json \
+                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
+                | xargs -P 4 -n 1 docker pull -q
+          - name: Setup bun and install dependencies
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
       - id: playwright_version
         name: Resolve Playwright version
         run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
@@ -1348,38 +1384,40 @@ jobs:
       CLOUDFLARE_WORKER_PORT_OFFSET: 6000
       CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-cli-6000
     steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
       - name: Checkout repository
         uses: actions/checkout@v6 # v6
         with:
           fetch-depth: 2
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2 # v2.0.0
-        with:
-          version: 2.109.1
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Install Supabase CLI
+            uses: supabase/setup-cli@v2 # v2.0.0
+            with:
+              version: 2.109.1
+          - name: Fetch published CLI tags
+            run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
       - name: Use Docker Hub for Supabase images
         run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - name: Pre-pull Supabase images
-        continue-on-error: true
-        run: |
-          supabase services --workdir . -o json \
-            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api)$")) | "\(.name):\(.local)"' \
-            | xargs -P 5 -n 1 docker pull -q
-      - name: Fetch published CLI tags
-        run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Pre-pull Supabase images
+            continue-on-error: true
+            run: |
+              supabase services --workdir . -o json \
+                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
+                | xargs -P 5 -n 1 docker pull -q
+          - name: Setup bun, install dependencies, and build CLI
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
+              bun run cli:build
       - name: Link Supabase templates
         run: ln -sfn supabase/templates templates
       - name: Stop this job's Supabase stack
         run: bun scripts/supabase-worktree.ts stop --no-backup || true
-      - name: Install dependencies and build CLI
-        run: |
-          bun install
-          bun run cli:build
       - name: Verify published CLI tag exists
         run: |
           if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then
@@ -1476,8 +1514,18 @@ jobs:
     steps:
       - name: Write tested scopes
         env:
+          RUN_CAPGO: ${{ needs.changes.outputs.run_capgo }}
           RUN_CAPGO_FULL: ${{ needs.changes.outputs.run_capgo_full }}
+          RELEASE_BASE_FINGERPRINT: ${{ needs.changes.outputs.release_base_fingerprint }}
+          RUN_UNIT: ${{ needs.changes.outputs.run_unit }}
+          RUN_DB: ${{ needs.changes.outputs.run_db }}
+          RUN_BACKEND: ${{ needs.changes.outputs.run_backend }}
+          RUN_PLUGIN: ${{ needs.changes.outputs.run_plugin }}
+          RUN_FRONTEND: ${{ needs.changes.outputs.run_frontend }}
+          RUN_PLAYWRIGHT_E2E: ${{ needs.changes.outputs.run_playwright_e2e }}
+          RUN_DENO_SMOKE: ${{ needs.changes.outputs.run_deno_smoke }}
           RUN_CLI: ${{ needs.changes.outputs.run_cli }}
+          RUN_CLI_INT: ${{ needs.changes.outputs.run_cli_integration }}
           RUN_NOTIFICATIONS: ${{ needs.changes.outputs.run_notifications }}
           RES_DEAD_CODE: ${{ needs.dead_code.result }}
           RES_LINT_TYPECHECK: ${{ needs.lint_typecheck.result }}
@@ -1496,6 +1544,8 @@ jobs:
           RES_NOTIFICATIONS: ${{ needs.notifications_package.result }}
         run: |
           mkdir -p release-tests
+          scope_ok() { [ "$1" != "true" ] || [ "$2" = "success" ]; }
+
           capgo_ok=false
           if [ "$RUN_CAPGO_FULL" = "true" ] \
             && [ "$RES_DEAD_CODE" = "success" ] \
@@ -1511,6 +1561,27 @@ jobs:
             capgo_ok=true
             touch release-tests/capgo
           fi
+
+          # Path-filtered PR runs against main prove every Capgo suite affected by this diff;
+          # encode both base and head fingerprints so a stacked PR cannot satisfy main's gate.
+          capgo_pr_ok=false
+          if [ "$RUN_CAPGO" = "true" ] \
+            && [ "$capgo_ok" != "true" ] \
+            && [ -n "$RELEASE_BASE_FINGERPRINT" ] \
+            && [ "$RES_DEAD_CODE" = "success" ] \
+            && [ "$RES_LINT_TYPECHECK" = "success" ] \
+            && scope_ok "$RUN_UNIT" "$RES_UNIT" \
+            && scope_ok "$RUN_DB" "$RES_LOCAL_DB" \
+            && scope_ok "$RUN_BACKEND" "$RES_CLOUDFLARE" \
+            && scope_ok "$RUN_PLUGIN" "$RES_CLOUDFLARE_PLUGIN" \
+            && scope_ok "$RUN_DENO_SMOKE" "$RES_DENO_SMOKE" \
+            && scope_ok "$RUN_FRONTEND" "$RES_PLAYWRIGHT_STATIC" \
+            && scope_ok "$RUN_PLAYWRIGHT_E2E" "$RES_PLAYWRIGHT" \
+            && scope_ok "$RUN_CLI_INT" "$RES_CLI_INT"; then
+            capgo_pr_ok=true
+            touch release-tests/capgo-pr
+          fi
+
           cli_ok=false
           if [ "$RUN_CLI" = "true" ] \
             && [ "$RES_DEAD_CODE" = "success" ] \
@@ -1531,6 +1602,7 @@ jobs:
             touch release-tests/notifications
           fi
           echo "capgo=$capgo_ok" >> "$GITHUB_OUTPUT"
+          echo "capgo_pr=$capgo_pr_ok" >> "$GITHUB_OUTPUT"
           echo "cli=$cli_ok" >> "$GITHUB_OUTPUT"
           echo "notifications=$notif_ok" >> "$GITHUB_OUTPUT"
         id: scopes
@@ -1540,6 +1612,14 @@ jobs:
         with:
           name: release-tests-capgo-${{ needs.changes.outputs.release_fingerprint }}
           path: release-tests/capgo
+          retention-days: 7
+          overwrite: true
+      - name: Upload Capgo PR-scoped result
+        if: steps.scopes.outputs.capgo_pr == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-tests-capgo-pr-${{ needs.changes.outputs.release_base_fingerprint }}-${{ needs.changes.outputs.release_fingerprint }}
+          path: release-tests/capgo-pr
           retention-days: 7
           overwrite: true
       - name: Upload CLI scope result

@@ -18,6 +18,7 @@ const deployTargets = ['supabase', 'api', 'translation', 'files', 'plugins', 'go
 const deployTargetSchema = z.enum(deployTargets)
 
 const workerDependencyMatchers = [
+  /^cloudflare_workers\/shared\//,
   /^package\.json$/,
   /^\.npmrc$/,
   /^bunfig\.toml$/,
@@ -37,12 +38,61 @@ const mcpCatalogMatchers = [
   /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
 ]
 
+// plugin_runtime files that the shared _backend/utils modules and the hosted MCP worker load,
+// directly or through other modules. A change to one of them must redeploy the API and MCP
+// workers, not only the plugin workers. tests/deploy-scope.unit.test.ts walks those imports
+// and fails when a reached file is missing here.
+const apiPluginRuntimeFiles = [
+  'plugins/stats_actions.ts',
+  'queries.generated.ts',
+  'utils/alert_webhook.ts',
+  'utils/analyticsEngineSqlString.ts',
+  'utils/analyticsWriteDedup.ts',
+  'utils/appLogDebugLease.ts',
+  'utils/appLogSampling.ts',
+  'utils/attachmentPath.ts',
+  'utils/cache.ts',
+  'utils/deviceComparison.ts',
+  'utils/deviceDataCollection.ts',
+  'utils/hyperdriveFreshRead.ts',
+  'utils/logging.ts',
+  'utils/pg_driver.ts',
+  'utils/pg_errors.ts',
+  'utils/pg_executor.ts',
+  'utils/pg_sql.ts',
+  'utils/pg_transaction_mode.ts',
+  'utils/plan_sql.ts',
+  'utils/pluginRegionTargets.ts',
+  'utils/pluginRouteHosts.generated.ts',
+  'utils/pluginStateFormat.ts',
+  'utils/pluginStatePrewarmLimits.ts',
+  'utils/pluginStatePushPrewarm.ts',
+  'utils/pluginStateSelects.ts',
+  'utils/pluginStateSwitch.ts',
+  'utils/pluginStateValidation.ts',
+  'utils/plugin_compatibility.ts',
+  'utils/postgres_error.ts',
+  'utils/providerAsns.ts',
+  'utils/replicaFreshness.ts',
+  'utils/servingPolicyAdmission.ts',
+  'utils/servingRegions.ts',
+  'utils/snippetEdgeAnswer.ts',
+  'utils/updatesCacheTag.ts',
+  'utils/updatesEdgeCache.ts',
+  'utils/utils.ts',
+  'utils/version_manifest_sql.ts',
+  'utils/zoneBandwidthConfig.ts',
+]
+
+const apiPluginRuntimeMatchers = apiPluginRuntimeFiles.map(file => new RegExp('^supabase/functions/_backend/plugin_runtime/' + file.replaceAll('.', '\\.') + '$'))
+
 export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   supabase: [
     ...backendDependencyMatchers,
     ...mcpCatalogMatchers,
     /^supabase\/config\.toml$/,
     /^supabase\/functions\//,
+    /^scripts\/bundle-supabase-edge-functions\.ts$/,
     /^supabase\/migrations\//,
     /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
     /^cloudflare_workers\/read-replica-schema-check\//,
@@ -57,6 +107,8 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
+    /^cloudflare_workers\/mcp\//,
+    ...apiPluginRuntimeMatchers,
     /^supabase\/functions\/_backend\/files\/util\.ts$/,
     /^supabase\/functions\/_backend\/mcp\//,
     /^supabase\/functions\/_backend\/private\//,

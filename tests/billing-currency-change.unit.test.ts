@@ -1,11 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectiveBillingCurrency } from '../supabase/functions/_backend/utils/billing_currency'
 import { changeBillingCurrency, getBillingCurrencyState } from '../supabase/functions/_backend/utils/stripe_billing_currency'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ eligibility: vi.fn(), plans: vi.fn(), sync: vi.fn(), syncSubscription: vi.fn(), query: vi.fn(), preview: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: vi.fn(), queryJsonOne: mocks.eligibility, servicePrincipal: {}, queryJson: mocks.plans,
-  withRlsContext: (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mocks.query }),
+  withRlsContext: (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string, values?: readonly unknown[]) => {
+    if (sql.includes('FROM public.plans'))
+      return { rows: await mocks.plans() ?? [] }
+    if (sql.includes('FROM public.stripe_info')) {
+      const row = await mocks.eligibility()
+      return { rows: row ? [row] : [] }
+    }
+    if (sql.includes('pg_advisory_xact_lock')) {
+      await mocks.query(sql, values)
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
+    }
+    if (sql.trim().startsWith('SELECT 1')) {
+      await mocks.query(sql, values)
+      return { rows: [{ ok: 1 }] }
+    }
+    return await mocks.query(sql, values) ?? { rows: [] }
+  })),
 }))
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ syncSubscriptionData: mocks.syncSubscription }))
 vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: mocks.sync }))
@@ -221,8 +238,8 @@ describe('atomic currency changes on discount schedules', () => {
     const state = ownedSchedule()
     const before = structuredClone(state)
     if (failure === 'lock') {
-      mocks.query.mockImplementation(async (sql) => {
-        if (sql === 'SELECT 1')
+      mocks.query.mockImplementation(async (sql: string) => {
+        if (sql.trim().startsWith('SELECT 1'))
           throw new Error('lock lost')
       })
     }

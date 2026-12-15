@@ -5,8 +5,6 @@ import { refDebounced } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconSearch from '~icons/lucide/search'
-import IconX from '~icons/lucide/x'
 import ChangelogDigestCard from '~/components/changelog/ChangelogDigestCard.vue'
 import ChangelogReleaseList from '~/components/changelog/ChangelogReleaseList.vue'
 import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
@@ -15,6 +13,8 @@ import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
 import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
+import IconSearch from '~/icons/search.svg?component'
+import IconX from '~/icons/x.svg?component'
 import {
   cleanVersion,
   fetchPlugins,

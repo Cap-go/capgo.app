@@ -3,16 +3,16 @@ import type { Component } from 'vue'
 import type { AppDeletionDetail, AppDeletionReason } from '~/utils/appDeletionFeedback'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import ArrowLeft from '~icons/heroicons/arrow-left'
-import ArrowPathRoundedSquare from '~icons/heroicons/arrow-path-rounded-square'
-import ChatBubbleLeftEllipsis from '~icons/heroicons/chat-bubble-left-ellipsis'
-import CheckCircle from '~icons/heroicons/check-circle'
-import ExclamationTriangle from '~icons/heroicons/exclamation-triangle'
-import Identification from '~icons/heroicons/identification'
-import NoSymbol from '~icons/heroicons/no-symbol'
-import Square3Stack3D from '~icons/heroicons/square-3-stack-3d'
-import Trash from '~icons/heroicons/trash'
-import WrenchScrewdriver from '~icons/heroicons/wrench-screwdriver'
+import ExclamationTriangle from '~/icons/alert-triangle.svg?component'
+import ArrowLeft from '~/icons/arrow-left.svg?component'
+import ChatBubbleLeftEllipsis from '~/icons/chat.svg?component'
+import CheckCircle from '~/icons/check-circle.svg?component'
+import Identification from '~/icons/identification.svg?component'
+import Square3Stack3D from '~/icons/layers.svg?component'
+import NoSymbol from '~/icons/no-symbol.svg?component'
+import ArrowPathRoundedSquare from '~/icons/refresh.svg?component'
+import Trash from '~/icons/trash.svg?component'
+import WrenchScrewdriver from '~/icons/wrench.svg?component'
 import { APP_DELETION_DETAILS, canContinueAppDeletion, isAppDeletionConfirmationValid } from '~/utils/appDeletionFeedback'
 
 const props = defineProps<{
@@ -335,7 +335,7 @@ function selectReason(reason: AppDeletionReason) {
           {{ t('button-cancel') }}
         </button>
         <button type="button" class="d-btn d-btn-warning" :disabled="!canConfirm || deleting" @click="emit('confirm')">
-          <span v-if="deleting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="deleting" inline class="size-5" />
           {{ t('app-delete-delete-permanently') }}
         </button>
       </div>

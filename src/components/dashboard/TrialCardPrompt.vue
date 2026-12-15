@@ -23,11 +23,11 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCheckCircle from '~icons/heroicons/check-circle'
-import IconLock from '~icons/heroicons/lock-closed'
 import BillingModal from '~/components/billing/BillingModal.vue'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
 import TrialPlanPicker from '~/components/billing/TrialPlanPicker.vue'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconLock from '~/icons/lock.svg?component'
 import { getLocalConfig, stripeEnabled } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
@@ -285,7 +285,7 @@ function onCardSaved() {
         {{ t('trial-card-prompt-later') }}
       </button>
       <button type="button" class="d-btn d-btn-primary" :disabled="isScheduling" data-test="trial-card-prompt-add" @click="accept">
-        <span v-if="isScheduling" class="d-loading d-loading-spinner d-loading-sm" />
+        <Spinner v-if="isScheduling" inline class="size-5" />
         {{ prompt?.hasCard ? t('trial-plan-start', { plan: selectedPlanName }) : t('trial-card-prompt-add') }}
       </button>
     </div>

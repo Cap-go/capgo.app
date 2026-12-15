@@ -1,5 +1,5 @@
 import { readServingPolicy } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
-import type { ExecutionContext, MessageBatch } from '@cloudflare/workers-types'
+import type { ExecutionContext, Message, MessageBatch } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { timingSafeEqual } from 'hono/utils/buffer'
 import type { SnippetEdgeStatsEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
@@ -17,8 +17,28 @@ import { cloudlog, cloudlogErr } from '../../supabase/functions/_backend/plugin_
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { pluginSkipsSupabaseStatsFallback } from '../../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
-import { consumeSnippetEdgeStatsMessage, handleSnippetEdgeStatsMessage, isSnippetEdgePackedReplayMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH, snippetEdgeQueueMaxAttempts } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import { getEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
+import {
+  consumeSnippetEdgeStatsMessage,
+  getR2NotificationObjectKey,
+  handleSnippetEdgeStatsMessage,
+  isSnippetEdgeFileResumeMessage,
+  isSnippetEdgePackedReplayMessage,
+  relaySnippetEdgeStatsMessage,
+  SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY,
+  SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY,
+  SNIPPET_EDGE_STATS_CONSUME_PATH,
+  snippetEdgeQueueMaxAttempts,
+} from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { syncPrewarmedAppToRegionDo } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import type { PluginStateRegionPutDoc } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import {
+  deletePluginStateRegionApp,
+  deletePluginStateRegionDocs,
+  isPluginStateRegionDoEnabled,
+  PLUGIN_STATE_REGION_SYNC_PATH,
+  putPluginStateRegionDocs,
+} from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import { getEnv, isValidAppId } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
 
 import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
@@ -109,8 +129,94 @@ app.route('/updates', updates)
 app.route('/stats', stats)
 app.route('/ok', ok)
 app.route('/latency', latency)
+// Synchronize regional DO state after prewarm succeeds (wipe stale docs and seed app doc).
+app.use('/plugin_state/prewarm', async (c, next) => {
+  await next()
+  if (c.req.method !== 'POST' || c.res.status !== 200 || !isPluginStateRegionDoEnabled(c))
+    return
+  try {
+    const payload = await c.res.clone().json() as {
+      results?: Array<{ app_id?: unknown, revision?: unknown, skipped?: unknown, error?: unknown }>
+    }
+    const results = Array.isArray(payload?.results) ? payload.results : []
+    await Promise.allSettled(results.map(async (item) => {
+      if (!item || typeof item !== 'object')
+        return
+      const appId = item.app_id
+      if (typeof appId !== 'string' || !isValidAppId(appId))
+        return
+      if (item.error || (item.skipped && item.skipped !== 'unpublished'))
+        return
+      const revision = typeof item.revision === 'string' && item.revision.length > 0 ? item.revision : null
+      await syncPrewarmedAppToRegionDo(c, appId, revision)
+    }))
+  }
+  catch {
+    // Fail open: DO sync must never fail /plugin_state/prewarm.
+  }
+})
 // API-secret protected: warms this region's plugin state cache after a publication.
 app.route('/plugin_state/prewarm', plugin_state_prewarm)
+// API-secret protected: populates or invalidates this region's sharded DO plugin state cache.
+app.post(PLUGIN_STATE_REGION_SYNC_PATH, async (c) => {
+  const secret = getEnv(c, 'API_SECRET')
+  const provided = c.req.header('apisecret')
+  if (!secret || !provided || !await timingSafeEqual(provided, secret))
+    throw quickError(401, 'invalid_api_secret', 'Invalid API secret')
+  const payload: unknown = await c.req.json().catch(() => null)
+  if (!payload || typeof payload !== 'object')
+    throw quickError(400, 'invalid_body', 'Expected JSON body')
+  const { app_id: appId, docs, delete_keys: deleteKeys, invalidate_app: invalidateApp } = payload as {
+    app_id?: unknown
+    docs?: unknown
+    delete_keys?: unknown
+    invalidate_app?: unknown
+  }
+  if (typeof appId !== 'string' || !isValidAppId(appId))
+    throw quickError(400, 'invalid_app_id', 'app_id must be a valid app id')
+  if (invalidateApp !== undefined && typeof invalidateApp !== 'boolean')
+    throw quickError(400, 'invalid_body', 'invalidate_app must be a boolean')
+  const normalizedDocs: PluginStateRegionPutDoc[] = []
+  if (docs !== undefined) {
+    if (!Array.isArray(docs) || docs.length > 64)
+      throw quickError(400, 'invalid_docs', 'docs must be an array of at most 64 items')
+    for (const entry of docs) {
+      if (!entry || typeof entry !== 'object')
+        throw quickError(400, 'invalid_docs', 'Invalid doc entry')
+      const item = entry as { cache_key?: unknown, cacheKey?: unknown, revision?: unknown, body?: unknown }
+      const cacheKey = typeof item.cache_key === 'string' ? item.cache_key : item.cacheKey
+      if (typeof cacheKey !== 'string' || !cacheKey || typeof item.body !== 'string')
+        throw quickError(400, 'invalid_docs', 'Each doc requires cache_key and body strings')
+      if (item.revision !== undefined && item.revision !== null && typeof item.revision !== 'string')
+        throw quickError(400, 'invalid_docs', 'Doc revision must be a string or null')
+      normalizedDocs.push({
+        cacheKey,
+        revision: typeof item.revision === 'string' && item.revision.length > 0 ? item.revision : null,
+        body: item.body,
+      })
+    }
+  }
+  const normalizedDeleteKeys: string[] = []
+  if (deleteKeys !== undefined) {
+    if (!Array.isArray(deleteKeys) || deleteKeys.length > 64 || !deleteKeys.every(k => typeof k === 'string' && k.length > 0))
+      throw quickError(400, 'invalid_delete_keys', 'delete_keys must be an array of at most 64 non-empty strings')
+    normalizedDeleteKeys.push(...deleteKeys)
+  }
+  if (!normalizedDocs.length && !normalizedDeleteKeys.length && invalidateApp !== true)
+    throw quickError(400, 'invalid_body', 'Expected docs, delete_keys, or invalidate_app')
+  if (!isPluginStateRegionDoEnabled(c))
+    return c.json({ ...BRES, app_id: appId, skipped: 'disabled' })
+  const invalidated = invalidateApp === true ? await deletePluginStateRegionApp(c, appId) : null
+  const del = normalizedDeleteKeys.length ? await deletePluginStateRegionDocs(c, appId, normalizedDeleteKeys) : null
+  const put = normalizedDocs.length ? await putPluginStateRegionDocs(c, appId, normalizedDocs) : null
+  return c.json({
+    ...BRES,
+    app_id: appId,
+    ...(invalidated ? { app_deleted: invalidated.deleted } : {}),
+    ...(put ? { put } : {}),
+    ...(del ? { deleted: del.deleted } : {}),
+  })
+})
 // Local-only purge-by-tag emulation for the /updates edge cache.
 app.route('/cache_purge_local', cache_purge_local)
 // API-secret protected: a snippet edge stats queue message relayed by queue()
@@ -120,7 +226,7 @@ app.post(SNIPPET_EDGE_STATS_CONSUME_PATH, async (c) => {
   const provided = c.req.header('apisecret')
   if (!secret || !provided || !await timingSafeEqual(provided, secret))
     throw quickError(401, 'invalid_api_secret', 'Invalid API secret')
-  const payload: unknown = await c.req.raw.clone().json().catch(() => null)
+  const payload: unknown = await c.req.json().catch(() => null)
   const id = payload && typeof payload === 'object' ? (payload as { id?: unknown }).id : undefined
   if (typeof id !== 'string' || !id)
     throw quickError(400, 'invalid_body', 'Expected a relayed queue message')
@@ -200,21 +306,85 @@ async function reportExhaustedPackedQueueFailure(
   })
 }
 
+function queueMessageFileKey(body: unknown): string | null {
+  try {
+    if (isSnippetEdgeFileResumeMessage(body))
+      return body.snippetEdgeStatsFile
+    return getR2NotificationObjectKey(body)
+  }
+  catch {
+    return null
+  }
+}
+
+/**
+ * Groups batch messages into concurrent lanes while serializing messages that
+ * target the same R2 object key so duplicate R2 event notifications cannot race.
+ */
+function groupQueueMessageLanes(messages: readonly Message<unknown>[]): Message<unknown>[][] {
+  const lanes: Message<unknown>[][] = []
+  const lanesByFileKey = new Map<string, Message<unknown>[]>()
+  for (const message of messages) {
+    const fileKey = queueMessageFileKey(message.body)
+    if (fileKey) {
+      const existing = lanesByFileKey.get(fileKey)
+      if (existing) {
+        existing.push(message)
+        continue
+      }
+      const lane = [message]
+      lanesByFileKey.set(fileKey, lane)
+      lanes.push(lane)
+      continue
+    }
+    lanes.push([message])
+  }
+  return lanes
+}
+
+function createConcurrencyLimiter(limit: number) {
+  let active = 0
+  const waiting: Array<() => void> = []
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit)
+      await new Promise<void>(resolve => waiting.push(resolve))
+    else
+      active++
+    try {
+      return await task()
+    }
+    finally {
+      const next = waiting.shift()
+      if (next)
+        next()
+      else
+        active--
+    }
+  }
+}
+
 async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx: ExecutionContext) {
   const queueMaxAttempts = snippetEdgeQueueMaxAttempts(batch.queue)
-  for (const message of batch.messages) {
+  const lanes = groupQueueMessageLanes(batch.messages)
+  if (lanes.length === 0)
+    return
+  // Shared outbound relay cap ensures total concurrent PLACED_SELF fetches never
+  // exceed Cloudflare Workers' 6 simultaneous outbound connection limit.
+  const limitRelay = createConcurrencyLimiter(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY)
+
+  async function processMessage(message: Message<unknown>) {
     const messageAttempt = typeof message.attempts === 'number' && Number.isInteger(message.attempts) && message.attempts > 0
       ? message.attempts
       : 1
     try {
       // A packed replay message is unpacked here: each chunk is relayed on its own.
-      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF // NOSONAR: sequential delivery avoids duplicate R2 notification races and bounds worker fan-out
-        ? relaySnippetEdgeStatsMessage(env, id, body, {
+      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF
+        ? limitRelay(() => relaySnippetEdgeStatsMessage(env, id, body, {
             queueName: batch.queue,
             msgId: id,
             readCount: retry ? retry.attempt : messageAttempt,
             maxReads: retry?.maxAttempts ?? queueMaxAttempts,
-          })
+          }))
         : handleSnippetEdgeStatsMessage(env, id, body, request => app.fetch(request, env, ctx)))
       message.ack()
     }
@@ -225,7 +395,19 @@ async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx
       message.retry()
     }
   }
+
+  let next = 0
+  async function worker() {
+    while (next < lanes.length) {
+      const lane = lanes[next++]!
+      for (const message of lane)
+        await processMessage(message)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY, lanes.length) }, worker))
 }
+
+export { PluginStateRegion } from './plugin_state_region_do.ts'
 
 export default {
   fetch: app.fetch,

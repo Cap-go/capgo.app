@@ -213,7 +213,7 @@ async function acceptDowngrade() {
           {{ t('billing-cancel-keep-plan') }}
         </button>
         <button type="button" class="d-btn d-btn-error text-white" :disabled="busy" data-test="cancel-loss-continue" @click="loadOfferOrCancel">
-          <span v-if="isSubmitting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="isSubmitting" inline class="size-5" />
           {{ t('billing-cancel-loss-continue') }}
         </button>
       </div>
@@ -256,7 +256,7 @@ async function acceptDowngrade() {
           }) }}
         </p>
         <button type="button" class="d-btn d-btn-sm d-btn-outline mt-3" :disabled="busy" data-test="cancel-downgrade-accept" @click="acceptDowngrade">
-          <span v-if="isDowngrading" class="d-loading d-loading-spinner d-loading-xs" />
+          <Spinner v-if="isDowngrading" inline class="size-4" />
           {{ t('billing-cancel-downgrade-accept', { plan: downgradeOption.planName }) }}
         </button>
       </div>
@@ -285,7 +285,7 @@ async function acceptDowngrade() {
             </button>
           </div>
           <button type="button" class="d-btn d-btn-sm d-btn-outline" :disabled="busy" data-test="cancel-pause-accept" @click="acceptPause">
-            <span v-if="isPausing" class="d-loading d-loading-spinner d-loading-xs" />
+            <Spinner v-if="isPausing" inline class="size-4" />
             {{ t('billing-cancel-pause-accept', { count: pauseMonths }, pauseMonths) }}
           </button>
         </div>
@@ -303,11 +303,11 @@ async function acceptDowngrade() {
       </div>
       <div class="mt-6 flex flex-wrap justify-end gap-2">
         <button type="button" class="d-btn d-btn-ghost" :disabled="busy" data-test="cancel-offer-decline" @click="submit">
-          <span v-if="isSubmitting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="isSubmitting" inline class="size-5" />
           {{ t('billing-cancel-offer-decline') }}
         </button>
         <button v-if="offer" type="button" class="d-btn d-btn-primary" :disabled="busy" data-test="cancel-offer-accept" @click="acceptOffer">
-          <span v-if="isAccepting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="isAccepting" inline class="size-5" />
           {{ creditsOffer ? t('billing-cancel-credits-accept', { credits: creditsOffer.credits }) : t('billing-cancel-offer-accept', { percent: discountOffer?.percentOff }) }}
         </button>
       </div>
@@ -356,7 +356,7 @@ async function acceptDowngrade() {
           {{ t('billing-cancel-keep-plan') }}
         </button>
         <button type="submit" class="d-btn d-btn-error text-white" :disabled="!canSubmit" data-test="cancel-plan-confirm">
-          <span v-if="isSubmitting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="isSubmitting" inline class="size-5" />
           {{ t('billing-cancel-confirm') }}
         </button>
       </div>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconChevronRight from '~icons/heroicons/chevron-right'
-import IconCurrencyDollar from '~icons/heroicons/currency-dollar'
-import IconInformationCircle from '~icons/heroicons/information-circle'
+import IconChevronRight from '~/icons/chevron-right.svg?component'
+import IconCurrencyDollar from '~/icons/currency-dollar.svg?component'
+import IconInformationCircle from '~/icons/info.svg?component'
 
 const props = withDefaults(defineProps<{
   /**

@@ -8,6 +8,7 @@ import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { issueServingGrant, SERVING_GRANT_QUERY_PARAM } from './servingGrant.ts'
 import { requestServingAdmission } from './servingPolicyAdmission.ts'
 import { s3 } from './s3.ts'
+import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
 const EXPIRATION_SECONDS = 604800
 const BASE_PATH = 'files/read/attachments'
@@ -77,9 +78,12 @@ export async function getBundleUrl(
   if (!r2_path)
     return null
 
+  const includeDeviceId = !usesZoneBandwidth(c)
+
   if (servingRegionReaderEpoch) {
     const base = enforcingDownloadBase(c)
-    return gatedDownloadUrl(c, r2_path, { key: checksum, device_id: deviceId }, await servingDownloadGrant(c), base)
+    const query: Record<string, string> = includeDeviceId ? { key: checksum, device_id: deviceId } : { key: checksum }
+    return gatedDownloadUrl(c, r2_path, query, await servingDownloadGrant(c), base)
   }
 
   if (getRuntimeKey() !== 'workerd') {
@@ -97,7 +101,9 @@ export async function getBundleUrl(
   }
   const url = new URL(c.req.url)
   const finalPath = BASE_PATH
-  const downloadUrl = `${url.protocol}//${url.host}/${finalPath}/${r2_path}?key=${checksum}&device_id=${deviceId}`
+  const downloadUrl = includeDeviceId
+    ? `${url.protocol}//${url.host}/${finalPath}/${r2_path}?key=${checksum}&device_id=${deviceId}`
+    : `${url.protocol}//${url.host}/${finalPath}/${r2_path}?key=${checksum}`
   return downloadUrl
 }
 
@@ -110,10 +116,17 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
   // Outside the catch below: an invalid enforcing download base is a 503,
   // not an empty manifest the plugin would read as a healthy answer.
   const gatedBase = servingRegionReaderEpoch ? enforcingDownloadBase(c) : null
+  const includeDeviceId = !usesZoneBandwidth(c)
   try {
     const url = new URL(c.req.url)
     const finalPath = BASE_PATH
     const signKey = versionId
+    const gatedQuery: Record<string, string> = includeDeviceId
+      ? { key: String(signKey), device_id: deviceId }
+      : { key: String(signKey) }
+    const querySuffix = includeDeviceId
+      ? `?key=${signKey}&device_id=${deviceId}`
+      : `?key=${signKey}`
 
     return manifest.map((entry) => {
       if (!entry.s3_path)
@@ -123,8 +136,8 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
         file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path),
         file_hash: entry.file_hash,
         download_url: gatedBase
-          ? gatedDownloadUrl(c, entry.s3_path, { key: String(signKey), device_id: deviceId }, grant, gatedBase)
-          : `${url.protocol}//${url.host}/${finalPath}/${entry.s3_path}?key=${signKey}&device_id=${deviceId}`,
+          ? gatedDownloadUrl(c, entry.s3_path, gatedQuery, grant, gatedBase)
+          : `${url.protocol}//${url.host}/${finalPath}/${entry.s3_path}${querySuffix}`,
       }
     }).filter(entry => entry !== null) as ManifestEntry[]
   }

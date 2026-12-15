@@ -5,9 +5,6 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCard from '~icons/heroicons/credit-card'
-import IconExclamationTriangle from '~icons/heroicons/exclamation-triangle'
-import IconShieldCheck from '~icons/heroicons/shield-check'
 import BillingInvoiceEmails from '~/components/billing/BillingInvoiceEmails.vue'
 import BillingInvoices from '~/components/billing/BillingInvoices.vue'
 import BillingProfileSection from '~/components/billing/BillingProfileSection.vue'
@@ -19,6 +16,9 @@ import TrialPlanStartNowModal from '~/components/billing/TrialPlanStartNowModal.
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import Spinner from '~/components/Spinner.vue'
+import IconExclamationTriangle from '~/icons/alert-triangle.svg?component'
+import IconCard from '~/icons/credit-card.svg?component'
+import IconShieldCheck from '~/icons/shield-check.svg?component'
 import { formatLocalDate } from '~/services/date'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
@@ -456,7 +456,7 @@ onMounted(async () => {
       />
 
       <div v-if="isLoading" class="flex justify-center py-16">
-        <span class="d-loading d-loading-spinner d-loading-lg text-blue-500" />
+        <Spinner inline class="size-8 text-blue-500" />
       </div>
 
       <div v-else-if="loadFailed" class="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200" data-test="billing-load-error">
@@ -496,7 +496,7 @@ onMounted(async () => {
             </div>
           </div>
           <button type="button" class="d-btn d-btn-sm d-btn-warning text-black" :disabled="isPaying" data-test="billing-pay-now" @click="payNow">
-            <span v-if="isPaying" class="d-loading d-loading-spinner d-loading-xs" />
+            <Spinner v-if="isPaying" inline class="size-4" />
             {{ t('past-due-banner-pay-now') }}
           </button>
         </section>
@@ -557,7 +557,7 @@ onMounted(async () => {
                 data-test="billing-trial-plan-start"
                 @click="startTrialPlan()"
               >
-                <span v-if="isUpdatingTrialPlan" class="d-loading d-loading-spinner d-loading-xs" />
+                <Spinner v-if="isUpdatingTrialPlan" inline class="size-4" />
                 {{ t('trial-plan-start', { plan: trialPlan.planName }) }}
               </button>
               <button
@@ -586,7 +586,7 @@ onMounted(async () => {
                 data-test="billing-trial-plan-cancel"
                 @click="stopTrialPlan"
               >
-                <span v-if="isUpdatingTrialPlan" class="d-loading d-loading-spinner d-loading-xs" />
+                <Spinner v-if="isUpdatingTrialPlan" inline class="size-4" />
                 {{ t('trial-plan-cancel') }}
               </button>
               <button
@@ -597,7 +597,7 @@ onMounted(async () => {
                 data-test="billing-resume"
                 @click="resume"
               >
-                <span v-if="isResuming" class="d-loading d-loading-spinner d-loading-xs" />
+                <Spinner v-if="isResuming" inline class="size-4" />
                 {{ resumeButtonLabel }}
               </button>
               <button
@@ -664,7 +664,7 @@ onMounted(async () => {
                   data-test="billing-remove-backup-card"
                   @click="removeBackup"
                 >
-                  <span v-if="isRemovingBackup" class="d-loading d-loading-spinner d-loading-xs" />
+                  <Spinner v-if="isRemovingBackup" inline class="size-4" />
                   {{ t('billing-backup-card-remove') }}
                 </button>
               </div>

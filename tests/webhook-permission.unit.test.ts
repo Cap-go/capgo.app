@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkWebhookPermission } from '../supabase/functions/_backend/public/webhooks/index.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
-  getPgClient: async () => ({ query: async () => ({ rows: [{ has_app_scope: mocks.appScoped }] }) }),
+  getPgClient: async () => mockPgClient(async () => ({ rows: [{ has_app_scope: mocks.appScoped }] })),
   closeClient: async () => {},
 }))
 

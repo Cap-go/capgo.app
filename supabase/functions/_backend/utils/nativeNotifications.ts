@@ -17,6 +17,7 @@ const EVENT_PROOF_PREFIX = 'event-proof:v1'
 const DELIVERY_EVENT_PROOF_PREFIX = 'delivery-event-proof:v1'
 
 const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
 export type NativeNotificationPlatform = 'ios' | 'android'
 export type NativeNotificationProvider = 'fcm' | 'apns'
@@ -176,21 +177,28 @@ async function sha256Hex(value: string): Promise<string> {
   return toHex(digest)
 }
 
-async function hmacHex(secret: string, value: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
+export async function importNotificationHmacKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
     'raw',
     textEncoder.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign'],
   )
+}
+
+async function hmacHexWithKey(key: CryptoKey, value: string): Promise<string> {
   const signature = await crypto.subtle.sign('HMAC', key, textEncoder.encode(value))
   return toHex(signature)
 }
 
-async function aesKeyFromSecret(secret: string): Promise<CryptoKey> {
+async function hmacHex(secret: string, value: string): Promise<string> {
+  return hmacHexWithKey(await importNotificationHmacKey(secret), value)
+}
+
+export async function importNotificationAesKey(secret: string, usages: KeyUsage[] = ['decrypt']): Promise<CryptoKey> {
   const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(secret))
-  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, usages)
 }
 
 function getNotificationHashSecret(c: Context): string {
@@ -332,6 +340,17 @@ export async function verifyNotificationEventProof(c: Context, appId: string, re
   return secureCompare(proof, await createNotificationEventProof(c, appId, recipientKey, deviceKey))
 }
 
+export async function createNotificationDeliveryEventProofFromKey(key: CryptoKey, params: {
+  appId: string
+  recipientKey: string
+  deviceKey: string
+  campaignId: string
+  notificationId: string
+  event: NativeNotificationEvent
+}): Promise<string> {
+  return hmacHexWithKey(key, `${DELIVERY_EVENT_PROOF_PREFIX}:${params.appId}:${params.recipientKey}:${params.deviceKey}:${params.campaignId}:${params.notificationId}:${params.event}`)
+}
+
 export async function createNotificationDeliveryEventProofFromSecret(secret: string, params: {
   appId: string
   recipientKey: string
@@ -340,7 +359,7 @@ export async function createNotificationDeliveryEventProofFromSecret(secret: str
   notificationId: string
   event: NativeNotificationEvent
 }): Promise<string> {
-  return hmacHex(secret, `${DELIVERY_EVENT_PROOF_PREFIX}:${params.appId}:${params.recipientKey}:${params.deviceKey}:${params.campaignId}:${params.notificationId}:${params.event}`)
+  return createNotificationDeliveryEventProofFromKey(await importNotificationHmacKey(secret), params)
 }
 
 export async function createNotificationDeliveryEventProof(c: Context, params: {
@@ -378,18 +397,22 @@ export function getNotificationDeliveryEventId(params: {
 
 async function encryptWithSecretKey(secret: string, plaintext: string): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const key = await aesKeyFromSecret(secret)
+  const key = await importNotificationAesKey(secret, ['encrypt'])
   const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, textEncoder.encode(plaintext))
   return `v1:${toBase64Url(iv)}:${toBase64Url(new Uint8Array(encrypted))}`
 }
 
-async function decryptWithSecretKey(secret: string, ciphertext: string): Promise<string> {
+export async function decryptProviderSecretWithKey(key: CryptoKey, ciphertext: string): Promise<string> {
   const [version, ivValue, cipherValue] = ciphertext.split(':')
   if (version !== 'v1' || !ivValue || !cipherValue)
     throw simpleError('invalid_notification_secret_ciphertext', 'Invalid notification secret ciphertext')
-  const key = await aesKeyFromSecret(secret)
   const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(fromBase64Url(ivValue)) }, key, new Uint8Array(fromBase64Url(cipherValue)))
-  return new TextDecoder().decode(decrypted)
+  return textDecoder.decode(decrypted)
+}
+
+async function decryptWithSecretKey(secret: string, ciphertext: string): Promise<string> {
+  const key = await importNotificationAesKey(secret, ['decrypt'])
+  return decryptProviderSecretWithKey(key, ciphertext)
 }
 
 export function getNotificationTokenSecretFromValue(secret: string): string {

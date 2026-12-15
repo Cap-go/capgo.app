@@ -1,9 +1,11 @@
 import type { Context } from 'hono'
+import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { waitAuthPgRetryJitter } from '../../utils/pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from '../../utils/pg_errors.ts'
-import { queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { withRlsContext } from '../../utils/pg_rls.ts'
+import { getSsoEnforcementByDomain } from '../auth_queries.generated.ts'
 
 function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error), { cause: error })
@@ -13,11 +15,10 @@ function toError(error: unknown): Error {
 export async function querySsoRpcWithRetry<T>(
   c: Context,
   principal: RlsPrincipal,
-  text: string,
-  values: unknown[] = [],
+  runQuery: (client: PgQueryClient) => Promise<T>,
   context = 'sso_lookup',
-): Promise<{ data: T[], error: null } | { data: null, error: Error }> {
-  const run = () => withRlsContext(c, principal, client => queryJson<T>(client, text, values))
+): Promise<{ data: T, error: null } | { data: null, error: Error }> {
+  const run = () => withRlsContext(c, principal, runQuery)
   try {
     return { data: await run(), error: null }
   }
@@ -42,12 +43,11 @@ export async function querySsoRpcWithRetry<T>(
 export async function querySsoEnforcementByDomain(
   c: Context,
   domain: string,
-): Promise<{ data: { org_id: string, enforce_sso: boolean }[] | null, error: Error | null }> {
-  return querySsoRpcWithRetry<{ org_id: string, enforce_sso: boolean }>(
+): Promise<{ data: getSsoEnforcementByDomain.Row[] | null, error: Error | null }> {
+  return querySsoRpcWithRetry(
     c,
     { kind: 'anon' },
-    'SELECT * FROM public.get_sso_enforcement_by_domain(p_domain => $1)',
-    [domain],
+    client => getSsoEnforcementByDomain.run(client, { domain }),
     'domain_enforcement',
   )
 }

@@ -6,7 +6,6 @@ import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { queryJsonOne } from '../../utils/pg_rls.ts'
 import {
   createDeliveryRecord,
   createTestPayload,
@@ -16,6 +15,7 @@ import {
   normalizeWebhookDeliveryVersion,
   updateDeliveryResult,
 } from '../../utils/webhook.ts'
+import { getWebhookByIdFull, setTestWebhookDeliveryAttemptCount } from '../queries.generated.ts'
 import { checkWebhookPermissionV2 } from './index.ts'
 
 const bodySchema = z.object({
@@ -26,7 +26,7 @@ const bodySchema = z.object({
 async function getWebhookForTest(c: Context<MiddlewareKeyVariables>, webhookId: string) {
   const pg = await getPgClient(c)
   try {
-    return await queryJsonOne<Database['public']['Tables']['webhooks']['Row']>(pg, 'SELECT * FROM public.webhooks WHERE id = $1', [webhookId])
+    return (await getWebhookByIdFull.run(pg, { webhookId })) as Database['public']['Tables']['webhooks']['Row'] | null
   }
   catch {
     return null
@@ -96,7 +96,7 @@ export async function test(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pg = await getPgClient(c)
-    await pg.query('UPDATE public.webhook_deliveries SET attempt_count = 1 WHERE id = $1', [delivery.id])
+    await setTestWebhookDeliveryAttemptCount.run(pg, { deliveryId: delivery.id })
   }
   catch (updateError) {
     cloudlogErr({

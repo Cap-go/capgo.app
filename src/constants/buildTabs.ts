@@ -1,8 +1,8 @@
 import type { Tab } from '~/components/comp_def'
-import IconChart from '~icons/heroicons/chart-bar'
-import IconHistory from '~icons/heroicons/clipboard-document-list'
-import IconSimulator from '~icons/heroicons/device-phone-mobile'
-import IconKey from '~icons/heroicons/key'
+import IconChart from '~/icons/chart-bar.svg?component'
+import IconHistory from '~/icons/clipboard-list.svg?component'
+import IconKey from '~/icons/key.svg?component'
+import IconSimulator from '~/icons/smartphone.svg?component'
 
 // Sub-tabs of Builds: the overview charts first, then the build history table,
 // cloud simulators, and the signing and OTA keys builds use.

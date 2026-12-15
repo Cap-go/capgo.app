@@ -183,6 +183,7 @@ describe('console permission batching', () => {
     expect(batchCalls()).toHaveLength(1)
     expect(batchCalls()[0][1].p_checks).toHaveLength(1)
     expect(batchCalls()[0][1].p_checks[0]).toMatchObject({ app_id: 'b' })
+    await expect(checkPermissions('app.read', { appId: 'b' }, { throwOnError: true })).rejects.toThrow('Permission lookup failed')
   })
 
   it('distinguishes confirmed denial from transient failure in checkPermissionsWithStatus', async () => {

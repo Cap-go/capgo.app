@@ -114,7 +114,13 @@ describe('plan prices', () => {
   })
 
   it.concurrent('changes the catalog cache version when a plan switches price', () => {
-    const plan = { stripe_id: 'prod_solo', price_m_id: 'price_m_old', price_y_id: 'price_y_old', price_m_id_us: null, price_y_id_us: null, regional_price_ids: {} }
+    const plan = { stripe_id: 'prod_solo', stripe_id_us: 'prod_solo_us', price_m_id: 'price_m_old', price_y_id: 'price_y_old', price_m_id_us: null, price_y_id_us: null, regional_price_ids: {} }
+    const other = { ...plan, stripe_id: 'prod_team', stripe_id_us: 'prod_team_us', price_m_id: 'price_team' }
+    expect(planPricesVersion([{ ...plan, stripe_id_us: null }])).not.toBe(planPricesVersion([plan]))
+    const version = planPricesVersion([plan, other])
+    expect(planPricesVersion([other, plan])).toBe(version)
+    expect(planPricesVersion([{ ...plan, price_m_id: other.price_m_id }, { ...other, price_m_id: plan.price_m_id }])).not.toBe(version)
+    expect(planPricesVersion([{ ...plan, price_m_id: plan.price_y_id, price_y_id: plan.price_m_id }])).not.toBe(planPricesVersion([plan]))
     expect(planPricesVersion([plan])).toBe(planPricesVersion([{ ...plan }]))
     expect(planPricesVersion([{ ...plan, price_m_id: 'price_m_new' }])).not.toBe(planPricesVersion([plan]))
     expect(planPricesVersion([{ ...plan, regional_price_ids: { p50: { price_m_id: 'price_m_p50' } } }])).not.toBe(planPricesVersion([plan]))

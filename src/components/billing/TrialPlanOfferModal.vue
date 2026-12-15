@@ -11,10 +11,10 @@ import type { TrialPlan, TrialPlanOption } from '~/services/stripe'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCalendar from '~icons/heroicons/calendar-days'
 import BillingModal from '~/components/billing/BillingModal.vue'
 import TrialPlanPicker from '~/components/billing/TrialPlanPicker.vue'
 import Tabs from '~/components/Tabs.vue'
+import IconCalendar from '~/icons/calendar.svg?component'
 import { getLocalConfig } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { pushEvent } from '~/services/posthog'
@@ -178,7 +178,7 @@ async function accept() {
         {{ t('trial-plan-offer-decline') }}
       </button>
       <button type="button" class="d-btn d-btn-primary" :disabled="isScheduling" data-test="trial-plan-offer-accept" @click="accept">
-        <span v-if="isScheduling" class="d-loading d-loading-spinner d-loading-sm" />
+        <Spinner v-if="isScheduling" inline class="size-5" />
         {{ t('trial-plan-start', { plan: selectedPlanName }) }}
       </button>
     </div>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import EmptyState from '~/components/EmptyState.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceSubpage } from '~/composables/useDeviceSubpage'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
 
 const { t } = useI18n()
 const {

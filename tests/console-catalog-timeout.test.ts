@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { env } from 'node:process'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { clearConsoleQueryCatalogCache, runConsoleQuery } from '../supabase/functions/_backend/private/console_query_run.ts'
 

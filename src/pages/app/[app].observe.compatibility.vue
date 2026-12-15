@@ -1,25 +1,26 @@
 <script setup lang="ts">
 import type { NativePackage } from '~/services/bundleCompatibility'
 import type { CompatibilityEventGroup, CompatibilityEventRow } from '~/services/compatibilityEvents'
+import type { CompatibilityRollbackTarget } from '~/services/compatibilityRollback'
 import type { Database } from '~/types/database.types'
 import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconAlertCircle from '~icons/lucide/alert-circle'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheckCircle from '~icons/lucide/check-circle'
-import IconChevronRight from '~icons/lucide/chevron-right'
-import IconExternalLink from '~icons/lucide/external-link'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import ObserveViewSwitch from '~/components/observe/ObserveViewSwitch.vue'
 import PluginAdoptionPanel from '~/components/observe/PluginAdoptionPanel.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconChevronRight from '~/icons/chevron-right.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
 import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
+import { executeCompatibilityRollbacks, getPermittedRollbackChannelIds } from '~/services/compatibilityRollback'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { formatLocalDateTime } from '~/services/date'
-import { checkPermissions } from '~/services/permissions'
 import { pushEvent } from '~/services/posthog'
 import { createSignedImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -148,21 +149,14 @@ function openBuilder() {
   router.push(`/app/${encodeURIComponent(id.value)}/builds`)
 }
 
-interface RollbackTarget {
-  channelId: number
-  channelName: string
-  versionId: number
-  versionName: string
-}
-
 // One rollback per affected channel: the most recent unresolved event per channel
 // (events are loaded newest-first) tells us the bundle the channel served before
 // the incompatible change. When several incompatible updates stacked up, each
 // rollback unwinds one step (the next step is offered after the events refresh).
 // Channels or previous bundles that no longer exist (deleted) cannot be rolled back.
-const rollbackTargets = computed<RollbackTarget[]>(() => {
+const rollbackTargets = computed<CompatibilityRollbackTarget[]>(() => {
   const seen = new Set<number>()
-  const targets: RollbackTarget[] = []
+  const targets: CompatibilityRollbackTarget[] = []
   for (const group of groupedEvents.value) {
     if (!isProblem(group))
       continue
@@ -197,14 +191,9 @@ watch(rollbackTargets, async (targets) => {
     permittedChannelIds.value = new Set()
     return
   }
-  const permitted = new Set<number>()
-  for (const target of targets) {
-    const allowed = await checkPermissions('channel.promote_bundle', { channelId: target.channelId })
-    if (requestId !== permissionsRequestId)
-      return
-    if (allowed)
-      permitted.add(target.channelId)
-  }
+  const permitted = await getPermittedRollbackChannelIds(targets)
+  if (requestId !== permissionsRequestId)
+    return
   permittedChannelIds.value = permitted
 }, { immediate: true })
 
@@ -233,33 +222,16 @@ function scheduleDelayedRefreshes() {
 
 onUnmounted(clearDelayedRefreshes)
 
-async function rollbackChannels(targets: readonly RollbackTarget[]) {
+async function rollbackChannels(targets: readonly CompatibilityRollbackTarget[]) {
   if (targets.length === 0)
     return
-  const failedChannels: string[] = []
-  const rolledBackChannels: string[] = []
-  for (const target of targets) {
-    // Targets are permission-filtered before the dialog opens; this re-check
-    // only catches a revocation in between. Skip just that channel (it is
-    // named in the outcome toast) instead of aborting the whole batch.
-    const allowed = await checkPermissions('channel.promote_bundle', { channelId: target.channelId })
-    if (!allowed) {
-      console.error('[Compatibility] No permission to roll back channel', target.channelName)
-      failedChannels.push(target.channelName)
-      continue
-    }
-    const { error } = await capgo
+  const { rolledBackChannels, failedChannels } = await executeCompatibilityRollbacks(
+    targets,
+    async target => capgo
       .from('channels')
       .update({ version: target.versionId })
-      .eq('id', target.channelId)
-    if (error) {
-      console.error('[Compatibility] Error rolling back channel', target.channelName, error)
-      failedChannels.push(target.channelName)
-    }
-    else {
-      rolledBackChannels.push(target.channelName)
-    }
-  }
+      .eq('id', target.channelId),
+  )
   if (failedChannels.length === 0)
     toast.success(t('compat-fix-rollback-done'))
   else if (rolledBackChannels.length === 0)
@@ -816,7 +788,7 @@ watchEffect(async () => {
               v-else-if="compatibilityView === 'plugins' && !app && isLoading"
               class="flex items-center justify-center gap-2 py-16 text-sm text-slate-500 border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400"
             >
-              <span class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
+              <Spinner inline class="size-5" aria-hidden="true" />
               <span>{{ t('loading') }}</span>
             </output>
 

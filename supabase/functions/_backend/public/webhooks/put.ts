@@ -6,10 +6,9 @@ import { z } from 'zod'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { queryJsonOne } from '../../utils/pg_rls.ts'
 import { getWebhookLogUrlMetadata, getWebhookPublicUrlValidationError, isWebhookEventType, parseWebhookDeliveryVersion, WEBHOOK_EVENT_TYPES } from '../../utils/webhook.ts'
+import { getWebhookForUpdate, updateWebhook } from '../queries.generated.ts'
 import { checkWebhookPermissionV2 } from './index.ts'
-import { webhookPublicSelect } from './response.ts'
 
 const bodySchema = z.object({
   orgId: z.string().trim().min(1),
@@ -102,11 +101,7 @@ export async function put(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   const pg = await getPgClient(c)
   try {
     // Verify webhook belongs to org
-    const existingWebhook = await pg.query<{ id: string, org_id: string, source: string | null }>(
-      'SELECT id, org_id, source FROM public.webhooks WHERE id = $1',
-      [body.webhookId],
-    )
-      .then(result => result.rows[0] ?? null)
+    const existingWebhook = await getWebhookForUpdate.run(pg, { webhookId: body.webhookId })
       .catch(() => null)
 
     if (!existingWebhook) {
@@ -130,16 +125,17 @@ export async function put(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
       throw simpleError('no_updates', 'No fields to update')
     }
 
-    // Update webhook. Column names come from buildWebhookUpdateData's fixed keys only.
-    const columns = Object.keys(updateData) as (keyof typeof updateData)[]
     let data: unknown = null
     let error: unknown = null
     try {
-      data = await queryJsonOne(
-        pg,
-        `UPDATE public.webhooks SET ${columns.map((column, index) => `${column} = $${index + 2}`).join(', ')} WHERE id = $1 RETURNING ${webhookPublicSelect}`,
-        [body.webhookId, ...columns.map(column => updateData[column])],
-      )
+      data = await updateWebhook.run(pg, {
+        webhookId: body.webhookId,
+        name: updateData.name ?? null,
+        url: updateData.url ?? null,
+        events: updateData.events ?? null,
+        enabled: updateData.enabled ?? null,
+        deliveryVersion: updateData.delivery_version ?? null,
+      })
     }
     catch (updateError) {
       error = updateError

@@ -1,5 +1,18 @@
 import type { Context } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+function parsePgIntArray(value: unknown): number[] {
+  if (Array.isArray(value))
+    return value.map(Number)
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => Number(part.replace(/^"|"$/g, '')))
+  }
+  return []
+}
 
 const mocks = vi.hoisted(() => ({
   readRolloutVersionTotalsCF: vi.fn(),
@@ -57,14 +70,15 @@ function fakePg() {
   const queries: Array<{ text: string, values: unknown[] }> = []
   return {
     queries,
-    pg: {
-      query: vi.fn(async (text: string, values: unknown[] = []) => {
-        queries.push({ text, values })
-        if (text.includes('pg_catalog.unnest($2::bigint[])'))
-          return { rows: (values[1] as number[]).map(id => ({ id })), rowCount: (values[1] as number[]).length }
-        return { rows: [{ id: values[0] }], rowCount: 1 }
-      }),
-    },
+    pg: mockPgClient(async (text: string, rawValues?: readonly unknown[]) => {
+      const values = rawValues ? [...rawValues] : []
+      queries.push({ text, values })
+      if (text.includes('pg_catalog.unnest($2::bigint[])')) {
+        const ids = parsePgIntArray(values[1])
+        return { rows: ids.map(id => ({ id })), rowCount: ids.length }
+      }
+      return { rows: [{ id: values[0] }], rowCount: 1 }
+    }),
   }
 }
 
@@ -97,11 +111,11 @@ describe('rollout auto-pause batched evaluation', () => {
 
     const stamps = queries.filter(query => query.text.includes('pg_catalog.unnest($2::bigint[])'))
     expect(stamps).toHaveLength(4)
-    const stampedIds = stamps.flatMap(query => query.values[1] as number[])
+    const stampedIds = stamps.flatMap(query => parsePgIntArray(query.values[1]))
     expect(stampedIds).toHaveLength(44)
     expect(stampedIds).not.toContain(7)
-    const firstStamp = stamps.find(query => (query.values[1] as number[]).includes(1))!
-    expect(firstStamp.values[2]).toEqual(channels.slice(0, 20).filter(ch => ch.id !== 7).map(ch => ch.rollout_version))
+    const firstStamp = stamps.find(query => parsePgIntArray(query.values[1]).includes(1))!
+    expect(parsePgIntArray(firstStamp.values[2])).toEqual(channels.slice(0, 20).filter(ch => ch.id !== 7).map(ch => ch.rollout_version))
 
     // The triggered channel is paused through the guarded single-channel update.
     const pause = queries.find(query => query.text.includes('"rollout_paused_at" = $'))
@@ -123,7 +137,7 @@ describe('rollout auto-pause batched evaluation', () => {
 
     expect(mocks.readRolloutVersionTotalsCF).toHaveBeenCalledTimes(2)
     expect(result).toEqual({ checked: 20, triggered: 0, deferred: 30 })
-    const stampedIds = queries.flatMap(query => query.values[1] as number[])
+    const stampedIds = queries.flatMap(query => parsePgIntArray(query.values[1]))
     expect(stampedIds).toEqual(channels.slice(0, 20).map(ch => ch.id))
   })
 
@@ -137,7 +151,7 @@ describe('rollout auto-pause batched evaluation', () => {
     expect(queries).toHaveLength(1)
     expect(queries[0]!.text).toContain('INSERT INTO public.channel_auto_pause_attempts')
     expect(queries[0]!.text).not.toContain('UPDATE public.channels')
-    expect(queries[0]!.values).toEqual([NOW.toISOString(), [1, 2]])
+    expect([queries[0]!.values[0], parsePgIntArray(queries[0]!.values[1])]).toEqual([NOW.toISOString(), [1, 2]])
   })
 
   it('treats a failed Postgres fallback read as a failure, not as zero data', async () => {
