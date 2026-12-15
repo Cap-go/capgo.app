@@ -134,14 +134,6 @@ describe('trackAffonsoSignup', () => {
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID)).rejects.toThrow('responded 404')
     expect(cloudlogErr).not.toHaveBeenCalled()
   })
-
-  it('still errors on an unrecognized Affonso 404', async () => {
-    fetchMock.mockResolvedValue(new Response('<html>not found</html>', { status: 404 }))
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
-
-    await expect(trackAffonsoSignup(createContext(), 'clk_1', 'user-1')).rejects.toThrow('responded 404')
-    expect(cloudlogErr).not.toHaveBeenCalled()
-  })
 })
 
 describe('scheduleAffonsoSignup', () => {
