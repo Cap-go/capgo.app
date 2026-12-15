@@ -45,28 +45,20 @@ describe('compareVersionPrefix', () => {
 
 describe('buildVersionCompareSql', () => {
   it.concurrent('builds postgres prefix gte on a single part', () => {
-    const sql = buildVersionCompareSql('os_version', { op: 'gte', value: '14' }, 'pg')
+    const sql = buildVersionCompareSql('os_version', { op: 'gte', value: '14' })
     expect(sql).toContain("split_part(os_version, '.', 1)")
     expect(sql).toContain('>= 14')
   })
 
-  it.concurrent('builds cloudflare prefix gte on a single part', () => {
-    const sql = buildVersionCompareSql('os_version', { op: 'gte', value: '14' }, 'cf')
-    expect(sql).toContain("splitByChar('.', os_version)[1]")
-    expect(sql).not.toContain('concat(')
-    expect(sql).toContain('toUInt32OrZero')
-    expect(sql).toContain('>= 14')
-  })
-
   it.concurrent('builds three-part bundle compare', () => {
-    const sql = buildVersionCompareSql('version_name', { op: 'gte', value: '1.2.3' }, 'pg')
+    const sql = buildVersionCompareSql('version_name', { op: 'gte', value: '1.2.3' })
     expect(sql).toContain('>= 3')
     expect(sql).toContain('> 1')
     expect(sql).toContain('> 2')
   })
 
   it.concurrent('builds an eq prefix compare', () => {
-    const sql = buildVersionCompareSql('os_version', { op: 'eq', value: '14.0' }, 'pg')
+    const sql = buildVersionCompareSql('os_version', { op: 'eq', value: '14.0' })
     expect(sql).toContain('= 14')
     expect(sql).toContain('= 0')
     expect(sql).toContain('AND')
@@ -74,7 +66,7 @@ describe('buildVersionCompareSql', () => {
   })
 
   it.concurrent('returns a false predicate for unparseable values', () => {
-    expect(buildVersionCompareSql('os_version', { op: 'gte', value: 'builtin' }, 'pg')).toBe('1 = 0')
+    expect(buildVersionCompareSql('os_version', { op: 'gte', value: 'builtin' })).toBe('1 = 0')
   })
 })
 

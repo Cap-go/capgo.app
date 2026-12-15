@@ -197,21 +197,49 @@ describe('buildReadDevicesCFQuery', () => {
     expect(query.indexOf(`hex(default_channel) = '626574612773'`)).toBeGreaterThan(groupByIndex)
   })
 
-  it.concurrent('filters devices by os_version gte after grouping', () => {
-    const query = buildReadDevicesCFQuery({
+  it('compares latest versions before offset and lookahead without unsupported Analytics Engine SQL', async () => {
+    const queries: string[] = []
+    const row = (device_id: string, version_name: string, os_version: string) => ({
+      device_id, version_name, os_version, updated_at: '2026-04-04 03:05:59', custom_id: '',
+    })
+    const rows = [
+      row('a', '1.10.0', '14'),
+      row('b', '1.2.3', '13'),
+      row('c', '1.2.3', 'Android 14'),
+      row('d', '1.2', '15'),
+      row('e', '1.1.9', '14.1'),
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      if (sql.startsWith('SELECT version_name, os_version, COUNT()')) {
+        const data = rows.map(({ version_name, os_version }) => ({ version_name, os_version, total: '2' }))
+        return Response.json({ meta: [{ name: 'version_name', type: 'String' }, { name: 'os_version', type: 'String' }, { name: 'total', type: 'UInt64' }], data })
+      }
+      const firstPage = sql.startsWith('SELECT *') && !sql.includes("device_id > 'a499'")
+      const data = firstPage ? Array.from({ length: 500 }, (_, i) => row(`a${i}`, '2', '15')) : rows
+      return Response.json({ meta: Object.keys(rows[0]!).map(name => ({ name, type: 'String' })), data })
+    }))
+    const ctx = createContextMock() as unknown as Context
+    const osVersionCompare = { op: 'gte', value: '14' } as const
+    const versionNameCompare = { op: 'lte', value: '1.2.3' } as const
+    const devices = await readDevicesCF(ctx, {
       app_id: 'com.example.app',
-      platform: 'android',
-      os_version_compare: { op: 'gte', value: '14' },
-      version_name_compare: { op: 'lte', value: '1.2.3' },
+      os_version_compare: osVersionCompare,
+      version_name_compare: versionNameCompare,
+      offset: 1,
       limit: 1,
     }, false)
-
-    const groupByIndex = query.indexOf('GROUP BY blob1')
-    expect(query).toContain('argMax(blob4, timestamp) AS os_version')
-    expect(query.indexOf('>= 14')).toBeGreaterThan(groupByIndex)
-    expect(query.indexOf('splitByChar(\'.\', os_version)')).toBeGreaterThan(groupByIndex)
-    expect(query.indexOf('splitByChar(\'.\', version_name)')).toBeGreaterThan(groupByIndex)
-    expect(query).not.toContain('concat(')
+    expect(devices.map(device => device.device_id)).toEqual(['d', 'e'])
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, undefined, { osVersionCompare, versionNameCompare })).toBe(6)
+    expect(queries[2]).toContain('GROUP BY version_name, os_version')
+    expect(queries).toHaveLength(3)
+    expect(queries[1]).toContain("device_id > 'a499'")
+    for (const sql of queries) {
+      expect(sql).toContain('argMax(blob4, timestamp) AS os_version')
+      expect(sql).toContain('argMax(blob2, timestamp) AS version_name')
+      expect(sql).not.toMatch(/splitByChar|toUInt32OrZero|OFFSET|WHERE\s+ORDER BY/i)
+    }
   })
 
   it.concurrent('filters devices by multiple version names after grouping', () => {
@@ -308,6 +336,31 @@ describe('buildReadDevicesCFQuery', () => {
 })
 
 describe('countDevicesCF', () => {
+  it('falls back to exact device counts for a full page of version groups and combines search with versions', async () => {
+    const queries: string[] = []
+    const rows = [
+      { device_id: 'a', version_name: '1.2', os_version: '14', custom_id: "a'" },
+      { device_id: 'b', version_name: '1.10', os_version: '14', custom_id: "b'" },
+      { device_id: 'c', version_name: '1.11', os_version: '14', custom_id: 'other' },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      const data = sql.includes('GROUP BY version_name, os_version')
+        ? Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({ version_name: String(i), os_version: '14', total: 1 }))
+        : rows
+      return Response.json({ meta: Object.keys(data[0]!).map(name => ({ name, type: 'String' })), data })
+    }))
+    const ctx = createContextMock() as unknown as Context
+    const options = { versionNameCompare: { op: 'gt', value: '1.9' } } as const
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, undefined, options)).toBe(2)
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, "'", options)).toBe(1)
+    expect(queries).toHaveLength(3)
+    expect(queries[1]).toContain('ORDER BY device_id ASC')
+    expect(queries[2]).not.toContain('GROUP BY version_name, os_version')
+  })
+
+
   it('does not read install source blob on default device counts', async () => {
     let query = ''
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {

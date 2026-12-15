@@ -40,7 +40,7 @@ import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsight
 import { DEFAULT_LIMIT } from './types.ts'
 import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, subtractLegacyDownloadFails, summarizeLegacyCheckFailures, sumLegacyDownloadFails } from './legacyDownloadFail.ts'
 import { getEnv } from './utils.ts'
-import { buildVersionCompareSql } from './versionCompare.ts'
+import { compareVersionPrefix } from './versionCompare.ts'
 
 /** Escape a value for safe interpolation into an Analytics Engine SQL string. */
 export function escapeSqlString(value: string): string {
@@ -1398,6 +1398,18 @@ function buildVersionNameSqlCondition(versionName: string | string[] | undefined
   return buildAnalyticsEngineSqlIn('version_name', names)
 }
 
+type DeviceCountCandidate = Pick<DeviceInfoCF, 'device_id' | 'version_name' | 'custom_id' | 'os_version'>
+
+// Analytics Engine rejects splitByChar and array indexing. Compare the latest
+// aggregated versions before applying offsets, while paging over raw candidates.
+function deviceVersionMatcher(bundle: ReadDevicesParams['version_name_compare'], os: ReadDevicesParams['os_version_compare']) {
+  if (!bundle && !os)
+    return undefined
+  return (row: Pick<DeviceInfoCF, 'version_name' | 'os_version'>) =>
+    (!bundle || compareVersionPrefix(row.version_name, bundle))
+    && (!os || compareVersionPrefix(row.os_version, os))
+}
+
 export async function countDevicesCF(
   c: Context,
   app_id: string,
@@ -1417,9 +1429,8 @@ export async function countDevicesCF(
   const platform = options?.platform
   const defaultChannel = options?.defaultChannel
   const updatedAt = options?.updatedAt
-  const osVersionCondition = buildVersionCompareSql('os_version', options?.osVersionCompare, 'cf')
-  const versionNameCompareCondition = buildVersionCompareSql('version_name', options?.versionNameCompare, 'cf')
-  const versionNameCondition = versionNameCompareCondition ? '' : buildVersionNameSqlCondition(versionName)
+  const matchesVersion = deviceVersionMatcher(options?.versionNameCompare, options?.osVersionCompare)
+  const versionNameCondition = options?.versionNameCompare ? '' : buildVersionNameSqlCondition(versionName)
   const conditions = [`index1 = '${escapeSqlString(app_id)}'`]
 
   if (deviceIds.length)
@@ -1433,16 +1444,12 @@ export async function countDevicesCF(
   // Match latest aggregated fields for current-state filtering (same as Supabase devices table).
   // customIdMode must use aggregated custom_id so historical non-empty blob5 rows
   // do not keep devices that later cleared their custom id.
-  if (versionNameCondition || versionNameCompareCondition || osVersionCondition || platform || defaultChannel || search || customIdMode) {
+  if (versionNameCondition || matchesVersion || platform || defaultChannel || search || customIdMode) {
     const outerConditions: string[] = []
     if (customIdMode)
       outerConditions.push(`custom_id != ''`)
     if (versionNameCondition)
       outerConditions.push(versionNameCondition)
-    if (versionNameCompareCondition)
-      outerConditions.push(versionNameCompareCondition)
-    if (osVersionCondition)
-      outerConditions.push(osVersionCondition)
     if (platform)
       outerConditions.push(`platform = ${platformOsToCFDouble(platform)}`)
     if (defaultChannel)
@@ -1457,14 +1464,18 @@ export async function countDevicesCF(
       }
     }
 
-    const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(search)
+    const needsPostFilter = !!matchesVersion || needsAnalyticsEngineSearchPostFilter(search)
     const candidatePageSize = MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE
-    const buildCountQuery = (cursorDeviceId?: string) => {
+    const buildCountQuery = (cursorDeviceId?: string, groupVersions = false) => {
       const pageConditions = cursorDeviceId
         ? [...outerConditions, buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)]
         : outerConditions
-      const selectClause = needsExactSearchFilter ? 'SELECT device_id, version_name, custom_id' : 'SELECT COUNT() AS total'
-      const tailClause = needsExactSearchFilter ? `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}` : ''
+      const selectClause = groupVersions
+        ? 'SELECT version_name, os_version, COUNT() AS total'
+        : needsPostFilter ? 'SELECT device_id, version_name, custom_id, os_version' : 'SELECT COUNT() AS total'
+      const tailClause = groupVersions
+        ? `\nGROUP BY version_name, os_version\nLIMIT ${candidatePageSize}`
+        : needsPostFilter ? `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}` : ''
       return `${selectClause}
 FROM (
   SELECT
@@ -1478,21 +1489,30 @@ FROM (
   WHERE ${conditions.join(' AND ')}
   GROUP BY blob1
 )
-WHERE ${pageConditions.join(' AND ')}${tailClause}`
+${pageConditions.length ? `WHERE ${pageConditions.join(' AND ')}` : ''}${tailClause}`
     }
 
-    let lastQuery = buildCountQuery()
+    // Count version pairs in SQL so large fleets with few versions need one query.
+    // A full result may be truncated, so fall back to bounded device pagination.
+    const groupVersions = !!matchesVersion && !needsAnalyticsEngineSearchPostFilter(search)
+    let lastQuery = buildCountQuery(undefined, groupVersions)
     cloudlog({ requestId: c.get('requestId'), message: 'countDevicesCF query', query: lastQuery })
     try {
-      if (needsExactSearchFilter) {
-        return await countExactAnalyticsEngineSearchMatches<{ device_id: string, version_name: string, custom_id: string }>({
-          search: search!,
+      if (groupVersions && matchesVersion) {
+        const groups = await runQueryToCFA<Pick<DeviceInfoCF, 'version_name' | 'os_version'> & { total: number }>(c, lastQuery)
+        if (groups.length < candidatePageSize)
+          return groups.reduce((sum, row) => matchesVersion(row) ? sum + Number(row.total) : sum, 0)
+      }
+      if (needsPostFilter) {
+        return await countExactAnalyticsEngineSearchMatches<DeviceCountCandidate>({
+          search,
+          matchesRow: matchesVersion,
           getFields: row => (deviceIds.length ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
           candidatePageSize,
           getCursor: row => row.device_id,
           fetchPage: async (cursorDeviceId) => {
             lastQuery = buildCountQuery(cursorDeviceId)
-            return await runQueryToCFA<{ device_id: string, version_name: string, custom_id: string }>(c, lastQuery)
+            return await runQueryToCFA<DeviceCountCandidate>(c, lastQuery)
           },
         })
       }
@@ -1501,7 +1521,7 @@ WHERE ${pageConditions.join(' AND ')}${tailClause}`
     }
     catch (e) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query: lastQuery })
-      if (needsExactSearchFilter)
+      if (needsPostFilter)
         throw e
     }
     return 0
@@ -1629,10 +1649,7 @@ function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrd
     // Match the latest aggregated platform/version/search, not historical event rows.
     buildReadDevicesCFPlatformCondition(params.platform),
     buildReadDevicesCFDefaultChannelCondition(params.default_channel),
-    params.version_name_compare
-      ? buildVersionCompareSql('version_name', params.version_name_compare, 'cf')
-      : buildReadDevicesCFVersionNameCondition(params.version_name),
-    buildVersionCompareSql('os_version', params.os_version_compare, 'cf'),
+    params.version_name_compare ? undefined : buildReadDevicesCFVersionNameCondition(params.version_name),
     buildReadDevicesCFSearchCondition(params.search, params.deviceIds),
   ].filter((condition): condition is string => Boolean(condition))
 }
@@ -1731,11 +1748,12 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
     }
   }
 
-  const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(readParams.search)
+  const matchesVersion = deviceVersionMatcher(readParams.version_name_compare, readParams.os_version_compare)
+  const needsPostFilter = !!matchesVersion || needsAnalyticsEngineSearchPostFilter(readParams.search)
   const requestedLimit = normalizeAnalyticsLimit(readParams.limit)
   const candidatePageSize = Math.min(MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, Math.max((requestedLimit + 1) * 4, 500))
   const buildPageQuery = (cursor?: string) => buildReadDevicesCFQuery(
-    needsExactSearchFilter
+    needsPostFilter
       ? { ...readParams, cursor, limit: candidatePageSize - 1, offset: undefined }
       : readParams,
     customIdMode,
@@ -1745,9 +1763,10 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
   cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF query', query: lastQuery })
   try {
     const hasDeviceIds = Boolean(readParams.deviceIds?.length)
-    const res = needsExactSearchFilter
+    const res = needsPostFilter
       ? await collectExactAnalyticsEngineSearchPage<DeviceInfoCF>({
-          search: readParams.search!,
+          search: readParams.search,
+          matchesRow: matchesVersion,
           getFields: row => (hasDeviceIds ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
           initialCursor: readParams.cursor,
           offset: readParams.offset,
