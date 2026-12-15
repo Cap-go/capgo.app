@@ -100,7 +100,7 @@ describe('push-release-migrations.sh', () => {
     expect(result.calls.slice(-4)).toEqual([
       LIST,
       `psql ${SUPABASE_URL} publication exists`,
-      `psql ${SUPABASE_URL} ALTER PUBLICATION capgo_ps_pub ADD TABLE pgmq.q_jobs, public."New Table"`,
+      `psql ${SUPABASE_URL} ALTER PUBLICATION capgo_ps_pub ADD TABLE pgmq.q_jobs,public."New Table"`,
       REFRESH,
     ])
   })
@@ -116,7 +116,20 @@ describe('push-release-migrations.sh', () => {
     const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, TABLES_AFTER: 'public.t', FAIL_PSQL: 'ALTER PUBLICATION' })
     expect(result.status).toBe(1)
     expect(result.calls).not.toContain(REFRESH)
-    expect(result.stderr).toContain('Rerun on Supabase: ALTER PUBLICATION capgo_ps_pub ADD TABLE public.t')
+    expect(result.stderr).toContain('on Supabase: ALTER PUBLICATION capgo_ps_pub ADD TABLE public.t; then on PlanetScale: ALTER SUBSCRIPTION capgo_ps_sub REFRESH PUBLICATION')
+  })
+
+  it('fails before the refresh when the publication lookup fails', () => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, TABLES_AFTER: 'public.t', FAIL_PSQL: 'FROM pg_publication' })
+    expect(result.status).toBe(1)
+    expect(result.calls).not.toContain(REFRESH)
+    expect(result.stderr).toContain('looking up the publication failed')
+  })
+
+  it('prints the tables a failed Supabase push already created, for after the rerun', () => {
+    const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_URL: SUPABASE_URL, TABLES_AFTER: 'public.t' })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('already created public.t on Supabase. After the rerun, run on Supabase: ALTER PUBLICATION capgo_ps_pub ADD TABLE public.t')
   })
 
   it('lists tables only in the replicated schemas, and stops before any push if that fails', () => {
@@ -164,7 +177,7 @@ describe('push-release-migrations.sh', () => {
   it('does not refresh the subscription when the Supabase push fails', () => {
     const result = push({ PLANETSCALE_DB_URL: PLANETSCALE_URL, FAIL_URL: SUPABASE_URL })
     expect(result.status).toBe(1)
-    expect(result.calls.filter(call => call.startsWith('psql'))).toEqual([LIST])
+    expect(result.calls.filter(call => call.startsWith('psql'))).toEqual([LIST, LIST])
     expect(result.stderr).toContain('Supabase migration push failed after PlanetScale succeeded')
   })
 

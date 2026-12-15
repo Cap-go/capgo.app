@@ -107,25 +107,45 @@ if ! push_migrations "$PLANETSCALE_DB_URL"; then
   exit 1
 fi
 
+# Tables created on Supabase since tables_before, as a comma-separated ADD TABLE list.
+new_tables_since_start() {
+  local tables_after
+  tables_after="$(list_replicated_tables)" || return 1
+  LC_ALL=C comm -13 <(printf '%s\n' "$tables_before" | LC_ALL=C sort) <(printf '%s\n' "$tables_after" | LC_ALL=C sort) \
+    | sed '/^$/d' | paste -sd, -
+}
+
+recovery_sql() {
+  printf 'on Supabase: ALTER PUBLICATION %s ADD TABLE %s; then on PlanetScale: ALTER SUBSCRIPTION %s REFRESH PUBLICATION' \
+    "$SUPABASE_PUBLICATION" "${1:-<new tables>}" "$PLANETSCALE_SUBSCRIPTION"
+}
+
 echo 'Replication window: pushing migrations to Supabase'
 if ! push_migrations "$DATABASE_URL"; then
   echo '::error::Supabase migration push failed after PlanetScale succeeded. PlanetScale is ahead, which additive-only migrations tolerate; fix Supabase, then rerun the deploy.' >&2
+  # Earlier migrations of this release may already have created tables; a rerun won't see them as new.
+  if partial="$(new_tables_since_start)" && [[ -n "$partial" ]]; then
+    echo "::error::This failed push already created $partial on Supabase. After the rerun, run $(recovery_sql "$partial")" >&2
+  fi
   exit 1
 fi
 
-if ! tables_after="$(list_replicated_tables)"; then
-  echo "::error::Migrations are applied on both databases, but listing Supabase tables failed, so new tables were not added to $SUPABASE_PUBLICATION. Add them with ALTER PUBLICATION $SUPABASE_PUBLICATION ADD TABLE ..., then run ALTER SUBSCRIPTION $PLANETSCALE_SUBSCRIPTION REFRESH PUBLICATION on PlanetScale." >&2
+if ! new_tables="$(new_tables_since_start)"; then
+  echo "::error::Migrations are applied on both databases, but listing Supabase tables failed, so new tables were not published. Run $(recovery_sql)" >&2
   exit 1
 fi
-new_tables="$(LC_ALL=C comm -13 <(printf '%s\n' "$tables_before" | LC_ALL=C sort) <(printf '%s\n' "$tables_after" | LC_ALL=C sort) | sed '/^$/d' | paste -sd, - | sed 's/,/, /g')"
 if [[ -n "$new_tables" ]]; then
-  if [[ "$(supabase_sql "SELECT count(*) FROM pg_publication WHERE pubname = '$SUPABASE_PUBLICATION'")" != 1 ]]; then
+  if ! publication_count="$(supabase_sql "SELECT count(*) FROM pg_publication WHERE pubname = '$SUPABASE_PUBLICATION'")"; then
+    echo "::error::Migrations are applied on both databases, but looking up the publication failed. Run $(recovery_sql "$new_tables")" >&2
+    exit 1
+  fi
+  if [[ "$publication_count" != 1 ]]; then
     echo "Replication window: publication $SUPABASE_PUBLICATION does not exist on Supabase; not adding $new_tables"
   else
     # Needs ownership of the publication and of each table; see docs/operations/planetscale-replication-window.md.
     echo "Replication window: adding $new_tables to publication $SUPABASE_PUBLICATION"
     if ! supabase_sql "ALTER PUBLICATION $SUPABASE_PUBLICATION ADD TABLE $new_tables"; then
-      echo "::error::Migrations are applied on both databases, but adding the new tables to the publication failed. Rerun on Supabase: ALTER PUBLICATION $SUPABASE_PUBLICATION ADD TABLE $new_tables; then on PlanetScale: ALTER SUBSCRIPTION $PLANETSCALE_SUBSCRIPTION REFRESH PUBLICATION" >&2
+      echo "::error::Migrations are applied on both databases, but adding the new tables to the publication failed. Run $(recovery_sql "$new_tables")" >&2
       exit 1
     fi
   fi

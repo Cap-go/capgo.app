@@ -29,9 +29,9 @@ what it requires.
    the new tables start replicating. With the default `copy_data = true`, the
    refresh copies their current Supabase rows.
 
-If step 4 or 5 fails, the deploy fails and prints the exact commands to rerun.
-A rerun of the deploy won't redo step 4, because the tables then already
-exist before the push.
+If step 3, 4 or 5 fails, the deploy fails and prints the exact SQL to run by
+hand, including the tables already created. A rerun of the deploy won't publish
+them, because they then exist before the push.
 
 PlanetScale goes first because a subscriber may have more columns or tables
 than the publisher (the extra columns take their default), but replication
