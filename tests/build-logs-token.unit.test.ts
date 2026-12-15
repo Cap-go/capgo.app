@@ -47,7 +47,7 @@ describe('GET /build/logs_token/:jobId', () => {
     expect(payload).toMatchObject({ job_id: 'job_abc', app_id: 'com.example.app', role: 'read' })
     expect(payload.exp! - payload.iat!).toBe(60 * 60)
     expect(mocks.permission).toHaveBeenCalledWith(expect.anything(), 'app.read_logs', { appId: 'com.example.app' })
-    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('builder_job_id = $1'), ['job_abc'])
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('reylo_query."builder_job_id" = $1'), ['job_abc', 2])
   })
 
   it('rejects callers without app.read_logs', async () => {

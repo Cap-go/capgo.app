@@ -12,16 +12,16 @@ import { parseOrgOnboardingDevelopmentEnvironment, parseOrgOnboardingIntent } fr
 import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
 import { authPrincipal, setRequestApikeyHeader, withRlsContext } from '../../utils/pg_rls.ts'
+import { limit, orderBy, where } from '../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
+import { deleteStripeInfoByCustomerId, plansFull } from '../../utils/shared_queries/billing.generated.ts'
+import { getUserEmailById } from '../../utils/shared_queries/lookups.ts'
 import { getPlanProductId } from '../../utils/stripe.ts'
 import { canChooseUsBillingAccount, resolveNewOrgBillingAccount } from '../../utils/stripe_billing.ts'
 import {
   checkApikeyGlobalOrgCreatePermission,
   checkApikeyOrgCreateCapability,
-  deletePendingStripeInfo,
-  getInitialPlanForMau as getInitialPlanForMauQuery,
   getOrgSuperAdminRoleId,
-  getUserEmailForSupportLogs,
   grantApikeyOrgSuperAdminBinding,
   insertOrganization,
   insertPendingStripeInfo,
@@ -50,7 +50,7 @@ async function getInitialPlanForMau(pg: PgClient, estimatedMau: number) {
   let plan: { name: string, stripe_id: string, stripe_id_us: string | null, mau: number } | null = null
   let error: unknown = null
   try {
-    const row = await getInitialPlanForMauQuery.run(pg, { estimatedMau })
+    const [row] = await plansFull.extend(where`${plansFull.$mau} >= ${estimatedMau}`, orderBy`${plansFull.$mau} asc`, limit(1)).run(pg)
     plan = row ? { ...row, mau: Number(row.mau) } : null
   }
   catch (planError) {
@@ -109,27 +109,26 @@ async function createPendingStripeInfo(c: Context<MiddlewareKeyVariables>, pg: P
 async function getOwnerEmail(c: Context<MiddlewareKeyVariables>, auth: AuthInfo) {
   if (auth.authType === 'jwt') {
     const principal = authPrincipal(c, auth)
-    let self: { email: string | null } | null = null
+    let email: string | null = null
     let error: unknown = null
     try {
-      self = await withRlsContext(c, principal, client => getUserEmailForSupportLogs.run(client, { userId: auth.userId }))
+      email = await withRlsContext(c, principal, client => getUserEmailById(client, auth.userId))
     }
     catch (lookupError) {
       error = lookupError
     }
 
-    if (error || !self?.email) {
+    if (error || !email) {
       throw simpleError('cannot_get_user', 'Cannot get user', { error: (error as Error | null)?.message })
     }
 
-    return self.email
+    return email
   }
 
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const row = await getUserEmailForSupportLogs.run(pgClient, { userId: auth.userId })
-    const email = row?.email
+    const email = await getUserEmailById(pgClient, auth.userId)
     if (!email) {
       throw simpleError('cannot_get_user', 'Cannot get user')
     }
@@ -320,7 +319,7 @@ export async function post(
       }
     }
     catch (error) {
-      await deletePendingStripeInfo.run(pg, { customerId: pendingCustomerId }).catch((cleanupError: unknown) => {
+      await deleteStripeInfoByCustomerId.run(pg, { customerId: pendingCustomerId }).catch((cleanupError: unknown) => {
         cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot clean up pending stripe_info', pendingCustomerId, error: cleanupError })
       })
 

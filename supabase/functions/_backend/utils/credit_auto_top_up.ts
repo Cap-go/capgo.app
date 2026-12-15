@@ -5,20 +5,17 @@ import type { BillingAccount } from './stripe.ts'
 import Stripe from 'stripe'
 import {
   getCreditAutoTopUpMonthTotal,
-  getOrgAutoTopUpLimit,
-  getOrgAutoTopUpSettings,
-  getOrgCustomerId,
   getOrgUsageCreditBalance,
-  getPlanByName,
-  getStripeInfoProductId,
   topUpUsageCreditsAuto,
   tryClaimCreditAutoTopUp,
   updateOrgAutoTopUpSettings,
   updateOrgAutoTopUpSettingsWithLimit,
 } from './billing_queries.generated.ts'
+import { findOrgBillingRow, findStripeInfoRow, plansNamed } from './billing_rows.ts'
 import { getFallbackCreditProductId } from './credits.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
+import type { orgsBilling } from './shared_queries/billing.generated.ts'
 import { getBillingAccountForCustomer, getOneTimePriceId, getStripe, isStripeConfiguredForAccount, planProductIdOrFilter, resolvePlanCreditProductId } from './stripe.ts'
 import { isAutomaticTaxEnabled, queryPlanByProductId, singleRowOrNull } from './stripe_billing.ts'
 
@@ -168,11 +165,11 @@ async function getCreditProductIdForCustomer(
 ): Promise<string> {
   const billingAccount = billingAccountOverride ?? await getBillingAccountForCustomer(c, customerId)
   const loadSoloPlan = async () => {
-    const data = singleRowOrNull(await adminQuery(c, client => getPlanByName.run(client, { planName: 'Solo' })))
+    const data = singleRowOrNull(await adminQuery(c, client => plansNamed('Solo').run(client)))
     return data ? { credit_id: resolvePlanCreditProductId(data, billingAccount) } : null
   }
 
-  const stripeInfo = await adminQuery(c, client => getStripeInfoProductId.run(client, { customerId }))
+  const stripeInfo = await adminQuery(c, client => findStripeInfoRow(client, customerId))
     .catch(() => null)
 
   if (!stripeInfo?.product_id)
@@ -361,10 +358,10 @@ async function chargeOffSessionCredits(
 }
 
 export async function getAutoTopUpSettings(c: Context, orgId: string): Promise<AutoTopUpSettings> {
-  let org: getOrgAutoTopUpSettings.Row | null = null
+  let org: orgsBilling.Row | null = null
   let error: unknown = null
   try {
-    org = await adminQuery(c, client => getOrgAutoTopUpSettings.run(client, { orgId }))
+    org = await adminQuery(c, client => findOrgBillingRow(client, orgId))
   }
   catch (lookupError) {
     error = lookupError
@@ -403,7 +400,7 @@ export async function saveAutoTopUpSettings(
   threshold: number,
   monthlyLimit?: number,
 ): Promise<AutoTopUpSettings> {
-  const org = await adminQuery(c, client => getOrgAutoTopUpLimit.run(client, { orgId }))
+  const org = await adminQuery(c, client => findOrgBillingRow(client, orgId))
 
   if (!org)
     throw new Error('stripe_customer_missing')
@@ -445,7 +442,7 @@ export async function saveAutoTopUpSettings(
 
 /** Returns true when credits were granted, so the caller can re-apply them to the overage. */
 export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<boolean> {
-  const org = await adminQuery(c, client => getOrgCustomerId.run(client, { orgId }))
+  const org = await adminQuery(c, client => findOrgBillingRow(client, orgId))
     .catch(() => null)
 
   if (!org?.customer_id)

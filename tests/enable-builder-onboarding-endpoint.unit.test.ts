@@ -154,7 +154,7 @@ describe.each(['builder', 'ota'])('%s activation endpoint', (path) => {
     const execute = mocks.execute.getMockImplementation()!
     let scopeReads = 0
     mocks.execute.mockImplementation((sql: string, params: readonly unknown[] = []) => {
-      if (/SELECT owner_org\s+FROM public\.apps/.test(sql) && !sql.includes('FOR UPDATE')) {
+      if (/FROM public\.apps\s+\) reylo_query/.test(sql) && !sql.includes('FOR UPDATE')) {
         scopeReads++
         if (repeated || scopeReads === 1)
           return { rows: [{ owner_org: PREVIOUS_ORG_ID }] }

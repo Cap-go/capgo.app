@@ -8,7 +8,11 @@ import { checkPermission } from '../utils/rbac.ts'
 import { s3 } from '../utils/s3.ts'
 import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
-import { findAppOwnerOrgByAppId, findUploadLinkVersion, setAppVersionR2Path } from './queries.generated.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appByAppId } from '../utils/shared_queries/lookups.ts'
+import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
+import { setAppVersionR2Path } from './queries.generated.ts'
 
 interface DataUpload {
   name: string
@@ -41,15 +45,22 @@ app.post('/', middlewareKey(), async (c) => {
 
   // Both reads run as the API key; a failed read ends the lookup (nothing is written here).
   const lookup = await withRlsContext(c, apikeyPrincipal(c, capgkey), async (client) => {
-    const appRow = await findAppOwnerOrgByAppId.run(client, { appId: body.app_id })
+    const appRow = await Promise.resolve()
+      .then(() => appByAppId(body.app_id).run(client))
+      .then(rows => rows[0] ?? null)
       .catch((error: unknown) => ({ error }))
     if (!appRow || 'error' in appRow)
       return { errorApp: appRow && 'error' in appRow ? appRow.error : singleRowError(0) }
-    const versionRow = await findUploadLinkVersion.run(client, {
-      name: body.name,
-      appId: body.app_id,
-      userId: apikey.user_id,
-    }).catch((error: unknown) => ({ error }))
+    const versionRow = await Promise.resolve()
+      .then(() => appVersionsRef.extend(
+        where`${appVersionsRef.$name} = ${body.name}`,
+        where`${appVersionsRef.$app_id} = ${body.app_id}`,
+        where`${appVersionsRef.$storage_provider} = ${'r2-direct'}`,
+        where`${appVersionsRef.$user_id} = ${apikey.user_id}`,
+        limit(2),
+      ).run(client))
+      .then(atMostOne)
+      .catch((error: unknown) => ({ error }))
     if (!versionRow || 'error' in versionRow)
       return { app: appRow, errorVersion: versionRow && 'error' in versionRow ? versionRow.error : singleRowError(0) }
     return { app: appRow, version: { id: Number(versionRow.id), name: versionRow.name } }

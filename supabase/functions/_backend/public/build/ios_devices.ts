@@ -8,13 +8,13 @@ import { createSignedLinkToken, signedLinkSecret, verifySignedLinkToken } from '
 import { backgroundTask } from '../../utils/utils.ts'
 import {
   deleteBuildIosDevice,
-  getAppForIosRegistration,
   listBuildIosDevices,
   lockAppOwnerForUpdate,
   markBuildIosDeviceFailedByUdid,
   markBuildIosDeviceRegisteredByUdid,
   upsertBuildIosDeviceIfUnderLimit,
 } from '../queries.generated.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
 import { ascClient, ascToken, registerDevice } from './apple_connect.ts'
 import { actorFromApikey, getAppOwnerOrg, loadStoredBuildCredentials, requireAppPermission, withAdminPg } from './credentials.ts'
 import { MAX_IOS_DEVICES_PER_APP, setupIosSigning, storedAscKey } from './ios_signing.ts'
@@ -74,7 +74,7 @@ function expiredPage(reason: 'invalid' | 'expired'): Response {
 
 async function loadRegistrationApp(c: Context, appId: string): Promise<LoadedPhoneApp> {
   try {
-    const row = await withAdminPg(c, pg => getAppForIosRegistration.run(pg, { appId }))
+    const [row] = await withAdminPg(c, pg => appByAppId(appId).run(pg))
     return {
       name: row?.name?.trim() || appId,
       iconUrl: row?.icon_url?.trim() || null,

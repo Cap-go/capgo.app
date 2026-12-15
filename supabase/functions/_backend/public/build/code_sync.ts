@@ -8,13 +8,13 @@ import { getEnv } from '../../utils/utils.ts'
 import {
   deleteAppCodeSync,
   getAppCodeSync,
-  getCodeSyncAuthor,
   insertCodeSyncAuditLog,
   lockAppOwnerForUpdate,
   resealAppCodeSync,
   updateAppCodeSyncBranch,
   upsertAppCodeSync,
 } from '../queries.generated.ts'
+import { userById } from '../../utils/shared_queries/lookups.ts'
 import { getAppOwnerOrg, requireAppPermission, withAdminPg } from './credentials.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
 import { callerApikeyId, callTerminal, requireSessionId, resolveTerminalApp } from './terminal.ts'
@@ -339,7 +339,7 @@ export async function deleteCodeSync(c: Context, userId: string, appIdInput: unk
 
 async function authorFor(c: Context, userId: string): Promise<{ name?: string, email?: string }> {
   try {
-    const row = await withAdminPg(c, pg => getCodeSyncAuthor.run(pg, { userId }))
+    const [row] = await withAdminPg(c, pg => userById(userId).run(pg))
     const name = [row?.first_name, row?.last_name].filter(Boolean).join(' ').trim()
     return { name: name || undefined, email: row?.email || undefined }
   }

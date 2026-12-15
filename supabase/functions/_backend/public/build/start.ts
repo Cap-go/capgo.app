@@ -12,12 +12,11 @@ import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
 import {
-  getBuildRequestForFail,
-  getBuildRequestForStart,
   markBuildRequestFailedCas,
   markBuildRequestFailedUnguarded,
   markBuildRequestStartedCas,
 } from '../queries.generated.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 import { isNativeBuildConcurrencyLimitError, reserveNativeBuildSlot } from './concurrency.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
 
@@ -144,7 +143,7 @@ async function markBuildAsFailedWithClient(
   let row: FailedBuildRow | null = null
   let selectError: Error | null = null
   try {
-    const rows = await getBuildRequestForFail.run(pg, { jobId, appId })
+    const rows = await buildRequestsByJobAndApp(jobId, appId).run(pg)
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')
@@ -282,7 +281,7 @@ export async function startBuild(
     type StartBuildRow = Pick<Database['public']['Tables']['build_requests']['Row'], 'id' | 'app_id' | 'owner_org' | 'requested_by' | 'status' | 'platform' | 'build_mode' | 'uses_stored_credentials'>
     let buildRequest: StartBuildRow | null
     try {
-      const rows = await withRlsContext(c, principal, client => getBuildRequestForStart.run(client, { jobId, appId }))
+      const rows = await withRlsContext(c, principal, client => buildRequestsByJobAndApp(jobId, appId).run(client))
       // maybeSingle(): more than one row was an error under PostgREST
       if (rows.length > 1)
         throw new Error('JSON object requested, multiple (or no) rows returned')

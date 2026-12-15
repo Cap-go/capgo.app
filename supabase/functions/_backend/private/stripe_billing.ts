@@ -41,7 +41,7 @@ import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
 import { TRIAL_CARD_DAYS } from '../utils/direct_offer.ts'
 import { cancelTrialPlan, getTrialPlanSummary, hasActiveCardTrial, isOrgRequiringCardForTrial, listSchedulableTrialPlans, parseTrialPlanInterval, scheduleTrialPlan, startTrialPlanNow, startTrialWithCard } from '../utils/stripe_trial_plan.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
-import { getOrgCustomerId } from './queries.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 
 // In-app billing: replaces the Stripe billing portal and hosted invoice page.
 
@@ -108,7 +108,7 @@ async function authorizedCustomerId(c: AppContext, orgId: string | undefined, pe
   // Authenticated client: RLS only returns orgs the caller belongs to.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => getOrgCustomerId.run(client, { orgId }))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)

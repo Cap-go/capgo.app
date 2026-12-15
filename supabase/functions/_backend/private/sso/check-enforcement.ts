@@ -6,10 +6,10 @@ import { createHono, parseBody, quickError, useCors } from '../../utils/hono.ts'
 import { getClaimsFromJWT, middlewareAuth } from '../../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { authPrincipal } from '../../utils/pg_rls.ts'
+import { checkIsPlatformAdmin } from '../../utils/queries.generated.ts'
 import { version } from '../../utils/version.ts'
 import {
   checkDomainSso,
-  checkIsPlatformAdmin,
   checkRbacPermissionForOrg,
   getSsoEnforcementByDomain,
 } from '../auth_queries.generated.ts'

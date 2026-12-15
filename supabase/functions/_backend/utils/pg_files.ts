@@ -5,10 +5,8 @@ import { cloudlog } from './logging.ts'
 import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
-import {
-  getAppPlanState,
-  getUserIdFromApikey as getUserIdFromApikeyQuery,
-} from './queries.generated.ts'
+import { getAppByIdWithPlan } from '../plugin_runtime/queries.generated.ts'
+import { getUserIdFromApikey as getUserIdFromApikeyQuery } from './queries.generated.ts'
 
 /**
  * Get user_id from apikey using the existing Postgres function
@@ -97,7 +95,7 @@ export async function getAppPlanStatePg(
     throw new Error('getAppPlanStatePg requires at least one plan action')
 
   try {
-    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getAppPlanState.run(getPgExecutor(client), {
+    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getAppByIdWithPlan.run(getPgExecutor(client), {
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,

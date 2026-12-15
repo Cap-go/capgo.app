@@ -9,7 +9,6 @@ import {
   getOrgIsGoodPlan,
   getOrgTerminalTimeUnit as getOrgTerminalTimeUnitQuery,
   getOrgWithCustomerInfo as getOrgWithCustomerInfoQuery,
-  getPlanByName,
   queueCronStatOrgForOrg,
   updateStripeInfoExceededFlags,
   updateStripeInfoFinalIsGoodPlan,
@@ -17,6 +16,7 @@ import {
   updateStripeInfoPlanStatusWithFlags,
   updateStripeInfoTerminalTimeExceeded,
 } from './billing_queries.generated.ts'
+import { plansNamed } from './billing_rows.ts'
 import { checkExpiringPaymentMethodForOrg } from './card_expiry_dunning.ts'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
 import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
@@ -25,6 +25,7 @@ import { cloudlog, cloudlogErr } from './logging.ts'
 import { sendNotifToOrgMembers, sendNotifToOrgMembersOnce } from './org_email_notifications.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from './org_onboarding_intent.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
+import type { plansFull } from './shared_queries/billing.generated.ts'
 import { syncSubscriptionData } from './stripe.ts'
 import {
   getCurrentPlanNameOrg,
@@ -265,7 +266,7 @@ function terminalTimeIncluded(
   return planSeconds
 }
 
-function toPlanRow(row: getPlanByName.Row): Database['public']['Tables']['plans']['Row'] {
+function toPlanRow(row: plansFull.Row): Database['public']['Tables']['plans']['Row'] {
   return {
     ...row,
     price_m: Number(row.price_m),
@@ -298,7 +299,8 @@ async function getOrgTerminalTimeUnit(c: Context, orgId: string, cycle: BillingC
 
 async function loadPlanByName(c: Context, planName: string | null | undefined, pgDb: PgSession): Promise<Database['public']['Tables']['plans']['Row'] | null> {
   try {
-    const plans = await getPlanByName.run(pgDb, { planName: planName ?? null })
+    // `name = NULL` matched no plan in the former query; skip the round trip for a missing name.
+    const plans = planName == null ? [] : await plansNamed(planName).run(pgDb)
     if (plans.length === 1)
       return toPlanRow(plans[0])
     cloudlogErr({ requestId: c.get('requestId'), message: 'currentPlanError', error: SINGLE_ROW_ERROR })

@@ -1,6 +1,8 @@
 import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
+import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
+import type { RoleBindingRow } from './identity_queries.ts'
 import { sValidator } from '@hono/standard-validator'
 import { getErrorCode } from '../utils/errors.ts'
 import { createHono, useCors } from '../utils/hono.ts'
@@ -9,6 +11,7 @@ import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg } from '../utils/rbac.ts'
+import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { version } from '../utils/version.ts'
 import {
   clearOrgUserRbacRole,
@@ -16,31 +19,30 @@ import {
   deleteChannelPermissionOverridesForChannel,
   deleteOrgChannelPermissionOverrides,
   deleteRoleBindingById,
-  findActiveUserOrgRoleBinding,
   findActiveUserOrgRoleBindingWithRole,
   findApikeyUserByRbacId,
-  findAppByIdAndOrg,
-  findAppPublicIdAndOrgById,
-  findAppPublicIdAndOrgByIdAndOrg,
-  findChannelByLegacyIdAndApp,
-  findChannelByRbacIdAndApp,
-  findGroupInOrg,
   findPendingOrgUserInvite,
-  findRoleByName,
   getApikeyMaxPriorityRank,
-  getRoleBindingById,
-  getRoleBindingOrgId,
-  getRolePriorityRank,
   getUserMaxPriorityRank,
   insertRoleBinding,
   listAppChannelRoleBindings,
   listOrgAssignablePrincipals,
   listOrgRoleBindings,
-  listRolesByNames,
-  lockOneRbacOrg,
-  lockTwoRbacOrgs,
   updateRoleBindingRole as updateRoleBindingRoleQuery,
 } from './auth_queries.generated.ts'
+import {
+  activeUserOrgRoleBinding,
+  appByUuid,
+  appByUuidInOrg,
+  channelByLegacyIdInApp,
+  channelByRbacIdInApp,
+  groupInOrg,
+  roleBindingById,
+  roleById,
+  roleByName,
+  rolesByNames,
+  toRoleBindingRow,
+} from './identity_queries.ts'
 import {
   appIdParamSchema,
   bindingIdParamSchema,
@@ -71,8 +73,8 @@ interface RoleBindingBody {
 
 type ValidationResult<T> = { ok: true, data: T } | { ok: false, status: number, error: string }
 type RouteValidationResult<T> = { ok: true, data: T } | { ok: false, response: Response }
-type RoleBindingRecord = getRoleBindingById.Row
-type RoleRecord = findRoleByName.Row
+type RoleBindingRecord = RoleBindingRow
+type RoleRecord = rolesFull.Row
 const INVALID_APIKEY_ACCESS_ERROR = 'Invalid API key or access'
 type PgSession = ReturnType<typeof getPgExecutor>
 type QueryExecutor = Pick<PgSession, 'query'>
@@ -89,10 +91,10 @@ export async function lockRbacOrgs(
     const secondOrgId = sortedOrgIds[index + 1]
 
     if (secondOrgId) {
-      await lockTwoRbacOrgs.run(pgSession, { firstOrgId, secondOrgId })
+      await lockRbacOrgsPair.run(pgSession, { firstOrgId, secondOrgId })
     }
     else {
-      await lockOneRbacOrg.run(pgSession, { orgId: firstOrgId })
+      await lockRbacOrg.run(pgSession, { orgId: firstOrgId })
     }
   }
 }
@@ -174,7 +176,8 @@ async function validateScopedAppOwnership(
     return { ok: true, data: { channelRbacId: null, publicAppId: null, legacyChannelId: null } }
   }
 
-  const app = await findAppByIdAndOrg.run(pgSession, { appId: appId!, orgId })
+  const [appRow] = await appByUuidInOrg(appId!, orgId).run(pgSession)
+  const app = appRow ? { id: appRow.id, publicAppId: appRow.app_id } : null
 
   if (!app) {
     return { ok: false, status: 404, error: 'App not found in this org' }
@@ -187,17 +190,9 @@ async function validateScopedAppOwnership(
 
     const legacyChannelRowId = getLegacyChannelRowId(channelId)
     const normalizedChannelId = typeof channelId === 'string' ? channelId.trim() : `${channelId}`
-    const channel = legacyChannelRowId !== null
-      ? await findChannelByLegacyIdAndApp.run(pgSession, {
-          legacyChannelId: legacyChannelRowId,
-          publicAppId: app.publicAppId,
-          orgId,
-        })
-      : await findChannelByRbacIdAndApp.run(pgSession, {
-          channelRbacId: normalizedChannelId,
-          publicAppId: app.publicAppId,
-          orgId,
-        })
+    const [channel] = legacyChannelRowId !== null
+      ? await channelByLegacyIdInApp(legacyChannelRowId, app.publicAppId, orgId).run(pgSession)
+      : await channelByRbacIdInApp(normalizedChannelId, app.publicAppId, orgId).run(pgSession)
 
     if (!channel) {
       return { ok: false, status: 404, error: 'Channel not found in this app/org' }
@@ -206,9 +201,9 @@ async function validateScopedAppOwnership(
     return {
       ok: true,
       data: {
-        channelRbacId: channel.rbacId,
+        channelRbacId: channel.rbac_id,
         publicAppId: app.publicAppId,
-        legacyChannelId: Number(channel.legacyId),
+        legacyChannelId: Number(channel.id),
       },
     }
   }
@@ -255,7 +250,7 @@ async function validateGroupPrincipalAccess(
   principalId: string,
   orgId: string,
 ): Promise<ValidationResult<null>> {
-  const group = await findGroupInOrg.run(pgSession, { groupId: principalId, orgId })
+  const [group] = await groupInOrg(principalId, orgId).run(pgSession)
 
   if (!group) {
     return { ok: false, status: 400, error: 'Group not found in this org' }
@@ -280,10 +275,7 @@ async function validateApiKeyPrincipalAccess(
     return { ok: false, status: 400, error: INVALID_APIKEY_ACCESS_ERROR }
   }
 
-  const ownerRbacAccess = await findActiveUserOrgRoleBinding.run(pgSession, {
-    userId: apiKey.user_id,
-    orgId,
-  })
+  const [ownerRbacAccess] = await activeUserOrgRoleBinding(apiKey.user_id, orgId).run(pgSession)
 
   if (ownerRbacAccess) {
     return { ok: true, data: null }
@@ -338,9 +330,9 @@ async function loadRoleBindingLockOrgId(
   pgSession: PgSession,
   bindingId: string,
 ): Promise<string | null> {
-  const binding = await getRoleBindingOrgId.run(pgSession, { bindingId })
+  const [binding] = await roleBindingById(bindingId).run(pgSession)
 
-  return binding?.orgId ?? null
+  return binding?.org_id ?? null
 }
 
 async function loadManagedBinding(
@@ -348,7 +340,8 @@ async function loadManagedBinding(
   pgSession: ReturnType<typeof getPgExecutor>,
   bindingId: string,
 ): Promise<RouteValidationResult<RoleBindingRecord>> {
-  const binding = await getRoleBindingById.run(pgSession, { bindingId })
+  const [bindingRow] = await roleBindingById(bindingId).run(pgSession)
+  const binding = bindingRow ? toRoleBindingRow(bindingRow) : null
 
   if (!binding) {
     return { ok: false, response: c.json({ error: 'Role binding not found' }, 404) }
@@ -380,13 +373,14 @@ async function canManageRoleBindingScope(
     return false
   }
 
-  const app = binding.org_id
-    ? await findAppPublicIdAndOrgByIdAndOrg.run(pgSession, { appId: binding.app_id, orgId: binding.org_id })
-    : await findAppPublicIdAndOrgById.run(pgSession, { appId: binding.app_id })
+  const [appRow] = binding.org_id
+    ? await appByUuidInOrg(binding.app_id, binding.org_id).run(pgSession)
+    : await appByUuid(binding.app_id).run(pgSession)
 
-  if (!app) {
+  if (!appRow) {
     return false
   }
+  const app = { publicAppId: appRow.app_id }
 
   return await checkPermissionPg(c, 'app.update_user_roles', { appId: app.publicAppId }, pgSession, auth.userId, apikeyString)
 }
@@ -397,7 +391,7 @@ async function loadAssignableRoleForBinding(
   binding: RoleBindingRecord,
   roleName: string,
 ): Promise<RouteValidationResult<RoleRecord>> {
-  const role = await findRoleByName.run(pgSession, { roleName })
+  const [role] = await roleByName(roleName).run(pgSession)
 
   if (!role) {
     return { ok: false, response: c.json({ error: 'Role not found' }, 404) }
@@ -497,7 +491,7 @@ export async function prefetchRolesForBindings(
   const missing = [...new Set(roleNames)].filter(name => !cache.roles.has(name))
   if (missing.length === 0)
     return
-  const rows = await listRolesByNames.run(pgSession, { roleNames: missing })
+  const rows = await rolesByNames(missing).run(pgSession)
   for (const name of missing)
     cache.roles.set(name, rows.find(row => row.name === name) ?? null)
 }
@@ -509,9 +503,9 @@ async function resolveRoleByName(
 ): Promise<RoleRecord | null> {
   if (cache?.roles.has(roleName))
     return cache.roles.get(roleName) ?? null
-  const role = await findRoleByName.run(pgSession, { roleName })
-  cache?.roles.set(roleName, role)
-  return role
+  const [role] = await roleByName(roleName).run(pgSession)
+  cache?.roles.set(roleName, role ?? null)
+  return role ?? null
 }
 
 export async function createRoleBindingForPrincipal(
@@ -711,7 +705,8 @@ async function loadRoleBindingApp(
   publicAppId: string
   ownerOrg: string
 } | null> {
-  return findAppPublicIdAndOrgById.run(pgSession, { appId })
+  const [app] = await appByUuid(appId).run(pgSession)
+  return app ? { publicAppId: app.app_id, ownerOrg: app.owner_org } : null
 }
 
 // GET /private/role_bindings/app/:app_id/channel - List direct channel role bindings for an app
@@ -1081,7 +1076,7 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, sValidator('param'
       const binding = bindingResult.data
 
       const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id!)
-      const targetRole = await getRolePriorityRank.run(txPgSession, { roleId: binding.role_id! })
+      const [targetRole] = await roleById(binding.role_id!).run(txPgSession)
 
       if (targetRole && targetRole.priority_rank > callerMaxRank) {
         return { ok: false as const, response: c.json({ error: 'Cannot delete a binding for a role with higher privileges than your own' }, 403) }

@@ -7,8 +7,9 @@ import { cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { getAppOwnerOrg } from '../../utils/shared_queries/lookups.ts'
 import { isValidAppId } from '../../utils/utils.ts'
-import { deleteAppByAppId, getAppOwnerOrg } from '../app_queries.generated.ts'
+import { deleteAppByAppId } from '../app_queries.generated.ts'
 import { expireSimulatorSessions } from '../build/concurrency.ts'
 
 // Version-related and app-related user-facing tables (have RLS)
@@ -48,8 +49,8 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // The app's org, read before any row is deleted: simulator sessions of a device that
     // stopped by itself are settled for this org below, before the apps row goes away.
-    const app = await withRlsTransaction(pg, apikeyRls, client =>
-      getAppOwnerOrg.run(client, { appId }),
+    const appOwnerOrg = await withRlsTransaction(pg, apikeyRls, client =>
+      getAppOwnerOrg(client, appId),
     ).catch((error) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'error settling simulator sessions', error, app_id: appId })
       return null
@@ -73,8 +74,8 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // A simulator whose device stopped by itself is billed up to that stop: settle it now, before the
     // apps delete trigger settles the sessions still open at the current time.
-    if (app?.owner_org) {
-      await expireSimulatorSessions(c, app.owner_org)
+    if (appOwnerOrg) {
+      await expireSimulatorSessions(c, appOwnerOrg)
         .catch(error => cloudlogErr({ requestId: c.get('requestId'), message: 'error settling simulator sessions', error, app_id: appId }))
     }
 

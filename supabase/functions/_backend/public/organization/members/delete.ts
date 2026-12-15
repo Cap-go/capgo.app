@@ -8,14 +8,15 @@ import { cloudlog } from '../../../utils/logging.ts'
 import type { PgClient, PgQueryClient } from '../../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
+import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
+import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
+import { userById } from '../../../utils/shared_queries/lookups.ts'
+import { lockRbacOrg } from '../../../utils/shared_queries/ops.generated.ts'
 import {
-  callLockRbacOrgs,
   deleteOrgBaseMembership,
-  findUserIdByEmail,
   getMemberRemovalRanks as getMemberRemovalRanksQuery,
   getOrgBaseMembership,
-  getUserIdAndEmailById,
 } from '../../queries.generated.ts'
 
 const deleteBodySchema = z.object({
@@ -49,7 +50,7 @@ async function resolveMemberRemovalTargetUserId(
   if (canManageRoles) {
     let rows: { id: string }[]
     try {
-      rows = await findUserIdByEmail.run(pgPool, { email: body.email })
+      rows = await usersRef.extend(where`${usersRef.$email} = ${body.email}`, limit(2)).run(pgPool)
     }
     catch (error) {
       throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user', { orgId: body.orgId }, error)
@@ -66,7 +67,7 @@ async function resolveMemberRemovalTargetUserId(
 
   let callerData: { id: string, email: string | null } | null
   try {
-    callerData = await getUserIdAndEmailById.run(pgPool, { userId: auth.userId })
+    callerData = (await userById(auth.userId).run(pgPool))[0] ?? null
   }
   catch (error) {
     throw quickError(500, 'error_deleting_user_from_organization', 'Error verifying caller account', { orgId: body.orgId }, error)
@@ -175,7 +176,7 @@ async function removeMember(c: Context<MiddlewareKeyVariables>, pgPool: PgClient
     dbClient = await checkoutPgClient(pgPool)
     await beginWriteTransaction(dbClient)
     transactionOpen = true
-    await callLockRbacOrgs.run(dbClient, { orgId: body.orgId })
+    await lockRbacOrg.run(dbClient, { orgId: body.orgId })
     await assertMemberRemovalAuthorizedAfterLock(c, auth, body, targetUserId, dbClient)
 
     // The base-row AFTER DELETE trigger atomically revokes direct/group/key access,

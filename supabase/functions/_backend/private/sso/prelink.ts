@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
+import type { ssoProvidersRef } from '../../utils/shared_queries/identity.generated.ts'
 import { z } from 'zod'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_jwt.ts'
@@ -7,7 +8,7 @@ import { authPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { version } from '../../utils/version.ts'
-import { getSsoProviderForPrelinkRoute } from '../auth_queries.generated.ts'
+import { ssoProviderById } from '../identity_queries.ts'
 import { runPrelinkUsers } from './prelink-shared.ts'
 
 const bodySchema = z.object({
@@ -38,10 +39,10 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
   }
 
   // Use authenticated client for DB read (RLS-enforced)
-  let provider: getSsoProviderForPrelinkRoute.Row | null = null
+  let provider: ssoProvidersRef.Row | null = null
   try {
-    provider = await withRlsContext(c, authPrincipal(c, auth), client =>
-      getSsoProviderForPrelinkRoute.run(client, { providerId: provider_id }))
+    provider = (await withRlsContext(c, authPrincipal(c, auth), client =>
+      ssoProviderById(provider_id).run(client)))[0] ?? null
   }
   catch {}
 

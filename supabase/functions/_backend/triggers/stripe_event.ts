@@ -12,6 +12,8 @@ import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../utils/bento.ts'
+import { findStripeInfoRow, plansNamed } from '../utils/billing_rows.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from '../utils/cloudflare_cache_purge.ts'
 import { handleAutoTopUpInvoicePaid, handleAutoTopUpPaymentIntent } from '../utils/credit_auto_top_up.ts'
 import { getFallbackCreditProductId } from '../utils/credits.ts'
@@ -28,6 +30,8 @@ import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
 import { enforceRegionalPrice, enforceRegionalPriceForCustomer } from '../utils/regional_price.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { orgsRef, plansFull, stripeInfoFull } from '../utils/shared_queries/billing.generated.ts'
 import { signupAttributionTagsForOrg } from '../utils/signup_attribution.ts'
 import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bankTransferPaymentState, bankTransferPlanAlreadyStored, bankTransferSubscriptionStillCurrent, canceledBankTransferKeepsStoredPlan, ensureCustomerMetadata, findInvoiceForCharge, getBillingAccountForCustomer, getCreditCheckoutDetails, getExtraMau, getLatestOpenSubscriptionInvoice, getStripe, getSubscriptionInvoicePaymentIntent, invoiceBillLines, isStripeConfiguredForAccount, isSubscriptionCharge, isSubscriptionInvoice, normalizeBillingAccount, paidInvoiceExtraMau, paidThroughWrite, parsePriceIds, planProductIdOrFilter, resolvePlanCreditProductId, settledPaidThrough, storedPlanConflictsWithPaidInvoice, subscriptionInvoicePaymentStateFromInvoice, subscriptionItemPriceQuantities, syncStripeCustomerCountry, toOpenSubscriptionInvoiceSummary } from '../utils/stripe.ts'
 import { getPriceAmount, getRegionalPriceTier, queryPlanByProductId } from '../utils/stripe_billing.ts'
@@ -49,18 +53,11 @@ import {
   clearStripeInfoCanceledAt,
   clearStripeInfoPastDueOnInvoicePayment,
   deleteProcessedStripeEvent,
-  findOrgByCustomerId,
-  findPlanByName,
-  findStripeInfoByCustomerId,
-  findStripeInfoPlanIds,
-  findStripeInfoProductId,
   findUserForOpenaiFirstPayment,
   getUserEmailById,
   insertOrgStatsRefreshState,
   insertProcessedStripeEvent,
-  listAllBillingPlans,
   listPlansByProductIds,
-  listRevenuePlansByNames,
   lockStripeInfoForInvoicePayment,
   lockStripeInfoForRevenueMovement,
   queueCronStatOrgForOrg,
@@ -458,7 +455,7 @@ async function recomputeOrgPlanStatusAfterStripePlanChange(c: Context, orgId: st
   }
 }
 
-function toPlanRow(row: listAllBillingPlans.Row): PlanRow {
+function toPlanRow(row: plansFull.Row): PlanRow {
   return {
     ...row,
     price_m: Number(row.price_m),
@@ -474,7 +471,7 @@ function toPlanRow(row: listAllBillingPlans.Row): PlanRow {
   } as unknown as PlanRow
 }
 
-function toRevenuePlanRow(row: listRevenuePlansByNames.Row): RevenuePlanRow {
+function toRevenuePlanRow(row: plansFull.Row): RevenuePlanRow {
   return {
     ...row,
     price_m: Number(row.price_m),
@@ -484,7 +481,7 @@ function toRevenuePlanRow(row: listRevenuePlansByNames.Row): RevenuePlanRow {
   } as unknown as RevenuePlanRow
 }
 
-function toStripeInfoRow(row: findStripeInfoByCustomerId.Row): StripeInfoRow {
+function toStripeInfoRow(row: stripeInfoFull.Row): StripeInfoRow {
   return {
     ...row,
     plan_usage: row.plan_usage === null ? null : Number(row.plan_usage),
@@ -740,7 +737,7 @@ async function getBillingBentoEmails(
 
 async function getBillingPlans(c: Context): Promise<PlanRow[]> {
   try {
-    return await withAdminPg(c, async pg => (await listAllBillingPlans.run(pg)).map(toPlanRow))
+    return await withAdminPg(c, async pg => (await plansFull.run(pg)).map(toPlanRow))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getBillingPlans error', error })
@@ -874,7 +871,7 @@ export async function syncBillingBentoTagsFromStoredStripeInfo(c: Context, org: 
 
   let stripeInfo: Pick<StripeInfoRow, 'price_id' | 'product_id'> | null
   try {
-    stripeInfo = await withAdminPg(c, pg => findStripeInfoPlanIds.run(pg, { customerId }))
+    stripeInfo = await withAdminPg(c, pg => findStripeInfoRow(pg, customerId))
   }
   catch (stripeInfoError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'syncBillingBentoTagsFromStoredStripeInfo stripe_info error', customerId, error: stripeInfoError })
@@ -1019,7 +1016,7 @@ function isStaleStripeEvent(
 
 async function getRevenuePlans(c: Context): Promise<RevenuePlanRow[]> {
   try {
-    return await withAdminPg(c, async pg => (await listRevenuePlansByNames.run(pg, { planNames: ['Solo', 'Maker', 'Team', 'Enterprise'] })).map(toRevenuePlanRow))
+    return await withAdminPg(c, async pg => (await plansFull.extend(where`${plansFull.$name} = ANY(${['Solo', 'Maker', 'Team', 'Enterprise']})`).run(pg)).map(toRevenuePlanRow))
   }
   catch (error) {
     cloudlog({
@@ -1361,13 +1358,13 @@ async function persistInvoicePayment(
 async function getCreditTopUpProductIdFromCustomer(c: Context, customerId: string): Promise<string> {
   const billingAccount = await getBillingAccountForCustomer(c, customerId)
   const fetchFallbackPlan = async () => {
-    const data = await withAdminPg(c, async pg => toPlanRow(exactlyOneRow(await findPlanByName.run(pg, { planName: 'Solo' }))))
+    const data = await withAdminPg(c, async pg => toPlanRow(exactlyOneRow(await plansNamed('Solo').run(pg))))
     return { credit_id: resolvePlanCreditProductId(data, billingAccount) }
   }
   let stripeInfo: Pick<StripeInfoRow, 'product_id'> | null = null
   let stripeInfoError: unknown = null
   try {
-    stripeInfo = await withAdminPg(c, pg => findStripeInfoProductId.run(pg, { customerId }))
+    stripeInfo = await withAdminPg(c, pg => findStripeInfoRow(pg, customerId))
   }
   catch (error) {
     stripeInfoError = error
@@ -2029,7 +2026,7 @@ async function didCancel(c: Context, org: Org, customerId: string) {
 
 async function getOrgForCustomerId(c: Context, customerId: string): Promise<Org | null> {
   try {
-    return await withAdminPg(c, pg => findOrgByCustomerId.run(pg, { customerId }))
+    return await withAdminPg(c, async pg => atMostOne(await orgsRef.extend(where`${orgsRef.$customer_id} = ${customerId}`, limit(2)).run(pg)))
   }
   catch (dbError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getOrgForCustomerId error', customerId, error: dbError })
@@ -2211,7 +2208,7 @@ async function loadStripeCustomer(c: Context<MiddlewareKeyVariablesStripe>, stri
   let customerError: unknown = null
   try {
     customer = await withAdminPg(c, async (pg) => {
-      const row = await findStripeInfoByCustomerId.run(pg, { customerId: stripeData.data.customer_id })
+      const row = atMostOne(await stripeInfoFull.extend(where`${stripeInfoFull.$customer_id} = ${stripeData.data.customer_id}`, limit(2)).run(pg))
       return toStripeInfoRow(exactlyOneRow(row ? [row] : []))
     })
   }

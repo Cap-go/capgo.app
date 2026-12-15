@@ -11,12 +11,12 @@ import { middlewareKey } from '../../utils/hono_middleware.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionsBatch } from '../../utils/rbac.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
 import { MAX_MANIFEST_ENTRIES } from '../../utils/manifest_limits.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 import {
   checkOrgMembers2faEnabled,
   checkOrgMembersPasswordPolicy,
-  findAppOwnerOrgByAppId,
   getCliPlanStatusForApp,
   getCliPlanStatusForOrgAll,
   getCliPlanStatusForOrgUpload,
@@ -237,7 +237,7 @@ async function preflightIdentity(supabase: CallerClient, body: CliPreflightBody)
 
 async function visibleApp(supabase: CallerClient, appId: string) {
   return unwrap(
-    await settle(findAppOwnerOrgByAppId.run(supabase, { appId })),
+    await settle(appByAppId(appId).run(supabase).then(rows => rows[0] ?? null)),
     'cannot_get_app',
     'Cannot get app',
   )

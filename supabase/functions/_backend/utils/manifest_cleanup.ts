@@ -2,10 +2,8 @@ import type { getPgExecutor } from './pg.ts'
 import {
   finalizeDeletedVersionManifest,
   lockVersionForManifestCleanup,
-  lockVersionManifestAdvisory,
-  setManifestCleanupLockTimeout,
-  setManifestCleanupStatementTimeout,
 } from './queries.generated.ts'
+import { advisoryXactLockById, setLocalConfig } from './shared_queries/ops.generated.ts'
 
 /**
  * Finalizes a deleted version's manifest bookkeeping in one transaction.
@@ -17,12 +15,12 @@ import {
  */
 export async function deleteVersionManifestBatch(database: ReturnType<typeof getPgExecutor>, versionId: number) {
   return database.transaction(async (tx) => {
-    await setManifestCleanupStatementTimeout.run(tx)
-    await setManifestCleanupLockTimeout.run(tx)
+    await setLocalConfig.run(tx, { name: 'statement_timeout', value: '15s' })
+    await setLocalConfig.run(tx, { name: 'lock_timeout', value: '2s' })
     // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
     // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
     const version = await lockVersionForManifestCleanup.run(tx, { versionId })
-    await lockVersionManifestAdvisory.run(tx, { versionId })
+    await advisoryXactLockById.run(tx, { lockId: versionId })
     if (!version || (!version.deleted && !version.deleted_at))
       return { deleted: 0, complete: true }
 

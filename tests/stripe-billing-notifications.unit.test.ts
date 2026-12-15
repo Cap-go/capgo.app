@@ -60,7 +60,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
 // getPgClient; route RLS-context queries to the same fake explicitly.
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])), null),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [], 'rls')), null),
 }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
@@ -173,7 +173,7 @@ function database(
   },
 ) {
   const processedEvents = new Map<string, string>()
-  mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+  mocks.query.mockImplementation(async (text: string, values: unknown[] = [], via?: 'rls') => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
     if (!table)
       return { rows: [] }
@@ -189,8 +189,10 @@ function database(
       else
         rows = linked ? [org] : []
     }
-    else if (table === 'stripe_info' && text.includes('SELECT billing_account')) {
-      rows = [{ billing_account: storedAccount }]
+    else if (table === 'stripe_info' && text.includes(') reylo_query') && !text.includes('SELECT *')) {
+      // The lean stripe_info lookup: getBillingAccountForCustomer reads it through withRlsContext; the
+      // Bento plan-tag sync reads it on the admin connection, where these fixtures store no plan ids.
+      rows = via === 'rls' ? [{ billing_account: storedAccount }] : []
     }
     else if (table === 'stripe_info' && text.includes('SELECT *')) {
       const merged = fullStripeInfoRow({
@@ -418,7 +420,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(response.status).toBe(matches ? 200 : 500)
     expect(cancel).toHaveBeenCalledTimes(matches ? 1 : 0)
     expect(mocks.query.mock.calls.some(([sql]) => sql.includes('UPDATE public.trial_activation_receipts'))).toBe(matches)
-    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.orgs') || sql.includes('SELECT * FROM public.stripe_info'))).toBe(false)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.orgs') || sql.includes('SELECT *\nFROM public.stripe_info'))).toBe(false)
     expect(mocks.fetch).not.toHaveBeenCalled()
   })
 
@@ -920,7 +922,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     }
 
     expect((await deliver(account, event)).status).toBe(200)
-    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SELECT price_id, product_id') && sql.includes('FROM public.stripe_info'))).toBe(true)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.stripe_info\n) reylo_query'))).toBe(true)
     expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SET past_due_at = CASE'))).toBe(false)
     expect(payment.past_due_at).toBe('2025-10-01T00:00:00.000Z')
     expect(payment.dunning_emails).toEqual(['still-dunning-plan-b@example.com'])

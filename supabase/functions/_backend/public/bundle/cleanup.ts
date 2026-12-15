@@ -11,10 +11,9 @@ import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { isValidAppId } from '../../utils/utils.ts'
-import {
-  listActiveBundlesForCleanup,
-  listChannelLinkedVersions,
-} from '../app_queries.generated.ts'
+import { where } from '../../utils/reylo_clauses.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
+import { listActiveBundlesForCleanup } from '../app_queries.generated.ts'
 
 const booleanLikeSchema = z.union([z.boolean(), z.enum(['true', 'false', '1', '0']).transform(value => value === 'true' || value === '1')])
 
@@ -106,7 +105,7 @@ async function fetchVersionsAndLinks(c: Context<MiddlewareKeyVariables>, apikey:
 
     const linked = new Set<number>()
     try {
-      const channels = await listChannelLinkedVersions.run(client, { appId })
+      const channels = await channelsRef.extend(where`${channelsRef.$app_id} = ${appId}`).run(client)
       for (const channel of channels) {
         if (channel.version !== null)
           linked.add(Number(channel.version))

@@ -7,7 +7,7 @@ import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { createStatsDevices } from '../utils/stats.ts'
-import { findAppOwnerOrgByAppId } from './queries.generated.ts'
+import { appByAppId } from '../utils/shared_queries/lookups.ts'
 
 const bodySchema = z.object({
   device_id: z.uuid(),
@@ -46,7 +46,7 @@ app.post('/', middlewareAuth(), async (c) => {
   try {
     pgClient = await getPgClient(c)
     const pgDb = getPgExecutor(pgClient)
-    const appRow = await findAppOwnerOrgByAppId.run(pgDb, { appId: safeBody.app_id })
+    const [appRow] = await appByAppId(safeBody.app_id).run(pgDb)
     appOwnerOrg = appRow?.owner_org ?? null
   }
   catch (error) {

@@ -13,11 +13,13 @@ import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent, syncOrgOnboardingIntentForOrg } from '../utils/org_onboarding_intent.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { orgsFull } from '../utils/shared_queries/billing.generated.ts'
 import { resolveSignupAttributionForOrg, resolveSignupAttributionForUser } from '../utils/signup_attribution.ts'
 import { createStripeCustomer, finalizePendingStripeCustomer, isPendingStripeCustomerId, resolveTrialPlanNameForCustomer } from '../utils/stripe_org.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
-import { getOrgById, getUserEmailById, updateOrgSignupPlugin } from './queries.generated.ts'
+import { getUserEmailById, updateOrgSignupPlugin } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -49,7 +51,8 @@ async function processOrgCreate(c: Context<MiddlewareKeyVariables>, pg: PgClient
   let orgRow: Database['public']['Tables']['orgs']['Row'] | null = null
   let orgLoadError: unknown
   try {
-    orgRow = await getOrgById.run(pg, { orgId: queuedRecord.id }) as Database['public']['Tables']['orgs']['Row'] | null
+    const [row] = await orgsFull.extend(where`${orgsFull.$id} = ${queuedRecord.id}`, limit(1)).run(pg)
+    orgRow = (row ?? null) as unknown as Database['public']['Tables']['orgs']['Row'] | null
   }
   catch (error) {
     orgLoadError = error

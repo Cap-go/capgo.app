@@ -9,12 +9,14 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, applyRlsContext, authPrincipal } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { emailPreferencesPatchSchema, ORG_SETTINGS_EMAIL_PREFERENCE_KEYS } from '../../utils/settings_email_preferences.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { getStripeCustomerName, isDeterministicStripeCustomerUpdateError, updateCustomerOrganizationName } from '../../utils/stripe.ts'
+import { orgsFull } from '../../utils/shared_queries/billing.generated.ts'
 import { apikeyHasOrgRightWithPolicy } from '../../utils/supabase.ts'
-import { callHas2faEnabled, callStripHtml, getOrgById } from '../queries.generated.ts'
+import { callHas2faEnabled, callStripHtml } from '../queries.generated.ts'
 import { normalizeWebsiteUrl } from './website.ts'
 
 const passwordPolicyMinLengthSchema = z.number().int().min(6).refine(
@@ -394,7 +396,7 @@ async function getOrgForNameSync(
   let client: PgQueryClient | null = null
   try {
     client = await checkoutPgClient(pgPool)
-    const data = await getOrgById.run(client, { orgId })
+    const [data] = await orgsFull.extend(where`${orgsFull.$id} = ${orgId}`, limit(1)).run(client)
     if (!data) {
       throw simpleError('cannot_get_org', 'Cannot get org', { error: 'org_not_found' })
     }

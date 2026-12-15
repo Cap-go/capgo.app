@@ -6,6 +6,10 @@ import { BRES, simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, setRequestApikeyHeader, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { lockRbacOrg } from '../../utils/shared_queries/ops.generated.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 import {
   acquireBundlesAdvisoryXactLocks,
@@ -13,14 +17,11 @@ import {
   checkChannelDeletePermissionDirect,
   deleteChannelByIdAndApp,
   deleteChannelByIdAppName,
-  findChannelIdsByAppAndName,
   findPreviewChannelBindingForKeyShare,
-  getChannelOwnerOrgByName,
   lockActivePreviewBundles,
   lockAppOwnerOrg,
   lockBundlesForUpdateOrdered,
   lockPreviewChannelByName,
-  lockRbacOrg,
   softDeletePreviewBundles,
 } from '../app_queries.generated.ts'
 
@@ -80,10 +81,11 @@ async function loadPreviewChannelForUpdate(dbClient: PgQueryClient, body: Channe
 }
 
 async function loadPreviewChannelOwner(dbClient: PgQueryClient, body: ChannelSet) {
-  return await getChannelOwnerOrgByName.run(dbClient, {
-    appId: body.app_id,
-    channel: body.channel,
-  })
+  const channel = atMostOne(await channelsRef.extend(
+    where`${channelsRef.$app_id} = ${body.app_id}`,
+    where`${channelsRef.$name} = ${body.channel}`,
+  ).run(dbClient))
+  return channel ? { owner_org: channel.owner_org } : null
 }
 
 async function loadPreviewAppForUpdate(dbClient: PgQueryClient, appId: string) {
@@ -158,7 +160,7 @@ async function deletePreviewChannelAndBundle(
     // Keep the organization, app, channel, then bundle lock order. Org deletion
     // takes the org lock before its cascades, and app transfers update the app
     // before versions and channels. The initial lookup stays unlocked to avoid a cycle.
-    await lockRbacOrg.run(dbClient, { ownerOrg: expectedChannel.owner_org })
+    await lockRbacOrg.run(dbClient, { orgId: expectedChannel.owner_org })
 
     const app = await loadPreviewAppForUpdate(dbClient, body.app_id)
     if (!app) {
@@ -270,8 +272,11 @@ export async function deleteChannel(c: Context<MiddlewareKeyVariables>, body: Ch
   let dataChannel: { id: number } | null = null
   let dbError: unknown = null
   try {
-    const row = await withRlsContext(c, principal, client =>
-      findChannelIdsByAppAndName.run(client, { appId: body.app_id, name: body.channel }))
+    const row = await withRlsContext(c, principal, async client => atMostOne(await channelsRef.extend(
+      where`${channelsRef.$app_id} = ${body.app_id}`,
+      where`${channelsRef.$name} = ${body.channel}`,
+      limit(2),
+    ).run(client)))
     dataChannel = row ? { id: Number(row.id) } : null
   }
   catch (error) {
