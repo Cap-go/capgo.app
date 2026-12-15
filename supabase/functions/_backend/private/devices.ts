@@ -14,6 +14,7 @@ import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { countDevices, countInstallSources, readDevices } from '../utils/stats.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import { DEFAULT_LIMIT } from '../utils/types.ts'
 import { Constants } from '../utils/supabase.types.ts'
 import { parseVersionCompareFilter, VERSION_COMPARE_OPS } from '../utils/versionCompare.ts'
 import { listOverrideDeviceIds } from './queries.generated.ts'
@@ -266,7 +267,20 @@ app.post('/', middlewareAuth(), async (c) => {
     })
   }
   const { params, customIdMode } = toReadDevicesParams(body, body.limit)
-  return c.json(await readDevices(c, params, customIdMode))
+  const page = await readDevices(c, params, customIdMode)
+  // The console caches one cursor per numbered page. A sparse scan cursor
+  // must be consumed here before it can shift the next logical page.
+  const remaining = (params.limit ?? DEFAULT_LIMIT) - page.data.length
+  if (page.hasMore && page.nextCursor && remaining > 0) {
+    const rest = await readDevices(c, {
+      ...params,
+      cursor: page.nextCursor,
+      offset: undefined,
+      limit: remaining,
+    }, customIdMode, { requireCompletePage: true })
+    return c.json({ ...rest, data: [...page.data, ...rest.data] })
+  }
+  return c.json(page)
 })
 
 app.post('/export', middlewareAuth(), async (c) => {

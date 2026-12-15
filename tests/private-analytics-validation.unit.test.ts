@@ -286,6 +286,30 @@ describe('private analytics route validation', () => {
     }), false)
   })
 
+  it.each([0, 1])('finishes a sparse scan with %i initial matches inside the same console page', async (initial) => {
+    const first = initial ? [{ device_id: 'first' }] : []
+    const last = { device_id: 'last' }
+    readDevicesMock
+      .mockResolvedValueOnce({ data: first, nextCursor: 'scan-boundary', hasMore: true })
+      .mockResolvedValueOnce({ data: [last], hasMore: false })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      osVersion: '14',
+      osVersionOp: 'gte',
+      limit: 10,
+    }))
+
+    expect(await response.json()).toEqual({ data: [...first, last], hasMore: false })
+    expect(readDevicesMock).toHaveBeenCalledTimes(2)
+    expect(readDevicesMock).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      cursor: 'scan-boundary',
+      limit: 10 - initial,
+      offset: undefined,
+      os_version_compare: { op: 'gte', value: '14' },
+    }), false, { requireCompletePage: true })
+  })
+
   it('passes osVersion compare filters to countDevices on /private/devices', async () => {
     countDevicesMock.mockResolvedValue(3)
 
