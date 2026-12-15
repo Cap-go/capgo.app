@@ -61,6 +61,7 @@ tests/plan-status-writes.test.ts
 tests/plugin-kv-state-sync.test.ts
 tests/plugin-state-eu-source.test.ts
 tests/plugin-state-partial-ack.test.ts
+tests/postgrest-closed.test.ts
 tests/process-cron-stats-jobs.test.ts
 tests/process-cron-sync-sub-jobs.test.ts
 tests/public-channel-uniqueness.test.ts
@@ -74,6 +75,7 @@ tests/rbac-jwt-capgkey-priority.test.ts
 tests/rbac-permissions.test.ts
 tests/rbac-priority-guards.test.ts
 tests/read-replica-schema-catalog.test.ts
+tests/repair-bundle-cutoff.test.ts
 tests/rollout-auto-pause-order.test.ts
 tests/security-definer-execute-hardening.test.ts
 tests/security-oracle-rpc-hardening.test.ts

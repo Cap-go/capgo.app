@@ -724,7 +724,9 @@ jobs:
           fi
 
   # Serial plugin hot-path suite (/updates, /stats, /channel_self) on Cloudflare Workers
-  # in both DB and authoritative/strict KV modes. Uses lightweight local Postgres (`local-db`)
+  # in both DB and authoritative/strict KV modes. KV mode is split in two lanes, each with
+  # its own database and workers: the KV/replica parity file alone (slowest) and the rest
+  # of the suite. Uses lightweight local Postgres (`local-db`)
   # instead of full `supabase start` (plugin routes never call GoTrue, PostgREST, or Storage API).
   test_cloudflare_plugin:
     needs: changes
@@ -738,8 +740,13 @@ jobs:
         include:
           - name: db
             state: db
-          - name: kv
+            script: test:cloudflare:plugin
+          - name: kv-core
             state: kv
+            script: test:cloudflare:plugin:kv:core
+          - name: kv-state
+            state: kv
+            script: test:cloudflare:plugin:kv:state
     permissions:
       contents: read
     concurrency:
@@ -816,12 +823,7 @@ jobs:
             sleep "${attempt}"
           done
       - name: Run Cloudflare plugin integration tests (serial)
-        run: |
-          if [ "${{ matrix.state }}" = "kv" ]; then
-            bun run test:cloudflare:plugin:kv
-          else
-            bun run test:cloudflare:plugin
-          fi
+        run: bun run ${{ matrix.script }}
       - name: Show Cloudflare Worker logs after plugin test failure
         if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
         run: |
