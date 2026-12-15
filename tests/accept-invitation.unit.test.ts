@@ -88,7 +88,7 @@ function buildPgClient(options: {
     if (query.includes('FROM public.tmp_users'))
       return { rows: [invitation] }
     if (query.includes('FROM public.orgs'))
-      return { rows: [{ password_policy_config: null }] }
+      return { rows: [{ id: ORG_ID, password_policy_config: null }] }
     if (query.includes('INSERT INTO public.users')) {
       return {
         rows: [{
@@ -103,7 +103,7 @@ function buildPgClient(options: {
         }],
       }
     }
-    if (/FROM public\.users\s+WHERE email/.test(query))
+    if (/FROM public\.users\s+\) reylo_query where \(reylo_query\."email" = \$1\)/.test(query))
       return { rows: options.existingUserId ? [{ id: options.existingUserId }] : [] }
     return { rows: [], rowCount: 0 }
   })

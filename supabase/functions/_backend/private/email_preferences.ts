@@ -9,10 +9,12 @@ import { BRES, createHono, parseBody, simpleErrorWithStatus, simpleRateLimit, us
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { getClientIP } from '../utils/rate_limit.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { usersRef } from '../utils/shared_queries/identity.generated.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { getEnv } from '../utils/utils.ts'
 import { version } from '../utils/version.ts'
-import { findUserEmailPreferencesByEmail, updateUserEmailPreferences } from './queries.generated.ts'
+import { updateUserEmailPreferences } from './queries.generated.ts'
 
 /** Preference keys users can manage from the public email footer form. */
 export const PUBLIC_EMAIL_PREFERENCE_KEYS = [
@@ -255,13 +257,14 @@ app.post('/', async (c) => {
     let user: PreferenceUserRow | null = null
     let error: unknown = null
     try {
-      const rows = await findUserEmailPreferencesByEmail.run(pg, {
-        emailPattern: escapeIlikeExact(resolvedEmail),
-      })
+      const rows = await usersRef.extend(
+        where`${usersRef.$email} ILIKE ${escapeIlikeExact(resolvedEmail)}`,
+        limit(2),
+      ).run(pg)
       if (rows.length > 1)
         error = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
       else
-        user = rows[0] ? { ...rows[0], email_preferences: rows[0].email_preferences as Json | null } : null
+        user = rows[0] ? { id: rows[0].id, email: rows[0].email, enable_notifications: rows[0].enable_notifications, opt_for_newsletters: rows[0].opt_for_newsletters, email_preferences: rows[0].email_preferences as Json | null } : null
     }
     catch (lookupError) {
       error = lookupError

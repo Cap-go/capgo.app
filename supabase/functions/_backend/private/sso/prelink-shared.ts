@@ -1,13 +1,14 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
+import type { ssoProvidersRef } from '../../utils/shared_queries/identity.generated.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import {
   deleteEmailIdentityAndClearPassword,
-  getSsoProviderForPrelink,
   listOrgPrelinkCandidates,
 } from '../auth_queries.generated.ts'
+import { ssoProviderById } from '../identity_queries.ts'
 
 export interface PrelinkUsersRequest {
   provider_id: string
@@ -124,11 +125,11 @@ export async function runPrelinkUsers(
     quickError(400, 'public_domain_blocked', 'Cannot prelink users on public email domains')
   }
 
-  let providerCheck: getSsoProviderForPrelink.Row | null = null
+  let providerCheck: ssoProvidersRef.Row | null = null
   let providerCheckError: unknown = null
   const pgClient = await getPgClient(c)
   try {
-    providerCheck = await getSsoProviderForPrelink.run(pgClient, { providerId: provider_id })
+    providerCheck = (await ssoProviderById(provider_id).run(pgClient))[0] ?? null
   }
   catch (error) {
     providerCheckError = error
