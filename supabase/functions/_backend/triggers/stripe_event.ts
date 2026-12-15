@@ -458,6 +458,40 @@ async function recomputeOrgPlanStatusAfterStripePlanChange(c: Context, orgId: st
   }
 }
 
+async function recomputeOrgPlanStatusWithFallback(
+  c: Context,
+  org: Pick<Org, 'id'>,
+  customerId: string | null | undefined,
+): Promise<void> {
+  try {
+    await touchOrgPlanStatsRefreshRequested(c, org.id)
+    await recomputeOrgPlanStatusAfterStripePlanChange(c, org.id)
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'plan status recompute after billing change failed',
+      orgId: org.id,
+      customerId,
+      error,
+    })
+    if (!customerId)
+      return
+    try {
+      await queueOrgPlanStatusRecompute(c, org.id, customerId)
+    }
+    catch (queueError) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'queue cron_stat_org after plan recompute failure failed',
+        orgId: org.id,
+        customerId,
+        error: queueError,
+      })
+    }
+  }
+}
+
 function toPlanRow(row: listAllBillingPlans.Row): PlanRow {
   return {
     ...row,
@@ -528,40 +562,15 @@ async function refreshPlanStatusAfterStripeSubscriptionChange(
   stripeData: StripeData,
   didPersist: StripeSubscriptionPersistOutcome,
   priorStripeInfo?: Pick<StripeInfoRow, 'product_id' | 'price_id'> | null,
+  firstPaidAt?: string | null,
 ): Promise<void> {
-  if (!shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, priorStripeInfo))
+  const planChanged = shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, priorStripeInfo)
+  if (!planChanged && !firstPaidAt)
     return
   if (didPersist !== 'applied' && didPersist !== 'duplicate' && didPersist !== 'stale')
     return
 
-  try {
-    await touchOrgPlanStatsRefreshRequested(c, org.id)
-    await recomputeOrgPlanStatusAfterStripePlanChange(c, org.id)
-  }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'plan status recompute after Stripe plan change failed',
-      orgId: org.id,
-      customerId: stripeData.data.customer_id,
-      error,
-    })
-    const customerId = stripeData.data.customer_id
-    if (!customerId)
-      return
-    try {
-      await queueOrgPlanStatusRecompute(c, org.id, customerId)
-    }
-    catch (queueError) {
-      cloudlogErr({
-        requestId: c.get('requestId'),
-        message: 'queue cron_stat_org after plan recompute failure failed',
-        orgId: org.id,
-        customerId,
-        error: queueError,
-      })
-    }
-  }
+  await recomputeOrgPlanStatusWithFallback(c, org, stripeData.data.customer_id)
 }
 
 function getSubscriptionTrackingState(
@@ -1797,7 +1806,7 @@ async function createdOrUpdated(
           stripeEventId: c.get('stripeEvent')!.id,
           subscriptionId: stripeData.data.subscription_id,
         })
-        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, firstPaidAt)
         return
       }
       if (didPersist === 'stale') {
@@ -1808,7 +1817,7 @@ async function createdOrUpdated(
           eventOccurredAtIso,
           subscriptionId: stripeData.data.subscription_id,
         })
-        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, firstPaidAt)
         return
       }
       if (didPersist === 'missing')
@@ -1816,7 +1825,7 @@ async function createdOrUpdated(
     }
 
     try {
-      await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+      await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, firstPaidAt)
 
       const openAIFirstPaymentAt = getOpenAIFirstPaymentAt({
       firstPaidAt,
@@ -2511,6 +2520,15 @@ async function invoicePaid(
   if (firstPaidAt) {
     // Scheduled first, before any step that can fail the webhook (see createdOrUpdated).
     await scheduleOpenAIFirstPayment(c, org, firstPaidAt, plan?.name || customer.price_id)
+    await refreshPlanStatusAfterStripeSubscriptionChange(c, org, {
+      data: {
+        customer_id: stripeData.data.customer_id,
+        product_id: customer.product_id ?? undefined,
+        price_id: customer.price_id ?? undefined,
+        status: 'succeeded',
+      },
+      isUpgrade: false,
+    }, 'applied', customer, firstPaidAt)
   }
   await syncBillingBentoTagsFromStoredStripeInfo(c, org, stripeData.data.customer_id)
   await backgroundTask(c, Promise.all([
