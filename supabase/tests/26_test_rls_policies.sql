@@ -666,22 +666,16 @@ SELECT
         'deleted_apps should have correct policies'
     );
 
--- Test storage.objects policies
+-- Test storage.objects policies: none, so clients cannot read or write Supabase Storage
 SELECT
-    policies_are(
-        'storage',
-        'objects',
-        ARRAY[
-            'Allow user or apikey to delete they own folder in apps',
-            'Allow user or apikey to delete they own folder in images',
-            'Allow user or apikey to insert they own folder in apps',
-            'Allow user or apikey to insert they own folder in images',
-            'Allow user or apikey to read they own folder in apps',
-            'Allow user or apikey to read they own folder in images',
-            'Allow user or apikey to update they own folder in apps',
-            'Allow user or apikey to update they own folder in images'
-        ],
-        'storage.objects should have correct policies'
+    is(
+        (
+            SELECT count(*)
+            FROM pg_policies
+            WHERE schemaname = 'storage' AND tablename = 'objects'
+        ),
+        0::bigint,
+        'storage.objects should have no client policies'
     );
 
 -- Test storage.buckets policies
