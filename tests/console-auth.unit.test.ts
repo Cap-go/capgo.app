@@ -349,7 +349,7 @@ describe('console auth client', () => {
     // The older user 1 refresh loses the race and must not replace it.
     first.resolve(json(userSession('user-1')))
     const u1 = await u1Refresh
-    expect(u1.data.session).toBeNull()
+    expect(u1.data.session?.user.id).toBe('user-2')
     expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
     auth.dispose()
   })
@@ -380,10 +380,67 @@ describe('console auth client', () => {
 
     refresh.resolve(json(userSession('user-2')))
     const stale = await sessionPromise
-    expect(stale.data.session).toBeNull()
+    // getSession answers with the session installed now, never the stale refresh.
+    expect(stale.data.session?.user.id).toBe('user-1')
+    expect(stale.data.session?.access_token).toBe(u1.access_token)
     const stored = JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!)
     expect(stored.user.id).toBe('user-1')
     expect(stored.access_token).toBe(u1.access_token)
+    auth.dispose()
+  })
+
+  it('keeps a refresh that races a profile read of the same session', async () => {
+    const u1 = userSession('user-1')
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(u1))
+    const rotated = session({
+      access_token: fakeJwt({ sub: 'user-1', email: 'user-1@example.com', rotated: true }, 3600),
+      refresh_token: 'refresh-user-1-rotated',
+      user: { id: 'user-1', email: 'user-1@example.com', factors: [] },
+    })
+    const refresh = deferred<Response>()
+    const profile = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? refresh.promise : profile.promise)
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const refreshing = auth.refreshSession()
+    await flush()
+    const reading = auth.getUser()
+    await flush()
+    // The profile of the same user lands first; it must not invalidate the refresh.
+    profile.resolve(json({ id: 'user-1', email: 'user-1@example.com', factors: [], user_metadata: { name: 'One' } }))
+    expect((await reading).data.user?.id).toBe('user-1')
+
+    refresh.resolve(json(rotated))
+    const refreshed = await refreshing
+    expect(refreshed.error).toBeNull()
+    expect(refreshed.data.session?.refresh_token).toBe('refresh-user-1-rotated')
+    const stored = JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!)
+    // The provider rotated the refresh token: keeping the old one would sign the user out later.
+    expect(stored.refresh_token).toBe('refresh-user-1-rotated')
+    auth.dispose()
+  })
+
+  it('answers a refresh superseded by the same user signing in again with the new session', async () => {
+    const stale = userSession('user-1', 5)
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(stale))
+    const fresh = session({
+      access_token: fakeJwt({ sub: 'user-1', email: 'user-1@example.com', fresh: true }, 3600),
+      refresh_token: 'refresh-user-1-fresh',
+      user: { id: 'user-1', email: 'user-1@example.com', factors: [] },
+    })
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? refresh.promise : Promise.resolve(json(fresh)))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const refreshing = auth.refreshSession()
+    await flush()
+    await auth.signInWithPassword({ email: 'user-1@example.com', password: 'pw' })
+
+    refresh.resolve(json(userSession('user-1')))
+    const refreshed = await refreshing
+    expect(refreshed.error).toBeNull()
+    expect(refreshed.data.session?.refresh_token).toBe('refresh-user-1-fresh')
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).refresh_token).toBe('refresh-user-1-fresh')
     auth.dispose()
   })
 })

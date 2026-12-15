@@ -124,8 +124,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   const persist = options.persistSession ?? true
   const listeners = new Set<Listener>()
   let current: Session | null = null
-  // Bumped every time the installed session changes (install, clear, other-tab sync).
-  // A response that was requested before the last change must not overwrite it.
+  // Bumped every time the session's tokens change (install, refresh, clear, other-tab
+  // sync). Profile-only updates keep the tokens and the generation. A refresh that was
+  // requested before the last change must not overwrite it.
   let sessionGeneration = 0
   let refreshing: { token: string, promise: Promise<Result<{ session: Session | null }>> } | null = null
   let refreshTimer: ReturnType<typeof setInterval> | undefined
@@ -147,8 +148,13 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     }
   }
 
+  function sameTokens(a: Session | null, b: Session | null) {
+    return a?.access_token === b?.access_token && a?.refresh_token === b?.refresh_token
+  }
+
   function save(session: Session | null) {
-    sessionGeneration += 1
+    if (!sameTokens(session, current))
+      sessionGeneration += 1
     current = session
     if (!session) {
       verifiedToken = null
@@ -247,12 +253,18 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     if (refreshing?.token === refreshToken)
       return refreshing.promise
     const startedAt = sessionGeneration
+    const startedFrom = current
     const pending = (async () => {
       const result = await request<TokenResponse>('POST', 'token?grant_type=refresh_token', { body: { refresh_token: refreshToken } })
       // Sign-out, a sign-in or another tab may have replaced the session while the
       // request was in flight: its outcome no longer describes the current session.
-      if (sessionGeneration !== startedAt)
-        return { data: { session: null }, error: null }
+      if (sessionGeneration !== startedAt) {
+        // When the same user's session was replaced (another tab refreshed it, or
+        // they signed in again), that newer session is the answer to this refresh.
+        const latest = current
+        const sameUser = !!latest && startedFrom?.refresh_token === refreshToken && !!latest.user?.id && latest.user.id === startedFrom.user?.id
+        return { data: { session: sameUser ? latest : null }, error: null }
+      }
       if (result.error) {
         // The refresh token is gone (rotated elsewhere, revoked, expired): the
         // session is over. Transient failures keep the current session.
@@ -282,7 +294,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     if (!isExpiring(session, EXPIRY_MARGIN_SECONDS))
       return { data: { session }, error: null }
     const refreshed = await refreshWith(session.refresh_token)
-    if (refreshed.error && refreshed.error.name !== 'AuthApiError')
+    // A transient failure keeps the session; a refresh that lost a race to a sign-in,
+    // sign-out or other tab defers to whatever session is installed now.
+    if (!refreshed.error || refreshed.error.name !== 'AuthApiError')
       return { data: { session: current }, error: null }
     return refreshed
   }
@@ -338,10 +352,10 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     const result = await request<User>('GET', 'user', { token })
     if (result.error)
       return { data: { user: null }, error: result.error }
-    // Only fold the profile into the session that issued the request: a sign-in
-    // for another user may have replaced it while /user was in flight.
+    // Only fold the profile into a session of the same user: a sign-in for another
+    // user may have replaced it while /user was in flight.
     const session = current
-    if (!jwt && result.data && session && session.access_token === token)
+    if (!jwt && result.data && session && session.user?.id === result.data.id)
       save({ ...session, user: result.data })
     return { data: { user: result.data }, error: null }
   }
@@ -358,8 +372,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
         if (event.key !== SESSION_STORAGE_KEY)
           return
         const previous = current
-        sessionGeneration += 1
         current = readStoredSession(SESSION_STORAGE_KEY)
+        if (!sameTokens(current, previous))
+          sessionGeneration += 1
         if (!current && previous)
           emit('SIGNED_OUT', null)
         else if (current && (!previous || previous.user?.id !== current.user?.id))
@@ -544,10 +559,10 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const result = await request<User>('PUT', withRedirect('user', options.emailRedirectTo), { token, body: attributes })
       if (result.error || !result.data)
         return { data: { user: null }, error: result.error ?? sessionMissing() }
-      // Only fold the profile into the session that issued the request: a sign-in
-      // for another user may have replaced it while the update was in flight.
+      // Only fold the profile into a session of the same user: a sign-in for another
+      // user may have replaced it while the update was in flight.
       const session = current
-      if (session && session.access_token === token) {
+      if (session && session.user?.id === result.data.id) {
         const next = { ...session, user: result.data }
         save(next)
         emit('USER_UPDATED', next)
