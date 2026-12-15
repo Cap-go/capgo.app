@@ -300,13 +300,15 @@ function getPaidAtUpdate(
   return eventOccurredAtIso
 }
 
+type NullableTimestamp = string | Date | null | undefined
+
 /**
  * paid_at moves from null to a value at most once per org. Decided under the
  * stripe_info row lock, so concurrent webhooks and Stripe retries report the
  * first payment once.
  */
 function resolveFirstPaidAt(
-  lockedPaidAt: string | Date | null | undefined,
+  lockedPaidAt: NullableTimestamp,
   nextPaidAt: string | null | undefined,
 ): string | null {
   if (lockedPaidAt || !nextPaidAt)
@@ -432,7 +434,15 @@ type PriorStripeInfoForPlanRefresh = {
   [K in 'product_id' | 'price_id' | 'status' | 'subscription_id' | 'subscription_anchor_start' | 'subscription_anchor_end' | 'extra_mau']?: StripeInfoRow[K] | null
 }
 
-function parseTimestampMs(value: string | Date | null | undefined): number | null {
+const NON_REFRESHABLE_SUBSCRIPTION_STATUSES = new Set<StripeWebhookStatus>([
+  'created',
+  'past_due',
+  'failed',
+  'canceled',
+  'deleted',
+])
+
+function parseTimestampMs(value: NullableTimestamp): number | null {
   if (value instanceof Date)
     return Number.isFinite(value.getTime()) ? value.getTime() : null
   if (typeof value !== 'string' || !value.trim())
@@ -441,12 +451,59 @@ function parseTimestampMs(value: string | Date | null | undefined): number | nul
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function isSameTimestamp(a: string | Date | null | undefined, b: string | Date | null | undefined): boolean {
+function isSameTimestamp(a: NullableTimestamp, b: NullableTimestamp): boolean {
   const parsedA = parseTimestampMs(a)
   const parsedB = parseTimestampMs(b)
   if (parsedA !== null && parsedB !== null)
     return parsedA === parsedB
   return (a ?? null) === (b ?? null)
+}
+
+function isNonRefreshableSubscriptionStatus(
+  nextStatus: StripeWebhookStatus | null,
+  priorStripeInfo: PriorStripeInfoForPlanRefresh | null | undefined,
+  originalStatus: StripeWebhookStatus | null | undefined,
+): boolean {
+  if (originalStatus === 'past_due')
+    return true
+  if (nextStatus !== null && NON_REFRESHABLE_SUBSCRIPTION_STATUSES.has(nextStatus))
+    return true
+  return nextStatus === 'updated'
+    && priorStripeInfo?.status !== undefined
+    && priorStripeInfo.status !== 'succeeded'
+}
+
+function hasTruthyValueChanged<T>(nextValue: T | null | undefined, priorValue: T | null | undefined): boolean {
+  return Boolean(nextValue && priorValue !== undefined && priorValue !== nextValue)
+}
+
+function hasTimestampChanged(nextValue: NullableTimestamp, priorValue: NullableTimestamp): boolean {
+  return Boolean(nextValue && priorValue !== undefined && !isSameTimestamp(nextValue, priorValue))
+}
+
+function hasStoredBillingFieldChanged(
+  nextData: Pick<StripeData['data'], 'product_id' | 'price_id' | 'status' | 'subscription_id' | 'subscription_anchor_start' | 'subscription_anchor_end' | 'extra_mau'>,
+  priorStripeInfo: PriorStripeInfoForPlanRefresh,
+): boolean {
+  if (
+    hasTruthyValueChanged(nextData.product_id, priorStripeInfo.product_id)
+    || hasTruthyValueChanged(nextData.price_id, priorStripeInfo.price_id)
+    || hasTruthyValueChanged(nextData.subscription_id, priorStripeInfo.subscription_id)
+  ) {
+    return true
+  }
+
+  const statusBecameSucceeded = nextData.status === 'succeeded'
+    && priorStripeInfo.status !== undefined
+    && priorStripeInfo.status !== 'succeeded'
+  const extraMauChanged = nextData.extra_mau !== undefined
+    && priorStripeInfo.extra_mau !== undefined
+    && Number(priorStripeInfo.extra_mau ?? 0) !== Number(nextData.extra_mau ?? 0)
+
+  return statusBecameSucceeded
+    || hasTimestampChanged(nextData.subscription_anchor_start, priorStripeInfo.subscription_anchor_start)
+    || hasTimestampChanged(nextData.subscription_anchor_end, priorStripeInfo.subscription_anchor_end)
+    || extraMauChanged
 }
 
 export function shouldRefreshPlanStatusAfterStripeSubscriptionChange(
@@ -455,78 +512,20 @@ export function shouldRefreshPlanStatusAfterStripeSubscriptionChange(
   originalStatus?: StripeWebhookStatus | null,
 ) {
   const nextStatus = stripeData.data.status ?? null
-  if (
-    originalStatus === 'past_due'
-    || nextStatus === 'created'
-    || nextStatus === 'past_due'
-    || nextStatus === 'failed'
-    || nextStatus === 'canceled'
-    || nextStatus === 'deleted'
-  ) {
+  if (isNonRefreshableSubscriptionStatus(nextStatus, priorStripeInfo, originalStatus))
     return false
-  }
-  if (
-    nextStatus === 'updated'
-    && priorStripeInfo?.status !== undefined
-    && priorStripeInfo.status !== 'succeeded'
-  ) {
-    return false
-  }
 
   if (shouldRecomputePlanStatusAfterStripeSubscriptionChange(stripeData))
     return true
 
-  const nextProductId = stripeData.data.product_id ?? null
-  const nextPriceId = stripeData.data.price_id ?? null
-  if (!nextProductId && !nextPriceId && nextStatus !== 'succeeded')
+  if (!stripeData.data.product_id && !stripeData.data.price_id && nextStatus !== 'succeeded')
     return false
 
   // A new paid subscription (including webhook retries) always recomputes usage against the paid cycle.
   if (originalStatus === 'created' && nextStatus === 'succeeded')
     return true
 
-  if (!priorStripeInfo)
-    return false
-
-  const productChanged = Boolean(
-    nextProductId
-    && priorStripeInfo.product_id !== undefined
-    && priorStripeInfo.product_id !== nextProductId,
-  )
-  const priceChanged = Boolean(
-    nextPriceId
-    && priorStripeInfo.price_id !== undefined
-    && priorStripeInfo.price_id !== nextPriceId,
-  )
-  const statusBecameSucceeded = nextStatus === 'succeeded'
-    && priorStripeInfo.status !== undefined
-    && priorStripeInfo.status !== 'succeeded'
-  const subscriptionChanged = Boolean(
-    stripeData.data.subscription_id
-    && priorStripeInfo.subscription_id !== undefined
-    && priorStripeInfo.subscription_id !== stripeData.data.subscription_id,
-  )
-  const anchorStartChanged = Boolean(
-    stripeData.data.subscription_anchor_start
-    && priorStripeInfo.subscription_anchor_start !== undefined
-    && !isSameTimestamp(stripeData.data.subscription_anchor_start, priorStripeInfo.subscription_anchor_start),
-  )
-  const anchorEndChanged = Boolean(
-    stripeData.data.subscription_anchor_end
-    && priorStripeInfo.subscription_anchor_end !== undefined
-    && !isSameTimestamp(stripeData.data.subscription_anchor_end, priorStripeInfo.subscription_anchor_end),
-  )
-  const extraMauChanged = stripeData.data.extra_mau !== undefined
-    && priorStripeInfo.extra_mau !== undefined
-    && Number(priorStripeInfo.extra_mau ?? 0) !== Number(stripeData.data.extra_mau ?? 0)
-
-  return productChanged
-    || priceChanged
-    || statusBecameSucceeded
-    || subscriptionChanged
-    || anchorStartChanged
-    || anchorEndChanged
-    || extraMauChanged
+  return priorStripeInfo ? hasStoredBillingFieldChanged(stripeData.data, priorStripeInfo) : false
 }
 
 async function recomputeOrgPlanStatusAfterStripePlanChange(c: Context, orgId: string): Promise<void> {
