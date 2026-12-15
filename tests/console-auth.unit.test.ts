@@ -21,9 +21,32 @@ function session(overrides: Record<string, unknown> = {}, expiresInSeconds = 360
   }
 }
 
+function userSession(id: string, expiresInSeconds = 3600) {
+  return session({
+    access_token: fakeJwt({ sub: id, email: `${id}@example.com` }, expiresInSeconds),
+    refresh_token: `refresh-${id}`,
+    user: { id, email: `${id}@example.com`, factors: [] },
+  }, expiresInSeconds)
+}
+
 function lastCall() {
   const [url, init] = fetchMock.mock.calls.at(-1)!
   return { url: String(url), init, body: init?.body ? JSON.parse(init.body) : undefined, headers: new Headers(init?.headers) }
+}
+
+// Lets every pending microtask (and the fetch dispatch that follows it) settle.
+function flush() {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, 0)
+  })
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
 }
 
 let storage: Storage
@@ -227,6 +250,140 @@ describe('console auth client', () => {
     const sso = await auth.signInWithSSO({ domain: 'example.com', options: { redirectTo: 'https://console.example/sso-callback', skipBrowserRedirect: true } })
     expect(sso.data?.url).toBe('https://idp.example/saml')
     expect(lastCall().body).toEqual({ domain: 'example.com', redirect_to: 'https://console.example/sso-callback', skip_http_redirect: true })
+    auth.dispose()
+  })
+
+  it('does not store an in-flight profile update over a newer sign-in', async () => {
+    const u1 = userSession('user-1')
+    const u2 = userSession('user-2')
+    const profileUpdate = deferred<Response>()
+    const secondSignIn = deferred<Response>()
+    fetchMock.mockImplementation((url, init) => {
+      const path = String(url)
+      const body = init?.body ? JSON.parse(init.body) : undefined
+      if (path.includes('grant_type=password') && body.email === 'user-2@example.com')
+        return secondSignIn.promise
+      if (path.includes('grant_type=password'))
+        return Promise.resolve(json(u1))
+      if (init?.method === 'PUT')
+        return profileUpdate.promise
+      throw new Error(`unexpected auth request ${path}`)
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+    const events: string[] = []
+    auth.onAuthStateChange(event => events.push(event))
+
+    await auth.signInWithPassword({ email: 'user-1@example.com', password: 'pw' })
+    const updating = auth.updateUser({ email: 'user-1@example.com' })
+    await flush()
+    // The update went out with user 1's token and is still waiting for its answer.
+    expect(lastCall().init.method).toBe('PUT')
+    expect(lastCall().headers.get('Authorization')).toBe(`Bearer ${u1.access_token}`)
+
+    const signingIn = auth.signInWithPassword({ email: 'user-2@example.com', password: 'pw' })
+    secondSignIn.resolve(json(u2))
+    await signingIn
+    profileUpdate.resolve(json({ id: 'user-1', email: 'user-1@example.com', factors: [] }))
+    const updated = await updating
+
+    // The result is still returned, but it belongs to a session that is gone.
+    expect(updated.error).toBeNull()
+    expect(updated.data.user?.id).toBe('user-1')
+    const stored = JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!)
+    expect(stored.access_token).toBe(u2.access_token)
+    expect(stored.user.id).toBe('user-2')
+    expect(events).not.toContain('USER_UPDATED')
+    auth.dispose()
+  })
+
+  it('does not resurrect a signed-out session when a refresh resolves late', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1')))
+    const refresh = deferred<Response>()
+    const logout = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? refresh.promise : logout.promise)
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+    const events: string[] = []
+    auth.onAuthStateChange(event => events.push(event))
+
+    const refreshing = auth.refreshSession()
+    await flush()
+    const signingOut = auth.signOut()
+    await flush()
+    logout.resolve(json({}))
+    expect((await signingOut).error).toBeNull()
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+
+    // The refresh answer lands after the session was cleared and must be dropped.
+    refresh.resolve(json(userSession('user-1')))
+    const late = await refreshing
+    expect(late.data.session).toBeNull()
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    expect(events).not.toContain('TOKEN_REFRESHED')
+    auth.dispose()
+  })
+
+  it('does not reuse another session refresh for an explicit refresh token', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1', 5)))
+    const first = deferred<Response>()
+    const second = deferred<Response>()
+    fetchMock.mockImplementation((_url, init) => {
+      const body = JSON.parse(init.body)
+      return body.refresh_token === 'refresh-user-1' ? first.promise : second.promise
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    // An expiring user 1 session starts a background refresh...
+    const u1Refresh = auth.getSession()
+    await flush()
+    // ...and an explicit refresh token for user 2 must not join it.
+    const u2Refresh = auth.refreshSession({ refresh_token: 'refresh-user-2' })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(lastCall().body).toEqual({ refresh_token: 'refresh-user-2' })
+
+    second.resolve(json(userSession('user-2')))
+    const u2 = await u2Refresh
+    expect(u2.data.session?.user.id).toBe('user-2')
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+
+    // The older user 1 refresh loses the race and must not replace it.
+    first.resolve(json(userSession('user-1')))
+    const u1 = await u1Refresh
+    expect(u1.data.session).toBeNull()
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    auth.dispose()
+  })
+
+  it('keeps a newly signed-in session when an older refresh resolves late', async () => {
+    const u1 = userSession('user-1')
+    const u2 = userSession('user-2', 5)
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(u2))
+    const refresh = deferred<Response>()
+    const signIn = deferred<Response>()
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).includes('grant_type=refresh_token'))
+        return refresh.promise
+      if (init?.body && JSON.parse(init.body).email === 'user-1@example.com')
+        return signIn.promise
+      throw new Error('unexpected auth request')
+    })
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    // The expiring user 2 session triggers a refresh on read...
+    const sessionPromise = auth.getSession()
+    await flush()
+    // ...while user 1 signs in and finishes first.
+    const signingIn = auth.signInWithPassword({ email: 'user-1@example.com', password: 'pw' })
+    await flush()
+    signIn.resolve(json(u1))
+    await signingIn
+
+    refresh.resolve(json(userSession('user-2')))
+    const stale = await sessionPromise
+    expect(stale.data.session).toBeNull()
+    const stored = JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!)
+    expect(stored.user.id).toBe('user-1')
+    expect(stored.access_token).toBe(u1.access_token)
     auth.dispose()
   })
 })
