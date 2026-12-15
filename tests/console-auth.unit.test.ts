@@ -614,7 +614,7 @@ describe('console auth client', () => {
     auth.dispose()
   })
 
-  it('reports a setSession that joined a dropped in-place refresh as superseded', async () => {
+  it('installs a setSession that shares an in-place refresh exchange after a newer sign-in', async () => {
     storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1')))
     const u2 = userSession('user-2')
     const u1Refresh = deferred<Response>()
@@ -631,10 +631,13 @@ describe('console auth client', () => {
     u1Refresh.resolve(json(userSession('user-1')))
     await refreshing
 
+    // The setSession started after user 2 signed in: it is the newest intent and shares
+    // the single token exchange instead of sending the refresh token twice.
     const installed = await installing
-    expect(installed.data.session).toBeNull()
-    expect(installed.error).toMatchObject({ name: 'AuthSessionSupersededError' })
-    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    expect(installed.error).toBeNull()
+    expect(installed.data.session?.user.id).toBe('user-1')
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('grant_type=refresh_token'))).toHaveLength(1)
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-1')
     auth.dispose()
   })
 
@@ -728,6 +731,51 @@ describe('console auth client', () => {
     profiles[1].resolve(json(u3.user))
     expect((await newer).error).toBeNull()
     expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-3')
+    auth.dispose()
+  })
+
+  it('reports a setSession of the installed tokens superseded by a newer sign-in as an error', async () => {
+    const u1 = userSession('user-1', 5)
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(u1))
+    const u2 = userSession('user-2')
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? refresh.promise : Promise.resolve(json(u2)))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    // A recovery link hands in the very tokens that are already installed...
+    const installing = auth.setSession({ access_token: u1.access_token, refresh_token: u1.refresh_token })
+    await flush()
+    // ...and another user signs in before the exchange lands.
+    await auth.signInWithPassword({ email: 'user-2@example.com', password: 'pw' })
+    refresh.resolve(json(userSession('user-1')))
+
+    const installed = await installing
+    expect(installed.data.session).toBeNull()
+    expect(installed.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    auth.dispose()
+  })
+
+  it('applies the newest setSession that shares an exchange with a superseded one', async () => {
+    const a = userSession('user-a', 5)
+    const b = userSession('user-b')
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? refresh.promise : Promise.resolve(json(b)))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const first = auth.setSession({ access_token: a.access_token, refresh_token: a.refresh_token })
+    await flush()
+    await auth.signInWithPassword({ email: 'user-b@example.com', password: 'pw' })
+    const second = auth.setSession({ access_token: a.access_token, refresh_token: a.refresh_token })
+    await flush()
+    refresh.resolve(json(userSession('user-a')))
+
+    expect((await first).error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    const latest = await second
+    expect(latest.error).toBeNull()
+    expect(latest.data.session?.user.id).toBe('user-a')
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-a')
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('grant_type=refresh_token'))).toHaveLength(1)
     auth.dispose()
   })
 })

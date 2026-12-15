@@ -139,9 +139,10 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   let appliedSeq = 0
   const beginAttempt = () => ++attemptSeq
   const canApply = (seq: number) => appliedSeq < seq
-  // In-flight refreshes per refresh token: concurrent callers of the same token share
-  // one round trip, and a different token never joins another session's refresh.
-  const refreshing = new Map<string, Promise<Result<{ session: Session | null }>>>()
+  // In-flight token exchanges per refresh token: concurrent callers of the same token
+  // share one round trip (GoTrue rotates it), and a different token never joins another
+  // session's exchange. Each caller still decides on its own whether the result applies.
+  const exchanges = new Map<string, Promise<Result<TokenResponse | null>>>()
   let refreshTimer: ReturnType<typeof setInterval> | undefined
   // Access token last confirmed by the provider; claims are only trusted after that check.
   let verifiedToken: string | null = null
@@ -254,58 +255,62 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     return typeof session.expires_at === 'number' && session.expires_at - Date.now() / 1000 < marginSeconds
   }
 
-  async function refreshWith(refreshToken: string, event: AuthChangeEvent = 'TOKEN_REFRESHED'): Promise<Result<{ session: Session | null }>> {
-    // Either the installed session is refreshed in place, or the caller handed in a
-    // refresh token to install a session from (setSession, refreshSession).
-    const startedFrom = current
-    const explicit = startedFrom?.refresh_token !== refreshToken
-    const inFlight = refreshing.get(refreshToken)
-    if (inFlight) {
-      if (!explicit)
-        return inFlight
-      // A caller installing from this token must not read a dropped in-place refresh
-      // ({ session: null, error: null }) as success.
-      const shared = await inFlight
-      return shared.error || shared.data.session ? shared : { data: { session: null }, error: sessionSuperseded() }
-    }
-    const seq = explicit ? beginAttempt() : 0
-    const pending = (async () => {
-      const result = await request<TokenResponse>('POST', 'token?grant_type=refresh_token', { body: { refresh_token: refreshToken } })
-      // Sign-out, a sign-in or another tab may have replaced the session while the
-      // request was in flight: its outcome no longer describes the current session.
-      if (explicit ? !canApply(seq) : current?.refresh_token !== refreshToken) {
-        if (explicit)
-          return { data: { session: null }, error: sessionSuperseded() }
-        // When the same user's session was replaced (another tab refreshed it, or
-        // they signed in again), that newer session is the answer to this refresh.
-        const latest = current
-        const sameUser = !!latest?.user?.id && latest.user.id === startedFrom?.user?.id
-        return { data: { session: sameUser ? latest : null }, error: null }
-      }
-      if (result.error) {
-        // The refresh token is gone (rotated elsewhere, revoked, expired): the session
-        // it belongs to is over. A caller-supplied token that fails leaves the installed
-        // session alone, and transient failures keep the current session.
-        // It is not an attempt: an install that started meanwhile still goes ahead.
-        if (result.error.name === 'AuthApiError' && !explicit) {
-          save(null)
-          emit('SIGNED_OUT', null)
-        }
-        return { data: { session: null }, error: result.error }
-      }
-      const session = toSession(result.data!)
-      if (explicit)
-        appliedSeq = seq
-      save(session)
-      verifiedToken = session.access_token
-      emit(event, session)
-      return { data: { session }, error: null }
-    })().finally(() => {
-      if (refreshing.get(refreshToken) === pending)
-        refreshing.delete(refreshToken)
+  function exchangeRefreshToken(refreshToken: string) {
+    const inFlight = exchanges.get(refreshToken)
+    if (inFlight)
+      return inFlight
+    const pending = request<TokenResponse>('POST', 'token?grant_type=refresh_token', { body: { refresh_token: refreshToken } }).finally(() => {
+      if (exchanges.get(refreshToken) === pending)
+        exchanges.delete(refreshToken)
     })
-    refreshing.set(refreshToken, pending)
+    exchanges.set(refreshToken, pending)
     return pending
+  }
+
+  /**
+   * Refreshes the installed session in place (`install: false`: getSession, the
+   * auto-refresh tick, refreshSession()), or installs a session from a refresh token the
+   * caller handed in (`install: true`: setSession, refreshSession({ refresh_token })).
+   */
+  async function refreshWith(refreshToken: string, opts: { install: boolean, event?: AuthChangeEvent }): Promise<Result<{ session: Session | null }>> {
+    const { install } = opts
+    const event = opts.event ?? 'TOKEN_REFRESHED'
+    const startedFrom = current
+    const seq = install ? beginAttempt() : 0
+    const result = await exchangeRefreshToken(refreshToken)
+    // Sign-out, a sign-in or another tab may have replaced the session while the
+    // request was in flight: its outcome no longer describes the current session.
+    if (install ? !canApply(seq) : current?.refresh_token !== refreshToken) {
+      if (install)
+        return { data: { session: null }, error: sessionSuperseded() }
+      // When the same user's session was replaced (another tab refreshed it, they
+      // signed in again, or a caller sharing this exchange installed it), that newer
+      // session is the answer to this refresh.
+      const latest = current
+      const sameUser = !!latest?.user?.id && latest.user.id === startedFrom?.user?.id
+      return { data: { session: sameUser ? latest : null }, error: null }
+    }
+    if (result.error) {
+      // The refresh token is gone (rotated elsewhere, revoked, expired): the session
+      // it belongs to is over. A caller-supplied token that fails leaves the installed
+      // session alone, and transient failures keep the current session.
+      // It is not an attempt: an install that started meanwhile still goes ahead.
+      if (result.error.name === 'AuthApiError' && !install) {
+        save(null)
+        emit('SIGNED_OUT', null)
+      }
+      return { data: { session: null }, error: result.error }
+    }
+    const session = toSession(result.data!)
+    if (install)
+      appliedSeq = seq
+    // Another caller sharing this exchange already installed the same tokens.
+    if (current?.access_token === session.access_token)
+      return { data: { session: current }, error: null }
+    save(session)
+    verifiedToken = session.access_token
+    emit(event, session)
+    return { data: { session }, error: null }
   }
 
   async function getSession(): Promise<Result<{ session: Session | null }>> {
@@ -314,7 +319,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data: { session: null }, error: null }
     if (!isExpiring(session, EXPIRY_MARGIN_SECONDS))
       return { data: { session }, error: null }
-    const refreshed = await refreshWith(session.refresh_token)
+    const refreshed = await refreshWith(session.refresh_token, { install: false })
     // A transient failure keeps the session; a refresh that lost a race to a sign-in,
     // sign-out or other tab defers to whatever session is installed now.
     if (!refreshed.error || refreshed.error.name !== 'AuthApiError')
@@ -390,7 +395,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return
     refreshTimer = setInterval(() => {
       if (current && isExpiring(current, AUTO_REFRESH_WINDOW_SECONDS))
-        void refreshWith(current.refresh_token)
+        void refreshWith(current.refresh_token, { install: false })
     }, AUTO_REFRESH_TICK_MS)
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (event) => {
@@ -567,7 +572,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
         return { data: { user: null, session: null }, error: sessionMissing() }
       const exp = decodeJwtPayload(tokens.access_token)?.exp
       if (typeof exp === 'number' && exp - Date.now() / 1000 < EXPIRY_MARGIN_SECONDS) {
-        const refreshed = await refreshWith(tokens.refresh_token, 'SIGNED_IN')
+        const refreshed = await refreshWith(tokens.refresh_token, { install: true, event: 'SIGNED_IN' })
         return { data: { user: refreshed.data.session?.user ?? null, session: refreshed.data.session }, error: refreshed.error }
       }
       const seq = beginAttempt()
@@ -584,7 +589,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const refreshToken = tokens?.refresh_token ?? current?.refresh_token
       if (!refreshToken)
         return { data: { user: null, session: null }, error: sessionMissing() }
-      const refreshed = await refreshWith(refreshToken)
+      // A refresh token handed in is a session to install; without one, the installed
+      // session is refreshed in place.
+      const refreshed = await refreshWith(refreshToken, { install: !!tokens?.refresh_token })
       return { data: { user: refreshed.data.session?.user ?? null, session: refreshed.data.session }, error: refreshed.error }
     },
     async exchangeCodeForSession(authCode: string) {
