@@ -47,6 +47,13 @@ describe('postHog URL sanitization', () => {
     expect(sanitizePostHogUrl(url)).toBe(url)
   })
 
+  it.concurrent('removes repeated query keys when any value is sensitive', () => {
+    expect(sanitizePostHogUrl('https://console.capgo.app/auth?type=signup&type=recovery&code=oauth-code'))
+      .toBe('https://console.capgo.app/auth')
+    expect(sanitizePostHogUrl('https://console.capgo.app/reset?type=recovery'))
+      .toBe('https://console.capgo.app/reset')
+  })
+
   it.concurrent('handles missing properties and non-object events', () => {
     expect(sanitizePostHogInvitationEvent(null)).toBeNull()
     expect(sanitizePostHogInvitationEvent({ event: '$pageview' })).toEqual({ event: '$pageview' })

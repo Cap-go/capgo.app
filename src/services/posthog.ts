@@ -29,13 +29,20 @@ function isInvitationTokenKey(value: string): boolean {
   }
 }
 
-function shouldRemovePostHogQueryParam(key: string, value: string): boolean {
+function shouldRemovePostHogQueryParamValue(key: string, value: string): boolean {
+  const normalizedKey = key.toLowerCase()
+  if (normalizedKey === 'type' && value.toLowerCase() === 'recovery')
+    return true
+  return false
+}
+
+function shouldRemovePostHogQueryParam(key: string, values: string[]): boolean {
   const normalizedKey = key.toLowerCase()
   if (SENSITIVE_POSTHOG_QUERY_PARAM_NAMES.has(normalizedKey))
     return true
-  if (normalizedKey === 'type' && value.toLowerCase() === 'recovery')
+  if (isInvitationTokenKey(key))
     return true
-  return isInvitationTokenKey(key)
+  return values.some(value => shouldRemovePostHogQueryParamValue(key, value))
 }
 
 function isHttpUrlString(value: string): boolean {
@@ -64,8 +71,7 @@ export function sanitizePostHogUrl(value: string): string {
     let changed = withoutFragment !== value
 
     for (const key of [...url.searchParams.keys()]) {
-      const paramValue = url.searchParams.get(key) ?? ''
-      if (shouldRemovePostHogQueryParam(key, paramValue)) {
+      if (shouldRemovePostHogQueryParam(key, url.searchParams.getAll(key))) {
         url.searchParams.delete(key)
         changed = true
       }
@@ -84,7 +90,7 @@ export function sanitizePostHogUrl(value: string): string {
     let sanitized = withoutFragment
     let removedParam = false
     sanitized = sanitized.replace(/([?&])([^=&#]+)(?:=([^&#]*))?/g, (match, separator, key, rawValue = '') => {
-      if (!shouldRemovePostHogQueryParam(key, rawValue))
+      if (!shouldRemovePostHogQueryParam(key, [rawValue]))
         return match
       removedParam = true
       return ''
