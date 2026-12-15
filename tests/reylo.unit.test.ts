@@ -268,6 +268,15 @@ describe('compactGeneratedModule', () => {
     expect(compactGeneratedModule(once)).toBe(once)
   })
 
+  it('ignores reylo.define*Query text inside JSDoc comments and SQL string literals', () => {
+    const rawWithMention = RAW_QUERY
+      .replace('INSERT INTO public.version_usage', '-- reylo.definePostgresQuery(\n * INSERT INTO public.version_usage')
+      .replace('sql: "INSERT INTO', 'sql: "-- reylo.definePostgresQuery(\\nINSERT INTO')
+    const compacted = compactGeneratedModule(header + rawWithMention)
+    expect(compacted).toContain('/*#__PURE__*/ reylo.definePostgresQuery({')
+    expect(compacted).not.toContain(' * ```sql')
+  })
+
   it('leaves every committed generated module unchanged', () => {
     for (const module of QUERY_MODULES) {
       const committed = readFileSync(module.out, 'utf8')

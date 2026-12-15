@@ -640,10 +640,29 @@ export function compactGeneratedModule(source: string): string {
     cursor = args[4].end
   }
   out += source.slice(cursor)
-  const defines = source.match(/reylo\.define\w+Query\(/g)?.length ?? 0
+  const defines = countReyloDefineCalls(source)
   if (defines !== exports.length)
     throw new Error(`compactGeneratedModule: found ${defines} reylo.define*Query calls but ${exports.length} \`export const\` queries`)
   return out
+}
+
+function countReyloDefineCalls(source: string): number {
+  const sf = ts.createSourceFile('generated.ts', source, ts.ScriptTarget.Latest, false)
+  let count = 0
+  const visit = (node: Node) => {
+    if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && ts.isIdentifier(node.expression.expression)
+      && node.expression.expression.text === 'reylo'
+      && /^define\w+Query$/.test(node.expression.name.text)
+    ) {
+      count += 1
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return count
 }
 
 async function assertCleanReyloDatabase(database: string) {
@@ -683,23 +702,24 @@ async function main() {
   checkSqlModuleCoverage(trackedSqlFiles)
 
   // 1. Native Reylo codegen / drift check for every `.sql` query module.
-  // Place each check output next to its target file so Reylo's header relative path
-  // and `.reylo.yaml` / `package.json` driver resolution match `--write` byte-for-byte.
+  // Place each temporary output next to its target file so Reylo's header relative path
+  // and `.reylo.yaml` / `package.json` driver resolution match byte-for-byte, and never
+  // overwrite `module.out` if generation or compaction fails.
   await runQueryModules(async (module) => {
-    if (writeMode) {
-      await runReyloGenerate(module.dir, module.out, database)
-      writeFileSync(module.out, compactGeneratedModule(readFileSync(module.out, 'utf8')))
-      return
-    }
-    const expectedOut = join(dirname(module.out), `.reylo-check.${process.pid}.${basename(module.out)}`)
+    const tempOut = join(dirname(module.out), `.reylo-${writeMode ? 'write' : 'check'}.${process.pid}.${basename(module.out)}`)
     try {
-      await runReyloGenerate(module.dir, expectedOut, database)
+      await runReyloGenerate(module.dir, tempOut, database)
+      const expected = compactGeneratedModule(readFileSync(tempOut, 'utf8'))
+      if (writeMode) {
+        writeFileSync(module.out, expected)
+        return
+      }
       if (!existsSync(module.out))
         throw new Error(`Missing generated Reylo module ${module.out}. Run bun run db:generate-queries.`)
-      checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), compactGeneratedModule(readFileSync(expectedOut, 'utf8')))
+      checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), expected)
     }
     finally {
-      rmSync(expectedOut, { force: true })
+      rmSync(tempOut, { force: true })
     }
   })
   if (writeMode) {
