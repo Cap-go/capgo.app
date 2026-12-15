@@ -8,7 +8,9 @@ import { integerLikeSchema, numberLikeSchema, safeParseSchema } from '../../util
 import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
 import { BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
-import { checkAppExistsForBundle } from '../app_queries.generated.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 
 export { BUNDLE_SUMMARY_COLUMNS }
 
@@ -37,8 +39,8 @@ async function resolveBundleAccessDeniedStatus(
 ): Promise<never> {
   let appRow: { app_id: string } | null = null
   try {
-    appRow = await withRlsContext(c, apikeyPrincipal(c, apikey.key), client =>
-      checkAppExistsForBundle.run(client, { appId }))
+    appRow = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async client =>
+      atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(2)).run(client)))
   }
   catch (appLookupError) {
     quickError(500, 'cannot_get_bundle', 'Cannot get bundle', { supabaseError: appLookupError })

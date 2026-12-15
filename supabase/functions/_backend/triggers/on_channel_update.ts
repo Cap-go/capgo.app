@@ -20,6 +20,9 @@ import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { queryJsonOne } from '../utils/pg_rls.ts'
 import { retryWithBackoff } from '../utils/retry.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appVersionsRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import {
   COMPATIBILITY_PLATFORMS,
   decideAutoResolves,
@@ -27,8 +30,6 @@ import {
 } from './compatibility_events.ts'
 import {
   autoResolveCompatibilityEvent,
-  getCompatibilityBundleById,
-  getCurrentChannelById,
   listUnresolvedCompatibilityEventsForApp,
   listUnresolvedCompatibilityEventsForChannel,
   upsertCompatibilityEvent as upsertCompatibilityEventQuery,
@@ -71,8 +72,10 @@ async function getCurrentChannel(
   channelId: number,
 ): Promise<Pick<ChannelRow, 'id' | 'app_id' | 'public' | 'ios' | 'android' | 'electron' | 'updated_at' | 'created_at'> | null> {
   try {
-    const row = await getCurrentChannelById.run(pg, { channelId })
-    return row ? { ...row, id: Number(row.id) } : null
+    const row = atMostOne(await channelsRef.extend(where`${channelsRef.$id} = ${channelId}`).run(pg))
+    return row
+      ? { id: Number(row.id), app_id: row.app_id, public: row.public, ios: row.ios, android: row.android, electron: row.electron, updated_at: row.updated_at, created_at: row.created_at }
+      : null
   }
   catch (error) {
     cloudlogErr({
@@ -139,7 +142,7 @@ async function loadCompatibilityBundle(
 
   let data: { id: number, name: string, native_packages: unknown } | null
   try {
-    const row = await getCompatibilityBundleById.run(pg, { versionId })
+    const row = atMostOne(await appVersionsRef.extend(where`${appVersionsRef.$id} = ${versionId}`).run(pg))
     data = row ? { id: Number(row.id), name: row.name, native_packages: row.native_packages } : null
   }
   catch (error) {

@@ -21,16 +21,17 @@ import { appIdSchema } from '../utils/privateAnalyticsValidation.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsContext, withRlsTransaction } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { channelByName } from '../utils/shared_queries/lookups.ts'
+import { appsOnboarding, appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { readDevices, readStats } from '../utils/stats.ts'
 import {
-  checkAppChannelExistsByName,
   checkAppChannelOnboardingProof,
-  checkAppHasAppliedBundle,
   checkAppHasDefaultProductionChannel,
   checkAppHasManifestOrExternalBundle,
   checkAppHasMetaBundle,
   findAppOwnerOrgByAppId,
-  getAppOnboardingProgressRow,
   getOnboardingBillingSummary,
 } from './queries.generated.ts'
 
@@ -109,7 +110,12 @@ async function hasAppliedBundle(c: Context<MiddlewareKeyVariables>, db: CallerDb
   const names = [...new Set(logs.filter(log => log.action === 'set' && log.device_id && log.version_name && !['builtin', 'unknown'].includes(log.version_name)).map(log => log.version_name!))]
   if (!names.length)
     return false
-  return withRlsTransaction(db.pg, db.principal, async client => (await checkAppHasAppliedBundle.run(client, { appId, versionNames: names })) !== null)
+  return withRlsTransaction(db.pg, db.principal, async client => (await appVersionsRef.extend(
+    where`${appVersionsRef.$app_id} = ${appId}`,
+    where`${appVersionsRef.$name} = ANY(${names})`,
+    where`${appVersionsRef.$storage_provider} <> ${'revert_to_builtin'}`,
+    limit(1),
+  ).run(client)).length > 0)
 }
 
 // Evidence is gathered outside the lock; merge only the observed milestones into
@@ -223,7 +229,11 @@ async function readProgress(c: Context<MiddlewareKeyVariables>, db: CallerDb, ap
   // Always load this exact app, on every N, even when no extra check is due.
   let row: { onboarding: unknown, created_at: string | null, owner_org: string } | null = null
   try {
-    row = await withRlsTransaction(db.pg, db.principal, client => getAppOnboardingProgressRow.run(client, { appId }))
+    const app = await withRlsTransaction(db.pg, db.principal, async client => atMostOne(await appsOnboarding.extend(
+      where`${appsOnboarding.$app_id} = ${appId}`,
+      limit(2),
+    ).run(client)))
+    row = app ? { onboarding: app.onboarding, created_at: app.created_at, owner_org: app.owner_org } : null
   }
   catch {}
   if (!row)
@@ -319,7 +329,7 @@ app.post('/select_channel', middlewareAuth({ preferApiKey: true }), async (c) =>
   let exists = false
   try {
     exists = await withRlsTransaction(pg, authPrincipal(c, c.get('auth')!), async client =>
-      (await checkAppChannelExistsByName.run(client, { appId, channelName: channel })) !== null)
+      (await channelByName(appId, channel).run(client)).length > 0)
   }
   finally {
     closeClient(c, pg)

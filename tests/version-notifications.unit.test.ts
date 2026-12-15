@@ -39,9 +39,9 @@ beforeEach(() => {
   mocks.publicChannel = true
   mocks.getPgClient.mockResolvedValue(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])))
   mocks.query.mockImplementation(async (sql: string) => {
-    if (sql.includes('SELECT public') && sql.includes('FROM public.channels'))
+    if (sql.includes('FROM public.channels') && sql.includes('reylo_query'))
       return { rows: [{ public: mocks.publicChannel }] }
-    if (sql.includes('SELECT name, owner_org') && sql.includes('FROM public.app_versions'))
+    if (sql.includes('FROM public.app_versions') && sql.includes('reylo_query'))
       return { rows: [{ name: '1.0.0', owner_org: 'org-id' }] }
     if (sql.includes('notify_updates_edge_cache_purge'))
       return { rows: [{ ok: null }] }

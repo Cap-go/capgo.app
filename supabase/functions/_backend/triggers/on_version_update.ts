@@ -12,11 +12,11 @@ import { deleteVersionManifestBatch } from '../utils/manifest_cleanup.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { s3 } from '../utils/s3.ts'
+import { getAppOwnerOrg } from '../utils/shared_queries/lookups.ts'
 import { createStatsMeta } from '../utils/stats.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import {
   closeVersionStorageLifetime as closeVersionStorageLifetimeQuery,
-  getAppOwnerOrgByAppId,
   getAppVersionManifestById,
   getAppVersionMetaSizeById,
   notifyUpdatesEdgeCachePurge,
@@ -53,8 +53,7 @@ async function resolveOwnerOrg(c: Context, pg: PgClient, record: Database['publi
     return null
 
   try {
-    const row = await getAppOwnerOrgByAppId.run(pg, { appId: record.app_id })
-    return row?.owner_org ?? null
+    return await getAppOwnerOrg(pg, record.app_id)
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'error resolveOwnerOrg', error, app_id: record.app_id })

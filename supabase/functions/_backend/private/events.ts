@@ -28,15 +28,13 @@ import { broadcastCLIEvent } from '../utils/realtime_broadcast.ts'
 import { addAuthenticatedApiKeyIdToTrackingPayload, sendEventToTracking } from '../utils/tracking.ts'
 import { recordUserBentoEvent } from '../utils/user_bento_events.ts'
 import { backgroundTask } from '../utils/utils.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appsOnboarding, appsRef, appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import {
-  getEventAppBundleAlert,
-  getEventAppName,
-  getEventAppOnboardingReady,
-  getEventAppOwnerOrg,
   getEventChannelAlertSettings,
   getEventOrgIdName,
   getEventOrgOnboardingReady,
-  getEventVersionMinUpdate,
 } from './queries.generated.ts'
 
 // PostHog event recording whether the org-member incompatibility email was sent
@@ -103,6 +101,17 @@ async function single<T>(db: CallerDb, fn: (client: PgQueryClient) => Promise<T 
   }
 }
 
+async function getEventApp(client: PgQueryClient, appId: string) {
+  return atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(2)).run(client))
+}
+
+async function getEventAppOnboardingReady(client: PgQueryClient, appId: string) {
+  const app = atMostOne(await appsOnboarding.extend(where`${appsOnboarding.$app_id} = ${appId}`, limit(2)).run(client))
+  return app
+    ? { app_id: app.app_id, existing_app: app.existing_app, name: app.name, need_onboarding: app.need_onboarding, onboarding: app.onboarding }
+    : null
+}
+
 function isTrackingV2(version: unknown) {
   return version === 2 || version === '2'
 }
@@ -143,7 +152,7 @@ async function resolveTrackingUserId(
         throw quickError(403, forbiddenError, 'You cannot send events for this organization')
       }
 
-      const { data: app, error } = await single(db, client => getEventAppOwnerOrg.run(client, { appId }))
+      const { data: app, error } = await single(db, client => getEventApp(client, appId))
 
       if (error || app?.owner_org !== requestedOrgId) {
         throw quickError(403, forbiddenError, 'You cannot send events for this organization')
@@ -168,7 +177,7 @@ async function resolveTrackingUserId(
       throw quickError(403, forbiddenError, 'You cannot send events for this organization')
     }
 
-    const { data: app, error } = await single(db, client => getEventAppOwnerOrg.run(client, { appId }))
+    const { data: app, error } = await single(db, client => getEventApp(client, appId))
 
     if (error || app?.owner_org !== requestedUserId) {
       throw quickError(403, forbiddenError, 'You cannot send events for this organization')
@@ -251,7 +260,7 @@ async function buildOnboardingBentoEvent(
     return undefined
 
   const orgResult = await single(db, client => getEventOrgIdName.run(client, { orgId: onboardingOrgId }))
-  const appResult = await single(db, client => getEventAppName.run(client, { appId }))
+  const appResult = await single(db, client => getEventApp(client, appId))
   if (orgResult.error || !orgResult.data || appResult.error || !appResult.data) {
     throw simpleError('error_fetching_organization_or_app', 'Error fetching organization or app', { org: orgResult.error, app: appResult.error })
   }
@@ -270,7 +279,7 @@ async function buildTrackedAppOnboardingReadyBentoEvent(
     return undefined
 
   const orgResult = await single(db, client => getEventOrgOnboardingReady.run(client, { orgId: onboardingOrgId }))
-  const appResult = await single(db, client => getEventAppOnboardingReady.run(client, { appId }))
+  const appResult = await single(db, client => getEventAppOnboardingReady(client, appId))
 
   if (orgResult.error || !orgResult.data || appResult.error || !appResult.data) {
     cloudlog({
@@ -309,7 +318,7 @@ async function buildBuilderBentoEvent(
   }
 
   const orgResult = await single(db, client => getEventOrgIdName.run(client, { orgId: onboardingOrgId }))
-  const appResult = await single(db, client => getEventAppName.run(client, { appId }))
+  const appResult = await single(db, client => getEventApp(client, appId))
   if (orgResult.error || appResult.error) {
     // Best-effort recovery signal: never fail the wizard's request, and don't
     // emit a Bento event with empty org/app names. Log and skip instead.
@@ -339,7 +348,7 @@ async function buildAppTooLargeTrackedBentoEvent(
     return undefined
 
   const orgResult = await single(db, client => getEventOrgIdName.run(client, { orgId: onboardingOrgId }))
-  const appResult = await single(db, client => getEventAppName.run(client, { appId }))
+  const appResult = await single(db, client => getEventApp(client, appId))
   if (orgResult.error || appResult.error) {
     cloudlog({ requestId: c.get('requestId'), message: 'app too large bento lookup failed; skipping signal', org: orgResult.error, app: appResult.error })
     return undefined
@@ -460,10 +469,11 @@ async function lookupVersionMinUpdate(
 ): Promise<{ versionNewId: string | undefined, minUpdateVersion: string | null }> {
   if (!versionNewName)
     return { versionNewId: undefined, minUpdateVersion: null }
-  const { data: versionNewData } = await single(db, client => getEventVersionMinUpdate.run(client, {
-    appId,
-    versionName: versionNewName,
-  }))
+  const { data: versionNewData } = await single(db, async client => atMostOne(await appVersionsRef.extend(
+    where`${appVersionsRef.$app_id} = ${appId}`,
+    where`${appVersionsRef.$name} = ${versionNewName}`,
+    limit(2),
+  ).run(client)))
   return {
     versionNewId: toIdString(versionNewData?.id),
     minUpdateVersion: versionNewData?.min_update_version ?? null,
@@ -504,7 +514,7 @@ async function buildBundleIncompatibleBentoEvent(
     return undefined
   }
 
-  const appResult = await single(db, client => getEventAppBundleAlert.run(client, { appId }))
+  const appResult = await single(db, client => getEventApp(client, appId))
   if (appResult.error || !appResult.data) {
     cloudlog({ requestId: c.get('requestId'), message: 'bundle incompatible bento lookup failed; skipping signal', app: appResult.error })
     return undefined

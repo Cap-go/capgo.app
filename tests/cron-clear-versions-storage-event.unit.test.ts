@@ -53,7 +53,7 @@ describe('cron_clear_versions storage event', () => {
   beforeEach(() => {
     pgQuery.mockReset()
     pgQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT checksum') && sql.includes('public.app_versions'))
+      if (sql.includes('FROM public.app_versions') && sql.includes('reylo_query'))
         return { rows: [{ checksum: 'abc' }], rowCount: 1 }
       if (sql.includes('upsert_version_meta'))
         return { rows: [{ upsert_version_meta: true }], rowCount: 1 }
@@ -73,7 +73,7 @@ describe('cron_clear_versions storage event', () => {
 
   it('fails the job when the event cannot be recorded', async () => {
     pgQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT checksum') && sql.includes('public.app_versions'))
+      if (sql.includes('FROM public.app_versions') && sql.includes('reylo_query'))
         return { rows: [{ checksum: 'abc' }], rowCount: 1 }
       if (sql.includes('upsert_version_meta'))
         throw new Error('connection reset')

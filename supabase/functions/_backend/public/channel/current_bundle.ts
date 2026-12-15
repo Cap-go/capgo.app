@@ -5,10 +5,12 @@ import { simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 import {
   getBundleSummaryForChannel,
-  listChannelCurrentVersionRef,
 } from '../app_queries.generated.ts'
 
 interface GetCurrentBundleBody {
@@ -50,8 +52,11 @@ export async function getCurrentBundle(
   let channelRow: ChannelRow | null = null
   let channelError: unknown = null
   try {
-    const row = await withRlsContext(c, principal, client =>
-      listChannelCurrentVersionRef.run(client, { appId: body.app_id, channel: body.channel }))
+    const row = await withRlsContext(c, principal, async client => atMostOne(await channelsRef.extend(
+      where`${channelsRef.$app_id} = ${body.app_id}`,
+      where`${channelsRef.$name} = ${body.channel}`,
+      limit(2),
+    ).run(client)))
     channelRow = row
       ? {
           id: Number(row.id),

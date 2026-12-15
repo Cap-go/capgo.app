@@ -5,10 +5,12 @@ import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../uti
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifToOrgMembersOnce } from '../utils/org_email_notifications.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appVersionsRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { shouldSkipVersionNotifications } from '../utils/version_notifications.ts'
-import { getAppVersionNameAndOwnerById, getChannelPublicById } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -27,10 +29,10 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
   try {
     // Check if the channel is public
     try {
-      const row = await getChannelPublicById.run(pg, { channelId: record.channel_id })
+      const row = atMostOne(await channelsRef.extend(where`${channelsRef.$id} = ${record.channel_id}`).run(pg))
       if (!row)
         throw new Error('Channel not found')
-      channel = row
+      channel = { public: row.public }
     }
     catch (channelError) {
       cloudlog({ requestId: c.get('requestId'), message: 'Error fetching channel', channelError })
@@ -40,10 +42,10 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
     if (channel.public) {
       // Get version details for the event
       try {
-        const row = await getAppVersionNameAndOwnerById.run(pg, { versionId: record.version_id })
+        const row = atMostOne(await appVersionsRef.extend(where`${appVersionsRef.$id} = ${record.version_id}`).run(pg))
         if (!row)
           throw new Error('Version not found')
-        version = row
+        version = { name: row.name, owner_org: row.owner_org }
       }
       catch (versionError) {
         cloudlog({ requestId: c.get('requestId'), message: 'Error fetching version', versionError })

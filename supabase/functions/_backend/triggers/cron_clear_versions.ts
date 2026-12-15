@@ -6,12 +6,12 @@ import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appsRef, appVersionsRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { getPath, s3 } from '../utils/s3.ts'
 import {
   deleteAppVersionById,
-  findAppUserAndOwnerByAppId,
-  getAppVersionChecksumById,
-  listChannelsByVersion,
   unlinkChannelsByVersion,
   upsertAppVersionsMetaClear,
   upsertVersionMetaStorageEvent,
@@ -44,10 +44,10 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     // find user_id and owner_org from the app_id
     let app: { user_id: string | null, owner_org: string }
     try {
-      const row = await findAppUserAndOwnerByAppId.run(pg, { appId: version.app_id })
+      const row = atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${version.app_id}`, limit(2)).run(pg))
       if (!row)
         throw new Error('Expected 1 app row, got 0')
-      app = row
+      app = { user_id: row.user_id, owner_org: row.owner_org }
     }
     catch (errorApp) {
       throw simpleError('cannot_find_app_data', 'Cannot find app data for app_id', { error: errorApp, app_id: version.app_id })
@@ -96,7 +96,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     // get checksum from table app_versions
     let appVersion: { checksum: string | null }
     try {
-      const row = await getAppVersionChecksumById.run(pg, { versionId: version.id })
+      const row = atMostOne(await appVersionsRef.extend(where`${appVersionsRef.$id} = ${version.id}`).run(pg))
       if (!row)
         throw new Error('Expected 1 app_versions row, got 0')
       appVersion = row
@@ -132,7 +132,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     // Ensure that the version is not linked anywhere
     let linkedChannels: { id: bigint }[]
     try {
-      linkedChannels = await listChannelsByVersion.run(pg, { versionId: version.id })
+      linkedChannels = await channelsRef.extend(where`${channelsRef.$version} = ${version.id}`).run(pg)
     }
     catch (error) {
       throw simpleError('cannot_check_channel_count', 'Cannot check channel count', { error })
