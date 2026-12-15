@@ -7,9 +7,18 @@ const POSTHOG_URL_PROPERTY_KEYS = [
   '$initial_current_url',
   '$initial_referrer',
   '$referrer',
+  '$prev_pageview_pathname',
   'current_url',
   'url',
 ]
+
+const SENSITIVE_POSTHOG_QUERY_PARAM_NAMES = new Set([
+  'access_token',
+  'refresh_token',
+  'token',
+  'token_hash',
+  'code',
+])
 
 function isInvitationTokenKey(value: string): boolean {
   try {
@@ -20,42 +29,92 @@ function isInvitationTokenKey(value: string): boolean {
   }
 }
 
-function removeInvitationToken(value: unknown): unknown {
-  if (typeof value !== 'string')
-    return value
+function shouldRemovePostHogQueryParam(key: string, value: string): boolean {
+  const normalizedKey = key.toLowerCase()
+  if (SENSITIVE_POSTHOG_QUERY_PARAM_NAMES.has(normalizedKey))
+    return true
+  if (normalizedKey === 'type' && value.toLowerCase() === 'recovery')
+    return true
+  return isInvitationTokenKey(key)
+}
+
+function isHttpUrlString(value: string): boolean {
+  return /^https?:\/\//i.test(value)
+}
+
+function formatSanitizedUrl(url: URL, original: string, isAbsolute: boolean): string {
+  const pathAndSearch = `${url.pathname}${url.search}`
+  if (isAbsolute) {
+    if (url.protocol === 'http:' || url.protocol === 'https:')
+      return `${url.origin}${pathAndSearch}`
+    return url.toString().split('#')[0] ?? url.toString()
+  }
+  if (original.startsWith('//'))
+    return `//${url.host}${pathAndSearch}`
+  return pathAndSearch
+}
+
+/** Strips URL fragments and sensitive auth or invitation query params from analytics URLs. */
+export function sanitizePostHogUrl(value: string): string {
+  const withoutFragment = value.split('#')[0] ?? value
 
   try {
-    const isAbsolute = /^[a-z][a-z\d+.-]*:\/\//i.test(value)
-    const url = new URL(value, 'https://redacted.invalid')
-    let removedToken = false
+    const isAbsolute = /^[a-z][a-z\d+.-]*:\/\//i.test(withoutFragment)
+    const url = new URL(withoutFragment, 'https://redacted.invalid')
+    let changed = withoutFragment !== value
+
     for (const key of [...url.searchParams.keys()]) {
-      if (isInvitationTokenKey(key)) {
+      const paramValue = url.searchParams.get(key) ?? ''
+      if (shouldRemovePostHogQueryParam(key, paramValue)) {
         url.searchParams.delete(key)
-        removedToken = true
+        changed = true
       }
     }
-    if (!removedToken)
+
+    url.hash = ''
+    if (!changed)
       return value
-    return isAbsolute ? url.toString() : `${url.pathname}${url.search}${url.hash}`
+
+    return formatSanitizedUrl(url, withoutFragment, isAbsolute)
   }
   catch {
-    let removedToken = false
-    const sanitized = value.replace(/([?&])([^=&#]+)(?:=[^&#]*)?/g, (match, separator, key) => {
-      if (!isInvitationTokenKey(key))
+    if (withoutFragment === value)
+      return value
+
+    let sanitized = withoutFragment
+    let removedParam = false
+    sanitized = sanitized.replace(/([?&])([^=&#]+)(?:=([^&#]*))?/g, (match, separator, key, rawValue = '') => {
+      if (!shouldRemovePostHogQueryParam(key, rawValue))
         return match
-      removedToken = true
-      return `${separator}${key}=[redacted]`
+      removedParam = true
+      return ''
     })
-    return removedToken ? sanitized : value
+    sanitized = sanitized.replace(/[?&]+$/, '')
+    sanitized = sanitized.replace(/\?&/, '?')
+    return removedParam || withoutFragment !== value ? sanitized : value
   }
 }
 
-function sanitizeInvitationUrlProperties(properties: Record<string, unknown>) {
+function sanitizePostHogUrlProperty(key: string, value: unknown): unknown {
+  if (typeof value !== 'string')
+    return value
+
+  if (POSTHOG_URL_PROPERTY_KEYS.includes(key))
+    return sanitizePostHogUrl(value)
+
+  if (key === '$prev_pageview_pathname' && (isHttpUrlString(value) || value.includes('://')))
+    return sanitizePostHogUrl(value)
+
+  if (isHttpUrlString(value))
+    return sanitizePostHogUrl(value)
+
+  return value
+}
+
+function sanitizePostHogUrlProperties(properties: Record<string, unknown>) {
   const sanitized = { ...properties }
-  for (const key of POSTHOG_URL_PROPERTY_KEYS) {
-    if (key in sanitized)
-      sanitized[key] = removeInvitationToken(sanitized[key])
-  }
+  for (const [key, value] of Object.entries(sanitized))
+    sanitized[key] = sanitizePostHogUrlProperty(key, value)
   return sanitized
 }
 
@@ -67,23 +126,42 @@ export function sanitizePostHogInvitationEvent(event: unknown) {
   if (!properties)
     return event
 
-  const sanitizedProperties = sanitizeInvitationUrlProperties(properties)
+  const sanitizedProperties = sanitizePostHogUrlProperties(properties)
   for (const key of ['$set', '$set_once']) {
     const nestedProperties = sanitizedProperties[key]
     if (nestedProperties && typeof nestedProperties === 'object' && !Array.isArray(nestedProperties))
-      sanitizedProperties[key] = sanitizeInvitationUrlProperties(nestedProperties as Record<string, unknown>)
+      sanitizedProperties[key] = sanitizePostHogUrlProperties(nestedProperties as Record<string, unknown>)
   }
 
   return { ...event, properties: sanitizedProperties }
 }
 
-/** PostHog client options for the console: autocapture and web vitals off, invitation URLs sanitized. */
+function maskCapturedNetworkRequest(request: { name?: string, url?: string } & Record<string, unknown>) {
+  const rawUrl = typeof request.name === 'string'
+    ? request.name
+    : typeof request.url === 'string'
+      ? request.url
+      : null
+  if (!rawUrl)
+    return request
+
+  const sanitized = sanitizePostHogUrl(rawUrl)
+  if (sanitized === rawUrl)
+    return request
+
+  if (typeof request.name === 'string')
+    return { ...request, name: sanitized }
+  return { ...request, url: sanitized }
+}
+
+/** PostHog client options for the console: autocapture and web vitals off, analytics URLs sanitized. */
 export function createPosthogClientOptions() {
   return {
     api_host: 'https://psthg.capgo.app',
     ui_host: 'https://eu.posthog.com',
     person_profiles: 'identified_only',
     defaults: '2026-05-30',
+    disable_capture_url_hashes: true,
     autocapture: false,
     capture_performance: { web_vitals: false },
     session_recording: {
@@ -91,6 +169,7 @@ export function createPosthogClientOptions() {
       // remote replay settings enable capture of network payloads or headers.
       recordBody: false,
       recordHeaders: false,
+      maskCapturedNetworkRequestFn: maskCapturedNetworkRequest,
     },
     before_send: (event) => {
       const sanitizedEvent = sanitizePostHogInvitationEvent(event)
