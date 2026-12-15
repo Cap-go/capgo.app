@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { lstatSync, mkdtempSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import AdmZip from 'adm-zip'
@@ -22,6 +22,23 @@ async function t(name, fn) {
 function writeFile(filePath, content) {
   mkdirSync(dirname(filePath), { recursive: true })
   writeFileSync(filePath, content, 'utf-8')
+}
+
+function assertCapacitorSettingsGradleResolves(zip, settingsEntry = 'android/capacitor.settings.gradle') {
+  const content = zip.readAsText(settingsEntry)
+  const settingsDirParts = settingsEntry.split('/').slice(0, -1)
+  const zipPaths = zip.getEntries().map(entry => entry.entryName)
+  for (const match of content.matchAll(/new\s+File\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+    const rel = match[1].replace(/\\/g, '/')
+    if (!rel.includes('node_modules'))
+      continue
+    const resolvedDir = posix.normalize(posix.join(...settingsDirParts, rel))
+    const buildGradle = `${resolvedDir}/build.gradle`.replace(/\/$/, '')
+    assert.ok(
+      zipPaths.includes(buildGradle),
+      `zip missing ${buildGradle} for new File('${match[1]}') in ${settingsEntry}`,
+    )
+  }
 }
 
 const nativeDeps = { packages: new Set(['@capacitor/app']), cordovaPackages: new Set(), usesSPM: false, usesCocoaPods: true }
@@ -862,6 +879,243 @@ await t('generated build zip preserves internal XCFramework symlinks while follo
       assert.ok(lstatSync(headersLink).isSymbolicLink(), 'unzipped Headers should be a symlink')
       assert.equal(readlinkSync(headersLink), 'Versions/Current/Headers')
     }
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
+await t('generated android build zip hoists workspace node_modules and rewrites deep settings.gradle paths', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-android-workspace-'))
+  const workspaceRoot = join(testRoot, 'workspace')
+  const projectRoot = join(workspaceRoot, 'apps', 'com.example.app')
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(projectRoot, 'package.json'),
+      JSON.stringify({
+        name: 'com.example.app',
+        dependencies: {
+          '@capacitor/core': '^8.0.0',
+          '@capacitor/android': '^8.0.0',
+          '@capacitor/app': '^8.0.0',
+        },
+      }, null, 2),
+    )
+
+    writeFile(
+      join(projectRoot, 'capacitor.config.json'),
+      JSON.stringify({
+        android: { path: 'android' },
+        appId: 'com.example.app',
+        appName: 'Example',
+        webDir: 'www',
+      }, null, 2),
+    )
+
+    writeFile(
+      join(projectRoot, 'android', 'capacitor.settings.gradle'),
+      [
+        'include \':capacitor-android\'',
+        'include \':capacitor-app\'',
+        'project(\':capacitor-android\').projectDir = new File(\'../../../node_modules/@capacitor/android/capacitor\')',
+        'project(\':capacitor-app\').projectDir = new File(\'../../../node_modules/@capacitor/app/android\')',
+        '',
+      ].join('\n'),
+    )
+
+    writeFile(join(projectRoot, 'www', 'index.html'), '<!doctype html><html></html>')
+
+    writeFile(
+      join(workspaceRoot, 'node_modules', '@capacitor', 'android', 'package.json'),
+      JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }, null, 2),
+    )
+    writeFile(
+      join(workspaceRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'),
+      'apply plugin: \'com.android.library\'\n',
+    )
+    writeFile(
+      join(workspaceRoot, 'node_modules', '@capacitor', 'app', 'package.json'),
+      JSON.stringify({ name: '@capacitor/app', version: '8.0.0' }, null, 2),
+    )
+    writeFile(
+      join(workspaceRoot, 'node_modules', '@capacitor', 'app', 'android', 'build.gradle'),
+      'apply plugin: \'com.android.library\'\n',
+    )
+
+    await zipDirectory(projectRoot, zipPath, 'android', {
+      android: { path: 'android' },
+    })
+
+    const zip = new AdmZip(zipPath)
+    const entries = zip.getEntries().map(entry => entry.entryName).sort()
+
+    assert.ok(entries.includes('node_modules/@capacitor/android/capacitor/build.gradle'), 'missing @capacitor/android in zip')
+    assert.ok(entries.includes('node_modules/@capacitor/app/android/build.gradle'), 'missing @capacitor/app in zip')
+    assert.equal(
+      zip.readAsText('android/capacitor.settings.gradle'),
+      [
+        'include \':capacitor-android\'',
+        'include \':capacitor-app\'',
+        'project(\':capacitor-android\').projectDir = new File(\'../node_modules/@capacitor/android/capacitor\')',
+        'project(\':capacitor-app\').projectDir = new File(\'../node_modules/@capacitor/app/android\')',
+        '',
+      ].join('\n'),
+    )
+    assertCapacitorSettingsGradleResolves(zip)
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
+await t('generated android build zip resolves bun isolated-store settings.gradle paths without --node-modules', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-android-bun-'))
+  const zipPath = join(testRoot, 'build.zip')
+  const bunPackageDir = join(
+    testRoot,
+    'node_modules',
+    '.bun',
+    '@capacitor+app@8.0.0+abcd1234',
+    'node_modules',
+    '@capacitor',
+    'app',
+  )
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({
+        dependencies: {
+          '@capacitor/core': '^8.0.0',
+          '@capacitor/android': '^8.0.0',
+          '@capacitor/app': '^8.0.0',
+        },
+      }, null, 2),
+    )
+
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({
+        android: { path: 'android' },
+        appId: 'com.example.app',
+        appName: 'Example',
+        webDir: 'www',
+      }, null, 2),
+    )
+
+    writeFile(
+      join(testRoot, 'android', 'capacitor.settings.gradle'),
+      [
+        'include \':capacitor-android\'',
+        'include \':capacitor-app\'',
+        'project(\':capacitor-android\').projectDir = new File(\'../node_modules/@capacitor/android/capacitor\')',
+        'project(\':capacitor-app\').projectDir = new File(\'../node_modules/.bun/@capacitor+app@8.0.0+abcd1234/node_modules/@capacitor/app/android\')',
+        '',
+      ].join('\n'),
+    )
+
+    writeFile(join(testRoot, 'www', 'index.html'), '<!doctype html><html></html>')
+
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'android', 'package.json'),
+      JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'),
+      'apply plugin: \'com.android.library\'\n',
+    )
+
+    writeFile(join(bunPackageDir, 'package.json'), JSON.stringify({ name: '@capacitor/app', version: '8.0.0' }, null, 2))
+    writeFile(join(bunPackageDir, 'android', 'build.gradle'), 'apply plugin: \'com.android.library\'\n')
+
+    await zipDirectory(testRoot, zipPath, 'android', {
+      android: { path: 'android' },
+    })
+
+    const zip = new AdmZip(zipPath)
+    const entries = zip.getEntries().map(entry => entry.entryName).sort()
+
+    assert.ok(entries.includes('node_modules/@capacitor/app/android/build.gradle'), 'missing bun-resolved plugin in zip')
+    assert.equal(
+      zip.readAsText('android/capacitor.settings.gradle').includes('../node_modules/@capacitor/app/android'),
+      true,
+      'settings.gradle should point at flat node_modules path',
+    )
+    assertCapacitorSettingsGradleResolves(zip)
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
+await t('generated android build zip keeps single-level settings.gradle paths (regression)', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-android-flat-'))
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({
+        dependencies: {
+          '@capacitor/core': '^8.0.0',
+          '@capacitor/android': '^8.0.0',
+          '@capacitor/app': '^8.0.0',
+        },
+      }, null, 2),
+    )
+
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({
+        android: { path: 'android' },
+        appId: 'com.example.app',
+        appName: 'Example',
+        webDir: 'www',
+      }, null, 2),
+    )
+
+    writeFile(
+      join(testRoot, 'android', 'capacitor.settings.gradle'),
+      [
+        'include \':capacitor-android\'',
+        'include \':capacitor-app\'',
+        'project(\':capacitor-android\').projectDir = new File(\'../node_modules/@capacitor/android/capacitor\')',
+        'project(\':capacitor-app\').projectDir = new File(\'../node_modules/@capacitor/app/android\')',
+        '',
+      ].join('\n'),
+    )
+
+    writeFile(join(testRoot, 'www', 'index.html'), '<!doctype html><html></html>')
+
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'android', 'package.json'),
+      JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'),
+      'apply plugin: \'com.android.library\'\n',
+    )
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'app', 'package.json'),
+      JSON.stringify({ name: '@capacitor/app', version: '8.0.0' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'app', 'android', 'build.gradle'),
+      'apply plugin: \'com.android.library\'\n',
+    )
+
+    await zipDirectory(testRoot, zipPath, 'android', {
+      android: { path: 'android' },
+    })
+
+    const zip = new AdmZip(zipPath)
+    assertCapacitorSettingsGradleResolves(zip)
+    assert.ok(
+      zip.getEntries().some(entry => entry.entryName === 'node_modules/@capacitor/app/android/build.gradle'),
+      'missing @capacitor/app android sources',
+    )
   }
   finally {
     rmSync(testRoot, { recursive: true, force: true })
