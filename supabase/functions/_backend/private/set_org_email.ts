@@ -10,7 +10,8 @@ import { updateCustomerEmail } from '../utils/stripe.ts'
 import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
-import { getOrgBillingEmailInfo, updateOrgManagementEmail } from './queries.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
+import { updateOrgManagementEmail } from './queries.generated.ts'
 
 const bodySchema = z.object({
   email: z.email(),
@@ -36,9 +37,7 @@ app.post('/', middlewareAuth(), async (c) => {
   let organization: { customer_id: string | null, management_email: string, created_by: string, name: string } | null = null
   let organizationError: unknown = null
   try {
-    organization = await withRlsContext(c, authPrincipal(c, auth), client => getOrgBillingEmailInfo.run(client, {
-      orgId: safeBody.org_id,
-    }))
+    organization = await withRlsContext(c, authPrincipal(c, auth), client => orgBillingById(safeBody.org_id).run(client).then(rows => rows[0] ?? null))
   }
   catch (error) {
     organizationError = error

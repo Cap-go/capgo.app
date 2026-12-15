@@ -14,12 +14,11 @@ import { canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
-  countUsersByEmail,
-  findOrgIdByIdLimitTwo,
   findTmpUserByEmailAndOrg,
   insertTmpUserInvitation,
   updateTmpUserInvitation,
 } from './auth_queries.generated.ts'
+import { orgById, userCountByEmail } from './identity_queries.ts'
 
 // Define the schema for the invite user request
 const inviteUserSchema = z.object({
@@ -113,8 +112,7 @@ async function validateInvite(c: Context, rawBody: any) {
     // Check if the user already exists
     try {
       existingUserCount = await withRlsTransaction(pg, principal, async (client) => {
-        const { count } = await countUsersByEmail.run(client, { email: body.email })
-        return count
+        return await userCountByEmail(body.email).run(client)
       })
     }
     catch (error) {
@@ -128,10 +126,10 @@ async function validateInvite(c: Context, rawBody: any) {
 
     // Get org - RLS will block if user doesn't have access
     try {
-      const orgRow = await withRlsTransaction(pg, principal, client =>
-        findOrgIdByIdLimitTwo.run(client, { orgId: body.org_id }))
+      const [orgRow] = await withRlsTransaction(pg, principal, client =>
+        orgById(body.org_id).run(client))
       if (orgRow)
-        org = orgRow
+        org = { id: orgRow.id }
       else
         orgError = new Error(SINGLE_ROW_ERROR_MESSAGE)
     }

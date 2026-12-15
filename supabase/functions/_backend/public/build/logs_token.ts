@@ -5,7 +5,7 @@ import { cloudlogErr } from '../../utils/logging.ts'
 import { authPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
-import { getBuildRequestAppByJob } from '../queries.generated.ts'
+import { buildRequestsByJob } from './build_request_lookups.ts'
 import { generateLogStreamToken } from './start.ts'
 
 const READ_TOKEN_TTL_SECONDS = 60 * 60
@@ -18,7 +18,7 @@ export async function getBuildLogsToken(c: Context, jobId: string): Promise<Resp
   const auth = c.get('auth') as AuthInfo
   let rows: { app_id: string }[]
   try {
-    rows = await withRlsContext(c, authPrincipal(c, auth), client => getBuildRequestAppByJob.run(client, { jobId }))
+    rows = await withRlsContext(c, authPrincipal(c, auth), client => buildRequestsByJob(jobId).run(client))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to fetch build_request for logs token', job_id: jobId, error })

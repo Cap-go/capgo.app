@@ -206,7 +206,7 @@ function mockOrganizationUpdates() {
       }
       return respond({ rows: [{ strip_html: fixtures[raw] ?? raw }] })
     }
-    if (text.startsWith('SELECT') && text.includes('FROM public.orgs')) {
+    if (/^select\b/i.test(text) && text.includes('FROM public.orgs')) {
       const builder = pendingOrganizationSelects.shift()
       if (!builder)
         return respond({ rows: [] })

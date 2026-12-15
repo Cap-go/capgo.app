@@ -18,12 +18,12 @@ import { readNativeActiveDevicesSummary, readNativeDailyPlatformActive, readNati
 import { isStatisticsRangeTooLarge, MAX_STATISTICS_RANGE_DAYS, statisticsRangeDays } from '../../utils/statistics_range.ts'
 import { isStripeConfigured } from '../../utils/utils.ts'
 import { buildDailyReportedCountsByName, convertCountsToPercentagesByName, fillMissingDailyCounts } from '../../utils/version_stats_helpers.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
 import {
   checkOrgsPayingAndGoodPlan,
   getAccessibleAppsForApikeyRpc,
   getAppMetricsForApp,
   getAppMetricsForOrg,
-  getAppOwnerOrgForBuild,
   getUserOrgIdsRpc,
   listDailyVersionBundleUsage,
   listStatsAppsAccess,
@@ -337,7 +337,7 @@ async function resolveAppOwnerOrg(
     c,
     'statistics_app_lookup',
     async () => ({
-      data: await db(client => getAppOwnerOrgForBuild.run(client, { appId })),
+      data: (await db(client => appByAppId(appId).run(client)))[0] ?? null,
       error: null,
     }),
   )

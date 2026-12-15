@@ -11,11 +11,12 @@ import { cloudlogErr } from '../utils/logging.ts'
 import { isTransientDatabaseError, readPgErrorCode } from '../utils/pg_errors.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { channelDevicesRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../utils/utils.ts'
 import {
   deleteChannelDeviceOverride as deleteChannelDeviceOverrideQuery,
-  getChannelDeviceOverride,
-  getWritableChannel as getWritableChannelQuery,
   upsertChannelDeviceOverride,
 } from './queries.generated.ts'
 
@@ -84,11 +85,11 @@ async function getWritableChannel(c: Context<MiddlewareKeyVariables>, body: SetC
   let channel: ChannelRow | null = null
   let error: unknown = null
   try {
-    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => getWritableChannelQuery.run(client, {
-      appId: body.app_id,
-      channelId: body.channel_id,
-    }))
-    channel = row ? { ...row, id: Number(row.id) } : null
+    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), async client => atMostOne(await channelsRef.extend(
+      where`${channelsRef.$app_id} = ${body.app_id}`,
+      where`${channelsRef.$id} = ${body.channel_id}`,
+    ).run(client)))
+    channel = row ? { id: Number(row.id), app_id: row.app_id, owner_org: row.owner_org, public: row.public } : null
   }
   catch (channelError) {
     error = channelError
@@ -113,11 +114,11 @@ async function getExistingChannelDeviceOverride(c: Context<MiddlewareKeyVariable
   assertValidAppId(body.app_id)
 
   try {
-    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => getChannelDeviceOverride.run(client, {
-      deviceId: body.device_id.toLowerCase(),
-      appId: body.app_id,
-    }))
-    return row ? { ...row, channel_id: Number(row.channel_id) } : null
+    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), async client => atMostOne(await channelDevicesRef.extend(
+      where`${channelDevicesRef.$device_id} = ${body.device_id.toLowerCase()}`,
+      where`${channelDevicesRef.$app_id} = ${body.app_id}`,
+    ).run(client)))
+    return row ? { app_id: row.app_id, channel_id: Number(row.channel_id), owner_org: row.owner_org } : null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error loading channel override', error })

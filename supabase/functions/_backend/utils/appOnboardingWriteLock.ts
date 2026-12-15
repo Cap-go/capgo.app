@@ -1,7 +1,9 @@
 import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
 import type { getPgExecutor } from './pg.ts'
-import { getAppOwnerOrg, lockAppOnboardingForUpdate, lockRbacOrgs } from './billing_queries.generated.ts'
+import { lockAppOnboardingForUpdate } from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
+import { getAppOwnerOrg } from './shared_queries/lookups.ts'
+import { lockRbacOrg } from './shared_queries/ops.generated.ts'
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getPgExecutor>['transaction']>[0]>[0]
 class AppOnboardingScopeChanged extends Error {}
@@ -32,13 +34,13 @@ export async function lockAppOnboardingForWrite(
   tx: PgExecutor | PgTransaction,
   appId: string,
 ) {
-  const scope = await getAppOwnerOrg.run(tx, { appId })
-  if (!scope)
+  const ownerOrg = await getAppOwnerOrg(tx, appId)
+  if (!ownerOrg)
     return null
-  await lockRbacOrgs.run(tx, { orgId: scope.owner_org })
+  await lockRbacOrg.run(tx, { orgId: ownerOrg })
   const current = await lockAppOnboardingForUpdate.run(tx, { appId })
   // A concurrent organization transfer must be retried under its new lock.
-  if (current && current.owner_org !== scope.owner_org)
+  if (current && current.owner_org !== ownerOrg)
     throw new AppOnboardingScopeChanged()
   return current ?? null
 }

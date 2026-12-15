@@ -4,18 +4,16 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit as limitRows, offset as offsetRows, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsFull } from '../../utils/shared_queries/tenancy.generated.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
-import {
-  getAppByAppId,
-  listAccessibleOrgs,
-  listAppsByOrgs,
-  listAppsPaginated,
-} from '../app_queries.generated.ts'
+import { listAccessibleOrgs } from '../app_queries.generated.ts'
 
 type AppRow = Database['public']['Tables']['apps']['Row']
 
-function normalizeAppRow(row: getAppByAppId.Row): AppRow {
+function normalizeAppRow(row: appsFull.Row): AppRow {
   return {
     ...row,
     retention: Number(row.retention),
@@ -41,8 +39,8 @@ export async function get(c: Context<MiddlewareKeyVariables>, appId: string, api
   let data: AppRow | null = null
   let dbError: unknown = null
   try {
-    const row = await withRlsContext(c, apikeyPrincipal(c, apikey.key), client =>
-      getAppByAppId.run(client, { appId }))
+    const row = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async client =>
+      atMostOne(await appsFull.extend(where`${appsFull.$app_id} = ${appId}`).run(client)))
     data = row ? normalizeAppRow(row) : null
   }
   catch (error) {
@@ -94,9 +92,10 @@ export async function getAll(c: Context, apikey: Database['public']['Tables']['a
 
     // Apply pagination after filtering; LEAST keeps the PostgREST max_rows cap.
     try {
+      const pageSize = Math.min(itemsPerPage, 1000)
       const rows = orgIds !== null
-        ? await listAppsByOrgs.run(client, { orgIds, limit: itemsPerPage, offset })
-        : await listAppsPaginated.run(client, { limit: itemsPerPage, offset })
+        ? await appsFull.extend(where`${appsFull.$owner_org} = ANY(${orgIds})`, limitRows(pageSize), offsetRows(offset)).run(client)
+        : await appsFull.extend(limitRows(pageSize), offsetRows(offset)).run(client)
       return rows.map(normalizeAppRow)
     }
     catch (dbError) {

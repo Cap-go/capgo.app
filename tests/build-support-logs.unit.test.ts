@@ -91,10 +91,10 @@ describe('uploadSupportLogs metadata forwarding', () => {
     expect(res.status).toBe(200)
     const lookups = buildRequestLookups()
     expect(lookups).toHaveLength(1)
-    expect(lookups[0][0]).toContain('builder_job_id = $2')
-    expect(lookups[0][0]).toContain('requested_by = $3')
-    expect(lookups[0][0]).toContain('input.app_id IS NULL OR public.build_requests.app_id = input.app_id')
-    expect(lookups[0][1]).toEqual(['com.test.app', 'job-1', USER_ID])
+    expect(lookups[0][0]).toContain('reylo_query."builder_job_id" = $1')
+    expect(lookups[0][0]).toContain('reylo_query."requested_by" = $2')
+    expect(lookups[0][0]).toContain('reylo_query."app_id" = $3')
+    expect(lookups[0][1]).toEqual(['job-1', USER_ID, 'com.test.app', 2])
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(JSON.parse(init.body as string)).toMatchObject({
@@ -166,7 +166,7 @@ describe('support logs RBAC upload gate', () => {
 
   it('denies read-only keys for registered apps', async () => {
     checkPermissionMock.mockResolvedValueOnce(false)
-    pgQueryMock.mockResolvedValueOnce({ rows: [{ exists: true }] })
+    pgQueryMock.mockResolvedValueOnce({ rows: [{ app_id: 'com.test.app' }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.test.app')).resolves.toBe(false)
 
@@ -176,7 +176,7 @@ describe('support logs RBAC upload gate', () => {
   it('uses current org write capability only when the app is not registered yet', async () => {
     checkPermissionMock.mockResolvedValueOnce(false)
     pgQueryMock
-      .mockResolvedValueOnce({ rows: [{ exists: false }] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ allowed: true }] })
 
     await expect(hasSupportLogUploadPermission(createContext(), rbacApikey as any, 'com.new.app')).resolves.toBe(true)

@@ -113,7 +113,7 @@ function mockOrgReload(customerId: string | null, activated = false) {
   pgQueryMock.mockImplementation(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('trial_activation_receipts'))
       return { rows: activated ? [{ found: 1 }] : [] }
-    if (sql.includes('FROM public.orgs') && sql.includes('WHERE id = $1'))
+    if (sql.includes('FROM public.orgs') && sql.includes('reylo_query."id" = $1'))
       return { rows: [createOrg(customerId)] }
     if (sql.startsWith('UPDATE public.orgs') && sql.includes('signup_plugin')) {
       orgSignupPluginUpdateMock({ signup_plugin: params[0] })

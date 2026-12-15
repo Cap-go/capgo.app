@@ -10,7 +10,9 @@ import { createBankTransferSubscription, createCheckout, EXTRA_MAU_UNIT, isStrip
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
-import { getOrgCustomerId, getPlanNameAndMauByStripeId } from './queries.generated.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { plansFull } from '../utils/shared_queries/billing.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 
 interface CheckoutData {
   priceId: string
@@ -56,7 +58,7 @@ async function getExtraMauCheckout(c: Context, planId: string, extraMau: number)
   let plan: { name: string, mau: number } | null = null
   const pg = await getPgClient(c)
   try {
-    const row = await getPlanNameAndMauByStripeId.run(pg, { stripeId: planId })
+    const [row] = await plansFull.extend(where`${plansFull.$stripe_id} = ${planId}`, limit(1)).run(pg)
     plan = row ? { name: row.name, mau: Number(row.mau) } : null
   }
   catch {}
@@ -95,7 +97,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated context - RLS will enforce access based on JWT
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => getOrgCustomerId.run(client, { orgId: body.orgId }))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(body.orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)

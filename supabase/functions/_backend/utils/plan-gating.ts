@@ -1,13 +1,11 @@
 import type { Context } from 'hono'
 import type { PgQueryClient } from './pg.ts'
-import {
-  findPlanNameByProductIdPair,
-  getOrgCustomerId,
-  getStripeInfoForPlanGate,
-} from './billing_queries.generated.ts'
+import { findPlanNameByProductIdPair } from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { limit, where } from './reylo_clauses.ts'
+import { orgsBilling, stripeInfoRef } from './shared_queries/billing.generated.ts'
 import { getInvoiceSubscriptionId } from './stripe_event.ts'
 import { findLatestOpenSubscriptionInvoice, getStripe, isOpenSubscriptionInvoicePaymentProcessing, getSubscriptionData, planProductIdOrFilter } from './stripe.ts'
 import { isStripeConfiguredForAccount, normalizeBillingAccount } from './stripe_billing.ts'
@@ -38,7 +36,7 @@ async function selectSingle<T>(c: Context, run: (client: PgQueryClient) => Promi
 }
 
 async function getActivePlanNameOrg(c: Context, orgId: string, requirePaid = false): Promise<string | null> {
-  const { data: org, error: orgError } = await selectSingle(c, client => getOrgCustomerId.run(client, { orgId }))
+  const { data: org, error: orgError } = await selectSingle(c, client => orgsBilling.extend(where`${orgsBilling.$id} = ${orgId}`, limit(2)).run(client))
   if (orgError || !org?.customer_id) {
     cloudlogErr({
       requestId: c.get('requestId'),
@@ -51,7 +49,7 @@ async function getActivePlanNameOrg(c: Context, orgId: string, requirePaid = fal
 
   const { data: stripeInfo, error: stripeError } = await selectSingle(
     c,
-    client => getStripeInfoForPlanGate.run(client, { customerId: org.customer_id! }),
+    client => stripeInfoRef.extend(where`${stripeInfoRef.$customer_id} = ${org.customer_id!}`, limit(2)).run(client),
   )
   if (stripeError || !stripeInfo?.product_id) {
     cloudlogErr({

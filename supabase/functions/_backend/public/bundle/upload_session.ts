@@ -31,17 +31,17 @@ import { s3, StorageObjectChangedError } from '../../utils/s3.ts'
 import { bundleStorage, getDirectR2Bucket } from '../../utils/bundle_storage.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsRef, appVersionsRef, channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { backgroundTask, isValidAppId, isValidSemver } from '../../utils/utils.ts'
 import {
-  checkBundleExistsById,
   claimOpenUploadSession,
   claimStaleUploadSession,
   finalizeUploadSessionVersion,
-  getAppDefaultUploadChannel,
   getBundleExistenceByName,
   getBundleLinkStatus,
   getUploadSessionVersion,
-  listUploadTargetChannel,
   releaseUploadSessionClaim,
   upsertBundleVersionMeta,
 } from '../app_queries.generated.ts'
@@ -378,10 +378,13 @@ async function channelsAfterChecksumCheck(c: UploadContext, apikey: ApikeyRow, a
 
 async function findUploadTargetChannel(c: UploadContext, appId: string, channel: string): Promise<UploadTargetChannel | null> {
   // Caller-key read, like the CLI: hidden channels behave as missing.
-  let data: listUploadTargetChannel.Row | null = null
+  let data: channelsRef.Row | null = null
   try {
-    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), client =>
-      listUploadTargetChannel.run(client, { appId, channel }))
+    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), async client => atMostOne(await channelsRef.extend(
+      where`${channelsRef.$app_id} = ${appId}`,
+      where`${channelsRef.$name} = ${channel}`,
+      limit(2),
+    ).run(client)))
   }
   catch (error) {
     throw simpleError('cannot_check_channel', `Cannot check channel ${channel}`, { error })
@@ -512,8 +515,8 @@ async function resolveChannels(c: UploadContext, body: PrepareUploadBody): Promi
   }
   let data: { default_upload_channel: string | null } | null = null
   try {
-    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), client =>
-      getAppDefaultUploadChannel.run(client, { appId: body.app_id }))
+    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), async client =>
+      atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${body.app_id}`).run(client)))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'default upload channel lookup failed', app_id: body.app_id, error })
@@ -1474,7 +1477,7 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
     let still = false
     try {
       still = await withRlsContext(c, servicePrincipal, async client =>
-        (await checkBundleExistsById.run(client, { versionId: claims.version_id })) !== null)
+        (await appVersionsRef.extend(where`${appVersionsRef.$id} = ${claims.version_id}`).run(client)).length > 0)
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'finalize version recheck failed', version_id: claims.version_id, error })

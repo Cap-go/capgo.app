@@ -12,7 +12,8 @@ import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { backgroundTask, canRunInBackground, isValidAppId } from '../../utils/utils.ts'
-import { createAppWithCreatorBinding, getUserEmailById } from '../app_queries.generated.ts'
+import { getUserEmailById } from '../../utils/shared_queries/lookups.ts'
+import { createAppWithCreatorBinding } from '../app_queries.generated.ts'
 import { autoSaveStoreListings } from './store_listing_lookup.ts'
 
 export interface CreateApp {
@@ -82,8 +83,8 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
     pgClient = await getPgClient(c)
     const storedCreator = auth.claims?.email
       ? undefined
-      : await getUserEmailById.run(pgClient, { userId: auth.userId })
-    const creatorEmail = resolveAppCreatorEmail(auth.claims?.email, storedCreator?.email)
+      : await getUserEmailById(pgClient, auth.userId)
+    const creatorEmail = resolveAppCreatorEmail(auth.claims?.email, storedCreator ?? undefined)
     if (!creatorEmail)
       throw new Error(`Cannot resolve email for app creator ${auth.userId}`)
 

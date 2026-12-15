@@ -133,31 +133,6 @@ export declare namespace checkDomainSso {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_sso"; decode(value: string): boolean }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
-export const checkIsPlatformAdmin = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.is_platform_admin() AS is_admin\n",
-  params: [],
-  cardinality: "one",
-  text: "SELECT public.is_platform_admin() AS is_admin",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["is_admin","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "is_admin": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/auth/check_is_platform_admin.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkIsPlatformAdmin.Params, checkIsPlatformAdmin.Row, "one", "postgres", checkIsPlatformAdmin.QueryError> & QueryColumns<checkIsPlatformAdmin.Row> & {
-  readonly source: string;
-  readonly "~standard": checkIsPlatformAdmin.StandardQuery;
-};
-export declare namespace checkIsPlatformAdmin {
-  type Params = Record<string, never>;
-  type Row = { is_admin: boolean | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "is_admin"; decode(value: string): boolean }] } }
-}
-
 export const checkPrincipalCanManageGroupRank = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.principal_can_manage_group_rank(\n  :principalType::text,\n  :principalId::uuid,\n  :groupId::uuid\n) AS allowed\n",
   params: ["principalType","principalId","groupId"],
@@ -276,31 +251,6 @@ export const countOtherOrgSuperAdmins = /*#__PURE__*/ reylo.definePostgresQuery(
 };
 export declare namespace countOtherOrgSuperAdmins {
   type Params = { orgId: string; userId: string };
-  type Row = { count: number };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "count"; decode(value: string): number }] } }
-}
-
-export const countUsersByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT count(*)::int AS count\nFROM public.users\nWHERE email = :email\n",
-  params: ["email"],
-  cardinality: "one",
-  text: "SELECT count(*)::int AS count\nFROM public.users\nWHERE email = $1",
-  order: ["email"],
-  marks: [[62,64]],
-  inputs: {"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["count","int"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "count": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/count_users_by_email.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<countUsersByEmail.Params, countUsersByEmail.Row, "one", "postgres", countUsersByEmail.QueryError> & QueryColumns<countUsersByEmail.Row> & {
-  readonly source: string;
-  readonly "~standard": countUsersByEmail.StandardQuery;
-};
-export declare namespace countUsersByEmail {
-  type Params = { email: string };
   type Row = { count: number };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "count"; decode(value: string): number }] } }
@@ -839,64 +789,6 @@ export declare namespace denyMcpOauthRequest {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "redirect_uri"; decode(value: string): string }, { readonly name: "state"; decode(value: string): string }, { readonly name: "issuer"; decode(value: string): string }] } }
 }
 
-export const findActiveSsoProviderByDomain = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, domain, status, provider_id, role_mapping\nFROM public.sso_providers\nWHERE domain = :domain\n  AND status = 'active'\n",
-  params: ["domain"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id, org_id, domain, status, provider_id, role_mapping\nFROM public.sso_providers\nWHERE domain = $1\n  AND status = 'active'",
-  order: ["domain"],
-  marks: [[102,104]],
-  inputs: {"domain":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["domain","text"],["status","text"],["provider_id","text"],["role_mapping","json"]],
-  readers: { json: reylo.readJson },
-  row: (v) => ({ "id": v[0], "org_id": v[1], "domain": v[2], "status": v[3], "provider_id": v[4], "role_mapping": v[5] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/find_active_sso_provider_by_domain.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findActiveSsoProviderByDomain.Params, findActiveSsoProviderByDomain.Row, "maybeOne", "postgres", findActiveSsoProviderByDomain.QueryError> & QueryColumns<findActiveSsoProviderByDomain.Row> & {
-  readonly source: string;
-  readonly "~standard": findActiveSsoProviderByDomain.StandardQuery;
-};
-export declare namespace findActiveSsoProviderByDomain {
-  type Params = { domain: string };
-  type Row = {
-    id: string;
-    org_id: string;
-    domain: string;
-    status: "pending_verification" | "verified" | "active" | "disabled";
-    provider_id: string | null;
-    /** Optional SAML attribute to org role/group mapping applied on every SSO login. NULL = legacy behavior (org_member for new members). */
-    role_mapping: Record<string, Json> | null;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "domain"; decode(value: string): string }, { readonly name: "status"; decode(value: string): "pending_verification" | "verified" | "active" | "disabled" }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "role_mapping"; decode(value: string): Record<string, Json> }] } }
-}
-
-export const findActiveUserOrgRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT role_bindings.id\nFROM public.role_bindings\nWHERE role_bindings.principal_type = 'user'\n  AND role_bindings.principal_id = :userId\n  AND role_bindings.org_id = :orgId\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\nLIMIT 1\n",
-  params: ["userId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT role_bindings.id\nFROM public.role_bindings\nWHERE role_bindings.principal_type = 'user'\n  AND role_bindings.principal_id = $1\n  AND role_bindings.org_id = $2\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\nLIMIT 1",
-  order: ["userId","orgId"],
-  marks: [[129,131],[161,163]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_active_user_org_role_binding.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findActiveUserOrgRoleBinding.Params, findActiveUserOrgRoleBinding.Row, "maybeOne", "postgres", findActiveUserOrgRoleBinding.QueryError> & QueryColumns<findActiveUserOrgRoleBinding.Row> & {
-  readonly source: string;
-  readonly "~standard": findActiveUserOrgRoleBinding.StandardQuery;
-};
-export declare namespace findActiveUserOrgRoleBinding {
-  type Params = { userId: string; orgId: string };
-  type Row = { id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
 export const findActiveUserOrgRoleBindingWithRole = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT role_bindings.id\nFROM public.role_bindings\nINNER JOIN public.roles ON (role_bindings.role_id = roles.id AND role_bindings.scope_type = roles.scope_type)\nWHERE role_bindings.principal_type = 'user'\n  AND role_bindings.principal_id = :principalId\n  AND role_bindings.org_id = :orgId\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\nLIMIT 1\n",
   params: ["principalId","orgId"],
@@ -997,82 +889,6 @@ export declare namespace findApikeyUserByRbacId {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "user_id"; decode(value: string): string }] } }
 }
 
-export const findAppByIdAndOrg = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT apps.id,\n       apps.app_id AS \"publicAppId\"\nFROM public.apps\nWHERE apps.id = :appId\n  AND apps.owner_org = :orgId\nLIMIT 1\n",
-  params: ["appId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT apps.id,\n       apps.app_id AS \"publicAppId\"\nFROM public.apps\nWHERE apps.id = $1\n  AND apps.owner_org = $2\nLIMIT 1",
-  order: ["appId","orgId"],
-  marks: [[85,87],[111,113]],
-  inputs: {"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["publicAppId","text"]],
-  row: (v) => ({ "id": v[0], "publicAppId": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_app_by_id_and_org.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findAppByIdAndOrg.Params, findAppByIdAndOrg.Row, "maybeOne", "postgres", findAppByIdAndOrg.QueryError> & QueryColumns<findAppByIdAndOrg.Row> & {
-  readonly source: string;
-  readonly "~standard": findAppByIdAndOrg.StandardQuery;
-};
-export declare namespace findAppByIdAndOrg {
-  type Params = { appId: string; orgId: string };
-  type Row = {
-    /** UUID scope id for RBAC (app-level roles reference this id). */
-    id: string;
-    publicAppId: string;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "publicAppId"; decode(value: string): string }] } }
-}
-
-export const findAppPublicIdAndOrgById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT apps.app_id AS \"publicAppId\",\n       apps.owner_org AS \"ownerOrg\"\nFROM public.apps\nWHERE apps.id = :appId\nLIMIT 1\n",
-  params: ["appId"],
-  cardinality: "maybeOne",
-  text: "SELECT apps.app_id AS \"publicAppId\",\n       apps.owner_org AS \"ownerOrg\"\nFROM public.apps\nWHERE apps.id = $1\nLIMIT 1",
-  order: ["appId"],
-  marks: [[106,108]],
-  inputs: {"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["publicAppId","text"],["ownerOrg","text"]],
-  row: (v) => ({ "publicAppId": v[0], "ownerOrg": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_app_public_id_and_org_by_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findAppPublicIdAndOrgById.Params, findAppPublicIdAndOrgById.Row, "maybeOne", "postgres", findAppPublicIdAndOrgById.QueryError> & QueryColumns<findAppPublicIdAndOrgById.Row> & {
-  readonly source: string;
-  readonly "~standard": findAppPublicIdAndOrgById.StandardQuery;
-};
-export declare namespace findAppPublicIdAndOrgById {
-  type Params = { appId: string };
-  type Row = { publicAppId: string; ownerOrg: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "publicAppId"; decode(value: string): string }, { readonly name: "ownerOrg"; decode(value: string): string }] } }
-}
-
-export const findAppPublicIdAndOrgByIdAndOrg = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT apps.app_id AS \"publicAppId\",\n       apps.owner_org AS \"ownerOrg\"\nFROM public.apps\nWHERE apps.id = :appId\n  AND apps.owner_org = :orgId\nLIMIT 1\n",
-  params: ["appId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT apps.app_id AS \"publicAppId\",\n       apps.owner_org AS \"ownerOrg\"\nFROM public.apps\nWHERE apps.id = $1\n  AND apps.owner_org = $2\nLIMIT 1",
-  order: ["appId","orgId"],
-  marks: [[106,108],[132,134]],
-  inputs: {"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["publicAppId","text"],["ownerOrg","text"]],
-  row: (v) => ({ "publicAppId": v[0], "ownerOrg": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_app_public_id_and_org_by_id_and_org.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findAppPublicIdAndOrgByIdAndOrg.Params, findAppPublicIdAndOrgByIdAndOrg.Row, "maybeOne", "postgres", findAppPublicIdAndOrgByIdAndOrg.QueryError> & QueryColumns<findAppPublicIdAndOrgByIdAndOrg.Row> & {
-  readonly source: string;
-  readonly "~standard": findAppPublicIdAndOrgByIdAndOrg.StandardQuery;
-};
-export declare namespace findAppPublicIdAndOrgByIdAndOrg {
-  type Params = { appId: string; orgId: string };
-  type Row = { publicAppId: string; ownerOrg: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "publicAppId"; decode(value: string): string }, { readonly name: "ownerOrg"; decode(value: string): string }] } }
-}
-
 export const findAuthUserEmailByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT email\nFROM auth_cf.users\nWHERE email IS NOT NULL\n  AND lower(email) = lower(:email)\nORDER BY created_at ASC, id ASC\nLIMIT 1\n",
   params: ["email"],
@@ -1122,137 +938,6 @@ export declare namespace findCanonicalAuthUserIdByEmail {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
-export const findChannelByLegacyIdAndApp = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT channels.rbac_id AS \"rbacId\",\n       channels.id AS \"legacyId\"\nFROM public.channels\nWHERE channels.id = :legacyChannelId\n  AND channels.app_id = :publicAppId\n  AND channels.owner_org = :orgId\nLIMIT 1\n",
-  params: ["legacyChannelId","publicAppId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT channels.rbac_id AS \"rbacId\",\n       channels.id AS \"legacyId\"\nFROM public.channels\nWHERE channels.id = $1\n  AND channels.app_id = $2\n  AND channels.owner_org = $3\nLIMIT 1",
-  order: ["legacyChannelId","publicAppId","orgId"],
-  marks: [[111,113],[138,140],[168,170]],
-  inputs: {"legacyChannelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"publicAppId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["rbacId","text"],["legacyId","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "rbacId": v[0], "legacyId": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_channel_by_legacy_id_and_app.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findChannelByLegacyIdAndApp.Params, findChannelByLegacyIdAndApp.Row, "maybeOne", "postgres", findChannelByLegacyIdAndApp.QueryError> & QueryColumns<findChannelByLegacyIdAndApp.Row> & {
-  readonly source: string;
-  readonly "~standard": findChannelByLegacyIdAndApp.StandardQuery;
-};
-export declare namespace findChannelByLegacyIdAndApp {
-  type Params = { legacyChannelId: number | bigint | string; publicAppId: string; orgId: string };
-  type Row = {
-    /** Stable UUID to bind RBAC roles to channel scope. */
-    rbacId: string;
-    legacyId: bigint;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "rbacId"; decode(value: string): string }, { readonly name: "legacyId"; decode(value: string): bigint }] } }
-}
-
-export const findChannelByRbacIdAndApp = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT channels.rbac_id AS \"rbacId\",\n       channels.id AS \"legacyId\"\nFROM public.channels\nWHERE channels.rbac_id = :channelRbacId\n  AND channels.app_id = :publicAppId\n  AND channels.owner_org = :orgId\nLIMIT 1\n",
-  params: ["channelRbacId","publicAppId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT channels.rbac_id AS \"rbacId\",\n       channels.id AS \"legacyId\"\nFROM public.channels\nWHERE channels.rbac_id = $1\n  AND channels.app_id = $2\n  AND channels.owner_org = $3\nLIMIT 1",
-  order: ["channelRbacId","publicAppId","orgId"],
-  marks: [[116,118],[143,145],[173,175]],
-  inputs: {"channelRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"publicAppId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["rbacId","text"],["legacyId","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "rbacId": v[0], "legacyId": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_channel_by_rbac_id_and_app.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findChannelByRbacIdAndApp.Params, findChannelByRbacIdAndApp.Row, "maybeOne", "postgres", findChannelByRbacIdAndApp.QueryError> & QueryColumns<findChannelByRbacIdAndApp.Row> & {
-  readonly source: string;
-  readonly "~standard": findChannelByRbacIdAndApp.StandardQuery;
-};
-export declare namespace findChannelByRbacIdAndApp {
-  type Params = { channelRbacId: string; publicAppId: string; orgId: string };
-  type Row = {
-    /** Stable UUID to bind RBAC roles to channel scope. */
-    rbacId: string;
-    legacyId: bigint;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "rbacId"; decode(value: string): string }, { readonly name: "legacyId"; decode(value: string): bigint }] } }
-}
-
-export const findGroupInOrg = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, name, description, is_system, created_by, created_at\nFROM public.groups\nWHERE groups.id = :groupId\n  AND groups.org_id = :orgId\nLIMIT 1\n",
-  params: ["groupId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, org_id, name, description, is_system, created_by, created_at\nFROM public.groups\nWHERE groups.id = $1\n  AND groups.org_id = $2\nLIMIT 1",
-  order: ["groupId","orgId"],
-  marks: [[109,111],[134,136]],
-  inputs: {"groupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["name","text"],["description","text"],["is_system","bool"],["created_by","text"],["created_at","timestamptz"]],
-  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "org_id": v[1], "name": v[2], "description": v[3], "is_system": v[4], "created_by": v[5], "created_at": v[6] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_group_in_org.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findGroupInOrg.Params, findGroupInOrg.Row, "maybeOne", "postgres", findGroupInOrg.QueryError> & QueryColumns<findGroupInOrg.Row> & {
-  readonly source: string;
-  readonly "~standard": findGroupInOrg.StandardQuery;
-};
-export declare namespace findGroupInOrg {
-  type Params = { groupId: string; orgId: string };
-  type Row = { id: string; org_id: string; name: string; description: string | null; is_system: boolean; created_by: string | null; created_at: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "is_system"; decode(value: string): boolean }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }] } }
-}
-
-export const findGroupMemberUserId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT group_members.user_id AS \"userId\"\nFROM public.group_members\nWHERE group_members.group_id = :groupId\n  AND group_members.user_id = :userId\nLIMIT 1\n",
-  params: ["groupId","userId"],
-  cardinality: "maybeOne",
-  text: "SELECT group_members.user_id AS \"userId\"\nFROM public.group_members\nWHERE group_members.group_id = $1\n  AND group_members.user_id = $2\nLIMIT 1",
-  order: ["groupId","userId"],
-  marks: [[98,100],[131,133]],
-  inputs: {"groupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["userId","text"]],
-  row: (v) => ({ "userId": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_group_member_user_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findGroupMemberUserId.Params, findGroupMemberUserId.Row, "maybeOne", "postgres", findGroupMemberUserId.QueryError> & QueryColumns<findGroupMemberUserId.Row> & {
-  readonly source: string;
-  readonly "~standard": findGroupMemberUserId.StandardQuery;
-};
-export declare namespace findGroupMemberUserId {
-  type Params = { groupId: string; userId: string };
-  type Row = { userId: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "userId"; decode(value: string): string }] } }
-}
-
-export const findOrgIdByIdLimitTwo = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.orgs\nWHERE id = :orgId\nLIMIT 2\n",
-  params: ["orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT id\nFROM public.orgs\nWHERE id = $1\nLIMIT 2",
-  order: ["orgId"],
-  marks: [[38,40]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/find_org_id_by_id_limit_two.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findOrgIdByIdLimitTwo.Params, findOrgIdByIdLimitTwo.Row, "maybeOne", "postgres", findOrgIdByIdLimitTwo.QueryError> & QueryColumns<findOrgIdByIdLimitTwo.Row> & {
-  readonly source: string;
-  readonly "~standard": findOrgIdByIdLimitTwo.StandardQuery;
-};
-export declare namespace findOrgIdByIdLimitTwo {
-  type Params = { orgId: string };
-  type Row = { id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
 export const findOrgOwnerSuperAdmin = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH target_org AS (\n  SELECT id, created_by\n  FROM public.orgs\n  WHERE id = :orgId\n),\ncurrent_admins AS (\n  SELECT\n    role_bindings.principal_id AS user_id,\n    auth_cf.users.email,\n    role_bindings.granted_at\n  FROM target_org\n  JOIN public.role_bindings\n    ON role_bindings.org_id = target_org.id\n    AND role_bindings.principal_type = public.rbac_principal_user()\n    AND role_bindings.scope_type = public.rbac_scope_org()\n    AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\n  JOIN public.roles\n    ON roles.id = role_bindings.role_id\n    AND roles.name = public.rbac_role_org_super_admin()\n    AND roles.scope_type = public.rbac_scope_org()\n  JOIN auth_cf.users\n    ON auth_cf.users.id = role_bindings.principal_id\n    AND auth_cf.users.email IS NOT NULL\n)\nSELECT current_admins.user_id, current_admins.email\nFROM target_org\nJOIN current_admins ON true\nORDER BY\n  (current_admins.user_id = target_org.created_by) DESC,\n  current_admins.granted_at ASC,\n  current_admins.user_id ASC\nLIMIT 1\n",
   params: ["orgId"],
@@ -1275,31 +960,6 @@ export declare namespace findOrgOwnerSuperAdmin {
   type Row = { user_id: string; email: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "user_id"; decode(value: string): string }, { readonly name: "email"; decode(value: string): string }] } }
-}
-
-export const findOrgRoleIdByName = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.roles\nWHERE name = :roleName\n  AND scope_type = public.rbac_scope_org()\nLIMIT 1\n",
-  params: ["roleName"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id\nFROM public.roles\nWHERE name = $1\n  AND scope_type = public.rbac_scope_org()\nLIMIT 1",
-  order: ["roleName"],
-  marks: [[41,43]],
-  inputs: {"roleName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/sso/find_org_role_id_by_name.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findOrgRoleIdByName.Params, findOrgRoleIdByName.Row, "maybeOne", "postgres", findOrgRoleIdByName.QueryError> & QueryColumns<findOrgRoleIdByName.Row> & {
-  readonly source: string;
-  readonly "~standard": findOrgRoleIdByName.StandardQuery;
-};
-export declare namespace findOrgRoleIdByName {
-  type Params = { roleName: string };
-  type Row = { id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const findOrgUserInviteMembership = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1327,33 +987,6 @@ export declare namespace findOrgUserInviteMembership {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "is_invite"; decode(value: string): boolean }, { readonly name: "rbac_role_name"; decode(value: string): string }] } }
 }
 
-export const findOwnedAppUuidByAppId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.apps\nWHERE app_id = :appId\n  AND owner_org = :orgId\n",
-  params: ["appId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT id\nFROM public.apps\nWHERE app_id = $1\n  AND owner_org = $2",
-  order: ["appId","orgId"],
-  marks: [[42,44],[63,65]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/find_owned_app_uuid_by_app_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findOwnedAppUuidByAppId.Params, findOwnedAppUuidByAppId.Row, "maybeOne", "postgres", findOwnedAppUuidByAppId.QueryError> & QueryColumns<findOwnedAppUuidByAppId.Row> & {
-  readonly source: string;
-  readonly "~standard": findOwnedAppUuidByAppId.StandardQuery;
-};
-export declare namespace findOwnedAppUuidByAppId {
-  type Params = { appId: string; orgId: string };
-  type Row = {
-    /** UUID scope id for RBAC (app-level roles reference this id). */
-    id: string | null;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
 export const findPendingOrgUserInvite = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT org_users.id\nFROM public.org_users\nWHERE org_users.user_id = :userId\n  AND org_users.org_id = :orgId\n  AND org_users.is_invite = true\nLIMIT 1\n",
   params: ["userId","orgId"],
@@ -1377,56 +1010,6 @@ export declare namespace findPendingOrgUserInvite {
   type Row = { id: bigint };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
-}
-
-export const findPublicUserIdAndEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, email\nFROM public.users\nWHERE id = :userId\n",
-  params: ["userId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, email\nFROM public.users\nWHERE id = $1",
-  order: ["userId"],
-  marks: [[46,48]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["email","text"]],
-  row: (v) => ({ "id": v[0], "email": v[1] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/find_public_user_id_and_email.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findPublicUserIdAndEmail.Params, findPublicUserIdAndEmail.Row, "maybeOne", "postgres", findPublicUserIdAndEmail.QueryError> & QueryColumns<findPublicUserIdAndEmail.Row> & {
-  readonly source: string;
-  readonly "~standard": findPublicUserIdAndEmail.StandardQuery;
-};
-export declare namespace findPublicUserIdAndEmail {
-  type Params = { userId: string };
-  type Row = { id: string; email: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "email"; decode(value: string): string }] } }
-}
-
-export const findRoleByName = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by\nFROM public.roles\nWHERE roles.name = :roleName\nLIMIT 1\n",
-  params: ["roleName"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by\nFROM public.roles\nWHERE roles.name = $1\nLIMIT 1",
-  order: ["roleName"],
-  marks: [[157,159]],
-  inputs: {"roleName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["name","text"],["scope_type","text"],["description","text"],["priority_rank","float"],["is_assignable","bool"],["created_at","timestamptz"],["created_by","text"]],
-  readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "name": v[1], "scope_type": v[2], "description": v[3], "priority_rank": v[4], "is_assignable": v[5], "created_at": v[6], "created_by": v[7] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/find_role_by_name.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findRoleByName.Params, findRoleByName.Row, "maybeOne", "postgres", findRoleByName.QueryError> & QueryColumns<findRoleByName.Row> & {
-  readonly source: string;
-  readonly "~standard": findRoleByName.StandardQuery;
-};
-export declare namespace findRoleByName {
-  type Params = { roleName: string };
-  type Row = { id: string; name: string; scope_type: string; description: string | null; priority_rank: number; is_assignable: boolean; created_at: string; created_by: string | null };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "priority_rank"; decode(value: string): number }, { readonly name: "is_assignable"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }] } }
 }
 
 export const findTmpUserByEmailAndOrg = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1531,102 +1114,6 @@ export declare namespace findTmpUserIdentityByMagicString {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "future_uuid"; decode(value: string): string }, { readonly name: "email"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
-export const findUserIdByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.users\nWHERE email = :email\nLIMIT 1\n",
-  params: ["email"],
-  cardinality: "maybeOne",
-  text: "SELECT id\nFROM public.users\nWHERE email = $1\nLIMIT 1",
-  order: ["email"],
-  marks: [[42,44]],
-  inputs: {"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/find_user_id_by_email.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findUserIdByEmail.Params, findUserIdByEmail.Row, "maybeOne", "postgres", findUserIdByEmail.QueryError> & QueryColumns<findUserIdByEmail.Row> & {
-  readonly source: string;
-  readonly "~standard": findUserIdByEmail.StandardQuery;
-};
-export declare namespace findUserIdByEmail {
-  type Params = { email: string };
-  type Row = { id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
-export const findUserIdById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.users\nWHERE id = :userId\n",
-  params: ["userId"],
-  cardinality: "maybeOne",
-  text: "SELECT id\nFROM public.users\nWHERE id = $1",
-  order: ["userId"],
-  marks: [[39,41]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/find_user_id_by_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findUserIdById.Params, findUserIdById.Row, "maybeOne", "postgres", findUserIdById.QueryError> & QueryColumns<findUserIdById.Row> & {
-  readonly source: string;
-  readonly "~standard": findUserIdById.StandardQuery;
-};
-export declare namespace findUserIdById {
-  type Params = { userId: string };
-  type Row = { id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
-export const findUserOrgScopeRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.role_bindings\nWHERE principal_type = public.rbac_principal_user()\n  AND principal_id = :userId\n  AND scope_type = public.rbac_scope_org()\n  AND org_id = :orgId\nLIMIT 1\n",
-  params: ["userId","orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT id\nFROM public.role_bindings\nWHERE principal_type = public.rbac_principal_user()\n  AND principal_id = $1\n  AND scope_type = public.rbac_scope_org()\n  AND org_id = $2\nLIMIT 1",
-  order: ["userId","orgId"],
-  marks: [[109,111],[170,172]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/sso/find_user_org_scope_role_binding.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findUserOrgScopeRoleBinding.Params, findUserOrgScopeRoleBinding.Row, "maybeOne", "postgres", findUserOrgScopeRoleBinding.QueryError> & QueryColumns<findUserOrgScopeRoleBinding.Row> & {
-  readonly source: string;
-  readonly "~standard": findUserOrgScopeRoleBinding.StandardQuery;
-};
-export declare namespace findUserOrgScopeRoleBinding {
-  type Params = { userId: string; orgId: string };
-  type Row = { id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
-export const findUserProfileByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, email, first_name, last_name\nFROM public.users\nWHERE email = :email\nLIMIT 1\n",
-  params: ["email"],
-  cardinality: "maybeOne",
-  text: "SELECT id, email, first_name, last_name\nFROM public.users\nWHERE email = $1\nLIMIT 1",
-  order: ["email"],
-  marks: [[72,74]],
-  inputs: {"email":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["email","text"],["first_name","text"],["last_name","text"]],
-  row: (v) => ({ "id": v[0], "email": v[1], "first_name": v[2], "last_name": v[3] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/find_user_profile_by_email.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findUserProfileByEmail.Params, findUserProfileByEmail.Row, "maybeOne", "postgres", findUserProfileByEmail.QueryError> & QueryColumns<findUserProfileByEmail.Row> & {
-  readonly source: string;
-  readonly "~standard": findUserProfileByEmail.StandardQuery;
-};
-export declare namespace findUserProfileByEmail {
-  type Params = { email: string };
-  type Row = { id: string; email: string; first_name: string | null; last_name: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "email"; decode(value: string): string }, { readonly name: "first_name"; decode(value: string): string }, { readonly name: "last_name"; decode(value: string): string }] } }
-}
-
 export const getApikeyMaxPriorityRank = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT MAX(roles.priority_rank) AS max_rank\nFROM public.role_bindings\nINNER JOIN public.roles ON (role_bindings.role_id = roles.id AND role_bindings.scope_type = roles.scope_type)\nWHERE role_bindings.principal_type = 'apikey'\n  AND role_bindings.principal_id = :principalId\n  AND role_bindings.org_id = :orgId\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\n",
   params: ["principalId","orgId"],
@@ -1675,55 +1162,6 @@ export declare namespace getAuthUserEmailById {
   type Row = { email: string | null };
   type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "email"; decode(value: string): string }] } }
-}
-
-export const getGroupById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, name, description, is_system, created_by, created_at\nFROM public.groups\nWHERE groups.id = :groupId\nLIMIT 1\n",
-  params: ["groupId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, org_id, name, description, is_system, created_by, created_at\nFROM public.groups\nWHERE groups.id = $1\nLIMIT 1",
-  order: ["groupId"],
-  marks: [[109,111]],
-  inputs: {"groupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["name","text"],["description","text"],["is_system","bool"],["created_by","text"],["created_at","timestamptz"]],
-  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "org_id": v[1], "name": v[2], "description": v[3], "is_system": v[4], "created_by": v[5], "created_at": v[6] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/get_group_by_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getGroupById.Params, getGroupById.Row, "maybeOne", "postgres", getGroupById.QueryError> & QueryColumns<getGroupById.Row> & {
-  readonly source: string;
-  readonly "~standard": getGroupById.StandardQuery;
-};
-export declare namespace getGroupById {
-  type Params = { groupId: string };
-  type Row = { id: string; org_id: string; name: string; description: string | null; is_system: boolean; created_by: string | null; created_at: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "is_system"; decode(value: string): boolean }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }] } }
-}
-
-export const getGroupOrgId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT groups.org_id AS \"orgId\"\nFROM public.groups\nWHERE groups.id = :groupId\nLIMIT 1\n",
-  params: ["groupId"],
-  cardinality: "maybeOne",
-  text: "SELECT groups.org_id AS \"orgId\"\nFROM public.groups\nWHERE groups.id = $1\nLIMIT 1",
-  order: ["groupId"],
-  marks: [[69,71]],
-  inputs: {"groupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["orgId","text"]],
-  row: (v) => ({ "orgId": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/get_group_org_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getGroupOrgId.Params, getGroupOrgId.Row, "maybeOne", "postgres", getGroupOrgId.QueryError> & QueryColumns<getGroupOrgId.Row> & {
-  readonly source: string;
-  readonly "~standard": getGroupOrgId.StandardQuery;
-};
-export declare namespace getGroupOrgId {
-  type Params = { groupId: string };
-  type Row = { orgId: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "orgId"; decode(value: string): string }] } }
 }
 
 export const getInviteByMagicLookup = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1776,137 +1214,6 @@ export declare namespace getMcpOauthRequestById {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "client_id"; decode(value: string): string }, { readonly name: "client_name"; decode(value: string): string }, { readonly name: "redirect_uri"; decode(value: string): string }, { readonly name: "state"; decode(value: string): string }, { readonly name: "scope"; decode(value: string): string }, { readonly name: "status"; decode(value: string): "pending" | "approved" | "denied" | "exchanged" }, { readonly name: "expires_at"; decode(value: string): string }] } }
 }
 
-export const getOrgCreatedBy = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT created_by\nFROM public.orgs\nWHERE id = :orgId\n",
-  params: ["orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT created_by\nFROM public.orgs\nWHERE id = $1",
-  order: ["orgId"],
-  marks: [[46,48]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["created_by","text"]],
-  row: (v) => ({ "created_by": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/get_org_created_by.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getOrgCreatedBy.Params, getOrgCreatedBy.Row, "maybeOne", "postgres", getOrgCreatedBy.QueryError> & QueryColumns<getOrgCreatedBy.Row> & {
-  readonly source: string;
-  readonly "~standard": getOrgCreatedBy.StandardQuery;
-};
-export declare namespace getOrgCreatedBy {
-  type Params = { orgId: string };
-  type Row = { created_by: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_by"; decode(value: string): string }] } }
-}
-
-export const getOrgIdAndName = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, name\nFROM public.orgs\nWHERE id = :orgId\n",
-  params: ["orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, name\nFROM public.orgs\nWHERE id = $1",
-  order: ["orgId"],
-  marks: [[44,46]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["name","text"]],
-  row: (v) => ({ "id": v[0], "name": v[1] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/get_org_id_and_name.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getOrgIdAndName.Params, getOrgIdAndName.Row, "maybeOne", "postgres", getOrgIdAndName.QueryError> & QueryColumns<getOrgIdAndName.Row> & {
-  readonly source: string;
-  readonly "~standard": getOrgIdAndName.StandardQuery;
-};
-export declare namespace getOrgIdAndName {
-  type Params = { orgId: string };
-  type Row = { id: string; name: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }] } }
-}
-
-export const getOrgIdAndPasswordPolicyConfig = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, password_policy_config\nFROM public.orgs\nWHERE id = :orgId\n",
-  params: ["orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, password_policy_config\nFROM public.orgs\nWHERE id = $1",
-  order: ["orgId"],
-  marks: [[62,64]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["password_policy_config","json"]],
-  readers: { json: reylo.readJson },
-  row: (v) => ({ "id": v[0], "password_policy_config": v[1] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/auth/get_org_id_and_password_policy_config.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getOrgIdAndPasswordPolicyConfig.Params, getOrgIdAndPasswordPolicyConfig.Row, "maybeOne", "postgres", getOrgIdAndPasswordPolicyConfig.QueryError> & QueryColumns<getOrgIdAndPasswordPolicyConfig.Row> & {
-  readonly source: string;
-  readonly "~standard": getOrgIdAndPasswordPolicyConfig.StandardQuery;
-};
-export declare namespace getOrgIdAndPasswordPolicyConfig {
-  type Params = { orgId: string };
-  type Row = {
-    id: string;
-    /** JSON configuration for password policy: {enabled: boolean, min_length: number, require_uppercase: boolean, require_number: boolean, require_special: boolean} */
-    password_policy_config: Record<string, Json> | null;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "password_policy_config"; decode(value: string): Record<string, Json> }] } }
-}
-
-export const getOrgPasswordPolicyConfig = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT password_policy_config\nFROM public.orgs\nWHERE id = :orgId\n",
-  params: ["orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT password_policy_config\nFROM public.orgs\nWHERE id = $1",
-  order: ["orgId"],
-  marks: [[58,60]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["password_policy_config","json"]],
-  readers: { json: reylo.readJson },
-  row: (v) => ({ "password_policy_config": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/invitations/get_org_password_policy_config.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getOrgPasswordPolicyConfig.Params, getOrgPasswordPolicyConfig.Row, "maybeOne", "postgres", getOrgPasswordPolicyConfig.QueryError> & QueryColumns<getOrgPasswordPolicyConfig.Row> & {
-  readonly source: string;
-  readonly "~standard": getOrgPasswordPolicyConfig.StandardQuery;
-};
-export declare namespace getOrgPasswordPolicyConfig {
-  type Params = { orgId: string };
-  type Row = {
-    /** JSON configuration for password policy: {enabled: boolean, min_length: number, require_uppercase: boolean, require_number: boolean, require_special: boolean} */
-    password_policy_config: Record<string, Json> | null;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "password_policy_config"; decode(value: string): Record<string, Json> }] } }
-}
-
-export const getOrgSuperAdminPriorityRank = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT priority_rank\nFROM public.roles\nWHERE name = public.rbac_role_org_super_admin()\n  AND scope_type = public.rbac_scope_org()\n",
-  params: [],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT priority_rank\nFROM public.roles\nWHERE name = public.rbac_role_org_super_admin()\n  AND scope_type = public.rbac_scope_org()",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["priority_rank","int"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "priority_rank": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/get_org_super_admin_priority_rank.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getOrgSuperAdminPriorityRank.Params, getOrgSuperAdminPriorityRank.Row, "maybeOne", "postgres", getOrgSuperAdminPriorityRank.QueryError> & QueryColumns<getOrgSuperAdminPriorityRank.Row> & {
-  readonly source: string;
-  readonly "~standard": getOrgSuperAdminPriorityRank.StandardQuery;
-};
-export declare namespace getOrgSuperAdminPriorityRank {
-  type Params = Record<string, never>;
-  type Row = { priority_rank: number };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "priority_rank"; decode(value: string): number }] } }
-}
-
 export const getPasswordPolicyHash = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.get_password_policy_hash(policy_config => :policyConfig::jsonb) AS policy_hash\n",
   params: ["policyConfig"],
@@ -1933,81 +1240,6 @@ export declare namespace getPasswordPolicyHash {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "policy_hash"; decode(value: string): string }] } }
 }
 
-export const getRoleBindingById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id\nFROM public.role_bindings\nWHERE role_bindings.id = :bindingId\nLIMIT 1\n",
-  params: ["bindingId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id\nFROM public.role_bindings\nWHERE role_bindings.id = $1\nLIMIT 1",
-  order: ["bindingId"],
-  marks: [[246,248]],
-  inputs: {"bindingId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["principal_type","text"],["principal_id","text"],["role_id","text"],["scope_type","text"],["org_id","text"],["app_id","text"],["bundle_id","float"],["channel_id","text"],["granted_by","text"],["granted_at","timestamptz"],["expires_at","timestamptz"],["reason","text"],["is_direct","bool"],["parent_binding_id","text"]],
-  readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "principal_type": v[1], "principal_id": v[2], "role_id": v[3], "scope_type": v[4], "org_id": v[5], "app_id": v[6], "bundle_id": v[7], "channel_id": v[8], "granted_by": v[9], "granted_at": v[10], "expires_at": v[11], "reason": v[12], "is_direct": v[13], "parent_binding_id": v[14] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/get_role_binding_by_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getRoleBindingById.Params, getRoleBindingById.Row, "maybeOne", "postgres", getRoleBindingById.QueryError> & QueryColumns<getRoleBindingById.Row> & {
-  readonly source: string;
-  readonly "~standard": getRoleBindingById.StandardQuery;
-};
-export declare namespace getRoleBindingById {
-  type Params = { bindingId: string };
-  type Row = { id: string; principal_type: string; principal_id: string; role_id: string; scope_type: string; org_id: string | null; app_id: string | null; bundle_id: number | null; channel_id: string | null; granted_by: string; granted_at: string; expires_at: string | null; reason: string | null; is_direct: boolean; parent_binding_id: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "principal_type"; decode(value: string): string }, { readonly name: "principal_id"; decode(value: string): string }, { readonly name: "role_id"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "bundle_id"; decode(value: string): number }, { readonly name: "channel_id"; decode(value: string): string }, { readonly name: "granted_by"; decode(value: string): string }, { readonly name: "granted_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "is_direct"; decode(value: string): boolean }, { readonly name: "parent_binding_id"; decode(value: string): string }] } }
-}
-
-export const getRoleBindingOrgId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT role_bindings.org_id AS \"orgId\"\nFROM public.role_bindings\nWHERE role_bindings.id = :bindingId\nLIMIT 1\n",
-  params: ["bindingId"],
-  cardinality: "maybeOne",
-  text: "SELECT role_bindings.org_id AS \"orgId\"\nFROM public.role_bindings\nWHERE role_bindings.id = $1\nLIMIT 1",
-  order: ["bindingId"],
-  marks: [[90,92]],
-  inputs: {"bindingId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["orgId","text"]],
-  row: (v) => ({ "orgId": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/get_role_binding_org_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getRoleBindingOrgId.Params, getRoleBindingOrgId.Row, "maybeOne", "postgres", getRoleBindingOrgId.QueryError> & QueryColumns<getRoleBindingOrgId.Row> & {
-  readonly source: string;
-  readonly "~standard": getRoleBindingOrgId.StandardQuery;
-};
-export declare namespace getRoleBindingOrgId {
-  type Params = { bindingId: string };
-  type Row = { orgId: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "orgId"; decode(value: string): string }] } }
-}
-
-export const getRolePriorityRank = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT roles.priority_rank\nFROM public.roles\nWHERE roles.id = :roleId\nLIMIT 1\n",
-  params: ["roleId"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT roles.priority_rank\nFROM public.roles\nWHERE roles.id = $1\nLIMIT 1",
-  order: ["roleId"],
-  marks: [[62,64]],
-  inputs: {"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["priority_rank","int"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "priority_rank": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/get_role_priority_rank.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getRolePriorityRank.Params, getRolePriorityRank.Row, "maybeOne", "postgres", getRolePriorityRank.QueryError> & QueryColumns<getRolePriorityRank.Row> & {
-  readonly source: string;
-  readonly "~standard": getRolePriorityRank.StandardQuery;
-};
-export declare namespace getRolePriorityRank {
-  type Params = { roleId: string };
-  type Row = { priority_rank: number };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "priority_rank"; decode(value: string): number }] } }
-}
-
 export const getSsoEnforcementByDomain = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.get_sso_enforcement_by_domain(p_domain => :domain)\n",
   params: ["domain"],
@@ -2032,82 +1264,6 @@ export declare namespace getSsoEnforcementByDomain {
   type Row = { org_id: string; enforce_sso: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "enforce_sso"; decode(value: string): boolean }] } }
-}
-
-export const getSsoProviderForDelete = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, provider_id, domain, status, enforce_sso\nFROM public.sso_providers\nWHERE id = :id\n",
-  params: ["id"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id, org_id, provider_id, domain, status, enforce_sso\nFROM public.sso_providers\nWHERE id = $1",
-  order: ["id"],
-  marks: [[97,99]],
-  inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["provider_id","text"],["domain","text"],["status","text"],["enforce_sso","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "id": v[0], "org_id": v[1], "provider_id": v[2], "domain": v[3], "status": v[4], "enforce_sso": v[5] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/get_sso_provider_for_delete.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getSsoProviderForDelete.Params, getSsoProviderForDelete.Row, "maybeOne", "postgres", getSsoProviderForDelete.QueryError> & QueryColumns<getSsoProviderForDelete.Row> & {
-  readonly source: string;
-  readonly "~standard": getSsoProviderForDelete.StandardQuery;
-};
-export declare namespace getSsoProviderForDelete {
-  type Params = { id: string };
-  type Row = { id: string; org_id: string; provider_id: string | null; domain: string; status: "pending_verification" | "verified" | "active" | "disabled"; enforce_sso: boolean };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "domain"; decode(value: string): string }, { readonly name: "status"; decode(value: string): "pending_verification" | "verified" | "active" | "disabled" }, { readonly name: "enforce_sso"; decode(value: string): boolean }] } }
-}
-
-export const getSsoProviderForDnsVerification = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, domain, dns_verification_token, status\nFROM public.sso_providers\nWHERE id = :providerId\n",
-  params: ["providerId"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id, org_id, domain, dns_verification_token, status\nFROM public.sso_providers\nWHERE id = $1",
-  order: ["providerId"],
-  marks: [[95,97]],
-  inputs: {"providerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["domain","text"],["dns_verification_token","text"],["status","text"]],
-  row: (v) => ({ "id": v[0], "org_id": v[1], "domain": v[2], "dns_verification_token": v[3], "status": v[4] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/get_sso_provider_for_dns_verification.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getSsoProviderForDnsVerification.Params, getSsoProviderForDnsVerification.Row, "maybeOne", "postgres", getSsoProviderForDnsVerification.QueryError> & QueryColumns<getSsoProviderForDnsVerification.Row> & {
-  readonly source: string;
-  readonly "~standard": getSsoProviderForDnsVerification.StandardQuery;
-};
-export declare namespace getSsoProviderForDnsVerification {
-  type Params = { providerId: string };
-  type Row = { id: string; org_id: string; domain: string; dns_verification_token: string; status: "pending_verification" | "verified" | "active" | "disabled" };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "domain"; decode(value: string): string }, { readonly name: "dns_verification_token"; decode(value: string): string }, { readonly name: "status"; decode(value: string): "pending_verification" | "verified" | "active" | "disabled" }] } }
-}
-
-export const getSsoProviderForLink = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, domain\nFROM public.sso_providers\nWHERE id = :id\n",
-  params: ["id"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id, org_id, domain\nFROM public.sso_providers\nWHERE id = $1",
-  order: ["id"],
-  marks: [[63,65]],
-  inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["domain","text"]],
-  row: (v) => ({ "id": v[0], "org_id": v[1], "domain": v[2] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/get_sso_provider_for_link.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getSsoProviderForLink.Params, getSsoProviderForLink.Row, "maybeOne", "postgres", getSsoProviderForLink.QueryError> & QueryColumns<getSsoProviderForLink.Row> & {
-  readonly source: string;
-  readonly "~standard": getSsoProviderForLink.StandardQuery;
-};
-export declare namespace getSsoProviderForLink {
-  type Params = { id: string };
-  type Row = { id: string; org_id: string; domain: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "domain"; decode(value: string): string }] } }
 }
 
 export const getSsoProviderForPatch = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2148,56 +1304,6 @@ export declare namespace getSsoProviderForPatch {
   };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "domain"; decode(value: string): string }, { readonly name: "status"; decode(value: string): "pending_verification" | "verified" | "active" | "disabled" }, { readonly name: "enforce_sso"; decode(value: string): boolean }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "metadata_url"; decode(value: string): string }, { readonly name: "metadata_xml"; decode(value: string): string }, { readonly name: "attribute_mapping"; decode(value: string): Json }, { readonly name: "role_mapping"; decode(value: string): Record<string, Json> }] } }
-}
-
-export const getSsoProviderForPrelink = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, domain, status\nFROM public.sso_providers\nWHERE id = :providerId\n",
-  params: ["providerId"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id, org_id, domain, status\nFROM public.sso_providers\nWHERE id = $1",
-  order: ["providerId"],
-  marks: [[71,73]],
-  inputs: {"providerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["domain","text"],["status","text"]],
-  row: (v) => ({ "id": v[0], "org_id": v[1], "domain": v[2], "status": v[3] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/get_sso_provider_for_prelink.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getSsoProviderForPrelink.Params, getSsoProviderForPrelink.Row, "maybeOne", "postgres", getSsoProviderForPrelink.QueryError> & QueryColumns<getSsoProviderForPrelink.Row> & {
-  readonly source: string;
-  readonly "~standard": getSsoProviderForPrelink.StandardQuery;
-};
-export declare namespace getSsoProviderForPrelink {
-  type Params = { providerId: string };
-  type Row = { id: string; org_id: string; domain: string; status: "pending_verification" | "verified" | "active" | "disabled" };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "domain"; decode(value: string): string }, { readonly name: "status"; decode(value: string): "pending_verification" | "verified" | "active" | "disabled" }] } }
-}
-
-export const getSsoProviderForPrelinkRoute = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, org_id, domain, provider_id, status\nFROM public.sso_providers\nWHERE id = :providerId\n",
-  params: ["providerId"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT id, org_id, domain, provider_id, status\nFROM public.sso_providers\nWHERE id = $1",
-  order: ["providerId"],
-  marks: [[84,86]],
-  inputs: {"providerId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["org_id","text"],["domain","text"],["provider_id","text"],["status","text"]],
-  row: (v) => ({ "id": v[0], "org_id": v[1], "domain": v[2], "provider_id": v[3], "status": v[4] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/get_sso_provider_for_prelink_route.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getSsoProviderForPrelinkRoute.Params, getSsoProviderForPrelinkRoute.Row, "maybeOne", "postgres", getSsoProviderForPrelinkRoute.QueryError> & QueryColumns<getSsoProviderForPrelinkRoute.Row> & {
-  readonly source: string;
-  readonly "~standard": getSsoProviderForPrelinkRoute.StandardQuery;
-};
-export declare namespace getSsoProviderForPrelinkRoute {
-  type Params = { providerId: string };
-  type Row = { id: string; org_id: string; domain: string; provider_id: string | null; status: "pending_verification" | "verified" | "active" | "disabled" };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "domain"; decode(value: string): string }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "status"; decode(value: string): "pending_verification" | "verified" | "active" | "disabled" }] } }
 }
 
 export const getUserMaxPriorityRank = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2774,60 +1880,6 @@ export declare namespace listAppChannelRoleBindings {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "principal_type"; decode(value: string): string }, { readonly name: "principal_id"; decode(value: string): string }, { readonly name: "role_id"; decode(value: string): string }, { readonly name: "role_name"; decode(value: string): string }, { readonly name: "role_description"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "channel_id"; decode(value: string): string }, { readonly name: "granted_at"; decode(value: string): string }, { readonly name: "granted_by"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "is_direct"; decode(value: string): boolean }, { readonly name: "principal_name"; decode(value: string): string }] } }
 }
 
-export const listAssignableRoles = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT roles.id,\n       roles.name,\n       roles.scope_type,\n       roles.description,\n       roles.priority_rank,\n       roles.is_assignable\nFROM public.roles\nWHERE roles.is_assignable = true\nORDER BY roles.priority_rank\n",
-  params: [],
-  cardinality: "many",
-  readOnly: true,
-  text: "SELECT roles.id,\n       roles.name,\n       roles.scope_type,\n       roles.description,\n       roles.priority_rank,\n       roles.is_assignable\nFROM public.roles\nWHERE roles.is_assignable = true\nORDER BY roles.priority_rank",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["id","text"],["name","text"],["scope_type","text"],["description","text"],["priority_rank","int"],["is_assignable","bool"]],
-  readers: { bool: reylo.readBool, int: reylo.readNumber },
-  row: (v) => ({ "id": v[0], "name": v[1], "scope_type": v[2], "description": v[3], "priority_rank": v[4], "is_assignable": v[5] }),
-  key: ["id"],
-  outer: {"order":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/list_assignable_roles.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listAssignableRoles.Params, listAssignableRoles.Row, "many", "postgres", listAssignableRoles.QueryError> & QueryColumns<listAssignableRoles.Row> & {
-  readonly source: string;
-  readonly "~standard": listAssignableRoles.StandardQuery;
-};
-export declare namespace listAssignableRoles {
-  type Params = Record<string, never>;
-  type Row = { id: string; name: string; scope_type: string; description: string | null; priority_rank: number; is_assignable: boolean };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "priority_rank"; decode(value: string): number }, { readonly name: "is_assignable"; decode(value: string): boolean }] } }
-}
-
-export const listAssignableRolesByScope = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT roles.id,\n       roles.name,\n       roles.scope_type,\n       roles.description,\n       roles.priority_rank,\n       roles.is_assignable\nFROM public.roles\nWHERE roles.scope_type = :scopeType\n  AND roles.is_assignable = true\nORDER BY roles.priority_rank\n",
-  params: ["scopeType"],
-  cardinality: "many",
-  readOnly: true,
-  text: "SELECT roles.id,\n       roles.name,\n       roles.scope_type,\n       roles.description,\n       roles.priority_rank,\n       roles.is_assignable\nFROM public.roles\nWHERE roles.scope_type = $1\n  AND roles.is_assignable = true\nORDER BY roles.priority_rank",
-  order: ["scopeType"],
-  marks: [[185,187]],
-  inputs: {"scopeType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["name","text"],["scope_type","text"],["description","text"],["priority_rank","int"],["is_assignable","bool"]],
-  readers: { bool: reylo.readBool, int: reylo.readNumber },
-  row: (v) => ({ "id": v[0], "name": v[1], "scope_type": v[2], "description": v[3], "priority_rank": v[4], "is_assignable": v[5] }),
-  key: ["id"],
-  outer: {"order":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/list_assignable_roles_by_scope.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listAssignableRolesByScope.Params, listAssignableRolesByScope.Row, "many", "postgres", listAssignableRolesByScope.QueryError> & QueryColumns<listAssignableRolesByScope.Row> & {
-  readonly source: string;
-  readonly "~standard": listAssignableRolesByScope.StandardQuery;
-};
-export declare namespace listAssignableRolesByScope {
-  type Params = { scopeType: string };
-  type Row = { id: string; name: string; scope_type: string; description: string | null; priority_rank: number; is_assignable: boolean };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "priority_rank"; decode(value: string): number }, { readonly name: "is_assignable"; decode(value: string): boolean }] } }
-}
-
 export const listGroupMembersWithEmail = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT group_members.user_id,\n       users.email,\n       group_members.added_at\nFROM public.group_members\nINNER JOIN public.users ON group_members.user_id = users.id\nWHERE group_members.group_id = :groupId\nORDER BY users.email\n",
   params: ["groupId"],
@@ -2852,33 +1904,6 @@ export declare namespace listGroupMembersWithEmail {
   type Row = { user_id: string; email: string; added_at: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "user_id"; decode(value: string): string }, { readonly name: "email"; decode(value: string): string }, { readonly name: "added_at"; decode(value: string): string }] } }
-}
-
-export const listGroupsByOrg = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT groups.id,\n       groups.name,\n       groups.description,\n       groups.is_system,\n       groups.created_at\nFROM public.groups\nWHERE groups.org_id = :orgId\nORDER BY groups.name\n",
-  params: ["orgId"],
-  cardinality: "many",
-  text: "SELECT groups.id,\n       groups.name,\n       groups.description,\n       groups.is_system,\n       groups.created_at\nFROM public.groups\nWHERE groups.org_id = $1\nORDER BY groups.name",
-  order: ["orgId"],
-  marks: [[156,158]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["name","text"],["description","text"],["is_system","bool"],["created_at","timestamptz"]],
-  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "name": v[1], "description": v[2], "is_system": v[3], "created_at": v[4] }),
-  key: ["id"],
-  ordered: true,
-  outer: {"order":true},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/list_groups_by_org.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listGroupsByOrg.Params, listGroupsByOrg.Row, "many", "postgres", listGroupsByOrg.QueryError> & QueryColumns<listGroupsByOrg.Row> & {
-  readonly source: string;
-  readonly "~standard": listGroupsByOrg.StandardQuery;
-};
-export declare namespace listGroupsByOrg {
-  type Params = { orgId: string };
-  type Row = { id: string; name: string; description: string | null; is_system: boolean; created_at: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "is_system"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }]; readonly ordered: true } }
 }
 
 export const listLinkedOrgTargetsForShare = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2961,34 +1986,6 @@ export declare namespace listLinkedSsoRoleMappings {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_mapping"; decode(value: string): Record<string, Json> }] } }
 }
 
-export const listOrgAppIdsInSet = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.apps\nWHERE owner_org = :orgId\n  AND id = ANY(:appIds::uuid[])\n",
-  params: ["orgId","appIds"],
-  cardinality: "many",
-  text: "SELECT id\nFROM public.apps\nWHERE owner_org = $1\n  AND id = ANY($2::uuid[])",
-  order: ["orgId","appIds"],
-  marks: [[45,47],[63,65]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  key: ["id"],
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/list_org_app_ids_in_set.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listOrgAppIdsInSet.Params, listOrgAppIdsInSet.Row, "many", "postgres", listOrgAppIdsInSet.QueryError> & QueryColumns<listOrgAppIdsInSet.Row> & {
-  readonly source: string;
-  readonly "~standard": listOrgAppIdsInSet.StandardQuery;
-};
-export declare namespace listOrgAppIdsInSet {
-  type Params = { orgId: string; appIds: string[] };
-  type Row = {
-    /** UUID scope id for RBAC (app-level roles reference this id). */
-    id: string;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
-}
-
 export const listOrgAssignablePrincipals = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :orgId::uuid AS org_id\n),\nactive_users AS (\n  SELECT DISTINCT\n    'user'::text AS type,\n    users.id,\n    users.email AS label,\n    NULL::text AS detail\n  FROM input\n  CROSS JOIN public.users users\n  WHERE EXISTS (\n    SELECT 1\n    FROM public.role_bindings role_bindings\n    WHERE role_bindings.principal_type = public.rbac_principal_user()\n      AND role_bindings.principal_id = users.id\n      AND role_bindings.org_id = input.org_id\n      AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\n  )\n),\norg_groups AS (\n  SELECT\n    'group'::text AS type,\n    groups.id,\n    groups.name AS label,\n    groups.description AS detail\n  FROM input\n  INNER JOIN public.groups groups ON groups.org_id = input.org_id\n)\nSELECT type, id, label, detail\nFROM active_users\nUNION ALL\nSELECT type, id, label, detail\nFROM org_groups\nORDER BY label\n",
   params: ["orgId"],
@@ -3011,31 +2008,6 @@ export declare namespace listOrgAssignablePrincipals {
   type Row = { type: string; id: string; label: string; detail: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "type"; decode(value: string): string }, { readonly name: "id"; decode(value: string): string }, { readonly name: "label"; decode(value: string): string }, { readonly name: "detail"; decode(value: string): string }] } }
-}
-
-export const listOrgGroupIdsInSet = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.groups\nWHERE org_id = :orgId\n  AND id = ANY(:groupIds::uuid[])\n",
-  params: ["orgId","groupIds"],
-  cardinality: "many",
-  text: "SELECT id\nFROM public.groups\nWHERE org_id = $1\n  AND id = ANY($2::uuid[])",
-  order: ["orgId","groupIds"],
-  marks: [[44,46],[62,64]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"groupIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
-  columns: [["id","text"]],
-  row: (v) => ({ "id": v[0] }),
-  key: ["id"],
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/sso/list_org_group_ids_in_set.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listOrgGroupIdsInSet.Params, listOrgGroupIdsInSet.Row, "many", "postgres", listOrgGroupIdsInSet.QueryError> & QueryColumns<listOrgGroupIdsInSet.Row> & {
-  readonly source: string;
-  readonly "~standard": listOrgGroupIdsInSet.StandardQuery;
-};
-export declare namespace listOrgGroupIdsInSet {
-  type Params = { orgId: string; groupIds: string[] };
-  type Row = { id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const listOrgPrelinkCandidates = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3159,33 +2131,6 @@ export declare namespace listOrgUsersByAuthProviders {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "user_id"; decode(value: string): string }, { readonly name: "provider"; decode(value: string): string }] } }
 }
 
-export const listRolesByNames = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by\nFROM public.roles\nWHERE roles.name = ANY(:roleNames::text[])\n",
-  params: ["roleNames"],
-  cardinality: "many",
-  readOnly: true,
-  text: "SELECT id, name, scope_type, description, priority_rank::float8 AS priority_rank, is_assignable, created_at, created_by\nFROM public.roles\nWHERE roles.name = ANY($1::text[])",
-  order: ["roleNames"],
-  marks: [[161,163]],
-  inputs: {"roleNames":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
-  columns: [["id","text"],["name","text"],["scope_type","text"],["description","text"],["priority_rank","float"],["is_assignable","bool"],["created_at","timestamptz"],["created_by","text"]],
-  readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "name": v[1], "scope_type": v[2], "description": v[3], "priority_rank": v[4], "is_assignable": v[5], "created_at": v[6], "created_by": v[7] }),
-  key: ["id"],
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/list_roles_by_names.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listRolesByNames.Params, listRolesByNames.Row, "many", "postgres", listRolesByNames.QueryError> & QueryColumns<listRolesByNames.Row> & {
-  readonly source: string;
-  readonly "~standard": listRolesByNames.StandardQuery;
-};
-export declare namespace listRolesByNames {
-  type Params = { roleNames: string[] };
-  type Row = { id: string; name: string; scope_type: string; description: string | null; priority_rank: number; is_assignable: boolean; created_at: string; created_by: string | null };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "priority_rank"; decode(value: string): number }, { readonly name: "is_assignable"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }] } }
-}
-
 export const listSharedSsoProviderLinks = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT l.sso_provider_id AS provider_id,\n       l.org_id,\n       o.name AS org_name,\n       l.role_mapping IS NOT NULL AS has_role_mapping,\n       l.created_at\nFROM public.sso_provider_org_links l\nJOIN public.sso_providers p ON p.id = l.sso_provider_id\nJOIN public.orgs o ON o.id = l.org_id\nWHERE p.org_id = :orgId\nORDER BY o.name\n",
   params: ["orgId"],
@@ -3210,31 +2155,6 @@ export declare namespace listSharedSsoProviderLinks {
   type Row = { provider_id: string; org_id: string; org_name: string; has_role_mapping: boolean; created_at: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_name"; decode(value: string): string }, { readonly name: "has_role_mapping"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }] } }
-}
-
-export const lockOneRbacOrg = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.lock_rbac_orgs(:orgId::uuid)\n",
-  params: ["orgId"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT public.lock_rbac_orgs($1::uuid)",
-  order: ["orgId"],
-  marks: [[29,31]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["lock_rbac_orgs","text"]],
-  row: (v) => ({ "lock_rbac_orgs": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/lock_one_rbac_org.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockOneRbacOrg.Params, lockOneRbacOrg.Row, "one", "postgres", lockOneRbacOrg.QueryError> & QueryColumns<lockOneRbacOrg.Row> & {
-  readonly source: string;
-  readonly "~standard": lockOneRbacOrg.StandardQuery;
-};
-export declare namespace lockOneRbacOrg {
-  type Params = { orgId: string };
-  type Row = string | null;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_orgs"; decode(value: string): string }] } }
 }
 
 export const lockOrgUserMembership = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3366,31 +2286,6 @@ export declare namespace lockSsoProviderUpdatedAt {
   type Row = { updated_at: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "updated_at"; decode(value: string): string }] } }
-}
-
-export const lockTwoRbacOrgs = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.lock_rbac_orgs(:firstOrgId::uuid, :secondOrgId::uuid)\n",
-  params: ["firstOrgId","secondOrgId"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT public.lock_rbac_orgs($1::uuid, $2::uuid)",
-  order: ["firstOrgId","secondOrgId"],
-  marks: [[29,31],[39,41]],
-  inputs: {"firstOrgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"secondOrgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["lock_rbac_orgs","text"]],
-  row: (v) => ({ "lock_rbac_orgs": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/auth_queries/rbac/lock_two_rbac_orgs.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockTwoRbacOrgs.Params, lockTwoRbacOrgs.Row, "one", "postgres", lockTwoRbacOrgs.QueryError> & QueryColumns<lockTwoRbacOrgs.Row> & {
-  readonly source: string;
-  readonly "~standard": lockTwoRbacOrgs.StandardQuery;
-};
-export declare namespace lockTwoRbacOrgs {
-  type Params = { firstOrgId: string; secondOrgId: string };
-  type Row = string | null;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_orgs"; decode(value: string): string }] } }
 }
 
 export const markAgentIdentityCodeVerified = /*#__PURE__*/ reylo.definePostgresQuery({

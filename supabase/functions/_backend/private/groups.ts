@@ -1,4 +1,5 @@
 import type { AuthInfo } from '../utils/hono.ts'
+import type { groupsRef } from '../utils/shared_queries/identity.generated.ts'
 import { sValidator } from '@hono/standard-validator'
 import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
@@ -12,16 +13,12 @@ import {
   deleteGroupById,
   deleteGroupMember,
   deleteGroupRoleBindings,
-  findActiveUserOrgRoleBinding,
-  findGroupMemberUserId,
-  getGroupById,
-  getGroupOrgId,
   insertGroup,
   insertGroupMember,
   listGroupMembersWithEmail,
-  listGroupsByOrg,
   updateGroup,
 } from './auth_queries.generated.ts'
+import { activeUserOrgRoleBinding, groupById, groupMember, groupsByOrg } from './identity_queries.ts'
 import {
   addGroupMemberBodyHook,
   addGroupMemberBodySchema,
@@ -105,15 +102,15 @@ async function canManageGroupRoles(
   )
 }
 
-type GroupRecord = getGroupById.Row
+type GroupRecord = groupsRef.Row
 
 async function loadGroupLockOrgId(
   pgSession: PgSession,
   groupId: string,
 ): Promise<string | null> {
-  const group = await getGroupOrgId.run(pgSession, { groupId })
+  const [group] = await groupById(groupId).run(pgSession)
 
-  return group?.orgId ?? null
+  return group?.org_id ?? null
 }
 
 async function withLockedGroup<T>(
@@ -128,7 +125,7 @@ async function withLockedGroup<T>(
   return await pgSession.transaction(async (tx) => {
     const txPgSession = tx as unknown as PgSession
     await lockRbacOrgs(txPgSession, [lockOrgId])
-    const group = await getGroupById.run(txPgSession, { groupId })
+    const [group] = await groupById(groupId).run(txPgSession)
     if (!group)
       return null
     return await operation(txPgSession, group)
@@ -172,9 +169,9 @@ app.get('/:org_id', sValidator('param', orgIdParamSchema, invalidOrgIdHook), asy
     const pgSession = getPgExecutor(pgClient)
 
     // Fetch groups
-    const groups = await listGroupsByOrg.run(pgSession, { orgId })
+    const groups = await groupsByOrg(orgId).run(pgSession)
 
-    return c.json(groups)
+    return c.json(groups.map(({ id, name, description, is_system, created_at }) => ({ id, name, description, is_system, created_at })))
   }
   catch (error) {
     cloudlogErr({
@@ -395,13 +392,13 @@ app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGro
     const pgSession = getPgExecutor(pgClient)
 
     // Fetch the group and verify access
-    const group = await getGroupById.run(pgSession, { groupId })
+    const [group] = await groupById(groupId).run(pgSession)
 
     if (!group) {
       return c.json({ error: 'Group not found' }, 404)
     }
     const isDirectMember = auth.authType === 'jwt'
-      && (await findGroupMemberUserId.run(pgSession, { groupId, userId: auth.userId })) !== null
+      && (await groupMember(groupId, auth.userId).run(pgSession)).length > 0
 
     if (!isDirectMember) {
       const canManageGroup = await checkPermission(c, 'org.update_user_roles', { orgId: group.org_id })
@@ -463,10 +460,7 @@ app.post(
         }
 
         targetUserId = bodyResult.data.user_id
-        const targetRbacAccess = await findActiveUserOrgRoleBinding.run(txPgSession, {
-          userId: targetUserId,
-          orgId: group.org_id,
-        })
+        const [targetRbacAccess] = await activeUserOrgRoleBinding(targetUserId, group.org_id).run(txPgSession)
 
         if (!targetRbacAccess) {
           return { ok: false as const, response: c.json({ error: 'User is not a member of this org' }, 400) }

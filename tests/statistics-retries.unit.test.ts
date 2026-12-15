@@ -35,7 +35,7 @@ describe('statistics retry helpers', () => {
     const result = await statisticsTestUtils.resolveAppOwnerOrg(fakeContext, 'com.demo.missing', db)
 
     expect(result).toEqual({ ownerOrg: null, error: null, notFound: true })
-    expect(query).toHaveBeenCalledWith('SELECT owner_org\nFROM public.apps\nWHERE app_id = $1', ['com.demo.missing'])
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('reylo_query."app_id" = $1'), ['com.demo.missing', 1])
   })
 
   it('returns the lookup error without marking the app missing', async () => {

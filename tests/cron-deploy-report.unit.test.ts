@@ -23,7 +23,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
     const params = values ? [...values] : []
     if (
       sql.includes('SET install_stats_email_sent_at = NULL')
-      || (sql.includes('SELECT owner_org') && sql.includes('FROM public.apps'))
+      || sql.includes('FROM public.apps\n) reylo_query')
     )
       return mocks.query(sql, params)
     const rows = await mocks.queryJson(null, sql, params)

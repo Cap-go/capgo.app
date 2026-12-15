@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { Json } from 'reylo'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
+import type { ssoProvidersRef } from '../../utils/shared_queries/identity.generated.ts'
 import type { SsoRoleMapping } from './role-mapping.ts'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
@@ -18,18 +19,12 @@ import { version } from '../../utils/version.ts'
 import {
   deleteSsoProviderById,
   deleteSsoProviderOrgLink,
-  findOwnedAppUuidByAppId,
-  getOrgSuperAdminPriorityRank,
-  getSsoProviderForDelete,
-  getSsoProviderForLink,
   getSsoProviderForPatch,
   insertSsoProvider,
   insertSsoProviderOrgLink,
   listActiveOrgSsoRoleMappings,
   listLinkedSsoProvidersForOrg,
   listLinkedSsoRoleMappings,
-  listOrgAppIdsInSet,
-  listOrgGroupIdsInSet,
   listOrgSsoProviders,
   listOrgUsersByAuthProviders,
   listSharedSsoProviderLinks,
@@ -44,6 +39,7 @@ import {
   touchSsoProviderUpdatedAt,
   updateSsoProviderOrgLinkRoleMapping,
 } from '../auth_queries.generated.ts'
+import { appByPublicIdInOrg, orgAppsInSet, orgGroupsInSet, orgRoleByName, ssoProviderById } from '../identity_queries.ts'
 import { getCallerMaxPriorityRank } from '../role_bindings.ts'
 import { PUBLIC_EMAIL_DOMAINS } from './prelink-shared.ts'
 import { mappedAttributes, parseStoredRoleMapping, roleMappingSchema, ssoAttributeClaimKey } from './role-mapping.ts'
@@ -151,9 +147,9 @@ async function requireMappingTargetsInOrg(c: Context<MiddlewareKeyVariables>, or
   const pgPool = await getPgClient(c)
   try {
     if (groupIds.length)
-      groupCount = (await listOrgGroupIdsInSet.run(pgPool, { orgId, groupIds })).length
+      groupCount = (await orgGroupsInSet(orgId, groupIds).run(pgPool)).length
     if (appIds.length)
-      appCount = (await listOrgAppIdsInSet.run(pgPool, { orgId, appIds })).length
+      appCount = (await orgAppsInSet(orgId, appIds).run(pgPool)).length
   }
   catch {
     quickError(500, 'role_mapping_lookup_failed', 'Failed to validate role mapping targets')
@@ -187,7 +183,7 @@ async function isOrgSuperAdmin(c: Context<MiddlewareKeyVariables>, orgId: string
     const callerRank = auth.authType === 'apikey'
       ? await getCallerMaxPriorityRank(pgSession, 'apikey', auth.apikey!.rbac_id!, orgId)
       : await getCallerMaxPriorityRank(pgSession, 'jwt', auth.userId, orgId)
-    const superAdminRow = await getOrgSuperAdminPriorityRank.run(pgPool)
+    const [superAdminRow] = await orgRoleByName('org_super_admin').run(pgPool)
     const superAdminRank = superAdminRow?.priority_rank
     return superAdminRank !== undefined && callerRank >= superAdminRank
   }
@@ -362,7 +358,7 @@ interface ProviderForLink {
 }
 
 async function getProviderForLink(c: Context<MiddlewareKeyVariables>, id: string): Promise<ProviderForLink> {
-  const provider = await withPgPool(c, pool => getSsoProviderForLink.run(pool, { id }))
+  const [provider] = await withPgPool(c, pool => ssoProviderById(id).run(pool))
   if (!provider)
     quickError(404, 'provider_not_found', 'SSO provider not found')
   return provider!
@@ -672,10 +668,10 @@ app.delete('/:id', async (c) => {
     throw simpleError('invalid_provider_id', 'Invalid provider id')
   }
 
-  let provider: getSsoProviderForDelete.Row | null = null
+  let provider: ssoProvidersRef.Row | null = null
   try {
-    provider = await withRlsContext(c, authPrincipal(c, auth), client =>
-      getSsoProviderForDelete.run(client, { id }))
+    provider = (await withRlsContext(c, authPrincipal(c, auth), client =>
+      ssoProviderById(id).run(client)))[0] ?? null
   }
   catch {}
 
@@ -755,9 +751,9 @@ app.get('/:orgId/managed', async (c) => {
     // Set for app-scoped callers: the response is then limited to that app.
     let scopedAppUuid: string | null = null
     if (!await checkPermission(c, 'org.read_members', { orgId })) {
-      const ownedApp = appId
-        ? await findOwnedAppUuidByAppId.run(pool, { appId, orgId })
-        : null
+      const [ownedApp] = appId
+        ? await appByPublicIdInOrg(appId, orgId).run(pool)
+        : []
       if (!ownedApp?.id || !await checkPermission(c, 'app.update_user_roles', { appId }))
         quickError(403, 'not_authorized', 'Not authorized')
       scopedAppUuid = ownedApp!.id

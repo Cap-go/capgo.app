@@ -9,7 +9,7 @@ import { assertAllowedImagePath } from '../../utils/storage.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 import { z } from 'zod'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
-import { findAppOwnerOrgByAppId } from '../queries.generated.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
 
 const MAX_ICON_BYTES = 5 * 1024 * 1024
 // Raster formats only: never store caller-chosen types such as SVG/HTML in image storage.
@@ -74,7 +74,7 @@ export async function uploadCliAppIcon(
   let existingApp: { app_id: string, owner_org: string } | null
   const pg = await getPgClient(c)
   try {
-    existingApp = await findAppOwnerOrgByAppId.run(pg, { appId: body.app_id })
+    existingApp = (await appByAppId(body.app_id).run(pg))[0] ?? null
   }
   catch (existingAppError) {
     throw simpleError('cannot_upload_icon', 'Cannot resolve app for icon upload', { error: existingAppError })
