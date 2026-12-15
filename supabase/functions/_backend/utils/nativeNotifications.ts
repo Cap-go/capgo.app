@@ -462,6 +462,8 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
   const encryptedToken = await encryptNotificationToken(c, input.pushToken)
   const tokenHash = await sha256Hex(input.pushToken)
 
+  if (!isAnalyticsEngineIndexValid(identity.index))
+    throw simpleError('invalid_app_id', 'App ID is too long for notification registry storage')
   const wroteRegistry = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       identity.deviceKey,
@@ -486,7 +488,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
     ],
     indexes: [identity.index],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY' })
-  if (!wroteRegistry && isAnalyticsEngineIndexValid(identity.index))
+  if (!wroteRegistry)
     throw quickError(503, 'notification_registry_write_failed', 'Notification registry is unavailable')
 
   return identity

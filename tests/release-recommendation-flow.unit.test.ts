@@ -20,7 +20,6 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
     ...actual,
     getEnv: () => '',
     isValidAppId: validAppId,
-    isValidAppId: validAppId,
   }
 })
 const { recommendRelease } = await import('../supabase/functions/_backend/public/bundle/recommend.ts')

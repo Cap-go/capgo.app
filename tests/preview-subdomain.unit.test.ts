@@ -3,19 +3,12 @@ import { buildChannelPreviewSubdomain, buildPreviewSubdomain, encodePreviewAppId
 import { isValidAppId } from '../supabase/functions/_backend/utils/utils.ts'
 import { oversizeReverseDomainAppId } from './analytics-engine-index-limit.unit.test.ts'
 
-/** Mirrors bundle preview hostname parsing (`files/preview.ts`). */
-function parsePreviewSubdomain(hostname: string) {
-  const parsed = parsePreviewHostname(hostname)
-  if (!parsed || !isValidAppId(parsed.appId))
-    return null
-  return parsed
-}
-
 describe('preview subdomain encoding', () => {
   it('accepts legacy app id over 96 bytes after hostname decode (bundle preview gate)', () => {
     const appId = oversizeReverseDomainAppId()
     const decoded = { appId, versionId: 1 }
     expect(isValidAppId(appId)).toBe(true)
+    // Same gate as files/preview.ts parsePreviewSubdomain after parsePreviewHostname
     expect(!decoded || !isValidAppId(decoded.appId) ? null : decoded).toEqual(decoded)
   })
 

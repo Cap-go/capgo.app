@@ -319,7 +319,7 @@ describe('native notification AE registry', () => {
     }
   })
 
-  it('skips registry write for oversize app id but still returns identity', async () => {
+  it('returns 400 when notification registry index exceeds Analytics Engine limit', async () => {
     const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
     const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
     process.env.NOTIFICATIONS_HMAC_SECRET = 'oversize-hmac-secret'
@@ -333,15 +333,14 @@ describe('native notification AE registry', () => {
     } as any
 
     try {
-      const identity = await trackNotificationRegistrationCF(context, {
+      await expect(trackNotificationRegistrationCF(context, {
         appId,
         externalId: 'user-1',
         nativeInstallId: 'install-1',
         pushToken: 'push-token',
         provider: 'fcm',
         platform: 'android',
-      })
-      expect(identity.appId).toBe(appId)
+      })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 400)
       expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).not.toHaveBeenCalled()
     }
     finally {

@@ -61,7 +61,6 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
   return {
     ...actual,
     isValidAppId: isValidAppIdMock,
-    isValidAppId: isValidAppIdMock,
   }
 })
 

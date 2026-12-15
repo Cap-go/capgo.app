@@ -3232,6 +3232,9 @@ module.exports = {
         CAPGO_DISABLE_TELEMETRY: 'true',
         CAPGO_DISABLE_POSTHOG: 'true',
       }
+      delete subprocessEnv.CAPGO_API_HOST
+      delete subprocessEnv.CAPGO_FILES_HOST
+      delete subprocessEnv.CAPGO_TOKEN
 
       // 1. --apply --json must resolve localApi statically without executing capacitor.config.js
       const applyProc = Bun.spawn(

@@ -31,11 +31,19 @@ const manifestFileFailCounts = new Map<string, { count: number, windowStartMs: n
 const appLogGetMemory = new Map<string, number>()
 const appLogDownloadStartMemory = new Map<string, number>()
 
+type DeviceInfoDedupOutcome = 'cache_hit' | 'wrote' | 'error'
+
 // DEVICE_INFO intentionally coalesces only concurrent in-flight writes per
 // isolate (no long-lived isolate-local snapshot), so non-concurrent calls always
 // revalidate against the colo-shared Cache API and detect cross-isolate
 // rollbacks (v1 -> v2 on isolate B -> v1 on isolate A).
-const deviceInfoInFlight = new Map<string, { comparable: DeviceComparable, promise: Promise<void> }>()
+type DeviceInfoInFlightEntry = {
+  comparable: DeviceComparable
+  promise: Promise<void>
+  outcome: DeviceInfoDedupOutcome
+}
+
+const deviceInfoInFlight = new Map<string, DeviceInfoInFlightEntry>()
 
 function getLru<T>(map: Map<string, T>, key: string): T | undefined {
   const value = map.get(key)
@@ -95,8 +103,6 @@ export function dedupeDeviceUsageWrite(
   return work.then(() => false)
 }
 
-type DeviceInfoDedupOutcome = 'cache_hit' | 'wrote' | 'error'
-
 /**
  * State-aware in-flight coalescing for `trackDevicesCF`.
  * Identical concurrent writes coalesce without duplicating Cache API or
@@ -113,24 +119,29 @@ export function dedupeDeviceInfoWrite(
   const comparable = toComparableDevice(normalizedDevice)
   const previous = deviceInfoInFlight.get(key)
   if (previous && !hasComparableDeviceChanged(previous.comparable as DeviceExistingRowLike, normalizedDevice))
-    return previous.promise.then(() => 'cache_hit')
+    return previous.promise.then(() => previous.outcome)
 
-  let outcome: DeviceInfoDedupOutcome = 'wrote'
+  const entry: DeviceInfoInFlightEntry = {
+    comparable,
+    promise: Promise.resolve(),
+    outcome: 'wrote',
+  }
   let work!: Promise<void>
   work = (async () => {
     try {
       if (previous)
         await previous.promise.catch(() => undefined)
-      outcome = await run()
+      entry.outcome = await run()
     }
     finally {
       if (deviceInfoInFlight.get(key)?.promise === work)
         deviceInfoInFlight.delete(key)
     }
   })()
+  entry.promise = work
 
-  deviceInfoInFlight.set(key, { comparable, promise: work })
-  return work.then(() => outcome)
+  deviceInfoInFlight.set(key, entry)
+  return work.then(() => entry.outcome)
 }
 
 /**
