@@ -4,7 +4,7 @@ import { analyticsStatements, builderStatements, coverageCases, coverTemplates }
 import type { Node } from 'typescript'
 import { buildSync } from 'esbuild'
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { mapWithConcurrency } from '../supabase/functions/_backend/utils/concurrency.ts'
@@ -646,7 +646,7 @@ export function compactGeneratedModule(source: string): string {
   return out
 }
 
-function countReyloDefineCalls(source: string): number {
+export function countReyloDefineCalls(source: string): number {
   const sf = ts.createSourceFile('generated.ts', source, ts.ScriptTarget.Latest, false)
   let count = 0
   const visit = (node: Node) => {
@@ -711,7 +711,8 @@ async function main() {
       await runReyloGenerate(module.dir, tempOut, database)
       const expected = compactGeneratedModule(readFileSync(tempOut, 'utf8'))
       if (writeMode) {
-        writeFileSync(module.out, expected)
+        writeFileSync(tempOut, expected)
+        renameSync(tempOut, module.out)
         return
       }
       if (!existsSync(module.out))

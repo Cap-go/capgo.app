@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, compactGeneratedModule, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
+import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, compactGeneratedModule, countReyloDefineCalls, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
 import { listChannelsByApp } from '../supabase/functions/_backend/plugin_runtime/queries.generated.ts'
 import { count, limit, offset, orderBy, sql, where } from '../supabase/functions/_backend/utils/reylo_clauses.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
@@ -268,13 +268,19 @@ describe('compactGeneratedModule', () => {
     expect(compactGeneratedModule(once)).toBe(once)
   })
 
+  const assertAllDefineCallsMarkedPure = (source: string, label: string) => {
+    const pureExports = source.match(/^export const \w+ = \/\*#__PURE__\*\/ reylo\.define\w+Query\(/gm)?.length ?? 0
+    expect(pureExports, label).toBe(countReyloDefineCalls(source))
+    expect(pureExports, label).toBeGreaterThan(0)
+  }
+
   it('ignores reylo.define*Query text inside JSDoc comments and SQL string literals', () => {
     const rawWithMention = RAW_QUERY
       .replace('INSERT INTO public.version_usage', '-- reylo.definePostgresQuery(\n * INSERT INTO public.version_usage')
       .replace('sql: "INSERT INTO', 'sql: "-- reylo.definePostgresQuery(\\nINSERT INTO')
     const compacted = compactGeneratedModule(header + rawWithMention)
-    expect(compacted).toContain('/*#__PURE__*/ reylo.definePostgresQuery({')
     expect(compacted).not.toContain(' * ```sql')
+    assertAllDefineCallsMarkedPure(compacted, 'sql mention fixture')
   })
 
   it('leaves every committed generated module unchanged', () => {
@@ -282,8 +288,7 @@ describe('compactGeneratedModule', () => {
       const committed = readFileSync(module.out, 'utf8')
       expect(compactGeneratedModule(committed), module.out).toBe(committed)
       expect(committed, module.out).not.toContain(' * ```sql')
-      expect(committed.match(/reylo\.define\w+Query\(/g)?.length, module.out)
-        .toBe(committed.match(/\/\*#__PURE__\*\/ reylo\.define\w+Query\(/g)?.length)
+      assertAllDefineCallsMarkedPure(committed, module.out)
     }
   })
 
