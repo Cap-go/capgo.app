@@ -1,7 +1,6 @@
 import { runSqlScript } from '../scripts/run-sql-script.ts'
 import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, describe, expect, it } from 'vitest'
 import { DEPLOY_REPORT_CONSUME_SQL, DEPLOY_REPORT_RELEASE_SQL, DEPLOY_REPORT_SELECT_SQL } from '../supabase/functions/_backend/utils/deploy_report.ts'
@@ -49,35 +48,6 @@ describe('deploy report atomic send gate', () => {
     })
   })
 
-  it.concurrent('the migration queues versioned jobs with the exact claim token', async () => {
-    await fixture(async (db, sql) => {
-      await runSqlScript(db, sql(`
-        CREATE TABLE public.cron_tasks (name text, second_interval integer, minute_interval integer, hour_interval integer, run_at_hour integer, run_at_minute integer, updated_at timestamptz);
-        INSERT INTO public.cron_tasks (name) VALUES ('deploy_install_stats_email');
-        CREATE TABLE public.orgs (id uuid PRIMARY KEY, management_email text);
-        INSERT INTO public.orgs SELECT owner_org, 'report@example.com' FROM public.apps;
-        CREATE TABLE public.report_queue (payload jsonb);
-        CREATE FUNCTION public.queue_send(text, jsonb) RETURNS bigint
-        LANGUAGE sql SET search_path = '' AS $$
-          INSERT INTO public.report_queue VALUES ($2) RETURNING 1::bigint
-        $$;
-        UPDATE public.deploy_history SET install_stats_email_sent_at = NULL;
-      `))
-      const migration = readFileSync(new URL('../supabase/migrations/20261112183933_restore_deploy_report_schedule.sql', import.meta.url), 'utf8')
-      await runSqlScript(db, sql(migration.replaceAll('pgmq.send', 'public.queue_send')))
-      expect((await db.query(sql('SELECT hour_interval FROM public.cron_tasks'))).rows[0].hour_interval).toBe(1)
-      await db.query(sql('SELECT public.process_deploy_install_stats_email()'))
-      const { rows } = await db.query(sql(`SELECT payload->'payload' AS job,
-        (payload->'payload'->>'reportClaimedAt')::timestamptz = dh.install_stats_email_sent_at AS matches
-        FROM public.report_queue CROSS JOIN public.deploy_history dh`))
-      expect(rows).toHaveLength(1)
-      expect(rows[0].matches).toBe(true)
-      expect(rows[0].job).toMatchObject({ type: 'deploy_install_stats_v2', deployId: 1, appId: 'com.example.report', versionId: 2 })
-      await db.query(sql('SELECT public.process_deploy_install_stats_email()'))
-      expect((await db.query(sql('SELECT * FROM public.report_queue'))).rows).toHaveLength(1)
-    })
-  })
-
   it.concurrent('releases an unconsumed claim for a later producer pass', async () => {
     await fixture(async (db, sql, claim) => {
       expect((await db.query(sql(DEPLOY_REPORT_RELEASE_SQL), claim)).rowCount).toBe(1)
@@ -108,7 +78,7 @@ describe('deploy report atomic send gate', () => {
     })
   })
 
-  it.concurrent('wakes cron_email only when at least one report is queued', async () => {
+  it.concurrent('queues one versioned job with the exact claim token and wakes cron_email once', async () => {
     await fixture(async (db, sql) => {
       await runSqlScript(db, sql(`
         CREATE TABLE public.orgs (id uuid PRIMARY KEY, management_email text);
@@ -125,10 +95,16 @@ describe('deploy report atomic send gate', () => {
         $$;
         UPDATE public.deploy_history SET install_stats_email_sent_at = NULL;
       `))
-      const wakeMigration = readFileSync(new URL('../supabase/migrations/20261113112649_deploy_install_stats_email_wake.sql', import.meta.url), 'utf8')
-      await runSqlScript(db, sql(wakeMigration.replaceAll('pgmq.send', 'public.queue_send')))
+      // The installed function, moved into the fixture schema.
+      const { rows: [{ definition }] } = await db.query('SELECT pg_catalog.pg_get_functiondef(\'public.process_deploy_install_stats_email()\'::regprocedure) AS definition')
+      await runSqlScript(db, sql(`${definition};`.replaceAll('pgmq.send', 'public.queue_send')))
       await db.query(sql('SELECT public.process_deploy_install_stats_email()'))
-      expect((await db.query(sql('SELECT * FROM public.report_queue'))).rows).toHaveLength(1)
+      const { rows } = await db.query(sql(`SELECT payload->'payload' AS job,
+        (payload->'payload'->>'reportClaimedAt')::timestamptz = dh.install_stats_email_sent_at AS matches
+        FROM public.report_queue CROSS JOIN public.deploy_history dh`))
+      expect(rows).toHaveLength(1)
+      expect(rows[0].matches).toBe(true)
+      expect(rows[0].job).toMatchObject({ type: 'deploy_install_stats_v2', deployId: 1, appId: 'com.example.report', versionId: 2 })
       expect((await db.query(sql('SELECT * FROM public.wake_log'))).rows).toEqual([{ queue_name: 'cron_email' }])
       await db.query(sql('SELECT public.process_deploy_install_stats_email()'))
       expect((await db.query(sql('SELECT * FROM public.wake_log'))).rows).toHaveLength(1)

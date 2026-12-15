@@ -170,24 +170,21 @@ export interface MigrateResult {
 /**
  * bootstrap.sql as supabase_admin, then every pending migration as postgres.
  * Shared by `db:provision` and the self-host setup image (scripts/selfhost-setup.ts).
- * `lastVersion` stops after that migration: the self-host setup applies the rest once GoTrue
- * has created its tables.
+ * `migrate: false` stops after bootstrap.sql: the self-host setup applies the migrations once
+ * GoTrue has created its tables.
  */
-export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string, lastVersion?: string): MigrateResult {
+export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string, migrate = true): MigrateResult {
   run('supabase_admin', readFileSync(resolve(supabaseDir, 'bootstrap.sql'), 'utf8'), 'bootstrap.sql', ['--single-transaction'])
   const history = parseHistory(run('postgres', HISTORY_SQL, 'migration history', ['--single-transaction', '-A', '-t']))
 
-  const all = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
-  if (lastVersion !== undefined && !all.some(migration => migration.version === lastVersion))
-    throw new Error(`No migration with version ${lastVersion}`)
-  const migrations = lastVersion === undefined ? all : all.filter(migration => migration.version.localeCompare(lastVersion) <= 0)
+  const migrations = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
   const pending = pendingMigrations(migrations, history.applied).map(migration => ({
     ...migration,
     sql: readFileSync(resolve(supabaseDir, 'migrations', migration.file), 'utf8'),
   }))
-  if (pending.length > 0)
+  if (migrate && pending.length > 0)
     run('postgres', migrationsScript(pending), 'migrations', [])
-  return { history, applied: pending.length, total: migrations.length }
+  return { history, applied: migrate ? pending.length : 0, total: migrations.length }
 }
 
 /** `docker compose` for this worktree's project. `inherit` streams output to the terminal. */
