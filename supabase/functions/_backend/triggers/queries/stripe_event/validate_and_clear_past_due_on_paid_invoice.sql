@@ -2,7 +2,7 @@ WITH input AS (
   SELECT :occurredAt::timestamptz AS occurred_at
 ),
 prior AS (
-  SELECT target.id,
+  SELECT target.customer_id,
     (target.status = 'succeeded' AND target.past_due_at IS NOT NULL AND target.past_due_at <= input.occurred_at) AS cleared_past_due
   FROM public.stripe_info AS target, input
   WHERE target.customer_id = :customerId
@@ -48,5 +48,5 @@ SET past_due_at = CASE
     ELSE si.last_stripe_event_at
   END
 FROM input, prior
-WHERE si.id = prior.id
+WHERE si.customer_id = prior.customer_id
 RETURNING si.status, prior.cleared_past_due
