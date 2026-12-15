@@ -2528,6 +2528,8 @@ async function invoicePaid(
         status: 'succeeded',
       },
       isUpgrade: false,
+      previousPriceId: customer.price_id ?? undefined,
+      previousProductId: customer.product_id ?? undefined,
     }, 'applied', customer, firstPaidAt)
   }
   await syncBillingBentoTagsFromStoredStripeInfo(c, org, stripeData.data.customer_id)
