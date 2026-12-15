@@ -210,7 +210,7 @@ export class QueueDispatcher {
     }
   }
 
-  // Enabled in every environment with a QueueDispatcher (prod, preprod, local, selfhost).
+  // Enabled in prod, preprod, and local (selfhost keeps HTTP wakeup routing through capgo-proxy).
   private selfTriggerUrl(request: HttpDispatchRequest) {
     return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(request.url) : null
   }

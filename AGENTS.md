@@ -222,8 +222,9 @@ backfill code, design for this scale:
   the non-queue wakeups (`/functions/v1/triggers/...`) straight to the API
   worker itself through `API_SELF`, while self-hosted installs keep sending them
   to `<db_url>/functions/v1/triggers/...` (the compose stack's `capgo-proxy`
-  routes that path to the Workers, and `supabase/functions/triggers/` stays in
-  the repo for older self-hosted Supabase installs). Capgo Cloud no longer
+  routes that path to the Workers without Deno; `supabase/functions/triggers/`
+  remains in the repo only as a legacy source file and is no longer tested or
+  verified under Deno in CI). Capgo Cloud no longer
   deploys Supabase Edge Functions, and the `legacy_cli_manifest_warning` snippet
   forwards every remaining `sb.capgo.app/functions/v1/*` request to the
   Cloudflare Workers. Locally and in

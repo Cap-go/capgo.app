@@ -540,13 +540,16 @@ Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 
 ### Supabase Edge Functions (retired on Capgo cloud)
 
-Capgo cloud no longer deploys Supabase Edge Functions (`scripts/supabase-cloud-functions.ts`
-is empty). Every endpoint runs on the Cloudflare Workers, pgmq queues run on
-Queue Durable Objects, trigger wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`),
-and the `legacy_cli_manifest_warning` snippet redirects every
+Capgo cloud no longer deploys Supabase Edge Functions, and CI no longer runs or
+type-checks Deno Edge Functions (`supabase/functions/triggers/` remains in the
+repository only as an unmaintained legacy entrypoint). Every Capgo Cloud
+endpoint runs on the Cloudflare Workers, pgmq queues run on Queue Durable
+Objects, trigger wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`), and
+the `legacy_cli_manifest_warning` snippet redirects every
 `sb.capgo.app/functions/v1/*` request to the matching Cloudflare Worker.
 
-Self-hosted installs run the Docker Compose stack instead: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
+Self-hosted installs should use the Docker Compose stack (which runs the
+Cloudflare Workers runtime without Deno): [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
 ### Environment Variables for Self-Hosted Deployments
 

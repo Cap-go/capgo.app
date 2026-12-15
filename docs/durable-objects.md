@@ -198,9 +198,15 @@ pgmq queues have no other consumer than the Queue DOs: the per-queue switch
   order:**
   1. Recreate the empty table: run all of `20261202145317_queue_do_targets.sql`
      (table, grants, row-level security and its deny-all policy).
-  2. Redeploy the `triggers` Edge Function from the last release before the
-     removal (`supabase functions deploy triggers`), which brings back
-     `/triggers/queue_consumer/sync`.
+  2. Manually redeploy the `triggers` Edge Function from the last git tag before
+     the `/sync` removal (`supabase functions deploy triggers`), which brings
+     back `/triggers/queue_consumer/sync` (Capgo Cloud CI no longer deploys
+     Supabase Edge Functions). Also verify that `db_url` targets the raw
+     Supabase host (`https://<project-ref>.supabase.co`) so wakeups bypass the
+     `sb.capgo.app` `legacy_cli_manifest_warning` snippet, which otherwise
+     forwards `/functions/v1/triggers/*` to `api.capgo.app` (or restore a
+     `/functions/v1/triggers/` passthrough in the snippet if `db_url` uses
+     `sb.capgo.app`).
   3. Roll the API worker back to its previous version (`wrangler rollback`).
      With the table empty, every queue goes to `/sync` again.
 

@@ -53,7 +53,7 @@ describe('deploy scope matching', () => {
     ['Supabase config changes run the Supabase deploy step', ['supabase/config.toml'], { supabase: true }],
     ['replica schema code runs the subscriber reconciliation', ['read_replicate/direct_schema_sync.ts', 'scripts/check-read-replica-hyperdrive-schema.sh', 'cloudflare_workers/read-replica-schema-check/index.ts'], { supabase: true }],
     ['release migration push script runs the Supabase deploy step', ['scripts/push-release-migrations.sh'], { supabase: true }],
-    ['legacy Supabase Edge Function scripts do not trigger a Supabase deploy', ['scripts/supabase-cloud-functions.ts', 'supabase/functions/triggers/index.ts'], {}],
+    ['legacy Supabase Edge Function entrypoints do not trigger a Supabase deploy', ['supabase/functions/triggers/index.ts'], {}],
     ['source messages deploy only the translation worker', ['messages/en.json'], { translation: true }],
     ['source message contexts deploy only the translation worker', ['messages/en.context.json'], { translation: true }],
     ['plugin endpoints deploy only the plugin workers', ['supabase/functions/_backend/plugin_runtime/plugins/updates.ts'], { plugins: true }],

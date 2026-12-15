@@ -46,19 +46,25 @@ live and only set the rule's name and expression. A new snippet without a
 catalog rule, or a live snippet missing from the catalog, still stops the
 deployment before any write.
 
+## Edge Functions redirected to Cloudflare Workers
+
+Capgo Cloud no longer deploys Supabase Edge Functions. On `sb.capgo.app`,
+`legacy_cli_manifest_warning` takes every `/functions/v1/*` request and forwards
+it to the matching Cloudflare Worker (mirroring `selfhost/capgo-proxy/Caddyfile`):
+
+- `/updates`, `/stats`, `/channel_self`, and `/updates_debug` (rewritten to
+  `/updates`) go to `plugin.capgo.app`.
+- `/files`, `/private/files`, and `/private/download_link` go to
+  `files.capgo.app`.
+- `/private/upload_link` answers `410` (`legacy_cli_unsupported`).
+- Every other `/functions/v1/*` path (including `/triggers/*`, `/bundle`,
+  `/channel`, `/private/*`, `/ok`) goes to `api.capgo.app`.
+
 ## PostgREST is closed to the public
 
 Hosted PostgREST answers only our own services, which call it with the secret
 key (`service_role`). Two layers enforce it:
 
-- On `sb.capgo.app`, `legacy_cli_manifest_warning` also takes every
-  `/functions/v1/*` request so Capgo Cloud does not run any Supabase Edge
-  Functions: `/updates`, `/stats`, `/channel_self`, and `/updates_debug` (rewritten
-  to `/updates`) go to `plugin.capgo.app`; `/files`, `/private/files`, and
-  `/private/download_link` go to `files.capgo.app`; `/private/upload_link`
-  answers `410` (`legacy_cli_unsupported`); and every other `/functions/v1/*`
-  path (including `/triggers/*`, `/bundle`, `/channel`, `/private/*`) goes to
-  `api.capgo.app`.
 - On `sb.capgo.app`, `legacy_cli_manifest_warning` takes every `/rest/v1/*`
   request. Calls with an `sb_secret_` key pass to Supabase. CLIs older than
   8.90.1 call PostgREST with supabase-js; their calls (the tables and RPCs in
