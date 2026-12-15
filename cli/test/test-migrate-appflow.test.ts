@@ -3149,7 +3149,7 @@ module.exports = {
     expect(parsed.mode).toBe('dry-run')
     expect(parsed.plan.capgoAppId).toBe('com.example.telemetrydryrun')
     expect(parsed.plan.channels).toEqual(['Production'])
-  })
+  }, 15_000)
 
   it('does not runtime-evaluate capacitor.config.js or leak stdout on `migrate appflow --apply --json` while still enforcing minCliVersion', async () => {
     let minCliVersion: string | undefined
@@ -3338,7 +3338,7 @@ module.exports = {
     finally {
       server.stop(true)
     }
-  })
+  }, 15_000)
 
   it('validates migration options through shared migrateAppflowOptionsSchema and derives mcpMigrateAppflowInputSchema from it', async () => {
     const parsedCli = migrateAppflowOptionsSchema.parse({

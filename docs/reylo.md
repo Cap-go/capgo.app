@@ -12,6 +12,8 @@ bun run db:check-queries
 
 The check uses the worktree's local PostgreSQL database. Run it against a clean provisioned database (before `bun run db:test` installs pgTAP's `test_overrides.now()` schema, which alters Reylo's static analysis). CI provisions the same database from migrations and fails on SQL errors, stale generated modules, or uncovered dynamic builders. Run `bun run db:down` when you no longer need that local database.
 
+The query modules run in parallel, and Reylo keeps their analyses in `reylo/.cache` (ignored by git, saved between CI runs). An entry is reused only while the statement, the Reylo engine, and the database schema are unchanged. Dynamic statements are analyzed on every run.
+
 ## Writing a query
 
 Static PostgreSQL queries live in `.sql` files inside their domain's query directory (configured in `.reylo.yaml` and registered in `QUERY_MODULES` in `scripts/reylo.ts`), compiled with Reylo's built-in TypeScript codegen (`reylo generate typescript`):
