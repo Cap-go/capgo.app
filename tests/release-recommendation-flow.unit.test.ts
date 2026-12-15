@@ -13,7 +13,16 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: () => ({}),
   withRlsContext: async (_c: unknown, _p: unknown, fn: (db: unknown) => unknown) => fn(wrapPglite()),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => '', isValidAppId: (s: string) => s.includes('.') }))
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+  const validAppId = (s: string) => s.includes('.')
+  return {
+    ...actual,
+    getEnv: () => '',
+    isValidAppId: validAppId,
+    isValidAppIdFormat: validAppId,
+  }
+})
 const { recommendRelease } = await import('../supabase/functions/_backend/public/bundle/recommend.ts')
 
 it('runs a recommendation HTTP flow against PostgreSQL and accounts for valid and invalid AI responses', async () => {

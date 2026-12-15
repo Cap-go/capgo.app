@@ -68,10 +68,15 @@ vi.mock('../supabase/functions/_backend/public/bundle/set_channel.ts', () => ({
   setChannelInTransaction,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
-  isInternalVersionName: (version: string) => version === 'builtin' || version === 'unknown',
-  isValidAppId,
-}))
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+  return {
+    ...actual,
+    isInternalVersionName: (version: string) => version === 'builtin' || version === 'unknown',
+    isValidAppId,
+    isValidAppIdFormat: isValidAppId,
+  }
+})
 
 function buildAdminChain(body: {
   existingChannelId?: number | null
