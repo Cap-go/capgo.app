@@ -150,15 +150,18 @@ export function matchesAnalyticsEngineSearch(values: readonly (string | null | u
 function resolveNextCandidateCursor<T>(
   rawRows: readonly T[],
   candidatePageSize: number,
-  currentCursor: string | undefined,
+  seenCursors: Set<string>,
   getCursor: (row: T, pageIndex: number) => string | undefined,
   pageIndex: number,
 ): string | null {
   if (rawRows.length < candidatePageSize)
     return null
   const nextCursor = getCursor(rawRows.at(-1)!, pageIndex)
-  if (!nextCursor || nextCursor === currentCursor)
-    return null
+  // Only a short page proves exhaustion. Stalled scans must not publish
+  // a partial list or count as complete.
+  if (!nextCursor || seenCursors.has(nextCursor))
+    throw new Error('Analytics Engine candidate cursor did not advance')
+  seenCursors.add(nextCursor)
   return nextCursor
 }
 
@@ -209,9 +212,11 @@ export async function collectExactAnalyticsEngineSearchPage<T>(options: {
   const collected: T[] = []
   let skipped = 0
   let cursor = options.initialCursor
+  const seenCursors = new Set(cursor ? [cursor] : [])
 
   for (let page = 0; page < maxPages; page++) {
     const rawRows = await options.fetchPage(cursor, page)
+    const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, seenCursors, options.getCursor, page)
     const matched = filterUniqueExactMatches(rawRows, options.getFields, searchLower, options.matchesRow, options.getRowKey, seenRowKeys)
     const toSkip = Math.min(matched.length, targetOffset - skipped)
     skipped += toSkip
@@ -220,7 +225,6 @@ export async function collectExactAnalyticsEngineSearchPage<T>(options: {
       collected.push(...matched.slice(toSkip, toSkip + remaining))
     if (collected.length >= targetCount)
       return collected
-    const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, cursor, options.getCursor, page)
     if (!nextCursor)
       return collected
     if (page === maxPages - 1)
@@ -244,11 +248,12 @@ export async function countExactAnalyticsEngineSearchMatches<T>(options: {
   const maxPages = options.maxPages ?? MAX_ANALYTICS_SEARCH_CANDIDATE_PAGES
   let total = 0
   let cursor: string | undefined
+  const seenCursors = new Set<string>()
 
   for (let page = 0; page < maxPages; page++) {
     const rawRows = await options.fetchPage(cursor, page)
+    const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, seenCursors, options.getCursor, page)
     total += rawRows.filter(row => (!options.matchesRow || options.matchesRow(row)) && (!searchLower || matchesAnalyticsEngineSearch(options.getFields(row), searchLower))).length
-    const nextCursor = resolveNextCandidateCursor(rawRows, options.candidatePageSize, cursor, options.getCursor, page)
     if (!nextCursor)
       return total
     if (page === maxPages - 1)

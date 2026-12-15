@@ -1488,6 +1488,21 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
     expect(stats.map(row => row.device_id)).toEqual(['d2'])
   })
 
+  it.each([
+    { cursors: [undefined], reason: 'missing' },
+    { cursors: ['a', 'a'], reason: 'repeated' },
+    { cursors: ['a', 'b', 'a'], reason: 'cyclic' },
+  ])('rejects full candidate pages with a $reason cursor for both lists and counts', async ({ cursors }) => {
+    const options = {
+      candidatePageSize: 1,
+      getFields: () => [],
+      getCursor: (_row: string, page: number) => cursors[page],
+      fetchPage: async () => ['match'],
+    }
+    await expect(collectExactAnalyticsEngineSearchPage({ ...options, limit: cursors.length })).rejects.toThrow('cursor did not advance')
+    await expect(countExactAnalyticsEngineSearchMatches(options)).rejects.toThrow('cursor did not advance')
+  })
+
   it.concurrent('paginates across multiple candidate pages for large offsets, overflow false positives, and exact counts', async () => {
     const dataset = [
       { id: 'd1', custom: 'bpbpbp' },

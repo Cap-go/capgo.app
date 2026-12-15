@@ -1875,7 +1875,7 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
           offset: readParams.offset,
           limit: requestedLimit + 1,
           candidatePageSize,
-          getCursor: row => `${formatDateCF(row.updated_at)}|${row.device_id}`,
+          getCursor: row => row.device_id ? `${formatDateCF(row.updated_at)}|${row.device_id}` : undefined,
           fetchPage: async (cursor) => {
             if (versionMatcher?.saturated && !checkedGroups) {
               checkedGroups = true
