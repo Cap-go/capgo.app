@@ -168,14 +168,16 @@ run_repair() {
   fi
 }
 
-if (( ${#TO_REVERT[@]} > 0 )); then
-  echo "Reverting remote-only versions..."
-  run_repair reverted "${TO_REVERT[@]}"
-fi
-
+# Baseline first: if a later step fails, the history still says the baseline is applied (db
+# push won't run it) and a rerun only has the remaining old versions left to revert.
 if (( ${#TO_MARK_APPLIED[@]} > 0 )); then
   echo "Marking baseline applied (no DDL)..."
   run_repair applied "${TO_MARK_APPLIED[@]}"
+fi
+
+if (( ${#TO_REVERT[@]} > 0 )); then
+  echo "Reverting remote-only versions..."
+  run_repair reverted "${TO_REVERT[@]}"
 fi
 
 if (( EXECUTE == 0 )); then

@@ -65,6 +65,34 @@ export function pendingMigrations(all: readonly MigrationFile[], applied: Readon
   return all.filter(migration => !applied.has(migration.version))
 }
 
+/**
+ * A database migrated before the squash into `*_baseline.sql` still records the old versions,
+ * so the baseline looks pending and would run on top of the schema it already has. When the
+ * database has the last squashed migration (named in the baseline's header), swap those rows
+ * for the baseline: history only, like scripts/repair-prod-migration-squash.sh on prod.
+ * Returns the SQL to run, or null when there is nothing to do. Throws when the database
+ * stopped before the squash point: the missing migrations no longer exist.
+ */
+export function squashHistorySql(all: readonly MigrationFile[], applied: ReadonlySet<string>, baselineSql: (file: string) => string): string | null {
+  const baseline = all.find(migration => migration.name.endsWith('baseline'))
+  const local = new Set(all.map(migration => migration.version))
+  const stale = [...applied].filter(version => !local.has(version))
+  if (!baseline || applied.has(baseline.version) || stale.length === 0)
+    return null
+  if (stale.some(version => !/^\d+$/.test(version)))
+    throw new Error(`Unexpected version in supabase_migrations.schema_migrations: ${stale.join(', ')}`)
+  const through = /every migration up to (\d{14})/.exec(baselineSql(baseline.file))?.[1]
+  if (!through || !applied.has(through))
+    throw new Error(`This database has migrations from before ${baseline.file} but not ${through ?? 'the last one it squashes'}. Apply the last release before the squash first, or start from a fresh database (bun run db:down && bun run db:up).`)
+  return [
+    'BEGIN;',
+    `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('${baseline.version}', '${baseline.name}');`,
+    `DELETE FROM supabase_migrations.schema_migrations WHERE version IN (${stale.map(version => `'${version}'`).join(', ')});`,
+    'COMMIT;',
+    '',
+  ].join('\n')
+}
+
 export interface MigrationToApply extends MigrationFile {
   sql: string
 }
@@ -178,6 +206,12 @@ export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string, migrat
   const history = parseHistory(run('postgres', HISTORY_SQL, 'migration history', ['--single-transaction', '-A', '-t']))
 
   const migrations = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
+  const squashSql = squashHistorySql(migrations, history.applied, file => readFileSync(resolve(supabaseDir, 'migrations', file), 'utf8'))
+  if (squashSql !== null) {
+    run('postgres', squashSql, 'migration history after the squash', [])
+    const baseline = migrations.find(migration => migration.name.endsWith('baseline'))!
+    history.applied = new Set([...history.applied].filter(version => migrations.some(migration => migration.version === version)).concat(baseline.version))
+  }
   const pending = pendingMigrations(migrations, history.applied).map(migration => ({
     ...migration,
     sql: readFileSync(resolve(supabaseDir, 'migrations', migration.file), 'utf8'),
