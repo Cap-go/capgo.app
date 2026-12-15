@@ -196,8 +196,8 @@ pgmq queues have no other consumer than the Queue DOs: the per-queue switch
   Objects already running finish their current run.
 - **Back to the `/sync` consumer (about 5 minutes, needs prod access), in this
   order:**
-  1. Recreate the empty table: run the `CREATE TABLE` and grants from
-     `20261202145317_queue_do_targets.sql`.
+  1. Recreate the empty table: run all of `20261202145317_queue_do_targets.sql`
+     (table, grants, row-level security and its deny-all policy).
   2. Redeploy the `triggers` Edge Function from the last release before the
      removal (`supabase functions deploy triggers`), which brings back
      `/triggers/queue_consumer/sync`.
