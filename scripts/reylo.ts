@@ -2,6 +2,7 @@ import { buildPlanValidationExpression } from '../supabase/functions/_backend/pl
 import type { DynamicTemplate } from './reylo-coverage'
 import { analyticsStatements, builderStatements, coverageCases, coverTemplates } from './reylo-coverage'
 import type { Node } from 'typescript'
+import { buildSync } from 'esbuild'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -427,25 +428,22 @@ function runReyloGenerate(dir: string, out: string, database: string) {
 export const REYLO_DENO_RUNTIME_OUT = 'supabase/functions/_backend/utils/reylo_module.generated.js'
 
 export function buildReyloDenoRuntime(): string {
-  const res = spawnSync('./node_modules/.bin/esbuild', [
-    './node_modules/reylo/src/module.js',
-    '--bundle',
-    '--format=esm',
-    '--platform=neutral',
-    '--minify',
-    '--target=es2022',
-    '--banner:js=// @ts-nocheck\n// Generated from reylo/module by `bun run db:generate-queries` for Supabase Edge Functions (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
-  ], {
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
+  const result = buildSync({
+    entryPoints: ['./node_modules/reylo/src/module.js'],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    minify: true,
+    target: 'es2022',
+    write: false,
+    banner: {
+      js: '// @ts-nocheck\n// Generated from reylo/module by `bun run db:generate-queries` for Supabase Edge Functions (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
+    },
   })
-  if (res.status !== 0) {
-    throw new Error([
-      'esbuild failed while bundling reylo/module for Supabase Edge Functions',
-      res.stderr.trim(),
-    ].filter(Boolean).join('\n'))
-  }
-  return res.stdout
+  const output = result.outputFiles?.[0]?.text
+  if (!output)
+    throw new Error('esbuild produced no output while bundling reylo/module for Supabase Edge Functions')
+  return output
 }
 
 async function assertCleanReyloDatabase(database: string) {
