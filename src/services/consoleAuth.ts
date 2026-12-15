@@ -447,6 +447,8 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const { token, superseded } = await accessTokenForCaller()
       if (superseded)
         return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
       const result = await request<{ id: string, type: string, friendly_name?: string, totp: { qr_code: string, secret: string, uri: string } }>('POST', 'factors', {
         token,
         body: { factor_type: params.factorType, friendly_name: params.friendlyName, issuer: params.issuer },
@@ -463,6 +465,8 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const { token, superseded } = await accessTokenForCaller()
       if (superseded)
         return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
       const result = await request<{ id: string, type: string, expires_at: number }>('POST', `factors/${encodeURIComponent(params.factorId)}/challenge`, { token, body: {} })
       return result.error ? { data: null, error: result.error } : { data: result.data!, error: null }
     },
@@ -471,8 +475,12 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const { token, superseded } = await accessTokenForCaller()
       // Signed out, or another session applied, while the token refreshed: verifying now
       // would spend the code on a session this call can no longer install.
-      if (superseded || !canApply(seq))
+      if (!canApply(seq))
         return { data: null, error: sessionSuperseded() }
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
       const result = await request<MfaVerifyResult>('POST', `factors/${encodeURIComponent(params.factorId)}/verify`, {
         token,
         body: { challenge_id: params.challengeId, code: params.code },
@@ -487,6 +495,8 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const { token, superseded } = await accessTokenForCaller()
       if (superseded)
         return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
       const result = await request<{ id: string }>('DELETE', `factors/${encodeURIComponent(params.factorId)}`, { token })
       return result.error ? { data: null, error: result.error } : { data: result.data!, error: null }
     },

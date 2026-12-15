@@ -939,4 +939,43 @@ describe('console auth client', () => {
     expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
     auth.dispose()
   })
+
+  it('does not verify MFA when accessToken is missing after refresh fails during verify', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1', 5)))
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? refresh.promise : Promise.reject(new Error('unexpected')))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const verifying = auth.mfa.verify({ factorId: 'factor-1', challengeId: 'challenge-1', code: '123456' })
+    await flush()
+    refresh.resolve(json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400))
+
+    const result = await verifying
+    expect(result.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/verify'))).toBe(false)
+    auth.dispose()
+  })
+
+  it('does not verify MFA when a newer sign-in applies during accessToken refresh', async () => {
+    const u1 = userSession('user-1', 5)
+    const fresh = session({
+      access_token: fakeJwt({ sub: 'user-1', email: 'user-1@example.com', fresh: true }, 3600),
+      refresh_token: 'refresh-user-1-fresh',
+      user: { id: 'user-1', email: 'user-1@example.com', factors: [] },
+    })
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(u1))
+    const refresh = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=refresh_token') ? refresh.promise : Promise.resolve(json(fresh)))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const verifying = auth.mfa.verify({ factorId: 'factor-1', challengeId: 'challenge-1', code: '123456' })
+    await flush()
+    await auth.signInWithPassword({ email: 'user-1@example.com', password: 'pw' })
+    refresh.resolve(json(userSession('user-1')))
+
+    const result = await verifying
+    expect(result.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/verify'))).toBe(false)
+    auth.dispose()
+  })
 })
