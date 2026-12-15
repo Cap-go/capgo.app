@@ -2,6 +2,7 @@ import { buildPlanValidationExpression } from '../supabase/functions/_backend/pl
 import type { DynamicTemplate } from './reylo-coverage'
 import { analyticsStatements, builderStatements, coverageCases, coverTemplates } from './reylo-coverage'
 import type { Node } from 'typescript'
+import { buildSync } from 'esbuild'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -424,6 +425,27 @@ function runReyloGenerate(dir: string, out: string, database: string) {
     throw new Error(`reylo generate typescript ${dir} failed:\n${result.stderr || result.stdout}`)
 }
 
+export const REYLO_DENO_RUNTIME_OUT = 'supabase/functions/_backend/utils/reylo_module.generated.js'
+
+export function buildReyloDenoRuntime(): string {
+  const result = buildSync({
+    entryPoints: ['./node_modules/reylo/src/module.js'],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    minify: true,
+    target: 'es2022',
+    write: false,
+    banner: {
+      js: '// @ts-nocheck\n// Generated from reylo/module by `bun run db:generate-queries` for Supabase Edge Functions (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
+    },
+  })
+  const output = result.outputFiles?.[0]?.text
+  if (!output)
+    throw new Error('esbuild produced no output while bundling reylo/module for Supabase Edge Functions')
+  return output
+}
+
 async function assertCleanReyloDatabase(database: string) {
   const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
   const client = new Client({ connectionString: database })
@@ -478,6 +500,17 @@ async function main() {
         checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), readFileSync(expectedOut, 'utf8'))
         rmSync(expectedOut, { force: true })
       }
+    }
+    if (writeMode) {
+      writeFileSync(REYLO_DENO_RUNTIME_OUT, buildReyloDenoRuntime())
+    }
+    else {
+      if (!existsSync(REYLO_DENO_RUNTIME_OUT))
+        throw new Error(`Missing generated Reylo Deno runtime ${REYLO_DENO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
+      const expectedRuntime = buildReyloDenoRuntime()
+      const committedRuntime = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
+      if (committedRuntime !== expectedRuntime)
+        throw new Error(`${REYLO_DENO_RUNTIME_OUT} is out of date with reylo/module. Run bun run db:generate-queries and commit the result.`)
     }
     if (lintMode) {
       for (const module of QUERY_MODULES) {

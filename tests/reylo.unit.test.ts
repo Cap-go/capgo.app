@@ -1,7 +1,22 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, uniqueSlots } from '../scripts/reylo.ts'
+import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSqlModuleCoverage, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, uniqueSlots } from '../scripts/reylo.ts'
 
 describe('Reylo query verification', () => {
+  it('bundles reylo/module for Supabase Edge Functions without npm:reylo native engine binaries', () => {
+    const denoJson = JSON.parse(readFileSync('supabase/functions/deno.json', 'utf8')) as { imports?: Record<string, string> }
+    const imports = denoJson.imports ?? {}
+    for (const [specifier, target] of Object.entries(imports)) {
+      expect(target, `deno.json import ${specifier} must not pull npm:reylo native binaries`).not.toMatch(/^npm:\/?reylo(?:@|\/|$)/)
+    }
+    expect(imports['reylo/module']).toBe('./_backend/utils/reylo_module.generated.js')
+    expect(imports.reylo).toBe('./_backend/utils/reylo_module.generated.js')
+    const committed = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
+    const codeBody = committed.replace(/^(?:\/\/[^\n]*\n)+/, '')
+    expect(codeBody).not.toContain('@reylosql/engine')
+    expect(committed).toBe(buildReyloDenoRuntime())
+  })
+
   it('excludes non-Postgres D1, Analytics Engine, and Durable Object SQLite modules', () => {
     expect(isNonPostgresSqlModule('cloudflare_workers/plugin/plugin_state_region_do.ts')).toBe(true)
     expect(isNonPostgresSqlModule('cloudflare_workers/translation/index.ts')).toBe(true)
