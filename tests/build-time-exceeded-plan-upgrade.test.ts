@@ -4,7 +4,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  applyStripeInfoInvoicePayment,
+  clearStripeInfoPastDueOnInvoicePayment,
+  validateAndClearPastDueOnPaidInvoice,
+} from '../supabase/functions/_backend/triggers/queries.generated.ts'
 import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
+import { closeClient, getPgClient, getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
 import { cleanupPostgresClient, getSupabaseClient, POSTGRES_URL, TEST_EMAIL, USER_ID } from './test-utils.ts'
 
@@ -872,5 +878,177 @@ describe('build_time_exceeded after past_due renewal recovers without plan chang
       is_good_plan: true,
     })
     expect(await isBuildTimeAllowed(PAST_DUE_ORG_ID)).toBe(true)
+  })
+})
+
+describe('invoice payment SQL queries reset all six quota flags in Postgres', () => {
+  const SQL_RUN_ID = randomUUID()
+  const SQL_CUSTOMER_ID = `cus_sql_reset_${SQL_RUN_ID.slice(0, 8)}`
+  const SQL_SUBSCRIPTION_ID = `sub_sql_reset_${SQL_RUN_ID.slice(0, 8)}`
+
+  const exceededFlags = {
+    bandwidth_exceeded: true,
+    build_time_exceeded: true,
+    is_good_plan: false,
+    mau_exceeded: true,
+    storage_exceeded: true,
+    terminal_time_exceeded: true,
+  }
+
+  beforeAll(async () => {
+    const supabase = getSupabaseClient()
+    const nowMs = Date.now()
+    const { error } = await supabase.from('stripe_info').insert({
+      ...exceededFlags,
+      customer_id: SQL_CUSTOMER_ID,
+      extra_mau: 0,
+      price_id: SOLO_MONTHLY_PRICE_ID,
+      product_id: SOLO_PRODUCT_ID,
+      status: 'created',
+      subscription_anchor_end: new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      subscription_anchor_start: new Date(nowMs).toISOString(),
+      subscription_id: SQL_SUBSCRIPTION_ID,
+      trial_at: new Date(0).toISOString(),
+    })
+    if (error)
+      throw error
+  })
+
+  afterAll(async () => {
+    const supabase = getSupabaseClient()
+    const { error } = await supabase.from('stripe_info').delete().eq('customer_id', SQL_CUSTOMER_ID)
+    if (error)
+      throw error
+  })
+
+  async function withPgDb<T>(run: (pgDb: ReturnType<typeof getPgExecutor>) => Promise<T>): Promise<T> {
+    const c = createBackendContext(`evt_sql_${randomUUID()}`)
+    const pgClient = await getPgClient(c, false)
+    try {
+      return await run(getPgExecutor(pgClient))
+    }
+    finally {
+      closeClient(c, pgClient)
+    }
+  }
+
+  it('resets all six flags across applyStripeInfoInvoicePayment, validateAndClearPastDueOnPaidInvoice, and clearStripeInfoPastDueOnInvoicePayment', async () => {
+    const supabase = getSupabaseClient()
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+
+    await withPgDb(pgDb => applyStripeInfoInvoicePayment.run(pgDb, {
+      occurredAt: nowIso,
+      invoiceExtraMau: null,
+      customerId: SQL_CUSTOMER_ID,
+    }))
+
+    const { data: appliedRow, error: appliedErr } = await supabase
+      .from('stripe_info')
+      .select('status, is_good_plan, mau_exceeded, storage_exceeded, bandwidth_exceeded, build_time_exceeded, terminal_time_exceeded')
+      .eq('customer_id', SQL_CUSTOMER_ID)
+      .single()
+    if (appliedErr)
+      throw appliedErr
+    expect(appliedRow).toEqual({
+      status: 'succeeded',
+      is_good_plan: true,
+      mau_exceeded: false,
+      storage_exceeded: false,
+      bandwidth_exceeded: false,
+      build_time_exceeded: false,
+      terminal_time_exceeded: false,
+    })
+
+    const pastDueAtIso = new Date(nowMs + 1000).toISOString()
+    const { error: markPastDueErr } = await supabase
+      .from('stripe_info')
+      .update({ ...exceededFlags, past_due_at: pastDueAtIso })
+      .eq('customer_id', SQL_CUSTOMER_ID)
+    if (markPastDueErr)
+      throw markPastDueErr
+
+    const recoveryIso = new Date(nowMs + 2000).toISOString()
+    const clearedRows = await withPgDb(pgDb => validateAndClearPastDueOnPaidInvoice.run(pgDb, {
+      occurredAt: recoveryIso,
+      customerId: SQL_CUSTOMER_ID,
+      subscriptionId: SQL_SUBSCRIPTION_ID,
+      needsRecoveryValidation: true,
+    }))
+    expect(clearedRows).toEqual([{ status: 'succeeded', cleared_past_due: true }])
+
+    const { data: validatedRow, error: validatedErr } = await supabase
+      .from('stripe_info')
+      .select('past_due_at, is_good_plan, mau_exceeded, storage_exceeded, bandwidth_exceeded, build_time_exceeded, terminal_time_exceeded')
+      .eq('customer_id', SQL_CUSTOMER_ID)
+      .single()
+    if (validatedErr)
+      throw validatedErr
+    expect(validatedRow).toEqual({
+      past_due_at: null,
+      is_good_plan: true,
+      mau_exceeded: false,
+      storage_exceeded: false,
+      bandwidth_exceeded: false,
+      build_time_exceeded: false,
+      terminal_time_exceeded: false,
+    })
+
+    // A non-recovery renewal check when past_due_at is already NULL does not clobber exceeded flags.
+    const { error: setOverLimitErr } = await supabase
+      .from('stripe_info')
+      .update({ is_good_plan: false, build_time_exceeded: true })
+      .eq('customer_id', SQL_CUSTOMER_ID)
+    if (setOverLimitErr)
+      throw setOverLimitErr
+
+    const nonRecoveryRows = await withPgDb(pgDb => validateAndClearPastDueOnPaidInvoice.run(pgDb, {
+      occurredAt: new Date(nowMs + 3000).toISOString(),
+      customerId: SQL_CUSTOMER_ID,
+      subscriptionId: SQL_SUBSCRIPTION_ID,
+      needsRecoveryValidation: true,
+    }))
+    expect(nonRecoveryRows).toEqual([{ status: 'succeeded', cleared_past_due: false }])
+
+    const { data: untouchedRow, error: untouchedErr } = await supabase
+      .from('stripe_info')
+      .select('is_good_plan, build_time_exceeded')
+      .eq('customer_id', SQL_CUSTOMER_ID)
+      .single()
+    if (untouchedErr)
+      throw untouchedErr
+    expect(untouchedRow).toEqual({
+      is_good_plan: false,
+      build_time_exceeded: true,
+    })
+
+    const { error: markPastDueAgainErr } = await supabase
+      .from('stripe_info')
+      .update({ ...exceededFlags, past_due_at: new Date(nowMs + 4000).toISOString() })
+      .eq('customer_id', SQL_CUSTOMER_ID)
+    if (markPastDueAgainErr)
+      throw markPastDueAgainErr
+
+    await withPgDb(pgDb => clearStripeInfoPastDueOnInvoicePayment.run(pgDb, {
+      occurredAt: new Date(nowMs + 5000).toISOString(),
+      customerId: SQL_CUSTOMER_ID,
+    }))
+
+    const { data: clearedAgainRow, error: clearedAgainErr } = await supabase
+      .from('stripe_info')
+      .select('past_due_at, is_good_plan, mau_exceeded, storage_exceeded, bandwidth_exceeded, build_time_exceeded, terminal_time_exceeded')
+      .eq('customer_id', SQL_CUSTOMER_ID)
+      .single()
+    if (clearedAgainErr)
+      throw clearedAgainErr
+    expect(clearedAgainRow).toEqual({
+      past_due_at: null,
+      is_good_plan: true,
+      mau_exceeded: false,
+      storage_exceeded: false,
+      bandwidth_exceeded: false,
+      build_time_exceeded: false,
+      terminal_time_exceeded: false,
+    })
   })
 })

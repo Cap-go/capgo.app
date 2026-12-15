@@ -2563,12 +2563,10 @@ async function handlePaidSubscriptionRenewal(
   const { paidInvoice, customerId, subscriptionId, eventOccurredAtIso } = renewal
   if (!isPaidSubscriptionUpdate(customer, subscriptionId))
     return null
-  let bankTransferRefreshed = false
   if (paidInvoice) {
-    const { eligible: settledCurrentPlan, refreshedPlanStatus } = await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
+    const { eligible: settledCurrentPlan } = await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
     if (!settledCurrentPlan)
       return { response: c.json(BRES), canRecoverDunning: false }
-    bankTransferRefreshed = refreshedPlanStatus
   }
   const needsRecoveryValidation = stripeEvent.type === 'invoice.paid'
     && Boolean(paidInvoice && invoiceSettledWithoutCardCharge(paidInvoice))
@@ -2582,7 +2580,7 @@ async function handlePaidSubscriptionRenewal(
   // Live row moved to failed since the cached SELECT *: run the locked persistInvoicePayment path.
   if (liveCheck.state === 'fallback_to_persist')
     return null
-  if (liveCheck.clearedPastDue && !bankTransferRefreshed) {
+  if (liveCheck.clearedPastDue) {
     await refreshOrgPlanStatusNow(c, org.id, customerId)
     await backgroundTask(c, Promise.all([
       purgePlanCacheForOrg(c, org.id),
