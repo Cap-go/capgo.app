@@ -1,4 +1,4 @@
-import { MAX_APP_ID_BYTES } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { MAX_APP_ID_BYTES } from '../../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 
 /** Reverse-domain shaped app id longer than the Analytics Engine index byte limit. */
 export function oversizeReverseDomainAppId(): string {
