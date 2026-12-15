@@ -22,6 +22,7 @@ jobs:
     outputs:
       run_capgo: ${{ steps.capgo.outputs.should_release }}
       capgo_release_as: ${{ steps.capgo.outputs.release_as }}
+      capgo_base_sha: ${{ steps.reuse.outputs.capgo_base_sha }}
       run_cli: ${{ steps.cli.outputs.should_release }}
       cli_release_as: ${{ steps.cli.outputs.release_as }}
       run_notifications: ${{ steps.notifications.outputs.should_release }}
@@ -160,6 +161,7 @@ jobs:
           }
 
           test_any=false
+          test_capgo=false
           for scope in capgo cli notifications; do
             need_var="NEED_${scope^^}"
             run_tests=false
@@ -171,10 +173,26 @@ jobs:
             fi
             if [ "$run_tests" = "true" ]; then
               test_any=true
+              if [ "$scope" = "capgo" ]; then
+                test_capgo=true
+              fi
             fi
             echo "test_$scope=$run_tests" >> "$GITHUB_OUTPUT"
           done
           echo "test_any=$test_any" >> "$GITHUB_OUTPUT"
+
+          # On first attempts, pass the last released Capgo tag's commit SHA so tests.yml can
+          # path-filter the cumulative unreleased diff (CAPGO_BASE..HEAD) instead of running
+          # untouched suites when a back-to-back merge invalidates PR artifact reuse.
+          # Manual reruns (run_attempt > 1) leave capgo_base_sha empty to force the full suite.
+          capgo_base_sha=""
+          if [ "$test_capgo" = "true" ] && [ "$FORCE_TESTS" != "true" ] && [ -n "$CAPGO_BASE" ]; then
+            if resolved_base="$(git rev-parse --verify --quiet "${CAPGO_BASE}^{commit}")" \
+              && git merge-base --is-ancestor "$resolved_base" "$GITHUB_SHA"; then
+              capgo_base_sha="$resolved_base"
+            fi
+          fi
+          echo "capgo_base_sha=$capgo_base_sha" >> "$GITHUB_OUTPUT"
   # Run only the relevant test scope not already proven by an identical PR run
   test:
     needs: changes
@@ -182,6 +200,7 @@ jobs:
     uses: ./.github/workflows/tests.yml
     with:
       run_capgo: ${{ needs.changes.outputs.test_capgo == 'true' }}
+      capgo_base_sha: ${{ needs.changes.outputs.capgo_base_sha }}
       run_cli: ${{ needs.changes.outputs.test_cli == 'true' }}
       run_notifications: ${{ needs.changes.outputs.test_notifications == 'true' }}
     permissions:

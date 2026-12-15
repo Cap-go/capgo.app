@@ -73,7 +73,7 @@ in the snippet; never reopen PostgREST to `anon`.
 
 ### Where this is enforced
 
-- CI job: **`CRITICAL — Published CLI / do not break old CLI`**
+- CI check: **`CRITICAL — Published CLI contract against PR schema`** (runs inside `test_cloudflare` shard 1/2 when backend tests run, or in standalone `cli_capgo_integration` for CLI-only changes)
 - Tests: `tests/published-cli-rpc-contract.test.ts` (live contract; do not invert)
 - Helpers: `scripts/published-cli-contract.ts` (parses `.rpc('...')` from the last `cli-*` tag)
 
