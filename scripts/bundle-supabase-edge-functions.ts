@@ -117,7 +117,7 @@ export async function bundleSupabaseEdgeFunctions(options: BundleSupabaseFunctio
     const outFile = join(outFunctionsDir, fn, 'index.ts')
     mkdirSync(dirname(outFile), { recursive: true })
 
-    const res = await build({
+    await build({
       entryPoints: [entryPoint],
       bundle: true,
       format: 'esm',
@@ -134,9 +134,6 @@ export async function bundleSupabaseEdgeFunctions(options: BundleSupabaseFunctio
         js: '// @ts-nocheck\n// Pre-bundled for `supabase functions deploy --use-api` by scripts/bundle-supabase-edge-functions.ts',
       },
     })
-
-    if (res.errors.length > 0)
-      throw new Error(`esbuild failed for Supabase Edge Function ${fn}`)
 
     const bundledSource = readFileSync(outFile, 'utf8')
     if (bundledSource.includes('@reylosql/engine'))

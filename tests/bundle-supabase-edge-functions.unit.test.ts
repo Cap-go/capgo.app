@@ -42,7 +42,7 @@ describe('bundleSupabaseEdgeFunctions', () => {
       const bundledCode = readFileSync(triggers.outFile, 'utf8')
       expect(bundledCode).not.toContain('@reylosql/engine')
       // All local relative imports must be inlined into the single file.
-      expect(bundledCode).not.toMatch(/\bfrom\s*["']\.\.?\//)
+      expect(bundledCode).not.toMatch(/\b(?:from\s*|import\s*\(\s*|import\s*)["']\.\.?\//)
     }
     finally {
       rmSync(outDir, { recursive: true, force: true })
