@@ -625,8 +625,20 @@ async function main() {
     for (const shard of shards)
       mkdirSync(shard)
     queries.forEach(({ sql }, index) => writeFileSync(join(shards[index % shards.length], index + '.sql'), sql))
-    const results = await Promise.all(shards.map(shard => runReylo(['analyze', shard], database)))
+    const settled = await Promise.allSettled(shards.map(shard => runReylo(['analyze', shard], database)))
+    const results = settled
+      .filter((entry): entry is PromiseFulfilledResult<Awaited<ReturnType<typeof runReylo>>> => entry.status === 'fulfilled')
+      .map(entry => entry.value)
+    const rejections = settled
+      .filter((entry): entry is PromiseRejectedResult => entry.status === 'rejected')
+      .map(entry => entry.reason)
     const stderr = results.map(result => result.stderr).filter(Boolean).join('\n')
+    if (rejections.length > 0) {
+      const reasons = rejections.map(reason => reason instanceof Error ? reason.message : String(reason))
+      if (stderr)
+        reasons.push(stderr)
+      throw new Error(reasons.join('\n'), { cause: rejections[0] })
+    }
     const descriptors = results
       .flatMap(result => result.stdout.trim().split('\n').filter(Boolean))
       .map((line) => {
