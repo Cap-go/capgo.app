@@ -9,7 +9,12 @@
         "runId": "49534461018",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-31.1.1",
+        "sha": "03b13b82c309e860032923e4d011dcb006c971c2",
+        "runId": "49569042667",
+        "attempt": 1
+      }
     },
     "api": {
       "success": {
