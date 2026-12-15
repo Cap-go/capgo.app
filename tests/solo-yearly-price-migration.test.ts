@@ -14,7 +14,7 @@ import { getPlanPriceId, getRegionalPlanPriceId } from '../supabase/functions/_b
 import { POSTGRES_URL, USER_ID } from './test-utils'
 
 const MIGRATION_SQL = readFileSync(
-  new URL('../supabase/migrations/20261201120000_solo_yearly_two_months_free.sql', import.meta.url),
+  new URL('./fixtures/migrations/20261201120000_solo_yearly_two_months_free.sql', import.meta.url),
   'utf8',
 )
 

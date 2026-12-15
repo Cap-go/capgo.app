@@ -1,11 +1,18 @@
 <script setup lang="ts">
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { computed, reactive, ref, watch } from 'vue'
+import { getOptionalRouter, handleNavigationClick, pushNavigationTarget, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   label: string
   value?: string
   editable?: boolean
   isLink?: boolean
+  /**
+   * When set (and not `editable`), wraps `value` or the default slot in `<a href>`.
+   * Callers passing `to` must not put interactive elements (`<button>`, `<a>`) in linked slots.
+   */
+  to?: NavigationTarget
   labelClass?: string
   readonly?: boolean
   placeholder?: string
@@ -17,6 +24,9 @@ const emit = defineEmits<{
   (event: 'update:value', value: string | undefined): void
   (event: 'delete', key: string): void
 }>()
+
+const router = getOptionalRouter()
+const linkHref = computed(() => (props.to && !props.editable ? resolveRouterHref(router, props.to) : undefined))
 
 const computedValue = reactive({ value: props.value })
 // Sentence-like values (descriptions) read badly right-aligned next to the label on
@@ -77,7 +87,36 @@ defineExpose({ reset })
         'text-gray-600 dark:text-gray-200': !props.isLink,
       }"
     >
-      <div class="flex flex-row items-center gap-x-2 sm:flex-nowrap sm:justify-start sm:gap-x-0" :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'">
+      <!-- With `to`, only `value` or the default slot is linked; keep default slot content non-interactive (no nested links or buttons). -->
+      <div
+        v-if="linkHref"
+        class="flex w-full flex-row items-center gap-x-2 sm:flex-nowrap sm:justify-start sm:gap-x-0"
+        :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'"
+      >
+        <a
+          v-if="computedValue.value"
+          :href="linkHref"
+          class="min-w-0 text-inherit"
+          @click="handleNavigationClick($event, () => pushNavigationTarget(router, props.to!))"
+        >
+          <span> {{ computedValue.value }} </span>
+        </a>
+        <div style="margin-left: 0">
+          <slot name="start" />
+        </div>
+        <div style="margin-left: auto" class="min-w-0 sm:max-w-1/2">
+          <a
+            v-if="!computedValue.value"
+            :href="linkHref"
+            class="inline-flex text-inherit"
+            @click="handleNavigationClick($event, () => pushNavigationTarget(router, props.to!))"
+          >
+            <slot />
+          </a>
+          <slot v-else />
+        </div>
+      </div>
+      <div v-else class="flex flex-row items-center gap-x-2 sm:flex-nowrap sm:justify-start sm:gap-x-0" :class="isLongText ? 'justify-between flex-nowrap' : 'justify-end flex-wrap'">
         <input
           v-if="editable"
           id="inforow-input"

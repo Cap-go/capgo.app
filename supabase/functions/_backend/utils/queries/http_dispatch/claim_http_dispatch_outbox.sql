@@ -5,5 +5,4 @@ WHERE o.id IN (
   LIMIT :claimLimit
   FOR UPDATE SKIP LOCKED
 )
-RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls,
-  EXISTS (SELECT 1 FROM public.queue_do_targets q WHERE q.queue_name = o.target) AS queue_do
+RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls

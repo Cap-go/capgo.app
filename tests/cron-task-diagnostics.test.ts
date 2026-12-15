@@ -1,10 +1,7 @@
 import { runSqlScript } from '../scripts/run-sql-script.ts'
-import { readFile } from 'node:fs/promises'
 import { afterAll, describe, expect, it } from 'vitest'
 import { localEventClient } from '../scripts/local-postgres-events.ts'
 import { cleanupPostgresClient, getPostgresClient, POSTGRES_URL } from './test-utils.ts'
-
-const migration = await readFile(new URL('../supabase/migrations/20261111225650_cron_task_duration_diagnostics.sql', import.meta.url), 'utf8')
 
 afterAll(cleanupPostgresClient)
 
@@ -44,9 +41,10 @@ describe('cron task duration diagnostics', () => {
           (3, 'queue_fixture', 'queue', 'after_failure', 10, NULL),
           (4, 'dispatch_fixture', 'function_queue', '["dispatch_after_failure"]', 10, NULL);
       `)
-      // Use the migration body with only schema/lock isolation, preserving its
+      // Use the installed function's body with only schema/lock isolation, preserving its
       // actual scheduler and timing logic. No shared job or lock is modified.
-      await runSqlScript(client, migration.replaceAll('public.', 'pg_temp.').replaceAll('advisory_lock(1)', 'advisory_lock(76318429)').replaceAll('advisory_unlock(1)', 'advisory_unlock(76318429)'))
+      const { rows: [{ definition }] } = await client.query('SELECT pg_catalog.pg_get_functiondef(\'public.process_all_cron_tasks()\'::regprocedure) AS definition')
+      await runSqlScript(client, `${definition};`.replaceAll('public.', 'pg_temp.').replaceAll('advisory_lock(1)', 'advisory_lock(76318429)').replaceAll('advisory_unlock(1)', 'advisory_unlock(76318429)'))
       await client.query('SELECT pg_temp.process_all_cron_tasks()')
       expect(warnings).toContainEqual(expect.stringMatching(/cron task "slow_fixture" slow: duration_ms=\d+/))
       expect(warnings).toContainEqual(expect.stringContaining('cron task "failed_fixture" failed: fixture failure'))

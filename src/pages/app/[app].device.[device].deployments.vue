@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import EmptyState from '~/components/EmptyState.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceSubpage } from '~/composables/useDeviceSubpage'
 import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
+
+const router = useRouter()
 
 const { t } = useI18n()
 const {
@@ -51,13 +55,22 @@ const {
           <button type="button" class="text-white d-btn d-btn-primary" @click="loadDevice()">
             {{ t('retry') }}
           </button>
-          <button type="button" class="d-btn d-btn-outline" @click="backToDevices">
+          <a
+            :href="resolveRouterHref(router, `/app/${packageId}/devices`)"
+            class="d-btn d-btn-outline"
+            @click="handleNavigationClick($event, backToDevices)"
+          >
             {{ t('back-to-devices') }}
-          </button>
+          </a>
         </div>
-        <button v-else type="button" class="mt-4 text-white d-btn d-btn-primary" @click="backToDevices">
+        <a
+          v-else
+          :href="resolveRouterHref(router, `/app/${packageId}/devices`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, backToDevices)"
+        >
           {{ t('back-to-devices') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
   </div>

@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { classifyPlpgsqlCheckDiagnostics, getLocalDbConfig, migrationsScript, parseHistory, parseMigrationFiles, pendingMigrations, seedWithHistory, summarizeTap } from '../scripts/local-db'
+import { classifyPlpgsqlCheckDiagnostics, getLocalDbConfig, migrationsScript, parseHistory, parseMigrationFiles, pendingMigrations, seedWithHistory, squashHistorySql, summarizeTap } from '../scripts/local-db'
 import { getSupabaseWorktreeConfig } from '../scripts/supabase-worktree-config'
 
 describe('parseMigrationFiles', () => {
@@ -55,6 +55,27 @@ describe('migrationsScript', () => {
       'DISCARD ALL;',
       '',
     ].join('\n'))
+  })
+})
+
+describe('squashHistorySql', () => {
+  const files = parseMigrationFiles(['20261215120000_baseline.sql'])
+  const header = () => '-- Squashed baseline: the schema (and the rows) every migration up to 20261215111500 built, in one file.\n'
+
+  it('swaps the squashed versions for the baseline when the database has the last one', () => {
+    const sql = squashHistorySql(files, new Set(['20260708000000', '20261215111500']), header)
+    expect(sql).toContain('VALUES (\'20261215120000\', \'baseline\')')
+    expect(sql).toContain('DELETE FROM supabase_migrations.schema_migrations WHERE version IN (\'20260708000000\', \'20261215111500\')')
+  })
+
+  it('does nothing on a fresh database or once the baseline is recorded', () => {
+    expect(squashHistorySql(files, new Set(), header)).toBeNull()
+    expect(squashHistorySql(files, new Set(['20261215120000']), header)).toBeNull()
+    expect(squashHistorySql(files, new Set(['20261215111500', '20261215120000']), header)).toBeNull()
+  })
+
+  it('refuses a database that stopped before the squash point', () => {
+    expect(() => squashHistorySql(files, new Set(['20260708000000']), header)).toThrow('but not 20261215111500')
   })
 })
 

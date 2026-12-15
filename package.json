@@ -1,7 +1,7 @@
 {
   "name": "capgo-app",
   "type": "module",
-  "version": "30.10.3",
+  "version": "31.1.4",
   "private": true,
   "workspaces": [
     "cli",
@@ -123,7 +123,9 @@
     "test:cloudflare:all": "vitest run tests/* --config vitest.config.cloudflare.ts",
     "test:cloudflare:backend": "vitest run --exclude=tests/cli* --config vitest.config.cloudflare.ts",
     "test:cloudflare:plugin": "vitest run tests/updates*.test.ts tests/stats*.test.ts tests/channel_self*.test.ts tests/channel-rate-limit.test.ts --exclude=tests/*.unit.test.ts --exclude=tests/stats-export.test.ts --exclude=tests/updates-cache-purge-backoff.test.ts --exclude=tests/updates-cache-purge-scope.test.ts --config vitest.config.cloudflare-plugin.ts",
-    "test:cloudflare:plugin:kv": "vitest run tests/updates*.test.ts tests/stats*.test.ts tests/channel_self*.test.ts tests/channel-rate-limit.test.ts tests/plugin-kv-state.test.ts --exclude=tests/*.unit.test.ts --exclude=tests/stats-export.test.ts --exclude=tests/updates-cache-purge-backoff.test.ts --exclude=tests/updates-cache-purge-scope.test.ts --config vitest.config.cloudflare-plugin-kv.ts",
+    "test:cloudflare:plugin:kv": "bun run test:cloudflare:plugin:kv:core && bun run test:cloudflare:plugin:kv:state",
+    "test:cloudflare:plugin:kv:core": "vitest run tests/updates*.test.ts tests/stats*.test.ts tests/channel_self*.test.ts tests/channel-rate-limit.test.ts --exclude=tests/*.unit.test.ts --exclude=tests/stats-export.test.ts --exclude=tests/updates-cache-purge-backoff.test.ts --exclude=tests/updates-cache-purge-scope.test.ts --config vitest.config.cloudflare-plugin-kv.ts",
+    "test:cloudflare:plugin:kv:state": "vitest run tests/plugin-kv-state.test.ts --config vitest.config.cloudflare-plugin-kv.ts",
     "test:cloudflare:api": "vitest run --exclude=tests/cli* --exclude=tests/updates* --exclude=tests/stats* --exclude=tests/channel_self* --exclude=tests/channel-rate-limit.test.ts --config vitest.config.cloudflare.ts",
     "test:cloudflare:updates": "vitest run tests/updates* --config vitest.config.cloudflare.ts",
     "bench": "vitest bench --config vitest.config.bench.ts --run",
@@ -386,7 +388,7 @@
     "node-forge": "^1.4.0",
     "pdfmake": "0.2.20",
     "pinia": "4.0.2",
-    "reylo": "0.11.1",
+    "reylo": "0.12.0",
     "semver": "^7.8.5",
     "stripe": "^22.3.2",
     "vue": "3.5.44",

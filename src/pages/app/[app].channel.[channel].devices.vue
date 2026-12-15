@@ -20,6 +20,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface Channel {
   version: Database['public']['Tables']['app_versions']['Row']
@@ -339,9 +340,13 @@ watch(() => route.path, async () => {
       :description="t('channel-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/channels`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/channels`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/channels`))"
+        >
           {{ t('back-to-channels') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 

@@ -15,7 +15,7 @@ import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetri
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { oversizeReverseDomainAppId } from './analytics-engine-index-limit.unit.test.ts'
+import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, pushInflightBytesForTests, PrewarmNotConfigured, prewarmPluginStateRegions, PUSH_ASSEMBLY_MAX_CONNECTIONS, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
 
 // Node by default; a test sets 'workerd' to run as a Cloudflare worker.

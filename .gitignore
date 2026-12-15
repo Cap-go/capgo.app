@@ -13,6 +13,9 @@ ios/App/App/GoogleService-Info.plist
 android/app/google-services.json
 android/google-play-key.json
 
+# Reylo query analysis cache
+reylo/.cache
+
 # Supabase
 supabase/.branches
 supabase/.temp

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { oversizeReverseDomainAppId } from './analytics-engine-index-limit.unit.test.ts'
+import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionMock = vi.fn()

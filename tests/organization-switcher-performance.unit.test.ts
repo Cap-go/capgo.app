@@ -149,7 +149,9 @@ describe('organization breadcrumb switcher', () => {
 
     const menu = document.querySelector<HTMLElement>('[data-test="org-switcher-menu"]')
     expect(menu).not.toBeNull()
-    expect(menu?.querySelectorAll('button[role="menuitem"]')).toHaveLength(14) // 12 orgs + View all organizations + Add organization
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(14) // 12 orgs + View all organizations + Add organization
+    expect(menu?.querySelector<HTMLAnchorElement>('a[data-test="org-switcher-all"]')?.getAttribute('href')).toBe('/organizations')
+    expect(menu?.querySelector<HTMLAnchorElement>('a[data-test="org-switcher-add"]')?.getAttribute('href')).toBe('/onboarding/app?new_org=1')
 
     const search = document.querySelector<HTMLInputElement>('[data-test="org-switcher-search"]')!
     search.value = 'Target'
@@ -274,8 +276,9 @@ describe('organization breadcrumb switcher', () => {
     await nextTick()
     await nextTick()
 
-    const viewAllBtn = document.querySelector<HTMLButtonElement>('[data-test="org-switcher-all"]')!
-    expect(viewAllBtn).not.toBeNull()
+    const viewAllBtn = document.querySelector<HTMLAnchorElement>('[data-test="org-switcher-all"]')!
+    expect(viewAllBtn.tagName).toBe('A')
+    expect(viewAllBtn.getAttribute('href')).toBe('/organizations')
     expect(viewAllBtn.textContent).toContain('12')
     viewAllBtn.click()
     await nextTick()

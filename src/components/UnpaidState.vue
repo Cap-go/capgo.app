@@ -7,6 +7,7 @@ import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { resolveUnpaidCopyVariant } from '~/services/paymentRequired'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 // Page-level empty state for gated pages when the organization has no active
 // subscription. It replaces a blurred, empty table with a clear reason and a
@@ -23,6 +24,7 @@ const copyVariant = computed(() => resolveUnpaidCopyVariant({
   trialSkipped: trialSkipped.value,
 }))
 const showNoTrialCopy = computed(() => copyVariant.value === 'no_trial')
+const plansHref = resolveRouterHref(router, '/settings/organization/plans')
 
 function goToPlans() {
   router.push('/settings/organization/plans')
@@ -46,13 +48,13 @@ function goToPlans() {
     <p v-else class="mb-6 max-w-md text-gray-600 dark:text-gray-400">
       {{ t(hideExternalPurchaseFlows ? 'plan-failed-native-description' : 'unpaid-content-hidden') }}
     </p>
-    <button
+    <a
       v-if="!hideExternalPurchaseFlows"
-      type="button"
+      :href="plansHref"
       class="d-btn d-btn-warning"
-      @click="goToPlans"
+      @click="handleNavigationClick($event, goToPlans)"
     >
       {{ t(showNoTrialCopy ? 'choose-a-plan' : 'plan-upgrade-v2') }}
-    </button>
+    </a>
   </div>
 </template>

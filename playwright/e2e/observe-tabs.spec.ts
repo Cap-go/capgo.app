@@ -11,18 +11,19 @@ test.describe('Observe sections', () => {
     // Dismiss support prompt so mobile tab clicks are not intercepted.
     await dismissSupportPrompt(page)
 
-    const liveReleaseTab = page.getByRole('button', { name: 'Live release', exact: true })
-    const errorsTab = page.getByRole('button', { name: 'Update health', exact: true })
-    const nativeTab = page.getByRole('button', { name: 'Native', exact: true })
-    const compatibilityTab = page.getByRole('button', { name: 'Compatibility', exact: true })
-    const logsTab = page.getByRole('button', { name: 'Logs', exact: true })
-    const securityTab = page.getByRole('button', { name: 'Security updates', exact: true })
+    const liveReleaseTab = page.getByRole('link', { name: 'Live release', exact: true })
+    const errorsTab = page.getByRole('link', { name: 'Update health', exact: true })
+    const nativeTab = page.getByRole('link', { name: 'Native', exact: true })
+    const compatibilityTab = page.getByRole('link', { name: 'Compatibility', exact: true })
+    const logsTab = page.getByRole('link', { name: 'Logs', exact: true })
+    const securityTab = page.getByRole('link', { name: 'Security updates', exact: true })
 
     await expect(liveReleaseTab).toBeVisible()
     await expect(errorsTab).toBeVisible()
     await expect(nativeTab).toBeVisible()
     await expect(compatibilityTab).toBeVisible()
     await expect(logsTab).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Plugins', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Plugins', exact: true })).toHaveCount(0)
     await expect(errorsTab).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('[data-test="observe-updater-version-filter"]')).toBeVisible()
@@ -92,7 +93,7 @@ test.describe('Observe sections', () => {
     await expect(page).toHaveURL(/\/app\/com\.demo\.app\/observe\/compatibility(?:\?|$)/)
     await expect(compatibilityTab).toHaveAttribute('aria-current', 'page')
     // Plugin adoption is a third-level view of Compatibility.
-    await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+    await page.getByRole('link', { name: 'Plugins', exact: true }).click()
     await expect(page).toHaveURL(/[?&]view=plugins(?:&|$)/)
     await expect(page.locator('[data-test="observe-plugin-insights"]')).toBeVisible()
     await expect(page.locator('[data-test="observe-plugin-insights"] table').getByText('4.15.3', { exact: true })).toBeVisible()
@@ -142,12 +143,12 @@ test.describe('Observe sections', () => {
     await expect(page).toHaveURL(/[?&]days=3(?:&|$)/)
     await expect(periodButton('3 days')).toHaveAttribute('aria-pressed', 'true')
 
-    await page.getByRole('button', { name: 'Native', exact: true }).click()
+    await page.getByRole('link', { name: 'Native', exact: true }).click()
     await expect(page).toHaveURL(/\/observe\/native\?days=3$/)
     await expect(periodButton('3 days')).toHaveAttribute('aria-pressed', 'true')
 
     // Tabs without a time scope hide the selector.
-    await page.getByRole('button', { name: 'Compatibility', exact: true }).click()
+    await page.getByRole('link', { name: 'Compatibility', exact: true }).click()
     await expect(page.locator('[data-testid="period-day-selector"]')).toHaveCount(0)
 
     await page.goto('/app/com.demo.app/observe/native?days=1')

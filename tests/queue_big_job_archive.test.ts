@@ -91,21 +91,20 @@ describe('queue_big_job_archive', () => {
     expect(Number.parseInt(initialCount)).toBe(MESSAGE_COUNT)
 
     async function fetchSync() {
-      const response = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/sync`, {
+      const response = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/run`, {
         method: 'POST',
         headers: headersInternal,
         body: JSON.stringify({
           queue_name: tmpQueueName,
           batch_size: SYNC_BATCH_SIZE,
-          wait_for_completion: true,
         }),
       })
 
-      expect(response.status).toBe(202)
-      expect(await response.json()).toEqual({ status: 'ok' })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ readSucceeded: true })
     }
 
-    // Each awaited sync archives one bounded batch, so completion is observable
+    // Each awaited run archives one bounded batch, so completion is observable
     // immediately without racing background Worker work.
     let remaining = MESSAGE_COUNT
     let safety = 0

@@ -108,12 +108,12 @@ function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_pa
       const rows = ids
         .map(id => rowsById.get(id))
         .filter((row): row is { id: number, file_size: number, s3_path: string | null } => Boolean(row))
-      return encodeMockQueryResult({ rows }, queryOptions)
+      return encodeMockQueryResult({ rows }, queryOptions, sql)
     }
     if (sql.includes('pgmq.delete')) {
       const msgIds = parsePgNumArray(values?.[1])
       deletedMsgIds.push(msgIds)
-      return encodeMockQueryResult({ rows: [{ delete: true }] }, queryOptions)
+      return encodeMockQueryResult({ rows: msgIds.map(id => ({ delete: BigInt(id) })) }, queryOptions)
     }
     return encodeMockQueryResult({ rows: [] }, queryOptions)
   }
@@ -406,7 +406,11 @@ describe('on_manifest_create size lookup', () => {
       { msg_id: 6, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'UPDATE', table: 'apps', record: {} } } },
     ]
 
-    const results = await __queueConsumerTestUtils__.processQueueMessageChunks(c, db, 'on_manifest_create', messages, 100, false)
+    // on_manifest_create runs in-process: the Queue DO dispatcher is never called.
+    const dispatcher = async (): Promise<Response> => {
+      throw new Error('on_manifest_create must not go through the Queue DO dispatcher')
+    }
+    const results = await __queueConsumerTestUtils__.processQueueMessageChunks(c, db, 'on_manifest_create', messages, 100, dispatcher)
 
     expect(getPgClientSpy).not.toHaveBeenCalled()
     expect(results.map(r => [r.msg_id, r.httpResponse.status])).toEqual([
@@ -490,35 +494,62 @@ describe('on_manifest_create size lookup', () => {
       items.push({ queue: makeQueueMeta(i), record: makeDeltaRecord(i, { s3_path: s3Path }) })
     }
 
-    let inFlight = 0
-    let maxInFlight = 0
+    // Hold every head() open until the test settles it, and fake timers so a backoff only
+    // ends when the test advances the clock. Nothing here depends on wall-clock time.
+    const inFlight: Array<{ key: string, settle: () => void }> = []
     const attemptsByKey = new Map<string, number>()
-    const head = vi.fn(async (key: string) => {
-      inFlight++
-      maxInFlight = Math.max(maxInFlight, inFlight)
-      try {
-        await new Promise(resolve => setTimeout(resolve, 2))
-        const attempt = (attemptsByKey.get(key) ?? 0) + 1
-        attemptsByKey.set(key, attempt)
-        if (attempt === 1)
-          throw Object.assign(new Error('transient R2 503'), { status: 503 })
-        return { size: 2048, uploaded: new Date() }
-      }
-      finally {
-        inFlight--
-      }
-    })
+    const head = vi.fn((key: string) => new Promise((resolve, reject) => {
+      const attempt = (attemptsByKey.get(key) ?? 0) + 1
+      attemptsByKey.set(key, attempt)
+      inFlight.push({
+        key,
+        settle: () => attempt === 1
+          ? reject(Object.assign(new Error('transient R2 503'), { status: 503 }))
+          : resolve({ size: 2048, uploaded: new Date() }),
+      })
+    }))
+    const settleInFlight = async () => {
+      const keys = inFlight.map(({ key }) => key)
+      for (const { settle } of inFlight.splice(0))
+        settle()
+      // Flush promise callbacks without moving the clock, so no backoff can finish.
+      await vi.advanceTimersByTimeAsync(0)
+      return keys
+    }
 
-    const { db } = makeMockDb(rowsById)
-    const c = makeMockContext({ attachmentBucket: { head } })
-    const start = performance.now()
-    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeLookupConcurrency: 6, sizeRetryDelayMs: 40 })
-    const elapsedMs = performance.now() - start
+    vi.useFakeTimers()
+    try {
+      const { db } = makeMockDb(rowsById)
+      const c = makeMockContext({ attachmentBucket: { head } })
+      const batch = updateDeltaFileSizesBatch(c, items, db, { sizeLookupConcurrency: 6, sizeRetryDelayMs: 40 })
+      await vi.advanceTimersByTimeAsync(0)
 
-    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
-    expect(maxInFlight).toBeLessThanOrEqual(6)
-    // If the 40ms backoff held one of 6 slots across 18 items, 3 waves would take >= 120ms;
-    // releasing slots during sleep finishes in ~1 backoff (~40-90ms).
-    expect(elapsedMs).toBeLessThan(115)
+      // With the clock stopped, all 18 first attempts must start in waves of 6. If a backoff
+      // kept its slot, the second wave could not start while the first is still sleeping.
+      const firstAttempts: string[] = []
+      for (let wave = 1; wave <= 3; wave++) {
+        expect(inFlight).toHaveLength(6)
+        firstAttempts.push(...await settleInFlight())
+      }
+      expect(new Set(firstAttempts).size).toBe(count)
+      expect(inFlight).toHaveLength(0)
+      expect(head).toHaveBeenCalledTimes(count)
+
+      // Once every backoff (40ms plus up to 10% jitter) is over, the retries share the same bound.
+      await vi.advanceTimersByTimeAsync(50)
+      for (let wave = 1; wave <= 3; wave++) {
+        expect(inFlight).toHaveLength(6)
+        await settleInFlight()
+      }
+      expect(inFlight).toHaveLength(0)
+
+      const outcomes = await batch
+      expect(outcomes).toHaveLength(count)
+      expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+      expect(head).toHaveBeenCalledTimes(count * 2)
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })

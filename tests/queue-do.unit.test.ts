@@ -205,14 +205,19 @@ describe('queue Durable Object config', () => {
 
   it('binds them in every mode that runs the queue dispatcher', async () => {
     const modes = Object.entries(await readWorkerConfigs('api')).filter(([, config]) => config.durable_objects?.bindings?.some(binding => binding.name === 'QUEUE_DISPATCHER'))
-    expect(modes.map(([name]) => name).sort()).toEqual(['alpha', 'local', 'preprod', 'prod', 'selfhost'])
+    expect(modes.map(([name]) => name).sort()).toEqual(['local', 'preprod', 'prod', 'selfhost'])
     for (const [, { name: script_name, durable_objects }] of modes) {
       expect(durable_objects?.bindings).toContainEqual({ name: 'QUEUE_CONSUMER', class_name: 'QueueConsumer', script_name })
       expect(durable_objects?.bindings).toContainEqual({ name: 'QUEUE_MESSAGE', class_name: 'QueueMessage', script_name })
     }
   })
 
-  it('lets only prod and local route to them: alpha shares the prod database, so it claims prod wakeups', async () => {
+  it('runs no queue dispatcher in alpha: it shares the prod database, so it would run prod queues on alpha code', async () => {
+    const { alpha } = await readWorkerConfigs('api')
+    expect(alpha?.durable_objects?.bindings?.map(binding => binding.name)).not.toContain('QUEUE_DISPATCHER')
+  })
+
+  it('routes the cache purge and plugin state sync wakeups to the API worker only in prod and local', async () => {
     const routing = Object.entries(await readWorkerConfigs('api')).filter(([, config]) => config.vars?.QUEUE_DO_ROUTING !== undefined)
     expect(routing.map(([name, config]) => [name, config.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['local', 'on'], ['prod', 'on']])
   })

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   analyticsEngineIndexByteLength,
   isAnalyticsEngineIndexValid,
-  isAnalyticsIndexWithinLimit,
   isValidAppIdByteLength,
   MAX_ANALYTICS_ENGINE_INDEX_BYTES,
   MAX_APP_ID_BYTES,
@@ -15,21 +14,13 @@ import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_val
 import { statsRequestSchema, updateRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
 import { trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { isValidAppId } from '../supabase/functions/_backend/utils/utils.ts'
-
-/** Reverse-domain shaped app id longer than the Analytics Engine index byte limit. */
-export function oversizeReverseDomainAppId(): string {
-  const segment = 'a'.repeat(90)
-  const appId = `com.${segment}.app`
-  expect(new TextEncoder().encode(appId).length).toBeGreaterThan(MAX_APP_ID_BYTES)
-  expect(/^[a-z0-9]+(\.[\w-]+)+$/i.test(appId)).toBe(true)
-  return appId
-}
+import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 
 describe('analytics engine index limits', () => {
-  it('isAnalyticsIndexWithinLimit rejects oversize indexes without affecting isValidAppId', () => {
+  it('isAnalyticsEngineIndexValid rejects oversize indexes without affecting isValidAppId', () => {
     const overIndex = `com.${'a'.repeat(89)}.app`
     expect(new TextEncoder().encode(overIndex).length).toBe(97)
-    expect(isAnalyticsIndexWithinLimit(overIndex)).toBe(false)
+    expect(isAnalyticsEngineIndexValid(overIndex)).toBe(false)
     expect(isValidAppId(overIndex)).toBe(true)
     expect(isValidAppId('not-a-reverse-domain')).toBe(false)
   })

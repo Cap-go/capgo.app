@@ -184,15 +184,30 @@ leftover timer or open connection.
 
 ## Emergency stop
 
-- **A queue on the Queue DO:** delete its row in `public.queue_do_targets`. The
-  next dispatcher claim (about 1 s) sends that queue back to
-  `/triggers/queue_consumer/sync`. No deploy needed. Objects already running
-  finish their current run.
-- **Every queue at once:** delete all rows in `public.queue_do_targets`, or set
-  `QUEUE_DO_ROUTING` to anything but `on` in the API worker (needs a deploy).
-- **The `QueueDispatcher` loop:** remove the `QUEUE_DISPATCHER` binding and
-  deploy. The next alarm sees no binding and deletes itself. Queue wakeups then
-  stop entirely, so only do this if the dispatcher itself is the problem.
+pgmq queues have no other consumer than the Queue DOs: the per-queue switch
+(`public.queue_do_targets`) and `/triggers/queue_consumer/sync` were removed in
+`20261214152058_drop_queue_do_targets`. There is no rollback without a deploy.
+
+- **Stop every Queue DO (billing runaway):** remove the `QUEUE_DISPATCHER`
+  binding and deploy. The next alarm sees no binding and deletes itself.
+  Wakeups pile up in `public.http_dispatch_outbox` and messages wait in pgmq;
+  nothing is lost as long as the stop is shorter than the queues' read limits
+  allow. The `plugin_state_sync` and `updates_cache_purge` wakeups stop too.
+  Objects already running finish their current run.
+- **Back to the `/sync` consumer (about 5 minutes, needs prod access), in this
+  order:**
+  1. Recreate the empty table: run all of `20261202145317_queue_do_targets.sql`
+     (table, grants, row-level security and its deny-all policy).
+  2. Redeploy the `triggers` Edge Function from the last release before the
+     removal (`supabase functions deploy triggers`), which brings back
+     `/triggers/queue_consumer/sync`.
+  3. Roll the API worker back to its previous version (`wrangler rollback`).
+     With the table empty, every queue goes to `/sync` again.
+
+  Rolling the worker back without step 1 stops every queue: the previous claim
+  SQL reads the dropped table and every claim fails. Then follow up in the repo
+  with a revert plus a forward migration that recreates the table.
+
 - **`PluginStateRegion` regional cache:** set worker secret
   `PLUGIN_STATE_REGION_DO_ENABLED=off` (separate from the
   `PLUGIN_STATE_REGION_DO` DO binding name to avoid Cloudflare Workers

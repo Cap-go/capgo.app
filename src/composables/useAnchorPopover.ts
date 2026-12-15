@@ -174,7 +174,7 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     await nextTick()
     updatePopoverPosition()
     if (focusFirstButton)
-      popoverRef.value?.querySelector<HTMLButtonElement>('button')?.focus()
+      popoverRef.value?.querySelector<HTMLElement>('button:not(:disabled), a[href]')?.focus()
   }
 
   function togglePanel(focusFirstButton = false) {

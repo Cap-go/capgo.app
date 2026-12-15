@@ -36,8 +36,6 @@ export function isAnalyticsEngineIndexValid(value: string): boolean {
   return true
 }
 
-export const isAnalyticsIndexWithinLimit = isAnalyticsEngineIndexValid
-
 export function isValidAppIdByteLength(appId: string): boolean {
   if (appId.length > MAX_APP_ID_BYTES)
     return false

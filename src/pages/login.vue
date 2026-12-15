@@ -27,6 +27,7 @@ import { isCapgoDomainReferrer, isDirectLoginLanding } from '~/utils/capgoReferr
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
 import { rules, validateField } from '~/utils/formValidation'
 import { getLoginActionVisibility } from '~/utils/loginActions'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
 const route = useRoute('/login')
@@ -1175,15 +1176,15 @@ onMounted(checkLogin)
                       >
                         {{ t('create-a-free-account') }}
                       </a>
-                      <button
+                      <a
                         v-show="passwordPathReady"
-                        type="button"
+                        :href="resolveRouterHref(router, '/forgot_password')"
                         data-test="forgot-password"
                         :class="authInlineLinkClass"
-                        @click="goToForgotPassword"
+                        @click="handleNavigationClick($event, goToForgotPassword)"
                       >
                         {{ t('forgot-password') }}
-                      </button>
+                      </a>
                     </div>
 
                     <div v-show="statusAuth === '2fa'" :class="authPanelClass">
@@ -1204,10 +1205,16 @@ onMounted(checkLogin)
               <button type="button" class="mt-3" :class="authGhostButtonClass" @click="openSupport">
                 {{ t("support") }}
               </button>
-              <button v-if="isMobile" type="button" class="mt-3 inline-flex items-center gap-2" :class="authGhostButtonClass" @click="openScan">
+              <a
+                v-if="isMobile"
+                :href="resolveRouterHref(router, '/scan')"
+                class="mt-3 inline-flex items-center gap-2"
+                :class="authGhostButtonClass"
+                @click="handleNavigationClick($event, openScan)"
+              >
                 <IconScanQrCode class="h-4 w-4" aria-hidden="true" />
                 {{ t("test-bundle") }}
-              </button>
+              </a>
             </section>
           </div>
         </div>

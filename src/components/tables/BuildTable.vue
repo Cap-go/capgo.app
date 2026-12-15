@@ -25,6 +25,7 @@ import { forgetSimulator, noteSimulatorStartError, rememberSimulator, simulatorC
 import { sendEvent } from '~/services/tracking'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationAuxClick, handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
 
 const props = defineProps<{
@@ -634,8 +635,11 @@ function nextStepSimulator() {
     void openSavedBuild(jobId)
 }
 
-function nextStepLiveUpdates() {
+function trackNextStepLiveUpdates() {
   track('Build Next Step Clicked', { action: 'live_updates' })
+}
+
+function nextStepLiveUpdates() {
   router.push({ path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } })
 }
 
@@ -894,10 +898,16 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
             <p class="text-sm text-slate-600 dark:text-slate-300">
               {{ t('build-next-steps-live-updates-hint') }}
             </p>
-            <button type="button" class="mt-auto d-btn d-btn-sm d-btn-outline gap-2" data-test="build-next-steps-live-updates" @click="nextStepLiveUpdates">
+            <a
+              :href="resolveRouterHref(router, { path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } })"
+              class="mt-auto d-btn d-btn-sm d-btn-outline gap-2"
+              data-test="build-next-steps-live-updates"
+              @click="handleNavigationClick($event, nextStepLiveUpdates, trackNextStepLiveUpdates)"
+              @auxclick="handleNavigationAuxClick($event, trackNextStepLiveUpdates)"
+            >
               <IconRocket class="w-4 h-4" />
               {{ t('build-next-steps-live-updates') }}
-            </button>
+            </a>
           </div>
         </div>
       </section>
@@ -939,14 +949,14 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
               >
                 <IconEye class="w-4 h-4" />
               </button>
-              <button
+              <a
                 v-if="isPlanUpgradeError(element.last_error)"
-                type="button"
+                :href="resolveRouterHref(router, '/settings/organization/plans')"
                 class="px-2 py-1 text-xs font-semibold text-white rounded-md d-btn d-btn-xs d-btn-primary shrink-0"
-                @click.stop="router.push('/settings/organization/plans')"
+                @click.stop="handleNavigationClick($event, () => router.push('/settings/organization/plans'))"
               >
                 {{ t('plan-upgrade-v2') }}
-              </button>
+              </a>
             </div>
             <span v-else class="text-gray-400 dark:text-gray-600">-</span>
           </template>

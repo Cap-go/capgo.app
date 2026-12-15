@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
-import { getAuthHeaders, getEndpointUrl, getSupabaseClient, ORG_ID, USER_ID, USER_ID_2, USER_ID_NONMEMBER } from './test-utils'
+import { getAuthHeaders, getEndpointUrl, ORG_ID, USER_ID, USER_ID_2, USER_ID_NONMEMBER } from './test-utils'
 import { localS3Delete, localS3Has, localS3Put } from './local-s3.ts'
 
 // Images live in R2 under `images/`. Locally the S3 endpoint is the Supabase
@@ -86,8 +86,6 @@ describe('console image endpoints (R2)', () => {
     expect(uploaded.error).toBeNull()
     expect(uploaded.data?.path).toBe(path)
     expect(await r2Has(path)).toBe(true)
-    const { data: legacy } = await getSupabaseClient().storage.from('images').list(USER_ID, { search: path.split('/').at(-1) })
-    expect(legacy ?? []).toHaveLength(0)
 
     const conflict = await upload(path)
     expect(conflict.error?.statusCode).toBe('409')

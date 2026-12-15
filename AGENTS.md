@@ -73,7 +73,7 @@ in the snippet; never reopen PostgREST to `anon`.
 
 ### Where this is enforced
 
-- CI job: **`CRITICAL — Published CLI / do not break old CLI`**
+- CI check: **`CRITICAL — Published CLI contract against PR schema`** (runs inside `test_cloudflare` shard 1/2 when backend tests run, or in standalone `cli_capgo_integration` for CLI-only changes)
 - Tests: `tests/published-cli-rpc-contract.test.ts` (live contract; do not invert)
 - Helpers: `scripts/published-cli-contract.ts` (parses `.rpc('...')` from the last `cli-*` tag)
 
@@ -138,7 +138,8 @@ You MUST NOT remove the `ctx.abort()` reset or `scope.settle()` in
 `cloudflare_workers/api/queue_do.ts`, add an alarm without a stop condition, or
 leave a timer, socket or unawaited promise in a DO that is not reset (the single
 always-on `QueueDispatcher` loop is the only exception). Emergency
-stop for a queue: delete its row in `public.queue_do_targets`.
+stop: remove the `QUEUE_DISPATCHER` binding and deploy (see the Emergency stop
+section of docs/durable-objects.md).
 
 ### Plugin endpoint security triage (HARD RULE)
 
@@ -217,13 +218,15 @@ backfill code, design for this scale:
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
   removed in Capgo 25 (`20261208100000_drop_pg_net_major`); do not add it back.
-  The dispatcher still calls the consumers at `<db_url>/functions/v1/triggers/...`,
-  so `triggers` is the one Supabase Edge Function left (Capgo Cloud deploys only
-  it; the compose stack's proxy sends that path to the Workers). Locally and in
+  Outside prod and local, the dispatcher still calls the non-queue wakeups at
+  `<db_url>/functions/v1/triggers/...` (prod and local set `QUEUE_DO_ROUTING=on`
+  and send them to the API worker itself through `API_SELF`), so `triggers` is
+  the one Supabase Edge Function left (Capgo Cloud deploys only it; the compose
+  stack's proxy sends that path to the Workers). Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Queues listed in
-  `public.queue_do_targets` run on the Queue DOs instead of `/sync`; read
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Every pgmq queue runs on
+  the Queue DOs (there is no `/sync` consumer); read
   [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and

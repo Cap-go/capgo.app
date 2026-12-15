@@ -8,6 +8,7 @@ import IconCreditCard from '~/icons/credit-card.svg?component'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { resolveUnpaidCopyVariant } from '~/services/paymentRequired'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -23,6 +24,7 @@ const copyVariant = computed(() => resolveUnpaidCopyVariant({
 // Direct-offer orgs never had a trial: invite them to start instead of saying it ended.
 const showNoTrialCopy = computed(() => copyVariant.value === 'no_trial')
 const showExpiredTrialCopy = computed(() => copyVariant.value === 'expired_trial')
+const plansHref = resolveRouterHref(router, '/settings/organization/plans')
 
 function goToPlans() {
   router.push('/settings/organization/plans')
@@ -54,15 +56,15 @@ function goToPlans() {
       <p v-else class="mb-6 max-w-sm text-gray-600 dark:text-gray-400">
         {{ t(hideExternalPurchaseFlows ? 'plan-failed-native-description' : 'plan-failed-description') }}
       </p>
-      <button
+      <a
         v-if="!hideExternalPurchaseFlows"
-        type="button"
+        :href="plansHref"
         class="d-btn d-btn-warning"
-        @click="goToPlans"
+        @click="handleNavigationClick($event, goToPlans)"
       >
         <IconCreditCard class="w-5 h-5" />
         {{ t(showNoTrialCopy || showExpiredTrialCopy ? 'choose-a-plan' : 'plan-upgrade-v2') }}
-      </button>
+      </a>
     </div>
   </div>
 </template>

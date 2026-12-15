@@ -3,10 +3,11 @@ import type { DynamicTemplate } from './reylo-coverage'
 import { analyticsStatements, builderStatements, coverageCases, coverTemplates } from './reylo-coverage'
 import type { Node } from 'typescript'
 import { buildSync } from 'esbuild'
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { mapWithConcurrency } from '../supabase/functions/_backend/utils/concurrency.ts'
 import { channelSql, defaultFilter, ownerSql, platformFilter } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts'
 import { compileSql, sql as pgSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import ts from 'typescript'
@@ -14,6 +15,7 @@ import { versionManifestRowsSql as pluginManifestRows, versionManifestRowsWithSi
 import { webhookCreatedSelect, webhookPublicSelect } from '../supabase/functions/_backend/public/webhooks/response.ts'
 import { deltaFileS3PathSql, deltaSessionJoinSql, versionManifestRowsSql } from '../supabase/functions/_backend/utils/version_manifest_sql.ts'
 import { getLocalDbConfig, localDbUrl } from './local-db'
+import { REYLO_RUNTIME_ENTRY } from './reylo-runtime-entry'
 
 export interface QueryModule {
   readonly dir: string
@@ -21,7 +23,7 @@ export interface QueryModule {
 }
 
 /**
- * Native Reylo `.sql` query directories and their `reylo generate typescript` outputs.
+ * Native Reylo `.sql` query directories and their `reylo generate -g typescript` outputs (compacted by `compactGeneratedModule`).
  * Split per worker / domain so Cloudflare Workers only bundle the queries they import.
  */
 export const QUERY_MODULES: readonly QueryModule[] = [
@@ -413,23 +415,62 @@ function pluginQueries(): Query[] {
   return statements.map((statement, index) => ({ location: 'pluginStateSelects:' + index, sql: compileSql(statement).sql }))
 }
 
-function runReyloGenerate(dir: string, out: string, database: string) {
-  const result = spawnSync('./node_modules/.bin/reylo', ['generate', 'typescript', dir, '--out', out], {
-    env: { ...process.env, DATABASE_URL: database },
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
+// Each Reylo process has its own Postgres connection and writes `reylo/.cache` entries
+// atomically (unique temp file + rename), so separate processes can share the cache.
+// In-process `generate()` calls would share one Session and its single connection instead.
+const REYLO_CONCURRENCY = 4
+
+/**
+ * Run `task` for every module, at most `concurrency` at a time. Results keep module order, and
+ * every module runs even if another fails, so one run reports all failures in a stable order.
+ */
+export async function runQueryModules<T>(
+  task: (module: QueryModule) => Promise<T>,
+  modules: readonly QueryModule[] = QUERY_MODULES,
+  concurrency = REYLO_CONCURRENCY,
+): Promise<T[]> {
+  const settled = await mapWithConcurrency(modules, concurrency, async (module) => {
+    const [outcome] = await Promise.allSettled([task(module)])
+    return outcome
   })
-  if (result.error)
-    throw result.error
-  if (result.status !== 0)
-    throw new Error(`reylo generate typescript ${dir} failed:\n${result.stderr || result.stdout}`)
+  const errors = settled.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason] : [])
+  if (errors.length === 1)
+    throw errors[0]
+  if (errors.length) {
+    const messages = errors.map(error => error instanceof Error ? error.message : String(error))
+    throw new AggregateError(errors, `${errors.length} Reylo query modules failed:\n\n${messages.join('\n\n')}`)
+  }
+  return settled.flatMap(outcome => outcome.status === 'fulfilled' ? [outcome.value] : [])
+}
+
+function runReylo(args: string[], database: string) {
+  return new Promise<{ ok: boolean, stdout: string, stderr: string }>((resolve, reject) => {
+    execFile('./node_modules/.bin/reylo', args, {
+      env: { ...process.env, DATABASE_URL: database },
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      // A numeric code is Reylo's own exit status. Anything else (missing binary, signal,
+      // output over maxBuffer) means Reylo did not finish.
+      if (error && typeof error.code !== 'number')
+        reject(error)
+      else
+        resolve({ ok: !error, stdout, stderr })
+    })
+  })
+}
+
+async function runReyloGenerate(dir: string, out: string, database: string) {
+  const result = await runReylo(['generate', '-g', 'typescript', dir, '--out', out], database)
+  if (!result.ok)
+    throw new Error(`reylo generate -g typescript ${dir} failed:\n${result.stderr || result.stdout}`)
 }
 
 export const REYLO_DENO_RUNTIME_OUT = 'supabase/functions/_backend/utils/reylo_module.generated.js'
 
 export function buildReyloDenoRuntime(): string {
   const result = buildSync({
-    entryPoints: ['./node_modules/reylo/src/module.js'],
+    stdin: { contents: REYLO_RUNTIME_ENTRY, resolveDir: process.cwd(), sourcefile: 'reylo-runtime-entry.js', loader: 'js' },
     bundle: true,
     format: 'esm',
     platform: 'neutral',
@@ -437,13 +478,191 @@ export function buildReyloDenoRuntime(): string {
     target: 'es2022',
     write: false,
     banner: {
-      js: '// @ts-nocheck\n// Generated from reylo/module by `bun run db:generate-queries` for Supabase Edge Functions (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
+      js: '// @ts-nocheck\n// Generated from reylo/module and the reylo clause builders by `bun run db:generate-queries` for Supabase Edge Functions and `reylo_clauses.ts` (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
     },
   })
   const output = result.outputFiles?.[0]?.text
   if (!output)
-    throw new Error('esbuild produced no output while bundling reylo/module for Supabase Edge Functions')
+    throw new Error('esbuild produced no output while bundling reylo/module and reylo clauses for Supabase Edge Functions')
   return output
+}
+
+/**
+ * Scans a TypeScript type expression from `start` and returns the index of the first
+ * top-level character in `stops` (outside brackets, strings and comments), or -1.
+ */
+function scanType(text: string, start: number, stops: string): number {
+  let depth = 0
+  for (let i = start; i < text.length; i++) {
+    const char = text[i]
+    if (char === '"' || char === '\'' || char === '`') {
+      i++
+      while (i < text.length && text[i] !== char)
+        i += text[i] === '\\' ? 2 : 1
+      continue
+    }
+    if (char === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      i = end < 0 ? text.length : end + 1
+      continue
+    }
+    if (char === '/' && text[i + 1] === '/') {
+      const end = text.indexOf('\n', i)
+      i = end < 0 ? text.length : end
+      continue
+    }
+    if (char === '>' && text[i - 1] === '=')
+      continue // `=>` of a function type
+    if (depth === 0 && stops.includes(char))
+      return i
+    if (char === '<' || char === '{' || char === '(' || char === '[')
+      depth++
+    else if (char === '>' || char === '}' || char === ')' || char === ']')
+      depth--
+    if (depth < 0)
+      return -1
+  }
+  return -1
+}
+
+/** Collapses whitespace outside string literals, so two renderings of one type compare equal. */
+function normalizeType(text: string): string {
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (char === '"' || char === '\'' || char === '`') {
+      let end = i + 1
+      while (end < text.length && text[end] !== char)
+        end += text[end] === '\\' ? 2 : 1
+      out += text.slice(i, end + 1)
+      i = end
+    }
+    else if (/\s/.test(char)) {
+      while (i + 1 < text.length && /\s/.test(text[i + 1]))
+        i++
+      out += ' '
+    }
+    else {
+      out += char
+    }
+  }
+  return out.trim()
+}
+
+const QUERY_EXPORT = /^export const ([A-Za-z_$][\w$]*) = (?:\/\*#__PURE__\*\/ )?reylo\.define(\w+)Query\(/gm
+const SQL_ECHO_DOC = /\/\*\*\n \* ```sql\n(?: \*(?: [^\n]*)?\n)*? \*\/\n$/
+const NAMESPACE_MEMBERS = ['Params', 'Row', 'QueryError'] as const
+
+/**
+ * Shrinks a `reylo generate -g typescript` module without changing any exported value or type:
+ * drops the JSDoc echo of each statement's SQL (the `.sql` file and the `sql` field already hold
+ * it), marks each `reylo.define*Query(...)` call pure so bundlers drop unused queries, and points
+ * the `Params`, `Row` and `QueryError` arguments of each `as Query<...>` at the identical members
+ * of the query's own `export declare namespace`. Idempotent. Throws on any query it cannot read
+ * or whose inline and namespace types differ, rather than emit a different type.
+ */
+export function compactGeneratedModule(source: string): string {
+  const exports = [...source.matchAll(QUERY_EXPORT)]
+  let out = ''
+  let cursor = 0
+  for (const match of exports) {
+    const name = match[1]
+    const start = match.index
+    const fail = (reason: string): never => {
+      throw new Error(`compactGeneratedModule: cannot compact Reylo query ${name}: ${reason}`)
+    }
+    // 1. Drop the SQL echo doc comment right above the export.
+    let head = source.slice(cursor, start)
+    head = head.replace(SQL_ECHO_DOC, '')
+    out += head
+
+    // 2. Locate `}) as Query<...>` closing this definition.
+    const castAt = source.indexOf('\n}) as Query<', start)
+    const nextExport = source.indexOf('\nexport const ', start + 1)
+    if (castAt < 0 || (nextExport >= 0 && castAt > nextExport))
+      fail('no `}) as Query<...>` cast')
+    const argsStart = castAt + '\n}) as Query<'.length
+    const args: { start: number, end: number }[] = []
+    let argStart = argsStart
+    for (;;) {
+      const stop = scanType(source, argStart, ',>')
+      if (stop < 0)
+        fail('unterminated `Query<...>` type arguments')
+      args.push({ start: argStart, end: stop })
+      if (source[stop] === '>')
+        break
+      argStart = stop + 1
+    }
+    if (args.length !== 5)
+      fail(`expected 5 \`Query<...>\` type arguments, found ${args.length}`)
+
+    // 3. Read the namespace members those arguments duplicate.
+    const namespaceHeader = `\nexport declare namespace ${name} {\n`
+    const namespaceAt = source.indexOf(namespaceHeader, args[4].end)
+    if (namespaceAt < 0 || (nextExport >= 0 && namespaceAt > nextExport))
+      fail(`no \`export declare namespace ${name}\``)
+    const namespaceEnd = scanType(source, namespaceAt + namespaceHeader.length, '}')
+    if (namespaceEnd < 0)
+      fail('unterminated namespace')
+    const members = new Map<string, string>()
+    const memberPattern = /^ {2}type (\w+) = /gm
+    memberPattern.lastIndex = namespaceAt + namespaceHeader.length
+    for (let member = memberPattern.exec(source); member && member.index < namespaceEnd; member = memberPattern.exec(source)) {
+      const valueStart = member.index + member[0].length
+      const valueEnd = scanType(source, valueStart, ';')
+      if (valueEnd < 0 || valueEnd > namespaceEnd)
+        fail(`unterminated namespace member ${member[1]}`)
+      members.set(member[1], source.slice(valueStart, valueEnd))
+    }
+
+    // 4. Rewrite the definition with each duplicated argument as a namespace reference.
+    const call = match[0].replace(/^(export const \w[\w$]* = )(?:\/\*#__PURE__\*\/ )?/, '$1/*#__PURE__*/ ')
+    out += call + source.slice(start + match[0].length, argsStart)
+    const replaced = [0, 1, 4].map((argIndex, i) => {
+      const member = NAMESPACE_MEMBERS[i]
+      const reference = `${name}.${member}`
+      const inline = source.slice(args[argIndex].start, args[argIndex].end)
+      if (normalizeType(inline) === reference)
+        return reference
+      const declared = members.get(member)
+      if (declared === undefined)
+        fail(`namespace has no \`${member}\``)
+      if (normalizeType(inline) !== normalizeType(declared!))
+        fail(`inline ${member} type differs from \`${reference}\``)
+      return reference
+    })
+    out += [
+      replaced[0],
+      replaced[1],
+      ...args.slice(2, 4).map(arg => source.slice(arg.start, arg.end).trim()),
+      replaced[2],
+    ].join(', ')
+    cursor = args[4].end
+  }
+  out += source.slice(cursor)
+  const defines = countReyloDefineCalls(source)
+  if (defines !== exports.length)
+    throw new Error(`compactGeneratedModule: found ${defines} reylo.define*Query calls but ${exports.length} \`export const\` queries`)
+  return out
+}
+
+export function countReyloDefineCalls(source: string): number {
+  const sf = ts.createSourceFile('generated.ts', source, ts.ScriptTarget.Latest, false)
+  let count = 0
+  const visit = (node: Node) => {
+    if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && ts.isIdentifier(node.expression.expression)
+      && node.expression.expression.text === 'reylo'
+      && /^define\w+Query$/.test(node.expression.name.text)
+    ) {
+      count += 1
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return count
 }
 
 async function assertCleanReyloDatabase(database: string) {
@@ -483,53 +702,45 @@ async function main() {
   checkSqlModuleCoverage(trackedSqlFiles)
 
   // 1. Native Reylo codegen / drift check for every `.sql` query module.
-  // Place each check output next to its target file so Reylo's header relative path
-  // and `.reylo.yaml` / `package.json` driver resolution match `--write` byte-for-byte.
-  const tempFiles: string[] = []
-  try {
-    for (const module of QUERY_MODULES) {
+  // Place each temporary output next to its target file so Reylo's header relative path
+  // and `.reylo.yaml` / `package.json` driver resolution match byte-for-byte, and never
+  // overwrite `module.out` if generation or compaction fails.
+  await runQueryModules(async (module) => {
+    const tempOut = join(dirname(module.out), `.reylo-${writeMode ? 'write' : 'check'}.${process.pid}.${basename(module.out)}`)
+    try {
+      await runReyloGenerate(module.dir, tempOut, database)
+      const expected = compactGeneratedModule(readFileSync(tempOut, 'utf8'))
       if (writeMode) {
-        runReyloGenerate(module.dir, module.out, database)
+        writeFileSync(tempOut, expected)
+        renameSync(tempOut, module.out)
+        return
       }
-      else {
-        const expectedOut = join(dirname(module.out), `.reylo-check.${process.pid}.${basename(module.out)}`)
-        tempFiles.push(expectedOut)
-        runReyloGenerate(module.dir, expectedOut, database)
-        if (!existsSync(module.out))
-          throw new Error(`Missing generated Reylo module ${module.out}. Run bun run db:generate-queries.`)
-        checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), readFileSync(expectedOut, 'utf8'))
-        rmSync(expectedOut, { force: true })
-      }
+      if (!existsSync(module.out))
+        throw new Error(`Missing generated Reylo module ${module.out}. Run bun run db:generate-queries.`)
+      checkGeneratedModule(module.out, readFileSync(module.out, 'utf8'), expected)
     }
-    if (writeMode) {
-      writeFileSync(REYLO_DENO_RUNTIME_OUT, buildReyloDenoRuntime())
+    finally {
+      rmSync(tempOut, { force: true })
     }
-    else {
-      if (!existsSync(REYLO_DENO_RUNTIME_OUT))
-        throw new Error(`Missing generated Reylo Deno runtime ${REYLO_DENO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
-      const expectedRuntime = buildReyloDenoRuntime()
-      const committedRuntime = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
-      if (committedRuntime !== expectedRuntime)
-        throw new Error(`${REYLO_DENO_RUNTIME_OUT} is out of date with reylo/module. Run bun run db:generate-queries and commit the result.`)
-    }
-    if (lintMode) {
-      for (const module of QUERY_MODULES) {
-        const res = spawnSync('./node_modules/.bin/reylo', ['lint', module.dir], {
-          env: { ...process.env, DATABASE_URL: database },
-          encoding: 'utf8',
-          maxBuffer: 64 * 1024 * 1024,
-        })
-        console.log(`=== reylo lint ${module.dir} ===`)
-        if (res.stdout)
-          process.stdout.write(res.stdout)
-        if (res.stderr)
-          process.stderr.write(res.stderr)
-      }
-    }
+  })
+  if (writeMode) {
+    writeFileSync(REYLO_DENO_RUNTIME_OUT, buildReyloDenoRuntime())
   }
-  finally {
-    for (const file of tempFiles)
-      rmSync(file, { force: true })
+  else {
+    if (!existsSync(REYLO_DENO_RUNTIME_OUT))
+      throw new Error(`Missing generated Reylo Deno runtime ${REYLO_DENO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
+    const expectedRuntime = buildReyloDenoRuntime()
+    const committedRuntime = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
+    if (committedRuntime !== expectedRuntime)
+      throw new Error(`${REYLO_DENO_RUNTIME_OUT} is out of date with reylo/module and reylo clauses. Run bun run db:generate-queries and commit the result.`)
+  }
+  if (lintMode) {
+    const reports = await runQueryModules(async module => ({ module, ...await runReylo(['lint', module.dir], database) }))
+    for (const { module, stdout, stderr } of reports) {
+      console.log(`=== reylo lint ${module.dir} ===`)
+      process.stdout.write(stdout)
+      process.stderr.write(stderr)
+    }
   }
 
   // 2. Ensure no untracked inline static PostgreSQL queries creep back in, and validate dynamic builders.
@@ -590,29 +801,53 @@ async function main() {
 
   const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-dyn-'))
   try {
-    queries.forEach(({ sql }, index) => writeFileSync(join(dir, index + '.sql'), sql))
-    const result = spawnSync('./node_modules/.bin/reylo', ['analyze', dir], {
-      env: { ...process.env, DATABASE_URL: database },
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    })
-    if (result.error)
-      throw result.error
-    if (!result.stdout.trim())
-      throw new Error(result.stderr || 'Reylo produced no descriptors for dynamic queries')
+    // Reylo does not cache these, so split them between processes, round-robin to even out the work.
+    const shardCount = Math.min(REYLO_CONCURRENCY, queries.length)
+    if (shardCount === 0)
+      throw new Error('No dynamic queries collected for Reylo analysis')
+    const shards = Array.from({ length: shardCount }, (_, shard) => join(dir, 'shard-' + shard))
+    for (const shard of shards)
+      mkdirSync(shard)
+    queries.forEach(({ sql }, index) => writeFileSync(join(shards[index % shards.length], index + '.sql'), sql))
+    const settled = await Promise.allSettled(shards.map(shard => runReylo(['analyze', shard], database)))
+    const results = settled
+      .filter((entry): entry is PromiseFulfilledResult<Awaited<ReturnType<typeof runReylo>>> => entry.status === 'fulfilled')
+      .map(entry => entry.value)
+    const rejections = settled
+      .filter((entry): entry is PromiseRejectedResult => entry.status === 'rejected')
+      .map(entry => entry.reason)
+    const stderr = results.map(result => result.stderr).filter(Boolean).join('\n')
+    if (rejections.length > 0) {
+      const reasons = rejections.map(reason => reason instanceof Error ? reason.message : String(reason))
+      if (stderr)
+        reasons.push(stderr)
+      throw new Error(reasons.join('\n'), { cause: rejections[0] })
+    }
+    const descriptors = results
+      .flatMap(result => result.stdout.trim().split('\n').filter(Boolean))
+      .map((line) => {
+        try {
+          const descriptor = JSON.parse(line)
+          return { index: Number(basename(descriptor.file, '.sql')), diagnostics: descriptor.diagnostics ?? [] }
+        }
+        catch (cause) {
+          const detail = stderr || line
+          throw new Error(`Reylo emitted non-JSON output while analyzing dynamic queries: ${detail}`, { cause })
+        }
+      })
+      .sort((a, b) => a.index - b.index)
+    if (!descriptors.length)
+      throw new Error(stderr || 'Reylo produced no descriptors for dynamic queries')
     const seen = new Set<number>()
-    for (const line of result.stdout.trim().split('\n').filter(Boolean)) {
-      const descriptor = JSON.parse(line)
-      const index = Number(basename(descriptor.file, '.sql'))
-      const { location } = queries[index]
+    for (const { index, diagnostics } of descriptors) {
       seen.add(index)
-      for (const diagnostic of descriptor.diagnostics ?? []) {
+      for (const diagnostic of diagnostics) {
         if (diagnostic.severity !== 'warning')
-          console.error(location, diagnostic.message)
+          console.error(queries[index].location, diagnostic.message)
       }
     }
-    if (result.status !== 0 || seen.size !== queries.length)
-      throw new Error(result.stderr || 'Incomplete Reylo analysis of dynamic queries')
+    if (results.some(result => !result.ok) || seen.size !== queries.length)
+      throw new Error(stderr || 'Incomplete Reylo analysis of dynamic queries')
     if (process.argv.includes('--verbose'))
       console.log('Dynamic SQL templates:', coverage.report.join('\n'))
     console.log(
