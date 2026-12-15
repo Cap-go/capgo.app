@@ -25,7 +25,7 @@ import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { MAX_BUILD_TIMEOUT_SECONDS, MIN_BUILD_TIMEOUT_SECONDS, normalizeBuildTimeoutSeconds } from '../../utils/build_timeout.ts'
 import { isBundleIncompatibleAlert } from '../../utils/bundle_compatibility_recovery.ts'
-import { backgroundTask, isValidAppId } from '../../utils/utils.ts'
+import { backgroundTask, isValidAppIdFormat } from '../../utils/utils.ts'
 import {
   completePendingAppOnboarding,
   findChannelIdsByAppAndName,
@@ -264,7 +264,7 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   if (!appId) {
     throw quickError(400, 'missing_app_id', 'Missing app_id')
   }
-  if (!isValidAppId(appId)) {
+  if (!isValidAppIdFormat(appId)) {
     throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   }
 

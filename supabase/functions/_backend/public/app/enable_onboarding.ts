@@ -6,11 +6,11 @@ import { enableBuilderChecklist, enableOtaChecklist, UnsupportedOnboardingVersio
 import { quickError } from '../../utils/hono.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
-import { isValidAppId } from '../../utils/utils.ts'
+import { isValidAppIdFormat } from '../../utils/utils.ts'
 import { updateAppOnboardingIfChanged } from '../app_queries.generated.ts'
 
 export async function getBuilderOnboardingAccess(c: Context<MiddlewareKeyVariables>, appId: string) {
-  if (!isValidAppId(appId))
+  if (!isValidAppIdFormat(appId))
     throw quickError(400, 'invalid_app_id', 'Invalid app ID')
   if (!(await checkPermission(c, 'app.read', { appId })))
     throw quickError(403, 'cannot_access_app', 'You cannot access this app')
@@ -20,7 +20,7 @@ export async function getBuilderOnboardingAccess(c: Context<MiddlewareKeyVariabl
 }
 
 export async function enableAppOnboarding(c: Context<MiddlewareKeyVariables>, appId: string, path: 'builder' | 'ota') {
-  if (!isValidAppId(appId))
+  if (!isValidAppIdFormat(appId))
     throw quickError(400, 'invalid_app_id', 'Invalid app ID')
   if (!(await checkPermission(c, 'app.update_settings', { appId })))
     throw quickError(403, 'cannot_access_app', 'You cannot update this app')

@@ -13,7 +13,7 @@ import { getNotificationIndex } from '../supabase/functions/_backend/utils/nativ
 import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
 import { statsRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
 import { trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { isValidAppId, INVALID_STRING_APP_ID_INDEX_TOO_LONG } from '../supabase/functions/_backend/utils/utils.ts'
+import { isValidAppId, isValidAppIdFormat, INVALID_STRING_APP_ID_INDEX_TOO_LONG } from '../supabase/functions/_backend/utils/utils.ts'
 
 /** Reverse-domain shaped app id longer than the Analytics Engine index byte limit. */
 export function oversizeReverseDomainAppId(): string {
@@ -26,7 +26,9 @@ export function oversizeReverseDomainAppId(): string {
 
 describe('analytics engine index limits', () => {
   it('rejects reverse-domain app ids above the analytics index limit for isValidAppId', () => {
-    expect(isValidAppId(oversizeReverseDomainAppId())).toBe(false)
+    const legacyLong = oversizeReverseDomainAppId()
+    expect(isValidAppId(legacyLong)).toBe(false)
+    expect(isValidAppIdFormat(legacyLong)).toBe(true)
     expect(isValidAppId('com.example.app')).toBe(true)
     const nearLimitAppId = `com.${'a'.repeat(86)}.app`
     expect(nearLimitAppId.length).toBe(94)

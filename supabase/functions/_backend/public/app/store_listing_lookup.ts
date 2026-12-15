@@ -4,7 +4,7 @@ import { quickError } from '../../utils/hono.ts'
 import { cloudlog, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { isValidAppId } from '../../utils/utils.ts'
+import { isValidAppIdFormat } from '../../utils/utils.ts'
 import { fillEmptyAppStoreUrls } from '../app_queries.generated.ts'
 import { extractMetaTag, extractTitle, normalizeStoreName } from './store_metadata.ts'
 
@@ -131,7 +131,7 @@ async function lookupGooglePlay(c: Context, appId: string): Promise<StoreListing
  * app ID the customer registered in Capgo. Errors count as "not found".
  */
 export async function findStoreListingsByAppId(c: Context, appId: string): Promise<StoreListings> {
-  if (!isValidAppId(appId))
+  if (!isValidAppIdFormat(appId))
     return { ios: null, android: null }
 
   const [ios, android] = await Promise.all([
@@ -215,7 +215,7 @@ function parseStoreUrl(rawUrl: string | null | undefined, expectedHost: 'apps.ap
  * client confirming a detected listing cannot overwrite a link set meanwhile.
  */
 export async function saveStoreListings(c: Context<MiddlewareKeyVariables>, appId: string, body: SaveStoreListingsBody): Promise<Response> {
-  if (!isValidAppId(appId))
+  if (!isValidAppIdFormat(appId))
     throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   const iosUrl = parseStoreUrl(body.ios_store_url, 'apps.apple.com', 'ios_store_url')
   const androidUrl = parseStoreUrl(body.android_store_url, 'play.google.com', 'android_store_url')
@@ -241,7 +241,7 @@ export async function saveStoreListings(c: Context<MiddlewareKeyVariables>, appI
 }
 
 export async function getStoreListings(c: Context<MiddlewareKeyVariables>, appId: string): Promise<Response> {
-  if (!isValidAppId(appId))
+  if (!isValidAppIdFormat(appId))
     throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
   if (!(await checkPermission(c, 'app.read', { appId })))
     throw quickError(403, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })

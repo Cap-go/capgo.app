@@ -17,7 +17,7 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
 import { isActiveBuilderChecklistSetup } from '../utils/builder_onboarding_checklist.ts'
 import { BUILDER_STEP_IDS, isOpenOnboardingStepStatus } from '../utils/onboardingMissedSteps.ts'
-import { appIdSchema } from '../utils/privateAnalyticsValidation.ts'
+import { appIdFormatSchema } from '../utils/privateAnalyticsValidation.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsContext, withRlsTransaction } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
@@ -34,14 +34,14 @@ import {
   getOnboardingBillingSummary,
 } from './queries.generated.ts'
 
-const bodySchema = z.object({ appId: appIdSchema, N: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), initial: z.boolean().optional(), includeBilling: z.boolean().optional() })
+const bodySchema = z.object({ appId: appIdFormatSchema, N: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), initial: z.boolean().optional(), includeBilling: z.boolean().optional() })
 const skipStepBodySchema = z.object({
-  appId: appIdSchema,
+  appId: appIdFormatSchema,
   step: z.string().regex(/^(?:ota\.[a-z_]+|builder\.(?:ios|android)\.[a-z_]+)$/),
   // Asked on every explicit skip so the team can review why steps get skipped.
   reason: z.string().trim().min(3).max(500),
 })
-const selectChannelBodySchema = z.object({ appId: appIdSchema, channel: z.string().trim().min(1).max(255) })
+const selectChannelBodySchema = z.object({ appId: appIdFormatSchema, channel: z.string().trim().min(1).max(255) })
 type Observations = Partial<Record<'login_cli_mcp' | 'add_channel' | 'run_device' | 'upload_bundle' | 'test_update', boolean>>
 // Runs one statement as the caller (their JWT, else their API key), with RLS.
 interface CallerDb { pg: PgClient, principal: RlsPrincipal }

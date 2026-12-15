@@ -151,11 +151,22 @@ export function isValidSemver(version: string): boolean {
   return regexSemver.test(version)
 }
 
-export function invalidAppIdMessage(appId: string): string | null {
+export function invalidAppIdFormatMessage(appId: string): string | null {
   if (!appId)
     return null
   if (!reverseDomainRegex.test(appId))
     return INVALID_STRING_APP_ID
+  return null
+}
+
+export function isValidAppIdFormat(appId: string): boolean {
+  return !!appId && invalidAppIdFormatMessage(appId) === null
+}
+
+export function invalidAppIdMessage(appId: string): string | null {
+  const formatIssue = invalidAppIdFormatMessage(appId)
+  if (formatIssue)
+    return formatIssue
   if (!isAnalyticsEngineIndexValid(appId))
     return INVALID_STRING_APP_ID_INDEX_TOO_LONG
   return null
