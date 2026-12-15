@@ -332,12 +332,16 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     return (await getSession()).data.session?.access_token ?? null
   }
 
-  function installSession(response: TokenResponse, event: AuthChangeEvent, seq?: number) {
+  /**
+   * Installs a session issued for the attempt `seq` (numbered when that sign-in, MFA
+   * verification, code exchange or setSession started). Returns null, installing
+   * nothing, when an attempt that started later has already applied.
+   */
+  function installSession(response: TokenResponse, event: AuthChangeEvent, seq: number) {
+    if (!canApply(seq))
+      return null
     const session = toSession(response)
-    // A completed sign-in is the newest intent: it supersedes every attempt in flight.
-    // An attempt that already checked canApply (setSession) keeps its own number, so it
-    // never outranks a newer attempt that is still in flight.
-    appliedSeq = seq ?? beginAttempt()
+    appliedSeq = seq
     save(session)
     // Tokens freshly issued by the provider are already confirmed.
     verifiedToken = session.access_token
@@ -444,13 +448,15 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return result.error ? { data: null, error: result.error } : { data: result.data!, error: null }
     },
     async verify(params: { factorId: string, challengeId: string, code: string }) {
+      const seq = beginAttempt()
       const result = await request<MfaVerifyResult>('POST', `factors/${encodeURIComponent(params.factorId)}/verify`, {
         token: await accessToken(),
         body: { challenge_id: params.challengeId, code: params.code },
       })
       if (result.error || !result.data)
         return { data: null, error: result.error ?? sessionMissing() }
-      installSession(result.data, 'MFA_CHALLENGE_VERIFIED')
+      if (!installSession(result.data, 'MFA_CHALLENGE_VERIFIED', seq))
+        return { data: null, error: sessionSuperseded() }
       return { data: result.data, error: null }
     },
     async unenroll(params: { factorId: string }) {
@@ -520,22 +526,28 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data: { subscription: { id: crypto.randomUUID(), callback, unsubscribe: () => listeners.delete(callback) } } }
     },
     async signInWithPassword(credentials: { email: string, password: string, options?: { captchaToken?: string } }) {
+      const seq = beginAttempt()
       const result = await request<TokenResponse>('POST', 'token?grant_type=password', {
         body: { email: credentials.email, password: credentials.password, ...captcha(credentials.options?.captchaToken) },
       })
       if (result.error || !result.data)
         return { data: { user: null, session: null }, error: result.error ?? new ConsoleAuthError('Empty auth response', 500) }
-      const session = installSession(result.data, 'SIGNED_IN')
+      const session = installSession(result.data, 'SIGNED_IN', seq)
+      if (!session)
+        return { data: { user: null, session: null }, error: sessionSuperseded() }
       return { data: { user: session.user, session, weakPassword: result.data.weak_password }, error: null }
     },
     async signUp(credentials: { email: string, password: string, options?: { captchaToken?: string, data?: Record<string, unknown>, emailRedirectTo?: string } }) {
+      const seq = beginAttempt()
       const result = await request<TokenResponse | User>('POST', withRedirect('signup', credentials.options?.emailRedirectTo), {
         body: { email: credentials.email, password: credentials.password, data: credentials.options?.data ?? {}, ...captcha(credentials.options?.captchaToken) },
       })
       if (result.error || !result.data)
         return { data: { user: null, session: null }, error: result.error ?? new ConsoleAuthError('Empty auth response', 500) }
       if ('access_token' in result.data) {
-        const session = installSession(result.data, 'SIGNED_IN')
+        const session = installSession(result.data, 'SIGNED_IN', seq)
+        if (!session)
+          return { data: { user: null, session: null }, error: sessionSuperseded() }
         return { data: { user: session.user, session }, error: null }
       }
       return { data: { user: result.data, session: null }, error: null }
@@ -581,9 +593,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       if (error || !data.user)
         return { data: { user: null, session: null }, error: error ?? sessionMissing() }
       // A sign-in, sign-out or newer setSession applied while /user was in flight wins.
-      if (!canApply(seq))
-        return { data: { user: null, session: null }, error: sessionSuperseded() }
       const session = installSession({ ...tokens, user: data.user, expires_in: typeof exp === 'number' ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined, expires_at: typeof exp === 'number' ? exp : undefined }, 'SIGNED_IN', seq)
+      if (!session)
+        return { data: { user: null, session: null }, error: sessionSuperseded() }
       return { data: { user: session.user, session }, error: null }
     },
     async refreshSession(tokens?: { refresh_token: string }) {
@@ -598,11 +610,14 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     async exchangeCodeForSession(authCode: string) {
       const store = storage()
       const verifier = store?.getItem(CODE_VERIFIER_STORAGE_KEY) ?? ''
+      const seq = beginAttempt()
       const result = await request<TokenResponse>('POST', 'token?grant_type=pkce', { body: { auth_code: authCode, code_verifier: verifier } })
       store?.removeItem(CODE_VERIFIER_STORAGE_KEY)
       if (result.error || !result.data)
         return { data: { user: null, session: null }, error: result.error ?? new ConsoleAuthError('Empty auth response', 500) }
-      const session = installSession(result.data, 'SIGNED_IN')
+      const session = installSession(result.data, 'SIGNED_IN', seq)
+      if (!session)
+        return { data: { user: null, session: null }, error: sessionSuperseded() }
       return { data: { user: session.user, session }, error: null }
     },
     async updateUser(attributes: { email?: string, password?: string, current_password?: string, data?: Record<string, unknown>, nonce?: string }, options: { emailRedirectTo?: string } = {}) {

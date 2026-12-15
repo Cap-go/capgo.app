@@ -790,4 +790,64 @@ describe('console auth client', () => {
     expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).refresh_token).toBe('refresh-user-1-rotated')
     auth.dispose()
   })
+
+  it('does not resurrect a session from a sign-in that resolves after signOut', async () => {
+    const u1 = userSession('user-1')
+    const signIn = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=password') ? signIn.promise : Promise.resolve(json({})))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+    const events: string[] = []
+    auth.onAuthStateChange(event => events.push(event))
+
+    const signingIn = auth.signInWithPassword({ email: 'user-1@example.com', password: 'pw' })
+    await flush()
+    await auth.signOut()
+    signIn.resolve(json(u1))
+
+    const result = await signingIn
+    expect(result.data.session).toBeNull()
+    expect(result.error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    expect(events).not.toContain('SIGNED_IN')
+    auth.dispose()
+  })
+
+  it('still clears the session when an older sign-in lands during the logout', async () => {
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(userSession('user-1')))
+    const u2 = userSession('user-2')
+    const signIn = deferred<Response>()
+    const logout = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('logout') ? logout.promise : signIn.promise)
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    // The sign-in started first, then the user signed out.
+    const signingIn = auth.signInWithPassword({ email: 'user-2@example.com', password: 'pw' })
+    await flush()
+    const signingOut = auth.signOut()
+    await flush()
+    signIn.resolve(json(u2))
+    await signingIn
+    logout.resolve(json({}))
+    await signingOut
+
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    auth.dispose()
+  })
+
+  it('does not let an older code exchange overwrite a newer setSession', async () => {
+    const u1 = userSession('user-1')
+    const u2 = userSession('user-2')
+    const exchange = deferred<Response>()
+    fetchMock.mockImplementation(url => String(url).includes('grant_type=pkce') ? exchange.promise : Promise.resolve(json(u2.user)))
+    const auth = createConsoleAuthClient({ baseURL: BASE })
+
+    const exchanging = auth.exchangeCodeForSession('code')
+    await flush()
+    expect((await auth.setSession({ access_token: u2.access_token, refresh_token: u2.refresh_token })).error).toBeNull()
+    exchange.resolve(json(u1))
+
+    expect((await exchanging).error).toMatchObject({ name: 'AuthSessionSupersededError' })
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).user.id).toBe('user-2')
+    auth.dispose()
+  })
 })
