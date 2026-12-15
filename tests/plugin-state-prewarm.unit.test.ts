@@ -1544,8 +1544,11 @@ describe('plugin state prewarm forwarding (purge drain without regions)', () => 
     })
 
     it('drops non-format app ids from a mixed batch instead of rejecting the request', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       vi.stubEnv('API_SECRET', 'prewarm-secret')
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+      vi.stubEnv('CLOUDFLARE_FUNCTION_URL', 'https://api.capgo.app')
       vi.spyOn(console, 'log').mockImplementation(() => undefined)
       const fetchMock = vi.fn(async () => Response.json({ placement: null, results: [] }))
       vi.stubGlobal('fetch', fetchMock)
@@ -1553,6 +1556,8 @@ describe('plugin state prewarm forwarding (purge drain without regions)', () => 
       const response = await call({ app_ids: ['not-an-app-id', APP_ID] }, 'prewarm-secret')
       expect(response.status).toBe(200)
       expect(await response.json()).toMatchObject({ apps: 1 })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetchMock).toHaveBeenCalled()
     })
 
     it('requires the API secret and 1 to 100 valid app ids', async () => {

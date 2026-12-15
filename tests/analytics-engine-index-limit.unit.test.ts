@@ -13,7 +13,7 @@ import { getNotificationIndex } from '../supabase/functions/_backend/utils/nativ
 import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
 import { statsRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
 import { trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { isValidAppId, isValidAppIdFormat, INVALID_STRING_APP_ID_INDEX_TOO_LONG } from '../supabase/functions/_backend/utils/utils.ts'
+import { INVALID_STRING_APP_ID, INVALID_STRING_APP_ID_INDEX_TOO_LONG, invalidAppIdMessage, isValidAppId, isValidAppIdFormat } from '../supabase/functions/_backend/utils/utils.ts'
 
 /** Reverse-domain shaped app id longer than the Analytics Engine index byte limit. */
 export function oversizeReverseDomainAppId(): string {
@@ -25,6 +25,13 @@ export function oversizeReverseDomainAppId(): string {
 }
 
 describe('analytics engine index limits', () => {
+  it('invalidAppIdMessage reports format vs index limit failures', () => {
+    expect(invalidAppIdMessage('not-a-reverse-domain')).toBe(INVALID_STRING_APP_ID)
+    const overIndex = `com.${'a'.repeat(89)}.app`
+    expect(new TextEncoder().encode(overIndex).length).toBe(97)
+    expect(invalidAppIdMessage(overIndex)).toBe(INVALID_STRING_APP_ID_INDEX_TOO_LONG)
+  })
+
   it('rejects reverse-domain app ids above the analytics index limit for isValidAppId', () => {
     const legacyLong = oversizeReverseDomainAppId()
     expect(isValidAppId(legacyLong)).toBe(false)
