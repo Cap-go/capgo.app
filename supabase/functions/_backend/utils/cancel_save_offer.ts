@@ -5,7 +5,6 @@ import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import {
   completeCreditsSaveOfferAfterCancel as completeCreditsSaveOfferAfterCancelQuery,
   declineCancelSaveOffer as declineCancelSaveOfferQuery,
-  findPlanDowngradeTargetByName,
   findPlanNameByProductId,
   findPlanPricingByProductIds,
   getCancelSaveOfferForAccept,
@@ -31,6 +30,8 @@ import { FULL_PRICE_TIER, isPriceTier, tierPricePercent } from './country_price_
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
+import { limit, where } from './reylo_clauses.ts'
+import { plansFull } from './shared_queries/billing.generated.ts'
 import { getActiveSubscriptionId, lookupActiveSubscriptionId, syncSubscriptionData } from './stripe.ts'
 import { getPlanPriceId, getPlanProductId, getPriceAmount, getRegionalPlanPriceId, getRegionalPriceTier } from './stripe_billing.ts'
 import { scheduleSubscriptionCancel } from './stripe_in_app.ts'
@@ -517,7 +518,8 @@ export async function getCancelSaveAlternatives(c: Context, ctx: InAppBillingCon
     const targetName = currentRow?.name ? DOWNGRADE_PLAN_TARGET[currentRow.name] : undefined
     if (!targetName)
       return null
-    return await findPlanDowngradeTargetByName.run(pg, { planName: targetName })
+    const [targetRow] = await plansFull.extend(where`${plansFull.$name} = ${targetName}`, limit(1)).run(pg)
+    return targetRow ?? null
   })
 
   if (!targetPlan)

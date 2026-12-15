@@ -39,7 +39,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
 // getPgClient; route RLS-context queries to the same fake explicitly.
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])), null),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [], 'rls')), null),
 }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
@@ -130,7 +130,7 @@ function customerEvent(type: 'customer.created' | 'customer.updated' = 'customer
 }
 
 function database(account: BillingAccount, linked = true, storedAccount: BillingAccount = account) {
-  mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+  mocks.query.mockImplementation(async (text: string, values: unknown[] = [], via?: 'rls') => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
     if (!table)
       return { rows: [] }
@@ -143,8 +143,10 @@ function database(account: BillingAccount, linked = true, storedAccount: Billing
     else if (table === 'orgs') {
       rows = linked ? [org] : []
     }
-    else if (table === 'stripe_info' && text.includes('SELECT billing_account')) {
-      rows = [{ billing_account: storedAccount }]
+    else if (table === 'stripe_info' && text.includes(') reylo_query') && !text.includes('SELECT *')) {
+      // The lean stripe_info lookup: getBillingAccountForCustomer reads it through withRlsContext; the
+      // Bento plan-tag sync reads it on the admin connection, where these fixtures store no plan ids.
+      rows = via === 'rls' ? [{ billing_account: storedAccount }] : []
     }
     else if (table === 'stripe_info' && text.includes('SELECT *')) {
       rows = [fullStripeInfoRow({ billing_account: storedAccount })]

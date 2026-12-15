@@ -3,11 +3,11 @@ import type { MiddlewareKeyVariables } from './hono.ts'
 import type { PgQueryClient } from './pg.ts'
 import {
   acquireSessionAdvisoryLock,
-  getAppNeedOnboarding,
   releaseSessionAdvisoryLock,
 } from './billing_queries.generated.ts'
 import { cloudlog } from './logging.ts'
 import { checkoutPgClient, closeClient, getPgClient, releasePgClient } from './pg.ts'
+import { appByAppId } from './shared_queries/lookups.ts'
 
 export function isDemoAppRow(app?: { need_onboarding?: boolean | null }): boolean {
   return app?.need_onboarding === true
@@ -18,7 +18,7 @@ export async function isDemoApp(c: Context<MiddlewareKeyVariables>, appId: strin
   try {
     const pg = await getPgClient(c)
     try {
-      data = (await getAppNeedOnboarding.run(pg, { appId })) ?? undefined
+      data = (await appByAppId(appId).run(pg))[0]
     }
     finally {
       closeClient(c, pg)

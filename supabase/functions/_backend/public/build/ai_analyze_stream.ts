@@ -8,8 +8,9 @@ import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { getEnv } from '../../utils/utils.ts'
-import { claimBuildAiAnalyzed, getBuildRequestForAiAnalyze, refundBuildAiAnalyzed } from '../queries.generated.ts'
+import { claimBuildAiAnalyzed, refundBuildAiAnalyzed } from '../queries.generated.ts'
 import { emitAiAnalysisResult } from './ai_analyze_telemetry.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 
 // Liveness watchdogs replace the old fixed 60s wall-clock timeout. The CLI's
 // values (120s/45s) are deliberately larger so this inner layer fires first.
@@ -53,7 +54,7 @@ export async function aiAnalyzeStreamBuild(
   const principal = apikeyPrincipal(c, apikey.key)
   let row: { app_id: string, status: string, owner_org: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => getBuildRequestForAiAnalyze.run(client, { jobId, appId }))
+    const rows = await withRlsContext(c, principal, client => buildRequestsByJobAndApp(jobId, appId).run(client))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')

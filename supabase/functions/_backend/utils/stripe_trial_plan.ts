@@ -17,15 +17,8 @@ import {
   claimTrialRecoveryBentoRecipient,
   clearAbandonedTrialActivationRetry,
   deleteFinalizedTrialScheduleRecovery,
-  getOrgManagementEmail,
   getRenewalTrialActivationAttempt,
-  getStripeInfoForTrialState,
-  getStripeInfoTrialAt,
-  getUserEmailById,
   listLateTrialActivationReceipts,
-  listOrgAppIdsPage,
-  listPlanRegionalPriceIdsByNames,
-  listSchedulableTrialPlans as listSchedulableTrialPlansQuery,
   listTrialActivationReceiptsStatus,
   listTrialRecoveryBillingAccounts,
   lockOrgByCustomerKeyShare,
@@ -37,6 +30,7 @@ import {
   scheduleTrialRecoverySecondPurge,
   setStripeInfoProduct as setStripeInfoProductQuery,
 } from './billing_queries.generated.ts'
+import { findOrgBillingRow, findStripeInfoRow } from './billing_rows.ts'
 import { purgeOnPremCacheForApps, purgePlanCacheForApps } from './cloudflare_cache_purge.ts'
 import { resolveCardTrialEligibility, TRIAL_CARD_DAYS } from './direct_offer.ts'
 import { quickError, simpleError } from './hono.ts'
@@ -44,6 +38,10 @@ import { cloudlog, cloudlogErr } from './logging.ts'
 import type { PgQueryClient } from './pg.ts'
 import { checkoutPgClient, closeClient, getPgClient, releasePgClient, TRANSACTION_IDLE_TIMEOUT_MS } from './pg.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { limit, orderBy, where } from './reylo_clauses.ts'
+import { plansFull } from './shared_queries/billing.generated.ts'
+import { getUserEmailById } from './shared_queries/lookups.ts'
+import { appsRef } from './shared_queries/tenancy.generated.ts'
 import type { BillingAccount } from './stripe_billing.ts'
 import type { PriceTier } from './country_price_tier.ts'
 import { FULL_PRICE_TIER, priceTierForCountries } from './country_price_tier.ts'
@@ -75,6 +73,11 @@ export const TRIAL_PLAN_STARTED_NOW_METADATA_KEY = 'capgo_trial_started_now'
 
 // Fixed plans that can auto-start when the trial ends (monthly or yearly). Enterprise needs a custom MAU quote.
 export const SCHEDULABLE_TRIAL_PLAN_NAMES = ['Solo', 'Maker', 'Team'] as const
+
+/** The plans a trial can schedule (Solo, Maker, Team), in no particular order. */
+function schedulableTrialPlans() {
+  return plansFull.extend(where`${plansFull.$name} = ANY(${[...SCHEDULABLE_TRIAL_PLAN_NAMES]})`)
+}
 
 export type TrialPlanInterval = 'month' | 'year'
 
@@ -194,9 +197,7 @@ export async function isOrgRequiringCardForTrial(c: Context, ctx: Pick<InAppBill
 
 // Currencies the tier's regional price is sold in, so USD can stand in where Stripe lacks the local one.
 async function getRegionalSoldCurrencies(c: Context, ctx: InAppBillingContext, tier: PriceTier): Promise<string[] | null> {
-  const plans = await adminQuery(c, client => listPlanRegionalPriceIdsByNames.run(client, {
-    planNames: [...SCHEDULABLE_TRIAL_PLAN_NAMES],
-  }))
+  const plans = await adminQuery(c, client => schedulableTrialPlans().run(client))
   const priceId = plans.map(plan => getRegionalPlanPriceId(plan.regional_price_ids, tier, ctx.billingAccount, 'month')).find(id => !!id)
   if (!priceId)
     return null
@@ -223,7 +224,7 @@ async function trialPriceTierForBilling(c: Context, ctx: InAppBillingContext, { 
 }
 
 async function loadTrialState(c: Context, ctx: InAppBillingContext, interval: TrialPlanInterval = 'month'): Promise<TrialState | null> {
-  const info = await adminQuery(c, client => getStripeInfoForTrialState.run(client, { customerId: ctx.customerId }))
+  const info = await adminQuery(c, client => findStripeInfoRow(client, ctx.customerId))
   // Orgs that already subscribed manage their plan through checkout, not this flow. A linked
   // subscription counts even when a failed charge left the status at failed.
   const hasLiveSubscription = !!info?.subscription_id && info.status !== 'canceled' && info.status !== 'deleted'
@@ -260,9 +261,7 @@ function isSchedulableTrialPlanName(name: string | null | undefined): boolean {
 export async function listSchedulableTrialPlans(c: Context, ctx: InAppBillingContext, requestedCurrency?: string, standardPrice = false): Promise<TrialPlanOption[]> {
   const { billingAccount } = ctx
   const [plans, billing] = await Promise.all([
-    adminQuery(c, client => listSchedulableTrialPlansQuery.run(client, {
-      planNames: [...SCHEDULABLE_TRIAL_PLAN_NAMES],
-    })),
+    adminQuery(c, client => schedulableTrialPlans().run(client)),
     getCustomerBilling(ctx.stripe, ctx.customerId, () => firstAttachedCard(ctx)),
   ])
   const currency = billing.currency ?? requestedCurrency ?? 'usd'
@@ -526,7 +525,7 @@ function pendingTrialPlanScheduleStartUnix(schedule: Stripe.SubscriptionSchedule
 }
 
 async function loadStripeInfoTrialAt(c: Context, customerId: string): Promise<string | null> {
-  return (await adminQuery(c, client => getStripeInfoTrialAt.run(client, { customerId })))?.trial_at ?? null
+  return (await adminQuery(c, client => findStripeInfoRow(client, customerId)))?.trial_at ?? null
 }
 
 async function readTrialRecovery(c: Context, customerId: string) {
@@ -872,14 +871,14 @@ async function getTrialPlanBentoEmails(c: Context, orgId: string, userId: string
     return null
   }
   const [org, user] = await Promise.all([
-    adminQuery(c, client => getOrgManagementEmail.run(client, { orgId }))
+    adminQuery(c, client => findOrgBillingRow(client, orgId))
       .catch(lookupFailed),
     userId
-      ? adminQuery(c, client => getUserEmailById.run(client, { userId }))
+      ? adminQuery(c, client => getUserEmailById(client, userId))
           .catch(lookupFailed)
       : Promise.resolve(null),
   ])
-  return Array.from(new Set([org?.management_email, user?.email]
+  return Array.from(new Set([org?.management_email, user]
     .filter((email): email is string => typeof email === 'string' && email.trim().length > 0)
     .map(email => email.trim().toLowerCase())))
 }
@@ -1056,10 +1055,12 @@ async function purgeTrialAccess(c: Context, customerId: string, activation: Tria
 
 async function purgeTrialPage(c: Context, customerId: string, activation: TrialActivation, signal: AbortSignal, after?: string): Promise<void> {
   signal.throwIfAborted()
-  const rows = await adminQuery(c, client => listOrgAppIdsPage.run(client, {
-    orgId: activation.orgId,
-    afterAppId: after ?? '',
-  }))
+  const rows = await adminQuery(c, client => appsRef.extend(
+    where`${appsRef.$owner_org} = ${activation.orgId}`,
+    where`${appsRef.$app_id} > ${after ?? ''}`,
+    orderBy`${appsRef.$app_id}`,
+    limit(101),
+  ).run(client))
   if (!rows.length)
     return
   const ids = rows.slice(0, 100).map(row => row.app_id)

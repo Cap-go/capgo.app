@@ -4,17 +4,18 @@ import { bytesToGb } from '../utils/conversion.ts'
 import { useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { listPlansOrderedByPrice } from './queries.generated.ts'
+import { orderBy } from '../utils/reylo_clauses.ts'
+import { plansFull } from '../utils/shared_queries/billing.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
 app.use('/', useCors)
 
 app.get('/', async (c) => {
-  let plans: listPlansOrderedByPrice.Row[] | null = null
+  let plans: plansFull.Row[] | null = null
   const pg = await getPgClient(c)
   try {
-    plans = await listPlansOrderedByPrice.run(pg, {})
+    plans = await plansFull.extend(orderBy`${plansFull.$price_m}`).run(pg)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'plans query failed', error })

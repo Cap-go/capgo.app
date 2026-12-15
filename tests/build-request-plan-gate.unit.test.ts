@@ -121,7 +121,7 @@ describe('native build request plan gate', () => {
 
       expect(mockCheckPermission).toHaveBeenCalledWith(expect.anything(), 'app.build_native', { appId })
       expect(mockWithRlsContext).toHaveBeenCalledWith(expect.anything(), { kind: 'apikey', apikey: 'api-key-build-plan' }, expect.any(Function))
-      expect(mockRlsQuery).toHaveBeenCalledWith(expect.stringMatching(/^SELECT owner_org\s+FROM public\.apps\s+WHERE app_id = \$1$/), [appId])
+      expect(mockRlsQuery).toHaveBeenCalledWith(expect.stringContaining('reylo_query."app_id" = $1'), [appId, 1])
       expect(mockRlsQuery).toHaveBeenCalledWith(
         expect.stringContaining('public.is_allowed_action_org_action(orgid => $1, actions => $2::public.action_type[], appid => $3)'),
         [orgId, '{"build_time"}', appId],

@@ -2,8 +2,9 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import { z } from 'zod'
 import { closeClient, getPgClient } from './pg.ts'
-import { getAppImageWriteInfo } from './queries.generated.ts'
 import { checkPermission, checkPermissionInMemberOrgs } from './rbac.ts'
+import { limit, where } from './reylo_clauses.ts'
+import { appsRef } from './shared_queries/tenancy.generated.ts'
 
 // Image objects moved from the Supabase Storage `images` bucket to R2, so the
 // bucket's RLS policies no longer guard them. These checks carry the same rules
@@ -53,7 +54,8 @@ async function canWriteAppImage(c: Context<MiddlewareKeyVariables>, orgId: strin
   try {
     const pg = await getPgClient(c)
     try {
-      app = (await getAppImageWriteInfo.run(pg, { appId })) ?? undefined
+      const [row] = await appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(1)).run(pg)
+      app = row ? { owner_org: row.owner_org, need_onboarding: row.need_onboarding } : undefined
     }
     finally {
       closeClient(c, pg)

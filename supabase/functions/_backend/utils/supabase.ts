@@ -23,7 +23,6 @@ import { getPlanPriceInterval } from './plan_price_interval.ts'
 import { devicesOffsetClause } from './devicesPageOffset.ts'
 import {
   checkApikeyHasOrgRead,
-  checkAppOwner as checkAppOwnerQuery,
   checkUserDeletionScheduled,
   checkUserHasApikeys,
   countInstallSources,
@@ -35,14 +34,10 @@ import {
   getCurrentPlanNameOrg as getCurrentPlanNameOrgQuery,
   getExistingDeviceForTrack,
   getOrgBuildTimeUnit,
-  getOrgEnforceHashedApiKeys,
   getOrgExtraMau as getOrgExtraMauQuery,
-  getOrgRequireApikeyExpiration,
-  getPlanByName,
   getPlanUsageAndFit as getPlanUsageAndFitQuery,
   getPlanUsageAndFitUncached as getPlanUsageAndFitUncachedQuery,
   getPlanUsagePercentDetailed,
-  getStripeInfoByCustomerId,
   getTotalMetrics,
   insertBandwidthUsage,
   insertDeviceUsage,
@@ -56,7 +51,6 @@ import {
   isPayingOrg as isPayingOrgQuery,
   isTrialOrg as isTrialOrgQuery,
   listAllApps,
-  listAppOwnerOrgsByIds,
   listAppsCreatedBefore,
   listChannelDeviceOverridesForCounts,
   listDeletedAppsAtDate,
@@ -64,8 +58,6 @@ import {
   listDeviceVersionsByChannel,
   listDeviceVersionsByDeviceIds,
   listDeviceVersionsForDefaultPlatforms,
-  listOrgApikeyExpirationPolicies,
-  listPublicChannelsForCounts,
   listUserActiveOrgsForApikeys,
   lockUserForApikeyCreation,
   readBandwidthUsageRpc,
@@ -88,6 +80,10 @@ import {
   updateBuildLogCreatedAt,
   upsertVersionMeta,
 } from './queries.generated.ts'
+import { limit, orderBy, where } from './reylo_clauses.ts'
+import { orgBillingById, planByName } from './shared_queries/lookups.ts'
+import { orgsBilling, stripeInfoFull } from './shared_queries/billing.generated.ts'
+import { appsRef, channelsRef } from './shared_queries/tenancy.generated.ts'
 import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsights.ts'
 import { Constants } from './supabase.types.ts'
 import { isStripeConfigured } from './utils.ts'
@@ -595,8 +591,12 @@ export async function checkAppOwner(c: Context, userId: string | undefined, appI
   if (!appId || !userId)
     return false
   try {
-    const row = await withAdminPg(c, pg => checkAppOwnerQuery.run(pg, { userId, appId }))
-    return row.owned === true
+    const rows = await withAdminPg(c, pg => appsRef.extend(
+      where`${appsRef.$user_id} = ${userId}`,
+      where`${appsRef.$app_id} = ${appId}`,
+      limit(1),
+    ).run(pg))
+    return rows.length > 0
   }
   catch (error) {
     cloudlogErr(error)
@@ -1261,7 +1261,7 @@ function processSegments(segmentsObj: any): { segments: string[], deleteSegments
 }
 
 export async function getStripeCustomer(c: Context, customerId: string): Promise<Database['public']['Tables']['stripe_info']['Row'] | null> {
-  const row = await withAdminPg(c, pg => getStripeInfoByCustomerId.run(pg, { customerId }))
+  const [row] = await withAdminPg(c, pg => stripeInfoFull.extend(where`${stripeInfoFull.$customer_id} = ${customerId}`, limit(1)).run(pg))
   if (!row)
     return null
   return {
@@ -1273,7 +1273,7 @@ export async function getStripeCustomer(c: Context, customerId: string): Promise
 
 export async function getDefaultPlan(c: Context): Promise<Database['public']['Tables']['plans']['Row'] | null> {
   try {
-    const rows = await withAdminPg(c, pg => getPlanByName.run(pg, { planName: 'Solo' }))
+    const rows = await withAdminPg(c, pg => planByName('Solo').run(pg))
     if (rows.length !== 1)
       return null
     const row = rows[0]!
@@ -1745,7 +1745,11 @@ export async function readChannelDefaultPlatformsSB(
   options: { throwOnError?: boolean } = {},
 ): Promise<ChannelDevicePlatform[]> {
   try {
-    const rawRows = await withAdminPg(c, pg => listPublicChannelsForCounts.run(pg, { appId: app_id }))
+    const rawRows = await withAdminPg(c, pg => channelsRef.extend(
+      where`${channelsRef.$app_id} = ${app_id}`,
+      where`${channelsRef.$public} = ${true}`,
+      orderBy`${channelsRef.$name} ASC, ${channelsRef.$id} ASC`,
+    ).run(pg))
     const rows: PublicChannelRow[] = rawRows.map(row => ({ ...row, id: Number(row.id) }))
     return pickChannelDefaultPlatforms(rows, channel)
   }
@@ -2165,7 +2169,7 @@ export async function resolveApikeyPolicyOrgIds(
 
     let apps: { app_id: string | null, owner_org: string | null }[]
     try {
-      apps = await withRlsContext(c, lookupPrincipal, client => listAppOwnerOrgsByIds.run(client, { appIds }))
+      apps = await withRlsContext(c, lookupPrincipal, client => appsRef.extend(where`${appsRef.$app_id} = ANY(${appIds})`).run(client))
     }
     catch (error) {
       throw simpleError('failed_to_resolve_apikey_policy_scope', 'Failed to resolve API key policy scope', { supabaseError: error })
@@ -2243,7 +2247,7 @@ export async function validateExpirationAgainstOrgPolicies(
   // Fetch all org policies in a single query. Lookup errors were ignored (no policies to enforce).
   let orgs: ApiKeyExpirationPolicyRow[]
   try {
-    orgs = await withRlsContext(c, principal, client => listOrgApikeyExpirationPolicies.run(client, { orgIds }))
+    orgs = await withRlsContext(c, principal, client => orgsBilling.extend(where`${orgsBilling.$id} = ANY(${orgIds})`).run(client))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'validateExpirationAgainstOrgPolicies: unable to load org policies', orgIds, error })
@@ -2269,7 +2273,7 @@ export async function checkApikeyMeetsOrgPolicy(
   let org: { require_apikey_expiration: boolean } | null = null
   let error: unknown = null
   try {
-    org = await withRlsContext(c, principal, client => getOrgRequireApikeyExpiration.run(client, { orgId }))
+    org = (await withRlsContext(c, principal, client => orgBillingById(orgId).run(client)))[0] ?? null
   }
   catch (lookupError) {
     error = lookupError
@@ -2304,7 +2308,8 @@ export async function checkKeyOrgEnforcement(
 ): Promise<boolean> {
   try {
     // Check if org enforces hashed keys
-    const org = await withRlsContext(c, principal, client => getOrgEnforceHashedApiKeys.run(client, { orgId }))
+    const org = await withRlsContext(c, principal, client => orgBillingById(orgId).run(client))
+      .then(rows => rows[0] ?? null)
       .catch(() => null)
 
     if (!org) {

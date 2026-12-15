@@ -6,12 +6,11 @@ import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_
 import { simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermissionPg } from '../../utils/rbac.ts'
+import { advisoryXactLockById, setLocalConfig } from '../../utils/shared_queries/ops.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 import {
-  acquireBundleAdvisoryXactLock,
   lockActiveBundleName,
   lockChannelForBundleSet,
-  setRequestHeadersConfig,
   updateChannelVersion as updateChannelVersionQuery,
 } from '../app_queries.generated.ts'
 
@@ -118,14 +117,15 @@ export async function setChannelInTransaction(
   // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
   // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks with deletes/cleanup.
   const versionName = await fetchVersionName(dbClient, body)
-  await acquireBundleAdvisoryXactLock.run(dbClient, { versionId: body.version_id })
+  await advisoryXactLockById.run(dbClient, { lockId: body.version_id })
 
   if (!channel) {
     throw simpleError('cannot_find_channel', 'Cannot find channel')
   }
 
-  await setRequestHeadersConfig.run(dbClient, {
-    headersJson: JSON.stringify({ capgkey: getEffectiveApikey(c, apikey) }),
+  await setLocalConfig.run(dbClient, {
+    name: 'request.headers',
+    value: JSON.stringify({ capgkey: getEffectiveApikey(c, apikey) }),
   })
   await updateChannelVersion(dbClient, body, channel.owner_org)
   return { channelName: channel.name, versionName }

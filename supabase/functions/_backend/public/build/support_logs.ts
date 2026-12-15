@@ -7,12 +7,9 @@ import { cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
-import {
-  checkApikeyOrgCreateCapability,
-  checkAppExistsForSupportLogs,
-  getBuildPlatformForSupportLogs,
-  getUserEmailForSupportLogs,
-} from '../queries.generated.ts'
+import { appByAppId, getUserEmailById } from '../../utils/shared_queries/lookups.ts'
+import { checkApikeyOrgCreateCapability } from '../queries.generated.ts'
+import { buildRequestsByJobAndRequester } from './build_request_lookups.ts'
 
 // Proxy for the CLI's "Email Capgo support" logs upload — forwards gzipped text
 // logs to the capgo_builder worker, which stores them content-addressed in R2
@@ -79,8 +76,8 @@ async function appExists(c: Context, appId: string): Promise<boolean> {
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const row = await checkAppExistsForSupportLogs.run(pgClient, { appId })
-    return row.exists === true
+    const rows = await appByAppId(appId).run(pgClient)
+    return rows.length > 0
   }
   catch (err) {
     cloudlogErr({
@@ -140,8 +137,8 @@ async function getSupportUploadEmail(c: Context, userId: string): Promise<string
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const row = await getUserEmailForSupportLogs.run(pgClient, { userId })
-    return row?.email?.trim() || undefined
+    const email = await getUserEmailById(pgClient, userId)
+    return email?.trim() || undefined
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'support-logs user email lookup failed', userId, error })
@@ -163,11 +160,7 @@ async function getSupportUploadPlatform(c: Context, body: SupportLogsBody, userI
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const rows = await getBuildPlatformForSupportLogs.run(pgClient, {
-      jobId: body.jobId,
-      userId,
-      appId: body.appId || null,
-    })
+    const rows = await buildRequestsByJobAndRequester(body.jobId, userId, body.appId || null).run(pgClient)
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')

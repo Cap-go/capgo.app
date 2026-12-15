@@ -41,7 +41,7 @@ describe('bundle metadata RBAC guard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     checkPermissionMock.mockResolvedValue(true)
-    queryMock.mockImplementation(async (text: string) => text.startsWith('SELECT')
+    queryMock.mockImplementation(async (text: string) => /^select/i.test(text)
       ? { rows: [{ id: 123 }], rowCount: 1 }
       : { rows: [], rowCount: 1 })
   })
@@ -81,7 +81,7 @@ describe('bundle metadata RBAC guard', () => {
   })
 
   it('fails when the RLS-scoped update modifies zero rows', async () => {
-    queryMock.mockImplementation(async (text: string) => text.startsWith('SELECT')
+    queryMock.mockImplementation(async (text: string) => /^select/i.test(text)
       ? { rows: [{ id: 123 }], rowCount: 1 }
       : { rows: [], rowCount: 0 })
 

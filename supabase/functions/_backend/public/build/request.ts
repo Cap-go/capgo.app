@@ -13,7 +13,8 @@ import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
-import { checkOrgBuildTimeActionAllowed, getAppOwnerOrgForBuild, insertBuildRequest } from '../queries.generated.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
+import { checkOrgBuildTimeActionAllowed, insertBuildRequest } from '../queries.generated.ts'
 import { assertNativeBuildConcurrencyAvailable, getPlansUpgradeUrl } from './concurrency.ts'
 import { loadStoredBuildCredentials } from './credentials.ts'
 import { resolveOrgNativeBuildQueuePriority } from './queue_priority.ts'
@@ -337,7 +338,7 @@ export async function getBuildOwnerOrg(c: Context, principal: RlsPrincipal, appI
   let app: { owner_org: string } | null = null
   let appError: unknown = null
   try {
-    app = await withRlsContext(c, principal, client => getAppOwnerOrgForBuild.run(client, { appId }))
+    app = (await withRlsContext(c, principal, client => appByAppId(appId).run(client)))[0] ?? null
   }
   catch (error) {
     appError = error

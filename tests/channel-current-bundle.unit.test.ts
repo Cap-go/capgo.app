@@ -88,7 +88,7 @@ describe('channel current bundle endpoint', () => {
       channelId: 42,
     })
     expect(mocks.principal).toHaveBeenCalledWith('test-key')
-    expect(mocks.channelRows).toHaveBeenCalledWith(expect.stringContaining('FROM public.channels'), ['com.example.app', 'production'])
+    expect(mocks.channelRows).toHaveBeenCalledWith(expect.stringContaining('FROM public.channels'), ['com.example.app', 'production', 2])
   })
 
   it('loads the linked version on the service connection so channel.read-only keys see it', async () => {

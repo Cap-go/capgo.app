@@ -2,31 +2,6 @@
 import * as reylo from "reylo/module";
 import type { Json, JsonInput, Query, QueryColumns } from "reylo";
 
-export const checkAppChannelExistsByName = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.channels\nWHERE app_id = :appId AND name = :channelName\nLIMIT 1\n",
-  params: ["appId","channelName"],
-  cardinality: "maybeOne",
-  text: "SELECT id\nFROM public.channels\nWHERE app_id = $1 AND name = $2\nLIMIT 1",
-  order: ["appId","channelName"],
-  marks: [[46,48],[60,62]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channelName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/onboarding/check_app_channel_exists_by_name.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkAppChannelExistsByName.Params, checkAppChannelExistsByName.Row, "maybeOne", "postgres", checkAppChannelExistsByName.QueryError> & QueryColumns<checkAppChannelExistsByName.Row> & {
-  readonly source: string;
-  readonly "~standard": checkAppChannelExistsByName.StandardQuery;
-};
-export declare namespace checkAppChannelExistsByName {
-  type Params = { appId: string; channelName: string };
-  type Row = { id: bigint };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
-}
-
 export const checkAppChannelOnboardingProof = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT (NOT :preset::boolean OR ch.version IS NOT NULL) AS proof\nFROM public.channels ch\nWHERE ch.app_id = :appId\nORDER BY 1 DESC\nLIMIT 1\n",
   params: ["preset","appId"],
@@ -50,31 +25,6 @@ export declare namespace checkAppChannelOnboardingProof {
   type Row = { proof: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "proof"; decode(value: string): boolean }] } }
-}
-
-export const checkAppHasAppliedBundle = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id\nFROM public.app_versions\nWHERE app_id = :appId\n  AND name = ANY(:versionNames::text[])\n  AND storage_provider <> 'revert_to_builtin'\nLIMIT 1\n",
-  params: ["appId","versionNames"],
-  cardinality: "maybeOne",
-  text: "SELECT id\nFROM public.app_versions\nWHERE app_id = $1\n  AND name = ANY($2::text[])\n  AND storage_provider <> 'revert_to_builtin'\nLIMIT 1",
-  order: ["appId","versionNames"],
-  marks: [[50,52],[70,72]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"versionNames":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
-  columns: [["id","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/onboarding/check_app_has_applied_bundle.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkAppHasAppliedBundle.Params, checkAppHasAppliedBundle.Row, "maybeOne", "postgres", checkAppHasAppliedBundle.QueryError> & QueryColumns<checkAppHasAppliedBundle.Row> & {
-  readonly source: string;
-  readonly "~standard": checkAppHasAppliedBundle.StandardQuery;
-};
-export declare namespace checkAppHasAppliedBundle {
-  type Params = { appId: string; versionNames: string[] };
-  type Row = { id: bigint };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
 }
 
 export const checkAppHasDefaultProductionChannel = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -302,30 +252,6 @@ export declare namespace deleteOrgCustomDomain {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
-export const findAppOwnerOrgByAppId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT app_id, owner_org\nFROM public.apps\nWHERE app_id = :appId\nLIMIT 1\n",
-  params: ["appId"],
-  cardinality: "maybeOne",
-  text: "SELECT app_id, owner_org\nFROM public.apps\nWHERE app_id = $1\nLIMIT 1",
-  order: ["appId"],
-  marks: [[57,59]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["app_id","text"],["owner_org","text"]],
-  row: (v) => ({ "app_id": v[0], "owner_org": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/shared/find_app_owner_org_by_app_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findAppOwnerOrgByAppId.Params, findAppOwnerOrgByAppId.Row, "maybeOne", "postgres", findAppOwnerOrgByAppId.QueryError> & QueryColumns<findAppOwnerOrgByAppId.Row> & {
-  readonly source: string;
-  readonly "~standard": findAppOwnerOrgByAppId.StandardQuery;
-};
-export declare namespace findAppOwnerOrgByAppId {
-  type Params = { appId: string };
-  type Row = { app_id: string; owner_org: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }] } }
-}
-
 export const findFailedR2DirectVersion = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, r2_path, owner_org\nFROM public.app_versions\nWHERE name = :name\n  AND app_id = :appId\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\nLIMIT 2\n",
   params: ["name","appId"],
@@ -502,107 +428,6 @@ export declare namespace findTopUpTxBySessionOrPi {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "grant_id"; decode(value: string): string }, { readonly name: "balance_after"; decode(value: string): string }] } }
 }
 
-export const findUploadLinkVersion = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, name\nFROM public.app_versions\nWHERE name = :name\n  AND app_id = :appId\n  AND storage_provider = 'r2-direct'\n  AND user_id = :userId::uuid\nLIMIT 2\n",
-  params: ["name","appId","userId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, name\nFROM public.app_versions\nWHERE name = $1\n  AND app_id = $2\n  AND storage_provider = 'r2-direct'\n  AND user_id = $3::uuid\nLIMIT 2",
-  order: ["name","appId","userId"],
-  marks: [[54,56],[72,74],[128,130]],
-  inputs: {"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","int8"],["name","text"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "id": v[0], "name": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/bundles/find_upload_link_version.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findUploadLinkVersion.Params, findUploadLinkVersion.Row, "maybeOne", "postgres", findUploadLinkVersion.QueryError> & QueryColumns<findUploadLinkVersion.Row> & {
-  readonly source: string;
-  readonly "~standard": findUploadLinkVersion.StandardQuery;
-};
-export declare namespace findUploadLinkVersion {
-  type Params = { name: string; appId: string; userId: string };
-  type Row = { id: bigint; name: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }] } }
-}
-
-export const findUserEmailPreferencesByEmail = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, email, enable_notifications, opt_for_newsletters, email_preferences\nFROM public.users\nWHERE email ILIKE :emailPattern\nLIMIT 2\n",
-  params: ["emailPattern"],
-  cardinality: "many",
-  text: "SELECT id, email, enable_notifications, opt_for_newsletters, email_preferences\nFROM public.users\nWHERE email ILIKE $1\nLIMIT 2",
-  order: ["emailPattern"],
-  marks: [[115,117]],
-  inputs: {"emailPattern":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["email","text"],["enable_notifications","bool"],["opt_for_newsletters","bool"],["email_preferences","json"]],
-  readers: { bool: reylo.readBool, json: reylo.readJson },
-  row: (v) => ({ "id": v[0], "email": v[1], "enable_notifications": v[2], "opt_for_newsletters": v[3], "email_preferences": v[4] }),
-  key: ["id"],
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/email_preferences/find_user_email_preferences_by_email.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<findUserEmailPreferencesByEmail.Params, findUserEmailPreferencesByEmail.Row, "many", "postgres", findUserEmailPreferencesByEmail.QueryError> & QueryColumns<findUserEmailPreferencesByEmail.Row> & {
-  readonly source: string;
-  readonly "~standard": findUserEmailPreferencesByEmail.StandardQuery;
-};
-export declare namespace findUserEmailPreferencesByEmail {
-  type Params = { emailPattern: string };
-  type Row = {
-    id: string;
-    email: string;
-    enable_notifications: boolean;
-    opt_for_newsletters: boolean;
-    /** Per-user email notification preferences. Keys: usage_limit, credit_usage, onboarding, builder_onboarding, weekly_stats, monthly_stats, billing_period_stats, deploy_stats_24h, bundle_created, bundle_deployed, device_error, channel_self_rejected, cli_realtime_feed, bundle_incompatible, security_updates. Values are booleans. security_updates defaults false (opt-in). */
-    email_preferences: Json;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "email"; decode(value: string): string }, { readonly name: "enable_notifications"; decode(value: string): boolean }, { readonly name: "opt_for_newsletters"; decode(value: string): boolean }, { readonly name: "email_preferences"; decode(value: string): Json }] } }
-}
-
-export const getAppOnboardingProgressRow = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT onboarding, created_at, owner_org\nFROM public.apps\nWHERE app_id = :appId\nLIMIT 2\n",
-  params: ["appId"],
-  cardinality: "maybeOne",
-  text: "SELECT onboarding, created_at, owner_org\nFROM public.apps\nWHERE app_id = $1\nLIMIT 2",
-  order: ["appId"],
-  marks: [[73,75]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["onboarding","json"],["created_at","timestamptz"],["owner_org","text"]],
-  readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "onboarding": v[0], "created_at": v[1], "owner_org": v[2] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/onboarding/get_app_onboarding_progress_row.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getAppOnboardingProgressRow.Params, getAppOnboardingProgressRow.Row, "maybeOne", "postgres", getAppOnboardingProgressRow.QueryError> & QueryColumns<getAppOnboardingProgressRow.Row> & {
-  readonly source: string;
-  readonly "~standard": getAppOnboardingProgressRow.StandardQuery;
-};
-export declare namespace getAppOnboardingProgressRow {
-  type Params = { appId: string };
-  type Row = {
-    /**
-     * Feature ledger plus setup source.
-     * Shape: {"refreshed_at": iso, "features": {...}, "setup": {
-     * "todo_list_version": positive integer (default 2),
-     * "source": manual|cli|mcp|ai,
-     * "outcome": in_progress|completed|skipped|switched_to_manual,
-     * "steps": {step_id: {"status": done|skipped, "at": iso}}}} for v1-v3.
-     * Version 1 starts with add_app; version 2 starts with login_cli_mcp.
-     * Version 3 has seven flat goals. Version 4 has independent paths.
-     * OTA v1 uses setup.ota_todo_list_version="1" and setup.steps.ota.
-     * Builder v1 uses setup.builder_todo_list_version="1" and
-     * setup.steps.builder.ios/android. Each path is present only when assigned.
-     * Manual is the default when setup.source is missing.
-     */
-    onboarding: Json;
-    created_at: string | null;
-    owner_org: string;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }] } }
-}
-
 export const getBundleInstallChannel = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT\n  ch.name,\n  (SELECT pg_catalog.json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = ch.version) AS version\nFROM public.channels ch\nWHERE ch.id = :channelId::int8 AND ch.app_id = :appId\n",
   params: ["channelId","appId"],
@@ -738,31 +563,6 @@ export declare namespace getBundleSuccessRatesFiltered {
   type Row = { version_name: string; install: bigint; fail: bigint };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "version_name"; decode(value: string): string }, { readonly name: "install"; decode(value: string): bigint }, { readonly name: "fail"; decode(value: string): bigint }] } }
-}
-
-export const getChannelDeviceOverride = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT app_id, channel_id, owner_org\nFROM public.channel_devices\nWHERE device_id = :deviceId AND app_id = :appId\n",
-  params: ["deviceId","appId"],
-  cardinality: "maybeOne",
-  text: "SELECT app_id, channel_id, owner_org\nFROM public.channel_devices\nWHERE device_id = $1 AND app_id = $2",
-  order: ["deviceId","appId"],
-  marks: [[83,85],[99,101]],
-  inputs: {"deviceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["app_id","text"],["channel_id","int8"],["owner_org","text"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "app_id": v[0], "channel_id": v[1], "owner_org": v[2] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/queries/channels/get_channel_device_override.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getChannelDeviceOverride.Params, getChannelDeviceOverride.Row, "maybeOne", "postgres", getChannelDeviceOverride.QueryError> & QueryColumns<getChannelDeviceOverride.Row> & {
-  readonly source: string;
-  readonly "~standard": getChannelDeviceOverride.StandardQuery;
-};
-export declare namespace getChannelDeviceOverride {
-  type Params = { deviceId: string; appId: string };
-  type Row = { app_id: string; channel_id: bigint; owner_org: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "channel_id"; decode(value: string): bigint }, { readonly name: "owner_org"; decode(value: string): string }] } }
 }
 
 export const getChannelImpactConfig = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -968,129 +768,6 @@ export declare namespace getDownloadBundle {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "r2_path"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "owner_created_by"; decode(value: string): string }] } }
 }
 
-export const getEventAppBundleAlert = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT name, bundle_incompatible_alert\nFROM public.apps\nWHERE app_id = :appId\nLIMIT 2\n",
-  params: ["appId"],
-  cardinality: "maybeOne",
-  text: "SELECT name, bundle_incompatible_alert\nFROM public.apps\nWHERE app_id = $1\nLIMIT 2",
-  order: ["appId"],
-  marks: [[71,73]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["name","text"],["bundle_incompatible_alert","text"]],
-  row: (v) => ({ "name": v[0], "bundle_incompatible_alert": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/events/get_event_app_bundle_alert.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getEventAppBundleAlert.Params, getEventAppBundleAlert.Row, "maybeOne", "postgres", getEventAppBundleAlert.QueryError> & QueryColumns<getEventAppBundleAlert.Row> & {
-  readonly source: string;
-  readonly "~standard": getEventAppBundleAlert.StandardQuery;
-};
-export declare namespace getEventAppBundleAlert {
-  type Params = { appId: string };
-  type Row = {
-    name: string | null;
-    /** Default sends incompatible bundle alerts for default download channels. All includes every channel unless overridden. */
-    bundle_incompatible_alert: "default" | "all";
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }, { readonly name: "bundle_incompatible_alert"; decode(value: string): "default" | "all" }] } }
-}
-
-export const getEventAppName = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT name\nFROM public.apps\nWHERE app_id = :appId\nLIMIT 2\n",
-  params: ["appId"],
-  cardinality: "maybeOne",
-  text: "SELECT name\nFROM public.apps\nWHERE app_id = $1\nLIMIT 2",
-  order: ["appId"],
-  marks: [[44,46]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["name","text"]],
-  row: (v) => ({ "name": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/events/get_event_app_name.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getEventAppName.Params, getEventAppName.Row, "maybeOne", "postgres", getEventAppName.QueryError> & QueryColumns<getEventAppName.Row> & {
-  readonly source: string;
-  readonly "~standard": getEventAppName.StandardQuery;
-};
-export declare namespace getEventAppName {
-  type Params = { appId: string };
-  type Row = { name: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }] } }
-}
-
-export const getEventAppOnboardingReady = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT app_id, existing_app, name, need_onboarding, onboarding\nFROM public.apps\nWHERE app_id = :appId\nLIMIT 2\n",
-  params: ["appId"],
-  cardinality: "maybeOne",
-  text: "SELECT app_id, existing_app, name, need_onboarding, onboarding\nFROM public.apps\nWHERE app_id = $1\nLIMIT 2",
-  order: ["appId"],
-  marks: [[95,97]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["app_id","text"],["existing_app","bool"],["name","text"],["need_onboarding","bool"],["onboarding","json"]],
-  readers: { bool: reylo.readBool, json: reylo.readJson },
-  row: (v) => ({ "app_id": v[0], "existing_app": v[1], "name": v[2], "need_onboarding": v[3], "onboarding": v[4] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/events/get_event_app_onboarding_ready.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getEventAppOnboardingReady.Params, getEventAppOnboardingReady.Row, "maybeOne", "postgres", getEventAppOnboardingReady.QueryError> & QueryColumns<getEventAppOnboardingReady.Row> & {
-  readonly source: string;
-  readonly "~standard": getEventAppOnboardingReady.StandardQuery;
-};
-export declare namespace getEventAppOnboardingReady {
-  type Params = { appId: string };
-  type Row = {
-    app_id: string;
-    /** True when the customer already has an existing mobile app and the CLI should not scaffold a fresh Capacitor app during onboarding. */
-    existing_app: boolean;
-    name: string | null;
-    /** True while the app is in the guided onboarding flow and may contain temporary onboarding/demo data. */
-    need_onboarding: boolean;
-    /**
-     * Feature ledger plus setup source.
-     * Shape: {"refreshed_at": iso, "features": {...}, "setup": {
-     * "todo_list_version": positive integer (default 2),
-     * "source": manual|cli|mcp|ai,
-     * "outcome": in_progress|completed|skipped|switched_to_manual,
-     * "steps": {step_id: {"status": done|skipped, "at": iso}}}} for v1-v3.
-     * Version 1 starts with add_app; version 2 starts with login_cli_mcp.
-     * Version 3 has seven flat goals. Version 4 has independent paths.
-     * OTA v1 uses setup.ota_todo_list_version="1" and setup.steps.ota.
-     * Builder v1 uses setup.builder_todo_list_version="1" and
-     * setup.steps.builder.ios/android. Each path is present only when assigned.
-     * Manual is the default when setup.source is missing.
-     */
-    onboarding: Json;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "existing_app"; decode(value: string): boolean }, { readonly name: "name"; decode(value: string): string }, { readonly name: "need_onboarding"; decode(value: string): boolean }, { readonly name: "onboarding"; decode(value: string): Json }] } }
-}
-
-export const getEventAppOwnerOrg = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT owner_org\nFROM public.apps\nWHERE app_id = :appId\nLIMIT 2\n",
-  params: ["appId"],
-  cardinality: "maybeOne",
-  text: "SELECT owner_org\nFROM public.apps\nWHERE app_id = $1\nLIMIT 2",
-  order: ["appId"],
-  marks: [[49,51]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["owner_org","text"]],
-  row: (v) => ({ "owner_org": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/events/get_event_app_owner_org.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getEventAppOwnerOrg.Params, getEventAppOwnerOrg.Row, "maybeOne", "postgres", getEventAppOwnerOrg.QueryError> & QueryColumns<getEventAppOwnerOrg.Row> & {
-  readonly source: string;
-  readonly "~standard": getEventAppOwnerOrg.StandardQuery;
-};
-export declare namespace getEventAppOwnerOrg {
-  type Params = { appId: string };
-  type Row = { owner_org: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }] } }
-}
-
 export const getEventChannelAlertSettings = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT\n  disable_auto_update,\n  public AND (ios OR android OR electron) AS default_download,\n  bundle_alert_enabled\nFROM public.channels\nWHERE app_id = :appId\n  AND name = :channelName::nullable(text)\nLIMIT 2\n",
   params: ["appId","channelName"],
@@ -1174,31 +851,6 @@ export declare namespace getEventOrgOnboardingReady {
   };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "website"; decode(value: string): string }] } }
-}
-
-export const getEventVersionMinUpdate = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, min_update_version\nFROM public.app_versions\nWHERE app_id = :appId\n  AND name = :versionName\nLIMIT 2\n",
-  params: ["appId","versionName"],
-  cardinality: "maybeOne",
-  text: "SELECT id, min_update_version\nFROM public.app_versions\nWHERE app_id = $1\n  AND name = $2\nLIMIT 2",
-  order: ["appId","versionName"],
-  marks: [[70,72],[86,88]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"versionName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["id","int8"],["min_update_version","text"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "id": v[0], "min_update_version": v[1] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/events/get_event_version_min_update.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getEventVersionMinUpdate.Params, getEventVersionMinUpdate.Row, "maybeOne", "postgres", getEventVersionMinUpdate.QueryError> & QueryColumns<getEventVersionMinUpdate.Row> & {
-  readonly source: string;
-  readonly "~standard": getEventVersionMinUpdate.StandardQuery;
-};
-export declare namespace getEventVersionMinUpdate {
-  type Params = { appId: string; versionName: string };
-  type Row = { id: bigint; min_update_version: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "min_update_version"; decode(value: string): string }] } }
 }
 
 export const getHas2faEnabled = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1495,30 +1147,6 @@ export declare namespace getOnboardingBillingSummary {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "stripe_info"; decode(value: string): { provisioned_at: string; status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null; trial_at: string; paid_at: string | null; canceled_at: string | null; subscription_id: string | null } }] } }
 }
 
-export const getOrgBillingEmailInfo = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT customer_id, management_email, created_by, name\nFROM public.orgs\nWHERE id = :orgId::uuid\n",
-  params: ["orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT customer_id, management_email, created_by, name\nFROM public.orgs\nWHERE id = $1::uuid",
-  order: ["orgId"],
-  marks: [[83,85]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["customer_id","text"],["management_email","text"],["created_by","text"],["name","text"]],
-  row: (v) => ({ "customer_id": v[0], "management_email": v[1], "created_by": v[2], "name": v[3] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/queries/billing/get_org_billing_email_info.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getOrgBillingEmailInfo.Params, getOrgBillingEmailInfo.Row, "maybeOne", "postgres", getOrgBillingEmailInfo.QueryError> & QueryColumns<getOrgBillingEmailInfo.Row> & {
-  readonly source: string;
-  readonly "~standard": getOrgBillingEmailInfo.StandardQuery;
-};
-export declare namespace getOrgBillingEmailInfo {
-  type Params = { orgId: string };
-  type Row = { customer_id: string | null; management_email: string; created_by: string; name: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "customer_id"; decode(value: string): string }, { readonly name: "management_email"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }] } }
-}
-
 export const getOrgCliWarnings = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.get_organization_cli_warnings(\n  orgid => :orgId::uuid,\n  cli_version => :cliVersion\n) AS value\n",
   params: ["orgId","cliVersion"],
@@ -1570,30 +1198,6 @@ export declare namespace getOrgCustomDomainProvider {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "provider_id"; decode(value: string): string }] } }
 }
 
-export const getOrgCustomerId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT customer_id\nFROM public.orgs\nWHERE id = :orgId::uuid\n",
-  params: ["orgId"],
-  cardinality: "maybeOne",
-  text: "SELECT customer_id\nFROM public.orgs\nWHERE id = $1::uuid",
-  order: ["orgId"],
-  marks: [[47,49]],
-  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["customer_id","text"]],
-  row: (v) => ({ "customer_id": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/queries/shared/get_org_customer_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getOrgCustomerId.Params, getOrgCustomerId.Row, "maybeOne", "postgres", getOrgCustomerId.QueryError> & QueryColumns<getOrgCustomerId.Row> & {
-  readonly source: string;
-  readonly "~standard": getOrgCustomerId.StandardQuery;
-};
-export declare namespace getOrgCustomerId {
-  type Params = { orgId: string };
-  type Row = { customer_id: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "customer_id"; decode(value: string): string }] } }
-}
-
 export const getOrgNotificationOverview = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :orgId::uuid AS org_id\n)\nSELECT\n  (SELECT COUNT(*)::int FROM public.notification_campaigns WHERE owner_org = input.org_id) AS campaigns,\n  (SELECT COUNT(*)::int FROM public.notification_provider_configs WHERE owner_org = input.org_id AND status = 'configured') AS configured_providers,\n  COALESCE(\n    (\n      SELECT array_agg(app_id ORDER BY app_id)\n      FROM public.apps\n      WHERE owner_org = input.org_id\n    ),\n    '{}'::text[]\n  ) AS app_ids\nFROM input\n",
   params: ["orgId"],
@@ -1618,81 +1222,6 @@ export declare namespace getOrgNotificationOverview {
   type Row = { campaigns: number; configured_providers: number; app_ids: (string | null)[] };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "campaigns"; decode(value: string): number }, { readonly name: "configured_providers"; decode(value: string): number }, { readonly name: "app_ids"; decode(value: string): (string | null)[] }] } }
-}
-
-export const getPlanByName = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT *\nFROM public.plans\nWHERE name = :name\nLIMIT 2\n",
-  params: ["name"],
-  cardinality: "many",
-  readOnly: true,
-  text: "SELECT *\nFROM public.plans\nWHERE name = $1\nLIMIT 2",
-  order: ["name"],
-  marks: [[40,42]],
-  inputs: {"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["created_at","timestamptz"],["updated_at","timestamptz"],["name","text"],["description","text"],["price_m","int8"],["price_y","int8"],["stripe_id","text"],["id","text"],["price_m_id","text"],["price_y_id","text"],["storage","int8"],["bandwidth","int8"],["mau","int8"],["market_desc","text"],["build_time_unit","int8"],["credit_id","text"],["native_build_concurrency","int"],["stripe_id_us","text"],["price_m_id_us","text"],["price_y_id_us","text"],["credit_id_us","text"],["alt_price_m_ids","text[]"],["alt_price_y_ids","text[]"],["regional_price_ids","json"],["native_build_queue_priority","int"],["observe_events","int8"],["price_amounts","json"],["terminal_time_unit","int8"],["terminal_concurrency","int"],["terminal_max_session_minutes","int"]],
-  readers: { int: reylo.readNumber, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "created_at": v[0], "updated_at": v[1], "name": v[2], "description": v[3], "price_m": v[4], "price_y": v[5], "stripe_id": v[6], "id": v[7], "price_m_id": v[8], "price_y_id": v[9], "storage": v[10], "bandwidth": v[11], "mau": v[12], "market_desc": v[13], "build_time_unit": v[14], "credit_id": v[15], "native_build_concurrency": v[16], "stripe_id_us": v[17], "price_m_id_us": v[18], "price_y_id_us": v[19], "credit_id_us": v[20], "alt_price_m_ids": v[21], "alt_price_y_ids": v[22], "regional_price_ids": v[23], "native_build_queue_priority": v[24], "observe_events": v[25], "price_amounts": v[26], "terminal_time_unit": v[27], "terminal_concurrency": v[28], "terminal_max_session_minutes": v[29] }),
-  dimensions: reylo.arrayDimensions,
-  key: ["stripe_id"],
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/credits/get_plan_by_name.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getPlanByName.Params, getPlanByName.Row, "many", "postgres", getPlanByName.QueryError> & QueryColumns<getPlanByName.Row> & {
-  readonly source: string;
-  readonly "~standard": getPlanByName.StandardQuery;
-};
-export declare namespace getPlanByName {
-  type Params = { name: string };
-  type Row = {
-    created_at: string;
-    updated_at: string;
-    name: string;
-    description: string;
-    price_m: bigint;
-    price_y: bigint;
-    stripe_id: string;
-    id: string;
-    price_m_id: string;
-    price_y_id: string;
-    storage: bigint;
-    bandwidth: bigint;
-    mau: bigint;
-    market_desc: string | null;
-    /** Maximum build time in seconds per billing cycle */
-    build_time_unit: bigint;
-    /** Stripe product identifier used for purchasing additional credits. */
-    credit_id: string;
-    /** Maximum number of active native builds allowed concurrently for this plan. */
-    native_build_concurrency: number;
-    /** Stripe product id on the US Stripe account. */
-    stripe_id_us: string | null;
-    /** Monthly Stripe price id on the US Stripe account. */
-    price_m_id_us: string | null;
-    /** Yearly Stripe price id on the US Stripe account. */
-    price_y_id_us: string | null;
-    /** Stripe product id for credit top-ups on the US Stripe account. */
-    credit_id_us: string | null;
-    /** Every other monthly Stripe price ID (EE and US) billed as this plan: regional tiers and replaced prices. */
-    alt_price_m_ids: (string | null)[];
-    /** Every other yearly Stripe price ID (EE and US) billed as this plan: regional tiers and replaced prices. */
-    alt_price_y_ids: (string | null)[];
-    /** Stripe prices per regional price tier: {"<tier>": {"price_m_id", "price_y_id", "price_m_id_us", "price_y_id_us"}}. Tiers absent here sell the full price. */
-    regional_price_ids: Record<string, Json>;
-    /** Base native build queue priority for this plan. Higher values start sooner when the builder queue is busy. Enterprise and custom plans should use the highest tier. */
-    native_build_queue_priority: number;
-    /** Included Capgo Observe events per billing cycle. Usage is the sum of daily event counts. Update-funnel stats are not part of this allowance. */
-    observe_events: bigint;
-    /** USD amount (cents per billing interval) a Stripe price bills, keyed by price ID, for prices that are not the plan price times their tier share: regional prices (rounded per tier) and replaced prices still billed on existing subscriptions. Revenue tracking uses it before the plan price. */
-    price_amounts: Record<string, Json>;
-    /** Cloud terminal seconds included per billing cycle; usage past it is charged from usage credits. */
-    terminal_time_unit: bigint;
-    /** Cloud terminal sessions an org on this plan can run at once. */
-    terminal_concurrency: number;
-    /** Longest cloud terminal session on this plan, in minutes. */
-    terminal_max_session_minutes: number;
-  };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "price_m"; decode(value: string): bigint }, { readonly name: "price_y"; decode(value: string): bigint }, { readonly name: "stripe_id"; decode(value: string): string }, { readonly name: "id"; decode(value: string): string }, { readonly name: "price_m_id"; decode(value: string): string }, { readonly name: "price_y_id"; decode(value: string): string }, { readonly name: "storage"; decode(value: string): bigint }, { readonly name: "bandwidth"; decode(value: string): bigint }, { readonly name: "mau"; decode(value: string): bigint }, { readonly name: "market_desc"; decode(value: string): string }, { readonly name: "build_time_unit"; decode(value: string): bigint }, { readonly name: "credit_id"; decode(value: string): string }, { readonly name: "native_build_concurrency"; decode(value: string): number }, { readonly name: "stripe_id_us"; decode(value: string): string }, { readonly name: "price_m_id_us"; decode(value: string): string }, { readonly name: "price_y_id_us"; decode(value: string): string }, { readonly name: "credit_id_us"; decode(value: string): string }, { readonly name: "alt_price_m_ids"; decode(value: string): (string | null)[] }, { readonly name: "alt_price_y_ids"; decode(value: string): (string | null)[] }, { readonly name: "regional_price_ids"; decode(value: string): Record<string, Json> }, { readonly name: "native_build_queue_priority"; decode(value: string): number }, { readonly name: "observe_events"; decode(value: string): bigint }, { readonly name: "price_amounts"; decode(value: string): Record<string, Json> }, { readonly name: "terminal_time_unit"; decode(value: string): bigint }, { readonly name: "terminal_concurrency"; decode(value: string): number }, { readonly name: "terminal_max_session_minutes"; decode(value: string): number }] } }
 }
 
 export const getPlanByStripeProductId = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1768,32 +1297,6 @@ export declare namespace getPlanByStripeProductId {
   };
   type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "price_m"; decode(value: string): bigint }, { readonly name: "price_y"; decode(value: string): bigint }, { readonly name: "stripe_id"; decode(value: string): string }, { readonly name: "id"; decode(value: string): string }, { readonly name: "price_m_id"; decode(value: string): string }, { readonly name: "price_y_id"; decode(value: string): string }, { readonly name: "storage"; decode(value: string): bigint }, { readonly name: "bandwidth"; decode(value: string): bigint }, { readonly name: "mau"; decode(value: string): bigint }, { readonly name: "market_desc"; decode(value: string): string }, { readonly name: "build_time_unit"; decode(value: string): bigint }, { readonly name: "credit_id"; decode(value: string): string }, { readonly name: "native_build_concurrency"; decode(value: string): number }, { readonly name: "stripe_id_us"; decode(value: string): string }, { readonly name: "price_m_id_us"; decode(value: string): string }, { readonly name: "price_y_id_us"; decode(value: string): string }, { readonly name: "credit_id_us"; decode(value: string): string }, { readonly name: "alt_price_m_ids"; decode(value: string): (string | null)[] }, { readonly name: "alt_price_y_ids"; decode(value: string): (string | null)[] }, { readonly name: "regional_price_ids"; decode(value: string): Record<string, Json> }, { readonly name: "native_build_queue_priority"; decode(value: string): number }, { readonly name: "observe_events"; decode(value: string): bigint }, { readonly name: "price_amounts"; decode(value: string): Record<string, Json> }, { readonly name: "terminal_time_unit"; decode(value: string): bigint }, { readonly name: "terminal_concurrency"; decode(value: string): number }, { readonly name: "terminal_max_session_minutes"; decode(value: string): number }] } }
-}
-
-export const getPlanNameAndMauByStripeId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT name, mau\nFROM public.plans\nWHERE stripe_id = :stripeId\n",
-  params: ["stripeId"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT name, mau\nFROM public.plans\nWHERE stripe_id = $1",
-  order: ["stripeId"],
-  marks: [[53,55]],
-  inputs: {"stripeId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["name","text"],["mau","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "name": v[0], "mau": v[1] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/queries/billing/get_plan_name_and_mau_by_stripe_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getPlanNameAndMauByStripeId.Params, getPlanNameAndMauByStripeId.Row, "maybeOne", "postgres", getPlanNameAndMauByStripeId.QueryError> & QueryColumns<getPlanNameAndMauByStripeId.Row> & {
-  readonly source: string;
-  readonly "~standard": getPlanNameAndMauByStripeId.StandardQuery;
-};
-export declare namespace getPlanNameAndMauByStripeId {
-  type Params = { stripeId: string };
-  type Row = { name: string; mau: bigint };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }, { readonly name: "mau"; decode(value: string): bigint }] } }
 }
 
 export const getReleaseLiveFailedDevices = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1948,61 +1451,6 @@ export declare namespace getRequestActorUserId {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "value"; decode(value: string): string }] } }
 }
 
-export const getStripeInfoPastDue = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT status, past_due_at, billing_account\nFROM public.stripe_info\nWHERE customer_id = :customerId\n",
-  params: ["customerId"],
-  cardinality: "maybeOne",
-  text: "SELECT status, past_due_at, billing_account\nFROM public.stripe_info\nWHERE customer_id = $1",
-  order: ["customerId"],
-  marks: [[88,90]],
-  inputs: {"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["status","text"],["past_due_at","timestamptz"],["billing_account","text"]],
-  readers: { timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "status": v[0], "past_due_at": v[1], "billing_account": v[2] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/queries/billing/get_stripe_info_past_due.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getStripeInfoPastDue.Params, getStripeInfoPastDue.Row, "maybeOne", "postgres", getStripeInfoPastDue.QueryError> & QueryColumns<getStripeInfoPastDue.Row> & {
-  readonly source: string;
-  readonly "~standard": getStripeInfoPastDue.StandardQuery;
-};
-export declare namespace getStripeInfoPastDue {
-  type Params = { customerId: string };
-  type Row = {
-    status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null;
-    /** Timestamp when the subscription entered the current Stripe past_due state. */
-    past_due_at: string | null;
-    /** Stripe account: ee (Capgo OÜ legacy) or us (CodepushGo LLC). */
-    billing_account: "ee" | "us";
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }, { readonly name: "past_due_at"; decode(value: string): string }, { readonly name: "billing_account"; decode(value: string): "ee" | "us" }] } }
-}
-
-export const getStripeInfoProductId = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT product_id\nFROM public.stripe_info\nWHERE customer_id = :customerId\nLIMIT 2\n",
-  params: ["customerId"],
-  cardinality: "maybeOne",
-  text: "SELECT product_id\nFROM public.stripe_info\nWHERE customer_id = $1\nLIMIT 2",
-  order: ["customerId"],
-  marks: [[62,64]],
-  inputs: {"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["product_id","text"]],
-  row: (v) => ({ "product_id": v[0] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/private/queries/credits/get_stripe_info_product_id.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getStripeInfoProductId.Params, getStripeInfoProductId.Row, "maybeOne", "postgres", getStripeInfoProductId.QueryError> & QueryColumns<getStripeInfoProductId.Row> & {
-  readonly source: string;
-  readonly "~standard": getStripeInfoProductId.StandardQuery;
-};
-export declare namespace getStripeInfoProductId {
-  type Params = { customerId: string };
-  type Row = { product_id: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "product_id"; decode(value: string): string }] } }
-}
-
 export const getUpdateDeliveryStatsByApp = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :startAt::timestamptz AS start_at\n),\nscoped AS (\n  SELECT\n    s.app_id,\n    s.device_id,\n    COALESCE(NULLIF(s.version_name, ''), 'unknown') AS version_name,\n    s.action,\n    s.created_at,\n    CASE\n      WHEN s.metadata ? 'duration_ms'\n        AND s.metadata ->> 'duration_ms' ~ '^[0-9]+(\\.[0-9]+)?$'\n        AND char_length(s.metadata ->> 'duration_ms') <= 15\n        THEN (s.metadata ->> 'duration_ms')::double precision\n      WHEN s.metadata ? 'duration'\n        AND s.metadata ->> 'duration' ~ '^[0-9]+(\\.[0-9]+)?$'\n        AND char_length(s.metadata ->> 'duration') <= 15\n        THEN (s.metadata ->> 'duration')::double precision\n      ELSE NULL\n    END AS meta_duration_ms\n  FROM public.stats s\n  CROSS JOIN input\n  WHERE s.created_at >= (input.start_at - INTERVAL '2 hours')\n    AND s.created_at < :endExclusive::timestamptz\n    AND s.action = ANY(:timingActions::public.stats_action[])\n    AND s.app_id = :appId\n),\nends AS (\n  SELECT s.*\n  FROM scoped s\n  CROSS JOIN input\n  WHERE s.action = ANY(:endActions::public.stats_action[])\n    AND s.created_at >= input.start_at\n),\nstarts AS (\n  SELECT *\n  FROM scoped\n  WHERE action = ANY(:startActions::public.stats_action[])\n),\ndeliveries AS (\n  SELECT\n    to_char(date_trunc('day', e.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,\n    e.app_id,\n    e.device_id,\n    COALESCE(\n      e.meta_duration_ms,\n      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000\n    ) AS duration_ms\n  FROM ends e\n  LEFT JOIN LATERAL (\n    SELECT s.created_at\n    FROM starts s\n    WHERE s.app_id = e.app_id\n      AND s.device_id = e.device_id\n      AND s.version_name = e.version_name\n      AND s.created_at <= e.created_at\n      AND s.created_at > e.created_at - INTERVAL '2 hours'\n    ORDER BY s.created_at DESC\n    LIMIT 1\n  ) AS start_event ON TRUE\n  WHERE COALESCE(\n    e.meta_duration_ms,\n    EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000\n  ) IS NOT NULL\n    AND COALESCE(\n      e.meta_duration_ms,\n      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000\n    ) >= 0\n    AND COALESCE(\n      e.meta_duration_ms,\n      EXTRACT(EPOCH FROM (e.created_at - start_event.created_at)) * 1000\n    ) <= 7200000\n),\ndaily AS (\n  SELECT\n    day,\n    count(*)::integer AS samples,\n    percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,\n    percentile_cont(0.75) WITHIN GROUP (ORDER BY duration_ms) AS p75_ms,\n    percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,\n    percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99_ms\n  FROM deliveries\n  GROUP BY day\n),\noverview AS (\n  SELECT\n    count(*)::integer AS samples,\n    count(DISTINCT (app_id, device_id))::integer AS devices,\n    percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,\n    percentile_cont(0.75) WITHIN GROUP (ORDER BY duration_ms) AS p75_ms,\n    percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,\n    percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99_ms\n  FROM deliveries\n)\nSELECT\n  COALESCE(\n    (SELECT json_agg(row_to_json(d) ORDER BY d.day) FROM daily d),\n    '[]'::json\n  ) AS daily,\n  COALESCE(\n    (SELECT row_to_json(o) FROM overview o),\n    json_build_object(\n      'samples', 0,\n      'devices', 0,\n      'p50_ms', null,\n      'p75_ms', null,\n      'p95_ms', null,\n      'p99_ms', null\n    )\n  ) AS overview\n",
   params: ["startAt","endExclusive","timingActions","appId","endActions","startActions"],
@@ -2108,31 +1556,6 @@ export declare namespace getUserEmailById {
   type Row = { email: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "email"; decode(value: string): string }] } }
-}
-
-export const getWritableChannel = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, app_id, owner_org, public\nFROM public.channels\nWHERE app_id = :appId AND id = :channelId::int8\n",
-  params: ["appId","channelId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, app_id, owner_org, public\nFROM public.channels\nWHERE app_id = $1 AND id = $2::int8",
-  order: ["appId","channelId"],
-  marks: [[73,75],[85,87]],
-  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
-  columns: [["id","int8"],["app_id","text"],["owner_org","text"],["public","bool"]],
-  readers: { bool: reylo.readBool, int8: reylo.readInt8 },
-  row: (v) => ({ "id": v[0], "app_id": v[1], "owner_org": v[2], "public": v[3] }),
-  outer: {},
-  source: "supabase/functions/_backend/private/queries/channels/get_writable_channel.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getWritableChannel.Params, getWritableChannel.Row, "maybeOne", "postgres", getWritableChannel.QueryError> & QueryColumns<getWritableChannel.Row> & {
-  readonly source: string;
-  readonly "~standard": getWritableChannel.StandardQuery;
-};
-export declare namespace getWritableChannel {
-  type Params = { appId: string; channelId: number | bigint | string };
-  type Row = { id: bigint; app_id: string; owner_org: string; public: boolean };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "public"; decode(value: string): boolean }] } }
 }
 
 export const listBundleInstallDeployVersions = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2527,120 +1950,6 @@ export declare namespace listOverrideDeviceIds {
   type Row = { device_id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "device_id"; decode(value: string): string }]; readonly ordered: true } }
-}
-
-export const listPlanPriceIds = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT stripe_id, stripe_id_us, price_m_id, price_y_id, price_m_id_us, price_y_id_us, regional_price_ids\nFROM public.plans\n",
-  params: [],
-  cardinality: "many",
-  readOnly: true,
-  text: "SELECT stripe_id, stripe_id_us, price_m_id, price_y_id, price_m_id_us, price_y_id_us, regional_price_ids\nFROM public.plans",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["stripe_id","text"],["stripe_id_us","text"],["price_m_id","text"],["price_y_id","text"],["price_m_id_us","text"],["price_y_id_us","text"],["regional_price_ids","json"]],
-  readers: { json: reylo.readJson },
-  row: (v) => ({ "stripe_id": v[0], "stripe_id_us": v[1], "price_m_id": v[2], "price_y_id": v[3], "price_m_id_us": v[4], "price_y_id_us": v[5], "regional_price_ids": v[6] }),
-  key: ["stripe_id"],
-  outer: {},
-  source: "supabase/functions/_backend/private/queries/plans/list_plan_price_ids.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listPlanPriceIds.Params, listPlanPriceIds.Row, "many", "postgres", listPlanPriceIds.QueryError> & QueryColumns<listPlanPriceIds.Row> & {
-  readonly source: string;
-  readonly "~standard": listPlanPriceIds.StandardQuery;
-};
-export declare namespace listPlanPriceIds {
-  type Params = Record<string, never>;
-  type Row = {
-    stripe_id: string;
-    /** Stripe product id on the US Stripe account. */
-    stripe_id_us: string | null;
-    price_m_id: string;
-    price_y_id: string;
-    /** Monthly Stripe price id on the US Stripe account. */
-    price_m_id_us: string | null;
-    /** Yearly Stripe price id on the US Stripe account. */
-    price_y_id_us: string | null;
-    /** Stripe prices per regional price tier: {"<tier>": {"price_m_id", "price_y_id", "price_m_id_us", "price_y_id_us"}}. Tiers absent here sell the full price. */
-    regional_price_ids: Record<string, Json>;
-  };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "stripe_id"; decode(value: string): string }, { readonly name: "stripe_id_us"; decode(value: string): string }, { readonly name: "price_m_id"; decode(value: string): string }, { readonly name: "price_y_id"; decode(value: string): string }, { readonly name: "price_m_id_us"; decode(value: string): string }, { readonly name: "price_y_id_us"; decode(value: string): string }, { readonly name: "regional_price_ids"; decode(value: string): Record<string, Json> }] } }
-}
-
-export const listPlansOrderedByPrice = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT *\nFROM public.plans\nORDER BY price_m\n",
-  params: [],
-  cardinality: "many",
-  readOnly: true,
-  text: "SELECT *\nFROM public.plans\nORDER BY price_m",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["created_at","timestamptz"],["updated_at","timestamptz"],["name","text"],["description","text"],["price_m","int8"],["price_y","int8"],["stripe_id","text"],["id","text"],["price_m_id","text"],["price_y_id","text"],["storage","int8"],["bandwidth","int8"],["mau","int8"],["market_desc","text"],["build_time_unit","int8"],["credit_id","text"],["native_build_concurrency","int"],["stripe_id_us","text"],["price_m_id_us","text"],["price_y_id_us","text"],["credit_id_us","text"],["alt_price_m_ids","text[]"],["alt_price_y_ids","text[]"],["regional_price_ids","json"],["native_build_queue_priority","int"],["observe_events","int8"],["price_amounts","json"],["terminal_time_unit","int8"],["terminal_concurrency","int"],["terminal_max_session_minutes","int"]],
-  readers: { int: reylo.readNumber, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "created_at": v[0], "updated_at": v[1], "name": v[2], "description": v[3], "price_m": v[4], "price_y": v[5], "stripe_id": v[6], "id": v[7], "price_m_id": v[8], "price_y_id": v[9], "storage": v[10], "bandwidth": v[11], "mau": v[12], "market_desc": v[13], "build_time_unit": v[14], "credit_id": v[15], "native_build_concurrency": v[16], "stripe_id_us": v[17], "price_m_id_us": v[18], "price_y_id_us": v[19], "credit_id_us": v[20], "alt_price_m_ids": v[21], "alt_price_y_ids": v[22], "regional_price_ids": v[23], "native_build_queue_priority": v[24], "observe_events": v[25], "price_amounts": v[26], "terminal_time_unit": v[27], "terminal_concurrency": v[28], "terminal_max_session_minutes": v[29] }),
-  dimensions: reylo.arrayDimensions,
-  key: ["stripe_id"],
-  outer: {"order":true},
-  source: "supabase/functions/_backend/private/queries/plans/list_plans_ordered_by_price.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listPlansOrderedByPrice.Params, listPlansOrderedByPrice.Row, "many", "postgres", listPlansOrderedByPrice.QueryError> & QueryColumns<listPlansOrderedByPrice.Row> & {
-  readonly source: string;
-  readonly "~standard": listPlansOrderedByPrice.StandardQuery;
-};
-export declare namespace listPlansOrderedByPrice {
-  type Params = Record<string, never>;
-  type Row = {
-    created_at: string;
-    updated_at: string;
-    name: string;
-    description: string;
-    price_m: bigint;
-    price_y: bigint;
-    stripe_id: string;
-    id: string;
-    price_m_id: string;
-    price_y_id: string;
-    storage: bigint;
-    bandwidth: bigint;
-    mau: bigint;
-    market_desc: string | null;
-    /** Maximum build time in seconds per billing cycle */
-    build_time_unit: bigint;
-    /** Stripe product identifier used for purchasing additional credits. */
-    credit_id: string;
-    /** Maximum number of active native builds allowed concurrently for this plan. */
-    native_build_concurrency: number;
-    /** Stripe product id on the US Stripe account. */
-    stripe_id_us: string | null;
-    /** Monthly Stripe price id on the US Stripe account. */
-    price_m_id_us: string | null;
-    /** Yearly Stripe price id on the US Stripe account. */
-    price_y_id_us: string | null;
-    /** Stripe product id for credit top-ups on the US Stripe account. */
-    credit_id_us: string | null;
-    /** Every other monthly Stripe price ID (EE and US) billed as this plan: regional tiers and replaced prices. */
-    alt_price_m_ids: (string | null)[];
-    /** Every other yearly Stripe price ID (EE and US) billed as this plan: regional tiers and replaced prices. */
-    alt_price_y_ids: (string | null)[];
-    /** Stripe prices per regional price tier: {"<tier>": {"price_m_id", "price_y_id", "price_m_id_us", "price_y_id_us"}}. Tiers absent here sell the full price. */
-    regional_price_ids: Record<string, Json>;
-    /** Base native build queue priority for this plan. Higher values start sooner when the builder queue is busy. Enterprise and custom plans should use the highest tier. */
-    native_build_queue_priority: number;
-    /** Included Capgo Observe events per billing cycle. Usage is the sum of daily event counts. Update-funnel stats are not part of this allowance. */
-    observe_events: bigint;
-    /** USD amount (cents per billing interval) a Stripe price bills, keyed by price ID, for prices that are not the plan price times their tier share: regional prices (rounded per tier) and replaced prices still billed on existing subscriptions. Revenue tracking uses it before the plan price. */
-    price_amounts: Record<string, Json>;
-    /** Cloud terminal seconds included per billing cycle; usage past it is charged from usage credits. */
-    terminal_time_unit: bigint;
-    /** Cloud terminal sessions an org on this plan can run at once. */
-    terminal_concurrency: number;
-    /** Longest cloud terminal session on this plan, in minutes. */
-    terminal_max_session_minutes: number;
-  };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "description"; decode(value: string): string }, { readonly name: "price_m"; decode(value: string): bigint }, { readonly name: "price_y"; decode(value: string): bigint }, { readonly name: "stripe_id"; decode(value: string): string }, { readonly name: "id"; decode(value: string): string }, { readonly name: "price_m_id"; decode(value: string): string }, { readonly name: "price_y_id"; decode(value: string): string }, { readonly name: "storage"; decode(value: string): bigint }, { readonly name: "bandwidth"; decode(value: string): bigint }, { readonly name: "mau"; decode(value: string): bigint }, { readonly name: "market_desc"; decode(value: string): string }, { readonly name: "build_time_unit"; decode(value: string): bigint }, { readonly name: "credit_id"; decode(value: string): string }, { readonly name: "native_build_concurrency"; decode(value: string): number }, { readonly name: "stripe_id_us"; decode(value: string): string }, { readonly name: "price_m_id_us"; decode(value: string): string }, { readonly name: "price_y_id_us"; decode(value: string): string }, { readonly name: "credit_id_us"; decode(value: string): string }, { readonly name: "alt_price_m_ids"; decode(value: string): (string | null)[] }, { readonly name: "alt_price_y_ids"; decode(value: string): (string | null)[] }, { readonly name: "regional_price_ids"; decode(value: string): Record<string, Json> }, { readonly name: "native_build_queue_priority"; decode(value: string): number }, { readonly name: "observe_events"; decode(value: string): bigint }, { readonly name: "price_amounts"; decode(value: string): Record<string, Json> }, { readonly name: "terminal_time_unit"; decode(value: string): bigint }, { readonly name: "terminal_concurrency"; decode(value: string): number }, { readonly name: "terminal_max_session_minutes"; decode(value: string): number }] } }
 }
 
 export const listReleaseLiveCandidates = /*#__PURE__*/ reylo.definePostgresQuery({

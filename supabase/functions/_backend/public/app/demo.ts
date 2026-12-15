@@ -7,12 +7,12 @@ import { simpleError } from '../../utils/hono.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { beginWriteTransaction, closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit, orderBy, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsFull, appsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import {
   deleteAppMetricsCacheByOrg,
   deleteUntouchedDemoChannels,
-  listAppOnboardingStatusByOrgAndId,
-  listLatestPendingOnboardingAppsForOrg,
-  listPendingOnboardingAppByOrgAndId,
   resetOnboardingDemoAppData,
   seedDemoAppVersions,
   seedDemoBuildRequests,
@@ -443,7 +443,7 @@ async function seedOnboardingDemoDataInTransaction(
 
 type AppRow = Database['public']['Tables']['apps']['Row']
 
-function normalizeAppRow(row: listLatestPendingOnboardingAppsForOrg.Row): AppRow {
+function normalizeAppRow(row: appsFull.Row): AppRow {
   return {
     ...row,
     retention: Number(row.retention),
@@ -474,15 +474,22 @@ async function getExistingPendingApp(
   ownerOrg: string,
   appId: string,
 ) {
-  const { data: pendingApp, error } = await runPgQuery(c, pg =>
-    listPendingOnboardingAppByOrgAndId.run(pg, { ownerOrg, appId }))
+  const { data: pendingApp, error } = await runPgQuery(c, async pg => atMostOne(await appsFull.extend(
+    where`${appsFull.$owner_org} = ${ownerOrg}`,
+    where`${appsFull.$app_id} = ${appId}`,
+    where`${appsFull.$need_onboarding} = ${true}`,
+    limit(2),
+  ).run(pg)))
 
   if (!error && pendingApp) {
     return normalizeAppRow(pendingApp)
   }
 
-  const { data: existingApp, error: existingAppError } = await runPgQuery(c, pg =>
-    listAppOnboardingStatusByOrgAndId.run(pg, { ownerOrg, appId }))
+  const { data: existingApp, error: existingAppError } = await runPgQuery(c, async pg => atMostOne(await appsRef.extend(
+    where`${appsRef.$owner_org} = ${ownerOrg}`,
+    where`${appsRef.$app_id} = ${appId}`,
+    limit(2),
+  ).run(pg)))
 
   if (!existingAppError && existingApp && existingApp.need_onboarding !== true) {
     cloudlog({ requestId: c.get('requestId'), message: 'Attempted demo seeding on completed app', app_id: appId })
@@ -497,8 +504,12 @@ async function getLatestPendingAppForOrg(
   c: Context<MiddlewareKeyVariables>,
   ownerOrg: string,
 ) {
-  const { data, error } = await runPgQuery(c, pg =>
-    listLatestPendingOnboardingAppsForOrg.run(pg, { ownerOrg }))
+  const { data, error } = await runPgQuery(c, pg => appsFull.extend(
+    where`${appsFull.$owner_org} = ${ownerOrg}`,
+    where`${appsFull.$need_onboarding} = ${true}`,
+    orderBy`${appsFull.$created_at} DESC`,
+    limit(2),
+  ).run(pg))
 
   if (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'Error loading pending onboarding app for org', error, owner_org: ownerOrg })

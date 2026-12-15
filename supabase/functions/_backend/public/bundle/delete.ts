@@ -9,12 +9,13 @@ import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { where } from '../../utils/reylo_clauses.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 import {
   checkBundleIsActive,
   findActiveBundleIdsByName,
   findLatestActiveBundleIdByName,
-  listChannelLinkedVersions,
   listChannelsLinkedToBundle,
   softDeleteBundleById,
 } from '../app_queries.generated.ts'
@@ -26,9 +27,9 @@ interface GetLatest {
 }
 
 async function getLinkedChannelVersionIds(client: PgQueryClient, appId: string) {
-  let rows: listChannelLinkedVersions.Row[]
+  let rows: channelsRef.Row[]
   try {
-    rows = await listChannelLinkedVersions.run(client, { appId })
+    rows = await channelsRef.extend(where`${channelsRef.$app_id} = ${appId}`).run(client)
   }
   catch (error) {
     throw simpleError('cannot_check_linked_channels', 'Cannot check linked channels', { supabaseError: error })

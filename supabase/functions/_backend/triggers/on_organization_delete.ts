@@ -7,7 +7,7 @@ import { removeImageFolder } from '../utils/image_storage.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { cancelSubscription } from '../utils/stripe.ts'
-import { deleteStripeInfoByCustomerId } from './queries.generated.ts'
+import { deleteStripeInfoByCustomerId } from '../utils/shared_queries/billing.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 

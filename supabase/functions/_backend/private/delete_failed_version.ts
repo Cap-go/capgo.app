@@ -9,7 +9,8 @@ import { s3 } from '../utils/s3.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
-import { deleteFailedR2DirectVersion, findAppOwnerOrgByAppId, findFailedR2DirectVersion } from './queries.generated.ts'
+import { appByAppId } from '../utils/shared_queries/lookups.ts'
+import { deleteFailedR2DirectVersion, findFailedR2DirectVersion } from './queries.generated.ts'
 
 interface DataUpload {
   app_id: string
@@ -43,9 +44,7 @@ app.delete('/', middlewareKey(), async (c) => {
 
   let errorApp: unknown = null
   try {
-    const appRow = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => findAppOwnerOrgByAppId.run(client, {
-      appId: body.app_id,
-    }))
+    const appRow = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => appByAppId(body.app_id).run(client).then(rows => rows[0] ?? null))
     if (!appRow)
       errorApp = singleRowError(0)
   }

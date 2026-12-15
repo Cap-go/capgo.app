@@ -8,8 +8,10 @@ import { isTransientDatabaseError, readPgErrorCode } from '../../utils/pg_errors
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { updateOrCreateChannelDevice } from '../../utils/supabase.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
-import { listChannelForDeviceOverride } from '../app_queries.generated.ts'
 
 export async function post(c: Context<MiddlewareKeyVariables, any, object>, body: DeviceLink, apikey: Database['public']['Tables']['apikeys']['Row']) {
   if (!body.device_id || !body.app_id) {
@@ -42,8 +44,11 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     let dataChannel: { id: number, public: boolean, owner_org: string } | null = null
     let dbError: unknown = null
     try {
-      const row = await withRlsContext(c, principal, client =>
-        listChannelForDeviceOverride.run(client, { appId: body.app_id, name: body.channel! }))
+      const row = await withRlsContext(c, principal, async client => atMostOne(await channelsRef.extend(
+        where`${channelsRef.$app_id} = ${body.app_id}`,
+        where`${channelsRef.$name} = ${body.channel!}`,
+        limit(2),
+      ).run(client)))
       dataChannel = row
         ? { id: Number(row.id), public: row.public, owner_org: row.owner_org }
         : null

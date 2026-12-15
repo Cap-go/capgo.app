@@ -2,31 +2,6 @@
 import * as reylo from "reylo/module";
 import type { Query, QueryColumns } from "reylo";
 
-export const acquireIpRateLimitLock = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT pg_advisory_xact_lock(hashtextextended(:lockKey, 0))\n",
-  params: ["lockKey"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-  order: ["lockKey"],
-  marks: [[46,48]],
-  inputs: {"lockKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
-  columns: [["pg_advisory_xact_lock","text"]],
-  row: (v) => ({ "pg_advisory_xact_lock": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/mcp/queries/acquire_ip_rate_limit_lock.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<acquireIpRateLimitLock.Params, acquireIpRateLimitLock.Row, "one", "postgres", acquireIpRateLimitLock.QueryError> & QueryColumns<acquireIpRateLimitLock.Row> & {
-  readonly source: string;
-  readonly "~standard": acquireIpRateLimitLock.StandardQuery;
-};
-export declare namespace acquireIpRateLimitLock {
-  type Params = { lockKey: string };
-  type Row = string | null;
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "pg_advisory_xact_lock"; decode(value: string): string }] } }
-}
-
 export const clearStaleAgentIdentityIpHashes = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.agent_identity_registrations\nSET ip_hash = NULL\nWHERE ip_hash IS NOT NULL\n  AND created_at < now() - interval '1 day'\n",
   params: [],

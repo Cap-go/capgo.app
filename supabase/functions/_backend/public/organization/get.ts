@@ -7,10 +7,11 @@ import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validatio
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit, offset, where } from '../../utils/reylo_clauses.ts'
+import { orgsFull } from '../../utils/shared_queries/billing.generated.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
 import { apikeyHasOrgRightWithPolicy } from '../../utils/supabase.ts'
 import { fetchLimit } from '../../utils/utils.ts'
-import { getOrgById, listOrgsPage } from '../queries.generated.ts'
 
 const bodySchema = z.object({
   orgId: z.string().optional(),
@@ -95,7 +96,7 @@ async function fetchOrg(
 ) {
   let data: unknown
   try {
-    data = await withRlsContext(c, principal, client => getOrgById.run(client, { orgId }))
+    data = await withRlsContext(c, principal, client => orgsFull.extend(where`${orgsFull.$id} = ${orgId}`, limit(1)).run(client).then(rows => rows[0] ?? null))
   }
   catch (error) {
     throw simpleError('cannot_get_organization', 'Cannot get organization', { error })
@@ -115,7 +116,7 @@ async function fetchOrgs(
   const from = page * fetchLimit
   let data: unknown[]
   try {
-    data = await withRlsContext(c, principal, client => listOrgsPage.run(client, { limit: fetchLimit, offset: from }))
+    data = await withRlsContext(c, principal, client => orgsFull.extend(limit(fetchLimit), offset(from)).run(client))
   }
   catch (error) {
     throw simpleError('cannot_get_organizations', 'Cannot get organizations', { error })

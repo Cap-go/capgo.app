@@ -28,10 +28,10 @@ import {
 } from '../../utils/nativeNotifications.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
 import { isLimited, isValidAppId } from '../../utils/utils.ts'
 import { version } from '../../utils/version.ts'
 import {
-  getAppOwnerOrgForBuild,
   getExistingNotificationProviderSecret,
   getNotificationAppSettings,
   insertNotificationCampaign,
@@ -290,7 +290,7 @@ async function getAppOwnerOrg(c: Context<MiddlewareKeyVariables>, appId: string)
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const row = await getAppOwnerOrgForBuild.run(pgClient, { appId })
+    const [row] = await appByAppId(appId).run(pgClient)
     const ownerOrg = row?.owner_org
     if (!ownerOrg)
       throw quickError(404, 'app_not_found', 'App not found', { app_id: appId })

@@ -15,7 +15,8 @@ import { getCheckoutPlanPrice, getPriceCurrencyAmounts, getStripe } from '../uti
 import { getBillingAccountForCustomer, getRequestCountry, isStripeConfiguredForAccount } from '../utils/stripe_billing.ts'
 import { isProvisionedStripeCustomerId } from '../utils/stripe_org.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
-import { getOrgCustomerId, listPlanPriceIds } from './queries.generated.ts'
+import { plansFull } from '../utils/shared_queries/billing.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 
 const PLAN_PRICES_CACHE_PATH = '/private/plan_prices'
 const PLAN_PRICES_TTL_SECONDS = 60 * 60
@@ -81,7 +82,7 @@ interface PlanPriceRow {
 // The plan catalog is readable by anyone through RLS; signed-in requests read it as the user.
 async function listPlans(c: Context, authorization: string | null): Promise<PlanPriceRow[]> {
   try {
-    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => listPlanPriceIds.run(client, {}))
+    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => plansFull.run(client))
   }
   catch (error) {
     throw simpleError('plans_not_found', 'Cannot load plans', { error })
@@ -207,7 +208,7 @@ app.get('/', middlewareAuth, async (c) => {
   // RLS: only members of the org can read its billing currency.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => getOrgCustomerId.run(client, { orgId }))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)

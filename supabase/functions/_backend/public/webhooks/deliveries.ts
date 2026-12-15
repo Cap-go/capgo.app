@@ -12,10 +12,10 @@ import {
   getWebhookPublicUrlValidationError,
   queueWebhookDelivery,
 } from '../../utils/webhook.ts'
+import { webhookById } from '../../utils/webhook_lookups.ts'
 import {
   countWebhookDeliveries,
   countWebhookDeliveriesByStatus,
-  getWebhookOrgById,
   listWebhookDeliveries,
   listWebhookDeliveriesByStatus,
   resetFailedWebhookDelivery,
@@ -55,7 +55,9 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
   const pg = await getPgClient(c)
   try {
     // Verify webhook belongs to org
-    const webhook = await getWebhookOrgById.run(pg, { webhookId: body.webhookId })
+    const webhook = await Promise.resolve()
+      .then(() => webhookById(body.webhookId).run(pg))
+      .then(rows => rows[0] ?? null)
       .catch(() => null)
 
     if (!webhook) {

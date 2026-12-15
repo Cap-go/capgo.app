@@ -15,7 +15,8 @@ import {
   normalizeWebhookDeliveryVersion,
   updateDeliveryResult,
 } from '../../utils/webhook.ts'
-import { getWebhookByIdFull, setTestWebhookDeliveryAttemptCount } from '../queries.generated.ts'
+import { webhookFullById } from '../../utils/webhook_lookups.ts'
+import { setTestWebhookDeliveryAttemptCount } from '../queries.generated.ts'
 import { checkWebhookPermissionV2 } from './index.ts'
 
 const bodySchema = z.object({
@@ -26,7 +27,7 @@ const bodySchema = z.object({
 async function getWebhookForTest(c: Context<MiddlewareKeyVariables>, webhookId: string) {
   const pg = await getPgClient(c)
   try {
-    return (await getWebhookByIdFull.run(pg, { webhookId })) as Database['public']['Tables']['webhooks']['Row'] | null
+    return ((await webhookFullById(webhookId).run(pg))[0] ?? null) as Database['public']['Tables']['webhooks']['Row'] | null
   }
   catch {
     return null

@@ -619,7 +619,7 @@ describe('private/cli storage icon upload', () => {
     expect(mocks.checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.create_app', { orgId: ORG_ID })
     expect(mocks.upload).toHaveBeenCalled()
     // Existence is resolved on the connection role, not through the caller key.
-    expect(mocks.adminQuery).toHaveBeenCalledWith('SELECT app_id, owner_org\nFROM public.apps\nWHERE app_id = $1\nLIMIT 1', ['com.example.app'])
+    expect(mocks.adminQuery).toHaveBeenCalledWith(expect.stringMatching(/FROM public\.apps\n\) reylo_query where \(reylo_query\."app_id" = \$1\) limit \$2$/), ['com.example.app', 1])
     expect(mocks.principals).toEqual([])
   })
 

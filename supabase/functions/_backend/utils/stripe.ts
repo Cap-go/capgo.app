@@ -2,16 +2,16 @@ import type { PgQueryClient } from './pg.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
 import {
   getPlanPriceIdsByProduct,
-  getStripeInfoForSync,
   listDefaultCreditStepsByType,
-  lookupActiveSubscriptionId as lookupActiveSubscriptionIdQuery,
   updateStripeInfoCustomerCountry,
 } from './billing_queries.generated.ts'
 import type { Context } from 'hono'
 import type { BillingAccount } from './stripe_billing.ts'
+import type { stripeInfoRef } from './shared_queries/billing.generated.ts'
 import type { Database } from './supabase.types.ts'
 import Stripe from 'stripe'
 import type { PriceTier } from './country_price_tier.ts'
+import { findStripeInfoRow } from './billing_rows.ts'
 import { isCheckoutAmountLimit } from './checkout_limit.ts'
 import { getCreditQuote } from './credit_currency.ts'
 import { FULL_PRICE_TIER, priceTierForCountries } from './country_price_tier.ts'
@@ -697,9 +697,9 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
       }
     }
 
-    let currentStripeInfo: getStripeInfoForSync.Row | null
+    let currentStripeInfo: stripeInfoRef.Row | null
     try {
-      currentStripeInfo = await withRlsContext(c, servicePrincipal, client => getStripeInfoForSync.run(client, { customerId }))
+      currentStripeInfo = await withRlsContext(c, servicePrincipal, client => findStripeInfoRow(client, customerId))
     }
     catch (currentStripeInfoError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'syncSubscriptionData current stripe_info', error: currentStripeInfoError })
@@ -796,9 +796,9 @@ export type PortalFlow = 'cancel_subscription'
 // known is false on a stripe_info read error: the subscription may exist, so callers must not
 // treat null as "no subscription" for destructive work (e.g. spare-card detach).
 export async function lookupActiveSubscriptionId(c: Context, customerId: string) {
-  let data: lookupActiveSubscriptionIdQuery.Row | null
+  let data: stripeInfoRef.Row | null
   try {
-    data = await withRlsContext(c, servicePrincipal, client => lookupActiveSubscriptionIdQuery.run(client, { customerId }))
+    data = await withRlsContext(c, servicePrincipal, client => findStripeInfoRow(client, customerId))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getActiveSubscriptionId', error })

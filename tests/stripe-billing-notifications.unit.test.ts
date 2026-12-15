@@ -60,7 +60,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
 // getPgClient; route RLS-context queries to the same fake explicitly.
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])), null),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [], 'rls')), null),
 }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
@@ -173,7 +173,7 @@ function database(
   },
 ) {
   const processedEvents = new Map<string, string>()
-  mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+  mocks.query.mockImplementation(async (text: string, values: unknown[] = [], via?: 'rls') => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
     if (!table)
       return { rows: [] }
@@ -189,8 +189,10 @@ function database(
       else
         rows = linked ? [org] : []
     }
-    else if (table === 'stripe_info' && text.includes('SELECT billing_account')) {
-      rows = [{ billing_account: storedAccount }]
+    else if (table === 'stripe_info' && text.includes(') reylo_query') && !text.includes('SELECT *')) {
+      // The lean stripe_info lookup: getBillingAccountForCustomer reads it through withRlsContext; the
+      // Bento plan-tag sync reads it on the admin connection, where these fixtures store no plan ids.
+      rows = via === 'rls' ? [{ billing_account: storedAccount }] : []
     }
     else if (table === 'stripe_info' && text.includes('SELECT *')) {
       const merged = fullStripeInfoRow({
@@ -207,6 +209,35 @@ function database(
         extra_mau: payment?.cached_extra_mau !== undefined ? payment.cached_extra_mau : (payment?.extra_mau ?? 0),
       })
       rows = [merged]
+    }
+    else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
+      const eventOccurredAtIso = String(values[0])
+      const subscriptionId = String(values[2])
+      const eventOccurredAtMs = new Date(eventOccurredAtIso).getTime()
+      const needsRecoveryValidation = Boolean(values[3])
+      const pastDueMs = payment.past_due_at ? new Date(payment.past_due_at).getTime() : null
+      if (payment.subscription_id === subscriptionId && payment.status === 'failed') {
+        rows = [{ status: 'failed', cleared_past_due: false }]
+      }
+      else if (
+        payment.subscription_id === subscriptionId
+        && payment.status === 'succeeded'
+        && (pastDueMs === null || pastDueMs <= eventOccurredAtMs)
+        && (needsRecoveryValidation || pastDueMs !== null)
+      ) {
+        let clearedPastDue = false
+        if (pastDueMs !== null && pastDueMs <= eventOccurredAtMs) {
+          clearedPastDue = true
+          payment.past_due_at = null
+          const storedMs = payment.last_stripe_event_at ? new Date(payment.last_stripe_event_at).getTime() : -Infinity
+          if (eventOccurredAtMs > storedMs)
+            payment.last_stripe_event_at = eventOccurredAtIso
+        }
+        rows = [{ status: 'succeeded', cleared_past_due: clearedPastDue }]
+      }
+      else {
+        rows = []
+      }
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
       if (payment) {
@@ -235,33 +266,6 @@ function database(
         rows = []
       }
     }
-    else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
-      const eventOccurredAtIso = String(values[0])
-      const subscriptionId = String(values[2])
-      const eventOccurredAtMs = new Date(eventOccurredAtIso).getTime()
-      const needsRecoveryValidation = Boolean(values[3])
-      const pastDueMs = payment.past_due_at ? new Date(payment.past_due_at).getTime() : null
-      if (payment.subscription_id === subscriptionId && payment.status === 'failed') {
-        rows = [{ status: 'failed' }]
-      }
-      else if (
-        payment.subscription_id === subscriptionId
-        && payment.status === 'succeeded'
-        && (pastDueMs === null || pastDueMs <= eventOccurredAtMs)
-        && (needsRecoveryValidation || pastDueMs !== null)
-      ) {
-        if (pastDueMs !== null && pastDueMs <= eventOccurredAtMs) {
-          payment.past_due_at = null
-          const storedMs = payment.last_stripe_event_at ? new Date(payment.last_stripe_event_at).getTime() : -Infinity
-          if (eventOccurredAtMs > storedMs)
-            payment.last_stripe_event_at = eventOccurredAtIso
-        }
-        rows = [{ status: 'succeeded' }]
-      }
-      else {
-        rows = []
-      }
-    }
     else if (table === 'stripe_info' && text.includes('RETURNING dunning_emails') && payment) {
       rows = (payment.dunning_emails?.length ?? 0) > 0 ? [{ dunning_emails: [...payment.dunning_emails!] }] : []
     }
@@ -280,6 +284,9 @@ function database(
       payment.paid_at ??= String(values[0])
       if (text.includes('past_due_at = NULL'))
         payment.past_due_at = null
+    }
+    else if (table === 'stripe_info' && text.includes('SET past_due_at = NULL') && payment) {
+      payment.past_due_at = null
     }
     else if (table === 'processed_stripe_events' && text.includes('INSERT INTO')) {
       const eventId = String(values[0])
@@ -418,7 +425,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(response.status).toBe(matches ? 200 : 500)
     expect(cancel).toHaveBeenCalledTimes(matches ? 1 : 0)
     expect(mocks.query.mock.calls.some(([sql]) => sql.includes('UPDATE public.trial_activation_receipts'))).toBe(matches)
-    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.orgs') || sql.includes('SELECT * FROM public.stripe_info'))).toBe(false)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.orgs') || sql.includes('SELECT *\nFROM public.stripe_info'))).toBe(false)
     expect(mocks.fetch).not.toHaveBeenCalled()
   })
 
@@ -920,7 +927,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     }
 
     expect((await deliver(account, event)).status).toBe(200)
-    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SELECT price_id, product_id') && sql.includes('FROM public.stripe_info'))).toBe(true)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('FROM public.stripe_info\n) reylo_query'))).toBe(true)
     expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SET past_due_at = CASE'))).toBe(false)
     expect(payment.past_due_at).toBe('2025-10-01T00:00:00.000Z')
     expect(payment.dunning_emails).toEqual(['still-dunning-plan-b@example.com'])
@@ -1549,6 +1556,235 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
     expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
     expect(sentEvents.map(e => e.email)).toContain('replacement-sub@example.com')
+  })
+
+  it('refreshes plan status when clearing past_due_at on invoice.paid but skips refresh on normal on-time card renewal', async () => {
+    const recoveryPayment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_past_due_refresh',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, recoveryPayment)
+    const pastDueCardInvoiceEvent = {
+      id: 'evt_synthetic_card_past_due_refresh',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_card_past_due_refresh',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-12',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 9900,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: recoveryPayment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, pastDueCardInvoiceEvent)).status).toBe(200)
+    expect(recoveryPayment.past_due_at).toBeNull()
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SET past_due_at = CASE') && sql.includes('build_time_exceeded = CASE'))).toBe(true)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('org_stats_refresh_state'))).toBe(true)
+
+    const onTimePayment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_ontime_renewal',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: null as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, onTimePayment)
+    mocks.query.mockClear()
+
+    expect((await deliver(account, {
+      ...pastDueCardInvoiceEvent,
+      id: 'evt_synthetic_card_ontime_renewal',
+      data: {
+        object: {
+          ...pastDueCardInvoiceEvent.data.object,
+          parent: { type: 'subscription_details', subscription_details: { subscription: onTimePayment.subscription_id } },
+        },
+      },
+    })).status).toBe(200)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('org_stats_refresh_state'))).toBe(false)
+  })
+
+  it('refreshes plan status and purges caches when already_succeeded clears live past_due_at', async () => {
+    const payment = {
+      status: 'succeeded',
+      cached_status: 'created',
+      subscription_id: 'sub_synthetic_already_succeeded_recovery',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2026-01-01T00:00:00.000Z' as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_already_succeeded_past_due',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_already_succeeded_past_due',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-13',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 9900,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(payment.past_due_at).toBeNull()
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SET past_due_at = NULL') && sql.includes('build_time_exceeded = false'))).toBe(true)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('org_stats_refresh_state'))).toBe(true)
+  })
+
+  it('refreshes plan status in invoicePaid finally when applyBankTransferPlanAfterPayment throws, and refreshes only once when it succeeds', async () => {
+    const extraLine = {
+      amount: 6000,
+      quantity: 2,
+      pricing: { price_details: { price: 'price_extra' } },
+      parent: { subscription_item_details: { proration: true } },
+    }
+    const baseInvoiceObject = {
+      id: 'in_synthetic_bt_first',
+      object: 'invoice',
+      customer: org.customer_id,
+      number: 'EXAMPLE-14',
+      status: 'paid',
+      total: 15900,
+      amount_paid: 15900,
+      amount_paid_off_stripe: 0,
+      collection_method: 'send_invoice',
+      billing_reason: 'subscription_create',
+      metadata: { capgo_bank_transfer: '1' },
+      lines: {
+        data: [
+          {
+            amount: 9900,
+            quantity: 1,
+            pricing: { price_details: { price: 'price_year' } },
+            parent: { subscription_item_details: { proration: false } },
+          },
+          extraLine,
+        ],
+        has_more: false,
+      },
+    }
+    const makeSubscription = (subscriptionId: string) => ({
+      id: subscriptionId,
+      metadata: { capgo_bank_transfer: '1' },
+      items: {
+        data: [
+          {
+            quantity: 1,
+            plan: { id: 'price_year', product: 'prod_year', usage_type: 'licensed' },
+            price: { id: 'price_year', product: 'prod_year', metadata: {} },
+          },
+          {
+            quantity: 2,
+            plan: { id: 'price_extra', product: 'prod_extra', usage_type: 'licensed' },
+            price: { id: 'price_extra', product: 'prod_extra', metadata: { capgo_kind: 'extra_mau' } },
+          },
+        ],
+      },
+    })
+
+    // 1. applyBankTransferPlanAfterPayment throws after persistInvoicePayment commits -> webhook returns 500 AND finally still triggers refresh.
+    const failingPayment = {
+      status: 'created',
+      subscription_id: 'sub_synthetic_bt_throw',
+      product_id: 'prod_year',
+      price_id: 'price_year',
+      extra_mau: 0,
+      paid_at: null as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, failingPayment)
+    const retrieveThrow = vi.fn()
+      .mockResolvedValueOnce(makeSubscription(failingPayment.subscription_id))
+      .mockRejectedValueOnce(new Error('stripe subscription lookup temporary failure'))
+    mocks.getStripe.mockReturnValue({
+      webhooks: stripe.webhooks,
+      customers: { retrieve: mocks.retrieve },
+      invoicePayments: { list: mocks.invoicePayments },
+      subscriptions: { retrieve: retrieveThrow },
+      invoices: { listLineItems: vi.fn(async () => ({ data: baseInvoiceObject.lines.data, has_more: false })) },
+    })
+    mocks.fetch.mockImplementation(async () => Response.json({ results: 1, failed: 0 }))
+
+    expect((await deliver(account, {
+      id: 'evt_synthetic_bt_throw',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          ...baseInvoiceObject,
+          parent: { type: 'subscription_details', subscription_details: { subscription: failingPayment.subscription_id, metadata: {} } },
+        },
+      },
+    })).status).toBe(500)
+    expect(retrieveThrow).toHaveBeenCalledTimes(2)
+    expect(failingPayment.status).toBe('succeeded')
+    expect(mocks.query.mock.calls.filter(([sql]) => sql.includes('queue_cron_stat_org_for_org'))).toHaveLength(1)
+
+    // 2. applyBankTransferPlanAfterPayment refreshes once -> finally does not double-refresh.
+    const succeedingPayment = {
+      status: 'created',
+      subscription_id: 'sub_synthetic_bt_once',
+      product_id: 'prod_year',
+      price_id: 'price_year',
+      extra_mau: 0,
+      paid_at: null as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, succeedingPayment)
+    mocks.query.mockClear()
+    const retrieveSuccess = vi.fn().mockResolvedValue(makeSubscription(succeedingPayment.subscription_id))
+    mocks.getStripe.mockReturnValue({
+      webhooks: stripe.webhooks,
+      customers: { retrieve: mocks.retrieve },
+      invoicePayments: { list: mocks.invoicePayments },
+      subscriptions: { retrieve: retrieveSuccess },
+      invoices: { listLineItems: vi.fn(async () => ({ data: baseInvoiceObject.lines.data, has_more: false })) },
+    })
+
+    expect((await deliver(account, {
+      id: 'evt_synthetic_bt_once',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          ...baseInvoiceObject,
+          id: 'in_synthetic_bt_once',
+          parent: { type: 'subscription_details', subscription_details: { subscription: succeedingPayment.subscription_id, metadata: {} } },
+        },
+      },
+    })).status).toBe(200)
+    // One refreshOrgPlanStatusNow call runs one initial touch + one fallback queue touch/enqueue (not doubled by finally).
+    expect(mocks.query.mock.calls.filter(([sql]) => sql.includes('queue_cron_stat_org_for_org'))).toHaveLength(1)
+    expect(mocks.query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO public.org_stats_refresh_state'))).toHaveLength(2)
   })
 
   it.each(['void', 'uncollectible'] as const)('skips failed-payment dunning when the invoice is already %s', async (invoiceStatus) => {
