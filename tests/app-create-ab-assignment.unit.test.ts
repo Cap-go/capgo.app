@@ -11,7 +11,15 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mock
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
 vi.mock('../supabase/functions/_backend/utils/app_creator.ts', () => ({ addAppCreatorToOnboarding: () => ({}), resolveAppCreatorEmail: () => 'test@example.com' }))
 vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({ createSignedImageUrl: vi.fn(), getStorageAllowedOrigins: vi.fn(), resolveWritableImageValue: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ isValidAppId: () => true, canRunInBackground: () => false, backgroundTask: (_c: unknown, p: unknown) => p }))
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+  return {
+    ...actual,
+    invalidAppIdMessage: () => null,
+    canRunInBackground: () => false,
+    backgroundTask: (_c: unknown, p: unknown) => p,
+  }
+})
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
 const USER_ID = '00000000-0000-4000-8000-000000000002'
