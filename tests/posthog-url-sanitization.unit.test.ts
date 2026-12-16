@@ -216,4 +216,44 @@ describe('postHog URL sanitization', () => {
     expect(POSTHOG_AUTH_TOKEN_ROUTES).toContain('/sso-callback')
     expect(POSTHOG_AUTH_TOKEN_ROUTES.every(route => route.startsWith('/'))).toBe(true)
   })
+
+  it.concurrent('strips tokens from malformed HTTP URLs without throwing or recursing', () => {
+    const malformed = [
+      'https://[invalid?access_token=malformed-token&ok=1',
+      'https://%zz?code=oauth-malformed',
+      'not-a-url ?access_token=embedded-in-message&x=1',
+    ]
+    for (const input of malformed) {
+      expect(() => sanitizePostHogUrl(input)).not.toThrow()
+      expect(() => scrubSensitiveParamsEmbeddedInString(input)).not.toThrow()
+    }
+    expect(sanitizePostHogUrl('https://[invalid?access_token=malformed-token&ok=1')).not.toContain('malformed-token')
+    expect(sanitizePostHogUrl('https://[invalid?access_token=malformed-token&ok=1')).toContain('ok=1')
+    expect(scrubSensitiveParamsEmbeddedInString('failed https://[invalid?access_token=loop-token')).not.toContain('loop-token')
+  })
+
+  it.concurrent('leaves data: and blob: replay href and src values unchanged', () => {
+    const dataSrc = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg'
+    const blobSrc = 'blob:https://console.capgo.app/00000000-0000-4000-8000-000000000000'
+    const mailtoHref = 'mailto:user@example.com'
+
+    expect(sanitizePostHogUrl(dataSrc)).toBe(dataSrc)
+    expect(sanitizePostHogUrl(blobSrc)).toBe(blobSrc)
+    expect(sanitizePostHogUrl(mailtoHref)).toBe(mailtoHref)
+
+    const sanitized = sanitizePostHogInvitationEvent({
+      event: '$snapshot',
+      properties: {
+        $snapshot_data: [
+          { type: 2, data: { src: dataSrc }, childNodes: [] },
+          { type: 2, data: { src: blobSrc }, childNodes: [] },
+          { type: 4, data: { href: dataSrc, width: 1, height: 1 } },
+        ],
+      },
+    }) as { properties: { $snapshot_data: Array<{ data: { src?: string, href?: string } }> } }
+
+    expect(sanitized.properties.$snapshot_data[0].data.src).toBe(dataSrc)
+    expect(sanitized.properties.$snapshot_data[1].data.src).toBe(blobSrc)
+    expect(sanitized.properties.$snapshot_data[2].data.href).toBe(dataSrc)
+  })
 })

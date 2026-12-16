@@ -78,6 +78,31 @@ function isHttpUrlString(value: string): boolean {
   return /^https?:\/\//i.test(value)
 }
 
+function hasNonHttpUrlScheme(value: string): boolean {
+  return /^[a-z][a-z\d+.-]*:/i.test(value) && !isHttpUrlString(value)
+}
+
+/** Query/hash param stripping without URL parsing or nested sanitizePostHogUrl calls. */
+function stripSensitiveParamsFromUrlStringPlain(value: string): string {
+  const withoutFragment = value.split('#')[0] ?? value
+  const hadFragment = withoutFragment !== value
+
+  let sanitized = withoutFragment
+  let removedParam = false
+  sanitized = sanitized.replace(/([?&])([^=&#]+)(?:=([^&#]*))?/g, (match, _separator, key, rawValue = '') => {
+    if (!shouldRemovePostHogQueryParam(key, [rawValue]))
+      return match
+    removedParam = true
+    return ''
+  })
+  sanitized = sanitized.replace(/[?&]+$/, '')
+  sanitized = sanitized.replace(/\?&/, '?')
+
+  if (removedParam || hadFragment)
+    return sanitized
+  return value
+}
+
 function looksLikeConsoleUrlString(key: string, value: string): boolean {
   if (POSTHOG_URL_PROPERTY_KEYS.includes(key))
     return true
@@ -163,6 +188,9 @@ export function sanitizePostHogUrl(value: string): string {
   const withoutFragment = value.split('#')[0] ?? value
   const hadFragment = withoutFragment !== value
 
+  if (hasNonHttpUrlScheme(withoutFragment))
+    return value
+
   try {
     const isAbsolute = /^[a-z][a-z\d+.-]*:\/\//i.test(withoutFragment)
     const url = new URL(withoutFragment, 'https://redacted.invalid')
@@ -175,20 +203,7 @@ export function sanitizePostHogUrl(value: string): string {
     return formatted
   }
   catch {
-    if (!hadFragment)
-      return scrubSensitiveParamsEmbeddedInString(value)
-
-    let sanitized = withoutFragment
-    let removedParam = false
-    sanitized = sanitized.replace(/([?&])([^=&#]+)(?:=([^&#]*))?/g, (match, separator, key, rawValue = '') => {
-      if (!shouldRemovePostHogQueryParam(key, [rawValue]))
-        return match
-      removedParam = true
-      return ''
-    })
-    sanitized = sanitized.replace(/[?&]+$/, '')
-    sanitized = sanitized.replace(/\?&/, '?')
-    return removedParam || hadFragment ? sanitized : value
+    return stripSensitiveParamsFromUrlStringPlain(value)
   }
 }
 
