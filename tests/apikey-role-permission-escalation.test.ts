@@ -292,4 +292,69 @@ describe('apikey role binding permission escalation guard', () => {
       headers: orgAdminHeaders,
     })
   })
+
+  describe('PATCH /private/role_bindings/:id on an API key binding', () => {
+    async function createOrgMemberKeyBinding(name: string) {
+      const response = await createApiKeyWithBindings(orgAdminHeaders, name, [{
+        role_name: 'org_member',
+        scope_type: 'org',
+        org_id: ORG_ID,
+      }])
+      expect(response.status).toBe(200)
+      const body = await response.json() as { id: number }
+      const [row] = await executeSQL<{ binding_id: string }>(
+        `SELECT rb.id AS binding_id
+         FROM public.apikeys ak
+         JOIN public.role_bindings rb ON rb.principal_id = ak.rbac_id AND rb.principal_type = public.rbac_principal_apikey()
+         WHERE ak.id = $1`,
+        [body.id],
+      )
+      return { apikeyId: body.id, bindingId: row.binding_id }
+    }
+
+    function patchBinding(bindingId: string, roleName: string) {
+      return fetch(`${BASE_URL}/private/role_bindings/${bindingId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...orgAdminHeaders },
+        body: JSON.stringify({ role_name: roleName }),
+      })
+    }
+
+    it.concurrent('org_admin cannot patch a key binding to org_billing_admin', async () => {
+      const { apikeyId, bindingId } = await createOrgMemberKeyBinding(`patch-blocked-${TEST_ID}`)
+      try {
+        const response = await patchBinding(bindingId, 'org_billing_admin')
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toMatchObject({
+          error: 'Cannot assign a role whose permissions exceed your own',
+        })
+
+        const [unchanged] = await executeSQL<{ name: string }>(
+          'SELECT r.name FROM public.role_bindings rb JOIN public.roles r ON r.id = rb.role_id WHERE rb.id = $1',
+          [bindingId],
+        )
+        expect(unchanged.name).toBe('org_member')
+      }
+      finally {
+        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+      }
+    })
+
+    it.concurrent('org_admin can still patch a key binding to a role it fully holds', async () => {
+      const { apikeyId, bindingId } = await createOrgMemberKeyBinding(`patch-allowed-${TEST_ID}`)
+      try {
+        const response = await patchBinding(bindingId, 'org_admin')
+        expect(response.status).toBe(200)
+
+        const [updated] = await executeSQL<{ name: string }>(
+          'SELECT r.name FROM public.role_bindings rb JOIN public.roles r ON r.id = rb.role_id WHERE rb.id = $1',
+          [bindingId],
+        )
+        expect(updated.name).toBe('org_admin')
+      }
+      finally {
+        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+      }
+    })
+  })
 })
