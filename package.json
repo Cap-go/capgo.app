@@ -467,7 +467,7 @@
     "wrangler": "^4.175.0",
     "yaml": "^2.9.1",
     "zod": "4.6.7",
-    "zod-compiler": "^1.28.0"
+    "zod-compiler": "^2.0.14"
   },
   "gitmoji": {
     "autoAdd": false,
