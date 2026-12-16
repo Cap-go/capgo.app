@@ -213,7 +213,6 @@ jobs:
             db:
               - '.reylo.yaml'
               - 'supabase/migrations/**'
-              - 'supabase/replication-window.json'
               - 'supabase/bootstrap.sql'
               - 'supabase/seed.sql'
               - 'supabase/config.toml'
@@ -684,10 +683,6 @@ jobs:
       - parallel:
           - name: Check dead code
             run: bun run lint:deadcode
-          - name: Check migrations against the replication window
-            # No-op until supabase/replication-window.json sets "active": true.
-            if: needs.changes.outputs.run_capgo == 'true'
-            run: bun scripts/check-replication-window-migrations.ts
           - name: Lint frontend
             if: needs.changes.outputs.run_capgo == 'true'
             run: bun lint

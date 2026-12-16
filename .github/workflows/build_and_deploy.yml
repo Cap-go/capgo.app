@@ -128,9 +128,6 @@ jobs:
         env:
           # Each secret is gated on its own env, so a missing PROD secret never falls back to ALPHA.
           DATABASE_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.DATABASE_URL_PROD) || (env.SUPA_ENV == 'ALPHA' && secrets.DATABASE_URL_ALPHA) || '' }}
-          # Set only during the Supabase -> PlanetScale replication window: migrations go to
-          # PlanetScale first, then Supabase, then the subscription is refreshed. Unset = Supabase only.
-          PLANETSCALE_DB_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.PLANETSCALE_DB_URL_PROD) || '' }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Secret DATABASE_URL_$SUPA_ENV isn't configured"
