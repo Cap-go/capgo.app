@@ -107,6 +107,18 @@ function isReplicaDatabaseSource(source: string): boolean {
   return source.startsWith('HYPERDRIVE_CAPGO_READ') || source === 'local_read_replica'
 }
 
+/**
+ * The API Worker's ENV_NAME carries no region, so the region-routed read
+ * (`getPgClient(c, true)`) falls back to the primary there. Read the EU replica
+ * binding directly when the Worker has it; otherwise (preprod, local) keep the
+ * routed read, which reports `no_replica_connection` instead of failing.
+ */
+export function selectReplicaAccess(env: unknown): true | 'eu-replica' {
+  const binding = (env as { HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU?: { connectionString?: string } } | undefined)
+    ?.HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU
+  return binding?.connectionString ? 'eu-replica' : true
+}
+
 export function evaluateAppVersionsCanary(
   primaryCount: number,
   replicaCount: number,
@@ -604,7 +616,7 @@ app.get('/', async (c) => {
     let freshness: ReplicaFreshnessResult = skippedReplicaFreshness('no_replica_connection')
 
     try {
-      replicaPgClient = await getPgClient(c, true)
+      replicaPgClient = await getPgClient(c, selectReplicaAccess(c.env))
       const replicaSource = c.res.headers.get('X-Database-Source') ?? ''
       if (!isReplicaDatabaseSource(replicaSource)) {
         subscription = skippedSubscription('no_replica_connection')
