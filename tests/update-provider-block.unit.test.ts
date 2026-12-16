@@ -201,6 +201,7 @@ describe('/updates store reviewer blocking', () => {
   it('answers a blocked store review exactly like a genuinely up-to-date device, without recording stats', async () => {
     const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
     const { sendStatsAndDevice } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
 
     const upToDate = await update(buildContext('203.0.113.5', 64500), buildBody({ platform: 'ios', version_name: '1.0.2', version_build: '1.0.0' }))
     const upToDateBody = await upToDate.json()
@@ -209,9 +210,16 @@ describe('/updates store reviewer blocking', () => {
 
     for (const cacheHit of [true, false]) {
       getAppStatusMock.mockResolvedValueOnce({ ...await getAppStatusMock(), cacheHit })
+      vi.mocked(getAppBlockProviderInfraRequestsPostgres).mockClear()
+      vi.mocked(getAppOwnerPostgres).mockClear()
       const blocked = await update(buildContext('17.64.126.20', 714), buildBody({ platform: 'ios', version_name: 'builtin', version_build: '1.0.0' }))
       expect(blocked.status, `cacheHit=${cacheHit}`).toBe(upToDate.status)
       expect(await blocked.json(), `cacheHit=${cacheHit}`).toEqual(upToDateBody)
+      if (!cacheHit) {
+        // The cold-cache check blocks before the owner lookup runs.
+        expect(getAppBlockProviderInfraRequestsPostgres).toHaveBeenCalled()
+        expect(getAppOwnerPostgres).not.toHaveBeenCalled()
+      }
     }
     expect(sendStatsAndDevice).not.toHaveBeenCalled()
   })
