@@ -43,7 +43,7 @@ describe('PostgreSQL statements', () => {
   })
 
   it('uses only the standalone PostgreSQL driver across runtime and tooling', () => {
-    const files = execFileSync('git', ['ls-files', '-z', 'supabase/functions', 'cloudflare_workers', 'tests', 'scripts', 'read_replicate'], { encoding: 'utf8' })
+    const files = execFileSync('git', ['ls-files', '-z', 'supabase/functions', 'cloudflare_workers', 'tests', 'scripts'], { encoding: 'utf8' })
     for (const file of files.split('\0').filter(file => /\.[cm]?[jt]s$/.test(file))) {
       const source = readFileSync(file, 'utf8')
       expect(source).not.toMatch(/(?:from\s+|import\()['"](?:npm:)?pg(?:@[^'"]+)?['"]/)

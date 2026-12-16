@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { evaluateGate, parseGateArgs } from '../scripts/wait-for-deploy-jobs.ts'
 
 const supabase = 'Build code and deploy to Supabase'
-const refresh = 'Refresh production read-replica subscription'
+const refresh = 'Second deploy job'
 const job = (name: string, status: string, conclusion: string | null = null) => ({ name, status, conclusion })
 
 describe('deploy job gate', () => {

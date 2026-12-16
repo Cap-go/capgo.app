@@ -49,7 +49,6 @@ describe('deploy scope matching', () => {
   it.concurrent.each([
     ['frontend-only changes deploy no backend target', ['src/pages/index.vue'], {}],
     ['CLI-only lockfile changes deploy no backend target', ['bun.lock', 'cli/src/index.ts'], {}],
-    ['replica schema code runs the subscriber reconciliation', ['read_replicate/direct_schema_sync.ts', 'scripts/check-read-replica-hyperdrive-schema.sh', 'cloudflare_workers/read-replica-schema-check/index.ts'], { supabase: true }],
     ['release migration push script runs the Supabase deploy step', ['scripts/push-release-migrations.sh'], { supabase: true }],
     ['Capgo cloud function allowlist changes run the Supabase deploy step', ['scripts/supabase-cloud-functions.ts'], { supabase: true }],
     ['source messages deploy only the translation worker', ['messages/en.json'], { translation: true }],
