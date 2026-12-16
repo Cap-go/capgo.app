@@ -34,6 +34,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+  getRequestApikeyString: () => null,
   checkPermission: mocks.checkPermission,
   checkPermissionPg: mocks.checkPermissionPg,
 }))

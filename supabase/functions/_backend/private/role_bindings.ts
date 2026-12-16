@@ -10,7 +10,7 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg } from '../utils/rbac.ts'
+import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { version } from '../utils/version.ts'
 import {
@@ -465,6 +465,9 @@ export interface CreateBindingOptions {
   // Shared across every binding of one request (see createRoleBindingBatchCache):
   // roles and the caller's max rank per org are looked up once for the set.
   batchCache?: RoleBindingBatchCache
+  // API key string of the request when the caller authenticated with a key
+  // (getRequestApikeyString). Containment is then checked for the key itself.
+  callerApikey?: string | null
 }
 
 /**
@@ -580,7 +583,8 @@ export async function createRoleBindingForPrincipal(
 
   // 5b. Caller must already hold every permission the role grants, whatever the
   // principal (user, group or API key, including the caller's own bindings).
-  if (authType === 'jwt') {
+  // API key callers are checked through the key's own bindings.
+  {
     const holdsAllPermissions = await callerHoldsAllRolePermissions(
       pgSession,
       callerPrincipalId,
@@ -590,6 +594,7 @@ export async function createRoleBindingForPrincipal(
         publicAppId,
         channelId: legacyChannelId,
       },
+      options?.callerApikey ?? null,
     )
     if (!holdsAllPermissions) {
       return { ok: false, status: 403, error: 'Cannot assign a role whose permissions exceed your own' }
@@ -896,7 +901,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         app_id,
         channel_id,
         reason: reason ?? undefined,
-      }, userId, 'jwt', userId)
+      }, userId, 'jwt', userId, { callerApikey: getRequestApikeyString(c) })
     })
 
     if (!result.ok) {
@@ -1018,7 +1023,7 @@ app.patch(
           orgId: binding.org_id,
           publicAppId: scopeResult.data.publicAppId,
           channelId: scopeResult.data.legacyChannelId,
-        })
+        }, getRequestApikeyString(c))
         if (!holdsAllPermissions) {
           return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
         }

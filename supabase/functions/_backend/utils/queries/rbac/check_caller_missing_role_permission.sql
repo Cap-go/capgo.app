@@ -29,6 +29,6 @@ SELECT EXISTS (
       :orgId::uuid,
       :publicAppId::nullable(text),
       :channelId::nullable(int8),
-      NULL
+      :callerApikey::nullable(text)
     )
 ) AS missing_permission

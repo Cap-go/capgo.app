@@ -12,7 +12,7 @@ import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
-import { checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
+import { checkPermissionsBatch, checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { validateExpirationAgainstOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import {
   deleteApikeyRoleBindings,
@@ -162,7 +162,7 @@ async function replaceApiKeyBindings(
           auth.userId,
           'jwt',
           auth.userId,
-          { skipOrgLock: true, batchCache },
+          { skipOrgLock: true, batchCache, callerApikey: getRequestApikeyString(c) },
         )
 
         if (!result.ok) {

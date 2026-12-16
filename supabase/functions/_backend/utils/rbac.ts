@@ -740,6 +740,17 @@ export async function canCallerAssignOrgRole(
   }
 }
 
+/**
+ * The API key string of the current request, or null for JWT callers.
+ * Hashed keys have no stored key, so the request header value is used.
+ */
+export function getRequestApikeyString(c: Context<MiddlewareKeyVariables>): string | null {
+  const auth = c.get('auth')
+  if (auth?.authType !== 'apikey')
+    return null
+  return auth.apikey?.key ?? c.get('capgkey') ?? null
+}
+
 export interface RolePermissionCheckScope {
   orgId: string
   publicAppId?: string | null
@@ -756,12 +767,15 @@ export interface RolePermissionCheckScope {
  * permission to org_member fails that test until the exemption is reviewed.
  * The same rule is enforced in the database by
  * public.assert_request_principal_holds_role_permissions for direct writes.
+ * Pass callerApikey (see getRequestApikeyString) for API key callers so the
+ * key's own bindings are checked, not its owner's.
  */
 export async function callerHoldsAllRolePermissions(
   pgDb: ReturnType<typeof getPgExecutor>,
   callerUserId: string,
   roleId: string,
   scope: RolePermissionCheckScope,
+  callerApikey: string | null = null,
 ): Promise<boolean> {
   const { orgId, publicAppId = null, channelId = null } = scope
 
@@ -771,6 +785,7 @@ export async function callerHoldsAllRolePermissions(
     orgId,
     publicAppId,
     channelId,
+    callerApikey,
   })
 
   return result.missing_permission !== true

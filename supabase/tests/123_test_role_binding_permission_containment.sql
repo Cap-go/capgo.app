@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216095000).
 BEGIN;
 
-SELECT plan(11);
+SELECT plan(12);
 
 CREATE TEMP TABLE containment_ctx ON COMMIT DROP AS
 SELECT
@@ -210,6 +210,21 @@ SELECT
 
 SELECT tests.clear_authentication();
 RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT roles.name
+            FROM public.role_bindings
+            JOIN public.roles ON roles.id = role_bindings.role_id
+            WHERE role_bindings.principal_type = public.rbac_principal_user()
+                AND role_bindings.principal_id = (SELECT member_id FROM containment_ctx)
+                AND role_bindings.org_id = (SELECT org_id FROM containment_ctx)
+                AND role_bindings.scope_type = public.rbac_scope_org()
+        ),
+        'org_billing_admin',
+        'the super admin update was applied'
+    );
 
 SELECT * FROM finish();
 
