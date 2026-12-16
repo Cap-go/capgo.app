@@ -32,20 +32,34 @@ DECLARE
   v_legacy_channel_id bigint;
   v_missing_permission text;
 BEGIN
+  -- A scope that does not belong to the org (or a channel outside its app) is
+  -- not resolved here: the row level security policies and the scope
+  -- ownership checks reject those rows with their own error.
   IF p_app_id IS NOT NULL THEN
     SELECT apps.app_id
     INTO v_public_app_id
     FROM public.apps
     WHERE apps.id = p_app_id
+      AND apps.owner_org = p_org_id
     LIMIT 1;
+
+    IF v_public_app_id IS NULL THEN
+      RETURN;
+    END IF;
   END IF;
 
   IF p_channel_rbac_id IS NOT NULL THEN
-    SELECT channels.id, COALESCE(v_public_app_id, channels.app_id)
-    INTO v_legacy_channel_id, v_public_app_id
+    SELECT channels.id
+    INTO v_legacy_channel_id
     FROM public.channels
     WHERE channels.rbac_id = p_channel_rbac_id
+      AND channels.owner_org = p_org_id
+      AND (v_public_app_id IS NULL OR channels.app_id = v_public_app_id)
     LIMIT 1;
+
+    IF v_legacy_channel_id IS NULL THEN
+      RETURN;
+    END IF;
   END IF;
 
   WITH RECURSIVE target_roles AS (
