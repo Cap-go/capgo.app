@@ -453,7 +453,7 @@
     "supabase": "^2.109.1",
     "systomic": "0.4.0",
     "tailwindcss": "^4.3.5",
-    "tinbase": "^0.10.2",
+    "tinbase": "^0.25.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "unplugin-auto-import": "^21.1.0",
     "unplugin-vue-components": "^32.1.0",
