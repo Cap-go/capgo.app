@@ -31,6 +31,7 @@ import { abandonPluginStateRequest, createPluginStateDatabase, isPluginStateMiss
 import { pluginStateQueriesFor } from './pluginStateRegistry.ts'
 import { getClientIP } from './rate_limit.ts'
 import { onPremiseAppResponse } from './rateLimitInfo.ts'
+import { isNativeVersionOnReviewHold } from './review_hold.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { sanitizeRolloutPercentageBps } from './rollout.ts'
@@ -256,9 +257,10 @@ function providerInfrastructureBlockedResponse(c: Context, requestIp: string, pr
     ip: requestIp,
     provider: providerInfo.provider,
   })
-  return updateError200(c, 'provider_infrastructure_request_blocked', 'Update requests from known provider infrastructure are blocked', {
-    provider: providerInfo.provider,
-  })
+  // Return the same neutral up-to-date payload as an already-current device
+  // so neither network inspection nor client OS logs expose provider-network
+  // detection; keep the provider classification in server logs only.
+  return updateError200(c, 'no_new_version_available', 'No new version available')
 }
 
 async function providerInfrastructureBlockResponse(c: Context, blockProviderInfraRequests: boolean, target: ProviderBlockContext, knownProviderInfo?: Awaited<ReturnType<typeof getProviderInfrastructureInfo>>) {
@@ -654,6 +656,24 @@ export async function updateWithPG(
     cloudlog({ requestId: c.get('requestId'), message: 'Channel is paused', id: device_id, channel: channelData.channels.name })
     await sendStatsAndDevice(c, device, [{ action: 'channelPaused', versionName: version_name }])
     return updateError200(c, 'channel_paused', `Channel ${channelData.channels.name} is paused, no update is sent`)
+  }
+
+  // Native version review hold: keep listed store binaries on their embedded
+  // assets for every caller (no IP detection), without pausing older versions.
+  const reviewHoldVersions = Array.isArray(channelData.channels.review_hold_versions)
+    ? channelData.channels.review_hold_versions
+    : []
+  const hasReviewHoldVersions = reviewHoldVersions.length > 0
+  if (hasReviewHoldVersions && isNativeVersionOnReviewHold(reviewHoldVersions, version_build)) {
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'Native version is on review hold',
+      id: device_id,
+      channel: channelData.channels.name,
+      version_build,
+    })
+    await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: version_name }])
+    return updateError200(c, 'no_new_version_available', 'No new version available')
   }
 
   const version = channelOverride?.version ?? channelData.version
@@ -1138,6 +1158,7 @@ export async function updateWithPG(
     && !hasPausedRolloutVersions
     && !needsMetadata
     && !appOwner.expose_metadata
+    && !hasReviewHoldVersions
     && channelData.channels.disable_auto_update === 'none'
     && !channelData.channels.disable_auto_update_under_native
     && typeof channelData.channels.id === 'number'

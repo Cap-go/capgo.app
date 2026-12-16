@@ -9,6 +9,7 @@ import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { normalizeReviewHoldVersion } from '../../plugin_runtime/utils/review_hold.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
@@ -591,15 +592,19 @@ export function buildConfigWithIosDistribution(
 ): Json {
   if (platform !== 'ios')
     return buildConfig
-  const dist = typeof buildOptions?.iosDistribution === 'string' ? buildOptions.iosDistribution.trim() : ''
-  if (!dist)
-    return buildConfig
   const base = (buildConfig && typeof buildConfig === 'object' && !Array.isArray(buildConfig))
     ? (buildConfig as Record<string, Json>)
     : {}
+  const dist = typeof buildOptions?.iosDistribution === 'string' ? buildOptions.iosDistribution.trim() : ''
+  const nativeVersion = normalizeReviewHoldVersion(
+    base.nativeVersion ?? base.native_version ?? buildOptions?.nativeVersion ?? buildOptions?.native_version,
+  )
+  if (!dist && !nativeVersion)
+    return buildConfig
   return {
     ...base,
-    iosDistribution: dist,
+    ...(dist ? { iosDistribution: dist } : {}),
+    ...(nativeVersion ? { nativeVersion } : {}),
   }
 }
 

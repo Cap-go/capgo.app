@@ -22,6 +22,7 @@ import {
   listActiveVersionByNameAndOrg,
 } from '../app_queries.generated.ts'
 import { assertCanPromoteChannelInTransaction, setChannelInTransaction } from '../bundle/set_channel.ts'
+import { isNativeVersionOnReviewHold, MAX_REVIEW_HOLD_VERSIONS, normalizeReviewHoldVersion, normalizeReviewHoldVersions } from '../../plugin_runtime/utils/review_hold.ts'
 
 interface ChannelSet {
   app_id: string
@@ -42,6 +43,15 @@ interface ChannelSet {
   allow_prod?: boolean
   /** Channel-level pause: true stops serving new bundles on this channel, false resumes. */
   paused?: boolean
+  /** Native version_build strings held on their store builtin binary for every caller. */
+  reviewHoldVersions?: string[]
+  review_hold_versions?: string[]
+  /** Convenience action: add one native version_build to review_hold_versions. */
+  holdNativeVersion?: string
+  hold_native_version?: string
+  /** Convenience action: remove one native version_build from review_hold_versions. */
+  releaseNativeVersion?: string
+  release_native_version?: string
   rolloutVersion?: string | number | null
   rollout_version?: string | number | null
   rolloutPercentage?: number
@@ -109,6 +119,9 @@ function normalizeChannelSet(body: ChannelSet): ChannelSet {
     autoPauseAction: definedOrAlias(body.autoPauseAction, body.auto_pause_action),
     autoPauseCooldownMinutes: definedOrAlias(body.autoPauseCooldownMinutes, body.auto_pause_cooldown_minutes),
     updatePackage: definedOrAlias(body.updatePackage, body.update_package),
+    reviewHoldVersions: definedOrAlias(body.reviewHoldVersions, body.review_hold_versions),
+    holdNativeVersion: definedOrAlias(body.holdNativeVersion, body.hold_native_version),
+    releaseNativeVersion: definedOrAlias(body.releaseNativeVersion, body.release_native_version),
     create_only: definedOrAlias(body.create_only, body.createOnly),
   }
 }
@@ -187,6 +200,7 @@ const channelInsertColumns = [
   'allow_dev',
   'allow_prod',
   'paused_at',
+  'review_hold_versions',
   'rollout_version',
   'rollout_percentage_bps',
   'rollout_enabled',
@@ -234,6 +248,7 @@ async function insertChannelInTransaction(
     allow_dev: channel.allow_dev,
     allow_prod: channel.allow_prod,
     paused_at: channel.paused_at,
+    review_hold_versions: channel.review_hold_versions,
     rollout_version: channel.rollout_version,
     rollout_percentage_bps: channel.rollout_percentage_bps,
     rollout_enabled: channel.rollout_enabled,
@@ -432,6 +447,9 @@ async function upsertChannel(
         rollout_version: row.rollout_version !== null ? Number(row.rollout_version) : null,
         public: row.public,
         paused_at: row.paused_at,
+        review_hold_versions: Array.isArray(row.review_hold_versions)
+          ? row.review_hold_versions.filter((v): v is string => typeof v === 'string')
+          : [],
       }
     : null,
   ).catch((error: unknown) => {
@@ -561,6 +579,48 @@ async function upsertChannel(
     ? undefined
     : body.paused ? (existingChannel?.paused_at ?? new Date().toISOString()) : null
 
+  const hasExplicitHoldList = body.reviewHoldVersions !== undefined
+  const hasHoldDelta = body.holdNativeVersion !== undefined || body.releaseNativeVersion !== undefined
+  if (hasExplicitHoldList && hasHoldDelta) {
+    throw simpleError('invalid_review_hold_versions', 'Cannot combine reviewHoldVersions with holdNativeVersion or releaseNativeVersion')
+  }
+  let reviewHoldVersions: string[] | undefined
+  if (hasExplicitHoldList) {
+    if (!Array.isArray(body.reviewHoldVersions)) {
+      throw simpleError('invalid_review_hold_versions', 'reviewHoldVersions must be an array of version strings', { reviewHoldVersions: body.reviewHoldVersions })
+    }
+    for (const raw of body.reviewHoldVersions) {
+      if (!normalizeReviewHoldVersion(raw)) {
+        throw simpleError('invalid_review_hold_versions', 'Each review hold version must be a non-empty string without whitespace (max 64 chars)', { value: raw })
+      }
+    }
+    reviewHoldVersions = normalizeReviewHoldVersions(body.reviewHoldVersions)
+    if (reviewHoldVersions.length > MAX_REVIEW_HOLD_VERSIONS) {
+      throw simpleError('invalid_review_hold_versions', `reviewHoldVersions cannot contain more than ${MAX_REVIEW_HOLD_VERSIONS} versions`, { count: reviewHoldVersions.length })
+    }
+  }
+  else if (hasHoldDelta) {
+    const holdToAdd = body.holdNativeVersion === undefined ? null : normalizeReviewHoldVersion(body.holdNativeVersion)
+    if (body.holdNativeVersion !== undefined && !holdToAdd) {
+      throw simpleError('invalid_review_hold_versions', 'holdNativeVersion must be a non-empty string without whitespace (max 64 chars)', { holdNativeVersion: body.holdNativeVersion })
+    }
+    const holdToRemove = body.releaseNativeVersion === undefined ? null : normalizeReviewHoldVersion(body.releaseNativeVersion)
+    if (body.releaseNativeVersion !== undefined && !holdToRemove) {
+      throw simpleError('invalid_review_hold_versions', 'releaseNativeVersion must be a non-empty string without whitespace (max 64 chars)', { releaseNativeVersion: body.releaseNativeVersion })
+    }
+    const currentHolds = normalizeReviewHoldVersions(existingChannel?.review_hold_versions ?? [])
+    const afterRelease = holdToRemove
+      ? currentHolds.filter(entry => !isNativeVersionOnReviewHold([entry], holdToRemove))
+      : currentHolds
+    const nextHolds = holdToAdd && !isNativeVersionOnReviewHold(afterRelease, holdToAdd)
+      ? [...afterRelease, holdToAdd]
+      : afterRelease
+    if (nextHolds.length > MAX_REVIEW_HOLD_VERSIONS) {
+      throw simpleError('invalid_review_hold_versions', `reviewHoldVersions cannot contain more than ${MAX_REVIEW_HOLD_VERSIONS} versions`, { count: nextHolds.length })
+    }
+    reviewHoldVersions = nextHolds
+  }
+
   const channel: Database['public']['Tables']['channels']['Insert'] = {
     created_by: apikey.user_id,
     app_id: body.app_id,
@@ -575,6 +635,7 @@ async function upsertChannel(
     ...(body.allow_dev == null ? {} : { allow_dev: body.allow_dev }),
     ...(body.allow_prod == null ? {} : { allow_prod: body.allow_prod }),
     ...(pausedAt === undefined ? {} : { paused_at: pausedAt }),
+    ...(reviewHoldVersions === undefined ? {} : { review_hold_versions: reviewHoldVersions }),
     ...(body.ios == null ? {} : { ios: body.ios }),
     ...(body.android == null ? {} : { android: body.android }),
     ...(inferredElectron == null ? {} : { electron: inferredElectron }),

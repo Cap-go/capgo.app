@@ -30,6 +30,7 @@ const CHANNEL_PAGE_COLUMNS = `
     rollout_pause_reason,
     rollout_cache_ttl_seconds,
     paused_at,
+    review_hold_versions,
     auto_pause_enabled,
     auto_pause_window_minutes,
     auto_pause_failure_rate_bps,

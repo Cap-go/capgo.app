@@ -4,6 +4,7 @@ SELECT
   ch.public,
   ch.allow_device_self_set,
   ch.paused_at,
+  ch.review_hold_versions,
   ch.disable_auto_update,
   ch.disable_auto_update_under_native,
   ch.ios,

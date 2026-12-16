@@ -19,6 +19,7 @@ export const channelSchema = z.object({
   allow_device: z.boolean(),
   allow_dev: z.boolean(),
   allow_prod: z.boolean(),
+  review_hold_versions: z.array(z.string()).optional(),
   version: z.object({
     name: z.string().optional(),
   }).catchall(z.unknown()).optional(),
@@ -73,6 +74,8 @@ export const optionsSetChannelSchema = optionsBaseSchema.extend({
   electron: z.boolean().optional(),
   pause: z.boolean().optional(),
   resume: z.boolean().optional(),
+  holdNativeVersion: z.string().optional(),
+  releaseNativeVersion: z.string().optional(),
   selfAssign: z.boolean().optional(),
   disableAutoUpdate: z.string().optional(),
   updatePackage: z.enum(['all', 'zip', 'delta', 'zip_from_builtin', 'delta_from_builtin']).optional(),

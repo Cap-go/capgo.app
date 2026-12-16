@@ -79,6 +79,7 @@ type EditableChannelKey = 'allow_dev'
   | 'auto_pause_action'
   | 'auto_pause_cooldown_minutes'
   | 'paused_at'
+  | 'review_hold_versions'
   | 'version'
 
 // Bundle link dialog state
@@ -1384,6 +1385,45 @@ function getUpdatePackageLabel(value?: Database['public']['Enums']['channel_upda
   return getUpdatePackageLabelCopy(t, value)
 }
 
+const reviewHoldVersionInput = ref('')
+const reviewHoldVersions = computed(() =>
+  Array.isArray(channel.value?.review_hold_versions) ? channel.value.review_hold_versions : [],
+)
+
+async function addReviewHoldVersion() {
+  const current = channel.value
+  if (!current || !canUpdateChannelSettings.value)
+    return
+  const candidate = reviewHoldVersionInput.value.trim()
+  if (!candidate || candidate.length > 64 || /\s/.test(candidate)) {
+    toast.error(t('review-hold-version-invalid'))
+    return
+  }
+  const existing = reviewHoldVersions.value
+  if (existing.includes(candidate)) {
+    reviewHoldVersionInput.value = ''
+    return
+  }
+  if (existing.length >= 50) {
+    toast.error(t('review-hold-version-limit'))
+    return
+  }
+  const next = [...existing, candidate]
+  if (await saveChannelChange('review_hold_versions', next)) {
+    reviewHoldVersionInput.value = ''
+    toast.success(t('review-hold-version-added', { version: candidate }))
+  }
+}
+
+async function removeReviewHoldVersion(version: string) {
+  const current = channel.value
+  if (!current || !canUpdateChannelSettings.value)
+    return
+  const next = reviewHoldVersions.value.filter(entry => entry !== version)
+  if (await saveChannelChange('review_hold_versions', next))
+    toast.success(t('review-hold-version-removed', { version }))
+}
+
 function getUpdatePackageDescription(value: Database['public']['Enums']['channel_update_package']) {
   return getUpdatePackageDescriptionCopy(t, value)
 }
@@ -2134,6 +2174,50 @@ async function copyCurlCommand() {
               :value="channel?.disable_auto_update_under_native"
               @change="saveChannelToggle('disable_auto_update_under_native', !channel?.disable_auto_update_under_native)"
             />
+          </InfoRow>
+          <InfoRow :label="t('review-hold-versions')">
+            <div class="flex flex-col items-end gap-2 w-full max-w-md ml-auto">
+              <div class="flex items-center justify-end gap-2 w-full">
+                <input
+                  v-model="reviewHoldVersionInput"
+                  type="text"
+                  :disabled="!canUpdateChannelSettings"
+                  :placeholder="t('review-hold-version-placeholder')"
+                  :aria-label="t('review-hold-versions')"
+                  class="d-input d-input-bordered d-input-sm w-40"
+                  @keyup.enter="addReviewHoldVersion"
+                >
+                <button
+                  type="button"
+                  class="d-btn d-btn-outline d-btn-sm"
+                  :disabled="!canUpdateChannelSettings || !reviewHoldVersionInput.trim()"
+                  @click="addReviewHoldVersion"
+                >
+                  {{ t('review-hold-add') }}
+                </button>
+              </div>
+              <div v-if="reviewHoldVersions.length > 0" class="flex flex-wrap justify-end gap-1.5">
+                <span
+                  v-for="heldVersion in reviewHoldVersions"
+                  :key="heldVersion"
+                  class="d-badge d-badge-outline gap-1.5 py-2.5 font-mono text-xs"
+                >
+                  {{ heldVersion }}
+                  <button
+                    v-if="canUpdateChannelSettings"
+                    type="button"
+                    class="hover:text-error cursor-pointer"
+                    :aria-label="t('review-hold-remove', { version: heldVersion })"
+                    @click="removeReviewHoldVersion(heldVersion)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+              <p class="text-xs text-right text-gray-500 dark:text-gray-400">
+                {{ t('review-hold-versions-help') }}
+              </p>
+            </div>
           </InfoRow>
           <InfoRow :label="t('disableAutoUpdateToMajor')">
             <div class="flex flex-col items-end gap-2">

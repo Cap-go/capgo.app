@@ -795,6 +795,8 @@ Example: npx @capgo/cli@latest channel set production com.example.app --bundle 1
   .option('--no-electron', `Disable sending update to Electron apps`)
   .option('--pause', `Pause all updates on this channel (devices stay on their current bundle)`)
   .option('--resume', `Resume updates on a paused channel`)
+  .option('--hold-native-version <version>', `Hold a native version_build on its store builtin binary for every caller (e.g. during App Store review)`)
+  .option('--release-native-version <version>', `Release a native version_build from store review hold`)
   .option('--self-assign', `Allow device to self-assign to this channel`)
   .option('--no-self-assign', `Disable devices to self-assign to this channel`)
   .option('--disable-auto-update <disableAutoUpdate>', `Block updates by type: major, minor, metadata, patch, or none (allows all)`)

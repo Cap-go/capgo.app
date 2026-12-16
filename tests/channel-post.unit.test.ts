@@ -78,6 +78,7 @@ function buildAdminChain(body: {
   existingChannelVersion?: number | null
   existingRolloutVersion?: number | null
   existingChannelPublic?: boolean
+  existingReviewHoldVersions?: string[]
   ownerOrg?: string
   versionId?: number | null
   versionError?: Error | { message: string } | null
@@ -100,6 +101,7 @@ function buildAdminChain(body: {
             rollout_version: body.existingRolloutVersion != null ? BigInt(body.existingRolloutVersion) : null,
             public: body.existingChannelPublic ?? false,
             paused_at: null,
+            review_hold_versions: body.existingReviewHoldVersions ?? [],
           }]
       return { rowCount: rows.length, rows }
     }
@@ -1183,6 +1185,73 @@ describe('public channel post', () => {
       create_only: 'yes' as unknown as boolean,
     }, apiKey())).rejects.toMatchObject({
       cause: expect.objectContaining({ error: 'invalid_create_only' }),
+    })
+  })
+
+  it('sets, adds, releases, and validates channel review_hold_versions', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    adminQuery.mockImplementation(buildAdminChain({
+      existingChannelId: 42,
+      existingReviewHoldVersions: ['1.4.0'],
+    }))
+
+    await post(context(), {
+      app_id: 'com.test.review-hold',
+      channel: 'production',
+      holdNativeVersion: ' 1.5.0 ',
+    }, apiKey())
+    expect(updateOrCreateChannel).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ review_hold_versions: ['1.4.0', '1.5.0'] }),
+      42,
+      true,
+    )
+
+    adminQuery.mockImplementation(buildAdminChain({
+      existingChannelId: 42,
+      existingReviewHoldVersions: ['1.4.0', '1.5.0'],
+    }))
+
+    await post(context(), {
+      app_id: 'com.test.review-hold',
+      channel: 'production',
+      releaseNativeVersion: '1.5',
+    }, apiKey())
+    expect(updateOrCreateChannel).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ review_hold_versions: ['1.4.0'] }),
+      42,
+      true,
+    )
+
+    await post(context(), {
+      app_id: 'com.test.review-hold',
+      channel: 'production',
+      reviewHoldVersions: [' 2.0.0 ', '2.0.0', '2.1.0'],
+    }, apiKey())
+    expect(updateOrCreateChannel).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ review_hold_versions: ['2.0.0', '2.1.0'] }),
+      42,
+      true,
+    )
+
+    await expect(post(context(), {
+      app_id: 'com.test.review-hold',
+      channel: 'production',
+      reviewHoldVersions: ['1.5.0'],
+      holdNativeVersion: '1.6.0',
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'invalid_review_hold_versions' }),
+    })
+
+    await expect(post(context(), {
+      app_id: 'com.test.review-hold',
+      channel: 'production',
+      holdNativeVersion: 'bad version',
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'invalid_review_hold_versions' }),
     })
   })
 })

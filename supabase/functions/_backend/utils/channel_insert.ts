@@ -4,6 +4,7 @@ export interface ExistingChannel {
   rollout_version: number | null
   public: boolean
   paused_at: string | null
+  review_hold_versions?: string[]
 }
 
 /**
@@ -18,7 +19,7 @@ export class ChannelAlreadyExistsError extends Error {
   }
 }
 
-const CHANNEL_COLUMNS = 'id, version, rollout_version, public, paused_at'
+const CHANNEL_COLUMNS = 'id, version, rollout_version, public, paused_at, review_hold_versions'
 
 /**
  * Inserts a channel, or returns the existing one with the same app_id and name.

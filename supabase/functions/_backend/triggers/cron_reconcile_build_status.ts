@@ -14,6 +14,7 @@ import {
   TERMINAL_BUILD_STATUSES,
 } from '../utils/build_timeout.ts'
 import { emitBuildTransitionEvent } from '../utils/build_tracking.ts'
+import { autoHoldChannelsForSucceededBuild } from '../utils/review_hold_auto.ts'
 import { isoFromBuilderTimestamp } from '../utils/builder_capacity.ts'
 import { getBuilderXcodeVersion } from '../utils/builder_machine.ts'
 import { persistBuilderBuildOutcome } from '../utils/builder_onboarding_checklist.ts'
@@ -353,6 +354,14 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
       }
 
       if (transitionApplied) {
+        await autoHoldChannelsForSucceededBuild(c, {
+          jobId: build.builder_job_id!,
+          appId: build.app_id,
+          platform: build.platform,
+          buildMode: build.build_mode,
+          previousStatus,
+          effectiveStatus,
+        })
         await emitBuildTransitionEvent(c, {
           jobId: build.builder_job_id!,
           previousStatus,

@@ -1607,6 +1607,40 @@ export declare namespace listAutoPauseChannels {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "rollout_version"; decode(value: string): bigint }, { readonly name: "auto_pause_enabled"; decode(value: string): boolean }, { readonly name: "auto_pause_window_minutes"; decode(value: string): number }, { readonly name: "auto_pause_failure_rate_bps"; decode(value: string): number }, { readonly name: "auto_pause_confidence"; decode(value: string): string }, { readonly name: "auto_pause_min_attempts"; decode(value: string): number }, { readonly name: "auto_pause_min_failures"; decode(value: string): number }, { readonly name: "auto_pause_action"; decode(value: string): "pause" | "rollback" | "notify" }, { readonly name: "auto_pause_cooldown_minutes"; decode(value: string): number }, { readonly name: "auto_pause_last_checked_at"; decode(value: string): string }, { readonly name: "auto_pause_last_triggered_at"; decode(value: string): string }, { readonly name: "rollout_paused_at"; decode(value: string): string }, { readonly name: "rollout_version_info"; decode(value: string): { name: string } }]; readonly ordered: true } }
 }
 
+export const listChannelsWithReviewHold = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  c.id,\n  c.app_id,\n  c.name,\n  c.review_hold_versions\nFROM public.channels c\nWHERE pg_catalog.cardinality(c.review_hold_versions) > 0\n  AND c.ios = true\nORDER BY c.app_id ASC, c.id ASC\nLIMIT :maxRows::bigint\n",
+  params: ["maxRows"],
+  cardinality: "many",
+  text: "SELECT\n  c.id,\n  c.app_id,\n  c.name,\n  c.review_hold_versions\nFROM public.channels c\nWHERE pg_catalog.cardinality(c.review_hold_versions) > 0\n  AND c.ios = true\nORDER BY c.app_id ASC, c.id ASC\nLIMIT $1::bigint",
+  order: ["maxRows"],
+  marks: [[199,201]],
+  inputs: {"maxRows":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["app_id","text"],["name","text"],["review_hold_versions","text[]"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "app_id": v[1], "name": v[2], "review_hold_versions": v[3] }),
+  dimensions: reylo.arrayDimensions,
+  key: ["id"],
+  ordered: true,
+  outer: {"order":true,"limit":true},
+  source: "supabase/functions/_backend/triggers/queries/cron_review_hold_release/list_channels_with_review_hold.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listChannelsWithReviewHold.Params, listChannelsWithReviewHold.Row, "many", "postgres", listChannelsWithReviewHold.QueryError> & QueryColumns<listChannelsWithReviewHold.Row> & {
+  readonly source: string;
+  readonly "~standard": listChannelsWithReviewHold.StandardQuery;
+};
+export declare namespace listChannelsWithReviewHold {
+  type Params = { maxRows: number | bigint | string };
+  type Row = {
+    id: bigint;
+    app_id: string;
+    name: string;
+    /** Native version_build strings held on their embedded store binary for every caller (no IP detection). /updates returns no_new_version_available while a device version_build is listed here. */
+    review_hold_versions: (string | null)[];
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "review_hold_versions"; decode(value: string): (string | null)[] }]; readonly ordered: true } }
+}
+
 export const listDirectRbacSuperAdminBindings = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT rb.org_id, rb.expires_at\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = 'user' AND rb.principal_id = :userId AND rb.scope_type = 'org' AND r.name = ANY(:roleNames::text[])\n",
   params: ["userId","roleNames"],
@@ -2739,6 +2773,36 @@ export declare namespace recordDunningEmails {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const releaseChannelReviewHoldVersions = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.channels\nSET review_hold_versions = ARRAY(\n  SELECT v\n  FROM pg_catalog.unnest(review_hold_versions) WITH ORDINALITY AS t(v, ord)\n  WHERE NOT (v = ANY(:releasedVersions::text[]))\n  ORDER BY ord\n)\nWHERE id = :channelId::bigint\n  AND app_id = :appId\n  AND review_hold_versions && :releasedVersions::text[]\nRETURNING id, name, review_hold_versions\n",
+  params: ["releasedVersions","channelId","appId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.channels\nSET review_hold_versions = ARRAY(\n  SELECT v\n  FROM pg_catalog.unnest(review_hold_versions) WITH ORDINALITY AS t(v, ord)\n  WHERE NOT (v = ANY($1::text[]))\n  ORDER BY ord\n)\nWHERE id = $2::bigint\n  AND app_id = $3\n  AND review_hold_versions && $1::text[]\nRETURNING id, name, review_hold_versions",
+  order: ["releasedVersions","channelId","appId"],
+  marks: [[165,167],[206,208],[232,234],[265,267]],
+  inputs: {"releasedVersions":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["name","text"],["review_hold_versions","text[]"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "name": v[1], "review_hold_versions": v[2] }),
+  dimensions: reylo.arrayDimensions,
+  source: "supabase/functions/_backend/triggers/queries/cron_review_hold_release/release_channel_review_hold_versions.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<releaseChannelReviewHoldVersions.Params, releaseChannelReviewHoldVersions.Row, "maybeOne", "postgres", releaseChannelReviewHoldVersions.QueryError> & QueryColumns<releaseChannelReviewHoldVersions.Row> & {
+  readonly source: string;
+  readonly "~standard": releaseChannelReviewHoldVersions.StandardQuery;
+};
+export declare namespace releaseChannelReviewHoldVersions {
+  type Params = { releasedVersions: string[]; channelId: number | bigint | string; appId: string };
+  type Row = {
+    id: bigint;
+    name: string;
+    /** Native version_build strings held on their embedded store binary for every caller (no IP detection). /updates returns no_new_version_available while a device version_build is listed here. */
+    review_hold_versions: (string | null)[];
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "review_hold_versions"; decode(value: string): (string | null)[] }] } }
 }
 
 export const releaseDeployReportClaim = /*#__PURE__*/ reylo.definePostgresQuery({

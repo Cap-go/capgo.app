@@ -5196,5 +5196,14 @@
   "nav-collapse-section": "Collapse {section}",
   "breadcrumb-switch-label": "Switch {label}",
   "breadcrumb-filter-placeholder": "Filter...",
-  "no-matching-results": "No matching results"
+  "no-matching-results": "No matching results",
+  "review-hold-versions": "Store review hold",
+  "review-hold-versions-help": "Native versions listed here stay on their embedded store binary for every user (no IP detection), while older versions keep receiving live updates.",
+  "review-hold-version-placeholder": "e.g. 1.5.0",
+  "review-hold-add": "Hold",
+  "review-hold-remove": "Release {version}",
+  "review-hold-version-invalid": "Enter a valid native version without spaces (max 64 characters).",
+  "review-hold-version-limit": "You can hold at most 50 native versions per channel.",
+  "review-hold-version-added": "Held native version {version} on its store binary.",
+  "review-hold-version-removed": "Released native version {version} from review hold."
 }

@@ -1380,6 +1380,7 @@ export type Database = {
           paused_at: string | null
           public: boolean
           rbac_id: string
+          review_hold_versions: string[]
           rollout_cache_ttl_seconds: number
           rollout_enabled: boolean
           rollout_id: string
@@ -1423,6 +1424,7 @@ export type Database = {
           paused_at?: string | null
           public?: boolean
           rbac_id?: string
+          review_hold_versions?: string[]
           rollout_cache_ttl_seconds?: number
           rollout_enabled?: boolean
           rollout_id?: string
@@ -1465,6 +1467,7 @@ export type Database = {
           paused_at?: string | null
           public?: boolean
           rbac_id?: string
+          review_hold_versions?: string[]
           rollout_cache_ttl_seconds?: number
           rollout_enabled?: boolean
           rollout_id?: string

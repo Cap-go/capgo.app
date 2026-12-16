@@ -164,6 +164,8 @@ export async function setChannelInternal(channel: string, appId: string, options
     electron,
     pause,
     resume,
+    holdNativeVersion,
+    releaseNativeVersion,
     selfAssign,
     disableAutoUpdate,
     updatePackage,
@@ -223,6 +225,8 @@ export async function setChannelInternal(channel: string, appId: string, options
     && electron == null
     && pause == null
     && resume == null
+    && holdNativeVersion == null
+    && releaseNativeVersion == null
     && selfAssign == null
     && dev == null
     && emulator == null
@@ -739,6 +743,22 @@ export async function setChannelInternal(channel: string, appId: string, options
       channelBody.electron = channelPayload.electron
     if (channelPaused !== undefined)
       channelBody.paused = channelPaused
+    if (holdNativeVersion !== undefined) {
+      const normalizedHold = holdNativeVersion.trim()
+      if (!normalizedHold || normalizedHold.length > 64 || /\s/.test(normalizedHold))
+        throw new Error('hold-native-version must be a non-empty version string without whitespace (max 64 chars)')
+      if (!silent)
+        log.info(`Holding native version ${normalizedHold} on ${appId} channel: ${channel}`)
+      channelBody.holdNativeVersion = normalizedHold
+    }
+    if (releaseNativeVersion !== undefined) {
+      const normalizedRelease = releaseNativeVersion.trim()
+      if (!normalizedRelease || normalizedRelease.length > 64 || /\s/.test(normalizedRelease))
+        throw new Error('release-native-version must be a non-empty version string without whitespace (max 64 chars)')
+      if (!silent)
+        log.info(`Releasing native version ${normalizedRelease} on ${appId} channel: ${channel}`)
+      channelBody.releaseNativeVersion = normalizedRelease
+    }
     if (channelPayload.allow_device_self_set !== undefined)
       channelBody.allow_device_self_set = channelPayload.allow_device_self_set
     if (channelPayload.allow_emulator !== undefined)

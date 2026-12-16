@@ -878,6 +878,32 @@ export declare namespace getAppOwner {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }, { readonly name: "channel_device_count"; decode(value: string): number }, { readonly name: "manifest_bundle_count"; decode(value: string): number }, { readonly name: "rollout_channel_count"; decode(value: string): number }, { readonly name: "rollout_paused_version_names"; decode(value: string): (string | null)[] }, { readonly name: "expose_metadata"; decode(value: string): boolean }, { readonly name: "allow_device_custom_id"; decode(value: string): boolean }, { readonly name: "block_provider_infra_requests"; decode(value: string): boolean }, { readonly name: "device_data_collection"; decode(value: string): Json }, { readonly name: "orgs"; decode(value: string): { created_by: string | null; id: string | null; management_email: string | null } }, { readonly name: "plan_valid"; decode(value: string): boolean }] } }
 }
 
+export const getBuildRequestConfig = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT build_config\nFROM public.build_requests\nWHERE builder_job_id = :jobId AND app_id = :appId\nLIMIT 1\n",
+  params: ["jobId","appId"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT build_config\nFROM public.build_requests\nWHERE builder_job_id = $1 AND app_id = $2\nLIMIT 1",
+  order: ["jobId","appId"],
+  marks: [[70,72],[86,88]],
+  inputs: {"jobId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["build_config","json"]],
+  readers: { json: reylo.readJson },
+  row: (v) => ({ "build_config": v[0] }),
+  outer: {"limit":true},
+  source: "supabase/functions/_backend/utils/queries/review_hold/get_build_request_config.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getBuildRequestConfig.Params, getBuildRequestConfig.Row, "maybeOne", "postgres", getBuildRequestConfig.QueryError> & QueryColumns<getBuildRequestConfig.Row> & {
+  readonly source: string;
+  readonly "~standard": getBuildRequestConfig.StandardQuery;
+};
+export declare namespace getBuildRequestConfig {
+  type Params = { jobId: string; appId: string };
+  type Row = { build_config: Json };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "build_config"; decode(value: string): Json }] } }
+}
+
 export const getCurrentPlanNameOrg = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.get_current_plan_name_org(orgid => :orgId::uuid) AS result\n",
   params: ["orgId"],
@@ -1392,6 +1418,30 @@ export declare namespace getWeeklyReportStats {
   type Row = { all_updates: string; failed_updates: string; update_checks: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "all_updates"; decode(value: string): string }, { readonly name: "failed_updates"; decode(value: string): string }, { readonly name: "update_checks"; decode(value: string): string }] } }
+}
+
+export const holdNativeVersionOnIosProdChannels = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.channels\nSET review_hold_versions = pg_catalog.array_append(review_hold_versions, :nativeVersion::text)\nWHERE app_id = :appId\n  AND ios = true\n  AND allow_prod = true\n  AND NOT (:nativeVersion::text = ANY(review_hold_versions))\n  AND pg_catalog.cardinality(review_hold_versions) < 50\nRETURNING id, name\n",
+  params: ["nativeVersion","appId"],
+  cardinality: "many",
+  text: "UPDATE public.channels\nSET review_hold_versions = pg_catalog.array_append(review_hold_versions, $1::text)\nWHERE app_id = $2\n  AND ios = true\n  AND allow_prod = true\n  AND NOT ($1::text = ANY(review_hold_versions))\n  AND pg_catalog.cardinality(review_hold_versions) < 50\nRETURNING id, name",
+  order: ["nativeVersion","appId"],
+  marks: [[96,98],[121,123],[176,178]],
+  inputs: {"nativeVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["name","text"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "name": v[1] }),
+  source: "supabase/functions/_backend/utils/queries/review_hold/hold_native_version_on_ios_prod_channels.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<holdNativeVersionOnIosProdChannels.Params, holdNativeVersionOnIosProdChannels.Row, "many", "postgres", holdNativeVersionOnIosProdChannels.QueryError> & QueryColumns<holdNativeVersionOnIosProdChannels.Row> & {
+  readonly source: string;
+  readonly "~standard": holdNativeVersionOnIosProdChannels.StandardQuery;
+};
+export declare namespace holdNativeVersionOnIosProdChannels {
+  type Params = { nativeVersion: string; appId: string };
+  type Row = { id: bigint; name: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }] } }
 }
 
 export const incrementAppManifestBundleCount = /*#__PURE__*/ reylo.definePostgresQuery({

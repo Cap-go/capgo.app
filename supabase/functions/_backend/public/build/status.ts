@@ -11,6 +11,7 @@ import {
   shouldApplyBuildTimeout,
 } from '../../utils/build_timeout.ts'
 import { emitBuildTransitionEvent } from '../../utils/build_tracking.ts'
+import { autoHoldChannelsForSucceededBuild } from '../../utils/review_hold_auto.ts'
 import { isoFromBuilderTimestamp } from '../../utils/builder_capacity.ts'
 import { getBuilderXcodeVersion } from '../../utils/builder_machine.ts'
 import { persistBuilderBuildOutcome } from '../../utils/builder_onboarding_checklist.ts'
@@ -352,6 +353,14 @@ export async function getBuildStatus(
 
   if (!updateFailed && updatedCount > 0) {
     await persistBuilderBuildOutcome(c, { appId: buildRequest.app_id, platform: resolvedPlatform, status: effectiveStatus })
+    await autoHoldChannelsForSucceededBuild(c, {
+      jobId: job_id,
+      appId: buildRequest.app_id,
+      platform: buildRequest.platform,
+      buildMode: buildRequest.build_mode,
+      previousStatus,
+      effectiveStatus,
+    })
     await emitBuildTransitionEvent(c, {
       jobId: job_id,
       previousStatus,

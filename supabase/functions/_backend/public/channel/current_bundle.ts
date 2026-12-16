@@ -22,6 +22,7 @@ interface ChannelRow {
   id: number
   disable_auto_update: Database['public']['Enums']['disable_update']
   version: number | null
+  review_hold_versions: string[]
 }
 
 type ChannelVersionRow = {
@@ -62,6 +63,9 @@ export async function getCurrentBundle(
           id: Number(row.id),
           disable_auto_update: row.disable_auto_update,
           version: row.version !== null ? Number(row.version) : null,
+          review_hold_versions: Array.isArray(row.review_hold_versions)
+            ? row.review_hold_versions.filter((v): v is string => typeof v === 'string')
+            : [],
         }
       : null
   }
@@ -112,5 +116,6 @@ export async function getCurrentBundle(
     checksum: version && !version.deleted ? version.checksum : null,
     native_packages: version?.native_packages ?? [],
     disable_auto_update: channelRow.disable_auto_update,
+    review_hold_versions: channelRow.review_hold_versions,
   })
 }

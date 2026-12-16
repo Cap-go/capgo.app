@@ -60,6 +60,7 @@ import { createStreamingMarkdownRenderer } from '../ai/stream-markdown'
 import { aiAnalysisResultFromPostAnalyze, trackAiAnalysisChoice, trackAiAnalysisResult } from '../ai/telemetry'
 import { CliUserError } from '../shared/cli-user-error'
 import { iosInstallCommand } from './ios-install'
+import { deriveIosMarketingVersion } from './ios-marketing-version'
 import { stripUnsignedIosSigningKeys } from './ios-resign-helper'
 import { copyToClipboard, revealInFinder } from '../support/clipboard.js'
 import { contactSupport } from '../support/contact-support.js'
@@ -1039,6 +1040,33 @@ function displayHomePath(path: string): string {
   return home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
 }
 
+/**
+ * Best-effort detection of the iOS marketing version for automatic store review hold.
+ * Prefers `MARKETING_VERSION` from the Xcode project, falling back to `package.json`.
+ */
+function detectIosNativeMarketingVersion(projectDir: string, nativeProjectDir: string): string | null {
+  try {
+    const pbxprojPath = join(nativeProjectDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj')
+    const content = readFileSync(pbxprojPath, 'utf8')
+    const match = /\bMARKETING_VERSION\s*=\s*"?([^";\s]+)"?\s*;/.exec(content)
+    const candidate = match?.[1]?.trim()
+    if (candidate && !candidate.includes('$(') && candidate.length <= 64)
+      return candidate
+  }
+  catch {}
+  try {
+    const pkgRaw = readFileSync(join(projectDir, 'package.json'), 'utf8')
+    const pkgJson = JSON.parse(pkgRaw) as { version?: unknown }
+    if (typeof pkgJson.version === 'string' && pkgJson.version.trim()) {
+      const derived = deriveIosMarketingVersion(pkgJson.version.trim())
+      if (derived && derived.length <= 64 && !/\s/.test(derived))
+        return derived
+    }
+  }
+  catch {}
+  return null
+}
+
 export async function requestBuildInternal(appId: string, options: BuildRequestOptions, silent = false, logger?: BuildLogger): Promise<BuildRequestResult> {
   // Start the verbose internal log so API errors + the support flow's bundle have
   // content (no-op if already started by a wrapping onboarding run).
@@ -1607,10 +1635,14 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       : undefined
     if (iosDependencyManager === 'cocoapods')
       log.warn('⚠️  This iOS project uses CocoaPods. The CocoaPods trunk becomes read-only on December 2, 2026: your pods will stop getting updates and security fixes. Capgo iOS 27 SDK builds are Swift Package Manager only and become the default on January 1, 2027. Moving to Swift Package Manager takes a few minutes: https://capacitorjs.com/docs/ios/spm')
+    const iosNativeVersion = platform === 'ios' && (options.buildMode || 'release') === 'release'
+      ? detectIosNativeMarketingVersion(projectDir, nativeProjectDir)
+      : null
     const requestPayload = {
       app_id: appId,
       platform,
       build_mode: options.buildMode || 'release',
+      ...(iosNativeVersion ? { build_config: { nativeVersion: iosNativeVersion } } : {}),
       build_options: useStoredCredentials ? explicitBuildOptions(buildOptionsPayload, sentCredentials) : buildOptionsPayload,
       build_credentials: buildCredentialsPayload,
       ...(useStoredCredentials ? { use_stored_credentials: true } : {}),

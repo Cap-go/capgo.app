@@ -242,6 +242,11 @@ async function verifyCompatibility(apikey: string, pm: pmType, options: OptionsU
 
   const updateMetadataRequired = !!channelData && channelData.disable_auto_update === 'version_number'
 
+  if (channelData?.review_hold_versions && channelData.review_hold_versions.length > 0) {
+    const heldList = channelData.review_hold_versions.join(', ')
+    log.warn(`⚠️  Channel "${channel}" currently has native version(s) on store review hold: ${heldList}. Devices on those store binaries stay on builtin until approved on the App Store or released with \`capgo channel set ${channel} --release-native-version <version>\`.`)
+  }
+
   let localDependencies: Awaited<ReturnType<typeof getLocalDependencies>> | undefined
   let finalCompatibility: Awaited<ReturnType<typeof checkCompatibilityCloud>>['finalCompatibility'] | undefined
 

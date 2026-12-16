@@ -41,6 +41,8 @@ interface HttpChannel {
   disable_auto_update?: string
   disableAutoUpdateUnderNative?: boolean
   disable_auto_update_under_native?: boolean
+  reviewHoldVersions?: string[]
+  review_hold_versions?: string[]
   created_at?: string
   created_by?: string
   app_id?: string
@@ -63,6 +65,9 @@ function normalizeHttpChannel(row: HttpChannel): Channel {
     allow_device: !!row.allow_device,
     allow_dev: !!row.allow_dev,
     allow_prod: !!row.allow_prod,
+    review_hold_versions: Array.isArray(row.reviewHoldVersions ?? row.review_hold_versions)
+      ? (row.reviewHoldVersions ?? row.review_hold_versions)
+      : undefined,
     version: row.version ?? undefined,
   }
 }
@@ -313,6 +318,7 @@ export function displayChannels(data: Channel[], silent = false) {
 
 export interface ChannelCompatibilityContext {
   disable_auto_update: string
+  review_hold_versions: string[]
   version: {
     id: number
     name: string
@@ -336,6 +342,7 @@ export async function fetchChannelCompatibilityContext(
     min_update_version?: string | null
     native_packages?: NativePackage[]
     disable_auto_update?: string
+    review_hold_versions?: string[]
   }>(`channel/current-bundle?${params.toString()}`, {
     apikey: options.apikey,
     method: 'GET',
@@ -353,15 +360,21 @@ export async function fetchChannelCompatibilityContext(
   if (data?.disable_auto_update === undefined)
     return null
 
+  const reviewHoldVersions = Array.isArray(data.review_hold_versions)
+    ? data.review_hold_versions.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : []
+
   if (!data.bundle_name || data.bundle_id == null) {
     return {
       disable_auto_update: data.disable_auto_update ?? 'none',
+      review_hold_versions: reviewHoldVersions,
       version: null,
     }
   }
 
   return {
     disable_auto_update: data.disable_auto_update ?? 'none',
+    review_hold_versions: reviewHoldVersions,
     version: {
       id: data.bundle_id,
       name: data.bundle_name,

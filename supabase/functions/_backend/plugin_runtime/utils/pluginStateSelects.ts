@@ -50,7 +50,8 @@ const channelFields = sql`json_build_object(
   'rollout_version', c.rollout_version, 'rollout_percentage_bps', c.rollout_percentage_bps,
   'rollout_enabled', c.rollout_enabled, 'rollout_id', c.rollout_id,
   'rollout_paused_at', c.rollout_paused_at, 'rollout_pause_reason', c.rollout_pause_reason,
-  'rollout_cache_ttl_seconds', c.rollout_cache_ttl_seconds, 'paused_at', c.paused_at)`
+  'rollout_cache_ttl_seconds', c.rollout_cache_ttl_seconds, 'paused_at', c.paused_at,
+  'review_hold_versions', COALESCE(c.review_hold_versions, '{}'::text[]))`
 
 function channelFilter(appId: string, lookup: Lookup) {
   switch (lookup.kind) {

@@ -126,6 +126,7 @@ export interface ChannelRow {
   name: string
   owner_org: string
   paused_at: string | null
+  review_hold_versions: string[]
   public: boolean
   auto_pause_action: string
   auto_pause_confidence: number
@@ -168,6 +169,7 @@ export interface ChannelInsert {
   name: string
   owner_org: string
   paused_at?: string | null
+  review_hold_versions?: string[]
   public?: boolean
   auto_pause_action?: string
   auto_pause_confidence?: number

@@ -25,6 +25,7 @@ SELECT
   c.rollout_pause_reason,
   c.rollout_cache_ttl_seconds,
   c.paused_at,
+  c.review_hold_versions,
   c.auto_pause_enabled,
   c.auto_pause_window_minutes,
   c.auto_pause_failure_rate_bps,
