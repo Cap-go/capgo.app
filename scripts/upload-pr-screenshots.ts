@@ -1,4 +1,5 @@
-// Upload pull-request screenshots and demo videos to Cap-go/pr-screenshots.
+// Upload pull-request evidence (screenshots, demo videos, perf logs, benchmark
+// data) to Cap-go/pr-screenshots, the fallback when a PR artifact cannot be published.
 //
 //   bun scripts/upload-pr-screenshots.ts <pr-number> <file> [file...]
 //
