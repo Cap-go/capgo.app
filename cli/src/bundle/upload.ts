@@ -1376,7 +1376,8 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   // Check if instant updates are enabled and auto-enable delta updates.
   const instantUpdateEnabled = usesAlwaysDirectUpdate(extConfig?.config?.plugins?.CapacitorUpdater)
   const interactive = canPromptInteractively({ silent })
-  if (instantUpdateEnabled && options.delta === undefined) {
+  // S3 uploads are ZIP only, so never auto-enable delta for them.
+  if (instantUpdateEnabled && options.delta === undefined && !hasS3UploadConfig(options)) {
     if (interactive) {
       log.info('💡 Instant updates are enabled in your config')
       log.info('   Delta updates send only changed files instead of the full bundle')
@@ -2250,8 +2251,11 @@ export function checkValidOptions(options: OptionsUpload) {
     uploadFail('You cannot set S3 options if you are uploading to an external url, it\'s automatically handled')
   }
   resolveS3UploadConfig(options)
-  // cannot set delta and s3, delta files are only uploaded to Capgo storage
-  if ((options.partial || options.delta || options.partialOnly || options.deltaOnly) && hasS3UploadConfig(options)) {
+  // cannot set delta and s3, delta files are only uploaded to Capgo storage.
+  // Once uploadBundle records userRequestedDelta, use it so a later re-check
+  // (for example after --key-vault) does not reject an auto-enabled delta.
+  const requestsDelta = options.userRequestedDelta ?? !!(options.partial || options.delta || options.partialOnly || options.deltaOnly)
+  if (requestsDelta && hasS3UploadConfig(options)) {
     uploadFail('You cannot use delta upload options (--delta/--delta-only, or deprecated --partial/--partial-only) with S3 upload options')
   }
   // cannot set --encrypted-checksum if not external

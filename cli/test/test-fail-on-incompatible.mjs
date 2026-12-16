@@ -202,6 +202,17 @@ for (const deltaFlag of ['delta', 'deltaOnly', 'partial', 'partialOnly']) {
   })
 }
 
+test('auto-enabled delta with S3 options passes a re-check (userRequestedDelta false)', () => {
+  assert.doesNotThrow(() => checkValidOptions({ ...completeS3Options, delta: true, userRequestedDelta: false }))
+})
+
+test('explicit delta with S3 options is still rejected on a re-check (userRequestedDelta true)', () => {
+  assert.throws(
+    () => checkValidOptions({ ...completeS3Options, delta: true, userRequestedDelta: true }),
+    /with S3 upload options/,
+  )
+})
+
 test('delta without S3 options passes upload option validation', () => {
   assert.doesNotThrow(() => checkValidOptions({ delta: true }))
 })
