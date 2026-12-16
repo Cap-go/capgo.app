@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest'
+import { syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
+
+describe('syncGroupAppBindingChanges', () => {
+  it('runs grants before removals', async () => {
+    const calls: string[] = []
+    await syncGroupAppBindingChanges(
+      [{ id: 'b-old', app_id: 'app-old' }, { id: 'b-keep', app_id: 'app-keep' }],
+      { 'app-keep': 'app_developer', 'app-new': 'app_admin' },
+      {
+        upsert: async (appId, roleName) => { calls.push(`upsert:${appId}:${roleName}`) },
+        remove: async (bindingId) => { calls.push(`remove:${bindingId}`) },
+      },
+    )
+    expect(calls).toEqual(['upsert:app-keep:app_developer', 'upsert:app-new:app_admin', 'remove:b-old'])
+  })
+
+  it('removes nothing when a grant is refused', async () => {
+    const removed: string[] = []
+    const refused = Object.assign(new Error('Cannot assign a role whose permissions exceed your own'), { code: '42501' })
+    await expect(syncGroupAppBindingChanges(
+      [{ id: 'b-old', app_id: 'app-old' }],
+      { 'app-new': 'test_app_transfer' },
+      {
+        upsert: async () => { throw refused },
+        remove: async (bindingId) => { removed.push(bindingId) },
+      },
+    )).rejects.toBe(refused)
+    expect(removed).toEqual([])
+  })
+
+  it('skips empty role selections and removes bindings without an app', async () => {
+    const calls: string[] = []
+    await syncGroupAppBindingChanges(
+      [{ id: 'b-null', app_id: null }],
+      { 'app-empty': '' },
+      {
+        upsert: async (appId) => { calls.push(`upsert:${appId}`) },
+        remove: async (bindingId) => { calls.push(`remove:${bindingId}`) },
+      },
+    )
+    expect(calls).toEqual(['remove:b-null'])
+  })
+})

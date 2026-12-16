@@ -18,6 +18,7 @@ import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
+import { syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -673,13 +674,6 @@ async function saveGroupOrgRole() {
   await insertGroupRoleBinding(roleId, 'org', null)
 }
 
-async function deleteRemovedAppBindings(existing: RoleBinding[], pending: Record<string, string>) {
-  for (const binding of existing) {
-    if (!binding.app_id || !(binding.app_id in pending))
-      await deleteRoleBinding(binding.id)
-  }
-}
-
 async function upsertGroupAppBinding(existing: RoleBinding[], appId: string, roleName: string) {
   const roleId = getRoleIdByName(roleName)
   if (!roleId)
@@ -695,19 +689,15 @@ async function upsertGroupAppBinding(existing: RoleBinding[], appId: string, rol
     await updateRoleBinding(existingBinding.id, roleId)
 }
 
-async function upsertPendingAppBindings(existing: RoleBinding[], pending: Record<string, string>) {
-  for (const [appId, roleName] of Object.entries(pending)) {
-    if (roleName)
-      await upsertGroupAppBinding(existing, appId, roleName)
-  }
-}
-
 async function syncAppBindings() {
   const existing = groupAppBindings.value
   const pending = pendingAppBindings.value
 
-  await deleteRemovedAppBindings(existing, pending)
-  await upsertPendingAppBindings(existing, pending)
+  // Grants first, removals last, so a refused grant revokes nothing.
+  await syncGroupAppBindingChanges(existing, pending, {
+    upsert: (appId, roleName) => upsertGroupAppBinding(existing, appId, roleName),
+    remove: deleteRoleBinding,
+  })
   await fetchRoleBindings()
 }
 
