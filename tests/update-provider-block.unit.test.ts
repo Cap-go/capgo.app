@@ -189,9 +189,11 @@ describe('/updates store reviewer blocking', () => {
     ]) {
       const response = await update(buildContext(ip, 714), buildBody({ platform: 'ios', version_name: versionName, version_build: '1.0.0' }))
       expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({
-        error: 'provider_infrastructure_request_blocked',
-        provider: 'apple',
+      // Indistinguishable from an up-to-date device: no block code, no provider.
+      expect(await response.json()).toEqual({
+        error: 'no_new_version_available',
+        message: 'No new version available',
+        kind: 'up_to_date',
       })
     }
   })
@@ -223,9 +225,10 @@ describe('/updates store reviewer blocking', () => {
     const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
 
     const playReview = await update(buildContext('66.249.84.10', 15169), buildBody({ platform: 'android', version_name: '1.0.0', version_build: '1.0.0' }))
-    expect(await playReview.json()).toMatchObject({
-      error: 'provider_infrastructure_request_blocked',
-      provider: 'google',
+    expect(await playReview.json()).toEqual({
+      error: 'no_new_version_available',
+      message: 'No new version available',
+      kind: 'up_to_date',
     })
 
     for (const [label, ip, asn, versionName] of [
