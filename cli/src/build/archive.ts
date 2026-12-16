@@ -74,6 +74,24 @@ function androidGradleNewFileRelativePrefix(entryName: string, platformDir: stri
   return '../'.repeat(Math.max(1, platformDepth))
 }
 
+/** Gradle resolves `apply from` relative to the applying subproject, not the applied script file. */
+function androidGradleApplyFromRelativePrefix(entryName: string, platformDir: string): string {
+  const normalizedPlatformDir = platformDir.replace(/\\/g, '/').replace(/\/+$/, '') || 'android'
+  const normalizedEntry = entryName.replace(/\\/g, '/')
+  const entryDir = normalizedEntry.includes('/') ? normalizedEntry.split('/').slice(0, -1).join('/') : ''
+  if (entryDir === normalizedPlatformDir || entryDir.startsWith(`${normalizedPlatformDir}/`)) {
+    const depth = entryDir.split('/').filter(Boolean).length
+    return '../'.repeat(Math.max(1, depth))
+  }
+  if (normalizedEntry.startsWith('node_modules/')) {
+    const cordovaSubprojectDir = `${normalizedPlatformDir}/capacitor-cordova-android-plugins`
+    const depth = cordovaSubprojectDir.split('/').filter(Boolean).length
+    return '../'.repeat(Math.max(1, depth))
+  }
+  const platformDepth = normalizedPlatformDir.split('/').filter(Boolean).length
+  return '../'.repeat(Math.max(1, platformDepth))
+}
+
 function resolvePackageDirUnderNodeModules(nodeModulesPath: string, packagePath: string): string | undefined {
   if (!isSafeNodeModulesPackagePath(packagePath))
     return undefined
@@ -707,7 +725,7 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
       )
     }
     else if (platform === 'android') {
-      const rootRelativePrefix = '../'.repeat(Math.max(1, entry.name.split('/').length - 1))
+      const applyFromRelativePrefix = androidGradleApplyFromRelativePrefix(entry.name, platformDir)
       const newFileRelativePrefix = androidGradleNewFileRelativePrefix(entry.name, platformDir)
       rewritten = rewritten.replace(
         /new\s+File\s*\(\s*(['"])(?:\.\.\/)+node_modules\/([^'"]+)\1\s*\)/g,
@@ -724,7 +742,7 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
           const safeTail = parseSafeGradleNodeModulesTail(tail, false)
           if (!safeTail)
             return _match
-          return `apply from: ${quote}${rootRelativePrefix}node_modules/${safeTail}${quote}`
+          return `apply from: ${quote}${applyFromRelativePrefix}node_modules/${safeTail}${quote}`
         },
       )
     }
