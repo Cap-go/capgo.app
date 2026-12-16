@@ -15,6 +15,7 @@ interface WorkflowStep {
 }
 
 interface WorkflowJob {
+  name?: string
   if?: string
   needs?: string[] | string
   permissions?: Record<string, string>
@@ -361,7 +362,7 @@ describe('native-aware Capgo release workflow', () => {
       expect(request).toContain('--sync-android-version')
   })
 
-  it.concurrent('deploys Supabase migrations and functions with CLI v3 without supabase link', async () => {
+  it.concurrent('pushes migrations with CLI v3 and never calls the Supabase project', async () => {
     const [deploySource, pushScript] = await Promise.all([
       readWorkflow(workflowPaths.deploy),
       readFile(new URL('../scripts/push-release-migrations.sh', import.meta.url), 'utf8'),
@@ -369,15 +370,16 @@ describe('native-aware Capgo release workflow', () => {
     const deploy = parseWorkflow(deploySource)
     const supabaseSteps = (deploy.jobs?.supabase_deploy?.steps ?? []).flatMap(step => [step, ...((step as { parallel?: WorkflowStep[] }).parallel ?? [])])
     const setupCli = supabaseSteps.find(step => step.name === 'Install Supabase CLI')
-    const updateFunctions = supabaseSteps.find(step => step.name === 'Update functions')
 
     expect(setupCli?.uses).toBe('supabase/setup-cli@v3')
     expect(setupCli?.with?.version).toBe('3.x')
     expect(supabaseSteps.map(step => step.run ?? '').join('\n')).not.toContain('supabase link')
-    expect(updateFunctions?.run).toContain('bun scripts/bundle-supabase-edge-functions.ts --out "$STAGE_DIR"')
-    expect(updateFunctions?.run).toContain('supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --workdir "$STAGE_DIR"')
-    expect(updateFunctions?.run).toContain('supabase functions list --remote="${{ env.SUPABASE_PROJECT_ID }}" -o json')
-    expect(updateFunctions?.run).toContain('supabase functions delete --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes "$fn"')
+    expect(deploy.jobs?.supabase_deploy?.name).toBe('Apply database migrations')
+    expect(supabaseSteps.map(step => step.name)).not.toContain('Update functions')
+    // The release deploys nothing to the Supabase project: no Edge Functions, no Management API.
+    for (const call of ['supabase functions', 'SUPABASE_PROJECT_ID', 'SUPABASE_TOKEN', 'SUPABASE_DB_PASS', 'api.supabase.com', 'hosted-auth-signups'])
+      expect(deploySource, call).not.toContain(call)
+    expect(deploy.jobs?.sync_hosted_auth_signups).toBeUndefined()
     expect(pushScript).toContain('supabase db push --remote="$db_url" --dry-run')
     expect(pushScript).toContain('supabase db push --remote="$db_url" --yes')
     expect(pushScript).toContain('supabase db push --remote="$db_url" --include-all --yes')
