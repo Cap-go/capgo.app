@@ -825,13 +825,6 @@ CREATE INDEX finx_channel_devices_channel_id ON public.channel_devices USING btr
 
 
 --
--- Name: finx_channels_app_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX finx_channels_app_id ON public.channels USING btree (app_id);
-
-
---
 -- Name: finx_channels_owner_org; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -881,13 +874,6 @@ CREATE INDEX finx_orgs_stripe_info ON public.stripe_info USING btree (product_id
 
 
 --
--- Name: idx_app_id_app_versions; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_app_id_app_versions ON public.app_versions USING btree (app_id);
-
-
---
 -- Name: idx_app_id_name_app_versions; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -899,13 +885,6 @@ CREATE INDEX idx_app_id_name_app_versions ON public.app_versions USING btree (ap
 --
 
 CREATE INDEX idx_app_versions_app_deleted_created_at ON public.app_versions USING btree (app_id, deleted, created_at DESC);
-
-
---
--- Name: idx_app_versions_created_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_app_versions_created_at ON public.app_versions USING btree (created_at);
 
 
 --
@@ -951,13 +930,6 @@ CREATE INDEX idx_app_versions_deleted_with_manifest ON public.app_versions USING
 
 
 --
--- Name: idx_app_versions_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_app_versions_id ON public.app_versions USING btree (id);
-
-
---
 -- Name: idx_app_versions_name; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -976,13 +948,6 @@ CREATE INDEX idx_app_versions_owner_org_not_deleted ON public.app_versions USING
 --
 
 CREATE INDEX idx_app_versions_retention_cleanup ON public.app_versions USING btree (deleted, created_at, app_id) WHERE (deleted = false);
-
-
---
--- Name: idx_apps_created_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_apps_created_at ON public.apps USING btree (created_at);
 
 
 --
