@@ -16,7 +16,9 @@ SELECT
     NULL::uuid AS app_uuid,
     NULL::text AS public_app_id,
     NULL::uuid AS channel_rbac_id,
-    NULL::text AS capgkey_value;
+    NULL::text AS capgkey_value,
+    NULL::uuid AS billing_role_id,
+    NULL::uuid AS app_transfer_role_id;
 
 GRANT SELECT ON containment_ctx TO authenticated, anon;
 
@@ -98,6 +100,15 @@ SELECT roles.id, permissions.id
 FROM public.roles
 JOIN public.permissions ON permissions.key = public.rbac_perm_app_transfer()
 WHERE roles.name IN ('test_containment_app_transfer', 'test_containment_channel_transfer');
+
+-- The anon role cannot read public.roles, so the API key cases use these ids.
+UPDATE containment_ctx
+SET
+    billing_role_id = (
+        SELECT id FROM public.roles
+        WHERE name = public.rbac_role_org_billing_admin() AND scope_type = public.rbac_scope_org()
+    ),
+    app_transfer_role_id = (SELECT id FROM public.roles WHERE name = 'test_containment_app_transfer');
 
 -- An org_admin API key used through the capgkey header (PostgREST anon role).
 UPDATE containment_ctx SET capgkey_value = 'containment-capgkey-' || gen_random_uuid()::text;
@@ -373,9 +384,8 @@ SELECT set_config('request.headers', json_build_object('capgkey', (SELECT capgke
 SELECT
     throws_ok(
         $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
-          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_org(), ctx.org_id, ctx.org_admin_id, 'direct write', true
-          FROM containment_ctx AS ctx
-          JOIN public.roles ON roles.name = public.rbac_role_org_billing_admin() AND roles.scope_type = public.rbac_scope_org()$$,
+          SELECT public.rbac_principal_group(), ctx.group_id, ctx.billing_role_id, public.rbac_scope_org(), ctx.org_id, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx$$,
         '42501',
         'Cannot assign a role whose permissions exceed your own',
         'an org_admin API key cannot bind org_billing_admin directly'
@@ -384,9 +394,8 @@ SELECT
 SELECT
     throws_ok(
         $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
-          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_app(), ctx.org_id, ctx.app_uuid, ctx.org_admin_id, 'direct write', true
-          FROM containment_ctx AS ctx
-          JOIN public.roles ON roles.name = 'test_containment_app_transfer'$$,
+          SELECT public.rbac_principal_group(), ctx.group_id, ctx.app_transfer_role_id, public.rbac_scope_app(), ctx.org_id, ctx.app_uuid, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx$$,
         '42501',
         'Cannot assign a role whose permissions exceed your own',
         'an org_admin API key cannot bind an app role carrying a permission it lacks'
