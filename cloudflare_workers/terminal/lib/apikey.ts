@@ -116,25 +116,33 @@ export async function validateApiKeyForApp(
  * session ended, a finish retry) could be answered from cache and the write would never
  * reach the database. Queries inside a transaction are not cached.
  *
- * Uses Drizzle Postgres pipelinedTransaction so BEGIN READ WRITE, SET LOCAL statement_timeout,
- * the write statement, and COMMIT share a single round trip (rolling back automatically on error).
+ * Reylo can issue its query after an await. Drizzle's pipelinedTransaction requires
+ * synchronous enqueueing, otherwise it rolls back before the write reaches the wire.
  */
 async function runInWriteTransaction<T>(
-  client: Pick<Connection<{ pooled: false }>, 'pipelinedTransaction'>,
+  client: Pick<Connection<{ pooled: false }>, 'transaction'>,
   run: (tx: Connection<{ pooled: false }>) => Promise<T>,
 ): Promise<T> {
-  const [, result] = await client.pipelinedTransaction<unknown>(
-    { readOnly: false },
-    tx => [
-      tx.query('SET LOCAL statement_timeout = 10000', [], { mode: 'object' }),
-      run(tx),
-    ],
-  )
-  return result as T
+  let phase = 'begin'
+  const started = Date.now()
+  try {
+    return await client.transaction({ readOnly: false }, async (tx) => {
+      phase = 'set_timeout'
+      await tx.query('SET LOCAL statement_timeout = 10000', [], { mode: 'object' })
+      phase = 'write'
+      const result = await run(tx)
+      phase = 'commit'
+      return result
+    })
+  }
+  catch (error) {
+    console.error(JSON.stringify({ event: 'terminal_transaction_failed', phase, elapsed_ms: Date.now() - started }))
+    throw error
+  }
 }
 
 export async function queryInWriteTransaction<R extends Record<string, unknown>>(
-  client: Pick<Connection<{ pooled: false }>, 'pipelinedTransaction'>,
+  client: Pick<Connection<{ pooled: false }>, 'transaction'>,
   sql: string,
   params: unknown[],
 ): Promise<{ rows: R[] }> {
