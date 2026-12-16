@@ -1,11 +1,15 @@
+import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createClient } from './sql-data-client.ts'
 import {
   BASE_URL,
   createDirectApiKeyWithBindings,
   executeSQL,
   getAuthHeadersForCredentials,
   getSupabaseClient,
+  SUPABASE_ANON_KEY,
+  SUPABASE_BASE_URL,
   USER_PASSWORD,
 } from './test-utils.ts'
 
@@ -548,4 +552,190 @@ describe('apikey role binding permission escalation guard', () => {
       }
     })
 })
+})
+
+describe('API key PUT replaces bindings without re-granting unchanged access', () => {
+  async function keyBindingRole(apikeyId: number) {
+    const [row] = await executeSQL<{ name: string }>(
+      `SELECT r.name
+       FROM public.apikeys ak
+       JOIN public.role_bindings rb ON rb.principal_id = ak.rbac_id AND rb.principal_type = public.rbac_principal_apikey()
+       JOIN public.roles r ON r.id = rb.role_id
+       WHERE ak.id = $1`,
+      [apikeyId],
+    )
+    return row?.name
+  }
+
+  async function keyExpiresAt(apikeyId: number) {
+    const [row] = await executeSQL<{ expires_at: string | null }>('SELECT expires_at FROM public.apikeys WHERE id = $1', [apikeyId])
+    return row?.expires_at ? new Date(row.expires_at).getTime() : null
+  }
+
+  function putKey(apikeyId: number, body: Record<string, unknown>) {
+    return fetch(`${BASE_URL}/apikey/${apikeyId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...orgAdminHeaders },
+      body: JSON.stringify(body),
+    })
+  }
+
+  it('org_admin can shorten a key expiry while resending an unchanged org_billing_admin binding', async () => {
+    const key = await createDirectApiKeyWithBindings({
+      userId: orgAdminUserId,
+      key: randomUUID(),
+      name: `unchanged-binding-${TEST_ID}`,
+      orgId: ORG_ID,
+      roleName: 'org_billing_admin',
+      expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
+    })
+    if (!key || typeof key.id !== 'number')
+      throw new Error('Failed to seed API key')
+    try {
+      const shorter = new Date(Date.now() + 7 * 24 * 3600 * 1000)
+      const response = await putKey(key.id, {
+        expires_at: shorter.toISOString(),
+        bindings: [{ role_name: 'org_billing_admin', scope_type: 'org', org_id: ORG_ID }],
+      })
+      expect(response.status).toBe(200)
+      expect(await keyBindingRole(key.id)).toBe('org_billing_admin')
+      expect(Math.abs((await keyExpiresAt(key.id))! - shorter.getTime())).toBeLessThan(1000)
+    }
+    finally {
+      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+    }
+  })
+
+  it('org_admin still cannot add org_billing_admin to a key that did not hold it', async () => {
+    const key = await createDirectApiKeyWithBindings({
+      userId: orgAdminUserId,
+      key: randomUUID(),
+      name: `new-binding-${TEST_ID}`,
+      orgId: ORG_ID,
+      roleName: 'org_member',
+      expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
+    })
+    if (!key || typeof key.id !== 'number')
+      throw new Error('Failed to seed API key')
+    try {
+      const before = await keyExpiresAt(key.id)
+      const response = await putKey(key.id, {
+        expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+        bindings: [{ role_name: 'org_billing_admin', scope_type: 'org', org_id: ORG_ID }],
+      })
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'binding_failed',
+        message: 'Cannot assign a role whose permissions exceed your own',
+      })
+      // The whole replacement rolled back: role and expiry are unchanged.
+      expect(await keyBindingRole(key.id)).toBe('org_member')
+      expect(await keyExpiresAt(key.id)).toBe(before)
+    }
+    finally {
+      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+    }
+  })
+})
+
+describe('direct PostgREST writes on role_bindings', () => {
+  const PERMISSION_DENIED = '42501'
+
+  async function billingRoleId() {
+    const [row] = await executeSQL<{ id: string }>(
+      `SELECT id FROM public.roles WHERE name = 'org_billing_admin' AND scope_type = 'org'`,
+    )
+    return row.id
+  }
+
+  function orgAdminClient() {
+    return createClient<Database>(SUPABASE_BASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false },
+      global: { headers: { Authorization: orgAdminHeaders.Authorization ?? orgAdminHeaders.authorization } },
+    })
+  }
+
+  function capgkeyClient(capgkey: string) {
+    return createClient<Database>(SUPABASE_BASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false },
+      global: { headers: { capgkey } },
+    })
+  }
+
+  async function seedKey(name: string, userId: string) {
+    const key = await createDirectApiKeyWithBindings({
+      userId,
+      key: randomUUID(),
+      name: `${name}-${TEST_ID}`,
+      orgId: ORG_ID,
+      roleName: 'org_admin',
+    })
+    if (!key?.key || typeof key.id !== 'number')
+      throw new Error('Failed to seed API key')
+    return { id: key.id, key: key.key, rbacId: key.rbac_id }
+  }
+
+  it('an authenticated org_admin cannot update a member binding to org_billing_admin', async () => {
+    const [row] = await executeSQL<{ binding_id: string }>(
+      `SELECT id AS binding_id FROM public.role_bindings
+       WHERE principal_type = public.rbac_principal_user() AND principal_id = $1 AND org_id = $2 AND scope_type = public.rbac_scope_org()`,
+      [memberUserId, ORG_ID],
+    )
+    const { error } = await orgAdminClient()
+      .from('role_bindings')
+      .update({ role_id: await billingRoleId() })
+      .eq('id', row.binding_id)
+    expect(error?.code).toBe(PERMISSION_DENIED)
+
+    const [after] = await executeSQL<{ name: string }>(
+      'SELECT r.name FROM public.role_bindings rb JOIN public.roles r ON r.id = rb.role_id WHERE rb.id = $1',
+      [row.binding_id],
+    )
+    expect(after.name).not.toBe('org_billing_admin')
+  })
+
+  it('an authenticated org_admin cannot insert an org_billing_admin binding for an API key', async () => {
+    const target = await seedKey('postgrest-target', orgAdminUserId)
+    try {
+      const { error } = await orgAdminClient()
+        .from('role_bindings')
+        .insert({
+          principal_type: 'apikey',
+          principal_id: target.rbacId,
+          role_id: await billingRoleId(),
+          scope_type: 'org',
+          org_id: ORG_ID,
+          granted_by: orgAdminUserId,
+          reason: 'direct write',
+          is_direct: true,
+        })
+      expect(error?.code).toBe(PERMISSION_DENIED)
+    }
+    finally {
+      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [target.id])
+    }
+  })
+
+  it('an org_admin API key sent in the capgkey header cannot insert an org_billing_admin binding', async () => {
+    const caller = await seedKey('postgrest-capgkey-caller', superAdminUserId)
+    const target = await seedKey('postgrest-capgkey-target', orgAdminUserId)
+    try {
+      const { error } = await capgkeyClient(caller.key)
+        .from('role_bindings')
+        .insert({
+          principal_type: 'apikey',
+          principal_id: target.rbacId,
+          role_id: await billingRoleId(),
+          scope_type: 'org',
+          org_id: ORG_ID,
+          granted_by: superAdminUserId,
+          reason: 'direct write',
+          is_direct: true,
+        })
+      expect(error?.code).toBe(PERMISSION_DENIED)
+    }
+    finally {
+      await executeSQL('DELETE FROM public.apikeys WHERE id = ANY($1::bigint[])', [[caller.id, target.id]])
+    }
+  })
 })

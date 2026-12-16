@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216095000).
 BEGIN;
 
-SELECT plan(25);
+SELECT plan(26);
 
 CREATE TEMP TABLE containment_ctx ON COMMIT DROP AS
 SELECT
@@ -410,6 +410,20 @@ SELECT
             AND org_id = (SELECT org_id FROM containment_ctx)
             AND scope_type = public.rbac_scope_org()$$,
         'org_admin can still shorten an org_billing_admin binding'
+    );
+
+-- Pointing a binding at another bundle is rechecked like a role or scope change.
+SELECT
+    throws_ok(
+        $$UPDATE public.role_bindings
+          SET bundle_id = 1
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = (SELECT member_id FROM containment_ctx)
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'org_admin cannot change bundle_id on an org_billing_admin binding'
     );
 
 SELECT tests.authenticate_as('test_admin');
