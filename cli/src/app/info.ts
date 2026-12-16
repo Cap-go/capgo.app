@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { version as nodeVersion } from 'node:process'
+import { cwd, version as nodeVersion } from 'node:process'
 import { platform, version } from 'node:os'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { confirm, isCancel, log, select, spinner } from '@clack/prompts'
@@ -12,7 +12,7 @@ import { trackEvent } from '../analytics/track'
 import { getPlatformDirFromCapacitorConfig } from '../build/platform-paths'
 import { checkIosSimulatorCompatibility, formatIosSimulatorGuidance } from '../run/ios-compatibility'
 import { CliUserError } from '../shared/cli-user-error'
-import { canPromptInteractively, findProjectRoot, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getPMAndCommand } from '../utils'
+import { canPromptInteractively, findProjectRoot, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getPMAndCommand, NO_CAPACITOR_CONFIG_MESSAGE } from '../utils'
 import { detectIosDependencyManager, formatCocoaPodsReadOnlyWarning, usesCocoaPods } from '../utils/ios-dependency-manager'
 import { getLatestVersion } from '../utils/latest-version'
 
@@ -390,7 +390,12 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
   if (!silent)
     log.warn(' 💊   Capgo Doctor  💊')
 
-  const extConfig = await getConfig()
+  const extConfig = await getConfig(silent).catch((error: unknown) => {
+    // Agents call doctor from the wrong folder far more often than from an uninitialized app.
+    if (silent && error instanceof CliUserError && error.message === NO_CAPACITOR_CONFIG_MESSAGE)
+      throw new CliUserError(`No capacitor config file found in ${cwd()}. Run doctor from the Capacitor app folder (pass projectDir) or run \`cap init\` there.`)
+    throw error
+  })
   const pkgVersion = getBundleVersion('', options.packageJson)
   const appVersion = extConfig?.config?.plugins?.CapacitorUpdater?.version || pkgVersion
   const appName = extConfig?.config?.appName || ''
@@ -458,11 +463,12 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     tags: computeDoctorAnalyticsTags(installedDependencies, latestDependencies),
   })
 
-  const outdated = listOutdatedDependencies(installedDependencies, latestDependencies)
+  let outdated = listOutdatedDependencies(installedDependencies, latestDependencies)
 
-  if (outdated.length > 0) {
-    if (!silent)
-      logOutdatedDependencyTable(outdated)
+  // Silent callers (SDK, MCP) cannot prompt: report what is outdated and how to fix it
+  // instead of failing with no details.
+  if (outdated.length > 0 && !silent) {
+    logOutdatedDependencyTable(outdated)
 
     const recovery = await maybeRecoverOutdatedDependencies(outdated, options, silent)
     if (!recovery.recovered)
@@ -470,6 +476,7 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
 
     installedDependencies = await getInstalledDependencies(options.packageJson)
     latestDependencies = await getLatestDependencies(installedDependencies)
+    outdated = []
   }
 
   if (!silent)
@@ -485,6 +492,8 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     iosSimulatorCompatibility,
     iosDependencyManager,
     iosDependencyWarning: usesCocoaPods(iosDependencyManager) ? formatCocoaPodsReadOnlyWarning(iosDependencyManager) : undefined,
+    outdatedDependencies: outdated,
+    installCommand: outdated.length > 0 ? buildOutdatedInstallCommandsForDoctor(options.packageJson, outdated) : undefined,
   }
 }
 
