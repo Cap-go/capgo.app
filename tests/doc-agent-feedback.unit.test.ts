@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const pgQuery = vi.fn()
+const pgClient = mockPgClient((sql, values) => pgQuery(sql, values ? [...values] : []))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(async () => {}),
-  getPgClient: vi.fn(async () => ({ query: pgQuery })),
-  withPgTransaction: async (_pg: unknown, run: (tx: { query: typeof pgQuery }) => Promise<unknown>) => run({ query: pgQuery }),
+  getPgClient: vi.fn(async () => pgClient),
+  withPgTransaction: async (_pg: unknown, run: (tx: typeof pgClient) => Promise<unknown>) => run(pgClient),
 }))
 
 const cacheStore = new Map<string, unknown>()
@@ -448,21 +450,25 @@ describe('POST /private/docs/feedback identity and errors', () => {
   let dedupeHash = ''
   const quotaCalls: unknown[][] = []
   pgQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('pg_advisory_xact_lock'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
     // Only the quota upsert counts; the optional 1% cleanup DELETE is handled separately.
-    if (sql.includes('INSERT INTO "public"."agent_doc_feedback_quota"')) {
+    if (sql.includes('INSERT INTO public.agent_doc_feedback_quota')) {
       quotaCalls.push(params)
       return { rows: [{ request_count: recentRowCount + 1 }] }
     }
-    if (sql.includes('DELETE FROM "public"."agent_doc_feedback_quota"'))
+    if (sql.includes('DELETE FROM public.agent_doc_feedback_quota'))
       return { rows: [] }
-    if (sql.includes('SELECT "id", "repeat_count"') && String(params[1]) === dedupeHash)
+    if (sql.includes('SELECT id, repeat_count') && String(params[1]) === dedupeHash)
       return { rows: [{ id: '55555555-5555-4555-8555-555555555555', repeat_count: 2 }] }
-    if (sql.includes('INSERT INTO')) {
+    if (sql.includes('INSERT INTO public.agent_doc_feedback')) {
       if (String(params[3]).includes('storage boom'))
         throw new Error('connection reset')
       inserted.push(params)
       return { rows: [{ id: '44444444-4444-4444-8444-444444444444' }] }
     }
+    if (sql.includes('UPDATE public.agent_doc_feedback'))
+      return { rows: [], rowCount: 1 }
     return { rows: [] }
   })
 
@@ -609,10 +615,10 @@ describe('POST /private/docs/feedback identity and errors', () => {
     finally {
       pgQuery.mockImplementation(previous)
     }
-    const select = sqlSeen.find(sql => sql.includes('SELECT "id", "repeat_count"'))
-    const update = sqlSeen.find(sql => sql.includes('UPDATE "public"."agent_doc_feedback"'))
+    const select = sqlSeen.find(sql => sql.includes('SELECT id, repeat_count'))
+    const update = sqlSeen.find(sql => sql.includes('UPDATE public.agent_doc_feedback'))
     expect(select).toContain('clock_timestamp()')
-    expect(update).toContain('GREATEST("last_seen_at", clock_timestamp())')
+    expect(update).toContain('GREATEST(last_seen_at, clock_timestamp())')
   })
 
   it('rejects non docs pages with a 400', async () => {

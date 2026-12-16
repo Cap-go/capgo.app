@@ -5,6 +5,14 @@ import { sha256Hex } from '../mcp/oauth_utils.ts'
 import { CACHE_QUOTA_READ_UNAVAILABLE, CacheHelper } from './cache.ts'
 import { getClientIP } from './rate_limit.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
+import {
+  cleanupIdleDocFeedbackQuota,
+  findRecentDocFeedback,
+  insertDocFeedback,
+  lockDocFeedbackDedupe,
+  updateDocFeedbackRepeat,
+  upsertDocFeedbackQuota,
+} from './queries.generated.ts'
 
 export const DOC_FEEDBACK_KINDS = ['question', 'frustration', 'bug', 'suggestion'] as const
 export type DocFeedbackKind = typeof DOC_FEEDBACK_KINDS[number]
@@ -466,16 +474,11 @@ export async function isDocFeedbackRateLimited(c: Context, identity: DocFeedback
   return bumpDocFeedbackRateLimit(c, RATE_LIMIT_IP_PATH, { ip: ipKey }, IP_RATE_LIMIT)
 }
 
-/**
- * Counts one submission for identity $1 in a fixed window of $2 seconds and returns the new count.
- * Exported so tests run this exact statement against Postgres.
- */
-export const DOC_FEEDBACK_QUOTA_UPSERT_SQL = `INSERT INTO "public"."agent_doc_feedback_quota" AS q ("identity_key", "window_started_at", "request_count")
-     VALUES ($1, now(), 1)
-     ON CONFLICT ("identity_key") DO UPDATE SET
-       "window_started_at" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN now() ELSE q."window_started_at" END,
-       "request_count" = CASE WHEN q."window_started_at" <= now() - make_interval(secs => $2) THEN 1 ELSE q."request_count" + 1 END
-     RETURNING "request_count"`
+/** Exported so tests run the worker's quota upsert against Postgres. */
+export const DOC_FEEDBACK_QUOTA_UPSERT_SQL = upsertDocFeedbackQuota.bindParams({
+  identityKey: '',
+  ttlSeconds: 0,
+}).query.sql
 
 /**
  * Authoritative fixed-window quota in Postgres, counting every admitted submission
@@ -487,26 +490,14 @@ export const DOC_FEEDBACK_QUOTA_UPSERT_SQL = `INSERT INTO "public"."agent_doc_fe
 async function consumeDocFeedbackQuota(tx: PgQueryClient, identity: DocFeedbackSubmitIdentity, ipHash: string | null) {
   const limit = identity.apikeyId !== null ? API_KEY_RATE_LIMIT : IP_RATE_LIMIT
   const identityKey = identity.apikeyId !== null ? `apikey:${identity.apikeyId}` : `ip:${ipHash ?? UNKNOWN_IP_BUCKET}`
-  const quota = await tx.query<{ request_count: number | string }>(
-    DOC_FEEDBACK_QUOTA_UPSERT_SQL,
-    [identityKey, limit.ttlSeconds],
-  )
-  if (Number(quota.rows[0]?.request_count ?? 0) > limit.max)
+  const quota = await upsertDocFeedbackQuota.run(tx, { identityKey, ttlSeconds: limit.ttlSeconds })
+  if (Number(quota?.request_count ?? 0) > limit.max)
     throw new Error(DOC_FEEDBACK_RATE_LIMITED)
   // Keep the quota table small: occasionally drop identities idle for more than a day.
   // SKIP LOCKED leaves rows held by concurrent submissions alone, so two cleanups cannot wait on
   // each other's quota rows and deadlock. Unlocked idle rows stay eligible.
-  if (Math.random() < QUOTA_CLEANUP_PROBABILITY) {
-    await tx.query(
-      `DELETE FROM "public"."agent_doc_feedback_quota"
-       WHERE "identity_key" IN (
-         SELECT "identity_key" FROM "public"."agent_doc_feedback_quota"
-         WHERE "window_started_at" < now() - interval '1 day'
-         LIMIT 1000
-         FOR UPDATE SKIP LOCKED
-       )`,
-    )
-  }
+  if (Math.random() < QUOTA_CLEANUP_PROBABILITY)
+    await cleanupIdleDocFeedbackQuota.run(tx, {})
 }
 
 export async function submitAgentDocFeedback(
@@ -527,49 +518,31 @@ export async function submitAgentDocFeedback(
   try {
     return await withPgTransaction(pg, async (tx) => {
       await consumeDocFeedbackQuota(tx, identity, ipHash)
-      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent_doc_feedback:${pagePath}:${messageHash}`])
-      const existing = await tx.query<{ id: string, repeat_count: number }>(
-        `SELECT "id", "repeat_count"
-         FROM "public"."agent_doc_feedback"
-         WHERE "page_path" = $1
-           AND "message_hash" = $2
-           AND "last_seen_at" > clock_timestamp() - make_interval(secs => $3)
-         ORDER BY "last_seen_at" DESC
-         LIMIT 1`,
-        [pagePath, messageHash, DOC_FEEDBACK_DEDUPE_WINDOW_SECONDS],
-      )
-      if (existing.rows[0]) {
-        const row = existing.rows[0]
+      await lockDocFeedbackDedupe.run(tx, { lockKey: `agent_doc_feedback:${pagePath}:${messageHash}` })
+      const row = await findRecentDocFeedback.run(tx, {
+        pagePath,
+        messageHash,
+        dedupeWindowSeconds: DOC_FEEDBACK_DEDUPE_WINDOW_SECONDS,
+      })
+      if (row) {
         const repeatCount = Number(row.repeat_count) + 1
-        await tx.query(
-          `UPDATE "public"."agent_doc_feedback"
-           SET "repeat_count" = $2, "last_seen_at" = GREATEST("last_seen_at", clock_timestamp())
-           WHERE "id" = $1`,
-          [row.id, repeatCount],
-        )
+        await updateDocFeedbackRepeat.run(tx, { id: row.id, repeatCount })
         return { id: row.id, deduplicated: true, repeatCount }
       }
-      const inserted = await tx.query<{ id: string }>(
-        `INSERT INTO "public"."agent_doc_feedback" (
-          "page_path", "page_url", "kind", "message", "message_hash", "context",
-          "user_id", "org_id", "apikey_id", "ip_hash", "source", "first_seen_at", "last_seen_at"
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp(), clock_timestamp())
-        RETURNING "id"`,
-        [
-          pagePath,
-          pageUrl,
-          input.kind,
-          message,
-          messageHash,
-          context ? JSON.stringify(context) : null,
-          identity.userId,
-          identity.orgId,
-          identity.apikeyId,
-          ipHash,
-          source,
-        ],
-      )
-      const id = inserted.rows[0]?.id
+      const inserted = await insertDocFeedback.run(tx, {
+        pagePath,
+        pageUrl,
+        kind: input.kind,
+        message,
+        messageHash,
+        context: context ?? null,
+        userId: identity.userId,
+        orgId: identity.orgId,
+        apikeyId: identity.apikeyId,
+        ipHash,
+        source,
+      })
+      const id = inserted?.id
       if (!id)
         throw new Error('insert_failed')
       return { id, deduplicated: false, repeatCount: 1 }
