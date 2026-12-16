@@ -1538,10 +1538,10 @@ export declare namespace listApikeyOrgRoleBindings {
 }
 
 export const listApikeyRoleBindingGrants = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  AND rb.org_id IS NOT NULL\n  AND (rb.expires_at IS NULL OR rb.expires_at > now())\n",
+  sql: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  AND rb.org_id IS NOT NULL\n  AND rb.expires_at IS NULL\n",
   params: ["apikeyRbacId"],
   cardinality: "many",
-  text: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  AND rb.org_id IS NOT NULL\n  AND (rb.expires_at IS NULL OR rb.expires_at > now())",
+  text: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  AND rb.org_id IS NOT NULL\n  AND rb.expires_at IS NULL",
   order: ["apikeyRbacId"],
   marks: [[304,306]],
   inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},

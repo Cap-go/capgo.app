@@ -4,4 +4,4 @@ JOIN public.roles r ON r.id = rb.role_id
 WHERE rb.principal_type = public.rbac_principal_apikey()
   AND rb.principal_id = :apikeyRbacId::uuid
   AND rb.org_id IS NOT NULL
-  AND (rb.expires_at IS NULL OR rb.expires_at > now())
+  AND rb.expires_at IS NULL

@@ -606,6 +606,40 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
     }
   })
 
+  it('a time-limited key binding is not treated as unchanged, because the replacement drops its expiry', async () => {
+    const key = await createDirectApiKeyWithBindings({
+      userId: orgAdminUserId,
+      key: randomUUID(),
+      name: `limited-binding-${TEST_ID}`,
+      orgId: ORG_ID,
+      roleName: 'org_billing_admin',
+      expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
+    })
+    if (!key || typeof key.id !== 'number')
+      throw new Error('Failed to seed API key')
+    try {
+      await executeSQL(
+        `UPDATE public.role_bindings SET expires_at = now() + interval '10 days'
+         WHERE principal_type = public.rbac_principal_apikey() AND principal_id = $1::uuid`,
+        [key.rbac_id],
+      )
+      const response = await putKey(key.id, {
+        expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+        bindings: [{ role_name: 'org_billing_admin', scope_type: 'org', org_id: ORG_ID }],
+      })
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
+      const [row] = await executeSQL<{ expires_at: string | null }>(
+        `SELECT expires_at FROM public.role_bindings WHERE principal_type = public.rbac_principal_apikey() AND principal_id = $1::uuid`,
+        [key.rbac_id],
+      )
+      expect(row?.expires_at).not.toBeNull()
+    }
+    finally {
+      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+    }
+  })
+
   it('org_admin still cannot add org_billing_admin to a key that did not hold it', async () => {
     const key = await createDirectApiKeyWithBindings({
       userId: orgAdminUserId,

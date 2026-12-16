@@ -142,6 +142,8 @@ async function replaceApiKeyBindings(
       // Bindings the key already holds are not new grants: resending one unchanged
       // (for example with a shorter expiry) must not need the caller to hold its
       // permissions again.
+      // Only non-expiring bindings count: the replacement re-creates a binding without
+      // an expiry, so a time-limited one would be extended and must be rechecked.
       const heldGrants = await listApikeyRoleBindingGrants.run(tx, { apikeyRbacId: apikey.rbac_id })
       const unchangedGrantKeys = new Set(heldGrants.map(grant => roleBindingGrantKey(grant.role_name, grant.org_id, grant.app_id || null, grant.channel_id || null)))
 
