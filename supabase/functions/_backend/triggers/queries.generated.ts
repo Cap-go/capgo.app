@@ -103,12 +103,12 @@ export declare namespace ackUpdatesCachePurge {
 }
 
 export const applyStripeInfoInvoicePayment = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  extra_mau = COALESCE(:invoiceExtraMau::nullable(integer), extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = :customerId\n",
+  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  is_good_plan = true,\n  mau_exceeded = false,\n  storage_exceeded = false,\n  bandwidth_exceeded = false,\n  build_time_exceeded = false,\n  terminal_time_exceeded = false,\n  extra_mau = COALESCE(:invoiceExtraMau::nullable(integer), extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = :customerId\n",
   params: ["occurredAt","invoiceExtraMau","customerId"],
   cardinality: "none",
-  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  extra_mau = COALESCE($2::integer, extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = $3",
+  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET status = 'succeeded',\n  paid_at = COALESCE(paid_at, input.occurred_at),\n  past_due_at = NULL,\n  churn_reason = NULL,\n  is_good_plan = true,\n  mau_exceeded = false,\n  storage_exceeded = false,\n  bandwidth_exceeded = false,\n  build_time_exceeded = false,\n  terminal_time_exceeded = false,\n  extra_mau = COALESCE($2::integer, extra_mau),\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = $3",
   order: ["occurredAt","invoiceExtraMau","customerId"],
-  marks: [[25,27],[228,230],[388,390]],
+  marks: [[25,27],[398,400],[558,560]],
   inputs: {"occurredAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"invoiceExtraMau":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":true},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
@@ -450,12 +450,12 @@ export declare namespace clearStripeInfoCanceledAt {
 }
 
 export const clearStripeInfoPastDueOnInvoicePayment = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET past_due_at = NULL,\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = :customerId\n",
+  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET past_due_at = NULL,\n  is_good_plan = true,\n  mau_exceeded = false,\n  storage_exceeded = false,\n  bandwidth_exceeded = false,\n  build_time_exceeded = false,\n  terminal_time_exceeded = false,\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = :customerId\n",
   params: ["occurredAt","customerId"],
   cardinality: "none",
-  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET past_due_at = NULL,\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = $2",
+  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET past_due_at = NULL,\n  is_good_plan = true,\n  mau_exceeded = false,\n  storage_exceeded = false,\n  bandwidth_exceeded = false,\n  build_time_exceeded = false,\n  terminal_time_exceeded = false,\n  last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\nFROM input\nWHERE customer_id = $2",
   order: ["occurredAt","customerId"],
-  marks: [[25,27],[243,245]],
+  marks: [[25,27],[413,415]],
   inputs: {"occurredAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [],
   valueChecks: { time: reylo.timeCheck },
@@ -3274,27 +3274,28 @@ export declare namespace upsertVersionMetaStorageEvent {
 }
 
 export const validateAndClearPastDueOnPaidInvoice = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET past_due_at = CASE\n    WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= input.occurred_at THEN NULL\n    ELSE past_due_at\n  END,\n  last_stripe_event_at = CASE\n    WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= input.occurred_at\n      THEN GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\n    ELSE last_stripe_event_at\n  END\nFROM input\nWHERE customer_id = :customerId\n  AND subscription_id = :subscriptionId\n  AND (\n    (status = 'succeeded' AND (past_due_at IS NULL OR past_due_at <= input.occurred_at) AND (:needsRecoveryValidation::boolean OR past_due_at IS NOT NULL))\n    OR status = 'failed'\n  )\nRETURNING status\n",
+  sql: "WITH input AS (\n  SELECT :occurredAt::timestamptz AS occurred_at\n),\nprior AS (\n  SELECT target.customer_id,\n    (target.status = 'succeeded' AND target.past_due_at IS NOT NULL AND target.past_due_at <= input.occurred_at) AS cleared_past_due\n  FROM public.stripe_info AS target, input\n  WHERE target.customer_id = :customerId\n    AND target.subscription_id = :subscriptionId\n    AND (\n      (target.status = 'succeeded' AND (target.past_due_at IS NULL OR target.past_due_at <= input.occurred_at) AND (:needsRecoveryValidation::boolean OR target.past_due_at IS NOT NULL))\n      OR target.status = 'failed'\n    )\n  FOR UPDATE OF target\n)\nUPDATE public.stripe_info AS si\nSET past_due_at = CASE\n    WHEN prior.cleared_past_due THEN NULL\n    ELSE si.past_due_at\n  END,\n  is_good_plan = CASE\n    WHEN prior.cleared_past_due THEN true\n    ELSE si.is_good_plan\n  END,\n  mau_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.mau_exceeded\n  END,\n  storage_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.storage_exceeded\n  END,\n  bandwidth_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.bandwidth_exceeded\n  END,\n  build_time_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.build_time_exceeded\n  END,\n  terminal_time_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.terminal_time_exceeded\n  END,\n  last_stripe_event_at = CASE\n    WHEN prior.cleared_past_due\n      THEN GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\n    ELSE si.last_stripe_event_at\n  END\nFROM input, prior\nWHERE si.customer_id = prior.customer_id\nRETURNING si.status, prior.cleared_past_due\n",
   params: ["occurredAt","customerId","subscriptionId","needsRecoveryValidation"],
-  cardinality: "maybeOne",
-  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n)\nUPDATE public.stripe_info\nSET past_due_at = CASE\n    WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= input.occurred_at THEN NULL\n    ELSE past_due_at\n  END,\n  last_stripe_event_at = CASE\n    WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= input.occurred_at\n      THEN GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\n    ELSE last_stripe_event_at\n  END\nFROM input\nWHERE customer_id = $2\n  AND subscription_id = $3\n  AND (\n    (status = 'succeeded' AND (past_due_at IS NULL OR past_due_at <= input.occurred_at) AND ($4::boolean OR past_due_at IS NOT NULL))\n    OR status = 'failed'\n  )\nRETURNING status",
+  cardinality: "many",
+  text: "WITH input AS (\n  SELECT $1::timestamptz AS occurred_at\n),\nprior AS (\n  SELECT target.customer_id,\n    (target.status = 'succeeded' AND target.past_due_at IS NOT NULL AND target.past_due_at <= input.occurred_at) AS cleared_past_due\n  FROM public.stripe_info AS target, input\n  WHERE target.customer_id = $2\n    AND target.subscription_id = $3\n    AND (\n      (target.status = 'succeeded' AND (target.past_due_at IS NULL OR target.past_due_at <= input.occurred_at) AND ($4::boolean OR target.past_due_at IS NOT NULL))\n      OR target.status = 'failed'\n    )\n  FOR UPDATE OF target\n)\nUPDATE public.stripe_info AS si\nSET past_due_at = CASE\n    WHEN prior.cleared_past_due THEN NULL\n    ELSE si.past_due_at\n  END,\n  is_good_plan = CASE\n    WHEN prior.cleared_past_due THEN true\n    ELSE si.is_good_plan\n  END,\n  mau_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.mau_exceeded\n  END,\n  storage_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.storage_exceeded\n  END,\n  bandwidth_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.bandwidth_exceeded\n  END,\n  build_time_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.build_time_exceeded\n  END,\n  terminal_time_exceeded = CASE\n    WHEN prior.cleared_past_due THEN false\n    ELSE si.terminal_time_exceeded\n  END,\n  last_stripe_event_at = CASE\n    WHEN prior.cleared_past_due\n      THEN GREATEST(COALESCE(last_stripe_event_at, input.occurred_at), input.occurred_at)\n    ELSE si.last_stripe_event_at\n  END\nFROM input, prior\nWHERE si.customer_id = prior.customer_id\nRETURNING si.status, prior.cleared_past_due",
   order: ["occurredAt","customerId","subscriptionId","needsRecoveryValidation"],
-  marks: [[25,27],[522,524],[549,551],[653,655]],
+  marks: [[25,27],[304,306],[340,342],[469,471]],
   inputs: {"occurredAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"customerId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"subscriptionId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"needsRecoveryValidation":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
-  columns: [["status","text"]],
-  row: (v) => ({ "status": v[0] }),
+  columns: [["status","text"],["cleared_past_due","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "status": v[0], "cleared_past_due": v[1] }),
   valueChecks: { time: reylo.timeCheck },
   source: "supabase/functions/_backend/triggers/queries/stripe_event/validate_and_clear_past_due_on_paid_invoice.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<validateAndClearPastDueOnPaidInvoice.Params, validateAndClearPastDueOnPaidInvoice.Row, "maybeOne", "postgres", validateAndClearPastDueOnPaidInvoice.QueryError> & QueryColumns<validateAndClearPastDueOnPaidInvoice.Row> & {
+}) as Query<validateAndClearPastDueOnPaidInvoice.Params, validateAndClearPastDueOnPaidInvoice.Row, "many", "postgres", validateAndClearPastDueOnPaidInvoice.QueryError> & QueryColumns<validateAndClearPastDueOnPaidInvoice.Row> & {
   readonly source: string;
   readonly "~standard": validateAndClearPastDueOnPaidInvoice.StandardQuery;
 };
 export declare namespace validateAndClearPastDueOnPaidInvoice {
   type Params = { occurredAt: string; customerId: string; subscriptionId: string; needsRecoveryValidation: boolean };
-  type Row = { status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null };
+  type Row = { status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null; cleared_past_due: boolean | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }, { readonly name: "cleared_past_due"; decode(value: string): boolean }] } }
 }
 
 export const writeStripeInfoPaidAt = /*#__PURE__*/ reylo.definePostgresQuery({
