@@ -47,6 +47,15 @@ await test('parseFlexibleSemver rejects garbage with CliUserError', () => {
   }
 })
 
+await test('parseFlexibleSemver rejects reserved bundle names instead of mapping them to 0.0.0', () => {
+  for (const reserved of ['unknown', 'builtin', ' unknown ']) {
+    nodeAssert.throws(
+      () => parseFlexibleSemver(reserved, 'bundle'),
+      error => error instanceof CliUserError && /reserved bundle name/.test(error.message),
+    )
+  }
+})
+
 await test('bundle cleanup range log uses parsed semver without throwing on 1.0', () => {
   const bundle = '1.0'
   const bundleVersion = parseFlexibleSemver(bundle, 'bundle')

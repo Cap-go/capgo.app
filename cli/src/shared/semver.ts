@@ -20,6 +20,13 @@ export function fixSemver(version: string): string {
  */
 export function parseFlexibleSemver(version: string, label = 'version'): SemVer {
   const trimmed = version.trim()
+  // Reserved bundle names are not versions; fixSemver would turn them into 0.0.0 and widen a cleanup range.
+  if (trimmed === 'builtin' || trimmed === 'unknown') {
+    throw new CliUserError(
+      `${label} "${version}" is a reserved bundle name, not a version. Use three numbers like 1.0.0 (see https://semver.org/).`,
+      { version },
+    )
+  }
   for (const candidate of [trimmed, fixSemver(trimmed)]) {
     const parsed = tryParse(candidate)
     if (parsed)
