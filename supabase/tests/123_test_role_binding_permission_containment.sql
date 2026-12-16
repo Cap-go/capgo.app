@@ -122,18 +122,6 @@ SELECT tests.create_v2_apikey(
     public.rbac_role_org_admin()
 );
 
--- An expired org_billing_admin binding on the first API key, for the expires_at cases.
-DELETE FROM public.role_bindings
-WHERE
-    principal_type = public.rbac_principal_apikey()
-    AND principal_id = (SELECT apikey_rbac_id FROM containment_ctx)
-    AND scope_type = public.rbac_scope_org()
-    AND org_id = (SELECT org_id FROM containment_ctx);
-
-INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, granted_at, expires_at, reason, is_direct)
-SELECT public.rbac_principal_apikey(), ctx.apikey_rbac_id, ctx.billing_role_id, public.rbac_scope_org(), ctx.org_id, ctx.super_admin_id, now() - interval '10 days', now() - interval '1 day', 'containment test', true
-FROM containment_ctx AS ctx;
-
 -- 1) The exemption set is pinned: any change to org_member must be reviewed here.
 SELECT
     is(
@@ -390,14 +378,22 @@ SELECT
     );
 
 -- expires_at: extending or clearing it is rechecked, shortening it is not.
+-- The member binding is org_billing_admin since case 11; expire it first.
+UPDATE public.role_bindings
+SET expires_at = now() - interval '1 day'
+WHERE principal_type = public.rbac_principal_user()
+    AND principal_id = (SELECT member_id FROM containment_ctx)
+    AND org_id = (SELECT org_id FROM containment_ctx)
+    AND scope_type = public.rbac_scope_org();
+
 SELECT tests.authenticate_as('test_user');
 
 SELECT
     throws_ok(
         $$UPDATE public.role_bindings
           SET expires_at = NULL
-          WHERE principal_type = public.rbac_principal_apikey()
-            AND principal_id = (SELECT apikey_rbac_id FROM containment_ctx)
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = (SELECT member_id FROM containment_ctx)
             AND org_id = (SELECT org_id FROM containment_ctx)
             AND scope_type = public.rbac_scope_org()$$,
         '42501',
@@ -409,8 +405,8 @@ SELECT
     lives_ok(
         $$UPDATE public.role_bindings
           SET expires_at = now() - interval '2 days'
-          WHERE principal_type = public.rbac_principal_apikey()
-            AND principal_id = (SELECT apikey_rbac_id FROM containment_ctx)
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = (SELECT member_id FROM containment_ctx)
             AND org_id = (SELECT org_id FROM containment_ctx)
             AND scope_type = public.rbac_scope_org()$$,
         'org_admin can still shorten an org_billing_admin binding'
@@ -422,8 +418,8 @@ SELECT
     lives_ok(
         $$UPDATE public.role_bindings
           SET expires_at = NULL
-          WHERE principal_type = public.rbac_principal_apikey()
-            AND principal_id = (SELECT apikey_rbac_id FROM containment_ctx)
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = (SELECT member_id FROM containment_ctx)
             AND org_id = (SELECT org_id FROM containment_ctx)
             AND scope_type = public.rbac_scope_org()$$,
         'org_super_admin can reactivate an org_billing_admin binding'
