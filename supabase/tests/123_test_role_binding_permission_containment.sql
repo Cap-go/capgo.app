@@ -488,11 +488,11 @@ SELECT tests.authenticate_as('test_user');
 
 SELECT
     throws_ok(
-        $SELECT public.update_tmp_invite_role_rbac(
+        $$SELECT public.update_tmp_invite_role_rbac(
             (SELECT org_id FROM containment_ctx),
             'tmp-containment@capgo.app',
             public.rbac_role_org_billing_admin()
-        )$,
+        )$$,
         '42501',
         'Cannot assign a role whose permissions exceed your own',
         'org_admin cannot raise a pending tmp_users invite to org_billing_admin'
@@ -512,11 +512,11 @@ SELECT tests.authenticate_as('test_user');
 
 SELECT
     lives_ok(
-        $SELECT public.update_tmp_invite_role_rbac(
+        $$SELECT public.update_tmp_invite_role_rbac(
             (SELECT org_id FROM containment_ctx),
             'tmp-containment@capgo.app',
             public.rbac_role_org_admin()
-        )$,
+        )$$,
         'org_admin can still raise a pending tmp_users invite to org_admin'
     );
 
@@ -532,10 +532,10 @@ WHERE email = 'tmp-containment@capgo.app';
 
 SELECT
     throws_ok(
-        $SELECT public.accept_tmp_user_invitation(
+        $$SELECT public.accept_tmp_user_invitation(
             'containment-tmp-invite-magic',
             (SELECT member_id FROM containment_ctx)
-        )$,
+        )$$,
         'P0001',
         'Admins cannot elevate privileges!',
         'accept_tmp_user_invitation refuses when the inviter lacks the invited role permissions'
@@ -543,12 +543,12 @@ SELECT
 
 SELECT
     throws_ok(
-        $SELECT public.assert_principal_can_grant_org_role(
+        $$SELECT public.assert_principal_can_grant_org_role(
             (SELECT org_id FROM containment_ctx),
             (SELECT org_admin_id FROM containment_ctx),
             'org_billing_admin',
             'pgtap'
-        )$,
+        )$$,
         'P0001',
         'Admins cannot elevate privileges!',
         'assert_principal_can_grant_org_role refuses an org_admin granting org_billing_admin'
@@ -556,23 +556,23 @@ SELECT
 
 SELECT
     lives_ok(
-        $SELECT public.assert_principal_can_grant_org_role(
+        $$SELECT public.assert_principal_can_grant_org_role(
             (SELECT org_id FROM containment_ctx),
             (SELECT org_admin_id FROM containment_ctx),
             'org_admin',
             'pgtap'
-        )$,
+        )$$,
         'assert_principal_can_grant_org_role still allows an org_admin granting org_admin'
     );
 
 SELECT
     lives_ok(
-        $SELECT public.assert_principal_can_grant_org_role(
+        $$SELECT public.assert_principal_can_grant_org_role(
             (SELECT org_id FROM containment_ctx),
             (SELECT super_admin_id FROM containment_ctx),
             'org_billing_admin',
             'pgtap'
-        )$,
+        )$$,
         'assert_principal_can_grant_org_role still allows an org_super_admin granting org_billing_admin'
     );
 
