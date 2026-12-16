@@ -27,10 +27,12 @@ async function openCreateKeyDialog(page: Page) {
   return dialog
 }
 
-async function closeCreateKeyDropdown(dialog: Locator, trigger: Locator) {
-  // Its overlay covers pointer targets; keyboard activation keeps the dialog open.
-  await trigger.press('Space')
-  await expect(dialog.locator('.fixed.inset-0.z-10')).toHaveCount(0)
+async function closeApiKeySecretDialog(page: Page) {
+  // Keys are always hashed: the plain key is shown once in a dialog that must be dismissed.
+  const copyBox = page.locator('[data-test="api-key-secret-copy"]')
+  await expect(copyBox).toContainText('capgo_')
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(copyBox).toHaveCount(0)
 }
 
 async function expectApiKeyRow(page: Page, keyName: string) {
@@ -46,7 +48,6 @@ async function expectApiKeyRow(page: Page, keyName: string) {
 }
 
 async function selectOnlyOrgForCreation(dialog: Locator, orgId: string) {
-  await dialog.locator('[data-test="create-key-org-dropdown"]').click()
   const orgCheckboxes = dialog.locator('[data-test="create-key-org-checkbox"]')
   await expect(orgCheckboxes.first()).toBeVisible()
 
@@ -68,7 +69,6 @@ async function selectOnlyOrgForCreation(dialog: Locator, orgId: string) {
 
   const selectedOrg = dialog.locator(`[data-test="create-key-org-checkbox"][data-org-id="${orgId}"]`)
   await expect(selectedOrg).toBeChecked()
-  await closeCreateKeyDropdown(dialog, dialog.locator('[data-test="create-key-org-dropdown"]'))
 }
 
 async function fillApiKeyName(page: Page, dialog: Locator, keyName: string) {
@@ -85,6 +85,7 @@ async function createRbacApiKey(page: Page, keyName: string) {
   await selectOnlyOrgForCreation(dialog, INHERITED_ORG_ID)
   await fillApiKeyName(page, dialog, keyName)
   await page.getByRole('button', { name: 'Create' }).click()
+  await closeApiKeySecretDialog(page)
   await expect(page.getByText('Added new API key successfully').first()).toBeVisible()
   const keyRow = await expectApiKeyRow(page, keyName)
   await expect(keyRow).toContainText('Member')
@@ -95,7 +96,6 @@ async function createSeededAppApiKey(page: Page, keyName: string) {
   await selectOnlyOrgForCreation(dialog, INHERITED_ORG_ID)
   await fillApiKeyName(page, dialog, keyName)
 
-  await dialog.locator('[data-test="create-key-add-app"]').click()
   const seededAppOption = dialog.locator('label', { hasText: INHERITED_APP_ID }).first()
   await expect(seededAppOption).toBeVisible()
   await seededAppOption.locator('[data-test="create-key-app-checkbox"]').check()
@@ -103,9 +103,9 @@ async function createSeededAppApiKey(page: Page, keyName: string) {
   const selectedApp = dialog.locator('[data-test="create-key-selected-app"]', { hasText: 'Seeded App' }).first()
   await expect(selectedApp).toBeVisible()
   await selectedApp.locator('[data-test="create-key-app-role-select"]').selectOption('app_developer')
-  await closeCreateKeyDropdown(dialog, dialog.locator('[data-test="create-key-add-app"]'))
 
   await page.getByRole('button', { name: 'Create' }).click()
+  await closeApiKeySecretDialog(page)
   await expect(page.getByText('Added new API key successfully').first()).toBeVisible()
   return expectApiKeyRow(page, keyName)
 }
@@ -121,6 +121,7 @@ async function createInheritedOrgAdminApiKey(page: Page, keyName: string) {
   await expect(orgAdminRole).toBeChecked()
 
   await page.getByRole('button', { name: 'Create' }).click()
+  await closeApiKeySecretDialog(page)
   await expect(page.getByText('Added new API key successfully').first()).toBeVisible()
   return expectApiKeyRow(page, keyName)
 }
@@ -228,9 +229,6 @@ test.describe('API Key Management', () => {
   test('should select all manageable organizations by default with member role', async ({ page }) => {
     const dialog = await openCreateKeyDialog(page)
 
-    const orgDropdown = dialog.locator('[data-test="create-key-org-dropdown"]')
-    await orgDropdown.click()
-    await expect(orgDropdown).toHaveAttribute('aria-expanded', 'true')
     const orgCheckboxes = dialog.locator('[data-test="create-key-org-checkbox"]:not(:disabled)')
     await expect(orgCheckboxes.first()).toBeVisible()
 
@@ -240,8 +238,6 @@ test.describe('API Key Management', () => {
       await expect(orgCheckboxes.nth(index)).toBeChecked()
     }
 
-    await closeCreateKeyDropdown(dialog, orgDropdown)
-    await expect(orgDropdown).toHaveAttribute('aria-expanded', 'false')
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).not.toBeVisible()
   })
@@ -249,7 +245,6 @@ test.describe('API Key Management', () => {
   test('should configure app-level role bindings in the create dialog', async ({ page }) => {
     const dialog = await openCreateKeyDialog(page)
 
-    await dialog.locator('[data-test="create-key-add-app"]').click()
     const appCheckboxes = dialog.locator('[data-test="create-key-app-checkbox"]')
     await expect(appCheckboxes.first()).toBeVisible()
     await appCheckboxes.first().check()
@@ -260,7 +255,6 @@ test.describe('API Key Management', () => {
     await roleSelect.selectOption('app_reader')
     await expect(roleSelect).toHaveValue('app_reader')
 
-    await closeCreateKeyDropdown(dialog, dialog.locator('[data-test="create-key-add-app"]'))
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).not.toBeVisible()
   })
@@ -276,7 +270,6 @@ test.describe('API Key Management', () => {
     await expect(dialog.locator('[data-test^="create-key-org-role-"]')).toHaveCount(0)
 
     await fillApiKeyName(page, dialog, keyName)
-    await dialog.locator('[data-test="create-key-add-app"]').click()
     const seededAppOption = dialog.locator('label', { hasText: INHERITED_APP_ID }).first()
     await expect(seededAppOption).toBeVisible()
     await seededAppOption.locator('[data-test="create-key-app-checkbox"]').check()
@@ -285,9 +278,9 @@ test.describe('API Key Management', () => {
     await expect(selectedApp).toBeVisible()
     const roleSelect = selectedApp.locator('[data-test="create-key-app-role-select"]')
     await roleSelect.selectOption('app_preview')
-    await closeCreateKeyDropdown(dialog, dialog.locator('[data-test="create-key-add-app"]'))
 
     await page.getByRole('button', { name: 'Create' }).click()
+    await closeApiKeySecretDialog(page)
     await expect(page.getByText('Added new API key successfully').first()).toBeVisible()
     const keyRow = await expectApiKeyRow(page, keyName)
     await expect(keyRow).toContainText('App Preview')
@@ -371,6 +364,7 @@ test.describe('API Key Management', () => {
     await orgCreatePermission.check()
 
     await page.getByRole('button', { name: 'Create' }).click()
+    await closeApiKeySecretDialog(page)
     await expect(page.getByText('Added new API key successfully').first()).toBeVisible()
     await expectApiKeyRow(page, keyName)
 
