@@ -47,8 +47,8 @@ const trialPlanOfferOrgId = ref<string | null>(null)
 const showStartNowModal = ref(false)
 // Start the trial plan once the card form saves a card.
 let scheduleAfterCardSave = false
-// `?action=update_card` (card-expiry emails): open the card form once billing loads.
-let openCardAfterLoad = false
+// `?action=update_card` (card-expiry emails): open the card form once this org's billing loads.
+let cardActionOrgId: string | null = null
 const showCardModal = ref<'setup' | 'backup' | 'invoice' | null>(null)
 const showCancelModal = ref(false)
 const discountRevision = ref(0)
@@ -135,9 +135,11 @@ async function loadOverview() {
     const data = await getBillingOverview(id)
     if (run === loadRun) {
       overview.value = data
-      if (openCardAfterLoad) {
-        openCardAfterLoad = false
-        if (canEnterCard.value)
+      if (cardActionOrgId) {
+        // Only the reminder's org opens the form; loading another org drops the action.
+        const open = cardActionOrgId === id
+        cardActionOrgId = null
+        if (open && canEnterCard.value)
           void openCardForm()
       }
     }
@@ -439,11 +441,12 @@ onMounted(async () => {
     isLoading.value = false
     return
   }
-  openCardAfterLoad = route.query.action === 'update_card'
-  if (openCardAfterLoad)
-    void router.replace({ query: { ...route.query, action: undefined } })
   // `?oid=<org>` (billing emails): open that org's billing, then drop the param.
   const linkedOrgId = route.query.oid
+  if (route.query.action === 'update_card') {
+    cardActionOrgId = typeof linkedOrgId === 'string' && linkedOrgId ? linkedOrgId : orgId.value ?? null
+    void router.replace({ query: { ...route.query, action: undefined } })
+  }
   if (typeof linkedOrgId === 'string' && linkedOrgId) {
     void router.replace({ query: { ...route.query, oid: undefined, action: undefined } })
     if (linkedOrgId !== orgId.value) {
