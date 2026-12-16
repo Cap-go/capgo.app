@@ -468,6 +468,15 @@ export interface CreateBindingOptions {
   // API key string of the request when the caller authenticated with a key
   // (getRequestApikeyString). Containment is then checked for the key itself.
   callerApikey?: string | null
+  // Keys (see roleBindingGrantKey) of bindings the principal already holds. A
+  // binding resent unchanged is not a new grant, so the permission containment
+  // check is skipped for it. The rank check still applies. Used when an API key
+  // update replaces the whole binding set.
+  unchangedGrantKeys?: ReadonlySet<string>
+}
+
+export function roleBindingGrantKey(roleName: string, orgId: string, appId?: string | null, channelRbacId?: string | null): string {
+  return [roleName, orgId, appId ?? '', channelRbacId ?? ''].join('|')
 }
 
 /**
@@ -584,7 +593,8 @@ export async function createRoleBindingForPrincipal(
   // 5b. Caller must already hold every permission the role grants, whatever the
   // principal (user, group or API key, including the caller's own bindings).
   // API key callers are checked through the key's own bindings.
-  {
+  const isUnchangedGrant = options?.unchangedGrantKeys?.has(roleBindingGrantKey(role_name, org_id, app_id, normalizedChannelId)) === true
+  if (!isUnchangedGrant) {
     const holdsAllPermissions = await callerHoldsAllRolePermissions(
       pgSession,
       callerPrincipalId,
