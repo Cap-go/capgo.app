@@ -550,8 +550,10 @@ function addNativePackagesFromNodeModules(
   if (missingPaths.length > 0)
     throw new Error(`Missing node_modules folder at ${missingPaths.join(', ')}`)
 
-  for (const nodeModulesPath of nodeModulesPaths) {
-    for (const packagePath of getNativePackagePaths(platform, nativeDeps)) {
+  // Resolve each native package from the first root that has it (explicit --node-modules first,
+  // then nearest ancestor). Later roots are skipped so another version never merges into the archive.
+  for (const packagePath of getNativePackagePaths(platform, nativeDeps)) {
+    for (const nodeModulesPath of nodeModulesPaths) {
       const packageDir = findPackageInNodeModules(nodeModulesPath, packagePath)
       if (!packageDir)
         continue
@@ -564,6 +566,7 @@ function addNativePackagesFromNodeModules(
         nativeDeps,
         platformDir,
       )
+      break
     }
   }
 }
@@ -652,12 +655,13 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
       )
     }
     else if (platform === 'android') {
-      const depth = Math.max(1, entry.name.split('/').length - 1)
-      const rootRelativePrefix = '../'.repeat(depth)
+      const rootRelativePrefix = '../'.repeat(Math.max(1, entry.name.split('/').length - 1))
+      // Gradle resolves new File(...) from the Android project dir, not from the file that contains it.
+      const projectRelativePrefix = '../'.repeat(Math.max(1, platformDir.split('/').filter(Boolean).length))
       rewritten = rewritten.replace(
         /new\s+File\s*\(\s*(['"])(?:\.\.\/)+node_modules\/([^'"]+)\1\s*\)/g,
         (_match, quote: string, tail: string) =>
-          `new File(${quote}${rootRelativePrefix}node_modules/${gradleNodeModulesTailToPackagePath(tail, false)}${quote})`,
+          `new File(${quote}${projectRelativePrefix}node_modules/${gradleNodeModulesTailToPackagePath(tail, false)}${quote})`,
       )
       rewritten = rewritten.replace(
         /apply\s+from\s*:\s*(["'])(?:\.\.\/)+node_modules\/([^"']+)\1/g,

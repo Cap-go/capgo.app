@@ -1122,4 +1122,61 @@ await t('generated android build zip keeps single-level settings.gradle paths (r
   }
 })
 
+await t('generated android build zip resolves each package from one root and keeps new File paths in package scripts', async () => {
+  const workspaceRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-android-oneroot-'))
+  const projectRoot = join(workspaceRoot, 'apps', 'app')
+  const zipPath = join(workspaceRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(projectRoot, 'package.json'),
+      JSON.stringify({ dependencies: { '@capacitor/core': '^8.0.0', '@capacitor/android': '^8.0.0', '@capacitor/app': '^8.0.0' } }, null, 2),
+    )
+    writeFile(
+      join(projectRoot, 'capacitor.config.json'),
+      JSON.stringify({ android: { path: 'android' }, appId: 'com.example.app', appName: 'Example', webDir: 'www' }, null, 2),
+    )
+    writeFile(
+      join(projectRoot, 'android', 'capacitor.settings.gradle'),
+      [
+        'include \':capacitor-android\'',
+        'include \':capacitor-app\'',
+        'project(\':capacitor-android\').projectDir = new File(\'../node_modules/@capacitor/android/capacitor\')',
+        'project(\':capacitor-app\').projectDir = new File(\'../node_modules/@capacitor/app/android\')',
+        '',
+      ].join('\n'),
+    )
+    writeFile(join(projectRoot, 'www', 'index.html'), '<!doctype html><html></html>')
+
+    // App-local @capacitor/app (resolved) and @capacitor/android; ancestor has another @capacitor/app
+    // with an extra file, plus two pnpm store entries that would throw if the ancestor were scanned.
+    writeFile(join(projectRoot, 'node_modules', '@capacitor', 'android', 'package.json'), JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }))
+    writeFile(join(projectRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'), 'apply plugin: \'com.android.library\'\n')
+    writeFile(join(projectRoot, 'node_modules', '@capacitor', 'app', 'package.json'), JSON.stringify({ name: '@capacitor/app', version: '8.0.0' }))
+    writeFile(
+      join(projectRoot, 'node_modules', '@capacitor', 'app', 'android', 'build.gradle'),
+      'def helper = new File(\'../node_modules/@capacitor/app/android/helper.txt\')\n',
+    )
+    writeFile(join(workspaceRoot, 'node_modules', '@capacitor', 'app', 'package.json'), JSON.stringify({ name: '@capacitor/app', version: '9.0.0' }))
+    writeFile(join(workspaceRoot, 'node_modules', '@capacitor', 'app', 'android', 'ancestor-only.gradle'), '// v9\n')
+    writeFile(join(workspaceRoot, 'node_modules', '.pnpm', '@capacitor+app@8.0.0', 'node_modules', '@capacitor', 'app', 'package.json'), '{}')
+    writeFile(join(workspaceRoot, 'node_modules', '.pnpm', '@capacitor+app@9.0.0', 'node_modules', '@capacitor', 'app', 'package.json'), '{}')
+
+    await zipDirectory(projectRoot, zipPath, 'android', { android: { path: 'android' } })
+
+    const zip = new AdmZip(zipPath)
+    const entries = zip.getEntries().map(entry => entry.entryName)
+    assert.ok(entries.includes('node_modules/@capacitor/app/android/build.gradle'), 'missing app-local @capacitor/app')
+    assert.ok(!entries.includes('node_modules/@capacitor/app/android/ancestor-only.gradle'), 'ancestor version merged into resolved package')
+    assert.equal(
+      zip.readAsText('node_modules/@capacitor/app/android/build.gradle'),
+      'def helper = new File(\'../node_modules/@capacitor/app/android/helper.txt\')\n',
+      'new File in nested package script must keep the project-relative ../ prefix',
+    )
+  }
+  finally {
+    rmSync(workspaceRoot, { recursive: true, force: true })
+  }
+})
+
 process.stdout.write('OK\n')
