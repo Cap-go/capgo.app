@@ -14,6 +14,7 @@ const APP_UUID = randomUUID()
 const PUBLIC_APP_ID = `com.apikey.escalation.${TEST_ID}`
 const APIKEY_MANAGER_EMAIL = `apikey-manager-only-${TEST_ID}@capgo.app`
 const DEPLOY_MANAGER_EMAIL = `apikey-deploy-manager-${TEST_ID}@capgo.app`
+const MEMBER_EMAIL = `apikey-escalation-member-${TEST_ID}@capgo.app`
 const ORG_ADMIN_EMAIL = `apikey-org-admin-${TEST_ID}@capgo.app`
 const BOOTSTRAP_EMAIL = `apikey-escalation-bootstrap-${TEST_ID}@capgo.app`
 const CHANNEL_NAME = `escalation-channel-${TEST_ID.slice(0, 8)}`
@@ -22,6 +23,7 @@ let apikeyManagerUserId: string
 let deployManagerUserId: string
 let bootstrapUserId: string
 let orgAdminUserId: string
+let memberUserId: string
 let orgAdminHeaders: Record<string, string>
 let apikeyManagerHeaders: Record<string, string>
 let deployManagerHeaders: Record<string, string>
@@ -70,6 +72,7 @@ beforeAll(async () => {
   apikeyManagerUserId = await createConfirmedAuthUser(APIKEY_MANAGER_EMAIL)
   deployManagerUserId = await createConfirmedAuthUser(DEPLOY_MANAGER_EMAIL)
   orgAdminUserId = await createConfirmedAuthUser(ORG_ADMIN_EMAIL)
+  memberUserId = await createConfirmedAuthUser(MEMBER_EMAIL)
 
   const { error: orgError } = await supabase.from('orgs').insert({
     id: ORG_ID,
@@ -89,12 +92,13 @@ beforeAll(async () => {
       VALUES
         ($2::uuid, public.rbac_role_apikey_manager()),
         ($3::uuid, public.rbac_role_apikey_manager()),
-        ($4::uuid, public.rbac_role_org_admin())
+        ($4::uuid, public.rbac_role_org_admin()),
+        ($5::uuid, public.rbac_role_org_member())
     ) AS principal(user_id, role_name)
     JOIN public.roles roles
       ON roles.name = principal.role_name
       AND roles.scope_type = public.rbac_scope_org()
-  `, [ORG_ID, apikeyManagerUserId, deployManagerUserId, orgAdminUserId])
+  `, [ORG_ID, apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId])
 
   const { error: appError } = await supabase.from('apps').insert({
     id: APP_UUID,
@@ -165,7 +169,7 @@ afterAll(async () => {
   await supabase.from('apps').delete().eq('app_id', PUBLIC_APP_ID)
   await supabase.from('orgs').delete().eq('id', ORG_ID)
 
-  for (const userId of [apikeyManagerUserId, deployManagerUserId, orgAdminUserId, bootstrapUserId]) {
+  for (const userId of [apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId, bootstrapUserId]) {
     if (userId) {
       const { error } = await supabase.auth.admin.deleteUser(userId)
       if (error)
@@ -294,12 +298,8 @@ describe('apikey role binding permission escalation guard', () => {
   })
 
   describe('PATCH /private/role_bindings/:id on an API key binding', () => {
-    async function createOrgMemberKeyBinding(name: string) {
-      const response = await createApiKeyWithBindings(orgAdminHeaders, name, [{
-        role_name: 'org_member',
-        scope_type: 'org',
-        org_id: ORG_ID,
-      }])
+    async function createKeyBinding(name: string, binding: Record<string, unknown>) {
+      const response = await createApiKeyWithBindings(orgAdminHeaders, name, [binding])
       expect(response.status).toBe(200)
       const body = await response.json() as { id: number }
       const [row] = await executeSQL<{ binding_id: string }>(
@@ -310,6 +310,18 @@ describe('apikey role binding permission escalation guard', () => {
         [body.id],
       )
       return { apikeyId: body.id, bindingId: row.binding_id }
+    }
+
+    function createOrgMemberKeyBinding(name: string) {
+      return createKeyBinding(name, { role_name: 'org_member', scope_type: 'org', org_id: ORG_ID })
+    }
+
+    async function bindingRoleName(bindingId: string) {
+      const [row] = await executeSQL<{ name: string }>(
+        'SELECT r.name FROM public.role_bindings rb JOIN public.roles r ON r.id = rb.role_id WHERE rb.id = $1',
+        [bindingId],
+      )
+      return row?.name
     }
 
     function patchBinding(bindingId: string, roleName: string) {
@@ -356,5 +368,77 @@ describe('apikey role binding permission escalation guard', () => {
         await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
       }
     })
-  })
+  
+    it.concurrent('org_admin can patch an app-scoped key binding to a role it holds', async () => {
+      const { apikeyId, bindingId } = await createKeyBinding(`patch-app-${TEST_ID}`, {
+        role_name: 'app_uploader',
+        scope_type: 'app',
+        org_id: ORG_ID,
+        app_id: APP_UUID,
+      })
+      try {
+        const response = await patchBinding(bindingId, 'app_developer')
+        expect(response.status).toBe(200)
+        expect(await bindingRoleName(bindingId)).toBe('app_developer')
+      }
+      finally {
+        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+      }
+    })
+
+    it.concurrent('org_admin can patch a channel-scoped key binding to a role it holds', async () => {
+      const { apikeyId, bindingId } = await createKeyBinding(`patch-channel-${TEST_ID}`, {
+        role_name: 'channel_uploader',
+        scope_type: 'channel',
+        org_id: ORG_ID,
+        app_id: APP_UUID,
+        channel_id: channelLegacyId,
+      })
+      try {
+        const response = await patchBinding(bindingId, 'channel_developer')
+        expect(response.status).toBe(200)
+        expect(await bindingRoleName(bindingId)).toBe('channel_developer')
+      }
+      finally {
+        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+      }
+    })
+
+    it.concurrent('a channel-scoped key binding cannot take an app role', async () => {
+      const { apikeyId, bindingId } = await createKeyBinding(`patch-channel-scope-${TEST_ID}`, {
+        role_name: 'channel_uploader',
+        scope_type: 'channel',
+        org_id: ORG_ID,
+        app_id: APP_UUID,
+        channel_id: channelLegacyId,
+      })
+      try {
+        const response = await patchBinding(bindingId, 'app_developer')
+        expect(response.status).toBe(400)
+        expect(await bindingRoleName(bindingId)).toBe('channel_uploader')
+      }
+      finally {
+        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+      }
+    })
+
+    it('applies the same rule to user bindings', async () => {
+      const [row] = await executeSQL<{ binding_id: string }>(
+        `SELECT id AS binding_id FROM public.role_bindings
+         WHERE principal_type = public.rbac_principal_user() AND principal_id = $1 AND org_id = $2 AND scope_type = public.rbac_scope_org()`,
+        [memberUserId, ORG_ID],
+      )
+
+      const denied = await patchBinding(row.binding_id, 'org_billing_admin')
+      expect(denied.status).toBe(403)
+      await expect(denied.json()).resolves.toMatchObject({
+        error: 'Cannot assign a role whose permissions exceed your own',
+      })
+      expect(await bindingRoleName(row.binding_id)).toBe('org_member')
+
+      const allowed = await patchBinding(row.binding_id, 'org_admin')
+      expect(allowed.status).toBe(200)
+      expect(await bindingRoleName(row.binding_id)).toBe('org_admin')
+    })
+})
 })

@@ -578,8 +578,9 @@ export async function createRoleBindingForPrincipal(
   const normalizedChannelId = scopedAppValidation.data.channelRbacId
   const { publicAppId, legacyChannelId } = scopedAppValidation.data
 
-  // 5b. API-key bindings: caller must already hold every permission the role grants
-  if (principal_type === 'apikey' && authType === 'jwt') {
+  // 5b. Caller must already hold every permission the role grants, whatever the
+  // principal (user, group or API key, including the caller's own bindings).
+  if (authType === 'jwt') {
     const holdsAllPermissions = await callerHoldsAllRolePermissions(
       pgSession,
       callerPrincipalId,
@@ -996,29 +997,30 @@ app.patch(
         }
         const role = roleResult.data
 
-        const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id!)
+        // loadRoleBindingLockOrgId already returned 404 for a binding without org_id;
+        // keep the same answer if the row changed before the lock.
+        if (!binding.org_id) {
+          return { ok: false as const, response: c.json({ error: 'Role binding not found' }, 404) }
+        }
+
+        const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id)
         if (role.priority_rank > callerMaxRank) {
           return { ok: false as const, response: c.json({ error: 'Cannot assign a role with higher privileges than your own' }, 403) }
         }
 
-        // API-key bindings: the caller must already hold every permission the new role grants,
-        // same rule as when the binding is created.
-        if (binding.principal_type === 'apikey') {
-          if (!binding.org_id) {
-            return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
-          }
-          const scopeResult = await validateScopedAppOwnership(txPgSession, binding.scope_type as ScopeType, binding.org_id, binding.app_id, binding.channel_id)
-          if (!scopeResult.ok) {
-            return { ok: false as const, response: c.json({ error: scopeResult.error }, scopeResult.status as ContentfulStatusCode) }
-          }
-          const holdsAllPermissions = await callerHoldsAllRolePermissions(txPgSession, auth.userId, role.id, {
-            orgId: binding.org_id,
-            publicAppId: scopeResult.data.publicAppId,
-            channelId: scopeResult.data.legacyChannelId,
-          })
-          if (!holdsAllPermissions) {
-            return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
-          }
+        // The caller must already hold every permission the new role grants, for
+        // every principal type, same rule as when the binding is created.
+        const scopeResult = await validateScopedAppOwnership(txPgSession, binding.scope_type as ScopeType, binding.org_id, binding.app_id, binding.channel_id)
+        if (!scopeResult.ok) {
+          return { ok: false as const, response: c.json({ error: scopeResult.error }, scopeResult.status as ContentfulStatusCode) }
+        }
+        const holdsAllPermissions = await callerHoldsAllRolePermissions(txPgSession, auth.userId, role.id, {
+          orgId: binding.org_id,
+          publicAppId: scopeResult.data.publicAppId,
+          channelId: scopeResult.data.legacyChannelId,
+        })
+        if (!holdsAllPermissions) {
+          return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
         }
 
         const updated = await updateRoleBindingRole(txPgSession, bindingId, binding, role.id, callerMaxRank)

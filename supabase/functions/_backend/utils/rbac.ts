@@ -748,9 +748,14 @@ export interface RolePermissionCheckScope {
 
 /**
  * Returns true when the caller already holds every permission granted by the
- * role at the binding scope: all app/channel/bundle permissions, plus any org
- * permission outside the baseline org_member set. The baseline set is skipped
- * so apikey_manager can still mint org_member keys.
+ * role (including roles it inherits through role_hierarchy) at the binding
+ * scope. Every permission prefix is covered (org, app, channel, bundle,
+ * platform). The only exemption is the baseline org_member permission set, so
+ * apikey_manager can still mint org_member keys. That set is pinned by
+ * supabase/tests/123_test_role_binding_permission_containment.sql: adding a
+ * permission to org_member fails that test until the exemption is reviewed.
+ * The same rule is enforced in the database by
+ * public.assert_request_principal_holds_role_permissions for direct writes.
  */
 export async function callerHoldsAllRolePermissions(
   pgDb: ReturnType<typeof getPgExecutor>,

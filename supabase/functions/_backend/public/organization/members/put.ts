@@ -6,7 +6,7 @@ import { getCallerMaxPriorityRank, isLastSuperAdminDemotionError, lockRbacOrgs, 
 import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
-import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
+import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
@@ -91,6 +91,9 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
       const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, auth.authType, callerPrincipalId, body.orgId)
       if (role.priority_rank > callerMaxRank)
         throw quickError(403, 'cannot_assign_higher_role', 'Cannot assign a role with higher privileges than your own', { orgId: body.orgId })
+
+      if (auth.authType === 'jwt' && !(await callerHoldsAllRolePermissions(txPgSession, auth.userId, role.id, { orgId: body.orgId })))
+        throw quickError(403, 'cannot_assign_role_permissions', 'Cannot assign a role whose permissions exceed your own', { orgId: body.orgId })
 
       // Only updates when the member's current role is not ranked above the caller.
       const updated = await updateRoleBindingRole(txPgSession, binding.id, binding, role.id, callerMaxRank)
