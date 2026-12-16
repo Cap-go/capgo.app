@@ -8,7 +8,7 @@ const manifestStringCollator = new Intl.Collator()
 import type { TableColumn } from '~/components/comp_def'
 import type { BundleSummaryRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
-import { computed, h, nextTick, ref, watch } from 'vue'
+import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import EmptyState from '~/components/EmptyState.vue'
@@ -49,11 +49,13 @@ const id = ref<number>(0)
 const loading = ref(true)
 const tableLoading = ref(false)
 const version = ref<BundleSummaryRow>()
-const manifestEntries = ref<ManifestEntry[]>([])
+// Loaded manifests are snapshots. Replace the array on refresh instead of
+// tracking every file property read during search, sorting and comparison.
+const manifestEntries = shallowRef<ManifestEntry[]>([])
 const manifestLoadError = ref<string | null>(null)
 const selectedCompareVersion = ref<VersionRow | null>(null)
-const compareManifestEntries = ref<ManifestEntry[]>([])
-const compareManifestCache = ref<Record<number, ManifestEntry[]>>({})
+const compareManifestEntries = shallowRef<ManifestEntry[]>([])
+const compareManifestCache = new Map<number, ManifestEntry[]>()
 const compareLoadError = ref<string | null>(null)
 const diffDownloadSize = ref<ManifestDownloadSizeResult | null>(null)
 const diffDownloadSizeLoading = ref(false)
@@ -131,29 +133,29 @@ const compareEntriesByName = computed(() => {
   return map
 })
 
-const diffEntries = computed(() => {
-  if (!compareVersionId.value)
-    return manifestEntries.value
-  if (compareLoadError.value)
-    return []
-  const compareMap = compareEntriesByName.value
-  return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) !== entry.file_hash)
+const comparison = computed(() => {
+  const changed: ManifestEntry[] = []
+  const unchanged: ManifestEntry[] = []
+  if (compareVersionId.value && !compareLoadError.value) {
+    const compareMap = compareEntriesByName.value
+    for (const entry of manifestEntries.value) {
+      if (compareMap.get(entry.file_name) === entry.file_hash)
+        unchanged.push(entry)
+      else
+        changed.push(entry)
+    }
+  }
+  return { changed, unchanged }
 })
 
-const unchangedEntries = computed(() => {
-  if (!compareVersionId.value || compareLoadError.value)
-    return []
-  const compareMap = compareEntriesByName.value
-  return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) === entry.file_hash)
-})
-
-const summaryEntries = computed(() => (compareVersionId.value ? diffEntries.value : manifestEntries.value))
+const diffEntries = computed(() => compareVersionId.value ? comparison.value.changed : manifestEntries.value)
+const unchangedEntries = computed(() => comparison.value.unchanged)
 const searchLower = computed(() => search.value.trim().toLowerCase())
 
 const displayEntries = computed(() => {
   if (!searchLower.value)
-    return summaryEntries.value
-  return summaryEntries.value.filter(entry => entry.file_name.toLowerCase().includes(searchLower.value) || entry.file_hash.toLowerCase().includes(searchLower.value))
+    return diffEntries.value
+  return diffEntries.value.filter(entry => entry.file_name.toLowerCase().includes(searchLower.value) || entry.file_hash.toLowerCase().includes(searchLower.value))
 })
 
 const activeSort = computed(() => {
@@ -443,7 +445,7 @@ async function loadCompareManifest(versionId: number, options: { bypassCache?: b
   compareLoadError.value = null
 
   if (!options.bypassCache) {
-    const cached = compareManifestCache.value[versionId]
+    const cached = compareManifestCache.get(versionId)
     if (cached) {
       compareManifestEntries.value = cached
       tableLoading.value = false
@@ -451,7 +453,7 @@ async function loadCompareManifest(versionId: number, options: { bypassCache?: b
     }
   }
   else {
-    delete compareManifestCache.value[versionId]
+    compareManifestCache.delete(versionId)
   }
 
   compareManifestEntries.value = []
@@ -460,7 +462,7 @@ async function loadCompareManifest(versionId: number, options: { bypassCache?: b
     const entries = await fetchManifestEntries(versionId)
     if (requestId !== compareRequestId.value)
       return
-    compareManifestCache.value[versionId] = entries
+    compareManifestCache.set(versionId, entries)
     compareManifestEntries.value = entries
   }
   catch {
@@ -577,7 +579,7 @@ watch(
     isLoadingManifest.value = false
     currentPage.value = 1
     pendingComparePageReset = false
-    compareManifestCache.value = {}
+    compareManifestCache.clear()
     resetCompareSelection()
     await Promise.all([getVersion(), loadManifest(requestId)])
     if (requestId !== pageLoadRequestId.value)
