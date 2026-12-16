@@ -193,14 +193,6 @@ describe('native-aware Capgo release workflow', () => {
       expect(source, retired).not.toContain(retired)
   })
 
-  // libpq needs a CA file when the URL verifies the certificate without sslrootcert;
-  // capgo-31.1.18 failed here on a missing ~/.postgresql/root.crt.
-  it.concurrent('closes hosted PostgREST with the runner CA bundle', async () => {
-    const jobs = parseWorkflow(await readWorkflow(workflowPaths.deploy)).jobs ?? {}
-    const step = Object.values(jobs).flatMap(job => job.steps ?? []).find(s => s.name === 'Close hosted PostgREST to the public')
-    expect(step?.env?.PGSSLROOTCERT).toBe('/etc/ssl/certs/ca-certificates.crt')
-  })
-
   it.concurrent('keeps post-merge tests and publishes release refs atomically', async () => {
     const workflow = await readWorkflow(workflowPaths.bump)
 

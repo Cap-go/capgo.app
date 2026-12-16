@@ -683,16 +683,6 @@ jobs:
         run: bun run deploy:snippets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      # Only after the snippet sends old supabase-js CLIs to the API: from here hosted
-      # PostgREST answers the secret key (service_role) only. See docs/snippets-deployment.md.
-      - name: Close hosted PostgREST to the public
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
-          # The URL verifies the server certificate but can't carry sslrootcert=system (the
-          # Supabase CLI reads it as a file name), so psql would look for ~/.postgresql/root.crt.
-          # Verify against the runner's system CA bundle instead.
-          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
-        run: bash scripts/close-public-postgrest.sh
 
   deploy_native_ios:
     needs: [changes, supabase_deploy, deploy_webapp]
