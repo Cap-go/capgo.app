@@ -186,17 +186,12 @@
     },
     "gotrue": {
       "success": {
-        "tag": "capgo-30.7.0",
-        "sha": "b856e033ac68d4255e8b2e41212f014827d09687",
-        "runId": "49395092950",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-31.1.14",
         "sha": "c2bf334a5ad3cd144f2d75cb9190f129e1effa29",
         "runId": "49856200024",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "terminal": {
       "success": {
