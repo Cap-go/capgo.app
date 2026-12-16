@@ -2497,13 +2497,6 @@
     },
     {
       "constraintOwned": false,
-      "definition": "CREATE INDEX idx_app_id_app_versions ON public.app_versions USING btree (app_id)",
-      "name": "idx_app_id_app_versions",
-      "table": "app_versions",
-      "valid": true
-    },
-    {
-      "constraintOwned": false,
       "definition": "CREATE INDEX idx_app_id_name_app_versions ON public.app_versions USING btree (app_id, name)",
       "name": "idx_app_id_name_app_versions",
       "table": "app_versions",
@@ -2513,13 +2506,6 @@
       "constraintOwned": false,
       "definition": "CREATE INDEX idx_app_versions_app_deleted_created_at ON public.app_versions USING btree (app_id, deleted, created_at DESC)",
       "name": "idx_app_versions_app_deleted_created_at",
-      "table": "app_versions",
-      "valid": true
-    },
-    {
-      "constraintOwned": false,
-      "definition": "CREATE INDEX idx_app_versions_created_at ON public.app_versions USING btree (created_at)",
-      "name": "idx_app_versions_created_at",
       "table": "app_versions",
       "valid": true
     },
@@ -2562,13 +2548,6 @@
       "constraintOwned": false,
       "definition": "CREATE INDEX idx_app_versions_deleted_with_manifest ON public.app_versions USING btree (id) WHERE ((deleted = true) AND (manifest_count > 0))",
       "name": "idx_app_versions_deleted_with_manifest",
-      "table": "app_versions",
-      "valid": true
-    },
-    {
-      "constraintOwned": false,
-      "definition": "CREATE INDEX idx_app_versions_id ON public.app_versions USING btree (id)",
-      "name": "idx_app_versions_id",
       "table": "app_versions",
       "valid": true
     },
@@ -2625,13 +2604,6 @@
       "constraintOwned": false,
       "definition": "CREATE INDEX finx_apps_user_id ON public.apps USING btree (user_id)",
       "name": "finx_apps_user_id",
-      "table": "apps",
-      "valid": true
-    },
-    {
-      "constraintOwned": false,
-      "definition": "CREATE INDEX idx_apps_created_at ON public.apps USING btree (created_at)",
-      "name": "idx_apps_created_at",
       "table": "apps",
       "valid": true
     },
@@ -2730,13 +2702,6 @@
       "constraintOwned": true,
       "definition": "CREATE UNIQUE INDEX channels_rbac_id_key ON public.channels USING btree (rbac_id)",
       "name": "channels_rbac_id_key",
-      "table": "channels",
-      "valid": true
-    },
-    {
-      "constraintOwned": false,
-      "definition": "CREATE INDEX finx_channels_app_id ON public.channels USING btree (app_id)",
-      "name": "finx_channels_app_id",
       "table": "channels",
       "valid": true
     },
