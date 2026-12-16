@@ -1,9 +1,9 @@
 -- Permission containment for role bindings written directly through PostgREST.
 -- The priority trigger also requires the request principal to hold every
--- permission of the target role (see migration 20261216095000).
+-- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(26);
+SELECT plan(34);
 
 CREATE TEMP TABLE containment_ctx ON COMMIT DROP AS
 SELECT
@@ -468,6 +468,113 @@ SELECT
 
 SELECT set_config('request.headers', NULL, true);
 RESET ROLE;
+
+-- Invitations: the same containment rule applies to tmp_users role updates and
+-- to acceptance (the inviter is checked at acceptance time).
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    ok(
+        NOT has_function_privilege('authenticated', 'public.user_holds_org_role_permissions(uuid, uuid, uuid)', 'EXECUTE'),
+        'authenticated cannot execute the inviter containment helper'
+    );
+
+INSERT INTO public.tmp_users (email, org_id, first_name, last_name, rbac_role_name, invited_by_user_id, invite_magic_string)
+SELECT 'tmp-containment@capgo.app', org_id, 'Tmp', 'Invitee', 'org_member', org_admin_id, 'containment-tmp-invite-magic'
+FROM containment_ctx;
+
+SELECT tests.authenticate_as('test_user');
+
+SELECT
+    throws_ok(
+        $SELECT public.update_tmp_invite_role_rbac(
+            (SELECT org_id FROM containment_ctx),
+            'tmp-containment@capgo.app',
+            public.rbac_role_org_billing_admin()
+        )$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'org_admin cannot raise a pending tmp_users invite to org_billing_admin'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (SELECT rbac_role_name FROM public.tmp_users WHERE email = 'tmp-containment@capgo.app'),
+        'org_member',
+        'the refused tmp_users role update left the invite unchanged'
+    );
+
+SELECT tests.authenticate_as('test_user');
+
+SELECT
+    lives_ok(
+        $SELECT public.update_tmp_invite_role_rbac(
+            (SELECT org_id FROM containment_ctx),
+            'tmp-containment@capgo.app',
+            public.rbac_role_org_admin()
+        )$,
+        'org_admin can still raise a pending tmp_users invite to org_admin'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+-- Acceptance: an invite whose inviter does not hold the role permissions is
+-- refused even though the inviter rank is high enough (90 >= 80).
+UPDATE public.tmp_users
+SET rbac_role_name = 'org_billing_admin',
+    invited_by_user_id = (SELECT org_admin_id FROM containment_ctx)
+WHERE email = 'tmp-containment@capgo.app';
+
+SELECT
+    throws_ok(
+        $SELECT public.accept_tmp_user_invitation(
+            'containment-tmp-invite-magic',
+            (SELECT member_id FROM containment_ctx)
+        )$,
+        'P0001',
+        'Admins cannot elevate privileges!',
+        'accept_tmp_user_invitation refuses when the inviter lacks the invited role permissions'
+    );
+
+SELECT
+    throws_ok(
+        $SELECT public.assert_principal_can_grant_org_role(
+            (SELECT org_id FROM containment_ctx),
+            (SELECT org_admin_id FROM containment_ctx),
+            'org_billing_admin',
+            'pgtap'
+        )$,
+        'P0001',
+        'Admins cannot elevate privileges!',
+        'assert_principal_can_grant_org_role refuses an org_admin granting org_billing_admin'
+    );
+
+SELECT
+    lives_ok(
+        $SELECT public.assert_principal_can_grant_org_role(
+            (SELECT org_id FROM containment_ctx),
+            (SELECT org_admin_id FROM containment_ctx),
+            'org_admin',
+            'pgtap'
+        )$,
+        'assert_principal_can_grant_org_role still allows an org_admin granting org_admin'
+    );
+
+SELECT
+    lives_ok(
+        $SELECT public.assert_principal_can_grant_org_role(
+            (SELECT org_id FROM containment_ctx),
+            (SELECT super_admin_id FROM containment_ctx),
+            'org_billing_admin',
+            'pgtap'
+        )$,
+        'assert_principal_can_grant_org_role still allows an org_super_admin granting org_billing_admin'
+    );
 
 SELECT * FROM finish();
 

@@ -396,3 +396,225 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+
+
+-- Invitations are not covered by the trigger above when they are written by the
+-- backend or accepted by the invitee, so the same containment rule is applied at
+-- the two remaining decision points:
+--   * acceptance (assert_principal_can_grant_org_role): the inviter must still
+--     hold every permission of the invited role, not only its rank;
+--   * update_tmp_invite_role_rbac: the request principal must hold every
+--     permission of the new role, like the pending org_users invite update that
+--     goes through the role_bindings trigger.
+-- Internal request roles keep skipping the request-principal check in
+-- update_tmp_invite_role_rbac; acceptance has no internal bypass for the rank
+-- check today, so none is added for the permission check either.
+
+CREATE OR REPLACE FUNCTION public.user_holds_org_role_permissions(
+  p_org_id uuid,
+  p_user_id uuid,
+  p_role_id uuid
+) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $fn$
+DECLARE
+  v_missing_permission text;
+BEGIN
+  IF p_org_id IS NULL OR p_user_id IS NULL OR p_role_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  WITH RECURSIVE target_roles AS (
+    SELECT p_role_id AS role_id
+
+    UNION
+
+    SELECT role_hierarchy.child_role_id
+    FROM target_roles
+    INNER JOIN public.role_hierarchy
+      ON role_hierarchy.parent_role_id = target_roles.role_id
+  )
+  SELECT permissions.key
+  INTO v_missing_permission
+  FROM target_roles
+  INNER JOIN public.role_permissions
+    ON role_permissions.role_id = target_roles.role_id
+  INNER JOIN public.permissions
+    ON permissions.id = role_permissions.permission_id
+  WHERE NOT EXISTS (
+      SELECT 1
+      FROM public.role_permissions AS baseline_permission
+      INNER JOIN public.roles AS baseline_role
+        ON baseline_role.id = baseline_permission.role_id
+      WHERE baseline_role.name = public.rbac_role_org_member()
+        AND baseline_permission.permission_id = permissions.id
+    )
+    AND NOT public.rbac_has_permission(
+      public.rbac_principal_user(),
+      p_user_id,
+      permissions.key,
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    )
+  LIMIT 1;
+
+  RETURN v_missing_permission IS NULL;
+END;
+$fn$;
+
+ALTER FUNCTION public.user_holds_org_role_permissions(uuid, uuid, uuid) OWNER TO postgres;
+
+-- Internal helper: only assert_principal_can_grant_org_role calls it.
+REVOKE ALL ON FUNCTION public.user_holds_org_role_permissions(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.user_holds_org_role_permissions(uuid, uuid, uuid) FROM anon;
+REVOKE ALL ON FUNCTION public.user_holds_org_role_permissions(uuid, uuid, uuid) FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.user_holds_org_role_permissions(uuid, uuid, uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.assert_principal_can_grant_org_role(p_org_id uuid, p_principal_id uuid, p_role_name text, p_mutation text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_target_role_id uuid;
+  v_target_priority integer;
+  v_caller_priority integer;
+BEGIN
+  IF p_org_id IS NULL OR p_principal_id IS NULL OR p_role_name IS NULL THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_GRANT_UNKNOWN_TARGET',
+      pg_catalog.jsonb_build_object(
+        'org_id', p_org_id,
+        'principal_id', p_principal_id,
+        'mutation', p_mutation
+      )
+    );
+    RAISE EXCEPTION 'Admins cannot elevate privileges!';
+  END IF;
+
+  SELECT roles.id, roles.priority_rank
+  INTO v_target_role_id, v_target_priority
+  FROM public.roles
+  WHERE roles.name = p_role_name
+    AND roles.scope_type = public.rbac_scope_org()
+    AND roles.is_assignable IS TRUE
+  LIMIT 1;
+
+  IF v_target_priority IS NULL THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_GRANT_UNKNOWN_ROLE',
+      pg_catalog.jsonb_build_object(
+        'org_id', p_org_id,
+        'principal_id', p_principal_id,
+        'role_name', p_role_name,
+        'mutation', p_mutation
+      )
+    );
+    RAISE EXCEPTION 'Admins cannot elevate privileges!';
+  END IF;
+
+  v_caller_priority := public.principal_max_role_priority(
+    p_org_id,
+    public.rbac_principal_user(),
+    p_principal_id
+  );
+
+  IF v_caller_priority IS NULL OR v_caller_priority < v_target_priority THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_GRANT_PRIORITY_ESCALATION',
+      pg_catalog.jsonb_build_object(
+        'org_id', p_org_id,
+        'principal_id', p_principal_id,
+        'mutation', p_mutation,
+        'caller_max_priority', v_caller_priority,
+        'target_role_priority', v_target_priority
+      )
+    );
+    RAISE EXCEPTION 'Admins cannot elevate privileges!';
+  END IF;
+
+  -- Rank alone is not enough: the granting principal must still hold every
+  -- permission of the role, checked now (at acceptance), not when it was invited.
+  IF NOT public.user_holds_org_role_permissions(p_org_id, p_principal_id, v_target_role_id) THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_GRANT_PERMISSION_NOT_HELD',
+      pg_catalog.jsonb_build_object(
+        'org_id', p_org_id,
+        'principal_id', p_principal_id,
+        'mutation', p_mutation,
+        'target_role_id', v_target_role_id
+      )
+    );
+    RAISE EXCEPTION 'Admins cannot elevate privileges!';
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.update_tmp_invite_role_rbac(p_org_id uuid, p_email text, p_new_role_name text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  role_id uuid;
+  role_priority integer;
+BEGIN
+  PERFORM public.lock_rbac_orgs(p_org_id);
+
+  SELECT r.id, r.priority_rank
+  INTO role_id, role_priority
+  FROM public.roles r
+  WHERE r.name = p_new_role_name
+    AND r.scope_type = public.rbac_scope_org()
+    AND r.is_assignable = true
+  LIMIT 1;
+
+  IF role_id IS NULL THEN
+    RAISE EXCEPTION 'ROLE_NOT_FOUND';
+  END IF;
+
+  IF p_new_role_name = public.rbac_role_org_super_admin() THEN
+    IF NOT public.rbac_check_permission_request(
+      public.rbac_perm_org_update_user_roles(),
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    ) THEN
+      RAISE EXCEPTION 'NO_PERMISSION_TO_UPDATE_ROLES';
+    END IF;
+  ELSE
+    IF NOT public.rbac_check_permission_request(
+      public.rbac_perm_org_invite_user(),
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    ) THEN
+      RAISE EXCEPTION 'NO_PERMISSION_TO_UPDATE_ROLES';
+    END IF;
+  END IF;
+
+  PERFORM public.assert_request_principal_rank(
+    p_org_id,
+    role_priority,
+    'tmp_invite_role_update'
+  );
+
+  IF NOT public.is_internal_request_role(public.current_request_role()) THEN
+    PERFORM public.assert_request_principal_holds_role_permissions(role_id, p_org_id, NULL::uuid, NULL::uuid);
+  END IF;
+
+  UPDATE public.tmp_users
+  SET rbac_role_name = p_new_role_name,
+      invited_by_user_id = COALESCE(public.request_actor_user_id(), invited_by_user_id),
+      updated_at = now()
+  WHERE org_id = p_org_id
+    AND email = p_email
+    AND cancelled_at IS NULL;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'NO_INVITATION';
+  END IF;
+
+  RETURN 'OK';
+END;
+$$;
