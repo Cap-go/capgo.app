@@ -1149,8 +1149,13 @@ await t('generated android build zip ignores gradle includes that escape node_mo
         '',
       ].join('\n'),
     )
+    writeFile(
+      join(testRoot, 'android', 'capacitor-cordova-android-plugins', 'build.gradle'),
+      'apply from: "cordova.variables.gradle"\napply from: "../../node_modules/../harmless.gradle"\n',
+    )
     writeFile(join(testRoot, 'www', 'index.html'), '<!doctype html><html></html>')
     writeFile(join(testRoot, '.env'), 'SECRET=value\n')
+    writeFile(join(testRoot, 'harmless.gradle'), '// project root marker\n')
     writeFile(
       join(testRoot, 'node_modules', '@capacitor', 'android', 'package.json'),
       JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }, null, 2),
@@ -1166,6 +1171,7 @@ await t('generated android build zip ignores gradle includes that escape node_mo
     const entries = zip.getEntries().map(entry => entry.entryName)
     assert.ok(!entries.includes('.env'), '.env must not be archived from traversal gradle include')
     assert.ok(!entries.some(name => name === '.env' || name.endsWith('/.env')), 'no .env path in zip')
+    assert.ok(!entries.some(name => name.endsWith('harmless.gradle')), 'cordova apply from with .. must not archive project-root gradle')
   }
   finally {
     rmSync(testRoot, { recursive: true, force: true })
