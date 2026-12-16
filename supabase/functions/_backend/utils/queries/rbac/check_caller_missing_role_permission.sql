@@ -1,12 +1,17 @@
 WITH RECURSIVE target_roles AS (
-  SELECT :roleId::uuid AS role_id
+  SELECT roles.id AS role_id, roles.scope_type
+  FROM public.roles
+  WHERE roles.id = :roleId::uuid
 
   UNION
 
-  SELECT role_hierarchy.child_role_id
+  SELECT role_hierarchy.child_role_id, target_roles.scope_type
   FROM target_roles
   INNER JOIN public.role_hierarchy
     ON role_hierarchy.parent_role_id = target_roles.role_id
+  INNER JOIN public.roles AS child_role
+    ON child_role.id = role_hierarchy.child_role_id
+    AND child_role.scope_type = target_roles.scope_type
 )
 SELECT EXISTS (
   SELECT 1

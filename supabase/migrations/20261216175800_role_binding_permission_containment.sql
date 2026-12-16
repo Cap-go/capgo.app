@@ -62,15 +62,22 @@ BEGIN
     END IF;
   END IF;
 
+  -- Same traversal as rbac_has_permission: a child role is inherited only when
+  -- its scope matches the scope of the role being granted.
   WITH RECURSIVE target_roles AS (
-    SELECT p_role_id AS role_id
+    SELECT roles.id AS role_id, roles.scope_type
+    FROM public.roles
+    WHERE roles.id = p_role_id
 
     UNION
 
-    SELECT role_hierarchy.child_role_id
+    SELECT role_hierarchy.child_role_id, target_roles.scope_type
     FROM target_roles
     INNER JOIN public.role_hierarchy
       ON role_hierarchy.parent_role_id = target_roles.role_id
+    INNER JOIN public.roles AS child_role
+      ON child_role.id = role_hierarchy.child_role_id
+      AND child_role.scope_type = target_roles.scope_type
   )
   SELECT permissions.key
   INTO v_missing_permission
@@ -363,10 +370,39 @@ BEGIN
       'role_binding_new'
     );
 
+    -- Invitation acceptance trusts granted_by as the inviter, so a pending
+    -- invitation binding can only be attributed to the requesting user (or the
+    -- owner of the API key making the request), never to someone else.
+    IF NEW.principal_type = public.rbac_principal_user()
+      AND NEW.scope_type = public.rbac_scope_org()
+      AND NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+      AND NEW.granted_by IS NOT NULL
+      AND (
+        TG_OP = 'INSERT'
+        OR NEW.granted_by IS DISTINCT FROM OLD.granted_by
+        OR NEW.reason IS DISTINCT FROM OLD.reason
+      )
+      AND NEW.granted_by IS DISTINCT FROM v_actor_id
+      AND NEW.granted_by IS DISTINCT FROM (
+        SELECT request_key.user_id
+        FROM public.find_apikey_by_value(public.get_apikey_header()) AS request_key
+        WHERE public.get_apikey_header() IS NOT NULL
+        LIMIT 1
+      )
+    THEN
+      PERFORM public.pg_log(
+        'deny: ROLE_BINDING_INVITATION_GRANTOR_MISMATCH',
+        pg_catalog.jsonb_build_object('org_id', NEW.org_id, 'granted_by', NEW.granted_by)
+      );
+      RAISE EXCEPTION 'Cannot attribute an invitation to another user'
+        USING ERRCODE = '42501';
+    END IF;
+
     -- Rank alone is not enough: the caller must also hold every permission the
     -- role grants at this scope (same rule as the API). Updates that keep the
     -- role and the target unchanged are not rechecked, except when expires_at
-    -- moves later or is cleared, which extends or reactivates the binding.
+    -- moves later or is cleared, which extends or reactivates the binding, and
+    -- when a pending invitation changes grantor.
     -- Shortening the lifetime stays allowed without a recheck.
     IF TG_OP = 'INSERT' THEN
       PERFORM public.assert_request_principal_holds_role_permissions(NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id);
@@ -378,6 +414,10 @@ BEGIN
       OR NEW.bundle_id IS DISTINCT FROM OLD.bundle_id
       OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
       OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+      OR (
+        NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+        AND NEW.granted_by IS DISTINCT FROM OLD.granted_by
+      )
       OR (
         NEW.expires_at IS DISTINCT FROM OLD.expires_at
         AND (
@@ -425,15 +465,22 @@ BEGIN
     RETURN false;
   END IF;
 
+  -- Same traversal as rbac_has_permission: a child role is inherited only when
+  -- its scope matches the scope of the role being granted.
   WITH RECURSIVE target_roles AS (
-    SELECT p_role_id AS role_id
+    SELECT roles.id AS role_id, roles.scope_type
+    FROM public.roles
+    WHERE roles.id = p_role_id
 
     UNION
 
-    SELECT role_hierarchy.child_role_id
+    SELECT role_hierarchy.child_role_id, target_roles.scope_type
     FROM target_roles
     INNER JOIN public.role_hierarchy
       ON role_hierarchy.parent_role_id = target_roles.role_id
+    INNER JOIN public.roles AS child_role
+      ON child_role.id = role_hierarchy.child_role_id
+      AND child_role.scope_type = target_roles.scope_type
   )
   SELECT permissions.key
   INTO v_missing_permission
@@ -614,6 +661,87 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'NO_INVITATION';
   END IF;
+
+  RETURN 'OK';
+END;
+$$;
+
+
+-- A save that keeps the invited role must not move the invitation to the saving
+-- user: acceptance checks granted_by as the inviter. The grantor changes only
+-- when the role changes, which the role_bindings trigger rechecks against the
+-- saving user.
+CREATE OR REPLACE FUNCTION public.update_org_invite_role_rbac(p_org_id uuid, p_user_id uuid, p_new_role_name text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  role_id uuid;
+  role_priority integer;
+BEGIN
+  PERFORM public.lock_rbac_orgs(p_org_id);
+
+  SELECT r.id, r.priority_rank
+  INTO role_id, role_priority
+  FROM public.roles r
+  WHERE r.name = p_new_role_name
+    AND r.scope_type = public.rbac_scope_org()
+    AND r.is_assignable = true
+  LIMIT 1;
+
+  IF role_id IS NULL THEN
+    RAISE EXCEPTION 'ROLE_NOT_FOUND';
+  END IF;
+
+  IF p_new_role_name = public.rbac_role_org_super_admin() THEN
+    IF NOT public.rbac_check_permission_request(
+      public.rbac_perm_org_update_user_roles(),
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    ) THEN
+      RAISE EXCEPTION 'NO_PERMISSION_TO_UPDATE_ROLES';
+    END IF;
+  ELSE
+    IF NOT public.rbac_check_permission_request(
+      public.rbac_perm_org_invite_user(),
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    ) THEN
+      RAISE EXCEPTION 'NO_PERMISSION_TO_UPDATE_ROLES';
+    END IF;
+  END IF;
+
+  PERFORM public.assert_request_principal_rank(
+    p_org_id,
+    role_priority,
+    'org_invite_role_update'
+  );
+
+  UPDATE public.org_users
+  SET rbac_role_name = p_new_role_name,
+      updated_at = now()
+  WHERE org_id = p_org_id
+    AND user_id = p_user_id
+    AND is_invite IS TRUE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'NO_INVITATION';
+  END IF;
+
+  UPDATE public.role_bindings rb
+  SET granted_by = CASE
+        WHEN rb.role_id IS DISTINCT FROM update_org_invite_role_rbac.role_id
+          THEN COALESCE(public.request_actor_user_id(), rb.granted_by)
+        ELSE rb.granted_by
+      END,
+      role_id = update_org_invite_role_rbac.role_id
+  WHERE rb.principal_type = public.rbac_principal_user()
+    AND rb.principal_id = p_user_id
+    AND rb.org_id = p_org_id
+    AND rb.scope_type = public.rbac_scope_org()
+    AND rb.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac');
 
   RETURN 'OK';
 END;

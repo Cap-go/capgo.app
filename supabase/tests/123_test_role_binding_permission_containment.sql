@@ -3,7 +3,9 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(34);
+SELECT plan(41);
+
+SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 
 CREATE TEMP TABLE containment_ctx ON COMMIT DROP AS
 SELECT
@@ -11,6 +13,7 @@ SELECT
     tests.get_supabase_uid('test_admin') AS super_admin_id,
     tests.get_supabase_uid('test_user') AS org_admin_id,
     tests.get_supabase_uid('test_user2') AS member_id,
+    tests.get_supabase_uid('containment_second_admin') AS second_super_admin_id,
     '8b3d2e4f-1c5a-4d6e-9f7a-8b9c0d1e2f3a'::uuid AS group_id,
     NULL::uuid AS apikey_rbac_id,
     NULL::uuid AS app_uuid,
@@ -38,6 +41,11 @@ WHERE NOT EXISTS (
         AND existing.org_id = ctx.org_id
         AND existing.scope_type = public.rbac_scope_org()
 );
+
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+SELECT public.rbac_principal_user(), ctx.second_super_admin_id, roles.id, public.rbac_scope_org(), ctx.org_id, ctx.super_admin_id, 'containment test', true
+FROM containment_ctx AS ctx
+JOIN public.roles ON roles.name = public.rbac_role_org_super_admin() AND roles.scope_type = public.rbac_scope_org();
 
 INSERT INTO public.org_users (user_id, org_id, rbac_role_name)
 SELECT org_admin_id, org_id, 'org_admin' FROM containment_ctx
@@ -111,11 +119,13 @@ SET
     app_transfer_role_id = (SELECT id FROM public.roles WHERE name = 'test_containment_app_transfer');
 
 -- An org_admin API key used through the capgkey header (PostgREST anon role).
+-- Its owner is the org_super_admin, so the key and its owner hold different
+-- permissions and the denials below can only come from the key's bindings.
 UPDATE containment_ctx SET capgkey_value = 'containment-capgkey-' || gen_random_uuid()::text;
 
 SELECT tests.create_v2_apikey(
     987654322,
-    (SELECT org_admin_id FROM containment_ctx),
+    (SELECT super_admin_id FROM containment_ctx),
     (SELECT capgkey_value FROM containment_ctx),
     'containment capgkey',
     (SELECT org_id FROM containment_ctx),
@@ -140,15 +150,25 @@ SELECT
 SELECT
     is(
         (
+            WITH RECURSIVE assignable_closure AS (
+                SELECT roles.id AS root_id, roles.id AS role_id
+                FROM public.roles
+                WHERE roles.is_assignable IS TRUE
+
+                UNION
+
+                SELECT assignable_closure.root_id, role_hierarchy.child_role_id
+                FROM assignable_closure
+                JOIN public.role_hierarchy ON role_hierarchy.parent_role_id = assignable_closure.role_id
+            )
             SELECT count(*)::integer
-            FROM public.role_permissions
-            JOIN public.roles ON roles.id = role_permissions.role_id
+            FROM assignable_closure
+            JOIN public.role_permissions ON role_permissions.role_id = assignable_closure.role_id
             JOIN public.permissions ON permissions.id = role_permissions.permission_id
-            WHERE roles.is_assignable IS TRUE
-                AND permissions.key LIKE 'platform.%'
+            WHERE permissions.key LIKE 'platform.%'
         ),
         0,
-        'no assignable role carries a platform permission'
+        'no assignable role carries a platform permission, directly or through role_hierarchy'
     );
 
 -- 3) Clients cannot call the helper directly.
@@ -331,8 +351,8 @@ SELECT
             AND principal_id = (SELECT super_admin_id FROM containment_ctx)
             AND org_id = (SELECT org_id FROM containment_ctx)
             AND scope_type = public.rbac_scope_org()$$,
-        NULL,
-        NULL,
+        'P0001',
+        'Admins cannot elevate privileges!',
         'org_admin cannot delete the org_super_admin binding'
     );
 
@@ -412,7 +432,19 @@ SELECT
         'org_admin can still shorten an org_billing_admin binding'
     );
 
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (SELECT expires_at FROM public.role_bindings WHERE principal_type = public.rbac_principal_user() AND principal_id = (SELECT member_id FROM containment_ctx) AND org_id = (SELECT org_id FROM containment_ctx) AND scope_type = public.rbac_scope_org()),
+        now() - interval '2 days',
+        'the shortened org_billing_admin binding stores the new expiry'
+    );
+
 -- Pointing a binding at another bundle is rechecked like a role or scope change.
+SELECT tests.authenticate_as('test_user');
+
 SELECT
     throws_ok(
         $$UPDATE public.role_bindings
@@ -442,6 +474,13 @@ SELECT
 SELECT tests.clear_authentication();
 RESET ROLE;
 
+SELECT
+    is(
+        (SELECT expires_at FROM public.role_bindings WHERE principal_type = public.rbac_principal_user() AND principal_id = (SELECT member_id FROM containment_ctx) AND org_id = (SELECT org_id FROM containment_ctx) AND scope_type = public.rbac_scope_org()),
+        NULL::timestamptz,
+        'the reactivated org_billing_admin binding stores no expiry'
+    );
+
 -- API key caller through the capgkey header: the key's own bindings decide.
 SELECT tests.clear_authentication();
 SELECT set_config('request.headers', json_build_object('capgkey', (SELECT capgkey_value FROM containment_ctx))::text, true);
@@ -468,6 +507,95 @@ SELECT
 
 SELECT set_config('request.headers', NULL, true);
 RESET ROLE;
+
+-- Pending invitation bindings: granted_by is the inviter that acceptance checks,
+-- so it can only be set to the requesting user, and a same-role save keeps it.
+UPDATE public.role_bindings
+SET role_id = (SELECT id FROM public.roles WHERE name = public.rbac_role_org_member() AND scope_type = public.rbac_scope_org()),
+    reason = 'Pending invitation',
+    granted_by = (SELECT org_admin_id FROM containment_ctx),
+    expires_at = now() - interval '1 second'
+WHERE principal_type = public.rbac_principal_user()
+    AND principal_id = (SELECT member_id FROM containment_ctx)
+    AND org_id = (SELECT org_id FROM containment_ctx)
+    AND scope_type = public.rbac_scope_org();
+
+SELECT tests.authenticate_as('test_user');
+
+SELECT
+    throws_ok(
+        $$UPDATE public.role_bindings
+          SET granted_by = (SELECT super_admin_id FROM containment_ctx)
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = (SELECT member_id FROM containment_ctx)
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        '42501',
+        'Cannot attribute an invitation to another user',
+        'org_admin cannot attribute a pending invitation to another user'
+    );
+
+SELECT tests.authenticate_as('test_admin');
+
+SELECT
+    lives_ok(
+        $$UPDATE public.role_bindings
+          SET granted_by = (SELECT super_admin_id FROM containment_ctx)
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = (SELECT member_id FROM containment_ctx)
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        'org_super_admin can attribute a pending invitation to itself'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT granted_by FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_user()
+                AND principal_id = (SELECT member_id FROM containment_ctx)
+                AND org_id = (SELECT org_id FROM containment_ctx)
+                AND scope_type = public.rbac_scope_org()
+        ),
+        (SELECT super_admin_id FROM containment_ctx),
+        'the pending invitation is attributed to the saving super admin'
+    );
+
+UPDATE public.org_users
+SET is_invite = true, rbac_role_name = 'org_member'
+WHERE user_id = (SELECT member_id FROM containment_ctx)
+    AND org_id = (SELECT org_id FROM containment_ctx);
+
+SELECT tests.authenticate_as('test_user');
+
+SELECT
+    lives_ok(
+        $$SELECT public.update_org_invite_role_rbac(
+            (SELECT org_id FROM containment_ctx),
+            (SELECT member_id FROM containment_ctx),
+            public.rbac_role_org_member()
+        )$$,
+        'org_admin can save a pending invitation without changing its role'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT granted_by FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_user()
+                AND principal_id = (SELECT member_id FROM containment_ctx)
+                AND org_id = (SELECT org_id FROM containment_ctx)
+                AND scope_type = public.rbac_scope_org()
+        ),
+        (SELECT super_admin_id FROM containment_ctx),
+        'a same-role save keeps the original inviter'
+    );
 
 -- Invitations: the same containment rule applies to tmp_users role updates and
 -- to acceptance (the inviter is checked at acceptance time).
