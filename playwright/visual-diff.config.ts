@@ -1910,6 +1910,26 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {})
     }),
   },
+  {
+    slug: 'organization-group-edit',
+    path: '/settings/organization/groups/new',
+    auth: true,
+    prepare: async (page) => {
+      // No group is seeded: create one with fictional data through the UI, then open it.
+      const groupName = 'Visual Diff Group'
+      await page.locator('#group-edit-name').fill(groupName)
+      await page.locator('#group-edit-description').fill('Fictional group used for visual diffs')
+      await page.getByRole('button', { name: 'Create', exact: true }).click()
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click({ timeout: 120_000 })
+      await page.getByText(groupName).first().waitFor({ state: 'visible', timeout: 120_000 })
+      await page.locator('a[href^="/settings/organization/groups/"]:not([href$="/new"])').or(page.getByTitle('Manage', { exact: true })).first().click()
+      await page.waitForFunction(
+        name => (document.querySelector('#group-edit-name') as HTMLInputElement | null)?.value === name,
+        groupName,
+        { timeout: 120_000 },
+      )
+    },
+  },
 ]
 
 export const visualDiffViewport = {
