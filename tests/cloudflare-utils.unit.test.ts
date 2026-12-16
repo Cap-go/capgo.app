@@ -816,11 +816,11 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('recovers in readDevices when Analytics Engine returns a transient 429', async () => {
+  it.each([429, 408])('recovers in readDevices when Analytics Engine returns a transient %i', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response('Too Many Requests', { status: 429 }))
+      .mockResolvedValueOnce(new Response(null, { status }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
         meta: [
           { name: 'device_id', type: 'String' },
@@ -868,12 +868,35 @@ describe('runQueryToCFA rate-limit retries', () => {
       },
     } as unknown as Context
 
-    const readPromise = readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false)
+    const filter = status === 408
+      ? { cursor: '2026-12-11 08:00:00|11111111-1111-4111-8111-111111111111' }
+      : { deviceIds: ['device-1'] }
+    const readPromise = readDevices(ctx, { app_id: 'com.example.app', ...filter, limit: 1 }, false)
     await vi.runAllTimersAsync()
 
     const result = await readPromise
     expect(result.data).toHaveLength(1)
     expect(result.data[0].device_id).toBe('device-1')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    if (status === 408)
+      expect(fetchMock.mock.calls[0][1].body).toContain("device_id > '11111111-1111-4111-8111-111111111111'")
+    expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body)
+  })
+
+  it('stops after one device page timeout retry and preserves the 503', async () => {
+    vi.useFakeTimers()
+    pgMocks.runtimeKey = 'workerd'
+    const fetchMock = vi.fn(async () => new Response('Request Timeout', { status: 408 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctx = {
+      ...createContextMock(),
+      env: { ...createContextMock().env, DEVICE_INFO: {} },
+    } as unknown as Context
+
+    const failure = readDevices(ctx, { app_id: 'com.example.app', limit: 1 }, false).catch(err => err)
+    await vi.runAllTimersAsync()
+
+    expect(await failure).toMatchObject({ status: 503, cause: { error: 'cannot_load_devices' } })
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 

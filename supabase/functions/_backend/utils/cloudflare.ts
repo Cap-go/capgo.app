@@ -656,14 +656,17 @@ function waitForCfaRetryDelay(delayMs: number, signal?: AbortSignal): Promise<vo
   })
 }
 
-async function tryRetryCfaRateLimit(
+async function tryRetryCfaResponse(
+  retryInitialTimeout: boolean,
   response: Response,
   requestId: string | undefined,
   attempt: number,
   remainingBudgetMs: number,
   signal?: AbortSignal,
 ): Promise<number | null> {
-  if (response.status !== 429 || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
+  // Only replay a timed-out device page once, within the same budget as 429s.
+  const retryTimeout = retryInitialTimeout && response.status === 408 && attempt === 0
+  if ((!retryTimeout && response.status !== 429) || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
     return null
 
   const retryAfterHeader = response.headers?.get('retry-after') ?? null
@@ -674,7 +677,7 @@ async function tryRetryCfaRateLimit(
   await response.body?.cancel().catch(() => {})
   cloudlog({
     requestId,
-    message: 'runQueryToCFA rate limited, retrying',
+    message: retryTimeout ? 'runQueryToCFA timed out, retrying' : 'runQueryToCFA rate limited, retrying',
     status: response.status,
     attempt: attempt + 1,
     maxAttempts: CFA_RATE_LIMIT_MAX_ATTEMPTS,
@@ -709,7 +712,7 @@ async function throwCfaHttpError(response: Response, requestId: string | undefin
   throw new CloudflareAnalyticsHttpError(response.status, errorPreview, retryAfterSeconds)
 }
 
-export async function runQueryToCFA<T>(c: Context, query: string, signal?: AbortSignal) {
+export async function runQueryToCFA<T>(c: Context, query: string, signal?: AbortSignal, options?: { retryInitialTimeout: boolean }) {
   const CF_ANALYTICS_TOKEN = getEnv(c, 'CF_ANALYTICS_TOKEN')
   const CF_ACCOUNT_ID = getEnv(c, 'CF_ACCOUNT_ANALYTICS_ID')
 
@@ -738,7 +741,7 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
         signal,
       })
 
-      const nextBudgetMs = await tryRetryCfaRateLimit(response, requestId, attempt, remainingBudgetMs, signal)
+      const nextBudgetMs = await tryRetryCfaResponse(options?.retryInitialTimeout === true, response, requestId, attempt, remainingBudgetMs, signal)
       if (nextBudgetMs !== null) {
         remainingBudgetMs = nextBudgetMs
         continue
@@ -1780,10 +1783,10 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
           getCursor: row => `${formatDateCF(row.updated_at)}|${row.device_id}`,
           fetchPage: async (cursor) => {
             lastQuery = buildPageQuery(cursor)
-            return await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
+            return await runQueryToCFA<DeviceInfoCF>(c, lastQuery, undefined, { retryInitialTimeout: true })
           },
         })
-      : await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
+      : await runQueryToCFA<DeviceInfoCF>(c, lastQuery, undefined, { retryInitialTimeout: true })
     cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF res', resLength: res.length })
 
     // Convert Analytics Engine results to Database device format
