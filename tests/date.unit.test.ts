@@ -179,3 +179,29 @@ describe('date helpers', () => {
     expect(end.toISOString()).toBe('2026-08-07T23:59:59.999Z')
   })
 })
+
+it('reuses date formatters within a render and refreshes the system time zone on the next turn', async () => {
+  setAccountFormatLocale('en-US')
+  const date = new Date('2026-03-08T01:00:00Z')
+  const original = Intl.DateTimeFormat
+  let timeZone = 'UTC'
+  let constructions = 0
+  Intl.DateTimeFormat = new Proxy(original, {
+    construct(target, [locale, options]) {
+      constructions++
+      return new target(locale, { ...options, timeZone })
+    },
+  })
+  try {
+    expect(formatLocalDateShort(date)).toBe('Mar 8')
+    expect(formatLocalDateShort(date)).toBe('Mar 8')
+    expect(constructions).toBe(1)
+    await Promise.resolve()
+    timeZone = 'America/Los_Angeles'
+    expect(formatLocalDateShort(date)).toBe('Mar 7')
+  }
+  finally {
+    Intl.DateTimeFormat = original
+    setActivePinia(createPinia())
+  }
+})
