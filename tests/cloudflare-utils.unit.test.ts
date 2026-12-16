@@ -956,6 +956,34 @@ describe('runQueryToCFA rate-limit retries', () => {
     }))
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+
+  it.each([401, 403])('keeps Analytics Engine %i credential failures on the 503 server error path', async (status) => {
+    pgMocks.runtimeKey = 'workerd'
+    const fetchMock = vi.fn(async () => new Response('invalid token', { status }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: {
+        ...createContextMock().env,
+        DEVICE_INFO: {},
+      },
+    } as unknown as Context
+
+    const error = await readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false).catch(err => err)
+    expect(error?.status).toBe(503)
+    expect(error?.cause?.error).toBe('cannot_load_devices')
+    expect(error?.cause?.moreInfo).toEqual(expect.objectContaining({ app_id: 'com.example.app', upstreamStatus: status }))
+  })
+
+  it('does not expose raw Postgres fallback error messages in device responses', async () => {
+    pgMocks.getPgClient.mockResolvedValue(mockPgClient(vi.fn().mockRejectedValue(new Error('relation "devices" does not exist'))))
+
+    const error = await readDevices(createContextMock() as unknown as Context, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false).catch(err => err)
+    expect(error?.status).toBe(503)
+    expect(error?.cause?.error).toBe('cannot_load_devices')
+    expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app' })
+  })
 })
 
 describe('Analytics Engine SQL single-quote and backslash safety', () => {
