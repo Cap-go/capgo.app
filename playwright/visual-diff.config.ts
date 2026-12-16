@@ -1912,17 +1912,29 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   },
   {
     slug: 'organization-group-edit',
-    path: '/settings/organization/groups/new',
+    path: '/settings/organization/groups',
     auth: true,
     prepare: async (page) => {
-      // No group is seeded: create one with fictional data through the UI, then open it.
+      // No group is seeded: create one with fictional data through the UI unless an
+      // earlier capture on the same backend already did, then open that group.
       const groupName = 'Visual Diff Group'
-      await page.locator('#group-edit-name').fill(groupName)
-      await page.locator('#group-edit-description').fill('Fictional group used for visual diffs')
-      await page.getByRole('button', { name: 'Create', exact: true }).click()
-      await page.getByRole('button', { name: 'Cancel', exact: true }).click({ timeout: 120_000 })
-      await page.getByText(groupName).first().waitFor({ state: 'visible', timeout: 120_000 })
-      await page.locator('a[href^="/settings/organization/groups/"]:not([href$="/new"])').or(page.getByTitle('Manage', { exact: true })).first().click()
+      const groupRow = page.locator('#custom_table tbody tr').filter({ hasText: groupName })
+      const waitForGroupList = async () => {
+        await page.locator('#custom_table').waitFor({ state: 'visible', timeout: 120_000 })
+        await page.locator('#custom_table .animate-pulse').first().waitFor({ state: 'detached', timeout: 120_000 }).catch(() => {})
+        await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {})
+      }
+      await waitForGroupList()
+      if (await groupRow.count() === 0) {
+        await page.goto('/settings/organization/groups/new')
+        await page.locator('#group-edit-name').fill(groupName)
+        await page.locator('#group-edit-description').fill('Fictional group used for visual diffs')
+        await page.getByRole('button', { name: 'Create', exact: true }).click()
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click({ timeout: 120_000 })
+        await waitForGroupList()
+      }
+      await groupRow.first().waitFor({ state: 'visible', timeout: 120_000 })
+      await groupRow.first().locator('a[href^="/settings/organization/groups/"]').or(groupRow.first().getByTitle('Manage', { exact: true })).first().click()
       await page.waitForFunction(
         name => (document.querySelector('#group-edit-name') as HTMLInputElement | null)?.value === name,
         groupName,
