@@ -441,7 +441,7 @@
     "liquidjs": "10.31.0",
     "miniflare": "^5.20261210.1",
     "oxlint": "^1.98.0",
-    "oxlint-plugin-vize": "0.511.0",
+    "oxlint-plugin-vize": "0.915.0",
     "pdfjs-dist": "^6.5.438",
     "pixelmatch": "^7.2.0",
     "pngjs": "^7.0.0",
