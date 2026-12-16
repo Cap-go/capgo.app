@@ -10,8 +10,11 @@ vi.mock('~/services/console', () => ({
 
 const {
   createPosthogClientOptions,
+  POSTHOG_AUTH_TOKEN_ROUTES,
   sanitizePostHogInvitationEvent,
   sanitizePostHogUrl,
+  sanitizeRrwebSnapshotEvent,
+  scrubSensitiveParamsEmbeddedInString,
 } = await import('../src/services/posthog.ts')
 
 describe('postHog URL sanitization', () => {
@@ -102,5 +105,79 @@ describe('postHog URL sanitization', () => {
     }) as { properties: Record<string, string> }
     expect(sent.properties.$current_url).toBe('https://console.capgo.app/forgot_password')
     expect(JSON.stringify(sent)).not.toContain('replay-leak')
+  })
+
+  it.concurrent('before_send scrubs session replay meta href query params in $snapshot_data', () => {
+    const options = createPosthogClientOptions()
+    const inviteKey = 'invite_magic_string_org_abc'
+    const leakedHref = `https://console.capgo.app/invitation?${inviteKey}=magic-value&code=oauth-code&step=1`
+    const snapshotEvent = {
+      event: '$snapshot',
+      properties: {
+        $snapshot_data: [
+          { type: 4, data: { href: leakedHref, width: 1280, height: 720 } },
+        ],
+      },
+    }
+
+    const sent = options.before_send(snapshotEvent) as {
+      properties: { $snapshot_data: Array<{ data: { href: string } }> }
+    }
+    expect(sent.properties.$snapshot_data[0].data.href).toBe('https://console.capgo.app/invitation?step=1')
+    expect(JSON.stringify(sent)).not.toContain('oauth-code')
+    expect(JSON.stringify(sent)).not.toContain('magic-value')
+
+    const broken = { ...snapshotEvent }
+    broken.properties.$snapshot_data = snapshotEvent.properties.$snapshot_data.map((item) => {
+      const copy = { ...item, data: { ...item.data } }
+      return copy
+    })
+    expect(sanitizeRrwebSnapshotEvent(broken.properties.$snapshot_data[0])).toEqual(sent.properties.$snapshot_data[0])
+  })
+
+  it.concurrent('scrubs sensitive query params embedded inside arbitrary strings', () => {
+    const token = 'embedded-secret-token-value'
+    const sanitized = sanitizePostHogInvitationEvent({
+      event: '$exception',
+      properties: {
+        $exception_message: `Fetch failed for https://api.example.com/x status 401 path?access_token=${token}&ok=1`,
+        $exception_list: [
+          { message: `Error: redirect uri mismatch &code=oauth-code&refresh_token=rt-1` },
+        ],
+        label: 'plain label',
+      },
+    }) as { properties: Record<string, unknown> }
+
+    expect(sanitized.properties.$exception_message).not.toContain(token)
+    expect(sanitized.properties.$exception_message).toContain('ok=1')
+    expect(JSON.stringify(sanitized)).not.toContain('oauth-code')
+    expect(JSON.stringify(sanitized)).not.toContain('rt-1')
+    expect(sanitized.properties.label).toBe('plain label')
+    expect(scrubSensitiveParamsEmbeddedInString('no secrets here')).toBe('no secrets here')
+  })
+
+  it.concurrent('strips new OAuth and expiry params from query and hash-bearing URLs', () => {
+    expect(sanitizePostHogUrl('https://console.capgo.app/sso-callback?provider_token=pt&id_token=it&expires_at=1&expires_in=3600&tab=1'))
+      .toBe('https://console.capgo.app/sso-callback?tab=1')
+    expect(sanitizePostHogUrl('https://console.capgo.app/sso-callback?tab=1#provider_refresh_token=prt&expires_in=99'))
+      .toBe('https://console.capgo.app/sso-callback?tab=1')
+  })
+
+  it.concurrent('fails if replay or embedded scrub hooks are not applied end-to-end', () => {
+    const options = createPosthogClientOptions()
+    const href = 'https://console.capgo.app/login?code=must-not-leak'
+    const viaBeforeSend = options.before_send({
+      event: '$snapshot',
+      properties: { $snapshot_data: [{ type: 4, data: { href } }] },
+    }) as { properties: { $snapshot_data: Array<{ data: { href: string } }> } }
+    expect(viaBeforeSend.properties.$snapshot_data[0].data.href).not.toContain('must-not-leak')
+    expect(sanitizePostHogInvitationEvent(viaBeforeSend).properties.$snapshot_data[0].data.href)
+      .not.toContain('must-not-leak')
+  })
+
+  it.concurrent('documents auth routes that carry tokens in query or hash only', () => {
+    expect(POSTHOG_AUTH_TOKEN_ROUTES).toContain('/invitation')
+    expect(POSTHOG_AUTH_TOKEN_ROUTES).toContain('/sso-callback')
+    expect(POSTHOG_AUTH_TOKEN_ROUTES.every(route => route.startsWith('/'))).toBe(true)
   })
 })

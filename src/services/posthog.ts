@@ -8,6 +8,7 @@ const POSTHOG_URL_PROPERTY_KEYS = [
   '$initial_referrer',
   '$referrer',
   '$prev_pageview_pathname',
+  '$pathname',
   'current_url',
   'url',
 ]
@@ -18,7 +19,28 @@ const SENSITIVE_POSTHOG_QUERY_PARAM_NAMES = new Set([
   'token',
   'token_hash',
   'code',
+  'provider_token',
+  'provider_refresh_token',
+  'id_token',
+  'expires_at',
+  'expires_in',
 ])
+
+/** Console routes that receive auth tokens in query or hash, not in path segments. */
+export const POSTHOG_AUTH_TOKEN_ROUTES = [
+  '/login',
+  '/login-cli',
+  '/register',
+  '/forgot_password',
+  '/resend_email',
+  '/confirm-signup',
+  '/sso-callback',
+  '/invitation',
+  '/oauth/authorize',
+  '/agent/claim',
+  '/connect',
+  '/mcp',
+]
 
 function isInvitationTokenKey(value: string): boolean {
   try {
@@ -49,6 +71,18 @@ function isHttpUrlString(value: string): boolean {
   return /^https?:\/\//i.test(value)
 }
 
+function looksLikeConsoleUrlString(key: string, value: string): boolean {
+  if (POSTHOG_URL_PROPERTY_KEYS.includes(key))
+    return true
+  if (key === 'href' || key === 'src')
+    return true
+  if (isHttpUrlString(value))
+    return true
+  if (value.startsWith('/') && (value.includes('?') || value.includes('#')))
+    return true
+  return false
+}
+
 function formatSanitizedUrl(url: URL, original: string, isAbsolute: boolean): string {
   const pathAndSearch = `${url.pathname}${url.search}`
   if (isAbsolute) {
@@ -64,11 +98,12 @@ function formatSanitizedUrl(url: URL, original: string, isAbsolute: boolean): st
 /** Strips URL fragments and sensitive auth or invitation query params from analytics URLs. */
 export function sanitizePostHogUrl(value: string): string {
   const withoutFragment = value.split('#')[0] ?? value
+  const hadFragment = withoutFragment !== value
 
   try {
     const isAbsolute = /^[a-z][a-z\d+.-]*:\/\//i.test(withoutFragment)
     const url = new URL(withoutFragment, 'https://redacted.invalid')
-    let changed = withoutFragment !== value
+    let changed = hadFragment
 
     for (const key of [...url.searchParams.keys()]) {
       if (shouldRemovePostHogQueryParam(key, url.searchParams.getAll(key))) {
@@ -84,8 +119,8 @@ export function sanitizePostHogUrl(value: string): string {
     return formatSanitizedUrl(url, withoutFragment, isAbsolute)
   }
   catch {
-    if (withoutFragment === value)
-      return value
+    if (!hadFragment)
+      return scrubSensitiveParamsEmbeddedInString(value)
 
     let sanitized = withoutFragment
     let removedParam = false
@@ -97,30 +132,77 @@ export function sanitizePostHogUrl(value: string): string {
     })
     sanitized = sanitized.replace(/[?&]+$/, '')
     sanitized = sanitized.replace(/\?&/, '?')
-    return removedParam || withoutFragment !== value ? sanitized : value
+    return removedParam || hadFragment ? sanitized : value
   }
 }
 
-function sanitizePostHogUrlProperty(key: string, value: unknown): unknown {
-  if (typeof value !== 'string')
+/** Removes sensitive query-like fragments anywhere in a string (exception messages, etc.). */
+export function scrubSensitiveParamsEmbeddedInString(value: string): string {
+  if (!/[?&#]/.test(value))
     return value
 
-  if (POSTHOG_URL_PROPERTY_KEYS.includes(key))
-    return sanitizePostHogUrl(value)
+  let removed = false
+  let sanitized = value.replace(/([?#&])([^=&#]+)(?:=([^&#]*))?/g, (match, separator, rawKey, rawValue = '') => {
+    let key = rawKey
+    let paramValue = rawValue
+    try {
+      key = decodeURIComponent(rawKey.replace(/\+/g, ' '))
+      paramValue = decodeURIComponent(rawValue.replace(/\+/g, ' '))
+    }
+    catch {
+      // keep raw key/value
+    }
+    if (!shouldRemovePostHogQueryParam(key, [paramValue]))
+      return match
+    removed = true
+    return ''
+  })
 
-  if (key === '$prev_pageview_pathname' && (isHttpUrlString(value) || value.includes('://')))
-    return sanitizePostHogUrl(value)
+  sanitized = sanitized.replace(/[?#&]{2,}/g, separator => separator[0])
+  sanitized = sanitized.replace(/[?#&]+$/, '')
+  sanitized = sanitized.replace(/\?&/g, '?')
 
-  if (isHttpUrlString(value))
-    return sanitizePostHogUrl(value)
+  return removed ? sanitized : value
+}
+
+function sanitizePostHogStringValue(key: string, value: string): string {
+  if (looksLikeConsoleUrlString(key, value)) {
+    const sanitizedUrl = sanitizePostHogUrl(value)
+    if (sanitizedUrl !== value)
+      return sanitizedUrl
+  }
+  return scrubSensitiveParamsEmbeddedInString(value)
+}
+
+function sanitizePostHogEventValue(key: string, value: unknown): unknown {
+  if (typeof value === 'string')
+    return sanitizePostHogStringValue(key, value)
+
+  if (Array.isArray(value)) {
+    if (key === '$snapshot_data')
+      return value.map(item => sanitizeRrwebSnapshotEvent(item))
+    return value.map((item, index) => sanitizePostHogEventValue(`${key}[${index}]`, item))
+  }
+
+  if (value && typeof value === 'object') {
+    const sanitized: Record<string, unknown> = {}
+    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>))
+      sanitized[childKey] = sanitizePostHogEventValue(childKey, childValue)
+    return sanitized
+  }
 
   return value
 }
 
+/** Sanitizes rrweb meta href URLs inside session replay snapshot events. */
+export function sanitizeRrwebSnapshotEvent(event: unknown) {
+  return sanitizePostHogEventValue('$snapshot_data', event)
+}
+
 function sanitizePostHogUrlProperties(properties: Record<string, unknown>) {
-  const sanitized = { ...properties }
-  for (const [key, value] of Object.entries(sanitized))
-    sanitized[key] = sanitizePostHogUrlProperty(key, value)
+  const sanitized: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(properties))
+    sanitized[key] = sanitizePostHogEventValue(key, value)
   return sanitized
 }
 
