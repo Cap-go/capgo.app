@@ -300,7 +300,7 @@ export const checkReplicaCommitMarkerSubscription = /*#__PURE__*/ reylo.definePo
 export declare namespace checkReplicaCommitMarkerSubscription {
   type Params = { requiredCommitAt: string };
   type Row = { ready: boolean | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
+  type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ready"; decode(value: string): boolean }] } }
 }
 
