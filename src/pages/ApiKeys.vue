@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import type { TableColumn } from '~/components/comp_def'
 import type { Database } from '~/types/database.types'
-import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { useDark, useNow } from '@vueuse/core'
 import dayjs from 'dayjs'
-import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
-import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
 import { datePickerIcons } from '~/constants/datePickerIcons'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
@@ -47,7 +45,15 @@ import { useMainStore } from '~/stores/main'
 import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
-import '@vuepic/vue-datepicker/dist/main.css'
+
+const ChannelPermissionOverridesPanel = defineAsyncComponent(() => import('~/components/permissions/ChannelPermissionOverridesPanel.vue'))
+const VueDatePicker = defineAsyncComponent(async () => {
+  const [picker] = await Promise.all([
+    import('@vuepic/vue-datepicker'),
+    import('@vuepic/vue-datepicker/dist/main.css'),
+  ])
+  return picker.VueDatePicker
+})
 
 interface Role {
   id: string
@@ -1035,7 +1041,7 @@ async function fetchAllBindings() {
 
   const { data, error } = await capgo
     .from('role_bindings')
-    .select('id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name)')
+    .select('id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name), apps(id, app_id, name)')
     .eq('principal_type', 'apikey')
     .in('principal_id', rbacIds)
 
@@ -1045,7 +1051,11 @@ async function fetchAllBindings() {
     return
   }
 
-  allBindings.value = ((data || []) as any[]).map(row => ({
+  // Populate labels before the list renders. Missing embeds still use the
+  // batched lookup in fetchOrgAndAppNames.
+  const rows = data ?? []
+  cacheAppNames(rows.flatMap(row => row.apps ? [row.apps] : []))
+  allBindings.value = rows.map(row => ({
     id: row.id,
     principal_type: 'apikey',
     principal_id: row.principal_id,
