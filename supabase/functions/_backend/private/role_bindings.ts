@@ -476,7 +476,8 @@ export interface CreateBindingOptions {
 }
 
 export function roleBindingGrantKey(roleName: string, orgId: string, appId?: string | null, channelRbacId?: string | null): string {
-  return [roleName, orgId, appId ?? '', channelRbacId ?? ''].join('|')
+  // Stored UUIDs are lowercase; normalize so a request in another case still matches.
+  return [roleName, orgId.toLowerCase(), (appId ?? '').toLowerCase(), (channelRbacId ?? '').toLowerCase()].join('|')
 }
 
 /**

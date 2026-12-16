@@ -623,17 +623,27 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
          WHERE principal_type = public.rbac_principal_apikey() AND principal_id = $1::uuid`,
         [key.rbac_id],
       )
+      const bindingExpiresAt = async () => {
+        const rows = await executeSQL<{ expires_at: string | null }>(
+          `SELECT expires_at FROM public.role_bindings WHERE principal_type = public.rbac_principal_apikey() AND principal_id = $1::uuid`,
+          [key.rbac_id],
+        )
+        expect(rows).toHaveLength(1)
+        expect(rows[0].expires_at).not.toBeNull()
+        return new Date(rows[0].expires_at!).getTime()
+      }
+      const bindingExpiryBefore = await bindingExpiresAt()
+      const keyExpiryBefore = await keyExpiresAt(key.id)
       const response = await putKey(key.id, {
         expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
         bindings: [{ role_name: 'org_billing_admin', scope_type: 'org', org_id: ORG_ID }],
       })
       expect(response.status).toBe(403)
       await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
-      const [row] = await executeSQL<{ expires_at: string | null }>(
-        `SELECT expires_at FROM public.role_bindings WHERE principal_type = public.rbac_principal_apikey() AND principal_id = $1::uuid`,
-        [key.rbac_id],
-      )
-      expect(row?.expires_at).not.toBeNull()
+      // The whole replacement rolled back: same binding, same binding expiry, same key expiry.
+      expect(await bindingExpiresAt()).toBe(bindingExpiryBefore)
+      expect(await keyExpiresAt(key.id)).toBe(keyExpiryBefore)
+      expect(await keyBindingRole(key.id)).toBe('org_billing_admin')
     }
     finally {
       await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
@@ -674,6 +684,7 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
 
 describe('direct PostgREST writes on role_bindings', () => {
   const PERMISSION_DENIED = '42501'
+  const CONTAINMENT_DENIED = 'Cannot assign a role whose permissions exceed your own'
 
   async function billingRoleId() {
     const [row] = await executeSQL<{ id: string }>(
@@ -744,6 +755,7 @@ describe('direct PostgREST writes on role_bindings', () => {
           is_direct: true,
         })
       expect(error?.code).toBe(PERMISSION_DENIED)
+      expect(error?.message).toContain(CONTAINMENT_DENIED)
     }
     finally {
       await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [target.id])
@@ -766,7 +778,9 @@ describe('direct PostgREST writes on role_bindings', () => {
           reason: 'direct write',
           is_direct: true,
         })
+      // The message tells the containment refusal apart from a row level policy denial (same code).
       expect(error?.code).toBe(PERMISSION_DENIED)
+      expect(error?.message).toContain(CONTAINMENT_DENIED)
     }
     finally {
       await executeSQL('DELETE FROM public.apikeys WHERE id = ANY($1::bigint[])', [[caller.id, target.id]])
