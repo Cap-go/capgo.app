@@ -184,6 +184,28 @@ test('complete S3 configuration passes upload option validation', () => {
   }))
 })
 
+const completeS3Options = {
+  s3Apikey: 'access-key',
+  s3Apisecret: 'secret-key',
+  s3BucketName: 'bundle-bucket',
+  s3Endpoint: 's3.example.test',
+  s3Port: 443,
+  s3Region: 'test-region',
+}
+
+for (const deltaFlag of ['delta', 'deltaOnly', 'partial', 'partialOnly']) {
+  test(deltaFlag + ' together with S3 options is rejected instead of silently dropping delta', () => {
+    assert.throws(
+      () => checkValidOptions({ ...completeS3Options, [deltaFlag]: true }),
+      /You cannot use delta upload options \(--delta\/--delta-only, or deprecated --partial\/--partial-only\) with S3 upload options/,
+    )
+  })
+}
+
+test('delta without S3 options passes upload option validation', () => {
+  assert.doesNotThrow(() => checkValidOptions({ delta: true }))
+})
+
 test('dry uploads also reject incomplete S3 configuration', () => {
   assert.throws(
     () => checkValidOptions({ dryUpload: true, s3BucketName: 'bundle-bucket' }),

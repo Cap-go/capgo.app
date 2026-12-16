@@ -2250,6 +2250,10 @@ export function checkValidOptions(options: OptionsUpload) {
     uploadFail('You cannot set S3 options if you are uploading to an external url, it\'s automatically handled')
   }
   resolveS3UploadConfig(options)
+  // cannot set delta and s3, delta files are only uploaded to Capgo storage
+  if ((options.partial || options.delta || options.partialOnly || options.deltaOnly) && hasS3UploadConfig(options)) {
+    uploadFail('You cannot use delta upload options (--delta/--delta-only, or deprecated --partial/--partial-only) with S3 upload options')
+  }
   // cannot set --encrypted-checksum if not external
   if (options.encryptedChecksum && !options.external) {
     uploadFail('You cannot set the --encrypted-checksum option if you are not uploading to an external url')
