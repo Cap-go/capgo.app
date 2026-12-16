@@ -365,7 +365,9 @@ BEGIN
 
     -- Rank alone is not enough: the caller must also hold every permission the
     -- role grants at this scope (same rule as the API). Updates that keep the
-    -- role and the target unchanged (for example expires_at) are not rechecked.
+    -- role and the target unchanged are not rechecked, except when expires_at
+    -- moves later or is cleared, which extends or reactivates the binding.
+    -- Shortening the lifetime stays allowed without a recheck.
     IF TG_OP = 'INSERT' THEN
       PERFORM public.assert_request_principal_holds_role_permissions(NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id);
     ELSIF NEW.role_id IS DISTINCT FROM OLD.role_id
@@ -376,6 +378,13 @@ BEGIN
       OR NEW.bundle_id IS DISTINCT FROM OLD.bundle_id
       OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
       OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+      OR (
+        NEW.expires_at IS DISTINCT FROM OLD.expires_at
+        AND (
+          NEW.expires_at IS NULL
+          OR (OLD.expires_at IS NOT NULL AND NEW.expires_at > OLD.expires_at)
+        )
+      )
     THEN
       PERFORM public.assert_request_principal_holds_role_permissions(NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id);
     END IF;
