@@ -570,8 +570,8 @@ function devicesAnalyticsMoreInfo(error: unknown, app_id: string): Record<string
   return moreInfo
 }
 
-// Upstream credential or configuration failures are server-side problems, not a bad client query.
-const DEVICES_ANALYTICS_SERVER_SIDE_4XX = new Set([401, 403])
+// Upstream credential, configuration or timeout failures are server-side problems, not a bad client query.
+const DEVICES_ANALYTICS_SERVER_SIDE_4XX = new Set([401, 403, 408])
 
 function throwDevicesAnalyticsError(error: unknown, kind: 'load' | 'count', app_id: string): never {
   const errorCode = kind === 'load' ? 'cannot_load_devices' : 'cannot_count_devices'
