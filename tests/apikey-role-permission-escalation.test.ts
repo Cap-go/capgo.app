@@ -16,6 +16,7 @@ const PUBLIC_APP_ID = `com.apikey.escalation.${TEST_ID}`
 const APIKEY_MANAGER_EMAIL = `apikey-manager-only-${TEST_ID}@capgo.app`
 const DEPLOY_MANAGER_EMAIL = `apikey-deploy-manager-${TEST_ID}@capgo.app`
 const MEMBER_EMAIL = `apikey-escalation-member-${TEST_ID}@capgo.app`
+const SUPER_ADMIN_EMAIL = `apikey-escalation-super-admin-${TEST_ID}@capgo.app`
 const ORG_ADMIN_EMAIL = `apikey-org-admin-${TEST_ID}@capgo.app`
 const BOOTSTRAP_EMAIL = `apikey-escalation-bootstrap-${TEST_ID}@capgo.app`
 const CHANNEL_NAME = `escalation-channel-${TEST_ID.slice(0, 8)}`
@@ -25,6 +26,7 @@ let deployManagerUserId: string
 let bootstrapUserId: string
 let orgAdminUserId: string
 let memberUserId: string
+let superAdminUserId: string
 let orgAdminHeaders: Record<string, string>
 let apikeyManagerHeaders: Record<string, string>
 let deployManagerHeaders: Record<string, string>
@@ -74,6 +76,7 @@ beforeAll(async () => {
   deployManagerUserId = await createConfirmedAuthUser(DEPLOY_MANAGER_EMAIL)
   orgAdminUserId = await createConfirmedAuthUser(ORG_ADMIN_EMAIL)
   memberUserId = await createConfirmedAuthUser(MEMBER_EMAIL)
+  superAdminUserId = await createConfirmedAuthUser(SUPER_ADMIN_EMAIL)
 
   const { error: orgError } = await supabase.from('orgs').insert({
     id: ORG_ID,
@@ -94,12 +97,13 @@ beforeAll(async () => {
         ($2::uuid, public.rbac_role_apikey_manager()),
         ($3::uuid, public.rbac_role_apikey_manager()),
         ($4::uuid, public.rbac_role_org_admin()),
-        ($5::uuid, public.rbac_role_org_member())
+        ($5::uuid, public.rbac_role_org_member()),
+        ($6::uuid, public.rbac_role_org_super_admin())
     ) AS principal(user_id, role_name)
     JOIN public.roles roles
       ON roles.name = principal.role_name
       AND roles.scope_type = public.rbac_scope_org()
-  `, [ORG_ID, apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId])
+  `, [ORG_ID, apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId, superAdminUserId])
 
   const { error: appError } = await supabase.from('apps').insert({
     id: APP_UUID,
@@ -170,7 +174,7 @@ afterAll(async () => {
   await supabase.from('apps').delete().eq('app_id', PUBLIC_APP_ID)
   await supabase.from('orgs').delete().eq('id', ORG_ID)
 
-  for (const userId of [apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId, bootstrapUserId]) {
+  for (const userId of [apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId, superAdminUserId, bootstrapUserId]) {
     if (userId) {
       const { error } = await supabase.auth.admin.deleteUser(userId)
       if (error)
@@ -443,10 +447,12 @@ describe('apikey role binding permission escalation guard', () => {
     })
 
     it('checks an API key caller of PUT /organization/members against the key bindings', async () => {
-      // An org_admin key passes the rank check for org_billing_admin (90 >= 80) but
-      // does not hold org.update_billing, so the containment check must refuse it.
+      // The owner is org_super_admin (holds org.update_billing), the key is only
+      // org_admin. The key passes the rank check for org_billing_admin (90 >= 80)
+      // but does not hold org.update_billing, so the request must be refused:
+      // the key's own bindings decide, not its owner's.
       const key = await createDirectApiKeyWithBindings({
-        userId: orgAdminUserId,
+        userId: superAdminUserId,
         key: randomUUID(),
         name: `members-put-key-${TEST_ID}`,
         orgId: ORG_ID,
