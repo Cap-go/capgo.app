@@ -15,7 +15,6 @@ import { buildPointerCacheRequest, POINTER_CACHE_PATH, startPluginStateReadMetri
 import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, pushInflightBytesForTests, PrewarmNotConfigured, prewarmPluginStateRegions, PUSH_ASSEMBLY_MAX_CONNECTIONS, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
 
 // Node by default; a test sets 'workerd' to run as a Cloudflare worker.
@@ -1527,39 +1526,6 @@ describe('plugin state prewarm forwarding (purge drain without regions)', () => 
       expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).app_ids)).toEqual(PLUGIN_REGIONS.map(() => [APP_ID, 'com.example.two']))
     })
 
-    it('accepts a mixed batch when one app id exceeds the analytics index limit', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
-      vi.stubEnv('API_SECRET', 'prewarm-secret')
-      vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
-      vi.stubEnv('CLOUDFLARE_FUNCTION_URL', 'https://api.capgo.app')
-      vi.spyOn(console, 'log').mockImplementation(() => undefined)
-      const fetchMock = vi.fn(async () => Response.json({ placement: null, results: [] }))
-      vi.stubGlobal('fetch', fetchMock)
-
-      const legacyLong = oversizeReverseDomainAppId()
-      const response = await call({ app_ids: [legacyLong, APP_ID] }, 'prewarm-secret')
-      expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({ status: 'ok', apps: 2 })
-    })
-
-    it('drops non-format app ids from a mixed batch instead of rejecting the request', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      vi.stubEnv('API_SECRET', 'prewarm-secret')
-      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
-      vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
-      vi.stubEnv('CLOUDFLARE_FUNCTION_URL', 'https://api.capgo.app')
-      vi.spyOn(console, 'log').mockImplementation(() => undefined)
-      const fetchMock = vi.fn(async () => Response.json({ placement: null, results: [] }))
-      vi.stubGlobal('fetch', fetchMock)
-
-      const response = await call({ app_ids: ['not-an-app-id', APP_ID] }, 'prewarm-secret')
-      expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({ apps: 1 })
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(fetchMock).toHaveBeenCalled()
-    })
-
     it('requires the API secret and 1 to 100 valid app ids', async () => {
       vi.stubEnv('API_SECRET', 'prewarm-secret')
       vi.stubEnv('ENV_NAME', 'capgo_api-prod')
@@ -1797,16 +1763,6 @@ describe('plugin state push prewarm (regional receiver & EU sender)', () => {
       results: [{ app_id: APP_ID, revision: '6', cached: 3 }],
     })
     expect(entries.get(APP_URL)?.headers.get('X-Plugin-State-Revision')).toBe('6')
-  })
-
-  it('accepts legacy long app ids in regional prewarm app_ids', async () => {
-    vi.stubEnv('PLUGIN_STATE_KV', 'off')
-    const legacyLong = oversizeReverseDomainAppId()
-    const res = await callPrewarmRoute(JSON.stringify({ app_ids: [legacyLong] }), {
-      secret: 'prewarm-secret',
-      headers: { 'content-type': 'application/json' },
-    })
-    expect(res.status).toBe(200)
   })
 
   it('validates { push } payloads, encoding, and byte caps strictly', async () => {

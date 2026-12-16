@@ -355,6 +355,32 @@ describe('native notification AE registry', () => {
     }
   })
 
+  it('returns 400 when tombstone registry index exceeds Analytics Engine limit', () => {
+    const appId = `com.${'a'.repeat(90)}.app`
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: { writeDataPoint: vi.fn() },
+      },
+      get: () => 'test-request',
+    } as any
+
+    let thrown: unknown
+    try {
+      tombstoneNotificationRegistrationCF(context, {
+        appId,
+        recipientKey: 'old-recipient',
+        deviceKey: 'old-device',
+        provider: 'fcm',
+        platform: 'android',
+      })
+    }
+    catch (error) {
+      thrown = error
+    }
+    expect(thrown).toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 400)
+    expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).not.toHaveBeenCalled()
+  })
+
   it('returns 503 when identity-switch tombstone write fails', () => {
     const registryWrites: string[] = []
     const context = {
@@ -384,6 +410,25 @@ describe('native notification AE registry', () => {
     }
     expect(thrown).toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
     expect(registryWrites).toEqual(['tombstone'])
+  })
+
+  it('returns 400 when notification event app id exceeds analytics byte budget', async () => {
+    const appId = `com.${'a'.repeat(90)}.app`
+    const context = {
+      env: {
+        NOTIFICATION_EVENTS: { writeDataPoint: vi.fn() },
+      },
+      get: () => 'test-request',
+    } as any
+
+    await expect(trackNotificationEventCF(context, {
+      appId,
+      event: 'permission_changed',
+      recipientKey: 'recipient-key',
+      deviceKey: 'device-key',
+      platform: 'android',
+    })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 400)
+    expect(context.env.NOTIFICATION_EVENTS.writeDataPoint).not.toHaveBeenCalled()
   })
 
   it('returns 503 when notification event write fails', async () => {

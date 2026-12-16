@@ -16,6 +16,14 @@ export type AnalyticsEngineDatasetLike = {
   writeDataPoint?: (point: AnalyticsEngineDataPoint) => void
 } | undefined | null
 
+const oversizeIndexLoggedRequestIds = new Set<string>()
+const OVERSIZE_INDEX_LOG_REQUEST_CAP = 10_000
+
+export type AnalyticsEngineWriteContext = {
+  requestId?: string
+  source?: string
+}
+
 export function analyticsEngineIndexByteLength(value: string): number {
   const len = value.length
   for (let i = 0; i < len; i++) {
@@ -54,23 +62,35 @@ export function analyticsEngineIndexesValid(indexes: string[]): boolean {
  * Write to Analytics Engine without throwing on oversize indexes or runtime errors.
  * Returns false when the write was skipped or failed.
  */
+function logOversizeIndexOnce(context: AnalyticsEngineWriteContext | undefined, indexByteLengths: number[]) {
+  const requestId = context?.requestId
+  if (requestId) {
+    if (oversizeIndexLoggedRequestIds.has(requestId))
+      return
+    if (oversizeIndexLoggedRequestIds.size >= OVERSIZE_INDEX_LOG_REQUEST_CAP)
+      oversizeIndexLoggedRequestIds.clear()
+    oversizeIndexLoggedRequestIds.add(requestId)
+  }
+  cloudlogErr({
+    requestId: context?.requestId,
+    message: 'analytics_engine_index_too_large',
+    context: {
+      source: context?.source,
+      index_byte_lengths: indexByteLengths,
+    },
+  })
+}
+
 export function writeAnalyticsDataPoint(
   dataset: AnalyticsEngineDatasetLike,
   point: AnalyticsEngineDataPoint,
-  context?: { requestId?: string, source?: string },
+  context?: AnalyticsEngineWriteContext,
 ): boolean {
   if (!dataset?.writeDataPoint)
     return false
 
   if (!analyticsEngineIndexesValid(point.indexes)) {
-    cloudlogErr({
-      requestId: context?.requestId,
-      message: 'analytics_engine_index_too_large',
-      context: {
-        source: context?.source,
-        index_byte_lengths: point.indexes.map(analyticsEngineIndexByteLength),
-      },
-    })
+    logOversizeIndexOnce(context, point.indexes.map(analyticsEngineIndexByteLength))
     return false
   }
 
@@ -92,7 +112,7 @@ export function writeAnalyticsDataPoint(
 export function writeAnalyticsDataPointRetryOnce(
   dataset: AnalyticsEngineDatasetLike,
   point: AnalyticsEngineDataPoint,
-  context?: { requestId?: string, source?: string },
+  context?: AnalyticsEngineWriteContext,
 ): boolean {
   if (writeAnalyticsDataPoint(dataset, point, context))
     return true

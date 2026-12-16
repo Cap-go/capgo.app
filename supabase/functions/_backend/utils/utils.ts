@@ -7,6 +7,7 @@ import {
   parse,
 } from '@std/semver'
 import { env, getRuntimeKey } from 'hono/adapter'
+
 function edgeRuntimeWaitUntil(): ((promise: Promise<unknown>) => void) | undefined {
   const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }).EdgeRuntime
   return edgeRuntime?.waitUntil

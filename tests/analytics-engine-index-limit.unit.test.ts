@@ -9,6 +9,7 @@ import {
   writeAnalyticsDataPoint,
   writeAnalyticsDataPointRetryOnce,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import * as logging from '../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
 import { getNotificationIndex } from '../supabase/functions/_backend/utils/nativeNotifications.ts'
 import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
 import { statsRequestSchema, updateRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
@@ -110,6 +111,17 @@ describe('analytics engine index limits', () => {
       indexes: ['com.example.app'],
     })).toBe(true)
     expect(writeDataPoint).toHaveBeenCalledTimes(2)
+  })
+
+  it('logs analytics_engine_index_too_large once per request id', () => {
+    const errSpy = vi.spyOn(logging, 'cloudlogErr').mockImplementation(() => undefined)
+    const dataset = { writeDataPoint: vi.fn() }
+    const point = { blobs: ['x'], indexes: [oversizeReverseDomainAppId()] }
+    const requestId = 'req-dedupe-once'
+    expect(writeAnalyticsDataPoint(dataset, point, { requestId, source: 'DEVICE_INFO' })).toBe(false)
+    expect(writeAnalyticsDataPoint(dataset, point, { requestId, source: 'DEVICE_USAGE' })).toBe(false)
+    expect(errSpy).toHaveBeenCalledTimes(1)
+    errSpy.mockRestore()
   })
 
   it('does not retry DEVICE_USAGE writes for oversize indexes', () => {

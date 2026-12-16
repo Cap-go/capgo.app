@@ -6,7 +6,6 @@ import {
   createSchema,
   makeIssue,
 } from './schema_validation.ts'
-import { isChannelSelfGetRequestBody } from './plugin_schemas/channel_self_get.is.ts'
 import { isChannelSelfRequestBody } from './plugin_schemas/channel_self_request.is.ts'
 import { isStatsRequestBody } from './plugin_schemas/stats_request.is.ts'
 import { isUpdateRequestBody } from './plugin_schemas/update_request.is.ts'
@@ -354,17 +353,15 @@ export const channelSelfRequestSchema = createPluginSchema<AppInfos>((input, iss
   validateOptionalStringMaxLength(input, 'key_id', 20, issues)
 }, isChannelSelfRequestBody as (value: unknown) => value is AppInfos)
 
-type ChannelSelfGetRequest = {
+export const channelSelfGetRequestSchema = createPluginSchema<{
   app_id: string
   is_emulator: boolean
   is_prod: boolean
   platform: DevicePlatform
   key_id?: string
-}
-
-export const channelSelfGetRequestSchema = createPluginSchema<ChannelSelfGetRequest>((input, issues) => {
+}>((input, issues) => {
   validateRequiredAppId(input, issues)
   validateBasePluginBooleans(input, issues)
   validateRequiredDevicePlatform(input, issues)
   validateOptionalStringMaxLength(input, 'key_id', 20, issues)
-}, isChannelSelfGetRequestBody as (value: unknown) => value is ChannelSelfGetRequest)
+})

@@ -4,7 +4,6 @@
  * Mirrors the success path of `channelSelfRequestSchema` in plugin_validation.ts.
  */
 
-
 const reverseDomainRegex = /^[a-z0-9]+(?:\.[\w-]+)+$/i
 const deviceIdRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

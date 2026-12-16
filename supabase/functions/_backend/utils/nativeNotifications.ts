@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { isAnalyticsEngineIndexValid, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
+import { isAnalyticsEngineIndexValid, isValidAppIdByteLength, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
 import { quickError, simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
@@ -13,6 +13,24 @@ const DEFAULT_NOTIFICATION_EVENTS_DATASET = 'notification_events'
 const MAX_TAGS = 32
 const MAX_TAG_LENGTH = 64
 const MAX_ATTRIBUTES_BLOB_LENGTH = 2048
+const NOTIFICATION_APP_ID_TOO_LONG = 'App ID is too long for notification registry storage'
+
+function rejectOversizeNotificationAppId(appId: string) {
+  if (!isValidAppIdByteLength(appId))
+    throw simpleError('invalid_app_id', NOTIFICATION_APP_ID_TOO_LONG)
+}
+
+function rejectFailedNotificationWrite(
+  wrote: boolean,
+  index: string,
+  status503: { code: string, message: string },
+) {
+  if (wrote)
+    return
+  if (!isAnalyticsEngineIndexValid(index))
+    throw simpleError('invalid_app_id', NOTIFICATION_APP_ID_TOO_LONG)
+  throw quickError(503, status503.code, status503.message)
+}
 const IDENTITY_PROOF_PREFIX = 'identity-proof:v1'
 const EVENT_PROOF_PREFIX = 'event-proof:v1'
 const DELIVERY_EVENT_PROOF_PREFIX = 'delivery-event-proof:v1'
@@ -458,12 +476,11 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
     throw simpleError('notification_registry_not_configured', 'Notification registry is not configured')
   }
 
+  rejectOversizeNotificationAppId(input.appId)
   const identity = await deriveNativeNotificationIdentity(c, input.appId, input.externalId, input.nativeInstallId)
   const encryptedToken = await encryptNotificationToken(c, input.pushToken)
   const tokenHash = await sha256Hex(input.pushToken)
 
-  if (!isAnalyticsEngineIndexValid(identity.index))
-    throw simpleError('invalid_app_id', 'App ID is too long for notification registry storage')
   const wroteRegistry = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       identity.deviceKey,
@@ -488,8 +505,10 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
     ],
     indexes: [identity.index],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY' })
-  if (!wroteRegistry)
-    throw quickError(503, 'notification_registry_write_failed', 'Notification registry is unavailable')
+  rejectFailedNotificationWrite(wroteRegistry, identity.index, {
+    code: 'notification_registry_write_failed',
+    message: 'Notification registry is unavailable',
+  })
 
   return identity
 }
@@ -506,6 +525,8 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
   if (!c.env.NOTIFICATION_REGISTRY)
     return
 
+  rejectOversizeNotificationAppId(params.appId)
+  const tombstoneIndex = getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))
   const wrote = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       params.deviceKey,
@@ -528,10 +549,12 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
       0,
       0,
     ],
-    indexes: [getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))],
+    indexes: [tombstoneIndex],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY_tombstone' })
-  if (!wrote)
-    throw quickError(503, 'notification_registry_tombstone_failed', 'Notification registry tombstone failed')
+  rejectFailedNotificationWrite(wrote, tombstoneIndex, {
+    code: 'notification_registry_tombstone_failed',
+    message: 'Notification registry tombstone failed',
+  })
 }
 
 export function buildNotificationRegistryLookupQuery(params: {
@@ -769,6 +792,7 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
   if (!c.env.NOTIFICATION_EVENTS)
     return
 
+  rejectOversizeNotificationAppId(input.appId)
   const campaignId = isCampaignScopedNotificationEvent(input.event) ? input.campaignId : undefined
   const notificationId = isCampaignScopedNotificationEvent(input.event) ? input.notificationId : undefined
   let recipientKey = input.recipientKey ?? ''
@@ -798,8 +822,10 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
     ],
     indexes: [index],
   }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_EVENTS' })
-  if (!wrote)
-    throw quickError(503, 'notification_event_write_failed', 'Notification event write failed')
+  rejectFailedNotificationWrite(wrote, index, {
+    code: 'notification_event_write_failed',
+    message: 'Notification event write failed',
+  })
 }
 
 export async function enqueueNativeNotification(c: Context<MiddlewareKeyVariables>, message: NativeNotificationQueueMessage) {
