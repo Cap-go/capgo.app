@@ -35,6 +35,7 @@ const weights: Record<string, number> = {
   'snippet-workerd-contract': 1000,
   'drop-pg-net-major-migration': 900,
   'evaluate-conversion-experiments': 800,
+  'push-release-migrations': 800,
   'invoice-pdf': 700,
   'release-recommendation-flow': 700,
   'notification-claim-precision': 700,
