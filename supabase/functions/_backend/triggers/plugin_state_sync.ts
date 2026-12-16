@@ -276,9 +276,10 @@ export function createPluginStateSourceReader(c: SyncContext, deadline: number, 
           pg = await getPgClient(c, 'eu-replica')
           return await withPgTransaction(pg, async (client) => {
             const db = getPgExecutor(client, { logger: false })
-            // During initial table copy a heartbeat can stream before source
-            // tables finish copying. All inputs must stream in its subscription.
-            // Local/CI uses an explicitly configured fixture database instead.
+            // On a logical subscriber a heartbeat can stream before source tables
+            // finish their initial copy, so all inputs must stream in its
+            // subscription. A physical standby replays WAL in order and needs
+            // only the marker. Local/CI uses an explicitly configured fixture.
             const localFixture = getEnv(c, 'ENV_NAME').endsWith('-local') && Boolean(getEnv(c, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL'))
             const marker = localFixture
               ? await checkReplicaCommitMarkerLocal.run(db, { requiredCommitAt })

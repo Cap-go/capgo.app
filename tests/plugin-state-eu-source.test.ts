@@ -2,6 +2,7 @@ import { runSqlScript } from '../scripts/run-sql-script.ts'
 import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
@@ -102,6 +103,21 @@ describe('EU source commit barrier and primary progress', () => {
     const response = await load()
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ deleted: false, size: '128' })
+  })
+
+  it('accepts a physical standby on marker freshness alone and still rejects a trailing marker', async () => {
+    const markerSql = (await readFile(new URL('../supabase/functions/_backend/triggers/queries/plugin_state_sync/check_replica_commit_marker_subscription.sql', import.meta.url), 'utf8'))
+      .replace(':requiredCommitAt', '$1')
+    expect(markerSql).toContain('pg_catalog.pg_is_in_recovery() OR EXISTS')
+    // CI has no physical standby, so model one by forcing the recovery branch on this
+    // subscription-less database. The freshness comparison must still gate readiness.
+    const asStandby = markerSql.replace('pg_catalog.pg_is_in_recovery()', 'true')
+    const ready = async (query: string, barrier: string) => (await replica.query(query, [barrier])).rows[0].ready
+    const current = (await replica.query('SELECT committed_at::text AS at FROM public.read_replica_commit_marker WHERE id = 1')).rows[0].at
+    expect(await ready(asStandby, current)).toBe(true)
+    expect(await ready(asStandby, '2999-01-01')).toBe(false)
+    // Not a standby and no logical subscription: a fresh marker alone is insufficient.
+    expect(await ready(markerSql, current)).toBe(false)
   })
 
   it('reserves strictly increasing source commit barriers even when the stored marker is ahead of the wall clock', async () => rollback(async () => {
