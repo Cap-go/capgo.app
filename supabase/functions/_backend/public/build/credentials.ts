@@ -39,13 +39,13 @@ import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
 import {
   casUpdateAppBuildCredentials,
   checkBuildCredentialsUploadTokenAuth,
   consumeBuildCredentialsUploadToken,
   deleteAppBuildCredentials,
   getAppBuildCredentialsBeforeWrite,
-  getAppOwnerOrgForBuild,
   insertAppBuildCredentials,
   insertBuildCredentialsAuditLog,
   listAppBuildCredentials,
@@ -187,7 +187,7 @@ export async function getAppOwnerOrg(c: Context, appId: string): Promise<string>
   let data: { owner_org: string } | null = null
   let error: unknown = null
   try {
-    data = await withAdminPg(c, pg => getAppOwnerOrgForBuild.run(pg, { appId }))
+    data = (await withAdminPg(c, pg => appByAppId(appId).run(pg)))[0] ?? null
   }
   catch (err) {
     error = err

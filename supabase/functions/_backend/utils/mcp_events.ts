@@ -7,16 +7,14 @@ import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
 import {
   checkApikeyHasAppScopedBinding,
-  countActiveMcpSubscriptions as countActiveMcpSubscriptionsQuery,
   deleteMcpEventSubscription,
-  findExistingMcpSubscription,
-  findMcpWebhooksForEvent as findMcpWebhooksForEventQuery,
   insertMcpSubscription,
   listMcpEventSubscriptions as listMcpEventSubscriptionsQuery,
-  lockMcpSubscriptionOrg,
   updateMcpSubscription,
   updateMcpWebhookVerification,
 } from './queries.generated.ts'
+import { advisoryXactLockByKey } from './shared_queries/ops.generated.ts'
+import { activeMcpSubscriptionCount, existingMcpSubscription, mcpWebhooksForEvent } from './webhook_lookups.ts'
 import {
   createAndQueueWebhookDeliveries,
   generateStandardWebhookSignature,
@@ -248,11 +246,8 @@ export function isMcpSubscriptionCurrentlyActive(
 }
 
 async function countActiveMcpSubscriptionsOnPg(pg: PgClient | PgQueryClient, orgId: string, excludeId?: string): Promise<number> {
-  const row = await countActiveMcpSubscriptionsQuery.run(pg, {
-    orgId,
-    excludeId: excludeId ?? null,
-  })
-  return row.count ?? 0
+  const total = await activeMcpSubscriptionCount(orgId, excludeId).run(pg)
+  return Number(total ?? 0)
 }
 
 async function withMcpSubscriptionOrgLock<T>(
@@ -261,7 +256,7 @@ async function withMcpSubscriptionOrgLock<T>(
   run: (tx: PgQueryClient) => Promise<T>,
 ): Promise<T> {
   return await withAdminPg(c, pg => withPgTransaction(pg, async (tx) => {
-    await lockMcpSubscriptionOrg.run(tx, { lockKey: `mcp_subs:${orgId}` })
+    await advisoryXactLockByKey.run(tx, { lockKey: `mcp_subs:${orgId}` })
     return await run(tx)
   }))
 }
@@ -427,12 +422,7 @@ async function persistMcpEventSubscription(
   expiresAtIso: string,
   subscriptionNameValue: string,
 ): Promise<{ webhookId: string, secret: string, revision: string }> {
-  const existingRow = (await findExistingMcpSubscription.run(pg, {
-    userId: auth.userId,
-    url: input.delivery.url,
-    eventName: input.name,
-    mcpArguments: args,
-  })) as WebhookRow | null
+  const [existingRow = null] = (await existingMcpSubscription(auth.userId, input.delivery.url, input.name, args).run(pg)) as WebhookRow[]
   const resolvedSecret = resolveSubscriptionSecret(input.delivery.secret, existingRow ?? undefined, auth)
 
   if (existingRow) {
@@ -576,7 +566,7 @@ function argumentsMatch(webhook: WebhookRow, data: Record<string, unknown>): boo
 
 export async function findMcpWebhooksForEvent(c: Context, orgId: string, eventName: McpEventName): Promise<WebhookRow[]> {
   try {
-    const rows = (await withAdminPg(c, pg => findMcpWebhooksForEventQuery.run(pg, { orgId, eventName }))) as WebhookRow[]
+    const rows = (await withAdminPg(c, pg => mcpWebhooksForEvent(orgId, eventName).run(pg))) as WebhookRow[]
     return rows.filter(webhookIsDeliverable)
   }
   catch (error) {

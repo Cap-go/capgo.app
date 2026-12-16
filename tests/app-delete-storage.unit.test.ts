@@ -71,7 +71,7 @@ function createContext() {
 describe('app delete storage cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    pgQuery.mockImplementation(async text => ({ rows: /SELECT owner_org\s+FROM public\.apps/.test(text) ? [{ owner_org: ORG_ID }] : [] }))
+    pgQuery.mockImplementation(async text => ({ rows: /FROM public\.apps\s+\) reylo_query/.test(text) ? [{ owner_org: ORG_ID }] : [] }))
     mocks.checkPermission.mockResolvedValue(true)
     mocks.deleteObjectsWithPrefix.mockResolvedValue(0)
     mocks.removeImageFolder.mockResolvedValue(0)
@@ -99,7 +99,7 @@ describe('app delete storage cleanup', () => {
       order.push('settle')
     })
     pgQuery.mockImplementation(async (text: string) => {
-      if (/SELECT owner_org\s+FROM public\.apps/.test(text))
+      if (/FROM public\.apps\s+\) reylo_query/.test(text))
         return { rows: [{ owner_org: ORG_ID }] }
       if (text.startsWith('DELETE FROM public.apps'))
         order.push('delete app')
@@ -111,12 +111,12 @@ describe('app delete storage cleanup', () => {
     expect(response.status).toBe(200)
     expect(mocks.expireSimulatorSessions).toHaveBeenCalledWith(expect.anything(), ORG_ID)
     expect(order).toEqual(['settle', 'delete app'])
-    expect(pgQuery.mock.calls.filter(([text]) => /SELECT owner_org\s+FROM public\.apps/.test(text))).toHaveLength(1)
+    expect(pgQuery.mock.calls.filter(([text]) => /FROM public\.apps\s+\) reylo_query/.test(text))).toHaveLength(1)
   })
 
   it('still deletes the app when the simulator owner lookup fails', async () => {
     pgQuery.mockImplementation(async (text) => {
-      if (/SELECT owner_org\s+FROM public\.apps/.test(text))
+      if (/FROM public\.apps\s+\) reylo_query/.test(text))
         throw new Error('temporary lookup failure')
       return { rows: [] }
     })

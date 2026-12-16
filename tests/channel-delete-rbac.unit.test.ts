@@ -65,7 +65,7 @@ function createPreviewDeleteQuery(appOwner = PREVIEW_ORG) {
     if (text.includes('AND c.id <> $3')) {
       return { rowCount: 0, rows: [] }
     }
-    if (text.includes('SELECT owner_org') && text.includes('FROM public.channels') && !text.includes('FOR UPDATE')) {
+    if (text.includes('FROM public.channels') && text.includes('reylo_query')) {
       return { rowCount: 1, rows: [{ owner_org: PREVIEW_ORG }] }
     }
     if (text.includes('FROM public.apps')) {
@@ -202,7 +202,7 @@ describe('channel delete RBAC guard', () => {
 
     expect(response.status).toBe(200)
     const queryTexts = queryMock.mock.calls.map(([text]) => String(text))
-    const channelOwnerLookupIndex = queryTexts.findIndex(text => text.includes('SELECT owner_org') && text.includes('FROM public.channels'))
+    const channelOwnerLookupIndex = queryTexts.findIndex(text => text.includes('FROM public.channels') && text.includes('reylo_query'))
     const orgLockIndex = queryTexts.findIndex(text => text.includes('lock_rbac_orgs'))
     const appLockIndex = queryTexts.findIndex(text => text.includes('FROM public.apps'))
     const channelLockIndex = queryTexts.findIndex(text => text.includes('SELECT id, app_id, owner_org') && text.includes('FROM public.channels'))

@@ -2,9 +2,9 @@ import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import type { PgQueryClient } from './pg.ts'
 import type { BillingAccount } from './stripe_billing.ts'
-import { acquireAdvisoryXactLock, pingConnection } from './billing_queries.generated.ts'
 import { simpleError } from './hono.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { advisoryXactLockByKey, selectOne } from './shared_queries/ops.generated.ts'
 
 // Bound contention and keep the transaction alive during Stripe requests. Check the
 // connection again before each mutation; never continue after losing serialization.
@@ -12,17 +12,17 @@ export async function withBillingProfileLock<T>(c: Context, account: BillingAcco
   return withRlsContext(c, servicePrincipal, async (client) => {
     // Keep trial -> billing order, matching schedule changes and Start Now.
     if (options?.lockTrialPlan)
-      await acquireAdvisoryXactLock.run(client, { lockKey: `trial_plan:${customerId}` })
-    await acquireAdvisoryXactLock.run(client, { lockKey: `billing-profile:${account}:${customerId}` })
+      await advisoryXactLockByKey.run(client, { lockKey: `trial_plan:${customerId}` })
+    await advisoryXactLockByKey.run(client, { lockKey: `billing-profile:${account}:${customerId}` })
     const deadline = Date.now() + 120_000
     let lost = false
     const heartbeat = setInterval(() => {
-      pingConnection.run(client).catch(() => { lost = true })
+      selectOne.run(client).catch(() => { lost = true })
     }, 3000)
     const assertHeld = async () => {
       if (lost || Date.now() > deadline)
         throw simpleError('billing_busy', 'Billing settings changed. Please retry.')
-      await pingConnection.run(client)
+      await selectOne.run(client)
     }
     try {
       return await run(assertHeld, client)

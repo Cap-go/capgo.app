@@ -2,10 +2,8 @@ import type { Context } from 'hono'
 import type { PriceTier } from './country_price_tier.ts'
 import type { PgClient, PgQueryClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
-import {
-  findPlanByProductId as findPlanByProductIdQuery,
-  getBillingAccountForCustomer as getBillingAccountForCustomerQuery,
-} from './billing_queries.generated.ts'
+import { findPlanByProductId as findPlanByProductIdQuery } from './billing_queries.generated.ts'
+import { findStripeInfoRow } from './billing_rows.ts'
 import { isPriceTier } from './country_price_tier.ts'
 import { isUsBillingCountry } from './us_billing_countries.ts'
 import { cloudlogErr } from './logging.ts'
@@ -118,7 +116,7 @@ function requireUsPlanField(value: string | null | undefined, field: string): st
 export async function getBillingAccountForCustomer(c: Context, customerId: string): Promise<BillingAccount> {
   try {
     const billingAccount = await withRlsContext(c, servicePrincipal, async (client) => {
-      const row = await getBillingAccountForCustomerQuery.run(client, { customerId })
+      const row = await findStripeInfoRow(client, customerId)
       return row?.billing_account
     })
     return normalizeBillingAccount(billingAccount)

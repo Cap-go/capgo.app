@@ -1,11 +1,11 @@
 import type { Context } from 'hono'
-import type Stripe from 'stripe'
 import type { MetricBreakdown } from '../utils/credits.ts'
 import type { AuthInfo, MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient, PgQueryClient } from '../utils/pg.ts'
 import type { RlsPrincipal } from '../utils/pg_rls.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
+import Stripe from 'stripe'
 import {
   getAutoTopUpSettings,
   MIN_AUTO_TOP_UP_THRESHOLD,
@@ -14,6 +14,7 @@ import {
   saveAutoTopUpSettings,
 } from '../utils/credit_auto_top_up.ts'
 import { scheduleAffonsoSignup } from '../utils/affonso.ts'
+import { findStripeInfoRow, plansNamed } from '../utils/billing_rows.ts'
 import { getCreditQuote } from '../utils/credit_currency.ts'
 import { getFallbackCreditProductId, priceCreditTiers } from '../utils/credits.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
@@ -23,16 +24,14 @@ import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, servicePrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
 import { refreshPlanStatusAfterCreditGrant } from '../utils/plans.ts'
 import { checkPermission } from '../utils/rbac.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 import { createOneTimeCheckout, getBillingAccountForCustomer, getCreditCheckoutDetails, getOneTimePriceId, getStripe, isStripeEmulatorEnabled, planProductIdOrFilter, resolvePlanCreditProductId } from '../utils/stripe.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
   findProcessedCreditTopUps as findProcessedCreditTopUpsQuery,
   findTopUpTxBySession,
   findTopUpTxBySessionOrPi,
-  getOrgCustomerId,
-  getPlanByName,
   getPlanByStripeProductId,
-  getStripeInfoProductId,
   getUsageCreditBalance,
   listGlobalCreditSteps,
   listOrgCreditSteps,
@@ -276,14 +275,14 @@ async function getScopedCreditSteps(c: AppContext, orgId?: string): Promise<Cred
 async function getCreditTopUpProductId(c: AppContext, db: CallerDb, customerId: string): Promise<{ productId: string }> {
   const billingAccount = await getBillingAccountForCustomer(c, customerId)
   const fetchSoloPlan = async () => {
-    const data = singleRow(await callerRun(db, client => getPlanByName.run(client, { name: 'Solo' })))
+    const data = singleRow(await callerRun(db, client => plansNamed('Solo').run(client)))
     return data ? { credit_id: resolvePlanCreditProductId(data, billingAccount) } : null
   }
 
   let stripeInfo: { product_id: string | null } | null = null
   let stripeInfoError: unknown = null
   try {
-    const row = await callerRun(db, client => getStripeInfoProductId.run(client, { customerId }))
+    const row = await callerRun(db, client => findStripeInfoRow(client, customerId))
     if (!row)
       throw Object.assign(new Error('JSON object requested, multiple (or no) rows returned'), { code: 'PGRST116' })
     stripeInfo = row
@@ -349,7 +348,7 @@ async function resolveOrgStripeContext(c: AppContext, db: CallerDb, orgId: strin
   // Run as the caller - RLS will block if user doesn't have access to the org
   let org: { customer_id: string | null } | null = null
   try {
-    org = await callerRun(db, client => getOrgCustomerId.run(client, { orgId }))
+    org = await callerRun(db, client => orgBillingById(orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
 
@@ -438,7 +437,14 @@ export async function resolveCheckoutSession(
     if (!isValidStripeSessionId && !isValidEmulatorSessionId)
       throw simpleError('invalid_session_id', 'Invalid session ID format')
 
-    return await stripe.checkout.sessions.retrieve(sessionId)
+    try {
+      return await stripe.checkout.sessions.retrieve(sessionId)
+    }
+    catch (error) {
+      if (error instanceof Stripe.errors.StripeInvalidRequestError && error.code === 'resource_missing')
+        throw simpleError('session_not_found', 'Checkout session not found')
+      throw error
+    }
   }
 
   const candidateSessions: Stripe.Checkout.Session[] = []

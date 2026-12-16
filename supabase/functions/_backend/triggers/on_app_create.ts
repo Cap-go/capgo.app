@@ -11,9 +11,12 @@ import { cleanStoredImageMetadata } from '../utils/image.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '../utils/org_onboarding_intent.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
-import { findAppOwnerOrg, getOrgOnboardingById } from './queries.generated.ts'
+import { getOrgOnboardingById } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -54,7 +57,10 @@ app.post('/', middlewareAPISecret, triggerValidator('apps', 'INSERT'), async (c)
   let appExists = false
   let ownerOrg: string | undefined
   try {
-    const row = await findAppOwnerOrg.run(pgDb, { id: record.id, appId: record.app_id })
+    const row = atMostOne(await appsRef.extend(
+      where`${appsRef.$id} = ${record.id} OR ${appsRef.$app_id} = ${record.app_id}`,
+      limit(1),
+    ).run(pgDb))
     appExists = row !== null
     ownerOrg = row?.owner_org ?? undefined
   }

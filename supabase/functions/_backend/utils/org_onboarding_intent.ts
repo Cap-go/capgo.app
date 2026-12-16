@@ -1,9 +1,9 @@
 import type { Context } from 'hono'
 import { isBentoConfigured, syncBentoSubscriberTags } from './bento.ts'
-import { getUserEmailById } from './billing_queries.generated.ts'
 import { cloudlog } from './logging.ts'
 import { getOrgAdminMemberEmailsForTags } from './org_email_notifications.ts'
 import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
+import { getUserEmailById } from './shared_queries/lookups.ts'
 import { getEnv, trimTrailingSlashes } from './utils.ts'
 
 export const ORG_ONBOARDING_INTENTS = ['unknown', 'ota', 'builder', 'both', 'exploring', 'publish'] as const
@@ -78,8 +78,7 @@ async function lookupUserEmail(
   userId: string,
 ): Promise<string | null> {
   try {
-    const user = await getUserEmailById.run(pgSession, { userId })
-    return user?.email ?? null
+    return await getUserEmailById(pgSession, userId)
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'lookupUserEmail failed', userId, error })

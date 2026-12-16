@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { PostgresClient } from 'reylo'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { RlsPrincipal } from '../utils/pg_rls.ts'
+import type { orgsRef } from '../utils/shared_queries/billing.generated.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { collectConsoleWebOrigins } from '../utils/console_web_origins.ts'
@@ -18,10 +19,10 @@ import { safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
   checkRbacPermissionNoPasswordPolicy,
-  getOrgIdAndPasswordPolicyConfig,
   getPasswordPolicyHash,
   upsertUserPasswordCompliance,
 } from './auth_queries.generated.ts'
+import { orgById } from './identity_queries.ts'
 
 interface ValidatePasswordCompliance {
   email: string
@@ -213,10 +214,10 @@ app.post('/', async (c) => {
     // IMPORTANT: do not read as the user here. org reads enforce password-policy
     // compliance, creating a circular dependency for users who are non-compliant
     // (this endpoint is their remediation path).
-    let org: getOrgIdAndPasswordPolicyConfig.Row | null = null
+    let org: orgsRef.Row | null = null
     let orgError: string | undefined
     try {
-      org = await getOrgIdAndPasswordPolicyConfig.run(pg, { orgId: body.org_id })
+      org = (await orgById(body.org_id).run(pg))[0] ?? null
     }
     catch (error) {
       orgError = error instanceof Error ? error.message : String(error)

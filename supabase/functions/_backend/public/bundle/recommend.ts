@@ -10,11 +10,10 @@ import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { requirePaidPlan } from '../../utils/plan-gating.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { appVersionByName, getAppOwnerOrg } from '../../utils/shared_queries/lookups.ts'
 import { getEnv, isValidAppId } from '../../utils/utils.ts'
 import { extractAiText, parseJsonObjectFromAiText } from '../../utils/workers_ai.ts'
 import {
-  checkBundleVersionOccupied,
-  getAppOwnerOrg,
   incrementAiReleaseUsageFailures,
   incrementAiReleaseUsageSuccesses,
   listRecentBundlesForRecommend,
@@ -70,11 +69,11 @@ export async function recommendRelease(c: Context<MiddlewareKeyVariables>, raw: 
     throw quickError(403, 'not_authorized', 'You cannot access this app')
 
   const metadata = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (pg) => {
-    const app = await getAppOwnerOrg.run(pg, { appId: body.appId })
-    if (!app)
+    const ownerOrg = await getAppOwnerOrg(pg, body.appId)
+    if (!ownerOrg)
       throw quickError(403, 'not_authorized', 'You cannot access this app')
     const history = await listRecentBundlesForRecommend.run(pg, { appId: body.appId })
-    return { orgId: app.owner_org, history }
+    return { orgId: ownerOrg, history }
   })
   await requirePaidPlan(c, metadata.orgId, 'AI release recommendations')
   const ai = c.env.AI as AiBinding | undefined
@@ -126,8 +125,8 @@ export async function recommendRelease(c: Context<MiddlewareKeyVariables>, raw: 
       ],
     })
     decision = parseRecommendation(result, base, body.changelog)
-    const occupied = await runPg(pg => checkBundleVersionOccupied.run(pg, { appId: body.appId, name: decision.nextVersion }))
-    if (occupied)
+    const occupied = await runPg(pg => appVersionByName(body.appId, decision.nextVersion).run(pg))
+    if (occupied.length > 0)
       throw new Error('Occupied version')
   }
   catch {

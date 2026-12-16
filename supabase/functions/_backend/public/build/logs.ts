@@ -8,7 +8,7 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
-import { getBuildRequestAppByJob } from '../queries.generated.ts'
+import { buildRequestsByJob } from './build_request_lookups.ts'
 
 async function cancelBuildOnDisconnect(
   builderUrl: string,
@@ -85,7 +85,7 @@ export async function streamBuildLogs(
   const principal = apikeyPrincipal(c, apikey.key)
   let buildRequest: { app_id: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => getBuildRequestAppByJob.run(client, { jobId }))
+    const rows = await withRlsContext(c, principal, client => buildRequestsByJob(jobId).run(client))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')

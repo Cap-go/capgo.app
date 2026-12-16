@@ -74,7 +74,7 @@ describe('cancelBuild', () => {
     // The API-key RLS context has no UPDATE policy on build_requests; it must only be used for the lookup.
     expect(withRlsContextMock).toHaveBeenCalledWith(expect.anything(), { kind: 'apikey', apikey: 'test-key' }, expect.any(Function))
     expect(rlsQueryMock).toHaveBeenCalledTimes(1)
-    expect(rlsQueryMock.mock.calls[0][0]).toMatch(/^SELECT app_id\s+FROM public\.build_requests/)
+    expect(rlsQueryMock.mock.calls[0][0]).toMatch(/FROM public\.build_requests/)
     expect(adminQueryMock).toHaveBeenCalledTimes(1)
     const [updateSql, params] = adminQueryMock.mock.calls[0]
     expect(updateSql).toContain('UPDATE public.build_requests')

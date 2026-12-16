@@ -3,9 +3,9 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { getClientIP } from '../utils/rate_limit.ts'
 import { getEnv } from '../utils/utils.ts'
+import { advisoryXactLockByKey } from '../utils/shared_queries/ops.generated.ts'
 import { sha256Hex } from './oauth_utils.ts'
 import {
-  acquireIpRateLimitLock,
   countRecentAgentIdentityRegistrationsByIp,
   countRecentMcpOauthClientsByIp,
   countRecentMcpOauthRequestsByIp,
@@ -111,7 +111,7 @@ export async function insertWithIpLimit<T>(
 ): Promise<T | null> {
   return withPg(c, pg => withPgTransaction(pg, async (client) => {
     if (ipHash) {
-      await acquireIpRateLimitLock.run(client, { lockKey: `${table}:${ipHash}` })
+      await advisoryXactLockByKey.run(client, { lockKey: `${table}:${ipHash}` })
       const { count } = await COUNT_RECENT_BY_IP_QUERY[table].run(client, {
         ipHash,
         windowSeconds: limit.windowSeconds,

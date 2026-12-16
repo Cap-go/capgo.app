@@ -1,18 +1,18 @@
 import type { Context } from 'hono'
 import { parseCronExpression } from 'cron-schedule'
+import {
+  getOrgEmailPreferences,
+  listGroupMemberUserIds,
+  listUserEmailsByIds,
+  listUsersEmailAndPreferences,
+} from '../plugin_runtime/notification_queries.generated.ts'
 import { isBentoConfigured, trackBentoEvent } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { mapWithConcurrency } from './concurrency.ts'
 import { cloudlog } from './logging.ts'
 import { buildNotifDeliveryUniqId, claimNotifOrgOnceWithResult, hasNotifOrgClaim, sendNotifOrg, sendNotifOrgOnce } from './notifications.ts'
 import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
-import {
-  getOrgEmailPreferences,
-  listGroupMemberUserIds,
-  listOrgScopeRoleBindings,
-  listUserEmailsByIds,
-  listUsersEmailAndPreferences,
-} from './queries.generated.ts'
+import { listOrgScopeRoleBindings } from './queries.generated.ts'
 import { logSkippedSupabaseWrite, shouldQueuePluginNotifications, shouldSkipSupabaseNotificationWrites } from './supabase_write_guard.ts'
 import { backgroundTask } from './utils.ts'
 

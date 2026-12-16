@@ -5,7 +5,7 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
-import { getBuildRequestForUploadUrl } from '../queries.generated.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 import { assertBuildUploadWindowOpen } from './upload.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
 
@@ -31,7 +31,7 @@ export async function getBuildUploadUrl(
     throw simpleError('unauthorized', 'You do not have permission to upload a build for this app', { app_id: appId })
 
   const principal = apikeyPrincipal(c, apikey.key)
-  const rows = await withRlsContext(c, principal, client => getBuildRequestForUploadUrl.run(client, { jobId, appId })).catch(() => [])
+  const rows = await withRlsContext(c, principal, client => buildRequestsByJobAndApp(jobId, appId).run(client)).catch(() => [])
   // single(): zero or several rows was an error under PostgREST
   const buildRequest = rows.length === 1 ? rows[0] : null
   if (!buildRequest)

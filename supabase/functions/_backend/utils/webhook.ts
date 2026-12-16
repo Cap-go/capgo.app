@@ -7,7 +7,6 @@ import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
 import { getPublicHostnameValidationError, getPublicUrlSyntaxValidationError } from './publicUrl.ts'
 import {
   disableWebhook as disableWebhookQuery,
-  findConsoleWebhooksForEvent,
   getWebhookDeliveryAttemptCount,
   getWebhookDeliveryById,
   getWebhookWithOrgEmail,
@@ -22,6 +21,7 @@ import {
   updateWebhookDeliveryResult,
 } from './queries.generated.ts'
 import { getEnv } from './utils.ts'
+import { consoleWebhooksForEvent } from './webhook_lookups.ts'
 
 type WebhookRow = Database['public']['Tables']['webhooks']['Row']
 type WebhookDeliveryRow = Database['public']['Tables']['webhook_deliveries']['Row']
@@ -253,7 +253,7 @@ export async function findWebhooksForEvent(
   tableName: string,
 ) {
   try {
-    return (await withAdminPg(c, pg => findConsoleWebhooksForEvent.run(pg, { orgId, tableName }))) as WebhookRow[]
+    return (await withAdminPg(c, pg => consoleWebhooksForEvent(orgId, tableName).run(pg))) as WebhookRow[]
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error finding webhooks', error: serializeError(error) })

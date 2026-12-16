@@ -1,5 +1,7 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
+import type { orgsRef } from '../utils/shared_queries/billing.generated.ts'
+import type { usersRef } from '../utils/shared_queries/identity.generated.ts'
 import { z } from 'zod'
 import { BRES, createHono, parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
@@ -7,13 +9,13 @@ import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
+import { findUserByEmail } from '../utils/shared_queries/lookups.ts'
 import { version } from '../utils/version.ts'
 import {
   findOrgUserInviteMembership,
-  findUserProfileByEmail,
-  getOrgIdAndName,
   queueOrgInvitationEmail,
 } from './auth_queries.generated.ts'
+import { orgById } from './identity_queries.ts'
 
 const inviteExistingUserSchema = z.object({
   email: z.email(),
@@ -94,9 +96,9 @@ app.post('/', middlewareAuth, async (c) => {
   const pgPool = await getPgClient(c)
   try {
     cloudlog({ requestId, context: 'invite_existing_user_to_org fetch organization', orgId: body.org_id })
-    let org: getOrgIdAndName.Row | null
+    let org: orgsRef.Row | null
     try {
-      org = await getOrgIdAndName.run(pgPool, { orgId: body.org_id })
+      org = (await orgById(body.org_id).run(pgPool))[0] ?? null
     }
     catch (orgError) {
       return quickError(500, 'failed_to_invite_user', 'Failed to fetch organization', { error: (orgError as Error).message })
@@ -112,9 +114,9 @@ app.post('/', middlewareAuth, async (c) => {
       orgId: body.org_id,
       invitedEmail: maskEmail(body.email),
     })
-    let invitedUser: findUserProfileByEmail.Row | null
+    let invitedUser: usersRef.Row | null
     try {
-      invitedUser = await findUserProfileByEmail.run(pgPool, { email: body.email })
+      invitedUser = await findUserByEmail(pgPool, body.email)
     }
     catch (invitedUserError) {
       return quickError(500, 'failed_to_invite_user', 'Failed to fetch invited user', { error: (invitedUserError as Error).message })

@@ -113,8 +113,8 @@ describe('onboarding progress endpoint', () => {
   it.each([0, 1, 2, 3, 4, 5, 9])('always reads the exact app at N=%s and rotates extra checks', async (N) => {
     expect((await request(N)).status).toBe(200)
     expect(mocks.permission.mock.calls.filter(([, permission]) => permission === 'app.read')).toHaveLength(1)
-    expect(mocks.queries[0]).toMatchObject({ table: 'apps', values: ['com.test.onboarding'], principal: { kind: 'jwt', userId: mocks.auth.userId } })
-    expect(mocks.queries[0].sql).toMatch(/SELECT onboarding, created_at, owner_org\s+FROM public\.apps\s+WHERE app_id = \$1/)
+    expect(mocks.queries[0]).toMatchObject({ table: 'apps', values: ['com.test.onboarding', 2], principal: { kind: 'jwt', userId: mocks.auth.userId } })
+    expect(mocks.queries[0].sql).toMatch(/FROM public\.apps\s+\) reylo_query where \(reylo_query\."app_id" = \$1\) limit \$2/)
     // Only the default-channel preset check runs outside RLS.
     expect(mocks.queries.filter(q => q.principal.kind !== 'jwt').map(q => q.sql)).toEqual(N % 5 === 0 ? [expect.stringContaining("d.name = 'production'")] : [])
     expect(mocks.from.mock.calls.filter(call => call[0] === 'channels')).toHaveLength(N % 5 === 0 ? 2 : 0)
@@ -345,8 +345,8 @@ describe('onboarding progress endpoint', () => {
     expect(mocks.from).not.toHaveBeenCalledWith('app_versions')
     mocks.logs.mockResolvedValue([{ action: 'set', device_id: 'device', version_name: '1.0' }])
     await request(3)
-    expect(mocks.queries.at(-1)).toMatchObject({ table: 'app_versions', values: ['com.test.onboarding', '{"1.0"}'] })
-    expect(mocks.queries.at(-1).sql).toContain('name = ANY($2::text[])')
+    expect(mocks.queries.at(-1)).toMatchObject({ table: 'app_versions', values: ['com.test.onboarding', ['1.0'], 'revert_to_builtin', 1] })
+    expect(mocks.queries.at(-1).sql).toContain('reylo_query."name" = ANY($2)')
   })
   it('does not infer new milestones for a control app', async () => {
     mocks.row.onboarding.setup.todo_list_version = 2
@@ -636,7 +636,7 @@ describe('onboarding progress endpoint', () => {
       const response = await select({ appId: 'com.test.onboarding', channel: 'production' })
       expect(response.status).toBe(200)
       expect(((await response.json()) as any).onboarding.setup.steps.add_channel.status).toBe('done')
-      expect(mocks.queries.find(q => q.table === 'channels')?.values).toEqual(['com.test.onboarding', 'production'])
+      expect(mocks.queries.find(q => q.table === 'channels')?.values).toEqual(['com.test.onboarding', 'production', 1])
     })
     it('rejects a channel the app does not have', async () => {
       expect((await select({ appId: 'com.test.onboarding', channel: 'nope' })).status).toBe(404)

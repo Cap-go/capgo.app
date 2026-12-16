@@ -9,7 +9,7 @@ import { findLatestOpenSubscriptionInvoice, getLatestOpenSubscriptionInvoice, ge
 import { normalizeBillingAccount } from '../utils/stripe_billing.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
-import { getOrgCustomerId, getStripeInfoPastDue } from './queries.generated.ts'
+import { orgBillingById, stripeInfoByCustomerId } from '../utils/shared_queries/lookups.ts'
 
 interface PastDueBody {
   orgId: string
@@ -38,7 +38,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated client: RLS only returns orgs the caller belongs to.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => getOrgCustomerId.run(client, { orgId: body.orgId }))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(body.orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)
@@ -55,7 +55,7 @@ app.post('/', middlewareAuth, async (c) => {
   let stripeInfoError: unknown = null
   const pg = await getPgClient(c)
   try {
-    stripeInfo = await getStripeInfoPastDue.run(pg, { customerId: org.customer_id })
+    stripeInfo = (await stripeInfoByCustomerId(org.customer_id).run(pg))[0] ?? null
   }
   catch (error) {
     stripeInfoError = error

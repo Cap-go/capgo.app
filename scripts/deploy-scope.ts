@@ -43,6 +43,7 @@ const mcpCatalogMatchers = [
 // workers, not only the plugin workers. tests/deploy-scope.unit.test.ts walks those imports
 // and fails when a reached file is missing here.
 const apiPluginRuntimeFiles = [
+  'notification_queries.generated.ts',
   'plugins/stats_actions.ts',
   'queries.generated.ts',
   'utils/alert_webhook.ts',

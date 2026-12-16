@@ -152,9 +152,9 @@ function createPrivateDb(
       deleteMock(values)
       return { rows: [] }
     }
-    if (text.includes('FROM public.channels') && text.includes('WHERE app_id = $1'))
+    if (text.includes('FROM public.channels') && text.includes('reylo_query'))
       return { rows: channel ? [{ ...channel, id: BigInt(channel.id) }] : [] }
-    if (text.includes('FROM public.channel_devices') && text.includes('WHERE device_id = $1 AND app_id = $2'))
+    if (text.includes('FROM public.channel_devices') && text.includes('reylo_query'))
       return { rows: channelDeviceOverride ? [{ ...channelDeviceOverride, channel_id: BigInt(channelDeviceOverride.channel_id) }] : [] }
     throw new Error(`Unexpected query: ${text}`)
   }))
