@@ -187,6 +187,17 @@ describe('postHog URL sanitization', () => {
       .toBe('https://console.capgo.app/agent/claim')
   })
 
+  it.concurrent('sanitizes nested redirect values already decoded by URLSearchParams', () => {
+    const secret = 'nested-decoded-secret-token'
+    const nested = encodeURIComponent(`/login?access_token=${secret}&label=100%25`)
+    const url = `https://console.capgo.app/login?to=${nested}`
+    const sanitized = sanitizePostHogUrl(url)
+    expect(sanitized).not.toContain(secret)
+    const toParam = new URL(sanitized).searchParams.get('to')
+    expect(toParam).not.toContain(secret)
+    expect(toParam).toMatch(/label=100%/)
+  })
+
   it.concurrent('redacts credentials in a second URL after a benign query segment', () => {
     const token = 'second-url-access-token'
     const message = `Error https://api.example.com/a?ok=1 then https://console.capgo.app/login?access_token=${token}`

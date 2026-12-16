@@ -121,23 +121,33 @@ function encodeNestedRedirectQueryValue(sanitized: string, originalEncoded: stri
   return sanitized
 }
 
-function sanitizeNestedRedirectQueryValue(rawValue: string, depth: number): string {
-  if (depth > 2)
+function decodeNestedRedirectQueryValue(rawValue: string): string {
+  if (!/%[0-9a-f]{2}/i.test(rawValue))
     return rawValue
 
-  let decoded = rawValue
   try {
-    decoded = decodeURIComponent(rawValue.replace(/\+/g, ' '))
+    return decodeURIComponent(rawValue.replace(/\+/g, ' '))
   }
   catch {
     return rawValue
   }
+}
 
-  if (!decoded.startsWith('/') && !isHttpUrlString(decoded))
+function sanitizeNestedRedirectQueryValue(rawValue: string, depth: number): string {
+  if (depth > 2)
     return rawValue
 
-  const sanitized = sanitizePostHogUrl(decoded)
-  if (sanitized === decoded)
+  const decoded = decodeNestedRedirectQueryValue(rawValue)
+  let candidate = decoded
+  if (!candidate.startsWith('/') && !isHttpUrlString(candidate)) {
+    if (rawValue.startsWith('/') || isHttpUrlString(rawValue))
+      candidate = rawValue
+    else
+      return rawValue
+  }
+
+  const sanitized = sanitizePostHogUrl(candidate)
+  if (sanitized === candidate)
     return rawValue
 
   return encodeNestedRedirectQueryValue(sanitized, rawValue)
