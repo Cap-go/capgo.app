@@ -14,12 +14,15 @@ const APP_UUID = randomUUID()
 const PUBLIC_APP_ID = `com.apikey.escalation.${TEST_ID}`
 const APIKEY_MANAGER_EMAIL = `apikey-manager-only-${TEST_ID}@capgo.app`
 const DEPLOY_MANAGER_EMAIL = `apikey-deploy-manager-${TEST_ID}@capgo.app`
+const ORG_ADMIN_EMAIL = `apikey-org-admin-${TEST_ID}@capgo.app`
 const BOOTSTRAP_EMAIL = `apikey-escalation-bootstrap-${TEST_ID}@capgo.app`
 const CHANNEL_NAME = `escalation-channel-${TEST_ID.slice(0, 8)}`
 
 let apikeyManagerUserId: string
 let deployManagerUserId: string
 let bootstrapUserId: string
+let orgAdminUserId: string
+let orgAdminHeaders: Record<string, string>
 let apikeyManagerHeaders: Record<string, string>
 let deployManagerHeaders: Record<string, string>
 let channelLegacyId: number
@@ -66,6 +69,7 @@ beforeAll(async () => {
   bootstrapUserId = await createConfirmedAuthUser(BOOTSTRAP_EMAIL)
   apikeyManagerUserId = await createConfirmedAuthUser(APIKEY_MANAGER_EMAIL)
   deployManagerUserId = await createConfirmedAuthUser(DEPLOY_MANAGER_EMAIL)
+  orgAdminUserId = await createConfirmedAuthUser(ORG_ADMIN_EMAIL)
 
   const { error: orgError } = await supabase.from('orgs').insert({
     id: ORG_ID,
@@ -84,12 +88,13 @@ beforeAll(async () => {
     FROM (
       VALUES
         ($2::uuid, public.rbac_role_apikey_manager()),
-        ($3::uuid, public.rbac_role_apikey_manager())
+        ($3::uuid, public.rbac_role_apikey_manager()),
+        ($4::uuid, public.rbac_role_org_admin())
     ) AS principal(user_id, role_name)
     JOIN public.roles roles
       ON roles.name = principal.role_name
       AND roles.scope_type = public.rbac_scope_org()
-  `, [ORG_ID, apikeyManagerUserId, deployManagerUserId])
+  `, [ORG_ID, apikeyManagerUserId, deployManagerUserId, orgAdminUserId])
 
   const { error: appError } = await supabase.from('apps').insert({
     id: APP_UUID,
@@ -150,6 +155,7 @@ beforeAll(async () => {
 
   apikeyManagerHeaders = await getAuthHeadersForCredentials(APIKEY_MANAGER_EMAIL, USER_PASSWORD)
   deployManagerHeaders = await getAuthHeadersForCredentials(DEPLOY_MANAGER_EMAIL, USER_PASSWORD)
+  orgAdminHeaders = await getAuthHeadersForCredentials(ORG_ADMIN_EMAIL, USER_PASSWORD)
 })
 
 afterAll(async () => {
@@ -159,7 +165,7 @@ afterAll(async () => {
   await supabase.from('apps').delete().eq('app_id', PUBLIC_APP_ID)
   await supabase.from('orgs').delete().eq('id', ORG_ID)
 
-  for (const userId of [apikeyManagerUserId, deployManagerUserId, bootstrapUserId]) {
+  for (const userId of [apikeyManagerUserId, deployManagerUserId, orgAdminUserId, bootstrapUserId]) {
     if (userId) {
       const { error } = await supabase.auth.admin.deleteUser(userId)
       if (error)
@@ -253,6 +259,37 @@ describe('apikey role binding permission escalation guard', () => {
     await fetch(`${BASE_URL}/apikey/${body.id}`, {
       method: 'DELETE',
       headers: apikeyManagerHeaders,
+    })
+  })
+
+  it.concurrent('org_admin cannot mint org_billing_admin API keys', async () => {
+    const response = await createApiKeyWithBindings(orgAdminHeaders, `blocked-org-billing-admin-${TEST_ID}`, [{
+      role_name: 'org_billing_admin',
+      scope_type: 'org',
+      org_id: ORG_ID,
+    }])
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'binding_failed',
+      message: 'Cannot assign a role whose permissions exceed your own',
+    })
+  })
+
+  it.concurrent('org_admin can still mint org_member API keys', async () => {
+    const response = await createApiKeyWithBindings(orgAdminHeaders, `allowed-org-admin-member-${TEST_ID}`, [{
+      role_name: 'org_member',
+      scope_type: 'org',
+      org_id: ORG_ID,
+    }])
+
+    expect(response.status).toBe(200)
+    const body = await response.json() as { id: number }
+    expect(body.id).toBeGreaterThan(0)
+
+    await fetch(`${BASE_URL}/apikey/${body.id}`, {
+      method: 'DELETE',
+      headers: orgAdminHeaders,
     })
   })
 })

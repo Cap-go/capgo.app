@@ -747,10 +747,10 @@ export interface RolePermissionCheckScope {
 }
 
 /**
- * Returns true when the caller already holds every deploy-capable permission
- * (app/channel/bundle) granted by the role at the binding scope. Org-only
- * permissions are enforced separately via deny-list and priority rank so
- * apikey_manager can still mint baseline org_member keys.
+ * Returns true when the caller already holds every permission granted by the
+ * role at the binding scope: all app/channel/bundle permissions, plus any org
+ * permission outside the baseline org_member set. The baseline set is skipped
+ * so apikey_manager can still mint org_member keys.
  */
 export async function callerHoldsAllRolePermissions(
   pgDb: ReturnType<typeof getPgExecutor>,
