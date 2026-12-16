@@ -676,20 +676,20 @@ CREATE OR REPLACE FUNCTION public.update_org_invite_role_rbac(p_org_id uuid, p_u
     SET search_path TO ''
     AS $$
 DECLARE
-  role_id uuid;
-  role_priority integer;
+  v_role_id uuid;
+  v_role_priority integer;
 BEGIN
   PERFORM public.lock_rbac_orgs(p_org_id);
 
   SELECT r.id, r.priority_rank
-  INTO role_id, role_priority
+  INTO v_role_id, v_role_priority
   FROM public.roles r
   WHERE r.name = p_new_role_name
     AND r.scope_type = public.rbac_scope_org()
     AND r.is_assignable = true
   LIMIT 1;
 
-  IF role_id IS NULL THEN
+  IF v_role_id IS NULL THEN
     RAISE EXCEPTION 'ROLE_NOT_FOUND';
   END IF;
 
@@ -715,7 +715,7 @@ BEGIN
 
   PERFORM public.assert_request_principal_rank(
     p_org_id,
-    role_priority,
+    v_role_priority,
     'org_invite_role_update'
   );
 
@@ -732,11 +732,11 @@ BEGIN
 
   UPDATE public.role_bindings rb
   SET granted_by = CASE
-        WHEN rb.role_id IS DISTINCT FROM update_org_invite_role_rbac.role_id
+        WHEN rb.role_id IS DISTINCT FROM v_role_id
           THEN COALESCE(public.request_actor_user_id(), rb.granted_by)
         ELSE rb.granted_by
       END,
-      role_id = update_org_invite_role_rbac.role_id
+      role_id = v_role_id
   WHERE rb.principal_type = public.rbac_principal_user()
     AND rb.principal_id = p_user_id
     AND rb.org_id = p_org_id
