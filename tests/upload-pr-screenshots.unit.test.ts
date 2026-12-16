@@ -23,6 +23,7 @@ describe('upload-pr-screenshots', () => {
     expect(() => parseUploadArgs([])).toThrow('Usage')
     expect(() => parseUploadArgs(['abc', 'a.png'])).toThrow('Usage')
     expect(() => parseUploadArgs(['42'])).toThrow('at least one file')
+    expect(parseUploadArgs(['42', 'bench.csv', 'perf.log'])).toEqual({ pr: 42, files: ['bench.csv', 'perf.log'] })
     expect(() => parseUploadArgs(['42', 'notes.zip'])).toThrow('Unsupported file type')
     expect(() => parseUploadArgs(['42', 'a/x.png', 'b/x.png'])).toThrow('Two files are named x.png')
   })

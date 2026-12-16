@@ -18,7 +18,7 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024
 const UPDATE_ATTEMPTS = 3
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'])
-const OTHER_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.pdf', '.html', '.md'])
+const OTHER_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.pdf', '.html', '.md', '.txt', '.log', '.csv', '.json'])
 
 export interface UploadArgs {
   pr: number
