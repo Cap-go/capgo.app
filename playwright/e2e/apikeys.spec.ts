@@ -96,7 +96,7 @@ async function createSeededAppApiKey(page: Page, keyName: string) {
   await selectOnlyOrgForCreation(dialog, INHERITED_ORG_ID)
   await fillApiKeyName(page, dialog, keyName)
 
-  const seededAppOption = dialog.locator('label', { hasText: INHERITED_APP_ID }).first()
+  const seededAppOption = dialog.locator('[data-test="create-key-app-row"]', { hasText: INHERITED_APP_ID }).first()
   await expect(seededAppOption).toBeVisible()
   await seededAppOption.locator('[data-test="create-key-app-checkbox"]').check()
 
@@ -270,7 +270,7 @@ test.describe('API Key Management', () => {
     await expect(dialog.locator('[data-test^="create-key-org-role-"]')).toHaveCount(0)
 
     await fillApiKeyName(page, dialog, keyName)
-    const seededAppOption = dialog.locator('label', { hasText: INHERITED_APP_ID }).first()
+    const seededAppOption = dialog.locator('[data-test="create-key-app-row"]', { hasText: INHERITED_APP_ID }).first()
     await expect(seededAppOption).toBeVisible()
     await seededAppOption.locator('[data-test="create-key-app-checkbox"]').check()
 

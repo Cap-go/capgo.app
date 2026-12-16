@@ -1228,8 +1228,12 @@ const revealedApiKey = ref('')
 const revealedApiKeyCopied = ref(false)
 
 async function copyRevealedApiKey() {
+  const key = revealedApiKey.value
   try {
-    await navigator.clipboard.writeText(revealedApiKey.value)
+    await navigator.clipboard.writeText(key)
+    // Only mark the key that was written: another reveal may have replaced it meanwhile.
+    if (revealedApiKey.value !== key)
+      return
     revealedApiKeyCopied.value = true
     toast.success(t('key-copied'))
   }
@@ -2031,13 +2035,13 @@ getKeys()
                       type="checkbox"
                       data-test="create-key-org-checkbox"
                       :data-org-id="org.gid"
-                      class="absolute inset-0 size-full cursor-[inherit] opacity-0"
+                      class="peer absolute inset-0 size-full cursor-[inherit] opacity-0"
                       :checked="selectedOrgsForCreation.includes(org.gid)"
                       :disabled="!canSelectOrgForKey(org.gid)"
                       @change="toggleOrgSelection(org.gid)"
                     >
                     <span
-                      class="flex size-5 shrink-0 items-center justify-center rounded-md border transition-colors"
+                      class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors"
                       :class="selectedOrgsForCreation.includes(org.gid) ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
                       aria-hidden="true"
                     >
@@ -2111,12 +2115,12 @@ getKeys()
                       v-model="selectedOrgRole"
                       type="radio"
                       :data-test="`create-key-org-role-${role.name}`"
-                      class="absolute inset-0 size-full cursor-pointer opacity-0"
+                      class="peer absolute inset-0 size-full cursor-pointer opacity-0"
                       name="create-org-role"
                       :value="role.name"
                     >
                     <span
-                      class="flex size-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors"
+                      class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-full border-2 transition-colors"
                       :class="selectedOrgRole === role.name ? 'border-azure-500' : 'border-slate-300 dark:border-slate-600'"
                       aria-hidden="true"
                     >
@@ -2136,11 +2140,11 @@ getKeys()
                   v-model="allowOrgCreation"
                   type="checkbox"
                   data-test="create-key-org-create-permission"
-                  class="absolute inset-0 size-full cursor-[inherit] opacity-0"
+                  class="peer absolute inset-0 size-full cursor-[inherit] opacity-0"
                   :disabled="!canEnableOrgCreation"
                 >
                 <span
-                  class="flex size-5 shrink-0 items-center justify-center rounded-md border transition-colors mt-0.5"
+                  class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors mt-0.5"
                   :class="allowOrgCreation ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
                   aria-hidden="true"
                 >
@@ -2195,12 +2199,12 @@ getKeys()
                         type="checkbox"
                         data-test="create-key-app-checkbox"
                         :data-app-id="app.id"
-                        class="absolute inset-0 size-full cursor-pointer opacity-0"
+                        class="peer absolute inset-0 size-full cursor-pointer opacity-0"
                         :checked="app.id in pendingAppBindings"
                         @change="toggleApp(app.id)"
                       >
                       <span
-                        class="flex size-5 shrink-0 items-center justify-center rounded-md border transition-colors"
+                        class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors"
                         :class="app.id in pendingAppBindings ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
                         aria-hidden="true"
                       >
@@ -2252,10 +2256,10 @@ getKeys()
               id="set-expiration"
               v-model="setExpirationCheckbox"
               type="checkbox"
-              class="absolute inset-0 size-full cursor-pointer opacity-0"
+              class="peer absolute inset-0 size-full cursor-pointer opacity-0"
             >
             <span
-              class="flex size-5 shrink-0 items-center justify-center rounded-md border transition-colors"
+              class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors"
               :class="setExpirationCheckbox ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
               aria-hidden="true"
             >

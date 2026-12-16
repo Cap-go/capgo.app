@@ -533,7 +533,7 @@
   "api-key-scope-apps": "Selected apps only",
   "api-key-scope-apps-description": "Choose apps and a role for each. No organization-wide access.",
   "api-key-scope-organization": "Whole organization",
-  "api-key-scope-organization-description": "One role applies to every app in the selected organizations.",
+  "api-key-scope-organization-description": "One organization role for the selected organizations. What it can do in each app depends on the role.",
   "api-keys": "API keys",
   "api-keys-hidden-by-scope-filter-many": "{count} API keys are hidden by the current scope filter.",
   "api-keys-v2-title": "API keys v2",
