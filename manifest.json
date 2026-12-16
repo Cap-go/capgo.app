@@ -4,17 +4,12 @@
   "entries": {
     "supabase": {
       "success": {
-        "tag": "capgo-31.1.18",
-        "sha": "82acf8d7c26334fe0e4bb8917f4335ecc4fe24d1",
-        "runId": "49875660601",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-31.1.19",
         "sha": "2edad05dc21e60b0d5080bb8f8982f69f6357c07",
         "runId": "49883651862",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "api": {
       "success": {
