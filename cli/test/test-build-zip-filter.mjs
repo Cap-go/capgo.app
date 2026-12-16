@@ -1122,6 +1122,108 @@ await t('generated android build zip keeps single-level settings.gradle paths (r
   }
 })
 
+await t('generated android build zip ignores gradle includes that escape node_modules via ..', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-traversal-'))
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({
+        dependencies: {
+          '@capacitor/core': '^8.0.0',
+          '@capacitor/android': '^8.0.0',
+        },
+      }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({ android: { path: 'android' }, appId: 'com.example.app', appName: 'Example', webDir: 'www' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'android', 'capacitor.settings.gradle'),
+      [
+        'include \':capacitor-android\'',
+        'project(\':capacitor-android\').projectDir = new File(\'../node_modules/@capacitor/android/capacitor\')',
+        'project(\':evil\').projectDir = new File(\'../../node_modules/@capacitor/app/../../.env\')',
+        '',
+      ].join('\n'),
+    )
+    writeFile(join(testRoot, 'www', 'index.html'), '<!doctype html><html></html>')
+    writeFile(join(testRoot, '.env'), 'SECRET=value\n')
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'android', 'package.json'),
+      JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'),
+      'apply plugin: \'com.android.library\'\n',
+    )
+
+    await zipDirectory(testRoot, zipPath, 'android', { android: { path: 'android' } })
+
+    const zip = new AdmZip(zipPath)
+    const entries = zip.getEntries().map(entry => entry.entryName)
+    assert.ok(!entries.includes('.env'), '.env must not be archived from traversal gradle include')
+    assert.ok(!entries.some(name => name === '.env' || name.endsWith('/.env')), 'no .env path in zip')
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
+await t('generated android build zip rewrites new File paths from nested android/app/build.gradle using file depth', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-android-app-module-'))
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({
+        dependencies: {
+          '@capacitor/core': '^8.0.0',
+          '@capacitor/android': '^8.0.0',
+          'onesignal-cordova-plugin': '^5.3.0',
+        },
+      }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({ android: { path: 'android' }, appId: 'com.example.app', appName: 'Example', webDir: 'www' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'android', 'capacitor.settings.gradle'),
+      "include ':capacitor-android'\nproject(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')\n",
+    )
+    writeFile(
+      join(testRoot, 'android', 'app', 'build.gradle'),
+      'def pluginRoot = new File(\'../../../node_modules/onesignal-cordova-plugin/build-extras.gradle\')\n',
+    )
+    writeFile(join(testRoot, 'www', 'index.html'), '<!doctype html><html></html>')
+    writeFile(
+      join(testRoot, 'android', 'capacitor-cordova-android-plugins', 'build.gradle'),
+      'apply from: "cordova.variables.gradle"\napply from: "../../node_modules/onesignal-cordova-plugin/build-extras-onesignal.gradle"\n',
+    )
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'android', 'package.json'), JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }))
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'), 'apply plugin: \'com.android.library\'\n')
+    writeFile(join(testRoot, 'node_modules', 'onesignal-cordova-plugin', 'package.json'), JSON.stringify({ name: 'onesignal-cordova-plugin', version: '5.3.0' }))
+    writeFile(join(testRoot, 'node_modules', 'onesignal-cordova-plugin', 'build-extras.gradle'), '// extras\n')
+    writeFile(join(testRoot, 'node_modules', 'onesignal-cordova-plugin', 'build-extras-onesignal.gradle'), '// onesignal\n')
+
+    await zipDirectory(testRoot, zipPath, 'android', { android: { path: 'android' } })
+
+    const zip = new AdmZip(zipPath)
+    assert.equal(
+      zip.readAsText('android/app/build.gradle'),
+      'def pluginRoot = new File(\'../../node_modules/onesignal-cordova-plugin/build-extras.gradle\')\n',
+      'new File in android/app/build.gradle must use module-relative ../ prefix',
+    )
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
 await t('generated android build zip resolves each package from one root and keeps new File paths in package scripts', async () => {
   const workspaceRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-android-oneroot-'))
   const projectRoot = join(workspaceRoot, 'apps', 'app')
