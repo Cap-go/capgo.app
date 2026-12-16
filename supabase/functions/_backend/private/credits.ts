@@ -1,11 +1,11 @@
 import type { Context } from 'hono'
-import type Stripe from 'stripe'
 import type { MetricBreakdown } from '../utils/credits.ts'
 import type { AuthInfo, MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient, PgQueryClient } from '../utils/pg.ts'
 import type { RlsPrincipal } from '../utils/pg_rls.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
+import Stripe from 'stripe'
 import {
   getAutoTopUpSettings,
   MIN_AUTO_TOP_UP_THRESHOLD,
@@ -437,7 +437,14 @@ export async function resolveCheckoutSession(
     if (!isValidStripeSessionId && !isValidEmulatorSessionId)
       throw simpleError('invalid_session_id', 'Invalid session ID format')
 
-    return await stripe.checkout.sessions.retrieve(sessionId)
+    try {
+      return await stripe.checkout.sessions.retrieve(sessionId)
+    }
+    catch (error) {
+      if (error instanceof Stripe.errors.StripeInvalidRequestError && error.code === 'resource_missing')
+        throw simpleError('session_not_found', 'Checkout session not found')
+      throw error
+    }
   }
 
   const candidateSessions: Stripe.Checkout.Session[] = []
