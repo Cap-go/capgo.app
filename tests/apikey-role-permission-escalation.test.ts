@@ -19,6 +19,9 @@ const MEMBER_EMAIL = `apikey-escalation-member-${TEST_ID}@capgo.app`
 const SUPER_ADMIN_EMAIL = `apikey-escalation-super-admin-${TEST_ID}@capgo.app`
 const ORG_ADMIN_EMAIL = `apikey-org-admin-${TEST_ID}@capgo.app`
 const BOOTSTRAP_EMAIL = `apikey-escalation-bootstrap-${TEST_ID}@capgo.app`
+// Test-only roles carrying app.transfer, which org_admin does not hold.
+const APP_TRANSFER_ROLE = `test_app_transfer_${TEST_ID.slice(0, 8)}`
+const CHANNEL_TRANSFER_ROLE = `test_channel_transfer_${TEST_ID.slice(0, 8)}`
 const CHANNEL_NAME = `escalation-channel-${TEST_ID.slice(0, 8)}`
 
 let apikeyManagerUserId: string
@@ -105,6 +108,19 @@ beforeAll(async () => {
       AND roles.scope_type = public.rbac_scope_org()
   `, [ORG_ID, apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId, superAdminUserId])
 
+  await executeSQL(`
+    WITH new_roles AS (
+      INSERT INTO public.roles (name, scope_type, description, priority_rank, is_assignable)
+      VALUES ($1, public.rbac_scope_app(), 'escalation test only', 0, true),
+             ($2, public.rbac_scope_channel(), 'escalation test only', 0, true)
+      RETURNING id
+    )
+    INSERT INTO public.role_permissions (role_id, permission_id)
+    SELECT new_roles.id, permissions.id
+    FROM new_roles
+    JOIN public.permissions ON permissions.key = public.rbac_perm_app_transfer()
+  `, [APP_TRANSFER_ROLE, CHANNEL_TRANSFER_ROLE])
+
   const { error: appError } = await supabase.from('apps').insert({
     id: APP_UUID,
     app_id: PUBLIC_APP_ID,
@@ -173,6 +189,8 @@ afterAll(async () => {
   await supabase.from('app_versions').delete().eq('app_id', PUBLIC_APP_ID)
   await supabase.from('apps').delete().eq('app_id', PUBLIC_APP_ID)
   await supabase.from('orgs').delete().eq('id', ORG_ID)
+  await executeSQL('DELETE FROM public.role_bindings WHERE role_id IN (SELECT id FROM public.roles WHERE name = ANY($1::text[]))', [[APP_TRANSFER_ROLE, CHANNEL_TRANSFER_ROLE]])
+  await executeSQL('DELETE FROM public.roles WHERE name = ANY($1::text[])', [[APP_TRANSFER_ROLE, CHANNEL_TRANSFER_ROLE]])
 
   for (const userId of [apikeyManagerUserId, deployManagerUserId, orgAdminUserId, memberUserId, superAdminUserId, bootstrapUserId]) {
     if (userId) {
@@ -403,6 +421,47 @@ describe('apikey role binding permission escalation guard', () => {
         const response = await patchBinding(bindingId, 'channel_developer')
         expect(response.status).toBe(200)
         expect(await bindingRoleName(bindingId)).toBe('channel_developer')
+      }
+      finally {
+        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+      }
+    })
+
+    it.concurrent('org_admin cannot patch an app-scoped key binding to an app role with a permission it lacks', async () => {
+      const { apikeyId, bindingId } = await createKeyBinding(`patch-app-escalation-${TEST_ID}`, {
+        role_name: 'app_uploader',
+        scope_type: 'app',
+        org_id: ORG_ID,
+        app_id: APP_UUID,
+      })
+      try {
+        const response = await patchBinding(bindingId, APP_TRANSFER_ROLE)
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toMatchObject({
+          error: 'Cannot assign a role whose permissions exceed your own',
+        })
+        expect(await bindingRoleName(bindingId)).toBe('app_uploader')
+      }
+      finally {
+        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+      }
+    })
+
+    it.concurrent('org_admin cannot patch a channel-scoped key binding to a channel role with a permission it lacks', async () => {
+      const { apikeyId, bindingId } = await createKeyBinding(`patch-channel-escalation-${TEST_ID}`, {
+        role_name: 'channel_uploader',
+        scope_type: 'channel',
+        org_id: ORG_ID,
+        app_id: APP_UUID,
+        channel_id: channelLegacyId,
+      })
+      try {
+        const response = await patchBinding(bindingId, CHANNEL_TRANSFER_ROLE)
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toMatchObject({
+          error: 'Cannot assign a role whose permissions exceed your own',
+        })
+        expect(await bindingRoleName(bindingId)).toBe('channel_uploader')
       }
       finally {
         await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })

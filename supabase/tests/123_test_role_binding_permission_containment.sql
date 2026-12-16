@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216095000).
 BEGIN;
 
-SELECT plan(12);
+SELECT plan(22);
 
 CREATE TEMP TABLE containment_ctx ON COMMIT DROP AS
 SELECT
@@ -12,9 +12,13 @@ SELECT
     tests.get_supabase_uid('test_user') AS org_admin_id,
     tests.get_supabase_uid('test_user2') AS member_id,
     '8b3d2e4f-1c5a-4d6e-9f7a-8b9c0d1e2f3a'::uuid AS group_id,
-    NULL::uuid AS apikey_rbac_id;
+    NULL::uuid AS apikey_rbac_id,
+    NULL::uuid AS app_uuid,
+    NULL::text AS public_app_id,
+    NULL::uuid AS channel_rbac_id,
+    NULL::text AS capgkey_value;
 
-GRANT SELECT ON containment_ctx TO authenticated;
+GRANT SELECT ON containment_ctx TO authenticated, anon;
 
 INSERT INTO public.orgs (id, created_by, name, management_email)
 SELECT org_id, super_admin_id, 'Role containment test org', 'role-containment-test@capgo.app'
@@ -66,6 +70,45 @@ SET apikey_rbac_id = tests.create_v2_apikey(
     'containment test key',
     NULL,
     NULL
+);
+
+-- App, channel and test-only roles for scoped cases. The custom roles carry
+-- app.transfer, which org_admin does not hold, so they must be refused.
+UPDATE containment_ctx SET app_uuid = '9c4e3f5a-2d6b-4e7f-8a9b-0c1d2e3f4a5b'::uuid, public_app_id = 'com.test.role.containment';
+
+INSERT INTO public.apps (id, app_id, icon_url, owner_org, name)
+SELECT app_uuid, public_app_id, '', org_id, 'Role containment test app' FROM containment_ctx;
+
+INSERT INTO public.channels (app_id, name, owner_org, created_by)
+SELECT public_app_id, 'containment', org_id, super_admin_id FROM containment_ctx;
+
+UPDATE containment_ctx
+SET channel_rbac_id = (
+    SELECT channels.rbac_id FROM public.channels
+    WHERE channels.app_id = containment_ctx.public_app_id AND channels.name = 'containment'
+);
+
+INSERT INTO public.roles (name, scope_type, description, priority_rank, is_assignable)
+VALUES
+    ('test_containment_app_transfer', public.rbac_scope_app(), 'pgTAP only', 0, true),
+    ('test_containment_channel_transfer', public.rbac_scope_channel(), 'pgTAP only', 0, true);
+
+INSERT INTO public.role_permissions (role_id, permission_id)
+SELECT roles.id, permissions.id
+FROM public.roles
+JOIN public.permissions ON permissions.key = public.rbac_perm_app_transfer()
+WHERE roles.name IN ('test_containment_app_transfer', 'test_containment_channel_transfer');
+
+-- An org_admin API key used through the capgkey header (PostgREST anon role).
+UPDATE containment_ctx SET capgkey_value = 'containment-capgkey-' || gen_random_uuid()::text;
+
+SELECT tests.create_v2_apikey(
+    987654322,
+    (SELECT org_admin_id FROM containment_ctx),
+    (SELECT capgkey_value FROM containment_ctx),
+    'containment capgkey',
+    (SELECT org_id FROM containment_ctx),
+    public.rbac_role_org_admin()
 );
 
 -- 1) The exemption set is pinned: any change to org_member must be reviewed here.
@@ -225,6 +268,132 @@ SELECT
         'org_billing_admin',
         'the super admin update was applied'
     );
+
+-- Scoped direct writes (app and channel) by the org_admin JWT caller.
+SELECT tests.authenticate_as('test_user');
+
+SELECT
+    throws_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_app(), ctx.org_id, ctx.app_uuid, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = 'test_containment_app_transfer'$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'org_admin cannot bind an app role carrying a permission it lacks'
+    );
+
+SELECT
+    lives_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_app(), ctx.org_id, ctx.app_uuid, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = public.rbac_role_app_developer() AND roles.scope_type = public.rbac_scope_app()$$,
+        'org_admin can still bind app_developer at app scope'
+    );
+
+SELECT
+    throws_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_channel(), ctx.org_id, ctx.app_uuid, ctx.channel_rbac_id, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = 'test_containment_channel_transfer'$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'org_admin cannot bind a channel role carrying a permission it lacks'
+    );
+
+SELECT
+    lives_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_channel(), ctx.org_id, ctx.app_uuid, ctx.channel_rbac_id, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = public.rbac_role_channel_developer() AND roles.scope_type = public.rbac_scope_channel()$$,
+        'org_admin can still bind channel_developer at channel scope'
+    );
+
+-- DELETE: a binding ranked above the caller cannot be removed, a lower one can.
+SELECT
+    throws_ok(
+        $$DELETE FROM public.role_bindings
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = (SELECT super_admin_id FROM containment_ctx)
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        NULL,
+        NULL,
+        'org_admin cannot delete the org_super_admin binding'
+    );
+
+SELECT
+    lives_ok(
+        $$DELETE FROM public.role_bindings
+          WHERE principal_type = public.rbac_principal_group()
+            AND principal_id = (SELECT group_id FROM containment_ctx)
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        'org_admin can delete an org_member group binding'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer
+            FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_user()
+                AND principal_id = (SELECT super_admin_id FROM containment_ctx)
+                AND org_id = (SELECT org_id FROM containment_ctx)
+                AND scope_type = public.rbac_scope_org()
+        ),
+        1,
+        'the org_super_admin binding is still there'
+    );
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer
+            FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_group()
+                AND principal_id = (SELECT group_id FROM containment_ctx)
+                AND org_id = (SELECT org_id FROM containment_ctx)
+                AND scope_type = public.rbac_scope_org()
+        ),
+        0,
+        'the org_member group binding was deleted'
+    );
+
+-- API key caller through the capgkey header: the key's own bindings decide.
+SELECT tests.clear_authentication();
+SELECT set_config('request.headers', json_build_object('capgkey', (SELECT capgkey_value FROM containment_ctx))::text, true);
+
+SELECT
+    throws_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_org(), ctx.org_id, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = public.rbac_role_org_billing_admin() AND roles.scope_type = public.rbac_scope_org()$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'an org_admin API key cannot bind org_billing_admin directly'
+    );
+
+SELECT
+    throws_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_app(), ctx.org_id, ctx.app_uuid, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = 'test_containment_app_transfer'$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'an org_admin API key cannot bind an app role carrying a permission it lacks'
+    );
+
+SELECT set_config('request.headers', NULL, true);
+RESET ROLE;
 
 SELECT * FROM finish();
 

@@ -373,6 +373,7 @@ BEGIN
       OR NEW.org_id IS DISTINCT FROM OLD.org_id
       OR NEW.app_id IS DISTINCT FROM OLD.app_id
       OR NEW.channel_id IS DISTINCT FROM OLD.channel_id
+      OR NEW.bundle_id IS DISTINCT FROM OLD.bundle_id
       OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
       OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
     THEN
