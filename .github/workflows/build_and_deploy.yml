@@ -688,6 +688,10 @@ jobs:
       - name: Close hosted PostgREST to the public
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
+          # The URL verifies the server certificate but can't carry sslrootcert=system (the
+          # Supabase CLI reads it as a file name), so psql would look for ~/.postgresql/root.crt.
+          # Verify against the runner's system CA bundle instead.
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
         run: bash scripts/close-public-postgrest.sh
 
   deploy_native_ios:
